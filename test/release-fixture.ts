@@ -5,7 +5,7 @@
  * carry tests, the attack suite and the coordinator tests.
  */
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync, chmodSync, symlinkSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync, chmodSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { archiveTaskFamily, openStore, releaseAuthorityOfTask, type ReleaseAuthority, type Store } from "../src/store.js";
@@ -127,6 +127,31 @@ export function releaseFixture(options: { files?: Record<string, string>; protec
 }
 
 export { chmodSync, symlinkSync };
+
+/**
+ * A fixture made once and handed out again, for setup that is expensive and the same for every test that uses it (a
+ * carry's real install and build). Its store is closed and its whole folder (repository, plane database, evidence) is
+ * copied aside; each `use()` puts that copy back at the SAME path, so every absolute path the database and the
+ * repository hold stays true, and opens the database again. Each test still gets its own byte-identical fixture to
+ * change, and closes it as usual (the copy aside stays until `dispose()`). Use it only in one file's sequential tests.
+ */
+export function keepFixture(made: ReleaseFixture): { use(): ReleaseFixture; dispose(): void } {
+  made.store.close();
+  const kept = `${made.dir}.kept`;
+  cpSync(made.dir, kept, { recursive: true, verbatimSymlinks: true });
+  rmSync(made.dir, { recursive: true, force: true });
+  return {
+    use: () => {
+      rmSync(made.dir, { recursive: true, force: true });
+      cpSync(kept, made.dir, { recursive: true, verbatimSymlinks: true });
+      const store = openStore(made.databaseFile);
+      return { ...made, store,
+        authority: () => { const found = releaseAuthorityOfTask(store, made.taskId); if (found === null) throw new Error("no authority"); return found.authority; },
+        close: () => { store.close(); rmSync(made.dir, { recursive: true, force: true }); } };
+    },
+    dispose: () => { rmSync(kept, { recursive: true, force: true }); rmSync(made.dir, { recursive: true, force: true }); },
+  };
+}
 
 /** A finished build of a release task (no check sealed): enough for the deploy gates to reach the release rules. */
 export function builtRun(store: Store, taskId: string, head: string, base = "1".repeat(40)): number {
