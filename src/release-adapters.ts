@@ -5,7 +5,7 @@
  * the sign-ins this machine already has.
  */
 
-import { execFile, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -41,7 +41,7 @@ import { autoPublishHeld, holdAutoPublish, liftCiHold, authorizeAutoCheck, giveU
 import { proveCarry, type BuildRunner } from "./release-carry.js";
 import { randomBytes, randomUUID } from "node:crypto";
 import { deploymentGate } from "./deploy-gate.js";
-import { failedBeforeTests, type JobRecord } from "./github-jobs.js";
+import { failedBeforeTests } from "./github-jobs.js";
 import { mainHistoryOf, nightlyBoundary, type GhRead } from "./nightly-github.js";
 import { noteReleaseReady, noteReleaseStopped, recordReleaseCi } from "./release-approval.js";
 import { recordVerifiedRelease } from "./release-card.js";
@@ -49,23 +49,9 @@ export { failedBeforeTests, type JobRecord } from "./github-jobs.js";
 import { extractCommit } from "./commit-extract.js";
 import { teardownGit, refusal as gitRefusal } from "./teardown-git.js";
 import { RELEASE_REMOTE, releaseConfigProblem, releaseGitArgs, releaseGitEnv, releaseRemote, releaseTools, type ReleaseRepo, type ReleaseTools } from "./release-git.js";
+import { ciEnv, exec, githubReads, type Exec } from "./github-read.js";
+export { exec, githubReads, type Exec } from "./github-read.js";
 export { RELEASE_PATH, RELEASE_REMOTE, releaseConfigProblem, releaseGitArgs, releaseGitEnv, releaseRemote, releaseTools, type ReleaseRepo, type ReleaseTools } from "./release-git.js";
-
-export type Exec = (command: string, args: readonly string[], options?: { cwd?: string; timeoutMs?: number; env?: NodeJS.ProcessEnv; input?: string }) =>
-  Promise<{ code: number; stdout: string; stderr: string }>;
-
-/** A child process, its output kept whole; a missing program or a time limit is exit 127 or 124, never a throw. */
-export const exec: Exec = (command, args, options = {}) => new Promise(done => {
-  const child = execFile(command, [...args], { cwd: options.cwd, env: options.env ?? process.env, timeout: options.timeoutMs ?? 120_000, maxBuffer: 64 * 1024 * 1024, encoding: "utf8" },
-    (error, stdout, stderr) => {
-      const failure = error as (NodeJS.ErrnoException & { code?: number | string; killed?: boolean }) | null;
-      const code = failure === null ? 0 : failure.code === "ENOENT" ? 127 : failure.killed === true ? 124 : typeof failure.code === "number" ? failure.code : 1;
-      done({ code, stdout: String(stdout ?? ""), stderr: String(stderr ?? "") });
-    });
-  // `input`: written on the child's stdin, then closed (a secret that must never ride in argv).
-  child.stdin?.on("error", () => { /* the child closed its stdin: its exit decides */ });
-  if (options.input !== undefined) child.stdin?.end(options.input); else child.stdin?.end();
-});
 
 /** Without NODE_OPTIONS, which a test runner or debugger may have left for this process. */
 /** This runtime's own CLI (dist/bin.js beside this module) when it has one; from source, `toolroll` as installed. */
@@ -1053,12 +1039,6 @@ export type AutoObservers = {
   macosCases?: (sha: string) => Promise<ReadonlyMap<string, boolean> | null>;
 };
 
-/** The environment every CI read runs gh with: no caller PATH, host, config folder or proxy override. */
-function ciEnv(): NodeJS.ProcessEnv {
-  const kept = Object.fromEntries(["HOME", "LANG", "LC_ALL", "TMPDIR", "USER", "LOGNAME", "GH_TOKEN", "GITHUB_TOKEN"].flatMap(name => process.env[name] === undefined ? [] : [[name, process.env[name]!]]));
-  return { ...kept, PATH: "/usr/bin:/bin", GH_HOST: "github.com", GH_PROMPT_DISABLED: "1", GH_NO_UPDATE_NOTIFIER: "1" };
-}
-
 /**
  * Every check run GitHub holds for one commit — every attempt, not only the latest (`filter=all`; GitHub's default
  * lists only the latest of each), every page — with its id, app, check suite and the commit it is filed under, oldest
@@ -1139,24 +1119,6 @@ export async function readJobBeforeTests(run: Exec, gh: string, repo: string, id
   if (steps.some(one => !Number.isSafeInteger(one["number"]) || typeof one["status"] !== "string" || typeof one["name"] !== "string")) return null;
   return failedBeforeTests({ id, status: String(job["status"]), conclusion: textOr(job["conclusion"]),
     steps: steps.map(one => ({ number: Number(one["number"]), name: String(one["name"]), status: String(one["status"]), conclusion: textOr(one["conclusion"]) })) });
-}
-
-/**
- * GitHub's REST API as GitHub's nightly reads it (nightly-github.ts): GET only, github.com only, a repository path, the
- * plane's own gh with the allowlisted environment, each call bounded by its caller's deadline. A background read rides
- * out a short network failure (release-net.ts, within that call's own share of the deadline); a boundary's read is
- * plain exec. Never an answer that isn't GitHub's whole JSON.
- */
-export function githubReads(run: Exec, gh: string, options: { retry?: boolean } = {}): (path: string, timeoutMs: number) => Promise<{ ok: true; body: unknown } | { ok: false; why: string }> {
-  return async (path, timeoutMs) => {
-    if (!/^repos\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_./?&=%-]+$/.test(path) || timeoutMs <= 0) return { ok: false, why: "not a read this makes" };
-    const exec = options.retry === true ? retryingExec(run, { say: () => {}, sleep, budgetMs: timeoutMs }) : run;
-    let result: ExecResult;
-    try { result = await exec(gh, ["api", "--hostname", "github.com", "--method", "GET", path], { cwd: "/", env: ciEnv(), timeoutMs }); }
-    catch (error) { return { ok: false, why: String((error as Error)?.message ?? error).slice(0, 200) }; }
-    if (result.code !== 0) return { ok: false, why: result.code === 124 ? "GitHub didn't answer in time" : result.code === 127 ? "gh isn't installed" : (result.stderr || result.stdout).trim().split("\n").slice(-1)[0]!.slice(0, 200) || `gh exited ${result.code}` };
-    try { return { ok: true, body: JSON.parse(result.stdout) as unknown }; } catch { return { ok: false, why: "GitHub's answer couldn't be read" }; }
-  };
 }
 
 /** GitHub lists check runs from at most the latest 1000 check suites of a commit: the history is whole only below that. */

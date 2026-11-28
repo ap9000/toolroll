@@ -40,7 +40,7 @@ import {
   savePendingDevice,
   settleDeviceIdempotency,
 } from "./store.js";
-import { encodeCbor } from "./webauthn-test-support.js";
+import { encodeCbor } from "../../test/webauthn-test-support.js";
 import {
   derivePasskeyUserHandle,
   PASSKEY_ORIGIN,

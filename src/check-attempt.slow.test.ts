@@ -8,7 +8,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { allowWhereUnfenced } from "./unfenced-test-support.js";
+import { allowWhereUnfenced } from "../test/unfenced-test-support.js";
 import { build, type Runner } from "./builder.js";
 import { openStore, checkAttemptOf, type Store } from "./store.js";
 import { register } from "./runner.js";

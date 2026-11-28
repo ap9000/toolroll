@@ -10,7 +10,7 @@ import { runOperate } from "../operate.js";
 import { REMOTE_ARGUMENTS } from "../operate-remote-arguments.js";
 import { REMOTE_REFUSED_FLAGS } from "../operate-remote.js";
 import { COMMAND_ENTRIES, COMMAND_GUIDE, GUIDE_INVOCATIONS, REMOTE_POLICY, REMOTE_POLICY_COUNT } from "../surface.js";
-import { assertContract, type SampleVerdict } from "./contract-test.js";
+import { assertContract, type SampleVerdict } from "../../test/contract-test.js";
 import { checkedEnvelopeJson, COMMAND_OUTPUTS, commandOutputSchema, commandRowSchema, envelopeProblems, envelopeSchema } from "./cli.js";
 
 const T0 = new Date("2026-08-13T22:00:00.000Z");

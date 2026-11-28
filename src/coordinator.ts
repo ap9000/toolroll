@@ -21,7 +21,7 @@ import { hashSecret, mintCredential } from "./api-tokens.js";
 import { canonicalRepos } from "./runner.js";
 import { fileTaskProposal } from "./proposal.js";
 import { describeScope, summaryContextOf } from "./approval-summary.js";
-import { reportSummaryFor } from "./lead-tools.js";
+import { reportSummaryFor } from "./report-summary.js";
 import type { Store } from "./store.js";
 import { claimedNowSql, markedRunningSql } from "./task-moves.js";
 import { taskWorkSummaryOf, type WorkSummary } from "./work-summary.js";

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { isRetentionKind, parsePeriod } from "../retention.js";
 import { parseContract } from "./contract.js";
-import { assertContract, type SampleVerdict } from "./contract-test.js";
+import { assertContract, type SampleVerdict } from "../../test/contract-test.js";
 import { retentionPeriodsSchema, retentionRowSchema } from "./retention.js";
 
 const verdict = (input: unknown): SampleVerdict => {
