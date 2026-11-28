@@ -8,7 +8,7 @@
  * was given and answers in the CLI's output envelope.
  */
 
-import { allowWhereUnfenced } from "./unfenced-test-support.js";
+import { allowWhereUnfenced } from "../test/unfenced-test-support.js";
 import { describe, test, expect, beforeEach, afterEach, vi } from "vitest";
 import { setAuthMode } from "./keys.js";
 import { mkdtemp, rm, mkdir, writeFile } from "node:fs/promises";

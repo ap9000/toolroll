@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { parseProof, serializeProof } from "../proof.js";
 import { TEXT_LIMITS } from "../text-limits.js";
-import { assertContract, type SampleVerdict } from "./contract-test.js";
+import { assertContract, type SampleVerdict } from "../../test/contract-test.js";
 import { PROOF_COUNTS, PROOF_LIMITS, proofSchema } from "./proof.js";
 import { adjudications, evidenceBaseline, evidenceSamples } from "../../test/evidence-replay.js";
 

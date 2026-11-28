@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 import { openStore } from "../store.js";
-import { assertContract } from "./contract-test.js";
+import { assertContract } from "../../test/contract-test.js";
 import { parseContract } from "./contract.js";
 import { parseStoreColumn, readStoreColumn, readStoreStringifiedList, readStoreTextList, STORE_COLUMNS, STORE_PROJECTIONS, LEGACY_JSON_COLUMNS, storeColumnSchema, type StoreColumn } from "./store-json.js";
 

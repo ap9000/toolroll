@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { validateToolSpec } from "../project-tools.js";
 import { parseContract, toModelSchema } from "./contract.js";
-import { assertContract, type SampleVerdict } from "./contract-test.js";
+import { assertContract, type SampleVerdict } from "../../test/contract-test.js";
 import {
   authorizationServerSchema, protectedResourceSchema, readAuthorizationServer, readProtectedResource, readRegistration, readTokenResponse, readToolSpec,
   registrationResponseSchema, tokenResponseSchema, toolSpecSchema,

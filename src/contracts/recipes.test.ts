@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { exportRecipe, parseRecipe, recipeDigest, RecipeError } from "../recipes.js";
-import { assertContract, type SampleVerdict } from "./contract-test.js";
+import { assertContract, type SampleVerdict } from "../../test/contract-test.js";
 import { recipeDocumentSchema } from "./recipes.js";
 
 // A version 2 recipe as 0.9.41 wrote it, and the digest 0.9.41 gave it: the shape and key order a saved row holds.

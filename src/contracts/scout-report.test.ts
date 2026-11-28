@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { parseReport } from "../scout-report.js";
 import { TEXT_LIMITS } from "../text-limits.js";
 import { toModelSchema } from "./contract.js";
-import { assertContract, type SampleVerdict } from "./contract-test.js";
+import { assertContract, type SampleVerdict } from "../../test/contract-test.js";
 import { REPORT_LIMITS, SCOUT_OUTPUT_JSON_SCHEMA, scoutHandbackSchema, scoutReportSchema, storedReportSchema } from "./scout-report.js";
 
 type Sample = { name: string; payload: unknown };
