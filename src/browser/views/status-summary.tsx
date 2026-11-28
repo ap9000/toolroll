@@ -5,9 +5,9 @@
  * exact technical reasons sit behind More. */
 import { StatusGlyph, type GlyphKind } from "../components/ui/status-glyph.js";
 import { PostForm, Reauth } from "../ui/index.js";
-import { AlertTriangle, Check, ChevronRight, Circle, CircleDot, X } from "lucide-react";
+import { AlertTriangle, Check, Circle, CircleDot, X } from "lucide-react";
 import type { ReactNode } from "react";
-import { STATUS_MORE, type DetailMark, type HeadlineTone, type StatusDetail, type TaskStatus } from "../../task-status.js";
+import { type DetailMark, type HeadlineTone, type StatusDetail, type TaskStatus } from "../../task-status.js";
 import { Button, Input, cn } from "../components/ui/index.js";
 
 export const HEADLINE_DOT: Record<HeadlineTone, string> = {
@@ -69,18 +69,6 @@ export function StatusDetails({ status, runChecks = null, csrf = "" }: { status:
 /** The exact recorded reasons behind a status, each once. */
 export function statusWhyLines(status: TaskStatus, extra: readonly string[] = []): string[] {
   return [...new Set([...status.details.flatMap(one => one.why === null ? [] : [`${one.label}: ${one.why}`]), ...status.why, ...extra])];
-}
-
-/** The exact recorded reasons, one tap away. */
-export function StatusWhy({ status, extra = [] }: { status: TaskStatus; extra?: readonly string[] }) {
-  const lines = statusWhyLines(status, extra);
-  if (lines.length === 0) return null;
-  return <details className="group text-body" data-status-why>
-    <summary className="flex cursor-pointer list-none items-center gap-1.5 py-1 font-medium text-muted-foreground hover:text-foreground phone:min-h-11 [&::-webkit-details-marker]:hidden">
-      <ChevronRight className="size-4 transition-transform group-open:rotate-90" aria-hidden="true" />{STATUS_MORE}
-    </summary>
-    <div className="flex flex-col gap-1 pb-1 pl-5.5 pt-1 text-muted-foreground">{lines.map(one => <p key={one} className="[overflow-wrap:anywhere]">{one}</p>)}</div>
-  </details>;
 }
 
 /** The legacy work tones, read as the headline tone they now always come from. */

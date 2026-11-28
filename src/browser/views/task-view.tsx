@@ -1195,9 +1195,6 @@ function HistoricalResult({ view, loaded, csrf, result }: { view: BrowserTaskVie
   </div>;
 }
 
-/** The form token React builds into its own forms (PostForm adds it); exported for the result view's native forms. */
-export const useFormToken = (): string => useContext(FormToken);
-
 /** The Ready status box's act slot on a task page: the current result (result-view.tsx) puts the status's one act there —
  * its own Accept form as Mark complete when nothing more is owed, else Review and accept, which takes the person to
  * their check or the decision. Null anywhere else (the result page alone, tests): the result keeps its acts below. */
