@@ -9,7 +9,7 @@
  * change) goes through `writeWithRecheck`: after a transient failure it re-reads GitHub to learn whether the write
  * happened, and asks again only when it provably didn't.
  */
-import type { Exec } from "./release-adapters.js";
+import type { Exec } from "./github-read.js";
 
 export type ExecResult = { code: number; stdout: string; stderr: string };
 
