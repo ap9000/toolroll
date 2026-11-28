@@ -23,7 +23,7 @@ import { savePublishing } from "../../src/pull-request-flow.js";
 import { publishPass, type PublishExec } from "../../src/publish.js";
 import { runOperate } from "../../src/operate.js";
 import { run } from "../../src/exec.js";
-import { allowWhereUnfenced } from "../../src/unfenced-test-support.js";
+import { allowWhereUnfenced } from "../unfenced-test-support.js";
 import type { Runner } from "../../src/worktree.js";
 
 const NOW = new Date();

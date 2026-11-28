@@ -13,7 +13,7 @@ import { openStore, type Store } from "../store.js";
 import { flowFromSteps } from "../flows.js";
 import { addFlowTriggerTo, githubItem, githubRunItem, linearItem, receiveFlowForm, receiveFlowHook, saveSigningSecret, shareFlowButton, type TriggerConfig } from "../flow-triggers.js";
 import { parseObservationCases } from "../observations.js";
-import { jsonSchemaKeywords } from "./contract-test.js";
+import { jsonSchemaKeywords } from "../../test/contract-test.js";
 import { formSubmissionSchema, githubEventSchema, githubIssueEventListSchema, githubIssueListSchema, githubRunListSchema, inboundMailSchema, linearAnswerSchema, linearEventSchema, readFormSubmission, readInboundMail } from "./trigger-payloads.js";
 import { observationRequestSchema } from "./observation-request.js";
 

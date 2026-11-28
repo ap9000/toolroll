@@ -3,8 +3,8 @@
  * off) allow unconfined agents on their own store, as an instance operator there would; anywhere a fence exists,
  * nothing changes and the fence is what the test runs under.
  */
-import { linuxFenceAvailable, macosFenceAvailable } from "./agent-fence.js";
-import type { Store } from "./store.js";
+import { linuxFenceAvailable, macosFenceAvailable } from "../src/agent-fence.js";
+import type { Store } from "../src/store.js";
 
 export function allowWhereUnfenced<T extends Store>(store: T): T {
   if (!macosFenceAvailable() && !linuxFenceAvailable()) store.setUnfencedAgentsAllowed(true, "test", new Date(0));

@@ -9,7 +9,7 @@
  */
 
 import { z } from "zod";
-import { toModelSchema } from "./contract.js";
+import { toModelSchema } from "../src/contracts/contract.js";
 
 /** Every keyword in a JSON Schema as `pointer keyword=value`, sorted, so two schemas compare keyword by keyword. */
 export function jsonSchemaKeywords(schema: unknown, pointer = ""): string[] {

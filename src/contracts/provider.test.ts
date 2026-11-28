@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { isProviderId, validateSpec, validModelId } from "../provider.js";
-import { assertContract, type SampleVerdict } from "./contract-test.js";
+import { assertContract, type SampleVerdict } from "../../test/contract-test.js";
 import { agentSpecSchema } from "./provider.js";
 
 const verdict = (input: unknown): SampleVerdict => {

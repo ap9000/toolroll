@@ -2,7 +2,7 @@
  * Test support for the Gate 2 passkey suites: a minimal CBOR encoder to build WebAuthn attestationObjects and COSE
  * keys. Test-only; production code only ever decodes CBOR (webauthn.ts).
  */
-import type { CborValue } from "./webauthn.js";
+import type { CborValue } from "../src/companion/webauthn.js";
 
 /** Minimal CBOR encoder for fixture attestationObjects / COSE keys. */
 export function encodeCbor(value: CborValue): Buffer {

@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { parseSortDecision, readJevAnswers, sortRequest } from "../flow-sort.js";
 import type { FlowStage } from "../flows.js";
 import { toModelSchema } from "./contract.js";
-import { assertContract, type SampleVerdict } from "./contract-test.js";
+import { assertContract, type SampleVerdict } from "../../test/contract-test.js";
 import { SORT_ROUTE_KEY, sortKeyOf, sortNoteKeyOf } from "./flow.js";
 import { jevReplySchema, readJevReply, readSortDecision, sortDecisionSchema } from "./sort-answer.js";
 

@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import type { Server } from "node:http";
-import { assertContract, roundTripLoss } from "./contract-test.js";
+import { assertContract, roundTripLoss } from "../../test/contract-test.js";
 import { parseContract } from "./contract.js";
 import { BODILESS_POSTS, CONSOLE_FORMS, CONSOLE_RESPONSES, checkResponse, formFields, readForm, type ConsoleFormName } from "./console-api.js";
 import { ENGINE_REQUESTS } from "./engine-api.js";
