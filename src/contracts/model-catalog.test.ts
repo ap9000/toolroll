@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { codexCatalog } from "../model-catalog.js";
-import { assertContract, type SampleVerdict } from "./contract-test.js";
+import { assertContract, type SampleVerdict } from "../../test/contract-test.js";
 import { codexModelSchema, codexModelsCacheSchema, npmLatestSchema } from "./model-catalog.js";
 
 const verdictOf = (schema: typeof codexModelSchema | typeof npmLatestSchema | typeof codexModelsCacheSchema) => (input: unknown): SampleVerdict => {

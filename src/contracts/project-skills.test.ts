@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { learningSha } from "../project-learning.js";
 import { TEXT_LIMITS } from "../text-limits.js";
 import { parseContract, toModelSchema } from "./contract.js";
-import { assertContract, type SampleVerdict } from "./contract-test.js";
+import { assertContract, type SampleVerdict } from "../../test/contract-test.js";
 import { readSkillsSnapshotPayload, SKILL_LIMITS, savedSkillPackageSchema, savedSkillsSnapshotSchema, skillPackageSchema, skillSelectionSchema } from "./project-skills.js";
 import { savedRows } from "../../test/context-fixture.js";
 

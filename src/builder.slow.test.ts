@@ -1,7 +1,7 @@
 import { checkRepairOfRun, routeFailedCheck } from "./check-repair.js";
 import { evidencePairsOf } from "./evidence-pair.js";
 import { NOTHING_STARTED_ACTION } from "./check-failure.js";
-import { allowWhereUnfenced } from "./unfenced-test-support.js";
+import { allowWhereUnfenced } from "../test/unfenced-test-support.js";
 import * as projectSkills from "./project-skills.js";
 import { disposeBuildOutcome } from "./dispose.js";
 import { presetTerms, modeTermsJson, modeDigestOf } from "./modes.js";

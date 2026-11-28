@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { TEXT_LIMITS } from "../text-limits.js";
 import { toModelSchema } from "./contract.js";
-import { assertContract, type SampleVerdict } from "./contract-test.js";
+import { assertContract, type SampleVerdict } from "../../test/contract-test.js";
 import { readSizeAnswer, sizeAnswerSchema, SIZING_MODEL_SCHEMA } from "./task-sizing.js";
 
 type Sample = { name: string; payload: unknown; paths?: string[] };

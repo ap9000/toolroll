@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { CLEANUP_CHOICES, IDLE_CHOICES, parseCleanup, parseIdle } from "../storage.js";
 import { parseContract } from "./contract.js";
-import { assertContract, type SampleVerdict } from "./contract-test.js";
+import { assertContract, type SampleVerdict } from "../../test/contract-test.js";
 import { checkoutCleanupRowSchema, checkoutCleanupSchema, checkoutIdleSchema } from "./storage.js";
 
 const verdict = (input: unknown): SampleVerdict => {

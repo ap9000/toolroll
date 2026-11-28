@@ -9,7 +9,7 @@ import { GALLERY, galleryDiagram, withSendResult } from "../flow-gallery.js";
 import { STARTER_FLOWS } from "../flow-starters.js";
 import { KITS } from "../kits.js";
 import { parseFlowFile } from "../flow-share.js";
-import { assertContract, roundTripLoss, type SampleVerdict } from "./contract-test.js";
+import { assertContract, roundTripLoss, type SampleVerdict } from "../../test/contract-test.js";
 import { FLOW_STAGE_KINDS } from "./flow.js";
 import { flowCardChangeSchema, flowCardSchema } from "./flow-card.js";
 import {

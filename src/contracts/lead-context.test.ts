@@ -4,7 +4,7 @@ import { fileTaskProposal } from "../proposal.js";
 import { leadContext, LEAD_CONTEXT_MAX_BYTES } from "../lead-context.js";
 import { TEXT_LIMITS } from "../text-limits.js";
 import { parseContract } from "./contract.js";
-import { assertContract, type SampleVerdict } from "./contract-test.js";
+import { assertContract, type SampleVerdict } from "../../test/contract-test.js";
 import { leadContextSchema } from "./lead-context.js";
 
 const T0 = new Date("2026-10-02T13:05:00.000Z");

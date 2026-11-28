@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { assertContract, type SampleVerdict } from "./contract-test.js";
+import { assertContract, type SampleVerdict } from "../../test/contract-test.js";
 import { readVerificationReceipt, verificationReceiptSchema } from "./verification-receipt.js";
 import { evidenceBaseline, evidenceSamples } from "../../test/evidence-replay.js";
 
