@@ -53,8 +53,6 @@ const PRELUDE = 'if [ "$1" != none ]; then if [ -n "$BASH_VERSION" ]; then b=$((
 
 let containment: EffectiveContainment | null = null;
 const preferred = (): EffectiveContainment => containment ??= effectiveContainment("preferred", probeContainmentCapability());
-/** Tests: forget the probed machine. */
-export function resetBoundedContainmentForTests(): void { containment = null; }
 
 /** A process's identity (process-identity.ts: `proc:<boot id>:<start ticks>` on Linux, else ps's start as an ISO
  * second): what tells a live process from a reused pid. Null when it can't be read. */

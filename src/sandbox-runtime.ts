@@ -251,9 +251,6 @@ export function linuxSandboxInstallLine(packages: readonly string[] = LINUX_SAND
   return installLine(packages, system);
 }
 
-/** "bubblewrap, socat and ripgrep": what every "Install …" sentence names. */
-export const linuxSandboxToolsWords = (): string => toolWords(LINUX_SANDBOX_TOOLS.map(tool => tool.package));
-
 /** What a person reads when this Linux computer is missing some of them: which, and the line that installs them. */
 export function missingSandboxToolsWords(missing: readonly string[]): string[] {
   return [

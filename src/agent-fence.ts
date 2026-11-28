@@ -1043,9 +1043,6 @@ export function linuxFenceAvailable(platform: NodeJS.Platform = process.platform
   return linuxWorks;
 }
 
-/** Thrown when no sandbox can be made for a launch: the spawn road refuses it. */
-export class LinuxFenceUnavailable extends Error {}
-
 /**
  * The runtime's config for a launch (sandbox-runtime.ts SrtTerms), from its fence: every fenced path denied to read and
  * write (with the exact paths read again inside them), the pools' other checkouts write-denied (and, under v1, read-

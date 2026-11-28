@@ -15,7 +15,6 @@ import type { ChatTaskAction } from "./chat-task-actions.js";
 
 /** Who a browser session or a terminal command speaks as. Saved sessions from before local mode read "full". */
 export type Authority = "full" | "local-owner";
-export const AUTHORITIES: readonly Authority[] = Object.freeze(["full", "local-owner"]);
 /** A runtime string as an authority; anything else is null (never "full" by default). */
 export function authorityOf(value: unknown): Authority | null {
   return value === "full" || value === "local-owner" ? value : null;
