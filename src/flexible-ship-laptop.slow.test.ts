@@ -15,7 +15,7 @@ import { flexibleShipTerms, mergeArmedFlexible, shipFlexible, type ShipProof } f
 import { enableFlexible, proposedFlexibleTerms } from "./flexible.js";
 import { approvalOf, hashPassword } from "./scope.js";
 import { asLocalOwner, type LocalPrincipal } from "./local-owner.js";
-import { allowWhereUnfenced } from "./unfenced-test-support.js";
+import { allowWhereUnfenced } from "../test/unfenced-test-support.js";
 import { register } from "./runner.js";
 import { savePublishing } from "./pull-request-flow.js";
 import { initLocalMode, localModeOf, type Store } from "./store.js";

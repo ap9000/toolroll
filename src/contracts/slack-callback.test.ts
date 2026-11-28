@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { assertContract, type SampleVerdict } from "./contract-test.js";
+import { assertContract, type SampleVerdict } from "../../test/contract-test.js";
 import { readSlackBlockActions, readSlackButton, slackBlockActionsSchema, slackButtonSchema } from "./slack-callback.js";
 
 const taps = (JSON.parse(readFileSync(new URL("../../test/fixtures/chat/channel-callbacks.json", import.meta.url), "utf8")) as { slack: Array<{ name: string; body: Record<string, unknown> }> }).slack;

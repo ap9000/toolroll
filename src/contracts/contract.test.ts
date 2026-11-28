@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { TEXT_LIMITS } from "../text-limits.js";
 import { contractError, limited, parseContract, readVersioned, toModelSchema, versioned } from "./contract.js";
-import { assertContract, contractFailures, roundTripLoss, type SampleVerdict } from "./contract-test.js";
+import { assertContract, contractFailures, roundTripLoss, type SampleVerdict } from "../../test/contract-test.js";
 
 const flow = versioned(2, {
   name: limited("name", "note").min(1),

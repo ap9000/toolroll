@@ -3,7 +3,7 @@
  * check-only authorization, once per (commit, command digest), never on another commit or command, never wider than the
  * build's own access, and it starts no agent and seals nothing.
  */
-import { allowWhereUnfenced } from "./unfenced-test-support.js";
+import { allowWhereUnfenced } from "../test/unfenced-test-support.js";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";

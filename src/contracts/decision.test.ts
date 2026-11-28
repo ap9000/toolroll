@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { parseDecision, repairPrompt } from "../decision.js";
 import { TEXT_LIMITS } from "../text-limits.js";
 import { toModelSchema } from "./contract.js";
-import { assertContract, type SampleVerdict } from "./contract-test.js";
+import { assertContract, type SampleVerdict } from "../../test/contract-test.js";
 import { DECISION_MODEL_SCHEMA, decisionSchema } from "./decision.js";
 
 type Sample = { name: string; payload: unknown; paths?: string[] };

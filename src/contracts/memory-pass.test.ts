@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { TEXT_LIMITS } from "../text-limits.js";
 import { parseContract, toModelSchema } from "./contract.js";
-import { assertContract, type SampleVerdict } from "./contract-test.js";
+import { assertContract, type SampleVerdict } from "../../test/contract-test.js";
 import { MEMORY_VERDICT_MODEL_SCHEMA, memoryEvidenceSchema, memoryVerdictReadSchema, memoryVerdictSchema, readSavedVerdict, savedVerdictSchema } from "./memory-pass.js";
 import { savedRows } from "../../test/context-fixture.js";
 import { parseVerdict } from "../memory-pass.js";
