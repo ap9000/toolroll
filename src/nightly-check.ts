@@ -326,7 +326,3 @@ export function nightlyHealthWords(store: Store, repo: string, configuredAt: str
 
 export { fileIdentity, groupIdentity, journeyIdentity, unitIdentity, versionIdentity };
 
-/** The items the nightly check of main found failing that are still open: a full check reports each by name. */
-export function openMainFailureItems(store: Store, repo: string): string[] {
-  return store.handle.prepare("SELECT DISTINCT item FROM main_check_failure WHERE repo = ? AND cleared_at IS NULL ORDER BY item").all(repo).map(row => String(row["item"]));
-}

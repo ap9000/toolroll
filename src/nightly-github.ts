@@ -63,7 +63,6 @@ const LANE_PREFIX: Readonly<Record<string, string>> = {
 /** An aggregate lane: the join of a sharded unit suite. */
 const AGGREGATE = /^node (\d+) · (ubuntu|macos)-latest$/;
 export const SHARDS_PASSED_STEP = "Every shard passed";
-export const SHARDS_COVERED_STEP = "Every shard ran the whole suite";
 
 /** One GitHub REST read through the plane's own gh (release-adapters.ts githubReads), bounded by `timeoutMs`. */
 export type GhRead = (path: string, timeoutMs: number) => Promise<{ ok: true; body: unknown } | { ok: false; why: string }>;

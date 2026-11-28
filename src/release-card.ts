@@ -274,11 +274,6 @@ export function readCommitsBetween(repo: string, from: string, to: string): { ok
   if (!range.ok) { const said = subjectText(range.message).replace(/\.$/, ""); return { ok: false, why: /^[A-Z][a-z]/.test(said) ? said[0]!.toLowerCase() + said.slice(1) : said }; }
   return { ok: true, commits: range.value.map(one => ({ sha: one.id, subject: subjectText(one.message) })) };
 }
-/** readCommitsBetween's list, or null when it can't be read. */
-export function commitsBetween(repo: string, from: string, to: string): { sha: string; subject: string }[] | null {
-  const read = readCommitsBetween(repo, from, to);
-  return read.ok ? read.commits : null;
-}
 
 /** GitHub lists at most this many of a pull request's commits; a longer one is never shown as complete. */
 export const PULL_REQUEST_COMMITS_MAX = 250;
