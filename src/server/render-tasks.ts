@@ -150,13 +150,6 @@ export function planContractHtml(view: PlanContractView | null, mode: "full" | "
   ]);
 }
 
-/** The exact path limits, one per line (UI polish 2026-09-13): a long
- * comma run was the least readable term on a phone. Every path, verbatim. */
-export function approvalPathsHtml(touches: readonly string[]): Html {
-  if (touches.length === 0) return html`<p>anything</p>`;
-  return html`<ul class="approval-paths">${touches.map(one => html`<li><span class="mono">${one}</span></li>`)}</ul>`;
-}
-
 /** The rubric, restated above the seal (v39) — the same claim the digest
  * line already makes ("approval binds to this exact wording") extended to
  * the acceptance terms: an id in Geist Mono (a machine fact the proof must
@@ -172,17 +165,6 @@ export function acceptanceCeremonyHtml(criteria: readonly AcceptanceCriterion[])
 /** "claude" + "opus" → "Claude Opus"; "claude-opus-5-5" → "Claude Opus 5.5"; anything else keeps its exact id. */
 export function agentNameWords(provider: string, model: string | null): string {
   return agentModelName(provider, model);
-}
-
-/** The permission a sealed profile grants, in two or three words. */
-export function permissionWordsOf(profile: Scope["profile"] | null | undefined): string | null {
-  if (profile === null || profile === undefined) return null;
-  return profile.provider === "claude"
-    ? profile.permissionArgv === "bypassPermissions" ? "Full access" : "Auto permissions"
-    : profile.provider === "gemini"
-      ? profile.approvalArgv === "yolo" ? "Full access" : "Auto permissions"
-      : isAcpProfile(profile) ? "Full access"
-      : profile.sandboxMode === "danger-full-access" ? "Full access" : "Workspace sandbox";
 }
 
 /** One plain sentence for a revision (approval critique, Oct 2):
@@ -854,13 +836,6 @@ export function agentsStandingWords(view: RouteView): string {
           : "recommended";
 }
 
-/** The size line an approval leads its agents with — "Small change: fast
- * model, no plan" — and, quietly, why it was sized so. */
-export function sizeLineHtml(projection: RouteProjection): Html {
-  if (projection.sizeWords === null) return html``;
-  return html`<p class="agents-size"><strong>${projection.sizeWords}.</strong>${projection.sizeReason === null ? "" : html` <span class="meta">${projection.sizeReason}</span>`}</p>`;
-}
-
 /** What a size does, for a proposal card. */
 export function sizeConsequence(size: string, risky: boolean): string {
   if (size === "small" && !risky) return "Small change: fast model, no plan";
@@ -917,41 +892,6 @@ export function agentsWhyHtml(projection: RouteProjection, summaryLabel = "Why t
     }),
     html`</dl></details>`,
   ]);
-}
-
-/** The ceremony's agents block: what the yes agrees to — the agents and
- * their reasons. Availability is volatile and deliberately absent here. */
-export function agentsCeremonyHtml(view: RouteView | null | undefined): Html {
-  if (view === null || view === undefined) return html``;
-  if (view.projection === null) {
-    // A proven pre-routing approval: its sealed profile is the whole
-    // agents term, said in the same place with the same label.
-    if (view.legacy !== null) {
-      return html`<div class="agents-ceremony"><p class="approval-label">agents</p><p class="agents-summary">${agentsSummaryWords(view)}</p></div>`;
-    }
-    return html``;
-  }
-  return joinHtml([
-    html`<div class="agents-ceremony"><p class="approval-label">agents</p>`,
-    sizeLineHtml(view.projection),
-    html`<p class="agents-summary">${view.projection.summary}</p>`,
-    routeEvidenceHtml(view),
-    html`<div class="agents-badges">${riskBadgeHtml(view.projection)}<span class="badge">${sentenceCase(view.projection.postureWords)}</span></div>`,
-    agentsWhyHtml(view.projection),
-    html`<p class="meta">These exact agents are part of what you approve; changing any of them asks for a fresh approval.</p></div>`,
-  ]);
-}
-
-/** The runtime limits the sealed profile binds — permissions, turn and
- * time bounds, repairs — restated on the ceremony as
- * a CLOSED disclosure (v48): a term the yes covers, one tap away, never a
- * wall of switches between the reader and the password. An unresolved
- * profile still speaks in the open: that is a refusal, not a detail. */
-export function runtimeDetailsHtml(scope: Pick<Scope, "profile" | "profileState" | "unresolvedReason" | "digestVersion">): Html {
-  if (scope.profileState === "unresolved") return profileWords(scope);
-  const words = profileWords(scope);
-  if (isEmptyHtml(words)) return html``;
-  return html`<details class="agents-runtime"><summary>Runtime limits</summary>${words}</details>`;
 }
 
 /** The task page's Agents card: the summary, availability, closed reasons,
@@ -3308,36 +3248,6 @@ export function qualityModeChoices(name: string, selected: QualityMode): Html {
     choice("strict", "Strict / release", "Strongest agents. Release approval stays separate."),
     html`</div>`,
   ]);
-}
-
-/**
- * A decision's answer forms — one source of truth for the decision screen
- * and the triage flow. The consequence reads BEFORE the button that buys
- * it; irreversible options arm behind one deliberate tap AND the server
- * independently requires the confirm field. `returnTo` is allow-listed by
- * the answer handler, never an arbitrary URL. `csrf` is unused (postForm
- * writes the field); kept for callers.
- */
-export function decisionOptionForms(decision: Decision, returnTo: string | null): Html {
-  return joinHtml(decision.options
-    .map(option => {
-      const recommended = option.id === decision.recommendation;
-      const inner = postForm(`/d/${decision.id}/answer`, joinHtml([
-        "",
-        recommended ? html`<p class="meta" style="margin:0 0 .375rem"><span class="badge">Recommended</span></p>` : "",
-        html`<p class="consequence">${option.consequence}</p>`,
-        html`<button type="submit">${option.label}${option.reversible ? "" : html` <span class="badge badge-overdue">Irreversible</span>`}</button>`,
-        html`<input type="text" name="note" placeholder="optional note — travels with this answer" aria-label="optional note">`,
-        "",
-      ], "\n"), {
-        attrs: { class: `option${recommended ? " recommended" : ""}` },
-        returnTo,
-        hidden: { choice: option.id, confirm: option.reversible ? null : "yes" },
-      });
-      return option.reversible
-        ? inner
-        : html`<details class="arm-danger"><summary>${option.label} — irreversible, tap to arm</summary>${inner}</details>`;
-    }), "\n");
 }
 
 export function taskOf(store: Store, decision: Decision): string {
