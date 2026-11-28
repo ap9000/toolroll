@@ -224,6 +224,9 @@ test("repeated sign-ins never use up a person's terminals; a second one while on
   // A project terminal still starts (the 16 kept and 8 running are a person's terminals, not sign-ins).
   const project = await host.start({ name: "alex", generation: world.store.accountOf("alex")!.generation }, world.repo, "shell");
   expect(project.agent).toBeNull();
+  // Cleanup: its stand-in shell exits first, as a person's would, so the close finds it gone (this file's process table
+  // is empty, so a close of a still-running stand-in waits out every kill round before giving up on it).
+  spawned.at(-1)!.exit(0);
   await host.close(project.id);
   await host.remove(project.id).catch(() => {});
   spawned.length = 0;
@@ -233,6 +236,8 @@ test("repeated sign-ins never use up a person's terminals; a second one while on
   const owner = { name: "alex", generation: world.store.accountOf("alex")!.generation };
   const mine: string[] = [];
   for (let i = 0; i < MAX_LIVE_TERMINALS; i += 1) mine.push((await host.start(owner, world.repo, "shell")).id);
+  expect(spawned).toHaveLength(1 + MAX_LIVE_TERMINALS);
+  for (const one of spawned.slice(1)) one.exit(0);
   for (const id of mine) { await host.close(id); await host.remove(id).catch(() => {}); }
 });
 
