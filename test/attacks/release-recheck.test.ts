@@ -7,8 +7,8 @@
  * hostile test.
  */
 import { readFileSync, writeFileSync } from "node:fs";
-import { afterEach, describe, expect, test } from "vitest";
-import { releaseFixture, sealedCheck, reportOf, RELEASE_NOW, EVIDENCE, type ReleaseFixture } from "../release-fixture.js";
+import { afterAll, afterEach, describe, expect, test } from "vitest";
+import { keepFixture, releaseFixture, sealedCheck, reportOf, RELEASE_NOW, EVIDENCE, type ReleaseFixture } from "../release-fixture.js";
 import { proveCarry } from "../../src/release-carry.js";
 import { requiredSet, coverageOf } from "../../src/release-recheck.js";
 import { verificationEvidence } from "../../src/verification-evidence.js";
@@ -22,7 +22,23 @@ const LATER = new Date(RELEASE_NOW.getTime() + 60_000);
 const UNITS = ["src/browser/app.test.ts", "src/index.test.ts", "test/attacks/fence.test.ts"];
 const allPass = () => reportOf(UNITS.map(file => ({ file })));
 /** A release whose full check A failed `answer` in src/index.test.ts, and a carried test-only commit B. */
-async function failedThenCarried(change: Record<string, string> = { "docs/guide.md": "# Guide\nfixed\n" }) {
+async function failedThenCarried(change?: Record<string, string>) {
+  if (change !== undefined) return carriedFrom(change);
+  // The default one is the same for every test that asks for it, and its carry really installs and builds both
+  // commits: made once, and each test gets its own byte-identical copy at the same path (keepFixture).
+  if (kept === null) {
+    const made = await carriedFrom({ "docs/guide.md": "# Guide\nfixed\n" });
+    fixture = null;
+    kept = { ...made, fixture: keepFixture(made.f) };
+  }
+  const f = (fixture = kept.fixture.use());
+  expect(kept.a.coverage).toBe("full");
+  expect(f.git("rev-parse", "HEAD")).toBe(kept.to);
+  // The copy's evidence is whole: A's receipt verifies before the test does anything to it.
+  expect(verificationEvidence(f.store, EVIDENCE(f), kept.a.runId).ok).toBe(true);
+  return { f, a: kept.a, to: kept.to, task: kept.task };
+}
+async function carriedFrom(change: Record<string, string>) {
   const f = (fixture = releaseFixture());
   const a = sealedCheck(f, f.taskId, f.approved, () => reportOf(UNITS.map(file => file === "src/index.test.ts" ? { file, failed: ["answer"] } : { file })));
   expect(a.coverage).toBe("full");
@@ -31,6 +47,8 @@ async function failedThenCarried(change: Record<string, string> = { "docs/guide.
   if (!carried.ok) throw new Error(carried.message);
   return { f, a, to, task: carried.taskId };
 }
+let kept: (Awaited<ReturnType<typeof carriedFrom>> & { fixture: ReturnType<typeof keepFixture> }) | null = null;
+afterAll(() => { kept?.fixture.dispose(); });
 /** The targeted report that runs exactly the plan and passes it (each required identity passes). */
 const passingPlan = (plan: { units: string[]; sanity: string[]; required: string[] } | null, extra: Partial<Record<string, UnitOutcomeExtra>> = {}): Omit<CheckReport, "nonce" | "mode" | "planDigest"> => {
   const files = [...new Set([...(plan?.units ?? []), ...(plan?.sanity ?? [])])];

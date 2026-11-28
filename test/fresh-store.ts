@@ -10,20 +10,24 @@ import type { Database, openStore as OpenStore } from "../src/store.js";
  * builds a fresh database once, with the real `openStore`, and later fresh
  * opens start from that result:
  *
- *  - a new path gets a byte copy of the first fresh file;
+ *  - a new path gets a byte copy of the first fresh file (a laptop's, made with `createdBy: "laptop"`, of the first
+ *    fresh laptop file: that fact is written at creation, so the two kinds keep a template each);
  *  - `:memory:` gets a new in-memory connection replaying the first fresh
  *    memory store's exact DDL (in creation order) and rows, so it still has
  *    no database file.
  *
  * The real `openStore` then opens every copy (preflight, version check,
- * pragmas, WAL). Existing files, older-schema fixtures and injected
- * connections never take a copy, so migrations stay exercised. */
+ * pragmas, WAL). Existing files, older-schema fixtures, injected
+ * connections and opens under the migration seam never take a copy, so
+ * migrations stay exercised. */
 export function freshStoreOpener(real: typeof OpenStore, dir: string): typeof OpenStore {
-  let template: string | null = null;
+  const templates = new Map<string, string>();
   let memory: string | null = null;
   return (file, options = {}) => {
-    // A database made with a creator's fact, or under the migration seam, is never a template copy.
-    if (options.connect !== undefined || options.createdBy !== undefined || options.migrationStep !== undefined) return real(file, options);
+    // A database under the migration seam or an injected connection is never a template copy; neither is an in-memory
+    // one made with a creator's fact.
+    if (options.connect !== undefined || options.migrationStep !== undefined) return real(file, options);
+    if (file === ":memory:" && options.createdBy !== undefined) return real(file, options);
     if (file === ":memory:") {
       if (memory === null) {
         const store = real(file, options);
@@ -38,9 +42,12 @@ export function freshStoreOpener(real: typeof OpenStore, dir: string): typeof Op
       } });
     }
     if (existsSync(file) || existsSync(`${file}-wal`) || existsSync(`${file}-journal`)) return real(file, options);
-    if (template === null) {
-      const built = join(dir, "fresh-template.db");
-      real(built).close();
+    const kind = options.createdBy ?? "plain";
+    let template = templates.get(kind);
+    if (template === undefined) {
+      const built = join(dir, `fresh-template-${kind}.db`);
+      real(built, options.createdBy === undefined ? {} : { createdBy: options.createdBy }).close();
+      templates.set(kind, built);
       template = built;
     }
     // The directory is 0700 from birth, exactly as `openStore` makes it.

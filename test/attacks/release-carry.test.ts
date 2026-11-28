@@ -9,8 +9,8 @@ import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { deflateSync } from "node:zlib";
-import { afterEach, describe, expect, test } from "vitest";
-import { releaseFixture, builtRun, countingRunner, RELEASE_NOW, VERSION, type ReleaseFixture } from "../release-fixture.js";
+import { afterAll, afterEach, describe, expect, test } from "vitest";
+import { keepFixture, releaseFixture, builtRun, countingRunner, RELEASE_NOW, VERSION, type ReleaseFixture } from "../release-fixture.js";
 import { proveCarry, preflightCarry, carriedTaskId, processesInside, setUnsandboxedCarry, type WriterScanIO } from "../../src/release-carry.js";
 import { UNSANDBOXED_CARRY_ACTION, carriesUnsandboxed } from "../../src/release-authority.js";
 import { addApprover, approve, liveReleaseOf, propose, releaseTermsSentence } from "../../src/scope.js";
@@ -32,6 +32,28 @@ afterEach(() => { fixture?.close(); fixture = null; });
 const open = (options: Parameters<typeof releaseFixture>[0] = {}) => (fixture = releaseFixture(options));
 const LATER = new Date(RELEASE_NOW.getTime() + 60_000);
 const testOnly = { "src/more.test.ts": "test('answer', () => {});\ntest('more', () => {});\n" };
+/**
+ * A default release with the test-only commit carried, as `open()`, `f.commit(testOnly)` and `proveCarry` make it (a real
+ * install and build of both commits): made once, and each test that starts there gets its own byte-identical copy at
+ * the same path (keepFixture). The road itself is still proven in its own tests below.
+ */
+async function carriedTestOnly() {
+  if (keptCarry === null) {
+    const f = open();
+    const to = f.commit(testOnly);
+    const carried = await proveCarry(f.store, { authority: f.authority().id, to, now: LATER });
+    if (!carried.ok) throw new Error(carried.message);
+    fixture = null;
+    keptCarry = { to, carried, fixture: keepFixture(f) };
+  }
+  const f = (fixture = keptCarry.fixture.use());
+  // The copy is the carried release: its tip is the carried commit, and the carried task stands.
+  expect(f.git("rev-parse", "HEAD")).toBe(keptCarry.to);
+  expect(liveReleaseOf(f.store, keptCarry.carried.taskId, "dispatch", LATER)).toMatchObject({ applies: true, ok: true });
+  return { f, to: keptCarry.to, carried: keptCarry.carried };
+}
+let keptCarry: { to: string; carried: Extract<Awaited<ReturnType<typeof proveCarry>>, { ok: true }>; fixture: ReturnType<typeof keepFixture> } | null = null;
+afterAll(() => { keptCarry?.fixture.dispose(); });
 /** The deploy gates' answer for a task's build: the release rule, or a later step (which means the release passed). */
 const gates = (f: ReleaseFixture, taskId: string, head: string) => {
   const run = builtRun(f.store, taskId, head);
@@ -176,10 +198,7 @@ describe("attack 5: a carried seal no carry made never stands", () => {
   });
 
   test.each(["task", "digest", "candidate", "generation"] as const)("a carry row that doesn't match the %s stands nowhere: dispatch, deploymentGate, deploymentCandidate", async field => {
-    const f = open();
-    const to = f.commit(testOnly);
-    const carried = await proveCarry(f.store, { authority: f.authority().id, to, now: LATER });
-    if (!carried.ok) throw new Error(carried.message);
+    const { f, to, carried } = await carriedTestOnly();
     const task = carried.taskId, db = f.store.handle;
     if (field === "task") db.prepare("UPDATE release_carry SET task_id = 'someone-else'").run();
     if (field === "digest") db.prepare("UPDATE release_carry SET scope_digest = 'other'").run();
@@ -197,9 +216,7 @@ describe("attack 5: a carried seal no carry made never stands", () => {
 
 describe("attack 6: history that isn't what was approved", () => {
   test("a force-push with the same tree refuses: it doesn't follow the release's commit", async () => {
-    const f = open();
-    const b = f.commit(testOnly);
-    expect((await proveCarry(f.store, { authority: f.authority().id, to: b, now: LATER })).ok).toBe(true);
+    const { f } = await carriedTestOnly();
     f.git("reset", "-q", "--hard", f.approved);
     f.git("commit", "-q", "--allow-empty", "-m", "same tree, other history");
     const c = f.commit(testOnly, "again");
@@ -287,18 +304,14 @@ describe("attack 8: the live-release predicate at every deploy entry", () => {
   });
 
   test("a task that isn't the tip, and a superseded generation, refuse", async () => {
-    const f = open();
-    const to = f.commit(testOnly);
-    expect((await proveCarry(f.store, { authority: f.authority().id, to, now: LATER })).ok).toBe(true);
+    const { f } = await carriedTestOnly();
     // The anchor is no longer the tip.
     expect(liveReleaseOf(f.store, f.taskId, "deploy", LATER)).toMatchObject({ ok: false, why: "this is not the release's current commit" });
     expect(gates(f, f.taskId, f.approved).gate).toContain("not the release's current commit");
   }, 120_000);
 
   test("a cancelled anchor stops the commit carried from it, and stops the next carry", async () => {
-    const f = open();
-    const carried = await proveCarry(f.store, { authority: f.authority().id, to: f.commit(testOnly), now: LATER });
-    if (!carried.ok) throw new Error(carried.message);
+    const { f, carried } = await carriedTestOnly();
     expect(liveReleaseOf(f.store, carried.taskId, "dispatch", LATER)).toMatchObject({ applies: true, ok: true });
     // The task a person approved is cancelled: the carried tip has nothing left to stand on.
     expect(f.store.setTaskState(f.taskId, "cancelled", LATER)).toEqual({ ok: true });
@@ -373,10 +386,7 @@ describe("attack 12: an idempotent retry", () => {
 
 describe("attack 13: a new generation leaves the old one without standing", () => {
   test("the old anchor and its carries stop standing once a person approves the release again", async () => {
-    const f = open();
-    const b = f.commit(testOnly);
-    const carried = await proveCarry(f.store, { authority: f.authority().id, to: b, now: LATER });
-    if (!carried.ok) throw new Error(carried.message);
+    const { f, carried } = await carriedTestOnly();
     // A production change: filed for a person, who approves it — a new generation.
     const c = f.commit({ "src/index.js": "export const answer = 7;\n" });
     const task = carriedTaskId(VERSION, c);
