@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { parseBuildFindings } from "../reviewer.js";
 import { TEXT_LIMITS } from "../text-limits.js";
 import { toModelSchema } from "./contract.js";
-import { assertContract, type SampleVerdict } from "./contract-test.js";
+import { assertContract, type SampleVerdict } from "../../test/contract-test.js";
 import { buildFindingsSchema, FINDINGS_MAX, FINDINGS_MODEL_SCHEMA, readBuildFindings } from "./review-findings.js";
 
 type Sample = { name: string; payload: unknown; paths?: string[] };

@@ -12,7 +12,7 @@ import { openStore, type Store } from "../store.js";
 import { addApprover } from "../scope.js";
 import { TEXT_LIMITS } from "../text-limits.js";
 import { parseContract, toModelSchema } from "./contract.js";
-import { assertContract, type SampleVerdict } from "./contract-test.js";
+import { assertContract, type SampleVerdict } from "../../test/contract-test.js";
 import {
   FLOW_ALIASES, FLOW_STAGE_KINDS, FLOW_TRIGGER_KINDS, flowDefinitionSchema, flowFileJsonSchema, flowFileSchema, flowStepsSchema, leadTriggerSchema,
   savedFlowDefinitionSchema, triggerConfigSchema, triggerInputSchema,

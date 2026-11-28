@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { assertContract, type SampleVerdict } from "./contract-test.js";
+import { assertContract, type SampleVerdict } from "../../test/contract-test.js";
 import {
   desktopUpdateJournalSchema, readDesktopRecoveryView, readDesktopUpdateJournal, readRuntimeUpdateJournal, runtimeUpdateJournalSchema,
   stagedStartedAt, supervisorPidsOf, updateRequestIs, updaterStartingOf, type JournalRead,

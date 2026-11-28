@@ -6,7 +6,7 @@
  * builds each get their own. (The macOS proof that a fenced shell can't read
  * the secrets by file, descriptor or process listing is in agent-fence.slow.test.ts.)
  */
-import { allowWhereUnfenced } from "./unfenced-test-support.js";
+import { allowWhereUnfenced } from "../test/unfenced-test-support.js";
 import { describe, test, expect, beforeEach, afterEach, vi } from "vitest";
 import { createHash } from "node:crypto";
 import { createServer, type Server } from "node:http";

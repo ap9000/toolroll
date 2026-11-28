@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { assertContract, type SampleVerdict } from "./contract-test.js";
+import { assertContract, type SampleVerdict } from "../../test/contract-test.js";
 import type { ContractResult } from "./contract.js";
 import { askOf, parseTelegramUpdate, pickOf, readTelegramButtonData, telegramButton, telegramCallbackButtonSchema, telegramUpdateSchema } from "./telegram-callback.js";
 import { TEXT_LIMITS } from "../text-limits.js";

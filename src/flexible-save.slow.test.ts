@@ -15,7 +15,7 @@ import { flexibleShipsOf, flexibleShipTerms, mergeArmedFlexible, reconcileFlexib
 import { canonicalJson } from "./canonical-json.js";
 import { enableFlexible, proposedFlexibleTerms } from "./flexible.js";
 import { addApprover } from "./scope.js";
-import { allowWhereUnfenced } from "./unfenced-test-support.js";
+import { allowWhereUnfenced } from "../test/unfenced-test-support.js";
 import { savePublishing } from "./pull-request-flow.js";
 import { register } from "./runner.js";
 import type { Store } from "./store.js";
