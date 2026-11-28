@@ -5,7 +5,7 @@
  * notification wait, then every process stopped and the copy gone.
  */
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { describe, expect, test } from "vitest";
@@ -111,6 +111,29 @@ describe("the rehearsal fails closed", () => {
 });
 
 describe.skipIf(!REAL_MAC)("deploy check on this Mac (sandbox-exec)", () => {
+  test("a checkout inside a secret folder (the plane's release worktrees live under ~/.config) is still readable, its siblings are not", () => {
+    const home = realpathSync(mkdtempSync(join(tmpdir(), "so-fence-home-")));
+    const checkout = join(home, ".config", "standing-orders", "worktrees", "candidate");
+    mkdirSync(join(checkout, "dist"), { recursive: true });
+    writeFileSync(join(checkout, "dist", "store.js"), "export const ok = 1;\n");
+    writeFileSync(join(home, ".config", "standing-orders", "orders.db"), "secret");
+    // Its packages are links into the plane's shared dependency cache, also under ~/.config.
+    const cached = join(home, ".config", "standing-orders", "deps", "h1", "node_modules", "pkg");
+    mkdirSync(cached, { recursive: true });
+    writeFileSync(join(cached, "index.js"), "module.exports = 1;\n");
+    mkdirSync(join(checkout, "node_modules"));
+    symlinkSync(cached, join(checkout, "node_modules", "pkg"));
+    const box = join(home, "box");
+    mkdirSync(box);
+    const profile = join(box, "fence.sb");
+    writeFileSync(profile, fenceProfile({ root: box, home, checkout }));
+    // Node resolves a module by its metadata first (stat, realpath), then reads it: both must pass, as for any import.
+    const read = (file: string) => spawnSync("/usr/bin/sandbox-exec", ["-f", profile, process.execPath, "-e", `require("node:fs").realpathSync(${JSON.stringify(file)}); require("node:fs").readFileSync(${JSON.stringify(file)})`], { encoding: "utf8" });
+    expect(read(join(checkout, "dist", "store.js")).status).toBe(0);
+    expect(read(join(checkout, "node_modules", "pkg", "index.js")).status).toBe(0);
+    expect(read(join(home, ".config", "standing-orders", "orders.db")).status).not.toBe(0);
+  });
+
   test("the fence refuses the network, other loopback ports, reads and writes outside; its own port and folder work", async () => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), "so-fence-real-")));
     const inside = join(root, "box");
