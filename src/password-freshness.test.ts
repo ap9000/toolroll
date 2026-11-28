@@ -494,8 +494,8 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/control-setup.ts#<module>": 2,
     "src/control-setup.ts#approveSetup@2>store.transact(_)@1": 1,
     "src/desktop-host.ts#<module>": 2,
-    "src/desktop-host.ts#desktopMain@14": 2,
-    "src/desktop-host.ts#pairDesktopLogin@10": 3,
+    "src/desktop-host.ts#desktopMain@9": 2,
+    "src/desktop-host.ts#pairDesktopLogin@8": 3,
     "src/evals.ts#<module>": 2,
     "src/evals.ts#abandonEvalCampaign@36>store.transact(_)@1": 1,
     "src/evals.ts#admitEvalCampaign@11>store.transact(_)@1": 1,
@@ -912,8 +912,8 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/task-outcome-cli.ts#runTaskMergeCommand@2": 1,
   },
   "pairDesktopLogin": {
-    "src/desktop-host.ts#desktopMain@14": 1,
-    "src/desktop-host.ts#pairDesktopLogin@10": 1,
+    "src/desktop-host.ts#desktopMain@9": 1,
+    "src/desktop-host.ts#pairDesktopLogin@8": 1,
   },
   "passwordAt": {
     "src/scope.ts#<module>": 1,

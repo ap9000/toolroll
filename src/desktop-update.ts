@@ -7,7 +7,7 @@ import { savedLoginFile } from "./login-secrets.js";
 import type { DatabaseSync } from "node:sqlite";
 import { createRequire } from "node:module";
 import { bundleHash, readDesktopBundle, verifyDesktopUpdateBundles, type DesktopBundle } from "./desktop-bundle.js";
-import { readDesktopConfig, desktopServiceCommand, desktopServiceDefinition, verifyDesktopLiveness, type DesktopConfig } from "./desktop-host.js";
+import { readDesktopConfig, desktopServiceCommand, desktopServiceDefinition, verifyDesktopLiveness, type DesktopConfig } from "./desktop-config.js";
 import { daemonStatus } from "./daemon.js";
 import { run } from "./exec.js";
 import { readSchemaVersion, SCHEMA_VERSION, Store } from "./store.js";
