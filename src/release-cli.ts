@@ -6,6 +6,7 @@
  * UUID-shaped value given with release options is refused rather than guessed at.
  */
 
+import { spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -13,7 +14,7 @@ import { createRequire } from "node:module";
 // Loaded on first use, like the store: a static import prints Node's SQLite warning before the CLI can quiet it.
 const sqlite = (): typeof import("node:sqlite") => createRequire(import.meta.url)("node:sqlite") as typeof import("node:sqlite");
 import { checkedEnvelopeJson } from "./contracts/cli.js";
-import { RELEASE_LIMITS, runRelease, type ReleaseAdapters, type ReleaseOutcome } from "./release.js";
+import { RELEASE_LIMITS, RELEASE_STEPS, runRelease, type ReleaseAdapters, type ReleaseOutcome } from "./release.js";
 import { exec, prepareRelease, processes, readMainVersion, recordedReleaseRepo, releaseAdapters, releaseTools } from "./release-adapters.js";
 import { mainRunKey, releaseBranchFor } from "./release-main.js";
 import { journals, releaseGate, type GateReleaseWorld } from "./release-gate.js";
@@ -291,6 +292,7 @@ export async function runReleaseCommand(args: readonly string[], write: (line: s
   // One command: wait out another run of this release, settle what a stopped deployment left, then go on from the journal.
   const taken = await takeReleaseRun(stateDir, lockKey, say, deps.runLock);
   if (!taken.ok) return refuse("running", `Another release of ${version ?? branch} is still running on ${taken.holder.host} (process ${taken.holder.pid}). Nothing was changed.`, 3);
+  let next: string | null = null;
   try {
     const world = deps.settle ?? (deps.adapters === undefined ? { rescue: installedRescueWorld(checkout), gate: installedGateWorld() } : null);
     if (world !== null) {
@@ -299,8 +301,14 @@ export async function runReleaseCommand(args: readonly string[], write: (line: s
     }
     const outcome = await runRelease({ branch: version === undefined ? branch : releaseBranchFor(version), checkout, stateDir, limits, fresh: bare.has("--new"), noCarry: bare.has("--no-carry"),
       ...(version === undefined ? {} : { version, full: bare.has("--full") }) }, adapters);
-    return report(outcome, write, json, lines);
+    if (deps.adapters === undefined) next = deployedBuildToContinue(outcome, deps.database ?? databasePath(process.env, homedir()));
+    if (next === null) return report(outcome, write, json, lines);
   } finally { taken.release(); }
+  // The run's lock is free again: the deployed build takes the release over from its journal, with the same words
+  // (never --new: that would set the journal aside).
+  const bin = next as string;
+  if (!json) write(`  This build (database schema ${SCHEMA_VERSION}) can't open the database the deploy upgraded; the deployed build goes on: ${bin}`);
+  return continueWith(bin, args.filter(arg => arg !== "--new"), deps.cwd ?? process.cwd());
 }
 
 function report(outcome: ReleaseOutcome, write: (line: string) => void, json: boolean, lines: readonly string[]): number {
@@ -607,3 +615,33 @@ async function runPrepareCommand(version: string, flags: { repo: string; notes: 
   return answer(true, { version, pullRequest: made.pr, branch: made.branch, commit: made.commit },
     `Opened pull request #${made.pr} (${made.branch}): the version and changelog for ${version}. Merge it like any pull request once its checks pass, then run \`toolroll release ${version}\`.`, 0);
 }
+
+// Last in the file on purpose: the password-freshness pins count this module's functions by position.
+/**
+ * The deployed build that goes on with a release, or null. A release run by the installed build deploys a newer one,
+ * whose first start upgrades the database; after the CLI names move to it, this build can no longer open that
+ * database for the steps that follow (merge, tag, publish). The deployed build — its bin.js, where `toolroll` now
+ * points — picks the journal up where this one stopped. Only past the link step, only when the database is newer than
+ * this build, only when that build is there.
+ */
+export function deployedBuildToContinue(outcome: ReleaseOutcome, database: string): string | null {
+  const runtime = outcome.journal?.deploy?.runtime;
+  if (outcome.ok || runtime === undefined || outcome.step === "preflight" || RELEASE_STEPS.indexOf(outcome.step) <= RELEASE_STEPS.indexOf("link")) return null;
+  const bin = join(runtime, "bin.js");
+  if (!existsSync(bin) || !existsSync(database)) return null;
+  try {
+    const db = new (sqlite().DatabaseSync)(database, { readOnly: true }) as unknown as Database;
+    // Read raw: the store's own reader refuses a newer build's database outright, and "newer" is the answer wanted here.
+    try {
+      const rows = db.prepare("SELECT typeof(version) AS kind, version FROM schema_version").all() as { kind: unknown; version: unknown }[];
+      return rows.length === 1 && rows[0]!.kind === "integer" && Math.abs(Number(rows[0]!.version)) > SCHEMA_VERSION ? bin : null;
+    } finally { db.close(); }
+  } catch { return null; }
+}
+
+/** The deployed build's `toolroll release`, in this terminal: its output is the release's, its exit code this one's. */
+const continueWith = (bin: string, args: readonly string[], cwd: string): Promise<number> => new Promise(done => {
+  const child = spawn(process.execPath, [bin, "release", ...args], { cwd, stdio: "inherit", env: process.env });
+  child.on("error", () => done(3));
+  child.on("exit", code => done(code ?? 3));
+});
