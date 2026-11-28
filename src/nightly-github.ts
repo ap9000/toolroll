@@ -916,7 +916,7 @@ export async function refreshNightlyForDeploy(store: Store, input: { runId: numb
   const at = input.now();
   try {
     const gh = input.gh ?? await (async () => {
-      const [{ exec, githubReads }, { releaseTools }] = await Promise.all([import("./release-adapters.js"), import("./release-git.js")]);
+      const [{ exec, githubReads }, { releaseTools }] = await Promise.all([import("./github-read.js"), import("./release-git.js")]);
       return githubReads(exec, releaseTools().gh);
     })();
     const deps = { ...mainHistoryOf(store, repo, at), gh, now: input.now };
