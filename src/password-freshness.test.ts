@@ -721,7 +721,7 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     // `toolroll password reset`: the new hash for an account that already signs in with a password (eight pw).
     "src/store.ts#resetAccountPassword@1220": 1,
     "src/store.ts#resetAccountPassword@1220>store.transact(_)@1": 1,
-    "src/toolroll-update.ts#systemdLaptopService@106>recorded@3": 1,
+    "src/toolroll-update.ts#systemdLaptopService@117>recorded@3": 1,
   },
   "credential_hash": {
     "src/export.ts#<module>": 2,
@@ -745,7 +745,7 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/store.ts#resetAccountPassword@1220>store.transact(_)@1": 1,
     "src/server/login-help.ts#anyPasswordSet@4": 1,
     // Easy-start D: the Linux update reads a runner's stored hash to authenticate its process record (never a password).
-    "src/toolroll-update.ts#systemdLaptopService@106>recorded@3": 2,
+    "src/toolroll-update.ts#systemdLaptopService@117>recorded@3": 2,
   },
   "fresh": {
     "src/acp-check.ts#settleChecks@2": 4,
