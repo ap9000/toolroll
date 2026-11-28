@@ -477,12 +477,6 @@ ${connectionHtml(asked, connection, task)}${command === null ? "" : html`<p>On t
     return sendScreen(response, 200, screen("Monitoring", settingsSubPage("system", "Monitoring", html`${(monitoringHtml(view, { said: url.searchParams.get("said"), problem: url.searchParams.get("problem") }))}`),
       { chrome: chromeFor(project, "settings") }));
   }
-  /** The console runs as the service: the `toolroll` command on PATH running another build is drift, said with its
-   * fix. Only for installs `toolroll update` switches. */
-  function runtimeDriftHere(current: string, method: { kind: string }): string | null {
-    if (["npx", "source", "desktop"].includes(method.kind)) return null;
-    try { return consoleDriftWords({ version: current, dist: options.updates?.dist ?? currentRuntime(current).dist }, (options.updates?.command ?? commandRuntime)()); } catch { return null; }
-  }
   // Settings → Updates: the installed version, three ways to update, the update's steps live, then What's new. An instance operator's page.
   async function updatesPage(ctx: HandlerContext): Promise<void> {
     const { url, response, project } = ctx;
@@ -3082,7 +3076,7 @@ ${postForm("/settings/chat-approval/save", html`\
   /** What General's sections read, none of it from the request. */
   const generalImpls = generalSections({
     updatesVersion: name => settingsUpdates(name, "")?.current ?? null,
-    runtimeDrift: () => runtimeDriftHere(options.updates?.current ?? PACKAGE_VERSION, options.updates?.method ?? installMethod()),
+    runtimeDrift: runtimeDriftNow,
     packageVersion: PACKAGE_VERSION,
     firstResult: now => { const at = store.firstSuccessAt(now), since = store.installationStartedAt(); return at === null || since === null ? null : firstResultWords(since, at); },
     passwordless: () => sessionStandsIn(store),
@@ -3435,6 +3429,14 @@ ${postForm("/settings/chat-approval/save", html`\
     }
     const title = chosen ? `Skills for ${projectName(chosen)}` : "Skills";
     return sendScreen(response,status,screen('Skills',settingsSubPage("agents", title, html`${url.searchParams.get('saved')==='1'?html`<p role="status">Saved.</p>`:''}${selector}${globalContent}${content}`),{chrome:chromeFor(chosen||project,'settings'),functional:{script:skillsScript()}}));
+  }
+  // Last in this function on purpose: the password-freshness pins count the functions above by position.
+  /** The console runs as the service: the `toolroll` command on PATH running another build is drift, said with its
+   * fix. Only for installs `toolroll update` switches. */
+  function runtimeDriftNow(): string | null { return runtimeDriftHere(options.updates?.current ?? PACKAGE_VERSION, options.updates?.method ?? installMethod()); }
+  function runtimeDriftHere(current: string, method: { kind: string }): string | null {
+    if (["npx", "source", "desktop"].includes(method.kind)) return null;
+    try { return consoleDriftWords({ version: current, dist: options.updates?.dist ?? currentRuntime(current).dist }, (options.updates?.command ?? commandRuntime)()); } catch { return null; }
   }
   return { registrations, modelsView };
 }

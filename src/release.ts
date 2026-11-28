@@ -205,18 +205,6 @@ export type GateState = {
 /** `versions`: the Toolroll version each runtime folder holds, where its package.json says (absent from older adapters). */
 export type Installed = { services: string[]; clis: { name: string; runtime: string | null }[]; versions?: Record<string, string | null> };
 
-/** The preflight's stop when the service and the CLI names don't run one build: which runs what, which is newer, and
- * the one command that brings them together. */
-export function mixedRuntimeWords(installed: Installed): string {
-  const version = (dist: string | null) => dist === null ? null : installed.versions?.[dist] ?? null;
-  const named = (label: string, dist: string | null) => `${label} ${dist ?? "not linked"}${version(dist) === null ? "" : ` (${version(dist)})`}`;
-  const list = [...installed.services.map(one => named("service", one)), ...installed.clis.map(one => named(one.name, one.runtime))].join("; ");
-  const service = installed.services.map(version).find(one => one !== null) ?? null;
-  const cli = installed.clis.map(one => version(one.runtime)).find(one => one !== null) ?? null;
-  const newer = service !== null && cli !== null && isNewer(cli, service) ? ` \`toolroll\` is ${cli}, newer than the ${service} your service runs.` : "";
-  const fix = installed.services.length === 0 ? " Update them to one verified build first." : " Run `toolroll update --yes` to bring them to one verified build, then release again.";
-  return `The console, worker and CLI names don't run one build (${list}).${newer}${fix}`;
-}
 /** A CLI name's link on PATH and where it pointed before the release moved it (release-links.ts). */
 export type SavedLink = { name: string; path: string; before: string | null; foreign?: true };
 /** A deployment that stopped and couldn't recover. `gate`: the update pause it left, when its journal is before the swap. */
@@ -1968,3 +1956,17 @@ export function workflowIs(path: string | null | undefined, file: string): boole
 const RELEASE_WORDS = new Set(["status", "nightly", "carry", "revoke", "ask-every-commit", "unsandboxed-carry", "auto-approve", "publish-ok", "approve"]);
 /** How a person names this branch to `toolroll release` again. */
 export function releaseBranchArg(branch: string): string { return RELEASE_WORDS.has(branch) ? `--branch ${branch}` : branch; }
+
+// Last in the file on purpose: the password-freshness pins count this module's functions by position.
+/** The preflight's stop when the service and the CLI names don't run one build: which runs what, which is newer, and
+ * the one command that brings them together. */
+export function mixedRuntimeWords(installed: Installed): string {
+  const version = (dist: string | null) => dist === null ? null : installed.versions?.[dist] ?? null;
+  const named = (label: string, dist: string | null) => `${label} ${dist ?? "not linked"}${version(dist) === null ? "" : ` (${version(dist)})`}`;
+  const list = [...installed.services.map(one => named("service", one)), ...installed.clis.map(one => named(one.name, one.runtime))].join("; ");
+  const service = installed.services.map(version).find(one => one !== null) ?? null;
+  const cli = installed.clis.map(one => version(one.runtime)).find(one => one !== null) ?? null;
+  const newer = service !== null && cli !== null && isNewer(cli, service) ? ` \`toolroll\` is ${cli}, newer than the ${service} your service runs.` : "";
+  const fix = installed.services.length === 0 ? " Update them to one verified build first." : " Run `toolroll update --yes` to bring them to one verified build, then release again.";
+  return `The console, worker and CLI names don't run one build (${list}).${newer}${fix}`;
+}
