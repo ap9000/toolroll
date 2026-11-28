@@ -20,7 +20,7 @@ import { checkScope, effectiveRoutes } from "./model-choices.js";
 import { seenModel, seenModels } from "./model-catalog.js";
 import { exactModelId, legOf, routeFromJson, type PhaseRoute } from "./phase-routing.js";
 import {
-  endRuleByDoor, endRuleByPlane, endTrialByDoor, insertEarnedRule, insertTrial, keepPausedRule, liveEarnedRules, liveTrialFor, modelsGenerationOf, proveRuleDoor, recordNotNow,
+  endRuleByDoor, endRuleByPlane, endTrialByDoor, insertEarnedRule, insertTrial, keepPausedRule, liveEarnedRules, modelsGenerationOf, proveRuleDoor, recordNotNow,
   ruleHoldOf, trialOrdinalOf, trialPlaceLive, trialPlacesOf, writeSuggestModels, type RuleAct, type RuleDoor, type RuleRefusalReason,
 } from "./route-store.js";
 import { BUILT_IN, type Store } from "./store.js";
@@ -785,8 +785,3 @@ function trialEvidenceWords(store: Store, selection: { rule: number; reservation
   return `Trying a cheaper model: ${name}, ${which}. A person approves each trial task; you can pick another model before approving.${state}`;
 }
 
-/** The project's live trial for a size, as Settings reads it (null when none). */
-export function liveTrialOf(store: Store, repo: string, size: "small" | "medium"): RuleRow | null {
-  const live = liveTrialFor(store, repo, size);
-  return live === null ? null : ruleById(store, live.id);
-}

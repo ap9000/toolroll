@@ -68,16 +68,12 @@ import type { QualityMode } from "./quality.js";
 import type { AuthMode } from "./keys.js";
 import type { ProviderId } from "./provider.js";
 import {
-  NO_READINESS,
   exactModelId,
   legOf,
-  projectRoute,
   routeDigestOf,
   routeFromJson,
   routeJsonProblem,
-  routeWords,
   type PhaseRoute,
-  type ReadinessLookup,
   type RiskLevel,
 } from "./phase-routing.js";
 
@@ -1919,26 +1915,6 @@ export function scopeAuthorityOf(scope: Scope, env: ScopeAuthorityEnv = {}): Sco
     if (chain !== null && chain[0]!.authMode !== authMode) return { ok: false, reason: "auth-mode", problem: "the agent's sign-in changed since this was filed — save the scope again" };
   }
   return { ok: true, profile, route, digest, authMode, ...(chain === null ? {} : { chain }) };
-}
-
-/** The rubric's approval-card lines (v39): one per criterion, the id in
- * front (the exact string a proof must answer by) and its required
- * evidence kinds after it — `how` is deliberately absent here, the same way
- * it is absent from the digest: it is guidance, never a signed term. */
-export function acceptanceWords(criteria: readonly AcceptanceCriterion[]): string[] {
-  if (criteria.length === 0) return [];
-  return [
-    `  done when    ${criteria[0]!.id}: ${criteria[0]!.statement} [shown by: ${criteria[0]!.evidence.join(", ")}]`,
-    ...criteria.slice(1).map(c => `               ${c.id}: ${c.statement} [shown by: ${c.evidence.join(", ")}]`),
-  ];
-}
-
-/** The route's approval-card lines (v47): the WORKING route the digest
- * bound, projected with whatever readiness the caller can see — the same
- * bytes the task page and chat render. Empty on a scope with no route. */
-export function scopeRouteWords(scope: Pick<Scope, "proposedRouteJson">, readiness: ReadinessLookup = NO_READINESS): string[] {
-  const route = routeFromJson(scope.proposedRouteJson ?? null);
-  return route === null ? [] : routeWords(projectRoute(route, readiness));
 }
 
 /** The approval sheet's release lines (release-once.md): the release in one sentence, then what asks again. */

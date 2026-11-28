@@ -41,9 +41,6 @@ export const ALL_SLOTS: readonly Slot[] = Object.freeze([
 const order = (slot: Slot): number => ALL_SLOTS.findIndex(one => one.phase === slot.phase && one.tier === slot.tier);
 
 export const slotKey = (slot: Slot): string => slot.tier === "routine" ? slot.phase : `${slot.phase}-${slot.tier}`;
-export function slotOf(key: string): Slot | null {
-  return SLOTS.find(one => slotKey(one) === key) ?? null;
-}
 
 /** The role in plain words. */
 export function slotWords(slot: Slot): string {
@@ -69,12 +66,6 @@ export function stateDigest(store: Store, scope: string): string {
     also: store.listPhaseTierAlternates(one).map(row => [row.phase, row.tier, row.provider, row.model]),
   });
   return sha({ scope, installation: rows(INSTALLATION_SCOPE), project: scope === INSTALLATION_SCOPE ? null : rows(scope) });
-}
-
-/** The exact change a preview showed: its target and every set and clear, in slot order. */
-export function changeDigest(scope: string, change: readonly ModelChange[]): string {
-  const ordered = [...change].sort((a, b) => order(a.slot) - order(b.slot));
-  return sha({ scope, change: ordered.map(one => [slotKey(one.slot), one.to === null ? null : [one.to.provider, one.to.model]]) });
 }
 
 export type DiffRow = { slot: Slot; before: Pair | null; after: Pair | null };
@@ -310,12 +301,6 @@ export function checkScope(store: Store, repo: string | null, options: { rules?:
 export function browserWords(problem: string): string {
   const said = problem.split(" — ")[0]!.replace(/`[^`]*`/g, "").replace(/\s+([:;,.])/g, "$1").replace(/\s{2,}/g, " ").trim();
   return said.length === 0 ? "This choice can't run." : `${said.charAt(0).toUpperCase()}${said.slice(1)}${/[.!?]$/.test(said) ? "" : "."}`;
-}
-
-/** The problem alone, or null when tasks can be filed. */
-export function scopeProblem(store: Store, repo: string | null): string | null {
-  const checked = checkScope(store, repo);
-  return checked.kind === "ok" ? null : checked.problem;
 }
 
 const pairWords = (pair: Pair | null): string => pair === null ? "not set" : `${pair.provider} · ${pair.model ?? "its default model"}`;

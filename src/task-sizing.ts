@@ -177,8 +177,6 @@ export function ownerSizer(fetcher: typeof fetch = fetch, keyOf: () => string | 
 export function availableSizer(keyOf: () => string | null = () => readProviderKey("openrouter")): SizerChoice {
   return keyOf() === null ? "claude" : "jev";
 }
-/** What each classifier is called where a person chooses it. */
-export const SIZER_WORDS: Readonly<Record<SizerChoice, string>> = { claude: "Claude Haiku, on your plan", jev: "Jev via OpenRouter, your credit" };
 
 /**
  * Size one task within the budget: the classifier's answer, or — when it
