@@ -25,9 +25,6 @@ export { parsePasskeyWindowMinutes, PASSKEY_WINDOW_OPTIONS };
 export type PhoneService = CompanionService;
 export type StartedPairing = { ok: true; qr: PairingQrPayload; expiresAtMs: number } | { ok: false; error: string };
 
-/** How long a retired phone stays on the list (contract §2.5: tombstones are kept 30 days). */
-export const RETIRED_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
-
 /** How a phone reaches this computer now: the direct listener (its addresses, labelled) and the hosted relay. */
 export function pathStates(service: PhoneService): { direct: DirectPathState; hosted: HostedPathState } {
   const status = service.status();

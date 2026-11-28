@@ -37,8 +37,6 @@ import { attributes, type Html, html, htmlString, joinHtml, postForm, reauth } f
 import { chip, facts } from "./kit.js";
 import { publicationFactsOf,statusActionHref,statusLineHtml } from "./render-tasks.js";
 
-export const RUNS_PAGE = 50;
-
 /**
  * A vscode://file href, or null (arc 6, finding 2): the link exists only
  * when every part is provably tame — an absolute, control-free worktree;

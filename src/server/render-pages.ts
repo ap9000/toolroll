@@ -9,7 +9,7 @@ import { type DispatchDiagnosis } from "../dispatch.js";
 import { type FirstRunStep } from "../first-run.js";
 import { type Gap } from "../gaps.js";
 import { limitsHtml } from "../limits-ui.js";
-import { type Ask,ASK_LABEL,ASKS,START_BUILDER_COMMAND } from "../needs-you.js";
+import { ASK_LABEL,ASKS } from "../needs-you.js";
 import { type parseBaseTreeSnapshot } from "../peek.js";
 import { projectName } from "../project.js";
 import { type CriterionMatrixRow } from "../proof.js";
@@ -39,23 +39,6 @@ export const TASK_STATES: readonly TaskState[] = ["queued", "running", "done", "
  * that might hold typed input never re-renders itself.
  */
 
-
-/** Start a builder: the one command, as text to select (/start-builder, where every "Connect a builder" leads, and
- * the Agents page). `project`: the open project's name, when the viewer may see it; `connected`: whether a builder
- * that may build there is checking in (null: say nothing); `managed`: whether this person can start one themselves
- * (registering a builder takes an instance operator), else who to ask. */
-export function startBuilderHtml(data: { heading: "h1" | "h2"; project: string | null; connected: boolean | null; managed: boolean }): Html {
-  const where = data.project === null ? null : html` to <strong>${data.project}</strong>`;
-  const state = data.connected === null ? null
-    : data.connected ? html`<p>A builder is connected${where}. Approved tasks there start on their own.</p>`
-    : html`<p><strong>No builder is connected</strong>${where}. Tasks wait until one is.</p>`;
-  const title = data.heading === "h1" ? html`<h1 id="builder-heading">Start a builder</h1>` : html`<h2 id="builder-heading">Start a builder</h2>`;
-  return html`<section id="builder" aria-labelledby="builder-heading">${title}<div class="card">${state}<p>On the computer where ${data.project ?? "the project"} lives, open the project's folder in a terminal and run:</p><p><code class="start-builder-command" style="user-select:all">${START_BUILDER_COMMAND}</code></p>${
-    data.managed
-      ? html`<p class="meta">Keep it running. Approved tasks start on their own. The console alone (<code>toolroll serve</code>) doesn't build.</p>`
-      : html`<p class="meta">Starting a builder takes someone who manages this Toolroll. Ask them to run it there; your tasks start on their own once it connects.</p>`
-  }</div></section>`;
-}
 
 /**
  * A build's stage as one of three steps — set up, writing, checking and

@@ -151,11 +151,6 @@ export function changeDocumentOf(id: string): (ChangeDocument & { readonly secti
   return CHANGE_DOCUMENTS.find(one => one.id === id);
 }
 
-/** One section by id, or undefined. */
-export function sectionDeclaration(id: string): SectionDeclaration | undefined {
-  return SETTINGS_SECTIONS.find(one => one.id === id);
-}
-
 /** The area pages this table draws, and their addresses. */
 export const AREA_PATHS: Readonly<Partial<Record<SettingsArea, string>>> = Object.freeze({ general: "/settings/general", computers: "/settings/computers" });
 
