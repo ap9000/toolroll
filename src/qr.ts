@@ -82,35 +82,6 @@ export function encodeQr(data: string | Uint8Array, ecc: QrEcc = "M"): QrCode {
   return { version, size, ecc: level, mask: bestMask, dark: (x, y) => x >= 0 && y >= 0 && x < size && y < size && modules[y]![x]! };
 }
 
-/** The symbol as an SVG document: one path, a 4-module quiet zone, crisp edges. */
-export function qrSvg(code: QrCode, opts: { title?: string; dark?: string; light?: string } = {}): string {
-  const border = 4, dim = code.size + border * 2;
-  let path = "";
-  for (let y = 0; y < code.size; y++) for (let x = 0; x < code.size; x++) {
-    if (code.dark(x, y)) path += `M${x + border},${y + border}h1v1h-1z`;
-  }
-  const title = opts.title === undefined ? "" : `<title>${opts.title.replace(/[<>&"]/g, c => `&#${c.charCodeAt(0)};`)}</title>`;
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${dim} ${dim}" shape-rendering="crispEdges" role="img">${title}` +
-    `<rect width="100%" height="100%" fill="${opts.light ?? "#ffffff"}"/><path d="${path}" fill="${opts.dark ?? "#000000"}"/></svg>`;
-}
-
-/** The symbol for a terminal: two modules per character row (▀ ▄ █ and space), light quiet zone, dark modules drawn
- * as the terminal's background so it scans on light and dark themes when printed inverted. */
-export function qrText(code: QrCode): string {
-  const border = 2, lines: string[] = [];
-  // Inverted: a "dark" module is printed as a space on a light block field, which scans on dark terminals.
-  const on = (x: number, y: number) => !code.dark(x, y);
-  for (let y = -border; y < code.size + border; y += 2) {
-    let line = "";
-    for (let x = -border; x < code.size + border; x++) {
-      const top = on(x, y), bottom = on(x, y + 1);
-      line += top && bottom ? "█" : top ? "▀" : bottom ? "▄" : " ";
-    }
-    lines.push(line);
-  }
-  return lines.join("\n");
-}
-
 function appendBits(out: number[], value: number, length: number): void {
   for (let i = length - 1; i >= 0; i--) out.push((value >>> i) & 1);
 }
