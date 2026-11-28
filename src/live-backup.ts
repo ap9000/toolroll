@@ -21,8 +21,6 @@ import { Worker } from "node:worker_threads";
 import { checkBackupFolder, databaseTag } from "./backup.js";
 import { holdLiveBackup, liveBackupState, recordLiveBackup, releaseLiveBackup, type LiveBackupCopy, type LiveBackupSettings, type Store } from "./store.js";
 
-/** The choices Settings offers, in minutes (0: off is its own choice). */
-export const LIVE_EVERY_MINUTES = [1, 5, 15, 30] as const;
 /** Daily copies are kept this many days besides the newest `keep`. */
 export const LIVE_DAILY_DAYS = 7;
 /** How long one copy may hold the lease. */

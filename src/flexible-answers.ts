@@ -109,8 +109,6 @@ const WORDS: Readonly<Record<FlexibleAnswerReason, string>> = Object.freeze({
 });
 const refuse = (reason: FlexibleAnswerReason, state?: FlexibleAnswerState, message: string = WORDS[reason]): FlexibleAnswerRefusal =>
   state === undefined ? { ok: false, reason, message } : { ok: false, reason, message, state };
-/** What a person sees for an answer whose delivery couldn't be confirmed (plan §6.3). */
-export const FLEXIBLE_ANSWER_UNCERTAIN = WORDS["uncertain"];
 
 /** What a bounded send reports: how many bytes were handed over (null: unknown) and whether all of them were. */
 export type FlexibleSendResult = { written: number | null; complete: boolean };

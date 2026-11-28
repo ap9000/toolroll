@@ -19,7 +19,6 @@ export const STRUCTURED_REPAIR_TIMEOUT_MS = 5 * 60_000;
 /** Native parsing counts UTF-16 code units. A shorter writing target keeps
  * notes concise without imposing a second, stricter transport contract. */
 export const REVIEW_OUTPUT_LIMITS = { comments: 40, criteria: 12, note: TEXT_LIMITS.reviewNote, path: TEXT_LIMITS.reviewPath } as const;
-export const REVIEW_NOTE_CODE_POINTS = Math.floor(REVIEW_OUTPUT_LIMITS.note / 2);
 
 export type StructuredNormalization = {
   text: string;

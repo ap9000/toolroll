@@ -76,13 +76,6 @@ export const REVIEW_CONTEXT_LIMITS = {
   items: 200,
 } as const;
 
-/** Only this compact projection enters prompts. Full bytes remain sealed in
- * the artifact and are materialized under generated, flat scratch names. */
-export function reviewContextFileName(id: string): string {
-  if (!ITEM_ID.test(id)) throw new Error("invalid context item id");
-  return `REVIEW-CONTEXT-${id}.txt`;
-}
-
 export type ContextGapReason =
   | "source-missing"
   | "source-unverified"

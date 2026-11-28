@@ -3,7 +3,6 @@
  * app or permission that does not allow it is skipped silently, and nothing here can fail, delay or change the turn. */
 import type { LeadProgress } from "./lead-progress.js";
 
-export const WARM_EMOJI = "👍";
 /** Telegram and Teams show typing for about five seconds, Discord for ten: refreshed inside the shorter window. */
 export const TYPING_REFRESH_MS = 4_000;
 

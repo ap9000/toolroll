@@ -156,11 +156,6 @@ export function evidenceProblemDetailsOf(input: ResultEvidenceInput): EvidencePr
   return problems;
 }
 
-/** Every evidence problem in plain words, in a stable order. */
-export function evidenceProblemsOf(input: ResultEvidenceInput): string[] {
-  return evidenceProblemDetailsOf(input).map(one => one.words);
-}
-
 /** The counts the shared status reads: how many records are damaged,
  * shortened, or missing. A status is truthful only when it knows these. */
 export type EvidenceHealth = { damaged: number; shortened: number; missing: number };
