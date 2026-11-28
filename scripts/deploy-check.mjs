@@ -23,9 +23,9 @@
  * Exit 0 only when all of that held; anything else names the step. It never touches the live service or database.
  */
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { createServer } from "node:net";
 import { pathToFileURL } from "node:url";
 import { assertIsolated, isolatedEnvironment } from "./isolated-env.mjs";
@@ -39,6 +39,28 @@ export const SECRET_FOLDERS = [".toolroll", ".standing-orders", ".config", ".ssh
 export const SYSTEM_READS = ["/System", "/usr/lib", "/usr/share", "/usr/bin", "/bin", "/usr/sbin", "/sbin", "/private/var/select", "/private/var/db/timezone",
   "/private/var/db/dyld", "/Library/Apple", "/private/etc", "/dev", "/opt/homebrew", "/usr/local"];
 
+/** The node_modules folders the packages linked into `modules` really live in (the plane's shared cache), at most a few. */
+const linkedModuleRoots = modules => {
+  const roots = new Set();
+  let names = [];
+  try { names = readdirSync(modules); } catch { return []; }
+  for (const name of names) {
+    const entries = name.startsWith("@") ? (() => { try { return readdirSync(join(modules, name)).map(one => join(name, one)); } catch { return []; } })() : [name];
+    for (const entry of entries) {
+      let stat;
+      try { stat = lstatSync(join(modules, entry)); } catch { continue; }
+      if (!stat.isSymbolicLink()) continue;
+      const real = realOr(join(modules, entry));
+      if (real === null) continue;
+      let dir = dirname(real);
+      while (basename(dir) !== "node_modules" && dir !== dirname(dir)) dir = dirname(dir);
+      if (basename(dir) === "node_modules" && dir !== modules) roots.add(dir);
+    }
+  }
+  return [...roots];
+};
+/** Every folder above `path`, up to and including the root. */
+const ancestorsOf = path => { const out = []; for (let dir = dirname(path); ; dir = dirname(dir)) { out.push(dir); if (dir === dirname(dir)) return out; } };
 const sbString = value => `"${String(value).replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
 const realOr = path => { try { return realpathSync(path); } catch { return null; } };
 
@@ -53,12 +75,16 @@ const realOr = path => { try { return realpathSync(path); } catch { return null;
 export function fenceProfile({ root, checkout = null, home = homedir(), port = null, build = false, node = process.execPath }) {
   const realRoot = realpathSync(root);
   const reads = [realRoot, ...SYSTEM_READS];
+  const ownCode = [];
   if (checkout !== null) {
     const out = realpathSync(checkout);
     reads.push(out);
+    ownCode.push(out);
     // Dependencies a shared cache links in: readable where they really are.
     const deps = realOr(join(out, "node_modules"));
-    if (deps !== null && deps !== join(out, "node_modules")) reads.push(deps);
+    if (deps !== null && deps !== join(out, "node_modules")) { reads.push(deps); ownCode.push(deps); }
+    // …or package by package (the plane links each one into its shared dependency cache): that cache's node_modules.
+    for (const cache of linkedModuleRoots(join(out, "node_modules"))) { reads.push(cache); ownCode.push(cache); }
   }
   const nodeHome = dirname(dirname(realpathSync(node)));
   reads.push(nodeHome);
@@ -72,6 +98,13 @@ export function fenceProfile({ root, checkout = null, home = homedir(), port = n
     "(deny file-read-data)",
     `(allow file-read-data ${[...new Set(reads)].map(one => `(subpath ${sbString(one)})`).join(" ")} (literal "/"))`,
     `(deny file-read* ${SECRET_FOLDERS.map(one => `(subpath ${sbString(join(home, one))})`).join(" ")})`,
+    // The candidate's own code stays readable even where it sits inside a secret folder (the plane's release worktrees
+    // live under ~/.config): exactly the checkout and its dependency folder, nothing beside them.
+    ...(ownCode.length === 0 ? [] : [
+      `(allow file-read* ${ownCode.map(one => `(subpath ${sbString(one)})`).join(" ")})`,
+      // …and the folders above it by metadata alone (Node's realpath lstats each one): that each exists, never what is in it.
+      `(allow file-read-metadata ${[...new Set(ownCode.flatMap(ancestorsOf))].map(one => `(literal ${sbString(one)})`).join(" ")})`,
+    ]),
     // Writes: the throwaway folder (and, building, the checkout but never its Git directory).
     "(deny file-write*)",
     `(allow file-write* ${writes.map(one => `(subpath ${sbString(one)})`).join(" ")} (literal "/dev/null") (literal "/dev/tty") (regex #"^/dev/fd/") (literal "/dev/dtracehelper"))`,
