@@ -945,12 +945,6 @@ function scrubbedImageNames(images: readonly ReportImage[]): Map<string, string>
   }));
 }
 
-function withoutEnv(env: NodeJS.ProcessEnv, names: readonly string[]): Record<string, string | undefined> {
-  const kept: Record<string, string | undefined> = { ...env };
-  for (const name of names) delete kept[name];
-  return kept;
-}
-
 function cleanup(worktree: string, names: readonly string[]): void {
   for (const name of names) {
     try {

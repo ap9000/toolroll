@@ -70,12 +70,6 @@ export function readInstance(store: Store): InstanceRecord | null {
   return read.state === "ok" ? read.record : null;
 }
 
-/** v147: the key epoch the running console recorded with its claim (easy-start C2), or null: none recorded. */
-export function instanceKeyEpoch(store: Store): string | null {
-  const row = store.handle.prepare("SELECT key_epoch FROM console_instance WHERE id = 1").get();
-  return row === undefined || row["key_epoch"] == null ? null : String(row["key_epoch"]);
-}
-
 /** A stopping console forgets itself — only its own record, never a newer start's. */
 export function clearInstance(store: Store, secret: string): void {
   store.handle.prepare("DELETE FROM console_instance WHERE id = 1 AND secret = ?").run(secret);

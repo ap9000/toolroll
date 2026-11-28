@@ -12,7 +12,6 @@ import { readObservationRequest, type ObservationCase } from "./contracts/observ
 
 export const OBSERVATION_MAILBOX = "STANDING-ORDERS-OBSERVATIONS.json";
 export const OBSERVATION_CAPTURE = "machine focused observations v1";
-export const OBSERVATION_FILE = "REVIEW-OBSERVATIONS.json";
 const sha = (bytes: string | Buffer) => createHash("sha256").update(bytes).digest("hex");
 const revision = (value: unknown): value is string => typeof value === "string" && /^[0-9a-f]{40,64}$/.test(value);
 const pathOkay = (value: unknown): value is string => typeof value === "string" && value.length > 0 && value.length <= 500 &&

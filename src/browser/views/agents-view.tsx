@@ -109,16 +109,6 @@ function Group({ id, label, rows, ink, right }: { id: string; label: ReactNode; 
   </section>;
 }
 
-/** Why a computer is in the state it is, in one line. */
-function computerLine(one: BrowserComputer, now: number): string {
-  const heard = `heard ${elapsedWords(one.heardAt, now)} ago`;
-  const reserved = one.reserved.length > 0 ? ` · ${one.reserved.length} reserved` : "";
-  if (one.retired) return `Retired${reserved}`;
-  if (one.state === "offline") return `Stopped answering at ${when(one.heardAt, now)} · ${elapsedWords(one.heardAt, now)} ago${reserved}`;
-  const busy = one.building.length + one.hidden;
-  if (one.state === "building") return `${busy} of ${one.capacity} building · ${heard}${reserved}`;
-  return `Free · ${plural(one.capacity, "slot", "slots")} · ${heard}${reserved}`;
-}
 const computerChip = (one: BrowserComputer) => one.retired ? <KChip word="Retired" /> : <KChip word={RESOURCE[one.state].word} tone={RESOURCE[one.state].tone} />;
 
 /** A computer stopped answering: what that means and the one command that brings it back. */

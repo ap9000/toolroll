@@ -56,10 +56,6 @@ export function tailnetIpv4Of(statusJson: string): string | null {
   return null;
 }
 
-export async function readTailnetIpv4(runner: Runner = run, platform: NodeJS.Platform = process.platform): Promise<string | null> {
-  return (await readTailnetStatus(runner, platform)).ipv4;
-}
-
 /** Whether Tailscale is installed here (its command line answered at all, running or not) and, when it is up, this
  * computer's Tailscale IPv4 address. Phone access says "Tailscale not found" when it isn't installed. */
 export async function readTailnetStatus(runner: Runner = run, platform: NodeJS.Platform = process.platform): Promise<{ found: boolean; ipv4: string | null }> {

@@ -368,8 +368,6 @@ function liveHost(given: unknown): string | null {
 }
 
 const short = (given: unknown): string | null => (typeof given === "string" ? liveTarget(given.split(/\r?\n/)[0] ?? "", SHORT_CAP) : null);
-/** A short display form of one field: its first line, cleaned, redacted and cut (a delegated task's description). */
-export const liveShort = short;
 
 /** Claude tools: our kind, and whether it is a command. */
 const CLAUDE_KINDS: ReadonlyMap<string, LiveActivityKind> = new Map([

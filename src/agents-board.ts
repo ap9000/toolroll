@@ -249,10 +249,6 @@ const LANE_LOOKBACK_MS = 24 * 60 * 60_000;
 const WINDOW_MS: Record<AgentLaneWindow, number> = { "30m": 30 * 60_000, "2h": 2 * 60 * 60_000, "24h": 24 * 60 * 60_000 };
 const LANE_ROLES = "('planner', 'builder', 'repair', 'reviewer', 'scout')";
 
-export function laneWindowOf(value: string | null): AgentLaneWindow {
-  return value === "30m" || value === "24h" ? value : "2h";
-}
-
 export function laneSinceOf(window: AgentLaneWindow, now: Date): Date {
   return new Date(now.getTime() - WINDOW_MS[window]);
 }

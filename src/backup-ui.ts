@@ -12,7 +12,7 @@ import { kitSectionForm } from "./settings-kit.js";
 
 /** The schedules on offer and the most copies kept. Here rather than in backup.ts so the page never loads `node:sqlite`. */
 export const BACKUP_EVERY_HOURS = [1, 6, 12, 24] as const;
-/** The continuous copy's choices, in minutes (live-backup.ts LIVE_EVERY_MINUTES; here so the page never loads it). */
+/** The continuous copy's choices, in minutes (0: off is its own choice; here so the page never loads live-backup.ts). */
 export const LIVE_EVERY = [1, 5, 15, 30] as const;
 export const MAX_KEEP = 100;
 

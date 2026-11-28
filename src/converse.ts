@@ -40,8 +40,6 @@ export const TURN_WALL_CLOCK_MS = 120_000;
 
 // ---------------------------------------------------------------- pricing
 
-export const PRICE_VERSION = 1;
-
 /** Integer micro-dollars per SINGLE token, rounded UP from list prices.
  * Conservative by construction: reservations overcharge, settlement uses
  * the provider's reported usage at these same pinned rates. */
