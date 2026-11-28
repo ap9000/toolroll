@@ -1,10 +1,12 @@
-import { mkdtempSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 import { main } from "./cli.js";
-import { LEASE_DEPRECATION, runReleaseCommand } from "./release-cli.js";
-import type { ReleaseAdapters } from "./release.js";
+import { deployedBuildToContinue, LEASE_DEPRECATION, runReleaseCommand } from "./release-cli.js";
+import type { ReleaseAdapters, ReleaseOutcome } from "./release.js";
+import { SCHEMA_VERSION } from "./store.js";
 
 const LEASE = "0b6f3a8e-2c1d-4e5f-9a7b-1c2d3e4f5a6b";
 
@@ -106,5 +108,37 @@ describe("toolroll release <branch>", () => {
     lines.length = 0;
     expect(await main(["release", LEASE, "--json"], line => lines.push(line), { operate: { databaseFile: db }, release: { warn: () => {} } })).toBe(3);
     expect(JSON.parse(lines.join("\n"))).toMatchObject({ ok: false, command: "worker release", message: "no such lease" });
+  });
+});
+
+describe("a release the installed build started, after its deploy upgraded the database", () => {
+  const world = (schema: number) => {
+    const root = mkdtempSync(join(tmpdir(), "so-release-handoff-"));
+    const runtime = join(root, "runtime", "dist");
+    mkdirSync(runtime, { recursive: true });
+    writeFileSync(join(runtime, "bin.js"), "");
+    const database = join(root, "orders.db");
+    const db = new (createRequire(import.meta.url)("node:sqlite") as typeof import("node:sqlite")).DatabaseSync(database);
+    db.exec(`CREATE TABLE schema_version (version INTEGER NOT NULL); INSERT INTO schema_version VALUES (${schema})`);
+    db.close();
+    return { runtime, database };
+  };
+  const stopped = (step: string, runtime: string | null): ReleaseOutcome => ({ ok: false, reason: "x", message: "x", step, resume: "toolroll release b",
+    file: "/j.json", journal: { deploy: runtime === null ? null : { runtime, at: "2026-11-28T00:00:00.000Z" } } } as unknown as ReleaseOutcome);
+
+  test("a stop after the CLI names moved hands the release to the deployed build when the database is newer than this one", () => {
+    const { runtime, database } = world(SCHEMA_VERSION + 2);
+    for (const step of ["ci", "merge", "tag", "publish", "homebrew"]) expect(deployedBuildToContinue(stopped(step, runtime), database), step).toBe(join(runtime, "bin.js"));
+  });
+
+  test("anything else stays this build's stop: same schema, before the link, no deploy, no deployed build, a finished release", () => {
+    const same = world(SCHEMA_VERSION);
+    expect(deployedBuildToContinue(stopped("merge", same.runtime), same.database)).toBeNull();
+    const newer = world(SCHEMA_VERSION + 1);
+    for (const step of ["preflight", "check", "deploy", "link"]) expect(deployedBuildToContinue(stopped(step, newer.runtime), newer.database), step).toBeNull();
+    expect(deployedBuildToContinue(stopped("merge", null), newer.database)).toBeNull();
+    expect(deployedBuildToContinue(stopped("merge", join(newer.runtime, "gone")), newer.database)).toBeNull();
+    expect(deployedBuildToContinue({ ok: true, journal: {}, file: "/j.json" } as unknown as ReleaseOutcome, newer.database)).toBeNull();
+    expect(deployedBuildToContinue(stopped("merge", newer.runtime), join(newer.runtime, "missing.db"))).toBeNull();
   });
 });
