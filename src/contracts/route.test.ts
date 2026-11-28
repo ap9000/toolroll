@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { canonicalRouteJson, overridesFromJson, routeFromJson, routeJsonProblem } from "../phase-routing.js";
 import { TEXT_LIMITS } from "../text-limits.js";
-import { assertContract, type SampleVerdict } from "./contract-test.js";
+import { assertContract, type SampleVerdict } from "../../test/contract-test.js";
 import { readRouteOverrides, readSealedRoute, routeOverrideSchema, sealedRouteSchema, taskSizingSchema } from "./route.js";
 import { scopeFixtures } from "../../test/scope-replay.js";
 

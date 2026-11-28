@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { assertContract, type SampleVerdict } from "./contract-test.js";
+import { assertContract, type SampleVerdict } from "../../test/contract-test.js";
 import { LEGACY_GATE_SOURCE, legacyGateViewSchema, readVerificationView } from "./verification-view.js";
 import { evidenceSamples } from "../../test/evidence-replay.js";
 

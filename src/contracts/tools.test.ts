@@ -17,7 +17,7 @@ import { LEAD_TOOL_SCHEMAS, LEAD_TOOLS } from "../lead-tools.js";
 import { MODERN, serveMcp } from "../mcp.js";
 import { openStore } from "../store.js";
 import { parseContract, toModelSchema } from "./contract.js";
-import { assertContract, type InvalidSample, type SampleVerdict } from "./contract-test.js";
+import { assertContract, type InvalidSample, type SampleVerdict } from "../../test/contract-test.js";
 import { GATEWAY_TOOL_INPUTS, GATEWAY_TOOL_OUTPUTS } from "./gateway-tools.js";
 import { LEAD_TOOL_INPUTS, LEAD_TOOL_OPTIONS, LEAD_TOOL_OUTPUTS, reportToolOutput } from "./lead-tools.js";
 

@@ -17,7 +17,7 @@ import { enableFlexible, proposedFlexibleTerms, turnFlexibleOff } from "./flexib
 import { addApprover, approvalOf, APPROVAL_PROOF } from "./scope.js";
 import { CHECK_RECOVERY_HELD, checkRequestDigest, representCheckHoldDetail } from "./check-recovery-hold.js";
 import { withActor } from "./actor.js";
-import { allowWhereUnfenced } from "./unfenced-test-support.js";
+import { allowWhereUnfenced } from "../test/unfenced-test-support.js";
 import { register } from "./runner.js";
 import { storeEvidence } from "./evidence.js";
 import { sealVerificationReceipt } from "./verification-evidence.js";

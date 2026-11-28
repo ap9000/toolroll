@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { assertContract, type SampleVerdict } from "./contract-test.js";
+import { assertContract, type SampleVerdict } from "../../test/contract-test.js";
 import { codingContextSchema, readCodingContext, type CodingContext } from "./coding-context.js";
 import { learningSha } from "../project-learning.js";
 import { savedContext } from "../../test/coding-fixtures.js";

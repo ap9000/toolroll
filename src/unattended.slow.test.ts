@@ -16,7 +16,7 @@
  * backoff); this stretch answers its park through the CLI.
  */
 
-import { allowWhereUnfenced } from "./unfenced-test-support.js";
+import { allowWhereUnfenced } from "../test/unfenced-test-support.js";
 import { describe, test, expect, beforeEach, afterEach } from "vitest";
 import { mkdtemp, rm, mkdir, writeFile, readFile } from "node:fs/promises";
 import { existsSync, mkdtempSync, realpathSync, symlinkSync } from "node:fs";

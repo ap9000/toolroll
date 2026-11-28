@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { assertContract, type SampleVerdict } from "./contract-test.js";
+import { assertContract, type SampleVerdict } from "../../test/contract-test.js";
 import { codingHandoffReceiptSchema, parseCodingHandoffReceipt, readCodingHandoffReceipt, type CodingHandoffReceipt } from "./coding-handoff.js";
 import { savedHandoff } from "../../test/coding-fixtures.js";
 

@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { readFlowSend } from "../flow-send.js";
-import { assertContract, type SampleVerdict } from "./contract-test.js";
+import { assertContract, type SampleVerdict } from "../../test/contract-test.js";
 import {
   flowChoiceAnswerSchema, flowChoosePayloadSchema, flowSendForStore, flowSendPayloadSchema, readFlowChoiceAnswer, readFlowItems, readFlowSendPayload, type FlowSendContent,
 } from "./flow-send.js";

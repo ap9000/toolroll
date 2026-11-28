@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { assertContract, type SampleVerdict } from "./contract-test.js";
+import { assertContract, type SampleVerdict } from "../../test/contract-test.js";
 import type { ContractResult } from "./contract.js";
 import { CHAT_ACTION_FIELDS, CHAT_ACTION_OPERATIONS, chatActionRequestSchemas, readChatActionRequest, readSharedAction, sharedActionSchema, type ChatActionOperation } from "./chat-actions.js";
 import { CHAT_ACTIONS } from "../chat-actions.js";

@@ -3,7 +3,7 @@ import { exactAcceptance } from "../scope.js";
 import { parsePlan } from "../plan.js";
 import { TEXT_LIMITS } from "../text-limits.js";
 import { toModelSchema } from "./contract.js";
-import { assertContract, type SampleVerdict } from "./contract-test.js";
+import { assertContract, type SampleVerdict } from "../../test/contract-test.js";
 import { acceptanceCriterionSchema, planSchema } from "./plan.js";
 import { readAcceptance, readScopeTerms, rubricInputSchema, rubricSchema, savedCriterionSchema, scopeTermsSchema } from "./scope.js";
 import { replayRows, scopeFixtures } from "../../test/scope-replay.js";
