@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "about": [
+    "The phone speed budget (scripts/speed-budget.mjs, npm run test:perf:speed): every console page at owner size on a phone profile.",
+    "budget: the bar every page is held to: phone load (navigation to the page drawn by the app, repeat visit) and server time, in ms.",
+    "pages: a page over the bar today, with its own ceiling and why. Lower one when the page gets faster; raise one only on purpose (a Gate-change trailer discloses it).",
+    "noiseAllowance: a median over its ceiling by at most this share is reported, not failed (shared CI runners' jitter); past it the budget fails.",
+    "reference: the calibration workload's timings on the computer the budgets were set on (an Apple-silicon laptop): another computer's CPU slowdown and server times are scaled to it."
+  ],
+  "budget": {
+    "phoneLoadMs": 500,
+    "serverMs": 100
+  },
+  "noiseAllowance": 0.15,
+  "reference": {
+    "cpuSlowdown": 4,
+    "browserBenchMs": 81.6,
+    "nodeBenchMs": 103.9
+  },
+  "pages": {
+    "Result tab": {
+      "phoneLoadMs": 800,
+      "serverMs": 150,
+      "why": "The result tab draws every changed file's diff at once (2.1 MB of HTML at owner size; 75 KB compressed). Measured 720 ms phone, 116 ms server (2026-11-29). The fix is the lighter result tab (load a file's diff when it is opened, perf plan S5); lower this when it lands."
+    }
+  }
+}

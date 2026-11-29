@@ -258,6 +258,26 @@ page read's work projection and its rows' saved facts are read once per request 
 proved against the database first (this process's writes at once; another process's commit from the next turn of the
 event loop, a bounded staleness of one synchronous turn), and nothing outlives the request.
 
+## Phone speed budget
+
+`npm run test:perf:speed` (`scripts/speed-budget.mjs`) holds every console page to the owner's bar: under half a
+second to load on a phone. It seeds the wire world at owner size (`test/perf/speed-world.ts`, about 1,000 tasks),
+serves it with the built console in its own throwaway environment (no model, no network), and drives Chromium on a
+phone profile: 390x844, a 4x slower CPU, 10 Mbps down and a 60 ms round trip. For each page it records the time from
+navigation to the page drawn by the app, on a repeat visit (the cache warm, as a person who uses the console), and the
+server time of an unthrottled read. The bar is 500 ms and 100 ms (`test/perf/speed-ceilings.json`); a page over it
+today has its own ceiling there with the reason (the Result tab, until it loads each diff when opened).
+
+It is built never to flake, without retries or sleeps: each phone time is the median of five visits after a warm-up,
+each server time the median of seven reads; every wait is for a fact (the page's own rendered event). The phone is the
+same phone everywhere: a fixed workload is timed in the browser and in Node first, and the CPU slowdown (and the server
+times) are scaled against the computer the budgets were set on, so a runner half as fast emulates the same phone
+instead of a slower one. The network is the browser's own emulation. A median over its ceiling by at most the noise
+allowance (15%) is reported, not failed; past that the budget fails. Raise a ceiling only on purpose (the file is a
+gate: a `Gate-change:` trailer discloses it); lower it when a page gets faster. `wire-budgets.yml` runs it after the
+wire budgets, with Playwright's Chromium installed as the journeys install it, and uploads `speed-budget.json` with the
+`wire-budgets` artifact. Advisory, like the wire budgets.
+
 ## Destinations and click paths
 
 Slice S0 of the one-workspace plan measures how many places a person can land on and how many clicks the common jobs
