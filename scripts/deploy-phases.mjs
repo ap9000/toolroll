@@ -122,6 +122,19 @@ export function activeWorkWords(work) {
   };
   return Object.entries(work).filter(([, n]) => n > 0).map(([key, n]) => words[key]?.(n) ?? `${key} ${n}`).join(", ");
 }
+/** Work that ends by itself within minutes (a chat or helper conversation answering, a stop settling, a coding submission
+ * being delivered): the deployment waits for it, bounded, and never stops it. Builds, claims, open coding sessions and
+ * live terminals don't end by themselves: the release's own quiet step waits for builds; the rest is refused at once. */
+export const SETTLING_WORK = Object.freeze(["conversations", "stopping", "codingDeliveries"]);
+/** How long the deployment waits for settling work before it refuses, having changed nothing (inside the release's
+ * 30-minute deploy limit). Nothing is paused while it waits, and nothing is stopped. */
+export const SETTLING_WAIT_MS = 10 * 60_000;
+/** After the pause began, work that raced it (it started just before) is waited for this long: nothing new can start. */
+export const SETTLING_FROZEN_WAIT_MS = 2 * 60_000;
+/** The refusal when settling work was waited for and is still running. */
+export function settlingWorkRefusal(work, waitedMs) {
+  return `Current work must finish first: ${activeWorkWords(work)}. The deployment waited ${Math.max(1, Math.round(waitedMs / 60_000))} min for it and stopped nothing; \`toolroll release\` goes on by itself once it has finished.`;
+}
 /** The refusal when work is still running: what it is, that the deployment doesn't wait, and what to do. */
 export function activeWorkRefusal(work) {
   return `Current work must finish first: ${activeWorkWords(work)}. The deployment checks once and doesn't wait: let it finish, or stop or close it in the console, then run the deployment again (\`toolroll release\` waits for running work within its quiet limit).`;
@@ -170,6 +183,26 @@ export function browserDeployment({
     requireTrue(answered(response), cause
       ? `The configured HTTPS console (${publicUrl}) can't be reached: ${cause}, so ${unchanged}. Bring it back and continue the release.`
       : `The configured HTTPS console (${publicUrl}) does not answer, so ${unchanged}. Bring it back (for example \`tailscale up\`) and continue the release.`);
+  };
+  /** Wait (bounded, never stopping anything) while the only running work is work that ends by itself. `state`: "idle"
+   * (nothing runs), "other" (work of another kind runs: quiet() refuses it in its own words, at once) or "timeout"
+   * (settling work still ran at the limit). */
+  const settled = async (db, limitMs) => {
+    const started = now(), until = started + limitMs;
+    let saidAt = null;
+    for (;;) {
+      const work = oldRt.gate.activeUpdateWork(db);
+      const busy = Object.entries(work).filter(([, n]) => n > 0);
+      if (busy.length === 0) return { state: "idle", work, waitedMs: now() - started };
+      if (busy.some(([key]) => !SETTLING_WORK.includes(key))) return { state: "other", work, waitedMs: now() - started };
+      const left = until - now();
+      if (left <= 0) return { state: "timeout", work, waitedMs: now() - started };
+      if (saidAt === null || now() - saidAt >= 30_000) {
+        say(`  waiting for ${activeWorkWords(work)} to finish (up to ${Math.max(1, Math.ceil(left / 60_000))} min more); nothing is stopped`);
+        saidAt = now();
+      }
+      await settle(sleep(Math.min(2_000, left)));
+    }
   };
   const loadPhase = phase => {
     checkpoint();
@@ -724,6 +757,9 @@ export function browserDeployment({
         r.task === f.taskId && r.repo === f.repo && r.scopeDigest === f.scopeDigest && r.publicUrl === publicUrl,
         "The preparing deployment's schema, runtime, backup or task identity changed. Preserve the journal and inspect it.");
       observeCodingDeployment(oldRt.coding, database, r);
+      // A conversation still answering (or a stop settling) ends by itself: waited for, never stopped (self-healing).
+      const waited = await settled(db, SETTLING_WAIT_MS);
+      requireTrue(waited.state !== "timeout", settlingWorkRefusal(waited.work, waited.waitedMs));
       quiet(db);
       const currentService = service(priorDist);
       requireTrue(currentService, "The installed service is not running from the runtime its definition names.");
@@ -743,7 +779,13 @@ export function browserDeployment({
       // The journal above names this pause's owner before it exists: a failure from here on lifts it (recoverJournal),
       // and a hard kill leaves it for `toolroll release --release-gate <id>`, which proves the swap never began.
       oldRt.gate.installUpdateGate(db, r.id); save(r, "admission-paused");
-      requireTrue(oldRt.gate.freezeUpdateGate(db, r.id), "Work raced admission; let it finish and rerun.");
+      // Work that raced the pause (it started just before): nothing new can start now, so what runs is waited out,
+      // bounded, never stopped. Anything else, or still running at the limit, refuses (the pause is lifted on the way out).
+      if (!oldRt.gate.freezeUpdateGate(db, r.id)) {
+        const raced = await settled(db, SETTLING_FROZEN_WAIT_MS);
+        requireTrue(raced.state !== "timeout", settlingWorkRefusal(raced.work, raced.waitedMs));
+        requireTrue(raced.state === "idle" && oldRt.gate.freezeUpdateGate(db, r.id), activeWorkRefusal(oldRt.gate.activeUpdateWork(db)));
+      }
       quiet(db); observeCodingDeployment(oldRt.coding, database, r); save(r, "frozen");
       // Gate installation/freezing above commits its short write transaction.
       // Do not hold a writer reservation while scanning, copying or hashing.

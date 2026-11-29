@@ -5,6 +5,7 @@ import { expect, test } from 'vitest';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { reachConsole } from '../scripts/console-probe.mjs';
+import { activeWorkRefusal } from '../scripts/deploy-phases.mjs';
 import { deployment } from '../test/deploy-phases-fixture.js';
 
 const TAILNET = 'https://console.example.ts.net';
@@ -44,5 +45,85 @@ test('not answering there either: prepare refuses before anything is paused, nam
     await expect(refused).rejects.toThrow(`The configured HTTPS console (${TAILNET}) can't be reached: this Mac's Tailscale DNS isn't resolving its own name`);
     await expect(refused).rejects.toThrow('so nothing was paused');
     expect(existsSync(join(d.stage, 'deployment.json'))).toBe(false);
+  } finally { d.close(); }
+});
+
+// ---- a conversation still answering is waited for, never stopped (self-healing wave 3, item 3) ----------------------
+
+const WORK = { runs: 0, claims: 0, conversations: 0, stopping: 0, coding: 0, codingDeliveries: 0, terminals: 0 };
+
+/** The fixture's deployment where `work()` is what activeUpdateWork reads, with a clock the waits move. */
+async function busyDeployment(work: () => Record<string, number>, options: { freeze?: (real: () => boolean) => boolean } = {}) {
+  const notes: string[] = [];
+  const paused: boolean[] = [];
+  let clock = 1_000_000;
+  const d = await deployment({ wrap: args => ({
+    ...args,
+    say: (message: unknown) => { if (typeof message === 'string' && message.startsWith('  ')) notes.push(message.trim()); else args.say(message); },
+    // As deploy-browser's own quiet(): any running work refuses, in its words.
+    quiet: () => { const now = work(); if (Object.values(now).some(n => n > 0)) throw Error(activeWorkRefusal(now)); },
+    oldRt: { ...args.oldRt, gate: { ...args.oldRt.gate,
+      activeUpdateWork: () => work(),
+      ...(options.freeze === undefined ? {} : { freezeUpdateGate: (db: any, id: string) => options.freeze!(() => args.oldRt.gate.freezeUpdateGate(db, id)) }) } },
+  }) });
+  d.hooks.now = () => clock;
+  d.hooks.sleep = ms => { const db = d.orders(); try { paused.push(db.prepare("SELECT 1 FROM sqlite_master WHERE type='trigger' AND name GLOB 'so_desktop_update_*'").get() !== undefined); } finally { db.close(); } clock += ms ?? 0; };
+  return { d, notes, paused, elapsed: () => clock - 1_000_000 };
+}
+
+test('prepare waits for a chat still answering, pausing and stopping nothing, then goes on', async () => {
+  let answering = 1, reads = 0;
+  // The conversation finishes by itself after about a minute.
+  const { d, notes, paused, elapsed } = await busyDeployment(() => { reads++; return { ...WORK, conversations: elapsed() < 60_000 ? answering : (answering = 0) }; });
+  try {
+    await d.phases.prepare({ packageSha256: 'staged' });
+    expect(d.journal().phase).toBe('backup-verified');
+    expect(notes[0]).toMatch(/^waiting for 1 chat or helper conversation still answering to finish \(up to 10 min more\); nothing is stopped$/);
+    // Nothing was paused while it waited: new chats could start, and the conversation was never touched.
+    expect(paused.length).toBeGreaterThan(0);
+    expect(paused.every(one => one === false)).toBe(true);
+    expect(elapsed()).toBeGreaterThanOrEqual(60_000);
+    expect(reads).toBeGreaterThan(1);
+  } finally { d.close(); }
+});
+
+test('still answering at the limit: refuses having paused and stopped nothing, within the limit', async () => {
+  const { d, elapsed } = await busyDeployment(() => ({ ...WORK, conversations: 2 }));
+  try {
+    await expect(d.phases.prepare({ packageSha256: 'staged' })).rejects.toThrow('Current work must finish first: 2 chat or helper conversations still answering. The deployment waited 10 min for it and stopped nothing');
+    expect(elapsed()).toBe(10 * 60_000);
+    expect(existsSync(join(d.stage, 'deployment.json'))).toBe(false);
+  } finally { d.close(); }
+});
+
+// Adversarial: only work that ends by itself is waited for.
+test('a build still running is refused at once, as before: nothing waits for it here', async () => {
+  const { d, elapsed, notes } = await busyDeployment(() => ({ ...WORK, runs: 1, conversations: 1 }));
+  try {
+    await expect(d.phases.prepare({ packageSha256: 'staged' })).rejects.toThrow("Current work must finish first: 1 task run still running, 1 chat or helper conversation still answering. The deployment checks once and doesn't wait");
+    expect(elapsed()).toBe(0);
+    expect(notes).toEqual([]);
+    expect(existsSync(join(d.stage, 'deployment.json'))).toBe(false);
+  } finally { d.close(); }
+});
+
+test('work that raced the pause: what is left of it is waited out under the pause, never stopped', async () => {
+  let frozenTries = 0, answering = true;
+  const { d, paused } = await busyDeployment(() => ({ ...WORK, conversations: answering ? 1 : 0 }), {
+    // The first freeze finds the conversation that started just before the pause; it ends after one wait.
+    freeze: real => { frozenTries++; if (frozenTries === 1) return false; return real(); },
+  });
+  try {
+    // Before the pause nothing runs (the first read), so prepare doesn't wait there.
+    answering = false;
+    let first = true;
+    const hook = d.hooks.sleep!;
+    d.hooks.sleep = ms => { hook(ms); if (first) { first = false; answering = false; } };
+    const install = d.hooks.installed;
+    d.hooks.installed = () => { install?.(); answering = true; };
+    await d.phases.prepare({ packageSha256: 'staged' });
+    expect(frozenTries).toBe(2);
+    expect(paused).toEqual([true]);
+    expect(d.journal().phase).toBe('backup-verified');
   } finally { d.close(); }
 });
