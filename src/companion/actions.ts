@@ -97,7 +97,9 @@ export class CompanionActionError extends Error {
       | "unavailable"
       /** Land / Ship: what the phone showed (and the passkey signed) is no longer what would happen. Nothing was done;
        * the phone shows the new terms for another look, never acts on them by itself. */
-      | "changed",
+      | "changed"
+      /** Merge: GitHub merged the pull request, but not into the base the passkey signed (recorded on the task). */
+      | "merged_elsewhere",
     message: string,
   ) {
     super(message);
@@ -139,7 +141,14 @@ export interface CompanionActionDeps {
   expectedOrigin?: string;
   git?: Runner;
   publishExec?: PublishExec;
+  /** Merge from the phone (`ship`) is off (owner decision, 2026-11-29: GitHub can't condition a merge on its base, so
+   * a retarget between the fresh read and the merge can't be prevented). The code path stays for later; only a test
+   * turns it on. Production never sets this. */
+  phoneMerge?: boolean;
 }
+
+/** What a paired phone hears when it asks to merge: merging stays on the Mac for now. */
+export const PHONE_MERGE_OFF = "Merging from iPhone is off for now. Merge it on your Mac.";
 
 interface EnrollmentWindow {
   /** This window's own id (a later window for the same account or device gets a new one). */
@@ -586,6 +595,8 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
         binding = { verb: "land", taskId, planKey, into, undo };
         terms = landTerms(read.plan);
       } else if (verb === "ship") {
+        // Off for now: refused before anything is read, GitHub included.
+        if (deps.phoneMerge !== true) throw new CompanionActionError("refused", PHONE_MERGE_OFF);
         const runIdRaw = params["runId"];
         if (typeof runIdRaw !== "number" || !Number.isInteger(runIdRaw) || runIdRaw <= 0) {
           throw new CompanionActionError("invalid_params", "runId is required");
@@ -763,6 +774,8 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
     },
 
     taskShip: async (principal, params) => {
+      // Off for now: refused before anything is read or claimed, GitHub included.
+      if (deps.phoneMerge !== true) throw new CompanionActionError("refused", PHONE_MERGE_OFF);
       const runIdRaw = params["runId"];
       if (typeof runIdRaw !== "number" || !Number.isInteger(runIdRaw) || runIdRaw <= 0) {
         throw new CompanionActionError("invalid_params", "runId is required");
@@ -783,6 +796,8 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
           if (res.reason === "unconfirmed") throw new CompanionActionError("outcome_unknown", res.message);
           // The pull request, its head or its merge method moved on since the passkey signed them: nothing merged.
           if (res.reason === "changed") throw new CompanionActionError("changed", "This pull request changed since you reviewed it. Nothing merged.");
+          // It merged, but not where the passkey said: recorded on the task as needing a person, never a plain refusal.
+          if (res.reason === "elsewhere") throw new CompanionActionError("merged_elsewhere", res.message);
           throw new CompanionActionError("refused", res.message);
         }
         return { ok: true, shipped: true, commit: res.commit, freshUntil: windowUntil(principal) };

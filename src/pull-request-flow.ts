@@ -415,6 +415,8 @@ function askPerson(store: Store, publication: Publication, head: string, body: s
 // ---- merging ----------------------------------------------------------------
 
 export const MERGE_PROVED_ACTION = "merge proved";
+/** GitHub merged a passkey merge's pull request, but not into the base (or at the head) the passkey signed. */
+export const MERGED_ELSEWHERE_ACTION = "merged elsewhere";
 
 /** A person's merge: their password or a verified Passkey assertion (ADR 0005), then the same checked merge. */
 export async function mergeAsPerson(
@@ -444,19 +446,21 @@ export async function mergeAsPerson(
     const bound = row === null ? null : (JSON.parse(row.bindingJson) as { base?: unknown }).base;
     const early = checkPasskeyAction(store, { accountName: input.name, repo, verb: "ship", expectedBinding: bindingOf(typeof bound === "string" ? bound : ""), proof: passkey, now: clock() });
     if (!early.ok) return refuse(early.code === "binding_mismatch" ? "changed" : "password", early.message);
-    /** The base the passkey signed, once it was checked against GitHub's fresh read in the reservation. */
-    let signedBase: string | null = null;
-    return mergePullRequest(store, {
+    /** What the verified passkey signed: the base (proved by the check above) and the head. Every merged observation
+     * GitHub reports — an already-merged pull request as much as this merge's answer — is held to it. */
+    const signed = { base: typeof bound === "string" ? bound : "", head: publication.headSha };
+    const merged = await mergePullRequest(store, {
       runId: input.runId,
       by: input.name,
       ...(input.anyway === true ? { anyway: true } : {}),
       ...(input.exec === undefined ? {} : { exec: input.exec }),
       ...(input.clock === undefined ? {} : { clock: input.clock }),
-      // After the merge: GitHub's own answer says where it landed. The merge endpoint can't be conditioned on the base
-      // (only on the head, --match-head-commit), so a base changed between the fresh read below and the merge is
-      // reported as merged elsewhere, never as this merge.
-      destination: seen => signedBase === null || seen.base === signedBase ? null
-        : `It merged into ${seen.base ?? "another branch"}, not ${signedBase}: the pull request's base changed on GitHub while it merged.`,
+      // Every merged answer: GitHub's own word on where it landed. The merge endpoint can't be conditioned on the base
+      // (only on the head, --match-head-commit), and someone may have retargeted and merged it before this ran; a merge
+      // anywhere but the signed base and head is never reported or recorded as this merge.
+      destination: seen => seen.base !== signed.base
+        ? `It merged into ${seen.base ?? "another branch"}, not ${signed.base}: the pull request's base changed on GitHub.`
+        : seen.head !== signed.head ? `It merged at ${(seen.head ?? "another commit").slice(0, 7)}, not the approved ${signed.head.slice(0, 7)}.` : null,
       beforeReserve: seen => {
         if (seen.head !== publication.headSha) return { ok: false, message: "The pull request head moved before merging." };
         // The binding, from what GitHub said just now (the pull request's repository and base) and Toolroll's record
@@ -466,7 +470,6 @@ export async function mergeAsPerson(
         // The pull request, its base, head or method the passkey signed is no longer this one: a change (the phone looks
         // again), and nothing is consumed.
         if (!checked.ok) return { ok: false, message: checked.message, ...(checked.code === "binding_mismatch" ? { reason: "changed" } : {}) };
-        signedBase = expectedBinding.base;
         const now = clock();
         const consumed = consumePasskeyAction(store, checked, { repo, now });
         if (!consumed.ok) return { ok: false, message: consumed.message };
@@ -493,6 +496,9 @@ export async function mergeAsPerson(
         return { ok: true };
       },
     });
+    // Merged, but not where the passkey said: a completed external effect, kept on the task as needing a person.
+    if (!merged.ok && merged.reason === "elsewhere") recordMergedElsewhere(store, { publication, taskId: taskRef.externalId, repo, by: input.name, words: merged.message }, clock());
+    return merged;
   }
 
   if (input.password === undefined || input.password === "") return refuse("password", "Enter your password to merge.");
@@ -690,11 +696,17 @@ export function pullRequestViewOf(store: Store, runId: number): PullRequestView 
   const publication = store.publicationForRun(runId);
   const follow = publication === null ? null : followOf(store, publication.id);
   if (publication === null || follow === null) return null;
+  // A merge GitHub made somewhere other than where it was approved: it happened, and a person decides what's next.
+  const elsewhere = follow.mergeCommit !== null ? undefined
+    : store.handle.prepare("SELECT detail FROM action_ledger WHERE run_id = ? AND action = ? ORDER BY id DESC LIMIT 1").get(runId, MERGED_ELSEWHERE_ACTION);
   const grant = store.publicationGrantFor(store.refById(publication.taskRef)?.repo ?? "");
   const method: MergeMethod = follow.mergeMethod ?? grant?.mergeMethod ?? "squash";
   const gate = fullCheckGate(store, runId, new Date());
   const fullCheck = gate.state === "clear" ? null : gate;
   const base = { runId, prNumber: publication.prNumber, prUrl: publication.prUrl, mergeCommit: follow.mergeCommit || null, mergeMethod: method, canMerge: false, revisionTask: follow.revisionTask, fullCheck };
+  if (elsewhere !== undefined) {
+    return { ...base, state: "failed", label: "Merged into another branch", detail: `${String(elsewhere["detail"] ?? "It merged somewhere it wasn't approved for.")} Check it on GitHub.` };
+  }
   const error = follow.mergeError === null ? "" : ` Last merge attempt: ${follow.mergeError}`;
   if (follow.mergeCommit !== null) {
     return { ...base, state: "merged", label: "Merged", detail: follow.mergedBy === null || follow.mergedBy === "GitHub" ? "Merged on GitHub." : `Merged by ${follow.mergedBy}${follow.mergeMethod === null ? "" : ` (${follow.mergeMethod})`}. Branch deleted.` };
@@ -751,4 +763,16 @@ export async function pullRequestOnGitHub(publication: { prNumber: number | null
     return { state: String(payload.state ?? "").toUpperCase(), head: typeof payload.headRefOid === "string" ? payload.headRefOid : null,
       base: typeof payload.baseRefName === "string" ? payload.baseRefName : null, url: typeof payload.url === "string" ? payload.url : null };
   } catch { return null; }
+}
+
+/** A passkey merge GitHub made somewhere other than where it was approved: recorded as having happened (the action
+ * ledger, which the pull request card reads as "Merged into another branch"), with the follow's last error, so the
+ * task page shows it needs a person. Never recorded as this merge. Kept last: password-freshness.test.ts pins this
+ * file's functions by position. */
+function recordMergedElsewhere(store: Store, input: { publication: Publication; taskId: string; repo: string | null; by: string; words: string }, now: Date): void {
+  store.transact(() => {
+    updateFollow(store, input.publication.id, { merge_error: input.words.slice(0, 300) }, now);
+    store.recordAction({ at: now.toISOString(), actor: input.by, repo: input.repo, taskId: input.taskId, runId: input.publication.run, action: MERGED_ELSEWHERE_ACTION,
+      outcome: "needs-person", source: "work", detail: input.words });
+  });
 }

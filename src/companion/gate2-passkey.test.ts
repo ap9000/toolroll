@@ -24,9 +24,9 @@ import { openStore, type Store } from "../store.js";
 import { ACCEPT_PROVED_ACTION, acceptAndCompleteAsOperator, assignmentOf } from "../assignment.js";
 import { verifyApproverByPassword } from "../principal.js";
 import { LAND_PROVED_ACTION, landingOf } from "../local-landing.js";
-import { MERGE_PROVED_ACTION } from "../pull-request-flow.js";
+import { MERGE_PROVED_ACTION, MERGED_ACTION, MERGED_ELSEWHERE_ACTION, pullRequestViewOf } from "../pull-request-flow.js";
 import { APPROVAL_PROOF, addApprover, approvalOf, approve, personApprovalOf, proofDetailOf, propose } from "../scope.js";
-import { createCompanionActions, CompanionActionError, PASSKEY_ENROLLMENT_WINDOW_MS, type CompanionActionHandlers } from "./actions.js";
+import { createCompanionActions, CompanionActionError, PASSKEY_ENROLLMENT_WINDOW_MS, PHONE_MERGE_OFF, type CompanionActionHandlers } from "./actions.js";
 import { closePasskeySetup, openPasskeySetupForPairedPhone, type PhoneService } from "../server/phone-engine-api.js";
 import type { CompanionReadRuntime } from "./reads.js";
 import type { PairedDevicePrincipal } from "./daemon.js";
@@ -752,7 +752,7 @@ describe("Gate 2: WebAuthn verifier, Passkey enrollment, per-verb transactions, 
         }
         return { ok: true, code: 0, stdout: "", stderr: "" };
       };
-      const shipActions = createCompanionActions({ runtime, workspaceLabel: () => "Studio Mac", publishExec });
+      const shipActions = createCompanionActions({ runtime, workspaceLabel: () => "Studio Mac", phoneMerge: true, publishExec });
 
       const shipCh = (await shipActions.approvalChallenge(principal, {
         verb: "ship",
@@ -1192,7 +1192,7 @@ describe("Gate 2: WebAuthn verifier, Passkey enrollment, per-verb transactions, 
         }
         return { ok: true, code: 0, stdout: "", stderr: "" };
       };
-      const shipActions = createCompanionActions({ runtime, workspaceLabel: () => "Studio Mac", publishExec });
+      const shipActions = createCompanionActions({ runtime, workspaceLabel: () => "Studio Mac", phoneMerge: true, publishExec });
       const shipCh = (await shipActions.approvalChallenge(principal, { verb: "ship", runId: shipRun })) as { challenge: string };
       const ship = { runId: shipRun, challenge: shipCh.challenge, idempotencyKey: randomUUID(), assertion: buildAssertionPayload(key, shipCh.challenge, userHandle()) };
       await expect(shipActions.taskShip(principal, ship)).rejects.toMatchObject({ code: "outcome_unknown" });
@@ -1397,7 +1397,7 @@ describe("Gate 2: WebAuthn verifier, Passkey enrollment, per-verb transactions, 
       const { runId, headSha } = seedReviewableResult("t-fin-ship");
       seedPullRequest("t-fin-ship", runId, headSha);
       const merges: string[] = [];
-      const ship = createCompanionActions({ runtime, workspaceLabel: () => "Studio Mac", publishExec: gh(headSha, merges) });
+      const ship = createCompanionActions({ runtime, workspaceLabel: () => "Studio Mac", phoneMerge: true, publishExec: gh(headSha, merges) });
       const ch = (await ship.approvalChallenge(principal, { verb: "ship", runId })) as { challenge: string; freshApproved: boolean;
         terms: { kind: string; title: string; pr: number; head: string; method: string; base: string | null; lines: string[] } };
       expect(ch.freshApproved).toBe(false);
@@ -1453,7 +1453,7 @@ describe("Gate 2: WebAuthn verifier, Passkey enrollment, per-verb transactions, 
           url: "https://github.com/ap9000/toolroll/pull/42", mergeCommit: merges.length > 0 ? { oid: "c".repeat(40) } : null,
           statusCheckRollup: [{ status: "COMPLETED", conclusion: "SUCCESS" }] }), stderr: "" };
       };
-      const ship = createCompanionActions({ runtime, workspaceLabel: () => "Studio Mac", publishExec: exec });
+      const ship = createCompanionActions({ runtime, workspaceLabel: () => "Studio Mac", phoneMerge: true, publishExec: exec });
       // The base shown and signed is GitHub's (develop), not the one recorded when the pull request opened (main).
       const ch = (await ship.approvalChallenge(principal, { verb: "ship", runId })) as { challenge: string; binding: { base: string; githubRepo: string }; terms: { base: string; lines: string[] } };
       expect(ch.binding).toMatchObject({ base: "develop", githubRepo: "ap9000/toolroll" });
@@ -1487,10 +1487,56 @@ describe("Gate 2: WebAuthn verifier, Passkey enrollment, per-verb transactions, 
           url: "https://github.com/ap9000/toolroll/pull/42", mergeCommit: merged ? { oid: "c".repeat(40) } : null,
           statusCheckRollup: [{ status: "COMPLETED", conclusion: "SUCCESS" }] }), stderr: "" };
       };
-      const ship = createCompanionActions({ runtime, workspaceLabel: () => "Studio Mac", publishExec: exec });
+      const ship = createCompanionActions({ runtime, workspaceLabel: () => "Studio Mac", phoneMerge: true, publishExec: exec });
       const ch = (await ship.approvalChallenge(principal, { verb: "ship", runId })) as { challenge: string };
       await expect(ship.taskShip(principal, { runId, challenge: ch.challenge, idempotencyKey: randomUUID(), assertion: buildAssertionPayload(key, ch.challenge, userHandle()) }))
-        .rejects.toMatchObject({ code: "refused", message: expect.stringContaining("It merged into release, not main") });
+        .rejects.toMatchObject({ code: "merged_elsewhere", message: expect.stringContaining("It merged into release, not main") });
+      // Codex R2 C: kept on the task as a merge that happened and needs a person, never as this merge.
+      expect(store.handle.prepare("SELECT outcome FROM action_ledger WHERE run_id = ? AND action = ?").get(runId, MERGED_ELSEWHERE_ACTION)).toEqual({ outcome: "needs-person" });
+      expect(pullRequestViewOf(store, runId)).toMatchObject({ state: "failed", label: "Merged into another branch", mergeCommit: null, canMerge: false });
+    });
+
+    test("Codex R2 A: Merge from the phone is off: the challenge and the merge are refused before anything reaches GitHub", async () => {
+      const key = createSimulatedPasskey();
+      await enrollKey(key);
+      const { runId, headSha } = seedReviewableResult("t-fin-off");
+      seedPullRequest("t-fin-off", runId, headSha);
+      const calls: string[] = [];
+      const exec: PublishExec = async (_cmd, args) => { calls.push(args.join(" ")); return { ok: true, code: 0, stdout: "{}", stderr: "" }; };
+      const off = createCompanionActions({ runtime, workspaceLabel: () => "Studio Mac", publishExec: exec });
+      await expect(off.approvalChallenge(principal, { verb: "ship", runId })).rejects.toMatchObject({ code: "refused", message: PHONE_MERGE_OFF });
+      await expect(off.taskShip(principal, { runId, challenge: "x", idempotencyKey: randomUUID(), assertion: buildAssertionPayload(key, "x", userHandle()) }))
+        .rejects.toMatchObject({ code: "refused", message: PHONE_MERGE_OFF });
+      expect(calls).toEqual([]);
+      expect(store.handle.prepare("SELECT COUNT(*) AS n FROM action_ledger WHERE run_id = ? AND action = ?").get(runId, MERGE_PROVED_ACTION)).toEqual({ n: 0 });
+    });
+
+    test("Codex R2 B: a pull request retargeted and merged by someone else after the challenge is never reported or recorded as this merge", async () => {
+      const key = createSimulatedPasskey();
+      await enrollKey(key);
+      const { runId, headSha } = seedReviewableResult("t-fin-taken");
+      seedPullRequest("t-fin-taken", runId, headSha);
+      let view = { state: "OPEN", base: "main", head: headSha };
+      const merges: string[] = [];
+      const exec: PublishExec = async (_cmd, args) => {
+        const joined = args.join(" ");
+        if (joined.includes("pr merge")) { merges.push(joined); return { ok: true, code: 0, stdout: "", stderr: "" }; }
+        return { ok: true, code: 0, stdout: JSON.stringify({ state: view.state, isDraft: false, headRefOid: view.head, baseRefName: view.base,
+          url: "https://github.com/ap9000/toolroll/pull/42", mergeCommit: view.state === "MERGED" ? { oid: "d".repeat(40) } : null,
+          statusCheckRollup: [{ status: "COMPLETED", conclusion: "SUCCESS" }] }), stderr: "" };
+      };
+      const ship = createCompanionActions({ runtime, workspaceLabel: () => "Studio Mac", phoneMerge: true, publishExec: exec });
+      for (const [taken, words] of [[{ state: "MERGED", base: "release", head: headSha }, "It merged into release, not main"],
+        [{ state: "MERGED", base: "main", head: "e".repeat(40) }, "It merged at eeeeeee, not the approved"]] as const) {
+        view = { state: "OPEN", base: "main", head: headSha };
+        const ch = (await ship.approvalChallenge(principal, { verb: "ship", runId })) as { challenge: string };
+        view = { ...taken };
+        await expect(ship.taskShip(principal, { runId, challenge: ch.challenge, idempotencyKey: randomUUID(), assertion: buildAssertionPayload(key, ch.challenge, userHandle()) }))
+          .rejects.toMatchObject({ code: "merged_elsewhere", message: expect.stringContaining(words) });
+        expect(merges).toEqual([]);
+        expect(store.handle.prepare("SELECT COUNT(*) AS n FROM action_ledger WHERE run_id = ? AND action = ?").get(runId, MERGED_ACTION)).toEqual({ n: 0 });
+        expect(pullRequestViewOf(store, runId)).toMatchObject({ state: "failed", label: "Merged into another branch", mergeCommit: null });
+      }
     });
 
     test("an open approvals window never covers a landing, a merge or a publish, even for routine work", async () => {
@@ -1511,7 +1557,7 @@ describe("Gate 2: WebAuthn verifier, Passkey enrollment, per-verb transactions, 
       const { runId: shipRun, headSha } = seedReviewableResult("t-fin-lease-ship");
       seedPullRequest("t-fin-lease-ship", shipRun, headSha);
       const merges: string[] = [];
-      const ship = createCompanionActions({ runtime, workspaceLabel: () => "Studio Mac", publishExec: gh(headSha, merges) });
+      const ship = createCompanionActions({ runtime, workspaceLabel: () => "Studio Mac", phoneMerge: true, publishExec: gh(headSha, merges) });
       const shipCh = (await ship.approvalChallenge(principal, { verb: "ship", runId: shipRun })) as { challenge: string; freshApproved: boolean };
       expect(shipCh).toMatchObject({ freshApproved: false });
       expect(shipCh.challenge).not.toBe("");
@@ -1528,7 +1574,7 @@ describe("Gate 2: WebAuthn verifier, Passkey enrollment, per-verb transactions, 
       const { runId, headSha } = seedReviewableResult("t-fin-who");
       seedPullRequest("t-fin-who", runId, headSha);
       const merges: string[] = [];
-      const ship = createCompanionActions({ runtime, workspaceLabel: () => "Studio Mac", publishExec: gh(headSha, merges) });
+      const ship = createCompanionActions({ runtime, workspaceLabel: () => "Studio Mac", phoneMerge: true, publishExec: gh(headSha, merges) });
       expect(addApprover(store, "vic", now, { name: "alex", token: alexToken }).ok).toBe(true);
       store.handle.prepare("UPDATE approver SET role = 'viewer' WHERE name = ?").run("vic");
       const viewer = pairDevice(DEVICE_2, "vic");
