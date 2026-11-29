@@ -1,0 +1,155 @@
+import Foundation
+import ToolrollCompanionCore
+import UIKit
+
+/// The demo workspace's Canvas: a sample project with Web and App · iPhone screens drawn here (no network, nothing saved).
+struct DemoCanvasSource: CanvasDataSource {
+    static let shared = DemoCanvasSource()
+
+    private static let project = CanvasProject(id: "pdemo000000000001", name: "toolroll", hasCanvas: true)
+    private static let other = CanvasProject(id: "pdemo000000000002", name: "payments-api", hasCanvas: false)
+
+    private struct Mock {
+        let id: String
+        let title: String
+        let lines: [String]
+        let web: Bool
+    }
+
+    private static let appScreens: [Mock] = [
+        Mock(id: "app:ios/inbox", title: "Work · needs you", lines: ["Approve plan", "Refresh auth tokens", "Review result", "Frame limits"], web: false),
+        Mock(id: "app:ios/task-decide", title: "Task · needs you", lines: ["Refresh auth tokens", "Plan · 3 steps", "Approve"], web: false),
+        Mock(id: "app:ios/live", title: "Live watch", lines: ["Building", "npm test", "41 passed"], web: false),
+        Mock(id: "app:ios/settings", title: "Settings", lines: ["Paired Mac", "Passkey approvals", "Appearance"], web: false),
+    ]
+
+    private static let webScreens: [Mock] = [
+        Mock(id: "web:work", title: "/work", lines: ["Needs you", "Running", "Done"], web: true),
+        Mock(id: "web:t-id-running", title: "/t/[id] running", lines: ["Harden webhook retries", "Step 2 of 4"], web: true),
+        Mock(id: "web:settings", title: "/settings", lines: ["Models", "Tools", "Approval"], web: true),
+    ]
+
+    private static let capturedAt = ISO8601DateFormatter().string(from: Date().addingTimeInterval(-2 * 3600))
+
+    private static func variant(_ screen: String, _ variant: CanvasVariant, web: Bool) -> CanvasScreenVariant {
+        CanvasScreenVariant(variant: variant, key: "demo-\(screen)-\(variant.rawValue)", capturedAt: capturedAt, commit: "8b7e97e5c1",
+                            bytes: 120_000, width: web ? 1440 : 1206, height: web ? 900 : 2622, mime: "image/png")
+    }
+
+    func projects() async throws -> CanvasProjects {
+        try await Task.sleep(for: .milliseconds(120))
+        return CanvasProjects(projects: [Self.project, Self.other])
+    }
+
+    func listing(project: String) async throws -> CanvasListing {
+        try await Task.sleep(for: .milliseconds(150))
+        guard project == Self.project.id else {
+            if project == Self.other.id { return CanvasListing(project: Self.other, sections: []) }
+            throw CompanionRPCError(code: CompanionRPCError.notFound, message: "No such project.")
+        }
+        let web = Self.webScreens.enumerated().map { index, mock in
+            CanvasScreen(id: mock.id, title: mock.title, path: mock.title, variants: [Self.variant(mock.id, .desktop, web: true)],
+                         stale: index == 2, pins: mock.id == "web:work" ? 1 : 0)
+        }
+        let app = Self.appScreens.map { mock in
+            CanvasScreen(id: mock.id, title: mock.title, path: "ios/ToolrollCompanion/WorkInboxView.swift",
+                         variants: [Self.variant(mock.id, .light, web: false), Self.variant(mock.id, .dark, web: false)],
+                         stale: false, pins: mock.id == "app:ios/inbox" ? 2 : 0)
+        }
+        return CanvasListing(project: Self.project, sections: [
+            CanvasSection(id: "web", kind: .web, title: "Web", device: nil, capturedAt: Self.capturedAt, commit: nil, stale: true, screens: web),
+            CanvasSection(id: "ios", kind: .app, title: "App · iPhone", device: "iPhone 17 Pro", capturedAt: Self.capturedAt, commit: "8b7e97e5c1", stale: false, screens: app),
+        ])
+    }
+
+    func pins(project: String, screen: String?) async throws -> CanvasPins {
+        try await Task.sleep(for: .milliseconds(100))
+        let all = [
+            CanvasPin(id: "r-demo000001", screen: "app:ios/inbox", variant: nil, kind: .change, status: .filed,
+                      body: "Give the Approve chip more room; it crowds the project name.", author: "alex", element: "Needs-you chip",
+                      x: 0.30, y: 0.34, createdAt: Self.capturedAt, task: CanvasPinTask(id: "t-auth-refresh", title: "Roomier needs-you chip", status: "building")),
+            CanvasPin(id: "r-demo000002", screen: "app:ios/inbox", variant: .dark, kind: .comment, status: .open,
+                      body: "The divider is hard to see in dark mode.", author: "alex", element: nil,
+                      x: 0.62, y: 0.58, createdAt: Self.capturedAt, task: nil),
+            CanvasPin(id: "r-demo000003", screen: "web:work", variant: nil, kind: .change, status: .done,
+                      body: "Show the running count next to the filter.", author: "sam", element: "Filter bar",
+                      x: 0.45, y: 0.22, createdAt: Self.capturedAt, task: CanvasPinTask(id: "t-frame-limits", title: "Running count in the filter", status: "done")),
+        ]
+        return CanvasPins(project: Self.project, pins: all.filter { screen == nil || $0.screen == screen }, more: false)
+    }
+
+    func thumbnail(project: String, screen: String, variant: CanvasVariant, key: String?) async throws -> CanvasImageData {
+        try await Task.sleep(for: .milliseconds(60))
+        return try render(screen: screen, variant: variant, scale: 1)
+    }
+
+    func image(project: String, screen: String, variant: CanvasVariant, key: String?) async throws -> CanvasImageData {
+        try await Task.sleep(for: .milliseconds(250))
+        return try render(screen: screen, variant: variant, scale: 3)
+    }
+
+    private func render(screen: String, variant: CanvasVariant, scale: CGFloat) throws -> CanvasImageData {
+        guard let mock = (Self.appScreens + Self.webScreens).first(where: { $0.id == screen }) else {
+            throw CompanionRPCError(code: CompanionRPCError.notFound, message: "That screen hasn't been captured.")
+        }
+        let data = DemoCanvasPainter.png(mock: (mock.title, mock.lines, mock.web), dark: variant == .dark, scale: scale)
+        return CanvasImageData(key: "demo-\(screen)-\(variant.rawValue)", data: data)
+    }
+}
+
+/// Draws a plain sample screen: a phone screen or a browser page, in light or dark.
+enum DemoCanvasPainter {
+    static func png(mock: (title: String, lines: [String], web: Bool), dark: Bool, scale: CGFloat) -> Data {
+        let size = mock.web ? CGSize(width: 480, height: 300) : CGSize(width: 134, height: 291.3)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = scale
+        format.opaque = true
+        let paper = dark ? UIColor(white: 0.055, alpha: 1) : UIColor(red: 0.96, green: 0.96, blue: 0.953, alpha: 1)
+        let surface = dark ? UIColor(white: 0.095, alpha: 1) : .white
+        let ink = dark ? UIColor(white: 0.93, alpha: 1) : UIColor(white: 0.07, alpha: 1)
+        let muted = dark ? UIColor(white: 0.63, alpha: 1) : UIColor(white: 0.37, alpha: 1)
+        let line = dark ? UIColor(white: 0.17, alpha: 1) : UIColor(white: 0.89, alpha: 1)
+        return UIGraphicsImageRenderer(size: size, format: format).pngData { context in
+            paper.setFill()
+            context.fill(CGRect(origin: .zero, size: size))
+            let titleFont = UIFont.systemFont(ofSize: mock.web ? 15 : 10, weight: .semibold)
+            let bodyFont = UIFont.systemFont(ofSize: mock.web ? 10 : 7, weight: .regular)
+            var y: CGFloat
+            var x: CGFloat
+            if mock.web {
+                surface.setFill()
+                context.fill(CGRect(x: 0, y: 0, width: 110, height: size.height))
+                line.setFill()
+                context.fill(CGRect(x: 110, y: 0, width: 1, height: size.height))
+                for (index, word) in ["Work", "Flows", "Agents", "Settings"].enumerated() {
+                    (word as NSString).draw(at: CGPoint(x: 16, y: 22 + CGFloat(index) * 20), withAttributes: [.font: bodyFont, .foregroundColor: index == 0 ? ink : muted])
+                }
+                x = 130
+                y = 22
+            } else {
+                ("9:41" as NSString).draw(at: CGPoint(x: 14, y: 6), withAttributes: [.font: UIFont.systemFont(ofSize: 6, weight: .semibold), .foregroundColor: ink])
+                x = 10
+                y = 26
+            }
+            (mock.title as NSString).draw(at: CGPoint(x: x, y: y), withAttributes: [.font: titleFont, .foregroundColor: ink])
+            y += mock.web ? 30 : 20
+            let width = size.width - x - (mock.web ? 20 : 10)
+            for (index, text) in mock.lines.enumerated() {
+                let card = CGRect(x: x, y: y, width: width, height: mock.web ? 40 : 30)
+                let path = UIBezierPath(roundedRect: card, cornerRadius: mock.web ? 8 : 6)
+                surface.setFill()
+                path.fill()
+                line.setStroke()
+                path.lineWidth = 0.5
+                path.stroke()
+                if index == 0 {
+                    let chip = UIBezierPath(roundedRect: CGRect(x: card.minX + 6, y: card.minY + 6, width: mock.web ? 60 : 34, height: mock.web ? 12 : 8), cornerRadius: 3)
+                    ink.setFill()
+                    chip.fill()
+                }
+                (text as NSString).draw(at: CGPoint(x: card.minX + 6, y: card.minY + (mock.web ? 21 : 16)), withAttributes: [.font: bodyFont, .foregroundColor: index == 0 ? ink : muted])
+                y += card.height + (mock.web ? 10 : 7)
+            }
+        }
+    }
+}

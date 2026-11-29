@@ -757,13 +757,14 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     const cookie = await login(); const csrf = await mint(cookie);
     const initial = await fetch(url('/chat'), { headers: { cookie } });
     const initialHtml = await initial.text();
-    const module = /<script type="module" src="(\/assets\/workspace.js)" nonce="([^"]+)"><\/script>/.exec(initialHtml);
+    const module = /<script type="module" src="(\/assets\/workspace\.[0-9a-f]{64}\.js)" nonce="([^"]+)"><\/script>/.exec(initialHtml);
     expect(module).not.toBeNull();
     expect(initial.headers.get('content-security-policy')).toContain(`script-src 'nonce-${module![2]}'`);
     expect(initial.headers.get('content-security-policy')).not.toContain("script-src 'self'");
     expect(initialHtml).toContain('standing-orders:workspace-rendered');
     expect((await fetch(url(module![1]!))).headers.get('content-type')).toContain('javascript');
-    expect((await fetch(url('/assets/workspace.css'), { method: 'HEAD' })).status).toBe(200);
+    const sheet = /<link rel="stylesheet" href="(\/assets\/workspace\.[0-9a-f]{64}\.css)">/.exec(initialHtml)![1]!;
+    expect((await fetch(url(sheet), { method: 'HEAD' })).status).toBe(200);
     expect((await fetch(url('/assets/unknown.js'), { redirect: 'manual' })).status).not.toBe(200);
     const read = async (query = '') => {
       const response = await fetch(url(`/chat?format=workspace${query}`), { headers: { cookie } });

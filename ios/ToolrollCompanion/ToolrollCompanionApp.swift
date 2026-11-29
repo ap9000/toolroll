@@ -48,12 +48,17 @@ private struct RootView: View {
             } else if appState.lockState != .open {
                 // Nothing of the work is drawn until the unlock finishes.
                 UnlockCover(appState: appState)
+            } else if appState.approvalsSetup != nil {
+                // The pairing flow's last step: turn on approvals with a passkey.
+                TurnOnApprovalsView(appState: appState)
             } else {
-                WorkInboxView(appState: appState)
+                RootTabs(appState: appState)
             }
         }
         .animation(.snappy(duration: 0.25), value: appState.pairing)
+        .animation(.snappy(duration: 0.25), value: appState.approvalsSetup == nil)
         .sensoryFeedback(.success, trigger: appState.pairedCount)
+        .sensoryFeedback(.success, trigger: appState.approvalsReadyCount)
     }
 }
 

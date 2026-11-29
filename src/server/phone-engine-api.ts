@@ -17,6 +17,7 @@ import {
   type PasskeyWindowMinutes,
 } from "../companion/passkey-gate.js";
 import type { Store } from "../store.js";
+import { cancelPhoneWork, PHONE_ORIGIN_GONE } from "../companion/chat-origin.js";
 
 export type { AccountPasskeyRow, DirectAddress, DirectPathState, HostedPathState, PairingStatus, PairingView, PasskeyWindowMinutes, PhoneRow, PhoneState, RetiredReason };
 export { parsePasskeyWindowMinutes, PASSKEY_WINDOW_OPTIONS };
@@ -67,7 +68,10 @@ export function removePhone(service: PhoneService | null, store: Store, deviceId
   if (service !== null) return service.removePhone(deviceId, accountName);
   const device = getPairedDevice(store.handle, deviceId);
   if (device === null || device.accountName !== accountName || device.revokedAt !== null) return false;
-  return revokePairedDeviceRecord(store.handle, deviceId, now, "removed");
+  const revoked = revokePairedDeviceRecord(store.handle, deviceId, now, "removed");
+  // Its lead messages end with it (ADR 0006), as the running service's removal does.
+  if (revoked) cancelPhoneWork(store, { deviceId }, PHONE_ORIGIN_GONE, now);
+  return revoked;
 }
 
 /** Active & revoked passkeys registered for this account in the current recovery generation (ADR 0005). */
@@ -107,4 +111,27 @@ export function savePasskeyWindow(store: Store, minutes: PasskeyWindowMinutes): 
 /** Ends every open approval window on this Mac (after the prompt window changed): the next approval asks again. */
 export function endPasskeyWindows(service: PhoneService | null): void {
   service?.engine.actions?.clearFreshLeases();
+}
+
+/**
+ * The pairing confirmation's passkey step (ADR 0005): the approver's "Codes match" on the Mac — a signed-in act in the
+ * session that typed the password to start this pairing — also opens passkey setup, bound to the phone just paired,
+ * when the account can have passkeys and has none active yet (the same conditions as Passkey approvals → Set up). The
+ * window is the existing 5-minute one; the phone's registration still runs every ADR 0005 check. Null: nothing opened.
+ */
+export function openPasskeySetupForPairedPhone(service: PhoneService, store: Store, accountName: string, accountGeneration: number, deviceId: string): { expiresAtMs: number; windowId: string } | null {
+  const actions = service.engine.actions;
+  const account = store.accountOf(accountName);
+  if (actions === null || actions === undefined || account === null) return null;
+  if (account.role !== "approver" || account.revokedAt !== null || account.passwordSet !== true || account.generation !== accountGeneration) return null;
+  const device = getPairedDevice(store.handle, deviceId);
+  if (device === null || device.accountName !== accountName || device.revokedAt !== null) return null;
+  if (listPasskeys(store, accountName).some(one => one.revokedAt === null)) return null;
+  return actions.openEnrollmentWindow(accountName, deviceId);
+}
+
+/** Closes the passkey setup window a pairing's confirm opened (that pairing didn't finish): only that very window, so a
+ * newer one — another pairing's, or a later Set up — stays open. */
+export function closePasskeySetup(service: PhoneService | null, accountName: string, windowId: string): void {
+  service?.engine.actions?.closeEnrollmentWindow(accountName, windowId);
 }

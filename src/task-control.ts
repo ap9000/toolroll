@@ -119,7 +119,8 @@ export type StopRequest = {
   taskId: string;
   runId: number;
   by: string;
-  via: "cli" | "web" | "telegram" | "slack" | "discord" | "teams";
+  /** `phone` (the iPhone app, ADR 0006) is refused here until the stop record can name it (Slice 3). */
+  via: "cli" | "web" | "telegram" | "slack" | "discord" | "teams" | "phone";
   /** A composing confirmation transaction runs this effect only after it commits. */
   deferSignal?: ((signal: () => void) => void) | undefined;
 };
@@ -140,6 +141,7 @@ export function requestTaskStop(store: Store, request: StopRequest, now: Date): 
   if (ref === null || store.getTask(request.taskId) === null) {
     return { ok: false, reason: "no-task", detail: `no task \`${request.taskId}\`` };
   }
+  if (request.via === "phone") return { ok: false, reason: "not-live", detail: PHONE_STOP_LATER };
   const asked = store.requestRunStop({ runId: request.runId, taskRef: ref.id, by: request.by, via: request.via }, now);
   if (!asked.ok) return asked;
   let terminated = 0;
@@ -155,7 +157,7 @@ export type ResumeRequest = {
   taskId: string;
   runId: number;
   by: string;
-  via: StopVia;
+  via: StopVia | "phone";
   /** The workspace occupancy probe (the worktree pool's `inUse`): a
    * checkout some process still holds is not quiescent, whatever the
    * rows say — the concrete gate names the pid. */
@@ -181,6 +183,8 @@ export function resumeTaskStop(store: Store, request: ResumeRequest, now: Date):
   if (ref === null || store.getTask(request.taskId) === null) {
     return { ok: false, reason: "no-task", detail: `no task \`${request.taskId}\`` };
   }
+  // Resuming is an approval: never from a paired iPhone (ADR 0006), whatever reached this door.
+  if (request.via === "phone") return { ok: false, reason: "review", detail: PHONE_STOP_LATER };
   const run = store.getRun(request.runId);
   if (run !== null && run.worktree !== null && request.occupied !== undefined) {
     const held = request.occupied(run.worktree);
@@ -264,3 +268,6 @@ export function taskControlOf(store: Store, taskRef: number, now: Date): TaskCon
   }
   return { kind: "none" };
 }
+
+/** What a stop or resume from the iPhone app says while the stop record can't name the phone (ADR 0006, Slice 3). */
+export const PHONE_STOP_LATER = "Stop or resume this task on your Mac. It can't be done from the iPhone app yet.";

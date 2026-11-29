@@ -68,6 +68,10 @@ private final class LocalNetworkFlag: @unchecked Sendable {
 @Observable
 final class CompanionAppState {
     private(set) var connection: CompanionConnectionState = .unpaired
+    /// The Lead tab's conversation (LeadChatModel); AppState only routes its lifecycle to it.
+    @ObservationIgnored let leadChat = LeadChatModel()
+    /// What the Mac's last hello said it serves (`chat.v1`, `canvas.v1`); nil until a hello arrives.
+    private(set) var macFeatures: [String]?
     /// Which scan owns the pairing UI (a late callback from an older scan never overwrites a newer one).
     private var pairingGate = CompanionPairingGate()
     var pairing: CompanionPairingPhase { pairingGate.phase }
@@ -115,6 +119,11 @@ final class CompanionAppState {
     private(set) var signingWording: String?
     /// Demo only: tasks approved or accepted in this demo session (the fixtures don't change).
     private(set) var demoDoneTasks: Set<String> = []
+    /// The pairing flow's last step: the Mac opened passkey setup with its confirm, so this iPhone can turn on
+    /// approvals before landing in Work. Nil once done or skipped.
+    private(set) var approvalsSetup: ApprovalsSetupStep?
+    /// Bumped when approvals are turned on from the pairing flow (drives the success haptic).
+    private(set) var approvalsReadyCount = 0
 
     /// "Always ask on this iPhone": every approval asks for a live passkey, whatever the Mac's window allows.
     var alwaysAsk: Bool {
@@ -166,6 +175,8 @@ final class CompanionAppState {
     @ObservationIgnored private let client: CompanionRelayClient
     @ObservationIgnored private let demoSource = DemoCompanionSource()
     @ObservationIgnored private let liveSource: LiveCompanionSource
+    /// The Canvas reads (CanvasStore.swift).
+    @ObservationIgnored let canvasLiveSource: LiveCanvasSource
     @ObservationIgnored private let passkeyManager = PasskeyManager()
     @ObservationIgnored private let approvalKeys = ApprovalKeyLedger()
     @ObservationIgnored private var noticeClear: [String: Task<Void, Never>] = [:]
@@ -223,6 +234,7 @@ final class CompanionAppState {
             return await CompanionBonjour.discover(machineId: machineId)
         })
         liveSource = LiveCompanionSource(client: client)
+        canvasLiveSource = LiveCanvasSource(client: client)
         deviceName = UserDefaults.standard.string(forKey: Self.deviceNameKey)
             ?? CompanionDeviceName.defaultName(identifier: CompanionDeviceName.currentIdentifier(), fallback: UIDevice.current.model)
         alwaysAsk = UserDefaults.standard.bool(forKey: Self.alwaysAskKey)
@@ -266,9 +278,15 @@ final class CompanionAppState {
             Task { @MainActor in owner.value?.networkChanged(satisfied: satisfied) }
         }
         pathMonitor.start(queue: DispatchQueue(label: "dev.toolroll.companion.network-path"))
+        leadChat.attach(self)
     }
 
     var isDemoMode: Bool { connection == .demo }
+    /// Reads come from the demo fixtures (the demo, or a DEBUG `--debug-state`).
+    var usesDemoData: Bool { isDemoMode || isDebugFrozen }
+    /// What the Canvas's reads belong to: when it changes (another pairing, removed, refused, demo in or out), the
+    /// Canvas drops everything it read and closes (CanvasStore.swift).
+    var canvasSession: String { "\(epoch)|\(pairedRecord?.deviceId ?? "-")|\(isTerminal)|\(connection == .unpaired)|\(usesDemoData)" }
     var isPaired: Bool { pairedRecord != nil }
 
     /// Cached data is shown under a "Last updated" banner while the Mac can't be reached.
@@ -413,6 +431,7 @@ final class CompanionAppState {
         snapshotTask?.cancel()
         snapshotTask = nil
         snapshots.deleteAll()
+        CanvasImageCache.standard().deleteAll()
     }
 
     // MARK: Pairing
@@ -457,6 +476,13 @@ final class CompanionAppState {
             // first hello passed.
             if completion == .activated || ok { pairedCount += 1 }
             if ok { refreshTick += 1 }
+            // The Mac's confirm opened passkey setup for this iPhone (ADR 0005): finish it in the same flow.
+            if ok, pairingGate.owns(attempt) {
+                await refreshPasskeyStatus()
+                if pairingGate.owns(attempt), passkeyStatus?.enrollmentOpen == true, passkeyStatus?.registered == false {
+                    approvalsSetup = .offer
+                }
+            }
             pairingGate.end(attempt)
         } catch {
             // Cancelled by the person, or replaced by a newer scan: that one owns the UI now.
@@ -626,6 +652,7 @@ final class CompanionAppState {
                 UserDefaults.standard.set(label, forKey: Self.labelStorageKey)
             }
             consoleUrl = hello.consoleUrl
+            macFeatures = hello.features ?? []
             connection = .connected
             Task { await self.refreshPasskeyStatus() }
             return true
@@ -658,6 +685,7 @@ final class CompanionAppState {
         connectTask = nil
         connectedPath = nil
         dropSnapshot()
+        leadChat.forget()
         liveCache = CompanionCache()
         lastUpdated = nil
         connection = state
@@ -744,6 +772,7 @@ final class CompanionAppState {
     func handleForeground() async {
         let wasActive = isActive
         isActive = true
+        if !wasActive { leadChat.foreground() }
         // Back in front and covered: run the unlock now (the cover's own task may have fired while in the background).
         if !wasActive, lockState == .covered, unlocksAutomatically { Task { await unlock() } }
         guard !wasActive, !isDemoMode, pairedRecord != nil, pairing == .idle, !isTerminal else { return }
@@ -761,6 +790,7 @@ final class CompanionAppState {
     func handleBackground() async {
         isActive = false
         lifecycle += 1
+        leadChat.background()
         cancelRetry()
         if let record = pairedRecord, !isDemoMode, !isTerminal, !isDebugFrozen { writeSnapshot(record: record) }
         guard !isDemoMode, pairing == .idle else { return }
@@ -785,6 +815,11 @@ final class CompanionAppState {
             guard isActive, await reconnect(quiet: true) else { throw OfflineError() }
             return try await read(liveSource)
         }
+    }
+
+    /// The Lead tab's reads and sends, through the same connect-and-retry-once path as every other read.
+    func chatFetch<T: Sendable>(_ read: @escaping @Sendable (any CompanionDataSource) async throws -> T) async throws -> T {
+        try await fetch(read)
     }
 
     private func noteSuccess() {
@@ -954,6 +989,7 @@ final class CompanionAppState {
         demoDoneTasks = []
         approvalsAccess = nil
         unlockProblem = nil
+        approvalsSetup = nil
     }
 
     @discardableResult
@@ -1032,6 +1068,36 @@ final class CompanionAppState {
         }
     }
 
+    /// Paired and connected, but no passkey on the account: approvals can't work until one is set up.
+    var approvalsNeedPasskey: Bool {
+        !isDemoMode && isPaired && connection == .connected && passkeyStatus?.registered == false && approvalsSetup == nil
+    }
+
+    /// The pairing flow's last step: one passkey sheet registers this iPhone's passkey with the Mac. Cancel goes back
+    /// to the step; a failure stays on it with Try again.
+    func turnOnApprovals() async {
+        guard let step = approvalsSetup, step != .running else { return }
+        approvalsSetup = .running
+        let ok = await enrollPasskey()
+        guard approvalsSetup == .running else { return }
+        if ok {
+            approvalsSetup = nil
+            approvalsReadyCount += 1
+            refreshTick += 1
+        } else if let message = passkeyMessage, message.isError {
+            approvalsSetup = .failed(message.text)
+        } else {
+            approvalsSetup = .offer
+        }
+    }
+
+    /// "Not now": finish pairing without approvals (Work shows how to set them up later).
+    func skipApprovalsSetup() {
+        guard approvalsSetup != .running else { return }
+        approvalsSetup = nil
+        passkeyMessage = nil
+    }
+
     /// Approve a plan or accept a result: one driver (ApprovalRunner), one idempotency key per intent, the task refreshed
     /// after every attempt, and one confirmation in that task's dock. `shownTerms`: the plan on screen when the person
     /// tapped (to highlight what changed if the Mac says it's stale).
@@ -1081,6 +1147,45 @@ final class CompanionAppState {
                 setNotice(.init(kind: .failed, text: failure.message), for: task)
             }
             return false
+        }
+    }
+
+    // MARK: Finishing from the phone (Open pull request, Land, Merge)
+
+    /// Step one of a finishing act: a live challenge for what the person tapped, with the terms the Mac read for it.
+    /// Nothing is signed or sent beyond the read.
+    func prepareFinish(_ request: FinishRequest) async throws -> PreparedFinish {
+        guard canRunActions else { throw ApprovalLocalRefusal("Your Mac is offline. Nothing is queued.") }
+        let source: any CompanionDataSource = isDemoMode || isDebugFrozen ? demoSource : liveSource
+        return try PreparedFinish.make(request, challenge: try await source.finishChallenge(request))
+    }
+
+    /// Step two: the person's tap on the sheet. A live passkey over exactly the prepared challenge, then its binding
+    /// sent. Success leaves one confirmation in the task's dock; a failure comes back to the sheet that asked.
+    func confirmFinish(_ prepared: PreparedFinish) async -> FinishOutcome {
+        guard !actionInFlight else { return .cancelled }
+        let task = prepared.intent.task
+        setNotice(nil, for: task)
+        guard canRunActions else {
+            return .failed(ApprovalFailure(kind: .failed, message: "Your Mac is offline. Nothing is queued."))
+        }
+        actionInFlight = true
+        defer { actionInFlight = false }
+        let demo = isDemoMode || isDebugFrozen
+        let source: any CompanionDataSource = demo ? demoSource : liveSource
+        do {
+            let result = try await ApprovalRunner.runPrepared(prepared, source: source, keys: approvalKeys) { challenge in
+                try await self.confirmWithPasskey(challenge, demo: demo)
+            }
+            approvalKeys.settle(prepared.intent, error: nil)
+            setNotice(.init(kind: .confirmed, text: ApprovalCopy.confirmation(result), at: Date()), for: task, clearAfter: .seconds(12))
+            if !demo { await refreshAfterAction(task) }
+            return .done
+        } catch {
+            approvalKeys.settle(prepared.intent, error: error)
+            if !demo { await refreshAfterAction(task) }
+            guard let failure = ApprovalCopy.failure(error, verb: prepared.intent.verb) else { return .cancelled }
+            return .failed(failure)
         }
     }
 
@@ -1319,6 +1424,7 @@ final class CompanionAppState {
         UserDefaults.standard.removeObject(forKey: Self.recordStorageKey)
         UserDefaults.standard.removeObject(forKey: Self.labelStorageKey)
         dropSnapshot()
+        leadChat.forget()
         pairedRecord = nil
         connectedPath = nil
         consoleUrl = nil
@@ -1447,6 +1553,13 @@ final class CompanionAppState {
                     "accept": ["owed": "exception", "blockers": ["e2e · login-flow", "lint · 3 warnings as errors"], "needs": NSNull()],
                 ] as [String: Any]
             }
+        case "approvals-setup":
+            // approvals-setup[:failed] — the pairing flow's last step.
+            approvalsSetup = parts.count > 1 && parts[1] == "failed"
+                ? .failed("Your Mac couldn't verify that passkey. Try again, or add a new passkey in Settings.") : .offer
+        case "no-passkey":
+            // no-passkey[:open] — paired without a passkey; `open`: the Mac's setup window is open.
+            passkeyStatus = PasskeyStatus(registered: false, count: 0, enrollmentOpen: parts.count > 1 && parts[1] == "open", rpId: "toolroll.dev", windowMinutes: 15)
         case "outcome-unknown":
             outcomeUnknownMessage = "Your Mac didn't confirm whether that went through. Check the task before trying again."
         case "pairing-code":
@@ -1472,6 +1585,13 @@ final class CompanionAppState {
 }
 
 // MARK: - Approval notices
+
+/// The pairing flow's last step (turn on approvals with a passkey).
+enum ApprovalsSetupStep: Equatable {
+    case offer
+    case running
+    case failed(String)
+}
 
 /// What a task's dock says after an approval on it: one confirmation, or why nothing happened.
 struct TaskNotice: Equatable {

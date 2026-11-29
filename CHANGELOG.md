@@ -6,14 +6,25 @@ tooling) go on the GitHub release, not here. Entries before 0.9.104 use the olde
 
 ## 0.9.130 — 2026-11-29
 
-`toolroll update` brings a background service that fell behind up to date, and Toolroll says when the two differ.
+Talk to the lead from your iPhone, see your Canvas there, pair and turn on approvals in one go, and a faster console.
+
+### New
+
+- **Lead tab on iPhone**: talk to the lead from your phone, in your main conversation or a task's own thread (Ask Lead on a task). Replies stream in as they're written; what you type while your Mac is out of reach is kept as a draft and only sends when you tap Send. A message from the phone can never approve anything on its own. Needs the Mac's chat on a Claude or Codex membership.
+- **Finish work from your iPhone**: open the pull request, land a result on your branch, or undo a landing, each confirmed with your passkey and showing exactly where it goes. Merging a pull request stays on your Mac for now ("Merge it on your Mac").
+- **Canvas on iPhone** (Work → Canvas): each project's Web and App · iPhone screens with their capture time, an out-of-date badge, full-screen zoom, light and dark, and pins linked to their tasks. View only for now.
 
 ### Changed
 
+- **Pair and turn on approvals in one go**: confirming the pairing code on your Mac also opens passkey setup for that phone, and the phone goes straight to Turn on approvals. A paired phone without a passkey says so instead of showing approve buttons that would fail.
+- **Faster console**: the app's script and styles are cached and compressed, so a repeat visit downloads almost nothing (Home about 2.0 s → 0.9 s, Settings 1.8 s → 0.6 s on a phone), and pages no longer re-download the whole work list just to update the Needs you count.
+- **Lighter backups**: the continuous backup copies only when something changed (a quick check on each copy, a full check at least daily) instead of copying and fully checking the whole database every 5 minutes. Settings → Backups says which check each copy passed.
+- **Old progress notifications are cleared**: progress pings for finished tasks and undeliverable old receipts are removed after 30 days, so the database stops growing from them.
 - **Version drift is shown**: when the background service runs a different build from `toolroll`, the update preview, `toolroll status` and the console (Settings → Updates, General → Version) say which is newer and to run `toolroll update --yes`.
 
 ### Fixed
 
+- **Fewer dropped requests behind a proxy**: the console keeps idle connections open longer than Tailscale serve or a reverse proxy does, so a reused connection is never reset.
 - **`toolroll update` updates the background service too**: a launchd service still running an older build is drained, pointed at the new build and restarted, instead of refusing "Stop it first" or leaving it behind.
 - **Already up to date, service behind**: `toolroll update --yes` reinstalls the current release and points the service at it.
 

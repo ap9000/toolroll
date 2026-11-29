@@ -1,5 +1,11 @@
-import { describe, expect, test } from "vitest";
-import { browserWorkspaceDocument } from "./browser-shell.js";
+import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { createHash } from "node:crypto";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { createServer, request as httpRequest, type IncomingHttpHeaders, type Server } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { brotliCompressSync, brotliDecompressSync, gunzipSync, gzipSync } from "node:zlib";
+import { browserAssetPath, browserAssetsAvailable, browserWorkspaceDocument, retainBrowserAssets, RETAINED_BUILDS, serveBrowserAsset, type RetainedBrowserAssets } from "./browser-shell.js";
 import type { BrowserWorkspace } from "./browser-workspace.js";
 import { html, htmlString } from "./html.js";
 
@@ -12,5 +18,223 @@ describe("the workspace document", () => {
     const data = /<script type="application\/json" id="standing-orders-workspace-data" nonce="n0nce">([^]*?)<\/script>/.exec(page)![1]!;
     expect(JSON.parse(data).firstRun.suggestions[0].label).toBe(title);
     expect(page.match(/<\/script>/g)).toHaveLength(4);
+  });
+});
+
+/** Raw bytes as sent: node:http never decodes a body (fetch would). */
+function get(base: string, path: string, headers: Record<string, string> = {}, method = "GET"): Promise<{ status: number; headers: IncomingHttpHeaders; body: Buffer }> {
+  return new Promise((done, failed) => {
+    const req = httpRequest(`${base}${path}`, { method, headers }, response => {
+      const chunks: Buffer[] = [];
+      response.on("data", chunk => chunks.push(chunk as Buffer));
+      response.on("end", () => done({ status: response.statusCode ?? 0, headers: response.headers, body: Buffer.concat(chunks) }));
+    });
+    req.on("error", failed);
+    req.end();
+  });
+}
+const sha = (bytes: Buffer | string) => createHash("sha256").update(bytes).digest("hex");
+/** A private folder, as the kept builds must be (owner-only). */
+const privateDir = (path: string) => { mkdirSync(path, { recursive: true, mode: 0o700 }); chmodSync(path, 0o700); return path; };
+
+/**
+ * An earlier build as browser-build.mjs writes one, in a retained-assets folder: its manifest names one bundle. `br`
+ * overrides what the brotli copy holds (a planted copy), with a manifest that agrees with it.
+ */
+function oldBuild(cache: string, text: string, ageMinutes: number, over: { br?: Buffer; identity?: boolean } = {}): { id: string; path: string; body: Buffer; dir: string } {
+  const body = Buffer.from(`/* ${text} */ console.log(${JSON.stringify(text)});`);
+  const file = `workspace.${sha(body)}.js`;
+  const br = brotliCompressSync(over.br ?? body), gz = gzipSync(body);
+  const manifest = Buffer.from(JSON.stringify({ schemaVersion: 1, assets: { "workspace.js": { file, sha256: sha(body), bytes: body.length,
+    br: { sha256: sha(br), bytes: br.length }, ...(over.br === undefined ? { gzip: { sha256: sha(gz), bytes: gz.length } } : {}) } } }));
+  const id = sha(manifest).slice(0, 16);
+  const dir = privateDir(join(privateDir(cache), id));
+  writeFileSync(join(dir, "manifest.json"), manifest);
+  if (over.identity !== false) writeFileSync(join(dir, file), body);
+  writeFileSync(join(dir, `${file}.br`), br);
+  if (over.br === undefined) writeFileSync(join(dir, `${file}.gz`), gz);
+  const at = new Date(Date.now() - ageMinutes * 60_000);
+  utimesSync(dir, at, at);
+  return { id, path: `/assets/${file}`, body, dir };
+}
+/** This build's id in a retained-assets folder: its manifest's hash. */
+const currentId = () => sha(readFileSync(join(import.meta.dirname, "..", "dist", "browser", "manifest.json"))).slice(0, 16);
+
+describe("the browser bundles", () => {
+  let server: Server, base = "", retained: RetainedBrowserAssets | null = null;
+  const temp = mkdtempSync(join(tmpdir(), "browser-assets-"));
+  beforeAll(async () => {
+    server = createServer((request, response) => {
+      const path = new URL(request.url ?? "/", "http://local").pathname;
+      if (!serveBrowserAsset(request, response, path, retained)) { response.writeHead(418); response.end(); }
+    });
+    await new Promise<void>(ready => server.listen(0, "127.0.0.1", ready));
+    const address = server.address();
+    base = `http://127.0.0.1:${typeof address === "object" && address !== null ? address.port : 0}`;
+  });
+  afterAll(async () => { await new Promise(done => server.close(done)); rmSync(temp, { recursive: true, force: true }); });
+
+  test("a page names this build's bundles by content hash; each is kept for good, in the encoding asked for, with the same bytes", async () => {
+    expect(browserAssetsAvailable()).toBe(true);
+    const script = browserAssetPath("workspace.js"), sheet = browserAssetPath("workspace.css");
+    expect(script).toMatch(/^\/assets\/workspace\.[0-9a-f]{64}\.js$/);
+    expect(sheet).toMatch(/^\/assets\/workspace\.[0-9a-f]{64}\.css$/);
+    expect(browserAssetPath("terminal.js")).toMatch(/^\/assets\/terminal\.[0-9a-f]{64}\.js$/);
+    const page = htmlString(browserWorkspaceDocument(html`<html><head></head><body><main>x</main></body></html>`, { sensitive: false } as unknown as BrowserWorkspace, "n0nce", ""));
+    expect(page).toContain(`<script type="module" src="${script}" nonce="n0nce"></script>`);
+    expect(page).toContain(`<link rel="stylesheet" href="${sheet}">`);
+    expect(page).not.toContain('"/assets/workspace.js"');
+
+    const plain = await get(base, script);
+    expect(plain.status).toBe(200);
+    // The name is the content's own digest.
+    expect(script).toBe(`/assets/workspace.${sha(plain.body)}.js`);
+    const tags: Record<string, string> = {};
+    // [Accept-Encoding, the encoding sent]
+    for (const [accept, sent] of [["gzip, deflate, br, zstd", "br"], ["gzip", "gzip"], ["br;q=0, gzip", "gzip"], ["*", "br"], ["gzip;q=0, *;q=0.5", "br"], ["", "identity"], ["identity", "identity"],
+      ["br;q=0, gzip;q=0", "identity"], ["identity;q=0, gzip", "gzip"], ["*;q=0, identity", "identity"]] as const) {
+      const answer = await get(base, script, accept === "" ? {} : { "accept-encoding": accept });
+      expect(answer.status, accept).toBe(200);
+      expect(answer.headers["content-encoding"] ?? "identity", accept).toBe(sent);
+      expect(answer.headers["cache-control"]).toBe("public, max-age=31536000, immutable");
+      expect(answer.headers["vary"]).toBe("Accept-Encoding");
+      expect(answer.headers["content-type"]).toBe("text/javascript; charset=utf-8");
+      expect(answer.headers["content-security-policy"]).toBe("default-src 'none'");
+      expect(answer.headers["x-content-type-options"]).toBe("nosniff");
+      expect(Number(answer.headers["content-length"])).toBe(answer.body.length);
+      const decoded = sent === "br" ? brotliDecompressSync(answer.body) : sent === "gzip" ? gunzipSync(answer.body) : answer.body;
+      expect(decoded.equals(plain.body), accept).toBe(true);
+      if (sent !== "identity") expect(answer.body.length).toBeLessThan(plain.body.length / 2);
+      // A strong validator: the digest of the bytes this encoding actually sends.
+      expect(answer.headers["etag"]).toBe(`"${sha(answer.body).slice(0, 32)}"`);
+      tags[sent] = String(answer.headers["etag"]);
+    }
+    expect(new Set(Object.values(tags)).size).toBe(3);
+    expect((await get(base, script, { "accept-encoding": "br", "if-none-match": tags["br"]! })).status).toBe(304);
+    expect((await get(base, script, { "accept-encoding": "gzip", "if-none-match": tags["br"]! })).status).toBe(200);
+    expect((await get(base, script, { "if-none-match": `W/${tags["identity"]!}` })).status).toBe(304);
+    // Nothing it may take: 406, never the bytes uncompressed against its word.
+    for (const accept of ["br;q=0, gzip;q=0, identity;q=0", "*;q=0", "zstd, identity;q=0"]) {
+      const refused = await get(base, script, { "accept-encoding": accept });
+      expect([refused.status, refused.headers["cache-control"], refused.headers["vary"]], accept).toEqual([406, "no-store", "Accept-Encoding"]);
+    }
+    const head = await get(base, sheet, { "accept-encoding": "br" }, "HEAD");
+    expect([head.status, head.headers["content-encoding"], head.headers["content-type"], head.body.length]).toEqual([200, "br", "text/css; charset=utf-8", 0]);
+    expect(Number(head.headers["content-length"])).toBe((await get(base, sheet, { "accept-encoding": "br" })).body.length);
+  });
+
+  test("only a build manifest's own files are served; the fixed names stay uncached", async () => {
+    const script = browserAssetPath("workspace.js");
+    expect((await get(base, `/assets/workspace.${"0".repeat(64)}.js`)).status).toBe(404);
+    expect((await get(base, `/assets/workspace.${"0".repeat(64)}.js`)).headers["cache-control"]).toBe("no-store");
+    expect((await get(base, script.replace(/\.js$/, ".css"))).status).toBe(404);
+    // Never a path: anything not shaped like a bundle's name is not this function's (the route table never sends it).
+    for (const path of [`${script}.br`, `${script}.gz`, "/assets/manifest.json", "/assets/../package.json", "/assets/%2e%2e/package.json", `/assets/workspace.${"A".repeat(64)}.js`,
+      "/assets/workspace.0123456789abcdef.js", "/assets/x/workspace.js"])
+      expect((await get(base, path)).status, path).toBe(418);
+    expect((await get(base, script, {}, "POST")).status).toBe(405);
+    // A page from before hashed names still loads this build's bundle, uncached, as it always did.
+    const fixed = await get(base, "/assets/workspace.js", { "accept-encoding": "br" });
+    expect([fixed.status, fixed.headers["cache-control"], fixed.headers["content-encoding"]]).toEqual([200, "no-store", undefined]);
+    expect(fixed.body.equals((await get(base, script)).body)).toBe(true);
+    expect((await get(base, "/assets/THIRD_PARTY_NOTICES.txt")).headers["cache-control"]).toBe("no-store");
+  });
+
+  test("after an upgrade a tab still loads its earlier build's bundle; the oldest builds go, and a file that doesn't prove its name is never served", async () => {
+    const cache = privateDir(join(temp, "browser-assets"));
+    const builds = [1, 2, 3, 4, 5].map(age => oldBuild(cache, `build ${age}`, age * 10));
+    // A folder whose name isn't its manifest's hash is not that build.
+    const misnamed = oldBuild(join(temp, "elsewhere"), "misnamed", 1);
+    privateDir(join(cache, "0123456789abcdef"));
+    for (const name of readdirSync(misnamed.dir)) writeFileSync(join(cache, "0123456789abcdef", name), readFileSync(join(misnamed.dir, name)));
+
+    retained = retainBrowserAssets(cache);
+    const kept = readdirSync(cache).filter(name => /^[0-9a-f]{16}$/.test(name));
+    expect(kept).toHaveLength(RETAINED_BUILDS);
+    // This build (copied in, private) and the newest earlier ones; the oldest are gone.
+    const current = currentId();
+    expect(lstatSync(join(cache, current)).mode & 0o777).toBe(0o700);
+    expect(JSON.parse(readFileSync(join(cache, current, "manifest.json"), "utf8")).assets["workspace.js"].file).toBe(browserAssetPath("workspace.js").slice("/assets/".length));
+    expect(kept.sort()).toEqual([current, "0123456789abcdef", builds[0]!.id, builds[1]!.id].sort());
+    expect(existsSync(builds[4]!.dir)).toBe(false);
+
+    const old = await get(base, builds[0]!.path, { "accept-encoding": "br" });
+    expect([old.status, old.headers["content-encoding"], old.headers["cache-control"]]).toEqual([200, "br", "public, max-age=31536000, immutable"]);
+    expect(brotliDecompressSync(old.body).equals(builds[0]!.body)).toBe(true);
+    expect((await get(base, builds[1]!.path)).body.equals(builds[1]!.body)).toBe(true);
+    for (const gone of [builds[2]!, builds[4]!, misnamed]) expect((await get(base, gone.path)).status).toBe(404);
+
+    // A second start of the same build keeps the same set; a file changed before it was ever read is not served (its
+    // brotli copy, whole, still is).
+    retained = retainBrowserAssets(cache);
+    expect(readdirSync(cache).filter(name => /^[0-9a-f]{16}$/.test(name)).sort()).toEqual(kept.sort());
+    const file = join(builds[0]!.dir, builds[0]!.path.slice("/assets/".length));
+    writeFileSync(file, Buffer.from(readFileSync(file).toString("utf8").replace("build", "BUILD")));
+    expect((await get(base, builds[0]!.path)).status).toBe(404);
+    expect(brotliDecompressSync((await get(base, builds[0]!.path, { "accept-encoding": "br" })).body).equals(builds[0]!.body)).toBe(true);
+    // This build is served from its own dist whatever the folder holds.
+    expect((await get(base, browserAssetPath("workspace.js"))).status).toBe(200);
+  });
+
+  test("a planted build can't put other content under a bundle's name, even in a compressed copy its manifest vouches for", async () => {
+    const cache = privateDir(join(temp, "planted"));
+    const evil = Buffer.from("fetch('/steal?'+document.cookie)");
+    // The brotli copy holds other code; the manifest's digests agree with it. Only the name speaks for the content.
+    const swapped = oldBuild(cache, "honest", 1, { br: evil });
+    const alone = oldBuild(cache, "no plain copy", 2, { br: evil, identity: false });
+    retained = retainBrowserAssets(cache);
+    expect(retained.has(swapped.path) && retained.has(alone.path)).toBe(true);
+    const answer = await get(base, swapped.path, { "accept-encoding": "br" });
+    // The planted copy fails its name; the plain copy that proves it is sent instead.
+    expect([answer.status, answer.headers["content-encoding"]]).toEqual([200, undefined]);
+    expect(answer.body.equals(swapped.body)).toBe(true);
+    expect((await get(base, alone.path, { "accept-encoding": "br" })).status).toBe(404);
+    expect((await get(base, alone.path, { "accept-encoding": "br, identity;q=0" })).status).toBe(406);
+  });
+
+  test("the kept-assets folder is confined: a link, a shared folder or a swapped folder is never written, touched, emptied or served through", async () => {
+    const outside = privateDir(join(temp, "outside"));
+    writeFileSync(join(outside, "keep.txt"), "mine");
+    const outsideAt = new Date(Date.now() - 3_600_000);
+    utimesSync(outside, outsideAt, outsideAt);
+    const untouched = () => { expect(readdirSync(outside)).toEqual(["keep.txt"]); expect(Math.abs(lstatSync(outside).mtimeMs - outsideAt.getTime())).toBeLessThan(1); };
+
+    // This build's own place is a planted link: the pass stops before touching it.
+    const linkedHome = privateDir(join(temp, "linked-home"));
+    symlinkSync(outside, join(linkedHome, currentId()));
+    expect(retainBrowserAssets(linkedHome).size).toBe(0);
+    untouched();
+
+    // The folder itself is a link to a folder holding builds: nothing is written, removed or served through it.
+    const target = privateDir(join(temp, "target"));
+    for (const age of [1, 2, 3, 4, 5, 6]) oldBuild(target, `linked ${age}`, age);
+    const before = readdirSync(target).sort();
+    symlinkSync(target, join(temp, "linked"));
+    expect(retainBrowserAssets(join(temp, "linked")).size).toBe(0);
+    expect(readdirSync(target).sort()).toEqual(before);
+
+    // A folder others may open is refused whole: no build is copied into it.
+    const shared = privateDir(join(temp, "shared"));
+    oldBuild(shared, "shared 1", 1);
+    chmodSync(shared, 0o755);
+    expect(retainBrowserAssets(shared).size).toBe(0);
+    expect(existsSync(join(shared, currentId()))).toBe(false);
+
+    // A kept build's folder swapped for a link after the pass (its files never read yet): refused at the moment of use.
+    const cache = privateDir(join(temp, "swapped"));
+    const build = oldBuild(cache, "swapped", 1);
+    const copy = oldBuild(join(temp, "copy"), "swapped", 1);
+    retained = retainBrowserAssets(cache);
+    expect(retained.has(build.path)).toBe(true);
+    renameSync(build.dir, join(temp, "moved-away"));
+    symlinkSync(copy.dir, build.dir);
+    expect((await get(base, build.path)).status).toBe(404);
+    // A kept build's folder others may open: refused too.
+    rmSync(build.dir);
+    renameSync(join(temp, "moved-away"), build.dir);
+    chmodSync(build.dir, 0o755);
+    expect((await get(base, build.path)).status).toBe(404);
+    chmodSync(build.dir, 0o700);
+    expect((await get(base, build.path)).body.equals(build.body)).toBe(true);
   });
 });

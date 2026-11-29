@@ -41,6 +41,10 @@ struct WorkInboxView: View {
     @Bindable var appState: CompanionAppState
     @State private var filter: WorkFilter = .needsYou
     @State private var showSettings = false
+    @State private var showCanvas = false
+    /// DEBUG `--screen canvas:<project id>:<name>[:<screen id>[@dark][@pin]]` opens that project's screens (and one of them).
+    @State private var canvasDebugProject: CanvasProject?
+    @State private var canvasDebugScreen: String?
     @State private var showScanner = false
     @State private var path: [Route] = []
     @State private var refreshed = 0
@@ -67,8 +71,10 @@ struct WorkInboxView: View {
                     if appState.isTerminal {
                         terminalCard
                     } else {
+                        if appState.approvalsNeedPasskey { ApprovalsNeedPasskeyCard(appState: appState) }
                         if !appState.isOffline { filterControl.padding(.bottom, 6) }
                         content
+                        AskLeadEntry(appState: appState).padding(.top, 8)
                     }
                 }
                 .padding(.horizontal, 20)
@@ -113,6 +119,9 @@ struct WorkInboxView: View {
             }
             .sheet(isPresented: $showSettings) {
                 SettingsView(appState: appState)
+            }
+            .sheet(isPresented: $showCanvas) {
+                CanvasHomeView(appState: appState, openProject: canvasDebugProject, openScreen: canvasDebugScreen)
             }
             .sheet(isPresented: $showScanner) {
                 PairingScannerSheet(deviceName: $appState.deviceName) { payload in
@@ -182,6 +191,16 @@ struct WorkInboxView: View {
                 .accessibilityElement(children: .combine)
             }
             Spacer(minLength: 8)
+            if !appState.isTerminal {
+                Button {
+                    showCanvas = true
+                } label: {
+                    Image(systemName: "square.grid.2x2")
+                }
+                .buttonStyle(RoundIconButtonStyle())
+                .accessibilityLabel("Canvas")
+                .accessibilityHint("Screens your Mac captured for each project")
+            }
             Button {
                 showSettings = true
             } label: {
@@ -529,6 +548,10 @@ struct WorkInboxView: View {
         switch parts.first {
         case "settings":
             showSettings = true
+        case "canvas":
+            canvasDebugProject = parts.count >= 2 ? CanvasProject(id: parts[1], name: parts.count >= 3 ? parts[2] : "toolroll", hasCanvas: true) : nil
+            canvasDebugScreen = parts.count >= 4 ? parts[3...].joined(separator: ":") : nil
+            showCanvas = true
         case "all":
             filter = .all
         case "task" where parts.count >= 2:
@@ -536,6 +559,9 @@ struct WorkInboxView: View {
         case "exception" where parts.count >= 2:
             path = [.task(parts[1])]
             appState.debugScreen = "exception"
+        case "finish" where parts.count >= 2:
+            path = [.task(parts[1])]
+            appState.debugScreen = "finish"
         case "live" where parts.count >= 2:
             path = [.task(parts[1])]
             appState.debugScreen = "openLive"
@@ -574,6 +600,59 @@ struct LocalNetworkCard: View {
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
         .card()
+    }
+}
+
+/// Paired, but the account has no passkey yet: approvals can't work until one is set up. Says how to finish, with the
+/// Set up act when the Mac's setup window is open for this iPhone. Shown in Work and in place of Approve / Accept.
+struct ApprovalsNeedPasskeyCard: View {
+    let appState: CompanionAppState
+
+    private var open: Bool { appState.passkeyStatus?.enrollmentOpen == true }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Approvals need a passkey")
+                .font(.headline)
+                .foregroundStyle(ToolrollTheme.ink)
+                .accessibilityAddTraits(.isHeader)
+            Text(open
+                ? "Your Mac is ready. Save a passkey on this iPhone to approve plans and accept results here."
+                : "On your Mac, open Settings → Phone → Passkey approvals → Set up.")
+                .font(.subheadline)
+                .foregroundStyle(ToolrollTheme.body)
+                .fixedSize(horizontal: false, vertical: true)
+            if open {
+                Button {
+                    Task { _ = await appState.enrollPasskey() }
+                } label: {
+                    if appState.actionInFlight {
+                        ProgressView().tint(ToolrollTheme.onInk)
+                    } else {
+                        Label("Set up passkey", systemImage: "faceid")
+                    }
+                }
+                .buttonStyle(SignalButtonStyle(compact: true))
+                .disabled(appState.actionInFlight || !appState.canRunActions)
+            }
+            if let message = appState.passkeyMessage, message.isError {
+                Text(message.text)
+                    .font(.footnote)
+                    .foregroundStyle(ToolrollTheme.danger)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .card()
+        // Learns when the Mac opens setup (the person clicks Set up there): checks every few seconds while shown.
+        .task(id: open) {
+            guard !open else { return }
+            while !Task.isCancelled {
+                if appState.canAutoRefresh { await appState.refreshPasskeyStatus() }
+                try? await Task.sleep(for: .seconds(5))
+            }
+        }
     }
 }
 

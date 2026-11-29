@@ -371,6 +371,12 @@ describe("End over HTTP (last: it ends the thread for good)", () => {
       body: new URLSearchParams({ csrf: csrfOf[persona]!, ...fields }).toString() });
     return { status: response.status, body: await response.json() as unknown };
   };
+  test("the console keeps idle connections open longer than a proxy, so a reused socket is never reset", () => {
+    // Node's 5 s default let a request sent after a slow pause race the server closing that idle socket (ECONNRESET).
+    expect(server.keepAliveTimeout).toBeGreaterThanOrEqual(60_000);
+    expect(server.headersTimeout).toBeGreaterThan(server.keepAliveTimeout);
+  });
+
   test("someone else and a token are refused; the owner ends it with no password; then it takes no reply", async () => {
     for (const persona of ["ines", "alex"]) expect(await post(persona, "end"), persona).toEqual({ status: 404, body: { outcome: "refused", words: "There's no such thread." } });
     const byToken = await fetch(`${base}/agents/live/thread/${T1}/end`, { method: "POST", redirect: "manual", headers: { authorization: `Bearer ${readToken}` } });

@@ -14,6 +14,8 @@ import { verifyApproverStanding } from "./principal.js";
 import type { ChatConfig, Store } from "./store.js";
 import { updateAdmissionPaused } from "./desktop-update-gate.js";
 import { TURN_WALL_CLOCK_MS } from "./converse.js";
+import { withActor } from "./actor.js";
+import { cancelFallenPhoneWork, PHONE_ORIGIN_GONE, phoneOriginStands } from "./companion/chat-origin.js";
 
 /** The words a task composer's mode adds to a turn (render-chat.ts TASK_COMPOSER_MODES), by mode. */
 export type ComposerModes = Readonly<Record<string, string>>;
@@ -53,6 +55,8 @@ export type PersonalQueueRuntimeOptions = {
   fetcher?: typeof fetch;
   clock?: () => Date;
   everyMs?: number;
+  /** Test seam: the engine's turn (runLeadTurn). */
+  runTurn?: typeof runLeadTurn;
 };
 
 export function createPersonalQueueRuntime(options: PersonalQueueRuntimeOptions) {
@@ -89,6 +93,8 @@ export function createPersonalQueueRuntime(options: PersonalQueueRuntimeOptions)
     if (verified.who.ceilingDigest !== row.ceilingDigest || session.ceilingDigest !== row.ceilingDigest) return { ok: false, why: "Not sent: your projects changed before it ran." };
     const thread = store.getLeadThread(row.thread);
     if (thread === null || thread.closedAt !== null) return { ok: false, why: "Not sent: this conversation was closed before it ran." };
+    // A phone message (ADR 0006) runs only while its iPhone still stands; a phone row without provenance fails closed.
+    if (row.origin === "phone" && !phoneOriginStands(store, row.message)) return { ok: false, why: PHONE_ORIGIN_GONE };
     if (row.context !== null && !options.contextStands(row.approver, row.context)) return { ok: false, why: "Not sent: the task it was about is no longer available." };
     return { ok: true, who: verified.who };
   }
@@ -108,7 +114,9 @@ export function createPersonalQueueRuntime(options: PersonalQueueRuntimeOptions)
       let held = false;
       const session = store.getLeadSession(claim.session)!, thread = store.getLeadThread(claim.thread)!;
       const context = leadTurnContext(store, claim.context, options.names);
-      outcome = await runLeadTurn({
+      // A queued turn is the lead's own work, never a person's act (ADR 0006, F2): every model step and tool runs with
+      // the machine actor, so the approval doors refuse it (scope.ts machineActing). No workbench look, no instant actions.
+      outcome = await withActor({ account: claim.approver, lead: true }, () => (options.runTurn ?? runLeadTurn)({
         store, who: proof.who, session, thread, config: provider.config, key: provider.key, message: claim.text, requestId: claim.requestId,
         queuedMessageId: claim.message, queueClaim: { message: claim.message, runner: claim.runner, generation: claim.generation },
         // The live reply display starts only once this message holds the turn: a refused attempt never blanks the display
@@ -126,7 +134,7 @@ export function createPersonalQueueRuntime(options: PersonalQueueRuntimeOptions)
         },
         ...(options.fetcher === undefined ? {} : { fetcher: options.fetcher }),
         ...(options.subscriptionRunner === undefined ? {} : { subscriptionRunner: options.subscriptionRunner }),
-      });
+      }));
       if (outcome.ok) { queue.finish(claim, { status: "answered", turnId: outcome.turn }, clock()); return; }
       if ("refused" in outcome) {
         // Refused before admission because an update paused it: that is a wait too (the words stay; the pause ending wakes it).
@@ -149,6 +157,8 @@ export function createPersonalQueueRuntime(options: PersonalQueueRuntimeOptions)
     passing = true;
     try {
       queue.reconcile(clock(), TURN_WALL_CLOCK_MS + 60_000);
+      // Phone messages whose iPhone no longer stands end now, waiting or running (every road it lost standing by).
+      cancelFallenPhoneWork(store, clock());
       for (;;) {
         const claim = queue.claimNext(runner, clock(), row => waiting.get(row.message) !== stamp(row));
         if (claim === null) break;
@@ -168,6 +178,12 @@ export function createPersonalQueueRuntime(options: PersonalQueueRuntimeOptions)
       const scope = detached;
       if (scope === null || closed) return;
       scope.runInAsyncScope(() => { setImmediate(() => { void pass(); }); });
+    },
+    /** One pass now, finished: every message it claimed has run (or waits again). For a caller that must know the queue
+     * looked (a phone's send answers after its message was offered to the queue) and for tests. */
+    async drain(): Promise<void> {
+      await pass();
+      await Promise.allSettled([...active]);
     },
     start(): void {
       if (timer !== null || closed) return;

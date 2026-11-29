@@ -422,33 +422,7 @@ export function lineChanges(before: Buffer, after: Buffer, cap = 100_000): { add
 export function verifiedTreeDiff(gitDir: string, beforeTree: string, afterTree: string): Verified<TreeChange[]> {
   const reader = verifiedReader(gitDir);
   if (!reader.ok) return reader;
-  const before = treeEntriesWith(reader.value, beforeTree, EXTRACTION_LIMITS);
-  if (!before.ok) return before;
-  const after = treeEntriesWith(reader.value, afterTree, EXTRACTION_LIMITS);
-  if (!after.ok) return after;
-  const was = new Map(before.value.map(one => [one.path, one]));
-  const now = new Map(after.value.map(one => [one.path, one]));
-  const paths = [...new Set([...was.keys(), ...now.keys()])].sort();
-  const differing = paths.filter(path => { const a = was.get(path), b = now.get(path); return a === undefined || b === undefined || a.id !== b.id || a.mode !== b.mode; });
-  const blobIds = differing.flatMap(path => [was.get(path), now.get(path)]).filter((one): one is VerifiedEntry => one !== undefined && (one.mode === "100644" || one.mode === "100755")).map(one => one.id);
-  const blobs = reader.value.read(blobIds);
-  if (typeof blobs === "string") return { ok: false, message: `A changed file couldn't be verified: ${blobs}.` };
-  const changes: TreeChange[] = [];
-  for (const path of differing) {
-    const a = was.get(path) ?? null, b = now.get(path) ?? null;
-    const bytesOf = (entry: VerifiedEntry | null): Buffer | null => {
-      if (entry === null || (entry.mode !== "100644" && entry.mode !== "100755")) return null;
-      const blob = blobs.get(entry.id);
-      return blob !== undefined && blob.type === "blob" ? blob.bytes : null;
-    };
-    const fileLike = (entry: VerifiedEntry | null) => entry === null || entry.mode === "100644" || entry.mode === "100755";
-    const ab = bytesOf(a), bb = bytesOf(b);
-    if ((a !== null && fileLike(a) && ab === null) || (b !== null && fileLike(b) && bb === null)) return { ok: false, message: `${path} isn't a file in its commit.` };
-    const binary = !fileLike(a) || !fileLike(b) || (ab !== null && looksBinary(ab)) || (bb !== null && looksBinary(bb));
-    const counted = binary ? { added: 0, deleted: 0 } : lineChanges(ab ?? Buffer.alloc(0), bb ?? Buffer.alloc(0));
-    changes.push({ path, kind: a === null ? "added" : b === null ? "deleted" : "modified", before: a, after: b, ...counted, binary });
-  }
-  return { ok: true, value: changes };
+  return treeDiffWith(reader.value, tree => treeEntriesWith(reader.value, tree, EXTRACTION_LIMITS), beforeTree, afterTree);
 }
 
 /** The ids of verified blobs at these paths of a tree (absent paths left out): a digest's inputs, read without
@@ -456,12 +430,7 @@ export function verifiedTreeDiff(gitDir: string, beforeTree: string, afterTree: 
 export function verifiedBlobs(gitDir: string, tree: string, paths: readonly string[]): Verified<Map<string, { id: string; bytes: Buffer }>> {
   const reader = verifiedReader(gitDir);
   if (!reader.ok) return reader;
-  const entries = treeEntriesWith(reader.value, tree, EXTRACTION_LIMITS);
-  if (!entries.ok) return entries;
-  const wanted = entries.value.filter(one => paths.includes(one.path) && (one.mode === "100644" || one.mode === "100755"));
-  const blobs = reader.value.read(wanted.map(one => one.id));
-  if (typeof blobs === "string") return { ok: false, message: `A file couldn't be verified: ${blobs}.` };
-  return { ok: true, value: new Map(wanted.map(one => [one.path, { id: one.id, bytes: blobs.get(one.id)!.bytes }])) };
+  return blobsWith(reader.value, one => treeEntriesWith(reader.value, one, EXTRACTION_LIMITS), tree, paths);
 }
 
 /**
@@ -554,4 +523,91 @@ export function verifiedFirstParentAncestry(gitDir: string, from: string, until:
     at = parent;
   }
   return "unknown";
+}
+
+/** verifiedTreeDiff's reading, over a reader and a way to walk a tree (verifiedView's walks each tree once). */
+function treeDiffWith(reader: VerifiedReader, entriesOf: (tree: string) => Verified<VerifiedEntry[]>, beforeTree: string, afterTree: string): Verified<TreeChange[]> {
+  const before = entriesOf(beforeTree);
+  if (!before.ok) return before;
+  const after = entriesOf(afterTree);
+  if (!after.ok) return after;
+  const was = new Map(before.value.map(one => [one.path, one]));
+  const now = new Map(after.value.map(one => [one.path, one]));
+  const paths = [...new Set([...was.keys(), ...now.keys()])].sort();
+  const differing = paths.filter(path => { const a = was.get(path), b = now.get(path); return a === undefined || b === undefined || a.id !== b.id || a.mode !== b.mode; });
+  const blobIds = differing.flatMap(path => [was.get(path), now.get(path)]).filter((one): one is VerifiedEntry => one !== undefined && (one.mode === "100644" || one.mode === "100755")).map(one => one.id);
+  const blobs = reader.read(blobIds);
+  if (typeof blobs === "string") return { ok: false, message: `A changed file couldn't be verified: ${blobs}.` };
+  const changes: TreeChange[] = [];
+  for (const path of differing) {
+    const a = was.get(path) ?? null, b = now.get(path) ?? null;
+    const bytesOf = (entry: VerifiedEntry | null): Buffer | null => {
+      if (entry === null || (entry.mode !== "100644" && entry.mode !== "100755")) return null;
+      const blob = blobs.get(entry.id);
+      return blob !== undefined && blob.type === "blob" ? blob.bytes : null;
+    };
+    const fileLike = (entry: VerifiedEntry | null) => entry === null || entry.mode === "100644" || entry.mode === "100755";
+    const ab = bytesOf(a), bb = bytesOf(b);
+    if ((a !== null && fileLike(a) && ab === null) || (b !== null && fileLike(b) && bb === null)) return { ok: false, message: `${path} isn't a file in its commit.` };
+    const binary = !fileLike(a) || !fileLike(b) || (ab !== null && looksBinary(ab)) || (bb !== null && looksBinary(bb));
+    const counted = binary ? { added: 0, deleted: 0 } : lineChanges(ab ?? Buffer.alloc(0), bb ?? Buffer.alloc(0));
+    changes.push({ path, kind: a === null ? "added" : b === null ? "deleted" : "modified", before: a, after: b, ...counted, binary });
+  }
+  return { ok: true, value: changes };
+}
+
+/** verifiedBlobs' reading, over a reader and a way to walk a tree (verifiedView's walks each tree once). */
+function blobsWith(reader: VerifiedReader, entriesOf: (tree: string) => Verified<VerifiedEntry[]>, tree: string, paths: readonly string[]): Verified<Map<string, { id: string; bytes: Buffer }>> {
+  const entries = entriesOf(tree);
+  if (!entries.ok) return entries;
+  const wanted = entries.value.filter(one => paths.includes(one.path) && (one.mode === "100644" || one.mode === "100755"));
+  const blobs = reader.read(wanted.map(one => one.id));
+  if (typeof blobs === "string") return { ok: false, message: `A file couldn't be verified: ${blobs}.` };
+  return { ok: true, value: new Map(wanted.map(one => [one.path, { id: one.id, bytes: blobs.get(one.id)!.bytes }])) };
+}
+
+/** The verified reads above, over one reader, for exactly one evaluation (verifiedView). */
+export type VerifiedView = {
+  commit(sha: string): Verified<VerifiedCommit>;
+  treeEntries(tree: string): Verified<VerifiedEntry[]>;
+  treeDiff(beforeTree: string, afterTree: string): Verified<TreeChange[]>;
+  blobs(tree: string, paths: readonly string[]): Verified<Map<string, { id: string; bytes: Buffer }>>;
+};
+
+/**
+ * One verifiedReader for one evaluation that reads many trees (release-auto.ts changeProblem, once per call): its
+ * shallow, graft, replacement-ref and config refusals made once, each object read once and each tree walked once
+ * (default limits), instead of a new reader and a fresh whole-tree walk for every read. What it hands back is what the
+ * one-shot readers above would: every object is still hashed against its full id before it is kept, so a kept object is
+ * the only content that id can name, and every git run still goes through its own frozen, settled view
+ * (protectedGit). Only reads that succeeded are kept; a failed one is tried again, as before. The caller holds it for
+ * that one evaluation and drops it: never across calls, candidates or seals.
+ */
+export function verifiedView(gitDir: string): Verified<VerifiedView> {
+  const opened = verifiedReader(gitDir);
+  if (!opened.ok) return opened;
+  const objects = new Map<string, { type: string; bytes: Buffer }>();
+  const reader: VerifiedReader = { ...opened.value, read: ids => {
+    const missing = [...new Set(ids)].filter(id => !objects.has(id));
+    if (missing.length > 0) {
+      const got = opened.value.read(missing);
+      if (typeof got === "string") return got;
+      for (const [id, object] of got) objects.set(id, object);
+    }
+    return new Map(ids.map(id => [id, objects.get(id)!]));
+  } };
+  const walked = new Map<string, VerifiedEntry[]>();
+  const entriesOf = (tree: string): Verified<VerifiedEntry[]> => {
+    const known = walked.get(tree);
+    if (known !== undefined) return { ok: true, value: [...known] };
+    const entries = treeEntriesWith(reader, tree, EXTRACTION_LIMITS);
+    if (entries.ok) walked.set(tree, [...entries.value]);
+    return entries;
+  };
+  return { ok: true, value: {
+    commit: sha => readCommitWith(reader, sha),
+    treeEntries: entriesOf,
+    treeDiff: (beforeTree, afterTree) => treeDiffWith(reader, entriesOf, beforeTree, afterTree),
+    blobs: (tree, paths) => blobsWith(reader, entriesOf, tree, paths),
+  } };
 }

@@ -299,8 +299,9 @@ test("wire budgets: what the browser receives today stays within its committed c
   await liveChange(opened);
 
   // ---- the browser bundle every page loads ----
-  const bundle = join(ROOT, "dist", "browser", "workspace.js");
-  expect(existsSync(bundle), "the build's browser bundle (test/ensure-build.ts builds it)").toBe(true);
+  const manifest = join(ROOT, "dist", "browser", "manifest.json");
+  expect(existsSync(manifest), "the build's browser bundle (test/ensure-build.ts builds it)").toBe(true);
+  const bundle = join(ROOT, "dist", "browser", (JSON.parse(readFileSync(manifest, "utf8")) as { assets: Record<string, { file: string }> }).assets["workspace.js"]!.file);
   const bytes = readFileSync(bundle);
   gate("Browser bundle · workspace.js", "gzip bytes", "bytes", gzipSync(bytes, { level: 9 }).length);
   info("Browser bundle · workspace.js", "raw bytes", "bytes", bytes.length);

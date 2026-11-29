@@ -24,9 +24,11 @@ import type {
   LeadProposal,
   LeadSession,
   LeadThread,
+  LeadThreadScope,
   Store,
   SubscriptionChatProviderId,
 } from "./store.js";
+import { LEAD_THREAD } from "./store.js";
 import { phoneText, projectLabel } from "./telegram-status.js";
 import {
   CHAT_CONTROLS, chatControlHref, isChatControl, type ChatControl,
@@ -87,6 +89,8 @@ export function resolveChannelLead(
   binding: { approver: string; approverGeneration: number },
   repos: readonly string[],
   now: Date,
+  /** Which of the person's threads: the lead conversation (a chat app's), or a task's own (the iPhone app's task chat). */
+  scope: LeadThreadScope = LEAD_THREAD,
 ): ResolvedLead {
   const config = store.getChatConfig();
   if (config === null) {
@@ -120,7 +124,7 @@ export function resolveChannelLead(
   const who = verified.who;
   const credentialKey = subscriptionCredentialKey(config.provider);
   let session = store.activeLeadSession(who.name);
-  const liveThread = store.liveLeadThreadFor(who.name);
+  const liveThread = store.liveLeadThreadFor(who.name, scope);
   const sessionMismatch =
     session !== null &&
     (session.approverGeneration !== who.generation ||
@@ -153,7 +157,7 @@ export function resolveChannelLead(
   // openLeadThread closes a thread kept under another ceiling.
   const thread =
     threadMismatch || liveThread === null
-      ? store.openLeadThread(who.name, who.ceilingDigest, now).thread
+      ? store.openLeadThread(who.name, who.ceilingDigest, now, scope).thread
       : liveThread;
   return {
     ok: true,

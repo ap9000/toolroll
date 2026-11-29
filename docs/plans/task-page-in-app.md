@@ -71,7 +71,7 @@ exactly as today (the string ships, no `work`, `inPlace` false):
 1. `functional.app` covers the whole script (and the page is the task's own view, not the chat-only arm);
 2. the page is not sensitive (a password page keeps today's string path, including the result script on it);
 3. the route is on the in-place allowlist (unchanged);
-4. the reader can run it: a document load (the app bundle is served `no-store`, so the document always gets the
+4. the reader can run it: a document load (the document names the app bundle by its content hash, so it always gets the
    bundle that matches the server), or a workspace read that says so with `x-toolroll-work: <version>`, exactly
    the server's own (`PAGE_WORK_VERSION`: 1 in C1, 2 since C2 added `result`). The header is a capability hint
    like `x-toolroll-read`: it chooses between two safe forms of the same page and no authorisation decision reads

@@ -217,8 +217,8 @@ test("search with nothing found in a truncated read says so and offers every tas
   expect(host.querySelector('.k-empty a[href="/"]')?.textContent).toBe("Open every task in Work");
 });
 
-test("the one Needs-you count moves when work does: read again from its list, the rail, the dock and its sheet agree", async () => {
-  const { Rail, NeedsDock, refreshNeeds } = await import("./shell.js");
+test("the one Needs-you count moves when work does: the summary snapshot carries it, no list is read for it, and the rail, the dock and its sheet agree", async () => {
+  const { Rail, NeedsDock, publishNeeds } = await import("./shell.js");
   const href = "/?view=needs-you";
   const workspace = { version: 1, path: "/search", title: "Search", user: "alex", csrf: "c", sensitive: false, refreshUrl: "/search", receipt: null, projects: [], crew: [], crewTruncated: false,
     conversation: null, focus: null, result: null, catchUpHtml: "", controlsHtml: "", notices: [], pageHtml: "", navigation: [{ label: "Work", href: "/", active: false, count: 3 }],
@@ -235,17 +235,44 @@ test("the one Needs-you count moves when work does: read again from its list, th
   // New task is a plus beside the brand.
   expect(host.querySelector('.so-rail-top a[aria-label="New task"]')?.getAttribute("href")).toBe("/tasks/new");
   expect([...host.querySelectorAll('.so-rail-top a[aria-label="New task"] path')].map(one => one.getAttribute("d"))).toEqual(["M12 5v14", "M5 12h14"]);
-  await act(async () => { await refreshNeeds(href); });
-  expect(asked[0]).toBe("/?view=needs-you&format=workspace");
+  // Work moved: the snapshot's own count (every project's, the badge's scope here), with nothing read again for it.
+  await act(async () => { publishNeeds([], 4); });
+  expect(asked).toEqual([]);
   expect(host.querySelector("[data-needs-count]")?.textContent).toBe("4");
   expect(host.querySelector(".k-dock-needs")?.getAttribute("aria-label")).toBe("Needs you: 4 need you across all your projects");
   await act(async () => { host.querySelector<HTMLButtonElement>(".k-dock-needs")!.click(); });
   await act(async () => { await new Promise(done => setTimeout(done, 0)); });
   const sheet = document.querySelector(".so-needs-sheet")!;
+  // Opening the list is what reads it.
+  expect(asked).toEqual(["/?view=needs-you&format=workspace"]);
   expect(sheet.querySelectorAll(".so-ti").length).toBe(4);
   expect(sheet.querySelector(".k-count")?.textContent).toBe("4");
   // Projects and Manage projects, always (even with no project yet).
   expect(host.querySelector(".so-rail [data-manage-projects]")?.getAttribute("href")).toBe("/projects");
+});
+
+test("a project's Needs-you figures follow the snapshot: the badge scoped to it reads its row, the rail each row's own", async () => {
+  const { Rail, publishNeeds } = await import("./shell.js");
+  const shop = "/r/shop", ops = "/r/ops";
+  const workspace = { version: 1, path: "/t/a", title: "A", user: "alex", csrf: "c", sensitive: false, refreshUrl: "/t/a", receipt: null, crew: [], crewTruncated: false,
+    projects: [{ path: shop, name: "shop" }, { path: ops, name: "ops" }], conversation: null, focus: null, result: null, catchUpHtml: "", controlsHtml: "", notices: [], pageHtml: "",
+    navigation: [{ label: "Work", href: "/", active: false, count: 1 }], needsYouByProject: [{ path: shop, count: 1 }, { path: ops, count: 0 }],
+    needsYou: { count: 1, saturated: false, scope: shop, label: "1 needs you in shop", href: `/?project=${encodeURIComponent(shop)}&view=needs-you` } } as unknown as import("../browser-workspace.js").BrowserWorkspace;
+  const row = (path: string, needsYou?: number) => ({ path, name: path.slice(3), href: `/?project=${encodeURIComponent(path)}`, state: "working", counts: { "needs-you": 0, failed: 0, stuck: 0, paused: 0, working: 1, waiting: 0, done: 0, idle: 0 },
+    tasks: [], more: 0, asks: [], ...(needsYou === undefined ? {} : { needsYou }) }) as import("../browser-workspace.js").BrowserProjectState;
+  const asked: string[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => { asked.push(url); return new Response("{}", { status: 200 }); }));
+  const host = document.createElement("div"); document.body.append(host); root = createRoot(host);
+  const figures = () => [host.querySelector("[data-needs-count]")?.textContent ?? null, [...host.querySelectorAll(".so-rail-projects .so-nav-n")].map(one => one.textContent)];
+  await act(async () => root!.render(createElement(Rail, { workspace, states: null, current: null })));
+  expect(figures()).toEqual(["1", ["1"]]);
+  // A snapshot without the figures (an older server) leaves the page's; one with them moves both.
+  const before = [row(shop), row(ops)], after = [row(shop, 3), row(ops, 2)];
+  await act(async () => { publishNeeds(before, 9); root!.render(createElement(Rail, { workspace, states: before, current: null })); });
+  expect(figures()).toEqual(["1", ["1"]]);
+  await act(async () => { publishNeeds(after, 9); root!.render(createElement(Rail, { workspace, states: after, current: null })); });
+  expect(figures()).toEqual(["3", ["3", "2"]]);
+  expect(asked).toEqual([]);
 });
 
 test("a command to type reads as code, never with its backticks, in a row and in the setup step it opens", async () => {

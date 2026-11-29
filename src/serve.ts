@@ -33,7 +33,7 @@ type LocalAgent = typeof LOCAL_AGENTS[number];
 const SIGNED_IN_STATES: ReadonlySet<string> = new Set(["connected", "key-works", "key-present"]);
 /** How long a sign-in seen here outlasts checks that couldn't conclude (heldSignIn). */
 const SIGNED_IN_HOLD_MS = 10 * 60_000;
-import { browserCrewFromIndex,browserCrewOf,browserNavigationOf,browserProjectsOf,needsYouLabelOf,type BrowserChatLink,type BrowserPhoneCard,type BrowserProjectState,type BrowserUpdates,type BrowserWorkspace } from './browser-workspace.js';
+import { boundProjectSummary,browserCrewFromIndex,browserCrewOf,browserNavigationOf,browserProjectsOf,needsYouLabelOf,type BrowserChatLink,type BrowserPhoneCard,type BrowserProjectState,type BrowserUpdates,type BrowserWorkspace } from './browser-workspace.js';
 import { PAGE_WORK_HEADER,PAGE_WORK_VERSION } from './page-work-contract.js';
 import { sharedActionPayload } from './chat-actions.js';
 import { prepareCodingContext } from './coding-context.js';
@@ -199,7 +199,9 @@ import { createPagesHandlers } from './server/pages.js';
 import { createPhoneSettingsHandlers } from './server/settings-phone.js';
 import { createPhoneAccess, workspaceLabelOf } from './companion/access.js';
 import { createCompanionReads } from './companion/reads.js';
+import { withCompanionCanvas } from './companion/canvas.js';
 import { createCompanionActions } from './companion/actions.js';
+import { createCompanionChat } from './companion/chat.js';
 import { createPeopleHandlers } from './server/people-tokens.js';
 import type { RouteDeclaration } from './server/route-table.js';
 import type { ServerRuntime } from './server/runtime.js';
@@ -735,6 +737,11 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
       }
     });
   });
+  // Keep idle kept-alive connections longer than a fronting proxy does (Tailscale serve, a reverse proxy) so the
+  // backend never closes a socket the proxy is about to reuse (a reset request); headers must outlast keep-alive.
+  // Node's 5 s default also raced slow test runs: a request sent just as the server closed the idle socket was reset.
+  server.keepAliveTimeout = 65_000;
+  server.headersTimeout = 66_000;
 
   if (options.rehearsal !== true) {
     server.once('listening', () => store.telemetry.start());
@@ -1936,7 +1943,13 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     const projects = sidebarProjects();
     const actor = requestContext.getStore()?.actor ?? '';
     const access = workAccess();
-    return chromeRead(summaryKey(actor, access, projects), () => projectSummaryOf(store, clock(), access, actor, projects, evidenceRoot));
+    const rows = chromeRead(summaryKey(actor, access, projects), () => projectSummaryOf(store, clock(), access, actor, projects, evidenceRoot));
+    // Each project's Needs-you count, as the Tasks list counts it (the rail's figure; the badge's when it is scoped to
+    // one project), so a live snapshot keeps them current. Orientation only: without them the rows are as ever.
+    let counts: ReturnType<typeof projectCounts>;
+    try { counts = projectCounts(clock()); } catch { return rows; }
+    const needsOf = (path: string | null) => counts.find(one => one.repo === path)?.totals['needs-you'] ?? 0;
+    return boundProjectSummary(rows.map(one => one.others === true ? one : { ...one, needsYou: needsOf(one.path) }));
   }
   /** What one account may see now, as the summary room keys it: a narrowed ceiling or grant is a different key, so a
    * snapshot read for the wider scope never reaches it. Null: no such account. */
@@ -1946,11 +1959,15 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
       const access = workAccess();
       return JSON.stringify({ projects: sidebarProjects().map(one => one.path).sort(), access: { ...access, repos: access.repos === null ? null : [...access.repos].sort() } });
     });
-  /** One account's summary snapshot, read as that account for this exact scope (the summary room's fingerprint): null
-   * when the account is gone or its scope moved. */
+  /** One account's summary snapshot, read as that account for this exact scope, then a newline and its Needs-you count
+   * over every project (the badge's own figure, needsYouCount): the summary room's fingerprint, which live.ts
+   * summaryFrame splits. Null when the account is gone or its scope moved. */
   const projectSummaryFor = (account: string, scope: string): string | null =>
     // One snapshot is one read: its own work reads (work-reads.ts), gone when it is made.
-    projectScopeFor(account) !== scope ? null : requestContext.run({ csrf: '', returnTo: '/', actor: account }, () => withWorkReads(() => JSON.stringify(projectSummary())));
+    projectScopeFor(account) !== scope ? null : requestContext.run({ csrf: '', returnTo: '/', actor: account }, () => withWorkReads(() => {
+      const states = JSON.stringify(projectSummary());
+      try { return `${states}\n${needsYouCount(null).count}`; } catch { return states; }
+    }));
 
   /** The sidebar's facts for this request. */
   function chromeFor(
@@ -2324,7 +2341,9 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     liveFollower.close();
     void Promise.all([closeCoding(), terminalClosing.close?.().then(problem => { terminalClosing.problem = problem; }), bounded(team.close()), bounded(personalQueue.close()), bounded(leadMaintenance?.stop()), bounded(backgroundChecks?.stop()), bounded(reads?.close()), bounded(engineHandlers.close()), bounded(phoneAccessRef?.stop())])
       // The server always closes; a terminal whose processes couldn't be proved stopped is the close's error.
-      .then(() => closeServer(error => callback?.(error ?? terminalClosing.problem ?? undefined))).catch(error => {
+      // Every live stream and handler is closed by now, so the sockets left are idle keep-alives (kept 65 s, above) or
+      // streams their clients already dropped: close them all, so they never hold the shutdown open.
+      .then(() => { const closing = closeServer(error => callback?.(error ?? terminalClosing.problem ?? undefined)); server.closeAllConnections?.(); return closing; }).catch(error => {
       if (callback) callback(error instanceof Error ? error : Error('Coding session shutdown failed.'));
       else server.emit('error', error);
     });
@@ -2494,15 +2513,21 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   const pagesHandlers = createPagesHandlers(handlerRuntime, { listFor: tasksHandlers.workListFor, showOrder: tasksHandlers.showOrder });
   // Phone access (the Toolroll iPhone app): off until an approver turns it on in Settings → Phone. Its reads are the
   // Engine API's own, for the paired device's account, in this process (companion/reads.ts).
-  const companionReads = createCompanionReads({ runtime: handlerRuntime, readWorkRows: pagesHandlers.readWorkRows, subscribeBus: listener => liveBus.subscribe(() => listener()),
-    workspaceLabel: workspaceLabelOf, toolrollVersion: PACKAGE_VERSION });
+  // The Canvas reads (companion/canvas.ts) ride along: read only, under the same account checks.
+  const companionReads = withCompanionCanvas(createCompanionReads({ runtime: handlerRuntime, readWorkRows: pagesHandlers.readWorkRows, subscribeBus: listener => liveBus.subscribe(() => listener()),
+    workspaceLabel: workspaceLabelOf, toolrollVersion: PACKAGE_VERSION }), { runtime: handlerRuntime });
   const companionActions = createCompanionActions({ runtime: handlerRuntime, workspaceLabel: workspaceLabelOf,
     onMutated: () => liveBus.publish({ revision: `phone:${Date.now()}` }) });
   phoneReadsByServer.set(server, companionReads);
+  // Lead chat from the iPhone (ADR 0006): sends wait in the person's queue and run as the lead's own work; a watch
+  // follows the console's own live reply in its thread.
+  const companionChat = createCompanionChat({ runtime: handlerRuntime, queue: personalQueue, liveTurns,
+    subscribeBus: listener => liveBus.subscribe(() => listener()), demoLead: demoLeadHere });
   const phoneAccess = createPhoneAccess({
     store,
     reads: companionReads,
     actions: companionActions,
+    chat: companionChat,
     log: line => console.error(line),
     // Where a phone's Handoff opens this console on the Mac: its public address when it has one, else its own loopback.
     consoleUrl: () => publicOrigin !== null ? publicOrigin.origin : servedPort() === null ? null : `http://127.0.0.1:${servedPort()}`,
@@ -2559,7 +2584,8 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     get terminalHost() { return () => terminals.host; },
   };
   const liveHandlers = createLiveHandlers(handlerRuntime, { bus: liveBus, workspaceRevision, chatProjectOf: chatHandlers.chatProjectOf, projectSummaryFor, projectScopeFor });
-  liveTurnStarted = liveHandlers.turnStarted;
+  // A reply starts: the console's open pages and the iPhone's watches both follow it.
+  liveTurnStarted = thread => { liveHandlers.turnStarted(thread); companionChat.turnStarted(thread); };
   // The one upgrade this server takes is a terminal's socket (terminals.ts listens); anything else is dropped.
   const terminalHandlers = createTerminalHandlers(handlerRuntime, { ...terminals, bus: liveBus, allowedHost, publicOrigin, forwardedSourceOf, server,
     ...(options.agentCommandEnv === undefined ? {} : { agentEnv: options.agentCommandEnv }) });

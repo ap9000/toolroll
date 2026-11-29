@@ -9,6 +9,7 @@
  */
 import { createHash } from "node:crypto";
 import type { Store } from "./store.js";
+import { chatReceiptOf, insertChatOrigin, type ChatOrigin } from "./companion/chat-origin.js";
 
 /** At most this many messages wait per person, and this many characters in all; a waiting message expires after 7 days. */
 export const LEAD_QUEUE_MAX_MESSAGES = 10;
@@ -22,6 +23,8 @@ export type LeadQueueRow = {
   message: number; thread: number; approver: string; approverGeneration: number; session: number; ceilingDigest: string;
   requestId: string; payloadHash: string; context: LeadQueueContext | null; status: LeadQueueStatus; revision: number;
   generation: number; runner: string | null; turnId: number | null; error: string | null; createdAt: string; text: string;
+  /** Where it was sent from (v189): a 'phone' row runs only while its companion_chat_origin row proves its iPhone. */
+  origin: "console" | "phone";
 };
 /** A claimed row: the fence every later step re-proves (status running, this runner, this generation and revision). */
 export type LeadQueueClaim = LeadQueueRow & { runner: string; status: "running" };
@@ -39,6 +42,7 @@ const readRow = (row: Record<string, unknown>): LeadQueueRow => ({
   revision: Number(row["revision"]), generation: Number(row["generation"]), runner: row["runner"] === null ? null : String(row["runner"]),
   turnId: row["turn_id"] === null ? null : Number(row["turn_id"]), error: row["error"] === null ? null : String(row["error"]),
   createdAt: String(row["created_at"]), text: String(row["text"] ?? ""),
+  origin: row["origin"] === "phone" ? "phone" : "console",
 });
 const SELECT = "SELECT q.*, m.text FROM lead_queue q JOIN lead_message m ON m.id = q.message";
 
@@ -144,6 +148,39 @@ export class PersonalQueue {
         .run(result.status, result.error ?? null, result.turnId ?? null, now.toISOString(), claim.message);
       if (row["turn_id"] === null && result.turnId === undefined) this.forgetWords(claim.message);
       return true;
+    });
+  }
+
+  /**
+   * A message from a paired iPhone (ADR 0006): it always waits here (the runtime runs it under the queue's own rules: a
+   * machine actor, no workbench look, no instant actions), and its row, its words, its origin and receipt, and a ledger
+   * line (never the words) are one transaction. The receipt is looked up again inside it: the same device and key with
+   * the same hash is that message (`already`), with another hash a conflict. The caps are the person's, shared with
+   * console sends.
+   */
+  queueFromPhone(input: { approver: string; approverGeneration: number; session: number; ceilingDigest: string; thread: number; text: string;
+    requestId: string; context: LeadQueueContext | null; origin: Omit<ChatOrigin, "message" | "createdAt"> }, now: Date):
+    | { kind: "queued"; row: LeadQueueRow; already: boolean } | { kind: "conflict" } | { kind: "full"; message: string } {
+    return this.store.transact(() => {
+      const receipt = chatReceiptOf(this.db, input.origin.deviceId, input.origin.idempotencyKey);
+      if (receipt !== null) {
+        const row = receipt.requestHash === input.origin.requestHash ? this.get(receipt.message) : null;
+        return row === null ? { kind: "conflict" as const } : { kind: "queued" as const, row, already: true };
+      }
+      const waiting = this.backlog(input.approver);
+      if (waiting.length >= LEAD_QUEUE_MAX_MESSAGES) return { kind: "full" as const, message: `${LEAD_QUEUE_MAX_MESSAGES} messages are already waiting. Wait for a reply, then send again.` };
+      if (waiting.reduce((sum, one) => sum + one.text.length, 0) + input.text.length > LEAD_QUEUE_MAX_CHARS) {
+        return { kind: "full" as const, message: "The messages waiting are already long. Wait for a reply, then send again." };
+      }
+      const hash = leadQueuePayloadHash(input.thread, input.text, input.context);
+      const message = this.store.appendLeadMessage({ thread: input.thread, turn: null, role: "operator", text: input.text, pending: true }, now);
+      this.db.prepare(`INSERT INTO lead_queue (message, thread, approver, approver_generation, session, ceiling_digest, request_id, payload_hash, context_json, status, created_at, origin)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, 'phone')`).run(message, input.thread, input.approver, input.approverGeneration, input.session, input.ceilingDigest,
+        input.requestId, hash, input.context === null ? null : JSON.stringify(canonical(input.context)), now.toISOString());
+      insertChatOrigin(this.db, { ...input.origin, message, createdAt: now.toISOString() });
+      this.store.recordAction({ at: now.toISOString(), actor: input.approver, repo: null, taskId: input.context?.task ?? null, runId: null,
+        action: "phone chat message", outcome: "queued", source: "request", detail: `device ${input.origin.deviceId} · message ${message}` });
+      return { kind: "queued" as const, row: this.get(message)!, already: false };
     });
   }
 

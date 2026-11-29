@@ -104,6 +104,9 @@ export type ServeOptions = {
   /** Where messaging config files live (beside the database) — enables the
    * primary-messenger selector on the settings screen. */
   configDir?: string;
+  /** Where earlier builds' browser bundles are kept (beside the database), so a tab opened before an upgrade still
+   * loads the one it names (browser-shell.ts retainBrowserAssets). Absent: only this build's are served. */
+  browserAssetCache?: string;
   /** Test seam for the Slack setup handshake. */
   slackFetcher?: typeof fetch;
   /** Settings → Updates seams: the latest release, how this Toolroll was

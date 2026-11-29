@@ -43,14 +43,16 @@ public struct DeviceHello: Codable, Equatable, Sendable {
     public let paths: [CompanionPath]?
     /// The Mac's console origin (for Handoff to `/t/<task>`), or nil when unknown.
     public let consoleUrl: String?
+    /// What this Mac serves beyond Gate 1 (`chat.v1`: lead chat, `canvas.v1`: Canvas). Nil from an older Mac; a malformed list is nil too.
+    public let features: [String]?
 
     private enum CodingKeys: String, CodingKey {
-        case version, workspaceId, workspaceLabel, account, deviceId, paths, consoleUrl
+        case version, workspaceId, workspaceLabel, account, deviceId, paths, consoleUrl, features
     }
 
     public init(
         version: Int? = 1, workspaceId: String, workspaceLabel: String? = nil, account: String? = nil,
-        deviceId: String, paths: [CompanionPath]? = nil, consoleUrl: String? = nil
+        deviceId: String, paths: [CompanionPath]? = nil, consoleUrl: String? = nil, features: [String]? = nil
     ) {
         self.version = version
         self.workspaceId = workspaceId
@@ -59,6 +61,7 @@ public struct DeviceHello: Codable, Equatable, Sendable {
         self.deviceId = deviceId
         self.paths = paths
         self.consoleUrl = consoleUrl
+        self.features = features
     }
 
     public init(from decoder: Decoder) throws {
@@ -70,7 +73,11 @@ public struct DeviceHello: Codable, Equatable, Sendable {
         deviceId = try c.decode(String.self, forKey: .deviceId)
         paths = (try? c.decodeIfPresent([CompanionPath].self, forKey: .paths)) ?? nil
         consoleUrl = (try? c.decodeIfPresent(String.self, forKey: .consoleUrl)) ?? nil
+        features = ((try? c.decodeIfPresent([String].self, forKey: .features)) ?? nil).map { Array($0.prefix(32)) }
     }
+
+    /// Whether this Mac serves lead chat.
+    public var servesChat: Bool { features?.contains(ChatLimits.feature) == true }
 
     /// `paths` if present and valid under the pairing rules; otherwise nil.
     public var validPaths: [CompanionPath]? {
@@ -378,6 +385,101 @@ public struct StepApproval: Codable, Equatable, Sendable {
     public let automatic: Bool
 }
 
+/// The phone's finishing step (companion/finish.ts PhoneFinish). `step`: `open-pr`, `merge` or `land`; the rest by step.
+public struct StepFinish: Codable, Equatable, Sendable {
+    public struct Kept: Codable, Equatable, Sendable {
+        public let commit: String
+        public let branch: String
+        public let command: String?
+
+        public init(commit: String, branch: String, command: String?) {
+            self.commit = commit
+            self.branch = branch
+            self.command = command
+        }
+    }
+
+    public let step: String
+    /// The viewer may act from the phone at all (an approver with this project). The Mac proves it again at the act.
+    public let canAct: Bool
+    // Open pull request
+    public let accepted: Bool?
+    public let run: Int?
+    public let receipt: String?
+    public let target: String?
+    // Merge
+    public let pr: Int?
+    public let url: String?
+    public let state: String?
+    public let label: String?
+    public let detail: String?
+    public let method: String?
+    public let base: String?
+    public let canMerge: Bool?
+    public let anyway: String?
+    public let mergeCommit: String?
+    // Land
+    public let branch: String?
+    public let landed: String?
+    public let canLand: Bool?
+    public let canUndo: Bool?
+    public let kept: Kept?
+
+    public init(
+        step: String, canAct: Bool, accepted: Bool? = nil, run: Int? = nil, receipt: String? = nil, target: String? = nil, pr: Int? = nil,
+        url: String? = nil, state: String? = nil, label: String? = nil, detail: String? = nil, method: String? = nil, base: String? = nil,
+        canMerge: Bool? = nil, anyway: String? = nil, mergeCommit: String? = nil, branch: String? = nil, landed: String? = nil,
+        canLand: Bool? = nil, canUndo: Bool? = nil, kept: Kept? = nil
+    ) {
+        self.step = step
+        self.canAct = canAct
+        self.accepted = accepted
+        self.run = run
+        self.receipt = receipt
+        self.target = target
+        self.pr = pr
+        self.url = url
+        self.state = state
+        self.label = label
+        self.detail = detail
+        self.method = method
+        self.base = base
+        self.canMerge = canMerge
+        self.anyway = anyway
+        self.mergeCommit = mergeCommit
+        self.branch = branch
+        self.landed = landed
+        self.canLand = canLand
+        self.canUndo = canUndo
+        self.kept = kept
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        step = try c.decode(String.self, forKey: .step)
+        canAct = (try? c.decodeIfPresent(Bool.self, forKey: .canAct)) ?? false
+        accepted = try? c.decodeIfPresent(Bool.self, forKey: .accepted)
+        run = try? c.decodeIfPresent(Int.self, forKey: .run)
+        receipt = try? c.decodeIfPresent(String.self, forKey: .receipt)
+        target = try? c.decodeIfPresent(String.self, forKey: .target)
+        pr = try? c.decodeIfPresent(Int.self, forKey: .pr)
+        url = try? c.decodeIfPresent(String.self, forKey: .url)
+        state = try? c.decodeIfPresent(String.self, forKey: .state)
+        label = try? c.decodeIfPresent(String.self, forKey: .label)
+        detail = try? c.decodeIfPresent(String.self, forKey: .detail)
+        method = try? c.decodeIfPresent(String.self, forKey: .method)
+        base = try? c.decodeIfPresent(String.self, forKey: .base)
+        canMerge = try? c.decodeIfPresent(Bool.self, forKey: .canMerge)
+        anyway = try? c.decodeIfPresent(String.self, forKey: .anyway)
+        mergeCommit = try? c.decodeIfPresent(String.self, forKey: .mergeCommit)
+        branch = try? c.decodeIfPresent(String.self, forKey: .branch)
+        landed = try? c.decodeIfPresent(String.self, forKey: .landed)
+        canLand = try? c.decodeIfPresent(Bool.self, forKey: .canLand)
+        canUndo = try? c.decodeIfPresent(Bool.self, forKey: .canUndo)
+        kept = try? c.decodeIfPresent(Kept.self, forKey: .kept)
+    }
+}
+
 public struct StepLanding: Codable, Equatable, Sendable {
     public let words: String
     public let reverted: Bool
@@ -414,6 +516,9 @@ public struct StepCards: Codable, Equatable, Sendable {
     /// What the phone's approval dock needs to say before the tap (sent by the Mac's companion reads; absent from
     /// older Macs and from the web's Engine API). Display only: the Mac decides again on every act.
     public let passkey: StepPasskeyHints?
+    /// The task page's next step once a result is ready or accepted — open a pull request, merge it, or land it — sent
+    /// by the Mac's companion reads (absent from older Macs). Display only: the challenge reads the exact terms again.
+    public let finish: StepFinish?
 
     /// The Approval card's terms while an approval waits on a person.
     public var waitingTerms: ApprovalTerms? {

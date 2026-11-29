@@ -26,7 +26,9 @@ export const BACKUP_CSS = "";
 
 export type BackupView = { settings: BackupSettings; folder: string; defaultFolder: string; runs: BackupRun[]; csrf: string; now: Date;
   /** The continuous copy (live-backup.ts): its settings, latest verified copy and folder. */
-  live?: { state: LiveBackupState; folder: string; defaultFolder: string } };
+  live?: { state: LiveBackupState; folder: string; defaultFolder: string;
+    /** The newest copy in the folder (quick-checked ones aren't the recorded latest, which only fully checked ones are). */
+    newest?: { madeAt: string; check: "integrity" | "quick" } | null } };
 
 /** The continuous copy in one line: its latest verified copy, or why there is none. */
 function liveLine(view: BackupView): Html | string {
@@ -34,8 +36,11 @@ function liveLine(view: BackupView): Html | string {
   if (live === undefined) return "";
   if (!live.state.settings.enabled) return note("Continuous copy is off.");
   if (live.state.problem !== null) return notice(`The continuous copy failed: ${live.state.problem}`);
-  if (live.state.latest === null) return note("The first continuous copy is made within a few minutes of Toolroll starting.");
-  return html`<p class="k-note" data-live-copy>Continuous copy checked ${when(live.state.latest.madeAt)}, every ${live.state.settings.everyMinutes === 1 ? "minute" : `${live.state.settings.everyMinutes} minutes`}.</p>`;
+  const newest = live.newest ?? (live.state.latest === null ? null : { madeAt: live.state.latest.madeAt, check: "integrity" as const });
+  if (newest === null) return note("The first continuous copy is made within a few minutes of Toolroll starting.");
+  const every = live.state.settings.everyMinutes === 1 ? "minute" : `${live.state.settings.everyMinutes} minutes`;
+  const full = newest.check === "quick" && live.state.latest !== null ? ` Last full integrity check ${whenWords(live.state.latest.madeAt)}.` : "";
+  return html`<p class="k-note" data-live-copy>Latest continuous copy ${when(newest.madeAt)} (${newest.check === "quick" ? "quick check" : "full integrity check"}).${full} Toolroll looks for changes every ${every} and copies only when something changed; at least once a day it copies anyway and runs the full integrity check. A change made outside Toolroll (a script, or the database edited by hand) may wait for that daily copy.</p>`;
 }
 
 /** The last backup as one record: what happened, the next one, and Back up now. */
@@ -106,7 +111,7 @@ function liveFields(view: BackupView): Html | string {
   const every = select({ id: "backup-live-every", name: "live_every", label: "Copy continuously", current: on.enabled ? String(on.everyMinutes) : "off",
     items: [["off", "Off"], ...LIVE_EVERY.map(minutes => [String(minutes), minutes === 1 ? "Every minute" : `Every ${minutes} minutes`] as const)] });
   return joinHtml([
-    formRow("Copy continuously", "A checked copy of the database every few minutes, between backups.", every, "inline"),
+    formRow("Copy continuously", "Between backups, a checked copy of the database whenever it changed, looked for this often.", every, "inline"),
     formRow("Copy folder", "Blank: beside the database.", input({ id: "backup-live-folder", name: "live_folder", value: on.folder ?? "",
       attrs: { placeholder: live.defaultFolder, spellcheck: "false", "aria-label": "Copy folder" } })),
   ]);

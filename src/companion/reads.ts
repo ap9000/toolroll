@@ -25,7 +25,9 @@ import type { HandlerContext } from "../server/handler-context.js";
 import { requestContext } from "../server/request-context.js";
 import { ROUTES } from "../server/route-table.js";
 import type { ServerRuntime } from "../server/runtime.js";
+import { recentGitReads } from "../task-base.js";
 import { deviceAccountStands, getPairedDevice } from "./store.js";
+import { phoneFinishOf } from "./finish.js";
 import type { CompanionReadHandlers, PairedDevicePrincipal } from "./daemon.js";
 
 /** A refusal the phone sees as an RPC error code (daemon.ts sends `{code, message}`). */
@@ -70,6 +72,8 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
   /** A random key for this console's live-window cursors (a restart makes old cursors start over, as the web's do). */
   const cursorKey = (globalThis.crypto as Crypto).getRandomValues(new Uint8Array(32));
   const cursorKeyBuf = Buffer.from(cursorKey);
+  /** Short-lived git reads for the finishing step's landing history (the task page's own cache, task-views.ts baseGit). */
+  const finishGit = recentGitReads();
 
   /** The device and its account still stand: the same facts the engine checks before dispatch, read again. */
   function stands(principal: PairedDevicePrincipal): boolean {
@@ -191,9 +195,11 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
       const family = familyInView(params);
       const cards = stepCardsOf({ store, family, now: runtime.clock(), access: runtime.workAccess(), evidenceRoot: runtime.evidenceRoot, viewer: principal.accountName, withChoices: false });
       const passkey = passkeyHintsOf(family);
+      const finish = phoneFinishOf(store, family, principal.accountName, { now: runtime.clock(), access: runtime.workAccess(), evidenceRoot: runtime.evidenceRoot, git: finishGit });
       familyInView(params);
-      // `passkey` is the phone's own addition (not the Engine API's): what its approval dock says before the tap.
-      return { ...checkEngineResponse("stepCards", cards), passkey };
+      // `passkey` and `finish` are the phone's own additions (not the Engine API's): what its approval dock says before
+      // the tap, and the task page's next step once a result is ready or accepted (open a pull request, merge, land).
+      return { ...checkEngineResponse("stepCards", cards), passkey, finish };
     }),
 
     taskDiff: (principal, params) => asDevice(principal, () => {

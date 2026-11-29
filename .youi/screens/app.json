@@ -21,6 +21,9 @@
         { "id": "live", "title": "Live watch", "launch": ["--demo", "--screen", "live:t-live-watch"], "view": "ios/ToolrollCompanion/LiveWatchView.swift" },
         { "id": "diff", "title": "Diff file", "launch": ["--demo", "--screen", "diff:t-frame-limits:0"], "view": "ios/ToolrollCompanion/DiffFileView.swift" },
         { "id": "settings", "title": "Settings", "launch": ["--demo", "--screen", "settings"], "view": "ios/ToolrollCompanion/SettingsView.swift" },
+        { "id": "canvas", "title": "Canvas · projects", "launch": ["--demo", "--screen", "canvas"], "view": "ios/ToolrollCompanion/CanvasViews.swift" },
+        { "id": "canvas-project", "title": "Canvas · screens", "launch": ["--demo", "--screen", "canvas:pdemo000000000001:toolroll"], "view": "ios/ToolrollCompanion/CanvasViews.swift" },
+        { "id": "canvas-pin", "title": "Canvas · screen and pin", "launch": ["--demo", "--screen", "canvas:pdemo000000000001:toolroll:app:ios/inbox@pin"], "view": "ios/ToolrollCompanion/CanvasViewer.swift" },
         { "id": "unreachable", "title": "Can't reach your Mac", "launch": ["--debug-state", "unreachable:offline"], "view": "ios/ToolrollCompanion/WorkInboxView.swift" },
         { "id": "refused", "title": "Phone removed", "launch": ["--debug-state", "refused"], "view": "ios/ToolrollCompanion/WorkInboxView.swift" }
       ]
