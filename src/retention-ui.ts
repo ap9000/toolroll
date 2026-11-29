@@ -19,7 +19,7 @@ const listWords = (parts: string[]) => parts.length < 2 ? parts.join("") : `${pa
 
 /** The next sweep in a line: what goes and about how much space, or that nothing is due. */
 function nextWords(view: RetentionView): string {
-  if (RETENTION_KINDS.every(({ kind }) => view.periods[kind] === null)) return "Everything is kept forever.";
+  if (RETENTION_KINDS.every(({ kind }) => view.periods[kind] === null)) return "Only settled progress updates and undeliverable old delivery records go (after 30 days); everything else is kept forever.";
   const due = view.next.filter(one => one.count > 0);
   if (due.length === 0) return "Nothing is old enough to remove yet.";
   const bytes = due.reduce((sum, one) => sum + one.bytes, 0);

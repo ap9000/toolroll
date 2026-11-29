@@ -44,6 +44,7 @@ import { RemoteMains } from "./remote-main.js";
 import { checkoutPlan, cleanCheckouts, discardCheckout, finishedCheckouts, slimKeptCheckouts, whyWords, type CheckoutItem, type CheckoutPlan } from "./checkout-cleanup.js";
 import { closeOutCheckouts, closeOutRuns, stoppedWords } from "./run-closeout.js";
 import { proveFinishedRunsStopped, proveRunStopped } from "./stop-proof.js";
+import { LIFECYCLE_RETENTION_DAYS, NOTIFICATION_RETENTION_WORDS, notificationLifecyclePreview } from "./notification-retention.js";
 import { MIN_DAYS, RETENTION_KINDS, countWords, dailyRetention, isRetentionKind, lastSweepAt, parsePeriod, periodLabel, periodWords, retentionPlan, sweepWords, type RetentionKind, type RetentionSweep } from "./retention.js";
 import { checkPolicy, parseList, policyParts, type SavedPolicy } from "./policy.js";
 import { billingOf, budgetHoldWords, budgetLabel, budgetStates, monthNamed, monthOf, spendItems, subagentNames, usd as spendUsd, type BudgetAgent, type BudgetHold } from "./spend.js";
@@ -12520,15 +12521,19 @@ async function retentionCommand(positional: readonly string[], flags: Map<string
     const last = lastSweepAt(store);
     return succeed(context.write, context.json, command, { periods, defaulted, lastSweep: last }, () => [
       ...RETENTION_KINDS.map(one => `  ${one.kind.padEnd(14)} ${periodLabel(one.kind, periods[one.kind], one.kind in chosen).toLowerCase().padEnd(18)} ${one.label}`),
+      `  ${NOTIFICATION_RETENTION_WORDS}`,
       last === null ? "No sweep yet; the worker runs one a day." : `Last sweep ${last.slice(0, 16).replace("T", " ")} UTC.`,
     ]);
   }
   if (action === "preview") {
     const plan = retentionPlan(store, context.evidenceRoot, context.clock());
     const kept = plan.counts.filter(one => one.days === null).map(one => one.kind);
-    return succeed(context.write, context.json, command, { counts: plan.counts }, () => [
+    // The fixed rule (notification-retention.ts) runs whatever the periods.
+    const fixed = notificationLifecyclePreview(store, context.clock());
+    return succeed(context.write, context.json, command, { counts: plan.counts, lifecycle: fixed }, () => [
       ...plan.counts.filter(one => one.days !== null).map(one => `  ${label(one.kind).padEnd(26)} ${countWords(one)} older than ${periodWords(one.days)}, about ${bytesWords(one.bytes)}${one.more ? " (more after this sweep)" : ""}`),
-      kept.length === RETENTION_KINDS.length ? "Everything is kept forever; nothing would be removed." : `Nothing was removed.${kept.length === 0 ? "" : ` Kept forever: ${kept.join(", ")}.`}`,
+      `  ${"Progress updates".padEnd(26)} ${fixed.pings} settled and older than ${LIFECYCLE_RETENTION_DAYS} days, task finished; ${fixed.legacy} undeliverable delivery records older than ${LIFECYCLE_RETENTION_DAYS} days`,
+      kept.length === RETENTION_KINDS.length ? "Everything else is kept forever." : `Nothing was removed.${kept.length === 0 ? "" : ` Kept forever: ${kept.join(", ")}.`}`,
     ]);
   }
   if (action !== "set") return fail(context.write, context.json, command, "usage", "Use retention show, retention preview or retention set <kind> <period>.", EXIT.usage);

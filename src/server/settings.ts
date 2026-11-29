@@ -74,7 +74,7 @@ import { passwordFreeOwner } from "../task-outcome-cli.js";
 import { realpathSync } from "node:fs";
 import { enableFlexible, FLEXIBLE_LEVEL_WORDS, FLEXIBLE_UNAVAILABLE, flexibleSettingsView, isFlexibleLevel, lowerFlexible, turnFlexibleOff } from "../flexible.js";
 import { backupHtml } from "../backup-ui.js";
-import { BACKUP_EVERY_HOURS,backupFolderOf,backupNow,checkBackupFolder,defaultBackupFolder,MAX_KEEP } from "../backup.js";
+import { BACKUP_EVERY_HOURS,backupFolderOf,backupNow,checkBackupFolder,databaseTag,defaultBackupFolder,MAX_KEEP } from "../backup.js";
 import { projectBatchChecks,setProjectBatchChecks } from '../batch-policy.js';
 import { fastStartOn,setFastStart } from '../fast-start.js';
 import { ALL_PROJECTS as CHAT_APPROVAL_ALL,chatApprovalWords,setChatApproval } from "../chat-approval.js";
@@ -171,7 +171,7 @@ import { bytesWords,parseCleanup,parseIdle } from "../storage.js";
 import { setTaskSizing, taskSizingSetting } from "../task-sizing.js";
 import { localActNow } from "../local-owner.js";
 import { checkoutIdle,isDigestTime,leadQuickAnswersOn,liveBackupState,setCheckoutIdle,localModeOf,RESULT_SCREENSHOTS,setLeadQuickAnswers,setLiveBackupSettings,setLocalModeOff,type ResultScreenshots,type Store } from "../store.js";
-import { defaultLiveFolder,liveFolderOf,liveFolderProblem } from "../live-backup.js";
+import { defaultLiveFolder,liveCopies,liveFolderOf,liveFolderProblem } from "../live-backup.js";
 import { LIVE_EVERY } from "../backup-ui.js";
 import { checkTeamsCredentials,clearTeamsCredentials,loadTeamsCredentials,saveTeamsCredentials,TeamsError } from "../teams-api.js";
 import { teamsSettingsHtml } from "../teams-settings.js";
@@ -564,7 +564,9 @@ ${connectionHtml(asked, connection, task)}${command === null ? "" : html`<p>On t
     const settings = store.backupSettings();
     const live = liveBackupState(store);
     const view = { settings, folder: backupFolderOf(settings, databaseFile), defaultFolder: defaultBackupFolder(databaseFile), runs: store.backupRuns(20), csrf: who.session.csrf, now,
-      live: { state: live, folder: liveFolderOf(live.settings, databaseFile), defaultFolder: defaultLiveFolder(databaseFile) } };
+      live: { state: live, folder: liveFolderOf(live.settings, databaseFile), defaultFolder: defaultLiveFolder(databaseFile),
+        // The newest copy in the folder, quick-checked ones included (only fully checked ones are the recorded latest).
+        newest: liveCopies(liveFolderOf(live.settings, databaseFile), databaseTag(databaseFile))[0] ?? null } };
     return sendScreen(response, 200, screen("Backups", settingsSubPage("system", "Backups", html`${(backupHtml(view, { said: url.searchParams.get("said"), problem: url.searchParams.get("problem") }))}`),
       { chrome: chromeFor(project, "settings") }));
   }

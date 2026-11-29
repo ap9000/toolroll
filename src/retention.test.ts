@@ -78,7 +78,9 @@ test("periods: evidence 28 days and the rest forever by default; a day count, we
 });
 
 test("with every period forever the sweep deletes nothing and writes nothing", () => {
-  const done = work("completed");
+  // Ready, not completed: its progress updates are still needed, so the fixed rule (notification-retention.ts) has
+  // nothing either.
+  const done = work("ready");
   store.setRetentionPeriod("evidence", null, "alex", NOW);
   const before = ledgerCount();
   const swept = sweepRetention(store, root, NOW);
@@ -118,7 +120,8 @@ test("the sweep removes only evidence older than its period, and never what a ta
   expect(ledgerCount()).toBe(before + 1);
   const entry = store.actionLedger({ repos: null }).find(one => one.id === swept.ledgerId)!;
   expect(entry).toMatchObject({ action: "retention sweep", outcome: "removed", source: "policy", actor: "worker" });
-  expect(entry.detail).toMatch(/^2 runs' evidence; about \d+ KB freed$/);
+  // The finished tasks' settled progress updates go on the fixed rule in the same sweep (notification-retention.ts).
+  expect(entry.detail).toMatch(/^2 runs' evidence; \d+ progress updates; about \d+ KB freed$/);
 
   // Nothing left to remove: the next sweep says so and frees nothing.
   const again = sweepRetention(store, root, new Date(NOW.getTime() + DAY));

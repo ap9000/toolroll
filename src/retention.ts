@@ -5,7 +5,8 @@ import { reclaimDatabase } from "./database-reclaim.js";
  * instance operator chooses a period, evidence is kept 28 days and every
  * other kind forever; a daily sweep deletes what is older than its period
  * and writes one action ledger entry saying what went and about how much
- * space it freed.
+ * space it freed. Progress updates (lifecycle pings, never resolved by design) and undeliverable legacy delivery
+ * receipts follow a fixed 30-day rule in the same sweep, whatever the periods (notification-retention.ts).
  *
  * Never deleted, whatever the settings: the action ledger (it is append-only),
  * and anything a task still needs. A task still needs its things until it is
@@ -21,7 +22,8 @@ import { reclaimDatabase } from "./database-reclaim.js";
 import { existsSync, lstatSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { RETENTION_NOTE } from "./evidence.js";
-import { COMPLETION_ACTION } from "./result-completion.js";
+import { finishedTask } from "./finished-task-sql.js";
+import { lifecycleWords, NOTIFICATION_RETENTION_WORDS, sweepNotificationLifecycle, UNDER_LIFECYCLE_KEY, type NotificationLifecycleSweep } from "./notification-retention.js";
 import { bytesWords, treeBytes } from "./storage.js";
 import type { Database, Store } from "./store.js";
 import { RETENTION_DAYS, retentionDaysSchema, retentionKindSchema, type RetentionKind, type RetentionPeriods } from "./contracts/retention.js";
@@ -66,7 +68,7 @@ export const RETENTION_KINDS: readonly { kind: RetentionKind; label: string; det
   { kind: "evidence", label: "Run evidence and logs", detail: "Diffs, check logs, screenshots and reports saved for each run" },
   { kind: "checkouts", label: "Finished checkout records", detail: "Records of build checkouts that were let go and are no longer on disk" },
   { kind: "chat", label: "Chat messages", detail: "Messages in lead and team chats" },
-  { kind: "notifications", label: "Notifications", detail: "Resolved notifications" },
+  { kind: "notifications", label: "Notifications", detail: `Resolved notifications. ${NOTIFICATION_RETENTION_WORDS}` },
 ];
 
 /** The periods the page offers for each kind; the command line takes any number of days from 1 to 3650. */
@@ -129,23 +131,6 @@ type RetentionItems = {
   notifications: { id: number; bytes: number }[];
 };
 
-/** Tasks that no longer need anything kept: cancelled, or done with their result marked complete; not on hold, not
- * running, not a release candidate, and no revision below it (at any depth) still unfinished — cancelled or completed,
- * not merely Ready: a revision's review reads its ancestors' evidence. `r` is the task_ref alias. */
-function finishedTask(r: string): string {
-  return `EXISTS (SELECT 1 FROM task t WHERE t.id = ${r}.external_id AND ${r}.backend = 'built-in' AND (t.state = 'cancelled' OR (t.state = 'done' AND EXISTS (
-      SELECT 1 FROM action_ledger a WHERE a.action = '${COMPLETION_ACTION}' AND (a.task_id = ${r}.external_id OR a.run_id IN (SELECT id FROM run WHERE task_ref = ${r}.id))))))
-    AND NOT EXISTS (SELECT 1 FROM hold h WHERE h.task_ref = ${r}.id)
-    AND NOT EXISTS (SELECT 1 FROM run live WHERE live.task_ref = ${r}.id AND live.finished_at IS NULL)
-    AND NOT EXISTS (SELECT 1 FROM task_scope s WHERE s.task_id = ${r}.external_id AND s.candidate IS NOT NULL)
-    AND NOT EXISTS (WITH RECURSIVE family(ext) AS (
-        SELECT rv.external_id FROM task_ref rv WHERE rv.revision_of = ${r}.external_id
-        UNION SELECT rv.external_id FROM task_ref rv JOIN family ON rv.revision_of = family.ext)
-      SELECT 1 FROM family JOIN task tv ON tv.id = family.ext
-      WHERE NOT (tv.state = 'cancelled' OR (tv.state = 'done' AND EXISTS (SELECT 1 FROM action_ledger a WHERE a.action = '${COMPLETION_ACTION}'
-        AND (a.task_id = family.ext OR a.run_id IN (SELECT run.id FROM run JOIN task_ref x ON x.id = run.task_ref WHERE x.external_id = family.ext))))))`;
-}
-
 function cutoff(now: Date, days: number): string {
   return new Date(now.getTime() - days * DAY_MS).toISOString();
 }
@@ -199,8 +184,10 @@ export function retentionPlan(store: Store, evidenceRoot: string, now: Date, per
   }
 
   if (periods.notifications !== null) {
+    // Never a lifecycle key: putting a task away resolves its progress updates, and deleting one of a family on its own
+    // makes the producer reuse a key still in use and drop its next update (notification-retention.ts goes by family).
     const rows = db.prepare(`SELECT n.id AS id, length(n.subject) + length(n.body) + 64 AS bytes FROM notification n
-      WHERE n.created_at < ? AND n.resolved_at IS NOT NULL
+      WHERE n.created_at < ? AND n.resolved_at IS NOT NULL AND NOT ${UNDER_LIFECYCLE_KEY("n")}
         AND NOT EXISTS (SELECT 1 FROM notification_delivery d WHERE d.notification = n.id AND d.claim_owner IS NOT NULL AND d.claim_expires_at > ?)
         AND NOT (n.resolved_at IS NULL AND n.task_ref IS NOT NULL AND NOT EXISTS (SELECT 1 FROM task_ref r WHERE r.id = n.task_ref AND ${finishedTask("r")}))
       ORDER BY n.id LIMIT ?`).all(cutoff(now, periods.notifications), now.toISOString(), SWEEP_BATCH + 1);
@@ -222,13 +209,18 @@ function folderBytes(dir: string): number {
   return total;
 }
 
-export type RetentionSweep = { at: string; counts: RetentionCount[]; freed: number; ledgerId: number | null };
+/** `lifecycle`: the fixed notification retention's pass (notification-retention.ts), which runs whatever the periods. */
+export type RetentionSweep = { at: string; counts: RetentionCount[]; freed: number; ledgerId: number | null; lifecycle?: NotificationLifecycleSweep };
 
 /** Delete what the plan names (checking each again first) and write one ledger entry. Nothing to do when every kind is forever. */
 export function sweepRetention(store: Store, evidenceRoot: string, now: Date, actor = "worker"): RetentionSweep {
   const periods = store.retentionPeriods();
   store.setServiceCursor(SWEEP_CURSOR, now.getTime(), now);
-  if (RETENTION_KINDS.every(({ kind }) => periods[kind] === null)) return { at: now.toISOString(), counts: [], freed: 0, ledgerId: null };
+  // Progress updates and undeliverable legacy receipts go on a fixed rule, whatever the chosen periods.
+  const lifecycle = sweepNotificationLifecycle(store, now);
+  // A family held over (too large for one sweep) is reported in the ledger too.
+  const lifecycleDid = lifecycle.settled + lifecycle.pings + lifecycle.legacyCleared + lifecycle.deferred.families > 0;
+  if (!lifecycleDid && RETENTION_KINDS.every(({ kind }) => periods[kind] === null)) return { at: now.toISOString(), counts: [], freed: 0, ledgerId: null, lifecycle };
   const plan = retentionPlan(store, evidenceRoot, now, periods);
   const db = store.handle;
   const done: Record<RetentionKind, { count: number; bytes: number }> = { evidence: { count: 0, bytes: 0 }, checkouts: { count: 0, bytes: 0 }, chat: { count: 0, bytes: 0 }, notifications: { count: 0, bytes: 0 } };
@@ -293,10 +285,13 @@ export function sweepRetention(store: Store, evidenceRoot: string, now: Date, ac
   });
 
   const counts = plan.counts.map(one => ({ ...one, count: done[one.kind].count, bytes: done[one.kind].bytes }));
-  const freed = counts.reduce((sum, one) => sum + one.bytes, 0);
-  const ledgerId = store.recordAction({ at: now.toISOString(), actor, repo: null, taskId: null, runId: null, action: "retention sweep", outcome: freed > 0 || counts.some(one => one.count > 0) ? "removed" : "nothing due", source: "policy", detail: sweepWords(counts, freed) });
+  const freed = counts.reduce((sum, one) => sum + one.bytes, 0) + lifecycle.bytes;
+  const removed = freed > 0 || counts.some(one => one.count > 0) || lifecycle.pings + lifecycle.legacyCleared > 0;
+  const what = [counts.filter(one => one.count > 0).map(countWords).join(", "), lifecycleWords(lifecycle)].filter(Boolean).join("; ");
+  const detail = what === "" ? "nothing was due" : freed > 0 ? `${what}; about ${bytesWords(freed)} freed` : what;
+  const ledgerId = store.recordAction({ at: now.toISOString(), actor, repo: null, taskId: null, runId: null, action: "retention sweep", outcome: removed ? "removed" : lifecycle.settled > 0 ? "changed" : "nothing due", source: "policy", detail });
   reclaimDatabase(store.handle, "retention");
-  return { at: now.toISOString(), counts, freed, ledgerId };
+  return { at: now.toISOString(), counts, freed, ledgerId, lifecycle };
 }
 
 /** Whether a day has passed since the last sweep. */
