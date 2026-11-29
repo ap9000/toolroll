@@ -59,7 +59,5 @@ jobs:
             CODE_SIGNING_ALLOWED=NO
           app="$RUNNER_TEMP/dd/Build/Products/Release-iphonesimulator/ToolrollCompanion.app"
           test -f "$app/PrivacyInfo.xcprivacy"
-          if strings "$app/ToolrollCompanion" | grep -E -- '--debug-state|--pair-payload|setNonceForTest'; then
-            echo "DEBUG-only hooks found in the Release binary" >&2
-            exit 1
-          fi
+          # Every DEBUG-only launch argument is inside #if DEBUG and absent from the Release binary.
+          ios/scripts/check-release-hooks.sh "$app"
