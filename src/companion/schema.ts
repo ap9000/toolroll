@@ -546,15 +546,37 @@ export function adoptPhoneVia(db: Database): void {
   if (broken.length > 0) throw new Error("foreign keys did not survive the v192 phone-via rebuild");
 }
 
-/** Whether decision and run_stop carry v192's widened via checks and their indexes/triggers. */
+const DECISION_V192_COLUMNS: Column[] = [
+  ["id", "INTEGER", 0, 1], ["run", "INTEGER", 1, 0], ["urgency", "TEXT", 1, 0], ["state", "TEXT", 1, 0], ["recap", "TEXT", 1, 0], ["question", "TEXT", 1, 0],
+  ["options", "TEXT", 1, 0], ["recommendation", "TEXT", 1, 0], ["assignee", "TEXT", 0, 0], ["deadline", "TEXT", 0, 0], ["created_at", "TEXT", 1, 0],
+  ["answered_at", "TEXT", 0, 0], ["answered_by", "TEXT", 0, 0], ["contestant", "INTEGER", 0, 0], ["closed_reason", "TEXT", 0, 0], ["answered_via", "TEXT", 0, 0],
+  ["choice", "TEXT", 0, 0], ["note", "TEXT", 0, 0], ["session_turn", "INTEGER", 0, 0], ["delivered_turn", "INTEGER", 0, 0], ["superseded_reason", "TEXT", 0, 0],
+];
+const RUN_STOP_V192_COLUMNS: Column[] = [
+  ["run", "INTEGER", 0, 1], ["task_ref", "INTEGER", 1, 0], ["requested_by", "TEXT", 1, 0], ["requested_via", "TEXT", 1, 0], ["requested_at", "TEXT", 1, 0],
+  ["settled_at", "TEXT", 0, 0], ["settlement", "TEXT", 0, 0], ["resumed_at", "TEXT", 0, 0], ["resumed_by", "TEXT", 0, 0], ["resumed_via", "TEXT", 0, 0],
+];
+/** DDL compared without whitespace or IF NOT EXISTS (SQLite keeps an object's text as it was written). */
+const canonicalObject = (sql: string): string => sql.replace(/IF NOT EXISTS\s+/gi, "").replace(/\s+/g, " ").replace(/\s*([(),;])\s*/g, "$1").replace(/;$/, "").trim();
+/** Every index and trigger the two tables must carry, exactly as v192 (re)makes them. */
+const V192_OBJECTS: ReadonlyMap<string, string> = new Map(
+  `${DECISION_V192_INDEXES}\n${RUN_STOP_V192_INDEXES}`.split(";").map(one => one.trim()).filter(one => one !== "")
+    .concat(DECISION_V192_TRIGGERS.split(/END;\s*/).map(one => one.trim()).filter(one => one !== "").map(one => `${one}\nEND`))
+    .map(sql => [/(?:INDEX|TRIGGER)\s+(?:IF NOT EXISTS\s+)?([a-z_]+)/i.exec(sql)![1]!, canonicalObject(sql)] as const));
+
+/** Whether decision and run_stop carry v192's whole shape (Codex Wave 2 #7): their columns, each widened CHECK once and
+ * no old one, and every index and trigger exactly as v192 makes it (uniqueness and conditions included). */
 export function phoneViaShapeProblem(db: Database): string | null {
   const decisionSql = String(db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'decision'").get()?.["sql"] ?? "");
-  if (decisionSql.split(VIA_V192).length - 1 !== 1) return "the decision table's phone via check is missing";
+  if (decisionSql.split(VIA_V192).length - 1 !== 1 || decisionSql.includes(VIA_V191)) return "the decision table's phone via check is missing";
   const stopSql = String(db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'run_stop'").get()?.["sql"] ?? "");
-  if (stopSql.split(VIA_V192).length - 1 !== 2) return "the run_stop table's phone via check is missing";
-  for (const idx of ["decision_attention", "work_open_decision", "one_open_decision_per_run", "run_stop_by_task"]) {
-    const found = db.prepare("SELECT 1 AS hit FROM sqlite_master WHERE type = 'index' AND name = ?").get(idx);
-    if (found === undefined) return `the index ${idx} is missing`;
+  if (stopSql.split(VIA_V192).length - 1 !== 2 || stopSql.includes(VIA_V191)) return "the run_stop table's phone via check is missing";
+  if (shapeOf(columnsOf(db, "decision")) !== shapeOf(DECISION_V192_COLUMNS)) return "the decision table has an unknown shape";
+  if (shapeOf(columnsOf(db, "run_stop")) !== shapeOf(RUN_STOP_V192_COLUMNS)) return "the run_stop table has an unknown shape";
+  for (const [name, expected] of V192_OBJECTS) {
+    const found = db.prepare("SELECT sql FROM sqlite_master WHERE type IN ('index', 'trigger') AND name = ?").get(name);
+    if (found === undefined || found["sql"] === null) return `the ${name} index or trigger is missing`;
+    if (canonicalObject(String(found["sql"])) !== expected) return `the ${name} index or trigger has an unknown shape`;
   }
   return null;
 }
