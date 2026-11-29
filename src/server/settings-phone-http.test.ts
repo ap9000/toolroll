@@ -93,3 +93,24 @@ describe("rename", () => {
     expect((await post("/settings/phone/rename", { authorization: `Bearer ${token}` }, { device: "dev-1", name: "Mine" })).status).toBe(403);
   });
 });
+
+describe("a phone's approvals setting (v193)", () => {
+  test("asking more often needs no password; asking less often does; only the person's own phone; recorded", async () => {
+    const { activatePendingDevice, savePendingDevice } = await import("../companion/store.js");
+    const { phoneApprovalPolicyOf } = await import("../companion/passkey-gate.js");
+    const identity = store.workspaceIdentity();
+    savePendingDevice(store.handle, { deviceId: "dev-ap", accountName: "alex", deviceName: "iPhone", phoneStaticPub: Buffer.alloc(32, 1), deviceRelayPub: Buffer.alloc(32, 2),
+      devicePsk: Buffer.alloc(32, 3), recoveryGeneration: identity.recoveryGeneration, accountGeneration: store.accountOf("alex")!.generation, createdAt: new Date().toISOString() });
+    expect(activatePendingDevice(store, "dev-ap", new Date())).toBe("activated");
+    const s = sessions.operator;
+    expect((await post("/settings/phone/approvals", { cookie: s.cookie }, { csrf: s.csrf, device: "dev-ap", minutes: "0" })).status).toBe(303);
+    expect(phoneApprovalPolicyOf(store, "dev-ap")).toEqual({ minutes: 0, source: "phone" });
+    expect((await post("/settings/phone/approvals", { cookie: s.cookie }, { csrf: s.csrf, device: "dev-ap", minutes: "480" })).status).toBe(403);
+    expect(phoneApprovalPolicyOf(store, "dev-ap").minutes).toBe(0);
+    expect((await post("/settings/phone/approvals", { cookie: sessions.limited.cookie }, { csrf: sessions.limited.csrf, device: "dev-ap", minutes: "0" })).status).toBe(404);
+    expect((await post("/settings/phone/approvals", { cookie: s.cookie }, { csrf: s.csrf, device: "dev-ap", minutes: "45" })).status).toBe(400);
+    expect(store.raw().prepare("SELECT outcome, detail FROM action_ledger WHERE action = 'phone approvals changed'").all()).toEqual([{ outcome: "15→0", detail: "device dev-ap · mac" }]);
+    const page = await (await get("/settings/phone", { cookie: s.cookie })).text();
+    expect(page).toContain("Approvals: ask every time");
+  });
+});

@@ -15,6 +15,9 @@
  * Everything this page asks of the companion engine goes through phone-engine-api.ts (the frozen §7 interfaces).
  */
 
+import { loosens, phoneApprovalPolicyOf, phoneApprovalWords, setPhoneApprovalPolicy } from "../companion/passkey-gate.js";
+import { isPhoneApprovalWindow, PHONE_APPROVAL_WINDOWS } from "../phone-approvals-schema.js";
+import { getPairedDevice } from "../companion/store.js";
 import { createHash } from "node:crypto";
 import type { ServerResponse } from "node:http";
 import { CONSOLE_FORMS, checkResponse, readForm } from "../contracts/console-api.js";
@@ -257,11 +260,20 @@ ${note("Keep the Toolroll app open until it says it's paired.")}</div>\
     const rename = html`<details class="k-phone-rename"><summary class="k-link">Rename</summary>${postForm("/settings/phone/rename", html`\
 <label class="k-phone-rename-f"><span class="k-sr">New name for ${phone.name}</span><input class="k-input" type="text" name="name" value="${phone.name}" maxlength="${PHONE_NAME_MAX}" required autocomplete="off" spellcheck="false"></label>\
 <button type="submit" class="k-btn k-btn-outline k-btn-sm"><span class="k-face">Save name</span></button>`, { hidden: { device: phone.deviceId } })}</details>`;
+    // How often this phone asks for its passkey (its own setting, kept here; v193). Asking less often takes the password.
+    const policy = phoneApprovalPolicyOf(store, phone.deviceId);
+    const approvals = kitSectionForm({
+      proof: "phone-approvals", action: "/settings/phone/approvals", id: `phone-approvals-${phone.deviceId}`, hidden: { device: phone.deviceId }, native: true,
+      save: { label: "Save", variant: "outline" }, confirm: `Change approvals on ${phone.name}`,
+      body: html`<label class="k-field"><span>Approvals on ${phone.name}</span><select name="minutes">${joinHtml(PHONE_APPROVAL_WINDOWS.map(m =>
+        html`<option value="${String(m)}"${policy.minutes === m ? html` selected` : ""}>${phoneApprovalWords(m)}</option>`))}</select></label>`,
+    });
     return settingsRecord({
       title: phone.name,
-      sub: phone.state === "finishing" ? `Finishing on the iPhone… · paired ${pairedOn(phone.pairedAt)}` : `Paired ${pairedOn(phone.pairedAt)} · ${seen}`,
+      sub: phone.state === "finishing" ? `Finishing on the iPhone… · paired ${pairedOn(phone.pairedAt)}`
+        : `Paired ${pairedOn(phone.pairedAt)} · ${seen} · Approvals: ${phoneApprovalWords(policy.minutes).toLowerCase()}`,
       attrs: { "data-phone": phone.deviceId, "data-phone-state": phone.state },
-      more: joinHtml([rename, kitSectionForm({ proof: "phone-remove", action: "/settings/phone/remove", id: `phone-remove-${phone.deviceId}`, hidden: { device: phone.deviceId },
+      more: joinHtml([rename, approvals, kitSectionForm({ proof: "phone-remove", action: "/settings/phone/remove", id: `phone-remove-${phone.deviceId}`, hidden: { device: phone.deviceId },
         save: { label: "Remove", variant: "danger" }, confirm: `Remove ${phone.name}`, body: "" })]),
     });
   }
@@ -530,6 +542,31 @@ ${note("Keep the Toolroll app open until it says it's paired.")}</div>\
     return redirect(ctx.response, "/settings/phone#phone-devices");
   }
 
+  async function approvalsAct(ctx: HandlerContext): Promise<void> {
+    const who = browserCaller(ctx.who);
+    const body = readForm(ctx.posted, CONSOLE_FORMS.phoneApprovals);
+    if (body.getAll("password").length > 1 || body.getAll("device").length !== 1 || body.getAll("minutes").length !== 1) return render(ctx.response, 400, who, { problem: "Submit one value for each field." });
+    const minutes = Number(body.get("minutes"));
+    if (!isPhoneApprovalWindow(minutes)) return render(ctx.response, 400, who, { problem: "Choose Ask every time, or once every 15 minutes, hour or 8 hours." });
+    const deviceId = body.get("device") ?? "";
+    const now = runtime.clock();
+    // One transaction: the person's own live phone, read now; asking less often proved with the password typed now;
+    // asking more often needs nothing. The phone's open window ends either way.
+    const saved = store.transact((): "missing" | "password" | "same" | "changed" => {
+      const phone = getPairedDevice(store.handle, deviceId);
+      if (phone === null || phone.accountName !== who.name || phone.revokedAt !== null) return "missing";
+      const before = phoneApprovalPolicyOf(store, deviceId).minutes;
+      if (before === minutes && phoneApprovalPolicyOf(store, deviceId).source === "phone") return "same";
+      if (loosens(before, minutes) && !passwordHolds(who, body.get("password") ?? "")) return "password";
+      setPhoneApprovalPolicy(store, { deviceId, minutes, by: who.name, via: "mac", now });
+      return "changed";
+    });
+    if (saved === "missing") return render(ctx.response, 404, who, { problem: "That phone isn't paired." });
+    if (saved === "password") return render(ctx.response, 403, who, { problem: passwordProblem(who) });
+    if (saved === "changed") endPasskeyWindows(deps.access.service());
+    return redirect(ctx.response, "/settings/phone#phone-devices");
+  }
+
   async function removeAct(ctx: HandlerContext): Promise<void> {
     const who = browserCaller(ctx.who);
     const body = readForm(ctx.posted, CONSOLE_FORMS.phoneRemove);
@@ -594,6 +631,7 @@ ${note("Keep the Toolroll app open until it says it's paired.")}</div>\
       "settings.phone-confirm": pairingAct("confirm"),
       "settings.phone-cancel": pairingAct("cancel"),
       "settings.phone-rename": renameAct,
+      "settings.phone-approvals": approvalsAct,
       "settings.phone-remove": removeAct,
       "settings.phone-passkey-enable": passkeyEnableAct,
       "settings.phone-passkey-revoke": passkeyRevokeAct,
