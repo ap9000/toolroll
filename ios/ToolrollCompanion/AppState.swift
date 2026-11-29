@@ -179,6 +179,7 @@ final class CompanionAppState {
     @ObservationIgnored let canvasLiveSource: LiveCanvasSource
     @ObservationIgnored private let passkeyManager = PasskeyManager()
     @ObservationIgnored private let approvalKeys = ApprovalKeyLedger()
+    @ObservationIgnored private let workKeyLedger = ActionKeyLedger<WorkAction>()
     @ObservationIgnored private var noticeClear: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private let snapshots = CompanionSnapshotStore.standard()
     @ObservationIgnored private var snapshotTask: Task<Void, Never>?
@@ -1171,24 +1172,22 @@ final class CompanionAppState {
 
     // MARK: Wave 2 Task Controls (Answer, Unhold, Retry, Plan again, Steer, Stop)
 
+    /// One idempotency key per person's act (WorkAction), kept until the Mac gives a definite answer.
+    var workKeys: ActionKeyLedger<WorkAction> { workKeyLedger }
+
     @discardableResult
     func answerDecision(taskId: String, decisionId: Int, choice: String, label: String?, note: String?, confirm: Bool) async -> Bool {
-        await runWorkControl(task: taskId, confirmMessage: label.map { "Answered: \($0)" } ?? "Answer sent.") { source in
-            let req = DecisionAnswerRequest(
-                decision: decisionId,
-                choice: choice,
-                note: note?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? note?.trimmingCharacters(in: .whitespacesAndNewlines) : nil,
-                confirm: confirm ? true : nil,
-                idempotencyKey: UUID().uuidString.lowercased()
-            )
-            _ = try await source.answerDecision(req)
+        let clean = note?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? note?.trimmingCharacters(in: .whitespacesAndNewlines) : nil
+        return await runWorkControl(task: taskId, action: .answer(decision: decisionId, choice: choice, note: clean, confirm: confirm),
+                                    confirmMessage: label.map { "Answered: \($0)" } ?? "Answer sent.") { source, key in
+            _ = try await source.answerDecision(DecisionAnswerRequest(decision: decisionId, choice: choice, note: clean, confirm: confirm ? true : nil, idempotencyKey: key))
         }
     }
 
     @discardableResult
     func unholdTask(taskId: String, holdId: Int?) async -> Bool {
-        await runWorkControl(task: taskId, confirmMessage: "Hold released. Back in queue.") { source in
-            _ = try await source.unholdTask(TaskUnholdRequest(task: taskId, hold: holdId, idempotencyKey: UUID().uuidString.lowercased()))
+        await runWorkControl(task: taskId, action: .unhold(task: taskId, hold: holdId), confirmMessage: "Hold released. Back in queue.") { source, key in
+            _ = try await source.unholdTask(TaskUnholdRequest(task: taskId, hold: holdId, idempotencyKey: key))
         }
     }
 
@@ -1196,22 +1195,25 @@ final class CompanionAppState {
     func requeueTask(taskId: String, run: Int?, digest: String?, note: String?) async -> Bool {
         let trimmed = note?.trimmingCharacters(in: .whitespacesAndNewlines)
         let clean = (trimmed?.isEmpty == false) ? trimmed : nil
-        return await runWorkControl(task: taskId, confirmMessage: clean == nil ? "Retrying build." : "Retrying build with your note.") { source in
-            _ = try await source.requeueTask(TaskRequeueRequest(task: taskId, run: run, digest: digest, note: clean, idempotencyKey: UUID().uuidString.lowercased()))
+        return await runWorkControl(task: taskId, action: .requeue(task: taskId, run: run, digest: digest, note: clean),
+                                    confirmMessage: clean == nil ? "Retrying build." : "Retrying build with your note.") { source, key in
+            _ = try await source.requeueTask(TaskRequeueRequest(task: taskId, run: run, digest: digest, note: clean, idempotencyKey: key))
         }
     }
 
     @discardableResult
     func planTaskAgain(taskId: String, incident: Int) async -> Bool {
-        await runWorkControl(task: taskId, confirmMessage: "Planning again.") { source in
-            _ = try await source.planTaskAgain(TaskPlanAgainRequest(task: taskId, incident: incident, idempotencyKey: UUID().uuidString.lowercased()))
+        await runWorkControl(task: taskId, action: .plan(task: taskId, incident: incident), confirmMessage: "Planning again.") { source, key in
+            _ = try await source.planTaskAgain(TaskPlanAgainRequest(task: taskId, incident: incident, idempotencyKey: key))
         }
     }
 
     func steerTask(taskId: String, run: Int?, note: String) async throws -> TaskSteerResult {
         guard canRunActions else { throw OfflineError() }
         let source: any CompanionDataSource = isDemoMode || isDebugFrozen ? demoSource : liveSource
-        let res = try await source.steerTask(TaskSteerRequest(task: taskId, run: run, note: note, idempotencyKey: UUID().uuidString.lowercased()))
+        let res = try await ActionRetry.run(WorkAction.steer(task: taskId, run: run, note: note), keys: workKeyLedger) { key in
+            try await source.steerTask(TaskSteerRequest(task: taskId, run: run, note: note, idempotencyKey: key))
+        }
         if !isDemoMode && !isDebugFrozen { await loadTask(taskId, quiet: true) }
         return res
     }
@@ -1219,12 +1221,17 @@ final class CompanionAppState {
     func stopTask(taskId: String, run: Int) async throws -> TaskStopResult {
         guard canRunActions else { throw OfflineError() }
         let source: any CompanionDataSource = isDemoMode || isDebugFrozen ? demoSource : liveSource
-        let res = try await source.stopTask(TaskStopRequest(task: taskId, run: run, idempotencyKey: UUID().uuidString.lowercased()))
+        let res = try await ActionRetry.run(WorkAction.stop(task: taskId, run: run), keys: workKeyLedger) { key in
+            try await source.stopTask(TaskStopRequest(task: taskId, run: run, idempotencyKey: key))
+        }
         if !isDemoMode && !isDebugFrozen { await refreshAfterAction(taskId) }
         return res
     }
 
-    private func runWorkControl(task: String, confirmMessage: String, work: (any CompanionDataSource) async throws -> Void) async -> Bool {
+    /// One act from a task page: the action's own key for every try (an unclear answer is tried again with it), and — when
+    /// the Mac says this act needs approvals unlocked — one passkey, then the same request once more under the same key
+    /// (the Mac's refusal wrote nothing). The key goes when the act settles or the person cancels.
+    private func runWorkControl(task: String, action: WorkAction, confirmMessage: String, work: @escaping (any CompanionDataSource, String) async throws -> Void) async -> Bool {
         guard !actionInFlight else { return false }
         setNotice(nil, for: task)
         guard canRunActions else {
@@ -1235,24 +1242,29 @@ final class CompanionAppState {
         defer { actionInFlight = false }
         let demo = isDemoMode || isDebugFrozen
         let source: any CompanionDataSource = demo ? demoSource : liveSource
+        let keys = workKeyLedger
+        let key = keys.key(for: action)
         do {
-            try await work(source)
+            try await ActionRetry.run(action, keys: keys) { key in try await work(source, key) }
             if demo { demoDoneTasks.insert(task) }
             setNotice(.init(kind: .confirmed, text: confirmMessage, at: Date()), for: task, clearAfter: .seconds(8))
             if !demo { await refreshAfterAction(task) }
             return true
         } catch let rpc as CompanionRPCError where rpc.code == ApprovalCopy.stepUpRequired && !demo {
             // This act needs approvals unlocked (resume, unhold, an answer that can't be undone): one passkey unlocks them
-            // (the Mac's window, per this iPhone's setting), then the act goes once more. Cancel leaves it undone.
+            // (the Mac's window, per this iPhone's setting), then the same act — the same key — goes once more.
+            keys.restore(action, key: key)
             do {
                 try await unlockApprovalsNow()
-                try await work(source)
+                try await ActionRetry.run(action, keys: keys) { key in try await work(source, key) }
                 setNotice(.init(kind: .confirmed, text: confirmMessage, at: Date()), for: task, clearAfter: .seconds(8))
                 await refreshAfterAction(task)
                 return true
             } catch is CancellationError {
+                keys.settle(action, error: CancellationError())
                 return false
             } catch {
+                keys.settle(action, error: error)
                 await refreshAfterAction(task)
                 setNotice(.init(kind: .failed, text: ApprovalCopy.failure(error, verb: .approve)?.message ?? loadFailureMessage(error)), for: task)
                 return false

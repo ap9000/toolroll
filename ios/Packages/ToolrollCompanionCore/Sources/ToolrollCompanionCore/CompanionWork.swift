@@ -384,3 +384,82 @@ public struct TaskStopResult: Codable, Equatable, Sendable {
     public let repeated: Bool?
     public let replayed: Bool?
 }
+
+// MARK: - One idempotency key per user action
+
+/// A person's act on a Work route or a card, by what it acts on. Two taps on the same thing are the same action (a retry
+/// keeps its key); anything that changes what is sent (another hold, choice, note, run or card) is another action.
+public enum WorkAction: Hashable, Sendable {
+    case answer(decision: Int, choice: String, note: String?, confirm: Bool)
+    case unhold(task: String, hold: Int?)
+    case requeue(task: String, run: Int?, digest: String?, note: String?)
+    case plan(task: String, incident: Int)
+    case steer(task: String, run: Int?, note: String)
+    case stop(task: String, run: Int)
+    case cardConfirm(card: Int)
+    case cardDismiss(card: Int)
+    /// Settling an approval card whose passkey act went through.
+    case cardSettle(card: Int)
+}
+
+/// One key per user action, from the tap until the Mac gives a definite answer (as `chat.send` and `task.create` keep
+/// theirs). An unclear answer (the socket closed, the call timed out, the Mac says it's still running) keeps the key, so
+/// the automatic retry — and the person's next tap of the same action — is the same request and the Mac replays what
+/// happened instead of acting twice. Success, a definite refusal, or the person cancelling drops it.
+@MainActor
+public final class ActionKeyLedger<Action: Hashable & Sendable> {
+    private var keys: [Action: String] = [:]
+    private let mint: () -> String
+
+    public init(mint: @escaping () -> String = { UUID().uuidString.lowercased() }) {
+        self.mint = mint
+    }
+
+    /// The action's key: the one kept from an unclear attempt, or a new one.
+    public func key(for action: Action) -> String {
+        if let key = keys[action] { return key }
+        let key = mint()
+        keys[action] = key
+        return key
+    }
+
+    public func pendingKey(for action: Action) -> String? { keys[action] }
+
+    /// Puts back a key a refusal dropped when that refusal wrote nothing (the Mac's "unlock approvals first"): the same
+    /// act, sent again after the unlock, keeps its key.
+    public func restore(_ action: Action, key: String) { keys[action] = key }
+
+    /// The attempt ended: forget the key unless the outcome is unknown to the phone. A cancel always forgets it.
+    public func settle(_ action: Action, error: Error?) {
+        if let error, !(error is CancellationError), ApprovalKeyLedger.outcomeUnknownToPhone(error) { return }
+        keys[action] = nil
+    }
+}
+
+public enum ActionRetry {
+    /// Runs `work` with the action's key. An unclear answer is tried again with the same key, up to `attempts` tries in
+    /// all; whatever ends it settles the key (kept only if the outcome is still unknown).
+    @MainActor
+    public static func run<Action: Hashable & Sendable, T>(
+        _ action: Action, keys: ActionKeyLedger<Action>, attempts: Int = 3, pause: Duration = .seconds(1),
+        work: (String) async throws -> T
+    ) async throws -> T {
+        var tries = 0
+        while true {
+            tries += 1
+            do {
+                let value = try await work(keys.key(for: action))
+                keys.settle(action, error: nil)
+                return value
+            } catch {
+                let unclear = !(error is CancellationError) && ApprovalKeyLedger.outcomeUnknownToPhone(error)
+                if unclear && tries < attempts {
+                    if pause > .zero { try await Task.sleep(for: pause) }
+                    continue
+                }
+                keys.settle(action, error: error)
+                throw error
+            }
+        }
+    }
+}

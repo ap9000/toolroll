@@ -212,12 +212,10 @@ final class LeadChatModel {
         cardOutcomes[cardId] = nil
         notice = nil
         cardTapTick += 1
-        // One key per tap, kept for the retry after an unlock (the same tap, never a second act).
-        let key = UUID().uuidString.lowercased()
         Task { [weak self] in
             defer { self?.actingCards.remove(cardId) }
             do {
-                let res = try await self?.confirmOnce(cardId: cardId, key: key, app: app)
+                let res = try await self?.confirmOnce(cardId: cardId, app: app)
                 self?.sentCount += 1
                 self?.finish(cardId, label: card?.label, outcome: .done(res?.said ?? "Done."))
                 await self?.refresh()
@@ -234,14 +232,21 @@ final class LeadChatModel {
         }
     }
 
-    /// A confirm; if the Mac says this card needs approvals unlocked (a steer Resume), one passkey unlocks them, then the
-    /// same tap goes once more.
-    private func confirmOnce(cardId: Int, key: String, app: CompanionAppState) async throws -> ChatCardConfirmResult {
+    /// A confirm under this card's own key (one per act: an unclear answer is tried again with it, and the Mac replays
+    /// what happened). If the Mac says this card needs approvals unlocked (a steer Resume), one passkey unlocks them, then
+    /// the same tap, under the same key, goes once more.
+    private func confirmOnce(cardId: Int, app: CompanionAppState) async throws -> ChatCardConfirmResult {
+        let action = WorkAction.cardConfirm(card: cardId), keys = app.workKeys
+        let key = keys.key(for: action)
+        let send: (String) async throws -> ChatCardConfirmResult = { key in
+            try await app.chatFetch { try await $0.confirmChatCard(ChatCardActRequest(card: cardId, idempotencyKey: key)) }
+        }
         do {
-            return try await app.chatFetch { try await $0.confirmChatCard(ChatCardActRequest(card: cardId, idempotencyKey: key)) }
+            return try await ActionRetry.run(action, keys: keys, work: send)
         } catch let rpc as CompanionRPCError where rpc.code == ApprovalCopy.stepUpRequired {
-            try await app.unlockApprovalsNow()
-            return try await app.chatFetch { try await $0.confirmChatCard(ChatCardActRequest(card: cardId, idempotencyKey: key)) }
+            keys.restore(action, key: key)
+            do { try await app.unlockApprovalsNow() } catch { keys.settle(action, error: CancellationError()); throw error }
+            return try await ActionRetry.run(action, keys: keys, work: send)
         }
     }
 
@@ -252,11 +257,12 @@ final class LeadChatModel {
         cardOutcomes[cardId] = nil
         notice = nil
         cardTapTick += 1
-        let key = UUID().uuidString.lowercased()
         Task { [weak self] in
             defer { self?.actingCards.remove(cardId) }
             do {
-                _ = try await app.chatFetch { try await $0.dismissChatCard(ChatCardActRequest(card: cardId, idempotencyKey: key)) }
+                _ = try await ActionRetry.run(WorkAction.cardDismiss(card: cardId), keys: app.workKeys) { key in
+                    try await app.chatFetch { try await $0.dismissChatCard(ChatCardActRequest(card: cardId, idempotencyKey: key)) }
+                }
                 self?.sentCount += 1
                 AccessibilityNotification.Announcement("\(card?.label ?? "Card"): dismissed").post()
                 await self?.refresh()
@@ -309,7 +315,9 @@ final class LeadChatModel {
                 self?.pendingApproval = nil
                 self?.finish(pending.card.id, label: pending.card.label, outcome: .done(ApprovalCopy.confirmation(result)))
                 // Settling is bookkeeping the Mac proves itself; if it doesn't arrive, the next read still shows it done.
-                _ = try? await app.chatFetch { try await $0.confirmChatCard(ChatCardActRequest(card: pending.card.id, idempotencyKey: UUID().uuidString.lowercased())) }
+                _ = try? await ActionRetry.run(WorkAction.cardSettle(card: pending.card.id), keys: app.workKeys) { key in
+                    try await app.chatFetch { try await $0.confirmChatCard(ChatCardActRequest(card: pending.card.id, idempotencyKey: key)) }
+                }
                 await self?.refresh()
             case .failed(let failure):
                 self?.pendingApproval?.working = false
