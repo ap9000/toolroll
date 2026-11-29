@@ -526,7 +526,10 @@ function projectionRows(store: Store, now: Date, access: WorkSummaryAccess, opti
     if (same.$unplaced === 1 && !reads.value('unplaced-work', () => store.handle.prepare("SELECT 1 FROM task_ref WHERE backend = 'built-in' AND repo IS NULL LIMIT 1").get() !== undefined)) same.$unplaced = 0;
     if (same.$leadOf !== null && !reads.value(`lead-claims\u0000${same.$leadOf}`, () => store.handle.prepare('SELECT 1 FROM action_ledger WHERE actor = ? AND action = ? LIMIT 1').get(same.$leadOf, LEAD_CLAIMED) !== undefined)) same.$leadOf = null;
     const key = JSON.stringify(Object.entries(same).filter(([name]) => !TIME_INPUTS.has(name)).sort(([a], [b]) => a.localeCompare(b)));
-    const table = reads.ranked(key, now, name => { prepared(store, `CREATE TEMP TABLE "${name}" AS ${projection} SELECT * FROM ranked`).run(same); });
+    // Made once per connection, then refilled (work-reads.ts `made`): no schema change, so no statement compiles again.
+    const table = reads.ranked(key, now, (name, made) => {
+      prepared(store, made ? `INSERT INTO temp."${name}" ${projection} SELECT * FROM ranked` : `CREATE TEMP TABLE "${name}" AS ${projection} SELECT * FROM ranked`).run(same);
+    });
     if (table !== null) {
       try { return run(`WITH ranked AS (SELECT * FROM temp."${table}")`, true); } catch { reads.forget(key); }
     }

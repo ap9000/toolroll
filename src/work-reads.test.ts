@@ -32,7 +32,10 @@ function world(): Store {
   }
   return store;
 }
-const temps = (store: Store) => store.handle.prepare("SELECT name FROM sqlite_temp_master WHERE type='table' ORDER BY name").all().map(row => String(row["name"]));
+/** The kept copies holding rows: a request's copy is emptied when it ends (its table stays, work-reads.ts `made`). */
+const temps = (store: Store) => store.handle.prepare("SELECT name FROM sqlite_temp_master WHERE type='table' ORDER BY name").all().map(row => String(row["name"]))
+  .filter(name => store.handle.prepare(`SELECT 1 AS hit FROM temp."${name}" LIMIT 1`).get() !== undefined);
+const tempSchema = (store: Store) => Number(store.handle.prepare("PRAGMA temp.schema_version").get()?.["schema_version"]);
 const page = (store: Store, access: WorkSummaryAccess = operator, at: Date = now) => workIndexPage(store, at, access, { view: "all", limit: 40 });
 
 test("outside a request nothing is kept; inside one the projection is read once and gone when it ends", () => {
@@ -47,6 +50,21 @@ test("outside a request nothing is kept; inside one the projection is read once 
     return read;
   });
   expect(kept).toEqual(plain);
+  expect(temps(store)).toEqual([]);
+});
+
+test("a later request refills the kept copy's table: the schema never changes, so no prepared statement compiles again", () => {
+  const store = world();
+  withWorkReads(() => page(store));
+  const schema = tempSchema(store);
+  for (let i = 0; i < 3; i++) {
+    const read = withWorkReads(() => ({ page: page(store), counts: workCountsByProject(store, now, operator) }));
+    expect(read).toEqual(withoutReads(() => ({ page: page(store), counts: workCountsByProject(store, now, operator) })));
+    // A write between requests: the refilled copy reads it.
+    store.setTaskState("a", i % 2 === 0 ? "cancelled" : "queued", now);
+    expect(withWorkReads(() => page(store))).toEqual(withoutReads(() => page(store)));
+  }
+  expect(tempSchema(store)).toBe(schema);
   expect(temps(store)).toEqual([]);
 });
 
@@ -241,14 +259,15 @@ test("a projection built after another process committed drops everything kept f
     // Kept in this turn, before the other process commits: an answer, a value and a projection.
     expect(saving.getTask("c")!.state).toBe("queued");
     expect(reads.value("v", () => ++computed)).toBe(1);
-    const fillOld = (name: string) => { oldFills++; store.handle.exec(`CREATE TEMP TABLE "${name}" AS SELECT state FROM task WHERE id = 'c'`); };
+    const fill = (name: string, made: boolean) => store.handle.exec(made ? `INSERT INTO temp."${name}" SELECT state FROM task WHERE id = 'c'` : `CREATE TEMP TABLE "${name}" AS SELECT state FROM task WHERE id = 'c'`);
+    const fillOld = (name: string, made: boolean) => { oldFills++; fill(name, made); };
     const old = reads.ranked("old", now, fillOld)!;
     expect(store.handle.prepare(`SELECT state FROM temp."${old}"`).get()?.["state"]).toBe("queued");
     execFileSync(process.execPath, ["--no-warnings", "-e", `const { DatabaseSync } = require("node:sqlite");
       const db = new DatabaseSync(process.argv[1]); db.exec("PRAGMA busy_timeout = 5000");
       db.prepare("UPDATE task SET state = 'cancelled' WHERE id = 'c'").run(); db.close();`, join(dir!, "orders.db")]);
     // Same turn: a new projection, built after the commit, reads it.
-    const fresh = reads.ranked("new", now, name => { store.handle.exec(`CREATE TEMP TABLE "${name}" AS SELECT state FROM task WHERE id = 'c'`); })!;
+    const fresh = reads.ranked("new", now, fill)!;
     expect(store.handle.prepare(`SELECT state FROM temp."${fresh}"`).get()?.["state"]).toBe("cancelled");
     await Promise.resolve();
     // Later turns: nothing kept from before the commit answers.
@@ -298,9 +317,9 @@ test("a write while the projection is built is never stamped as new: the copy is
     const reads = workReadsOf(store)!;
     let fills = 0;
     // The first build writes while it fills: its copy is dropped and built again.
-    const table = reads.ranked("k", now, name => {
+    const table = reads.ranked("k", now, (name, made) => {
       fills++;
-      store.handle.exec(`CREATE TEMP TABLE "${name}" AS SELECT state FROM task WHERE id = 'a'`);
+      store.handle.exec(made ? `INSERT INTO temp."${name}" SELECT state FROM task WHERE id = 'a'` : `CREATE TEMP TABLE "${name}" AS SELECT state FROM task WHERE id = 'a'`);
       if (fills === 1) store.setTaskState("a", "cancelled", now);
     });
     expect(fills).toBe(2);
@@ -308,9 +327,9 @@ test("a write while the projection is built is never stamped as new: the copy is
     expect(store.handle.prepare(`SELECT state FROM temp."${table}"`).get()?.["state"]).toBe("cancelled");
     // Every build writes: after three tries nothing is kept and the caller reads the projection itself.
     let always = 0;
-    expect(reads.ranked("j", now, name => {
+    expect(reads.ranked("j", now, (name, made) => {
       always++;
-      store.handle.exec(`CREATE TEMP TABLE "${name}" AS SELECT 1 AS one`);
+      store.handle.exec(made ? `INSERT INTO temp."${name}" SELECT 'one'` : `CREATE TEMP TABLE "${name}" AS SELECT 1 AS one`);
       store.setTaskState("b", always % 2 === 0 ? "queued" : "cancelled", now);
     })).toBeNull();
     expect(always).toBe(3);

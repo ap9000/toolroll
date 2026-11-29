@@ -4,6 +4,7 @@ import { workCountsByProject, workIndexPage } from './work-index.js';
 import { projectSummaryOf } from './console-chrome.js';
 import { readSnapshot } from './work-snapshots.js';
 import { proveReadOnly, type ReadJob, type ReadReply } from './read-executor.js';
+import { cacheStatements } from './statement-cache.js';
 
 /** One read-only, query-only connection per worker (read-executor.ts). Jobs arrive one at a time. */
 let store: Store | null = null;
@@ -16,7 +17,9 @@ function connection(): Store {
   // one materialized projection in (work-reads.ts, work-snapshots.ts).
   opened.handle.exec('PRAGMA temp_store=MEMORY; PRAGMA cache_size=-16000;');
   proveReadOnly(opened.handle);
-  return store = opened;
+  // Its plain reads are compiled once and kept for the worker's life (statement-cache.ts), as work-reads.ts's saving
+  // store reads through its own handle.
+  return store = Object.create(opened, { db: { value: cacheStatements(opened.handle) } }) as Store;
 }
 
 parentPort!.on('message', ({ id, job }: { id: number; job: ReadJob }) => {
