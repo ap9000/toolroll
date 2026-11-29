@@ -287,7 +287,7 @@ export type ReleaseAuthorityAdapter = {
   proofFailed?(input: { taskId: string; version: string; why: string }): Promise<void>;
   /** `--new`: the next steps of setting the earlier release task aside (release-supersede.ts), as far as is safe now.
    * Absent on an older plane: the earlier task is left as it is. */
-  supersede?(input: { taskId: string; authority: number | null; by: string }): Promise<{ state: "done"; steps: string[] } | { state: "stopping"; steps: string[]; why: string } | { state: "refused"; why: string; merging: boolean }>;
+  supersede?(input: { taskId: string; scopeDigest: string | null; authority: { id: number; generation: number } | null; by: string }): Promise<{ state: "done"; steps: string[] } | { state: "stopping"; steps: string[]; why: string } | { state: "refused"; why: string; merging: boolean }>;
 };
 
 /** What the coordinator tells the plane for a person's release (release-approval.ts). Ids and its own readings only. */
@@ -509,7 +509,9 @@ export type ReleaseJournal = {
   ciRerun?: { sha: string; runs: number[]; at: string } | null;
   /** `--new` is setting this release aside (release-supersede.ts): recorded before its first step, so a crash between
    * steps finishes it on the next run. Kept in the set-aside journal as the record of what was done. */
-  superseding?: { at: string; task: string; authority: number | null;
+  superseding?: { at: string; task: string;
+    /** The task as this journal bound it: every step proves it unchanged before it writes. */
+    scopeDigest: string | null; authority: { id: number; generation: number } | null;
     /** Whether its task is set aside (the new release won't use it again); null until its branch's head was read. */
     apart: boolean | null; steps: string[]; done: string | null } | null;
   createdAt: string;
@@ -731,7 +733,7 @@ export async function runRelease(options: ReleaseOptions, adapters: ReleaseAdapt
     // The intent first, with what is already known (a failed check, a CI failure after the deploy): a stop or crash from
     // here on finishes it on the next run, --new or not.
     if (old.superseding == null) {
-      old.superseding = { at: adapters.now().toISOString(), task: old.task.id, authority: old.authority?.id ?? null,
+      old.superseding = { at: adapters.now().toISOString(), task: old.task.id, scopeDigest: old.task.scopeDigest, authority: old.authority ?? null,
         apart: old.needsApproval === true || old.stopped?.reason === "check-failed" ? true : null, steps: [], done: null };
       keep();
     }
@@ -746,7 +748,7 @@ export async function runRelease(options: ReleaseOptions, adapters: ReleaseAdapt
     if (!record.apart) { record.done = adapters.now().toISOString(); keep(); return; }
     let why = "";
     const answer = await waitFor("quiet", `the earlier release task ${record.task} to stop`, async () => {
-      const step = await plane.supersede!({ taskId: record.task, authority: record.authority, by: "toolroll release --new" });
+      const step = await plane.supersede!({ taskId: record.task, scopeDigest: record.scopeDigest, authority: record.authority, by: "toolroll release --new" });
       if (step.state !== "refused" && step.steps.length > 0) { record.steps = [...new Set([...record.steps, ...step.steps])]; keep(); }
       if (step.state === "stopping") { why = step.why; return null; }
       return step;
