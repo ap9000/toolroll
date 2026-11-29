@@ -264,3 +264,11 @@ func waveTwoActsDispatchDynamically() async throws {
     _ = try await source.confirmChatCard(ChatCardActRequest(card: 5, idempotencyKey: key))
     _ = try await source.dismissChatCard(ChatCardActRequest(card: 6, idempotencyKey: key))
 }
+
+@Test("the app names the device it runs on: iPad on an iPad, else iPhone")
+func deviceKindWords() {
+    #expect(CompanionDeviceName.kind(identifier: "iPad16,3") == "iPad")
+    #expect(CompanionDeviceName.kind(identifier: "iPhone18,1") == "iPhone")
+    #expect(CompanionDeviceName.kind(identifier: nil) == "iPhone")
+    #expect(CompanionDeviceName.kind(identifier: "arm64") == "iPhone")
+}

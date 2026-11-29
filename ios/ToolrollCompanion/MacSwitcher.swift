@@ -47,7 +47,7 @@ enum MacWords {
     /// "2 need you · 1 running", "Nothing waiting", "Can't reach", "Removed this iPhone".
     static func line(_ summary: CompanionMacSummary) -> String {
         switch summary.reach {
-        case .refused: return "Removed this iPhone"
+        case .refused: return "Removed this \(CompanionDeviceName.current)"
         case .unreachable where summary.savedAt == nil: return "Can't reach"
         case .unknown where summary.savedAt == nil: return "Not read yet"
         default: break
@@ -223,7 +223,7 @@ struct MacsSettingsRows: View {
                 }
             }
         } message: { _ in
-            Text("This iPhone forgets that Mac's keys, saved work and drafts. Your other Macs stay paired.")
+            Text("This \(CompanionDeviceName.current) forgets that Mac's keys, saved work and drafts. Your other Macs stay paired.")
         }
     }
 
@@ -271,7 +271,7 @@ struct MacsSettingsRows: View {
                     ProgressView().accessibilityLabel("Removing")
                 } else {
                     Menu {
-                        Button("Remove from this iPhone…", role: .destructive) { removing = mac }
+                        Button("Remove from this \(CompanionDeviceName.current)…", role: .destructive) { removing = mac }
                     } label: {
                         Image(systemName: "ellipsis")
                             .font(.body)

@@ -134,7 +134,7 @@ struct IPadRootView: View {
             }
         }
         .onChange(of: showScanner) { _, shown in appState.presentingSystemUI = shown }
-        .confirmationDialog("Remove from this iPhone?", isPresented: $confirmRemove, titleVisibility: .visible) {
+        .confirmationDialog("Remove from this \(CompanionDeviceName.current)?", isPresented: $confirmRemove, titleVisibility: .visible) {
             Button("Remove", role: .destructive) { Task { await appState.unpairThisPhone() } }
         } message: {
             Text("This iPad forgets the pairing and its keys. Your Mac already removed it.")

@@ -52,7 +52,7 @@ public struct PreparedFinish: Equatable, Sendable {
     /// Checks the Mac's answer matches what was tapped before anything is shown: a live challenge (never the window), the
     /// same verb and task, and a binding this build can act on. Anything else is refused here, never guessed.
     public static func make(_ request: FinishRequest, challenge: ApprovalChallengeResponse) throws -> PreparedFinish {
-        let unreadable = ApprovalLocalRefusal("Your Mac sent something this iPhone can't read. Update Toolroll on both, or finish on your Mac.")
+        let unreadable = ApprovalLocalRefusal("Your Mac sent something this \(CompanionDeviceName.current) can't read. Update Toolroll on both, or finish on your Mac.")
         guard !challenge.challenge.isEmpty, challenge.freshApproved != true else {
             throw ApprovalLocalRefusal("This always asks for your passkey, and your Mac didn't ask. Finish it on your Mac.")
         }

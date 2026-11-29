@@ -262,7 +262,7 @@ public struct PreparedCardApproval: Equatable, Sendable {
     /// digest, run and receipt, or stopped attempt.
     public static func make(card: Int, act: PhoneApprovalAct, challenge: ApprovalChallengeResponse, alwaysAsk: Bool) throws -> PreparedCardApproval {
         let mismatch = ApprovalLocalRefusal("What your Mac would approve doesn't match this card. Nothing was done. Open the task to see what's current.")
-        guard let binding = challenge.binding else { throw ApprovalLocalRefusal("Your Mac sent something this iPhone can't read. Update Toolroll on both.") }
+        guard let binding = challenge.binding else { throw ApprovalLocalRefusal("Your Mac sent something this \(CompanionDeviceName.current) can't read. Update Toolroll on both.") }
         var facts: [String] = []
         switch act {
         case .approve(let task, let digest):

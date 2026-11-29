@@ -154,10 +154,10 @@ struct WorkInboxView: View {
                 }
             }
             .onChange(of: showScanner) { _, shown in appState.presentingSystemUI = shown }
-            .confirmationDialog("Remove from this iPhone?", isPresented: $confirmRemove, titleVisibility: .visible) {
+            .confirmationDialog("Remove from this \(CompanionDeviceName.current)?", isPresented: $confirmRemove, titleVisibility: .visible) {
                 Button("Remove", role: .destructive) { Task { await appState.unpairThisPhone() } }
             } message: {
-                Text("This iPhone forgets the pairing and its keys. Your Mac already removed it.")
+                Text("This \(CompanionDeviceName.current) forgets the pairing and its keys. Your Mac already removed it.")
             }
             .alert(
                 appState.pairingErrorTitle,
@@ -318,7 +318,7 @@ struct WorkInboxView: View {
                 .fixedSize(horizontal: false, vertical: true)
             Button("Pair again") { showScanner = true }
                 .buttonStyle(SignalButtonStyle(compact: true))
-            Button("Remove from this iPhone") { confirmRemove = true }
+            Button("Remove from this \(CompanionDeviceName.current)") { confirmRemove = true }
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(ToolrollTheme.danger)
                 .frame(maxWidth: .infinity, minHeight: 40)
@@ -677,7 +677,7 @@ struct LocalNetworkCard: View {
             Text("Allow Local Network for Toolroll")
                 .font(.headline)
                 .foregroundStyle(ToolrollTheme.ink)
-            Text("This iPhone can't reach your Mac on your Wi-Fi until Local Network is on for Toolroll.")
+            Text("This \(CompanionDeviceName.current) can't reach your Mac on your Wi-Fi until Local Network is on for Toolroll.")
                 .font(.subheadline)
                 .foregroundStyle(ToolrollTheme.muted)
                 .fixedSize(horizontal: false, vertical: true)
@@ -706,7 +706,7 @@ struct ApprovalsNeedPasskeyCard: View {
                 .foregroundStyle(ToolrollTheme.ink)
                 .accessibilityAddTraits(.isHeader)
             Text(open
-                ? "Your Mac is ready. Save a passkey on this iPhone to approve plans and accept results here."
+                ? "Your Mac is ready. Save a passkey on this \(CompanionDeviceName.current) to approve plans and accept results here."
                 : "On your Mac, open Settings → Phone → Passkey approvals → Set up.")
                 .font(.subheadline)
                 .foregroundStyle(ToolrollTheme.body)

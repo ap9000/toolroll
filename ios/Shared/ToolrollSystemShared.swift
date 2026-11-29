@@ -60,6 +60,9 @@ final class SystemRouter {
     private(set) var generation = 0
     /// "Ask the lead" text that didn't fit with the unsent draft, waiting for the person to choose (bounded).
     var held = CompanionHeldDrafts()
+    /// The Mac the person picked for "Ask the lead" drafts now on their way to it (several Macs paired): those drafts
+    /// fill that Mac's composer once it is on screen, and no other's.
+    var draftMac: String?
 
     /// Room for one more "Ask the lead" draft (queued or held).
     var acceptsDraft: Bool { CompanionHeldDrafts.acceptsDraft(queue: pending, held: held) }

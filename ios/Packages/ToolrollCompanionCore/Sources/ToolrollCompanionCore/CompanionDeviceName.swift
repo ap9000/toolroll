@@ -24,6 +24,13 @@ public enum CompanionDeviceName {
         return name
     }
 
+    /// What the app calls the device it runs on, in its own words ("this iPad", "Name this iPad"): "iPad" on an iPad,
+    /// else "iPhone". The Mac's own labels ("Pair an iPhone", Settings → Phone) are quoted as the Mac shows them.
+    public static func kind(identifier: String?) -> String { identifier?.hasPrefix("iPad") == true ? "iPad" : "iPhone" }
+
+    /// This device's kind (see `kind(identifier:)`).
+    public static let current: String = kind(identifier: currentIdentifier())
+
     /// The running device's hardware identifier (the Simulator reports the model it simulates).
     public static func currentIdentifier() -> String? {
         if let simulated = ProcessInfo.processInfo.environment["SIMULATOR_MODEL_IDENTIFIER"] { return simulated }

@@ -43,7 +43,7 @@ final class NewTaskModel {
         if scope == nil { scope = app.chatScope }
         let scope = scope
         if let features = app.macFeatures, !app.isDemoMode, !features.contains(WorkFeature.flag) {
-            phase = .unavailable("Update Toolroll on your Mac to start tasks from your iPhone.")
+            phase = .unavailable("Update Toolroll on your Mac to start tasks from your \(CompanionDeviceName.current).")
             return
         }
         do {

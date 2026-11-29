@@ -147,15 +147,15 @@ public enum CompanionConnectionPolicy {
         case .macOffline:
             return "Your Mac is offline. Toolroll will reconnect when it's back."
         case .clockSkew:
-            return "Check the iPhone's date & time: Settings → General → Date & Time."
+            return "Check the \(CompanionDeviceName.current)'s date & time: Settings → General → Date & Time."
         case .rateLimited:
-            return "The relay asked this iPhone to slow down. Trying again shortly."
+            return "The relay asked this \(CompanionDeviceName.current) to slow down. Trying again shortly."
         case .relayRefused:
             return "The relay didn't accept this connection. Trying again."
         case .keychainUnavailable:
-            return "Unlock this iPhone to connect to your Mac."
+            return "Unlock this \(CompanionDeviceName.current) to connect to your Mac."
         case .protocolMismatch:
-            return "Update Toolroll on your Mac and this iPhone."
+            return "Update Toolroll on your Mac and this \(CompanionDeviceName.current)."
         }
     }
 
@@ -168,12 +168,12 @@ public enum CompanionConnectionPolicy {
         switch reason {
         case CompanionStreamZeroCode.accountRevoked:
             return (
-                "Your Mac removed this iPhone",
-                "The account this iPhone was paired with changed on your Mac (a new password, or its access changed). Pair it again to keep using it."
+                "Your Mac removed this \(CompanionDeviceName.current)",
+                "The account this \(CompanionDeviceName.current) was paired with changed on your Mac (a new password, or its access changed). Pair it again to keep using it."
             )
         default:
             return (
-                "Your Mac removed this iPhone",
+                "Your Mac removed this \(CompanionDeviceName.current)",
                 "It was removed in Toolroll → Settings → Phone on your Mac. Pair it again to keep using it."
             )
         }
@@ -181,7 +181,7 @@ public enum CompanionConnectionPolicy {
 
     public static let damagedMessage = (
         title: "Pairing data is damaged",
-        body: "This iPhone's pairing data is damaged. Pair again."
+        body: "This \(CompanionDeviceName.current)'s pairing data is damaged. Pair again."
     )
 }
 
@@ -209,7 +209,7 @@ public enum CompanionCopy {
         if let rpc = error as? CompanionRPCError { return loadFailure(code: rpc.code) }
         if let connection = error as? CompanionConnectionError {
             switch connection {
-            case .refused: return "Your Mac removed this iPhone."
+            case .refused: return "Your Mac removed this \(CompanionDeviceName.current)."
             case .damaged: return CompanionConnectionPolicy.damagedMessage.body
             default: return "Can't reach your Mac."
             }
@@ -226,17 +226,17 @@ public enum CompanionCopy {
         case CompanionRPCError.invalidResponse, CompanionRPCError.unsupported, CompanionRPCError.routeNotAllowed,
              CompanionRPCError.invalidParams, CompanionRPCError.protocolError, CompanionRPCError.invalidJSON,
              CompanionRPCError.helloRequired:
-            return "Your Mac and this iPhone don't agree on this. Update Toolroll on your Mac and this iPhone."
+            return "Your Mac and this \(CompanionDeviceName.current) don't agree on this. Update Toolroll on your Mac and this \(CompanionDeviceName.current)."
         case CompanionRPCError.responseTooLarge:
             return "This is too large to show on a phone. Open it on your Mac."
         case CompanionRPCError.standingRevoked:
-            return "Your Mac removed this iPhone."
+            return "Your Mac removed this \(CompanionDeviceName.current)."
         case CompanionRPCError.tooManyStreams:
             return "Too many things are loading at once. Close a live view and try again."
         case CompanionRPCError.memoryLimit:
-            return "Your Mac is busy sending other things to this iPhone. Try again in a moment."
+            return "Your Mac is busy sending other things to this \(CompanionDeviceName.current). Try again in a moment."
         case CompanionRPCError.idleTimeout:
-            return "Live output paused while this iPhone wasn't reading. Try again."
+            return "Live output paused while this \(CompanionDeviceName.current) wasn't reading. Try again."
         case CompanionRPCError.unavailable:
             return "This isn't available on your Mac right now. Try again in a moment."
         case CompanionRPCError.invalidCursor:
