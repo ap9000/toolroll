@@ -9,6 +9,7 @@ import { dirname, join, sep } from "node:path";
 import { observeCodingDeployment, backupCodingDeployment, verifyCodingDeploymentBackup, assertCodingDeploymentStopped, releaseStaleCodingDeployment, ledgerStaleCodingRelease } from "./deploy-coding.mjs";
 import { FORWARD_ONLY, NEEDS_NO_RECOVERY, assertDeployPhase, stoppedWhereNothingChanged } from "./deploy-phase-table.mjs";
 import { HEALTH_WAIT_MS, RUNNER_LIVENESS_MS, recoverFailedDeployment, waitUntilHealthy } from "./deploy-recovery.mjs";
+import { reachConsole } from "./console-probe.mjs";
 import { commandKind, listProcesses, recordedStillRunning, serviceProcesses } from "./deploy-stop.mjs";
 import { ABSENCE_MS, BOOTOUT_MS, CALL_MS, boundedRunner, mergeRecorded, ownStateFolder, parseLaunchdPrint, programArguments, recordedLeft, treeOf, uncertain } from "./deploy-launchd.mjs";
 
@@ -135,6 +136,8 @@ export function browserDeployment({
   database, stageDir, stateDir, journalFile, plist, livePlist, priorDist, nextDist, uid, label, servicePort, runId, candidateHead, publicUrl, script, oldRt, deploymentLock, signal,
   facts, reserve, quiet, service, proveStaged, verifyServiceStopped, leftFrom, load, loadCodingDeploymentRuntime, spawnSync, fetch, sleep, say, requireTrue, pruneStaged,
   processes, now = Date.now, home = homedir(),
+  // reach(url) → { response, note, cause }: the configured HTTPS console's answer (console-probe.mjs reachConsole by default).
+  reach,
 }) {
   const short = candidateHead.slice(0, 7);
   const assertLocked = () => deploymentLock.assertHeld(journalFile);
@@ -153,11 +156,20 @@ export function browserDeployment({
   const answered = response => response && (response.ok || response.status === 303 || response.status === 302);
   // finish needs the configured HTTPS console. One already down stops the deployment before it pauses work or stops
   // the old service, never only after the new service started, where finishing forward is all that is left.
+  // When this Mac can't resolve its own tailnet name, the console is asked at this Mac's own Tailscale address with its
+  // certificate verified for the configured host (console-probe.mjs), and the words name the true cause.
+  const reachRemote = async url => {
+    const reached = await (reach ?? (target => reachConsole(target, { fetch })))(url);
+    checkpoint();
+    if (reached.note) say(`  ${reached.note}`);
+    return reached;
+  };
   const requireRemoteConsole = async (task, unchanged) => {
     if (!publicUrl) return;
-    const response = await fetch(`${publicUrl}/t/${encodeURIComponent(task)}`, { redirect: "manual", signal: AbortSignal.timeout(10_000) }).catch(() => null);
-    checkpoint();
-    requireTrue(answered(response), `The configured HTTPS console (${publicUrl}) does not answer, so ${unchanged}. Bring it back (for example \`tailscale up\`) and continue the release.`);
+    const { response, cause } = await reachRemote(`${publicUrl}/t/${encodeURIComponent(task)}`);
+    requireTrue(answered(response), cause
+      ? `The configured HTTPS console (${publicUrl}) can't be reached: ${cause}, so ${unchanged}. Bring it back and continue the release.`
+      : `The configured HTTPS console (${publicUrl}) does not answer, so ${unchanged}. Bring it back (for example \`tailscale up\`) and continue the release.`);
   };
   const loadPhase = phase => {
     checkpoint();
@@ -900,8 +912,8 @@ export function browserDeployment({
     requireTrue(answered(local), `The local console does not answer (asked for ${LOCAL_ANSWER_MS / 1000} s).`);
     let remote = "not configured";
     if (r.publicUrl) {
-      const response = await fetch(`${r.publicUrl}/t/${encodeURIComponent(r.task)}`, { redirect: "manual", signal: AbortSignal.timeout(10_000) }).catch(() => null);
-      requireTrue(answered(response), "The configured HTTPS console is unavailable.");
+      const { response, cause } = await reachRemote(`${r.publicUrl}/t/${encodeURIComponent(r.task)}`);
+      requireTrue(answered(response), cause ? `The configured HTTPS console can't be reached: ${cause}.` : "The configured HTTPS console is unavailable.");
       remote = `${r.publicUrl} answered ${response.status}`;
     }
     checkpoint();
