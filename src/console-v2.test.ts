@@ -15,6 +15,7 @@ import { addApprover, approve, hashPassword, propose } from "./scope.js";
 import { createDecisionServer, TASK_COMPOSER_MODES } from "./serve.js";
 import type { BrowserTaskView, BrowserWorkspace } from "./browser-workspace.js";
 import type { LeadProviderAnswer } from "./converse.js";
+import { nativePage } from "../test/native-page.js";
 
 const T0 = new Date("2026-10-01T12:00:00.000Z");
 
@@ -327,7 +328,7 @@ describe("console v2: the thread, Details, the home and the Inbox tabs keep ever
     }
     // A browser without script still reads the whole result on the document, under the task's own page.
     const page = await (await fetch(url("/t/shipped?tab=result"), { headers: { cookie } })).text();
-    const fallback = page.replace(/<script type="application\/json" id="standing-orders-workspace-data"[^>]*>[\s\S]*?<\/script>/, "");
+    const fallback = nativePage(page).replace(/<script type="application\/json" id="standing-orders-workspace-data"[^>]*>[\s\S]*?<\/script>/, "");
     expect(fallback.split('<section class="task-result-tab" id="task-result" aria-label="Result" data-result-task="shipped">').length - 1).toBe(1);
     expect(fallback.split("data-result-panel").length - 1).toBe(1);
     // In the app's order (review finding 3): the outcome, the result under it, then the steps folded.

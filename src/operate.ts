@@ -225,6 +225,7 @@ import {
 } from "./dispatch.js";
 
 import { createDecisionServer, SIGN_IN_LINK_MS, type DecisionServer } from "./serve.js";
+import { warmWorkspaceRenderer } from "./workspace-ssr.js";
 import { readTailnetNames } from "./tailnet.js";
 import {
   daemonLaunchCommand,
@@ -4762,6 +4763,8 @@ export async function startConsole(options: {
   const bound = server.address();
   const port = typeof bound === "object" && bound !== null ? bound.port : options.port;
   const shown = options.host === "0.0.0.0" || options.host === "::" ? "localhost" : options.host;
+  // The page renderer loads now, not on the first page someone opens (workspace-ssr.ts).
+  setImmediate(warmWorkspaceRenderer);
   // A rehearsal starts nothing beside the console: it is a copy of someone's database, and every loop below acts on the
   // world (sends, backs up, probes sign-ins, looks for updates, reads project folders).
   if (rehearsal) return { server, port, url: `http://${shown}:${port}/` };

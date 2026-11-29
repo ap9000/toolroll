@@ -14,10 +14,12 @@
  * - Settings section forms (form.k-sform): ./section-forms.ts.
  */
 import { installSectionForms } from "./section-forms.js";
+import { renderMatches } from "../render-env.js";
 
 const PHONE = "(max-width: 760px)";
 const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
-export const isPhone = (): boolean => typeof window !== "undefined" && window.matchMedia(PHONE).matches;
+/** A phone-width viewport: the pinned width during a server or hydrating render (render-env.ts), else the browser's own. */
+export const isPhone = (): boolean => renderMatches(PHONE);
 const reducedMotion = (): boolean => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 // ---- composer ---------------------------------------------------------------------------------------------------

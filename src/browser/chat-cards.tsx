@@ -12,6 +12,7 @@ import { toast } from "./toast.js";
 import { KButton, KChip, KIcon, KLinkButton } from "./kit/index.js";
 import type { ChipTone, KitIcon } from "../design/kit.js";
 import { keyed } from "./mutation-key.js";
+import { usePagePath } from "./render-env.js";
 
 const sentence = (words: string): string => words.charAt(0).toUpperCase() + words.slice(1);
 
@@ -42,6 +43,7 @@ function ActionCard({ card, csrf, onChanged }: { card: BrowserActionCard; csrf: 
   if (card.data === true) return <DataCard card={card} />;
   const [busy, setBusy] = useState<"confirm" | "dismiss" | null>(null);
   const [armed, setArmed] = useState(false);
+  const here = usePagePath();
   const armId = useId();
   const run = async (verb: "confirm" | "dismiss") => {
     setBusy(verb);
@@ -75,7 +77,7 @@ function ActionCard({ card, csrf, onChanged }: { card: BrowserActionCard; csrf: 
       {(primary !== null || card.dismissable) && <div className="flex flex-wrap items-center gap-2">
         {primary?.kind === "link" && <Button asChild size="sm"><a href={primary.href}>{primary.label}</a></Button>}
         {primary?.kind === "confirm" && primary.native && <PostForm action={`/chat/proposal/${card.id}/confirm`}>
-          <input type="hidden" name="return" value={window.location.pathname + window.location.search} />
+          <input type="hidden" name="return" value={here} />
           {primary.irreversible && armed && <input type="hidden" name="confirm" value="yes" />}
           <Button type="submit" size="sm" disabled={confirmBlocked}>{primary.label}</Button>
         </PostForm>}
@@ -120,6 +122,7 @@ function ActionRow({ card, csrf, onChanged }: { card: BrowserActionCard; csrf: s
   </li>;
   const [busy, setBusy] = useState<"confirm" | "dismiss" | null>(null);
   const [armed, setArmed] = useState(false);
+  const here = usePagePath();
   const [said, setSaid] = useState<{ ok: boolean; words: string } | null>(null);
   const armId = useId();
   const run = async (verb: "confirm" | "dismiss") => {
@@ -153,7 +156,7 @@ function ActionRow({ card, csrf, onChanged }: { card: BrowserActionCard; csrf: s
       {(waits || more.length > 0) && <div className="lc-card-acts">
         {waits && primary?.kind === "link" && <KLinkButton variant="primary" sm href={primary.href} label={primary.label} />}
         {waits && primary?.kind === "confirm" && primary.native && <PostForm action={`/chat/proposal/${card.id}/confirm`}>
-          <input type="hidden" name="return" value={window.location.pathname + window.location.search} />
+          <input type="hidden" name="return" value={here} />
           {primary.irreversible && armed && <input type="hidden" name="confirm" value="yes" />}
           <KButton type="submit" variant="primary" sm disabled={confirmBlocked} label={primary.label} />
         </PostForm>}

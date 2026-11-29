@@ -20,7 +20,7 @@ const loaders = {
   "agents-live": () => import("./views/agents-live-view.js"),
   "team-chat": () => import("./team-chat.js"),
 } as const satisfies Record<LazyPart, () => Promise<unknown>>;
-type Modules = { [P in LazyPart]: Awaited<ReturnType<(typeof loaders)[P]>> };
+export type Modules = { [P in LazyPart]: Awaited<ReturnType<(typeof loaders)[P]>> };
 
 /** The parts loaded so far, read synchronously so a loaded view renders in the same pass. */
 const loaded: Partial<Modules> = {};
@@ -35,6 +35,9 @@ function load<P extends LazyPart>(part: P): Promise<Modules[P] | null> {
   }
   return held;
 }
+
+/** Every part given at once, for the server's render (ssr.tsx), which bundles them all and never suspends. */
+export function provideParts(modules: Modules): void { Object.assign(loaded, modules); }
 
 /** Resolves once every part `page` shows has loaded or failed to (a failed one says so where it would be). A part that
  * failed before is fetched again. */

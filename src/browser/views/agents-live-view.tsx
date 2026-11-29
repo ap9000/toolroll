@@ -13,6 +13,7 @@ import { applyWindow as applyWorkWindow, emptyConversation, KButton, KWorkRecord
 import { Excerpt } from "./result-view.js";
 import { FormToken } from "../ui/post-form.js";
 import { keyed } from "../mutation-key.js";
+import { useBrowserState } from "../render-env.js";
 
 type Tile = { runId: number; role: string; taskId: string; title: string; project: string | null; agent: string; model: string | null; startedAt: string; endedAt: string | null;
   state: "working" | "needs-you" | "done" | "failed" | "stopped" | "parked"; why: "quiet" | "question" | null; quietSince: string | null; local: boolean; parentRun: number | null;
@@ -591,7 +592,7 @@ export function LiveGrid() {
   const scheduler = useRef<Scheduler | null>(null);
   // The agent open full screen (?view=live&run=…, so back and reload work).
   const runOf = () => { const run = Number(new URLSearchParams(location.search).get("run")); return Number.isSafeInteger(run) && run > 0 ? run : null; };
-  const [openRunId, setOpenRunId] = useState<number | null>(runOf);
+  const [openRunId, setOpenRunId] = useBrowserState<number | null>(() => null, runOf);
   const openRef = useRef<number | null>(openRunId);
   openRef.current = openRunId;
   const streamedIdsRef = useRef<Set<number>>(new Set());
@@ -653,7 +654,7 @@ export function LiveGrid() {
   }, [openRunId]);
   // A lead turn open full screen (?view=live&lead=…), the same way.
   const leadOf = () => { if (runOf() !== null) return null; const thread = Number(new URLSearchParams(location.search).get("lead")); return Number.isSafeInteger(thread) && thread > 0 ? thread : null; };
-  const [openLeadId, setOpenLeadId] = useState<number | null>(leadOf);
+  const [openLeadId, setOpenLeadId] = useBrowserState<number | null>(() => null, leadOf);
   const leadRef = useRef<number | null>(openLeadId);
   leadRef.current = openLeadId;
   useEffect(() => {

@@ -14,6 +14,7 @@ import { withActor } from './actor.js';
 import { knowledgeHtml } from './knowledge-ui.js';
 import { createDecisionServer } from './serve.js';
 import { storeEvidence } from './evidence.js';
+import { nativePage } from "../test/native-page.js";
 
 describe('project knowledge',()=>{
   let root:string,repo:string,db:string,store:Store,password:string,head:string;
@@ -167,7 +168,7 @@ describe('project knowledge',()=>{
     const server=createDecisionServer({store,evidenceRoot:join(root,'evidence'),repo});await new Promise<void>(r=>server.listen(0,'127.0.0.1',r));const address=server.address();if(!address||typeof address==='string')throw Error('server');const url=`http://127.0.0.1:${address.port}`;
     try{
       const login=await fetch(url+'/login',{method:'POST',body:new URLSearchParams({name:'alex',token:password}),redirect:'manual'});const cookie=login.headers.get('set-cookie')!.split(';')[0]!;
-      const page=await (await fetch(url+'/settings/knowledge',{headers:{cookie}})).text();
+      const page=nativePage(await (await fetch(url+'/settings/knowledge',{headers:{cookie}})).text());
       expect(page.match(/<p class="k-notice info" role="status">This project&#39;s saved knowledge is from before a change; review and apply it\.<\/p>/g)).toHaveLength(1);expect(page).toContain('Apply saved knowledge');expect(page).not.toContain('Add instructions');
       const csrf=/name="csrf" value="([^"]+)"/.exec(page)![1]!;
       const post=(data:Record<string,string>)=>fetch(url+'/settings/knowledge/change',{method:'POST',headers:{cookie},body:new URLSearchParams(data),redirect:'manual'});
@@ -183,7 +184,7 @@ describe('project knowledge',()=>{
     const server=createDecisionServer({store,evidenceRoot:join(root,'evidence'),repo});await new Promise<void>(r=>server.listen(0,'127.0.0.1',r));const address=server.address();if(!address||typeof address==='string')throw Error('server');const url=`http://127.0.0.1:${address.port}`;
     try{
       const login=await fetch(url+'/login',{method:'POST',body:new URLSearchParams({name:'alex',token:password}),redirect:'manual'});const cookie=login.headers.get('set-cookie')!.split(';')[0]!;
-      const page=await (await fetch(url+'/settings/knowledge',{headers:{cookie}})).text();expect(page).toContain('Instructions');const csrf=/name="csrf" value="([^"]+)"/.exec(page)![1]!;
+      const page=nativePage(await (await fetch(url+'/settings/knowledge',{headers:{cookie}})).text());expect(page).toContain('Instructions');const csrf=/name="csrf" value="([^"]+)"/.exec(page)![1]!;
       const post=(data:Record<string,string>)=>fetch(url+'/settings/knowledge/change',{method:'POST',headers:{cookie},body:new URLSearchParams(data),redirect:'manual'});
       const data={csrf,repo,identity:view().identity,revision:'0',action:'instructions',instructions:'Mobile copy should be concise.'};
       expect((await post({...data,csrf:'bad'})).status).toBe(403);expect((await post({...data,repo:join(root,'hidden')})).status).toBe(403);expect((await post(data)).status).toBe(303);

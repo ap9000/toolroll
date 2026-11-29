@@ -16,6 +16,8 @@ export type RequestFacts = {
   csrf: string;
   /** The request's Accept-Encoding: a page answer may go compressed in a coding it names (compress.ts). */
   acceptEncoding?: string;
+  /** How a page's server render writes times (workspace-ssr.ts): the viewer's remembered zone and locale. */
+  viewer?: { zone: string; locale: string; width: number };
   returnTo: string;
   actor?: string;
   createdTask?: string;

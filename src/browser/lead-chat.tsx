@@ -12,9 +12,10 @@ import { ActionCards, CHAT_COMMANDS } from "./chat-cards.js";
 import { FirstRequest, FirstRun, withSuggestion } from "./first-run.js";
 import { ChatMark, LiveReplyBubble, useLiveReply } from "./live-reply.js";
 import { KButton, KComposer, KLinkButton, KOverlay, KPageHeader } from "./kit/index.js";
-import { fullWhen, shortWhen, viewerZone } from "../when-html.js";
+import { fullWhen, shortWhen } from "../when-html.js";
 import type { useWorkspace } from "./app.js";
 import { keyed } from "./mutation-key.js";
+import { renderNow, renderZone } from "./render-env.js";
 
 type Controller = ReturnType<typeof useWorkspace>;
 
@@ -65,8 +66,8 @@ export function questionBefore(messages: readonly BrowserMessage[], index: numbe
 export const pillWords = (text: string): string => text.trim().replace(/:$/, "…").replace(/ (for|to)$/, " $1…");
 
 function When({ at }: { at: string }) {
-  const zone = viewerZone();
-  return <time className="lc-time" dateTime={at} title={fullWhen(at, zone)}>{shortWhen(at, new Date(), zone)}</time>;
+  const zone = renderZone();
+  return <time className="lc-time" dateTime={at} title={fullWhen(at, zone)}>{shortWhen(at, renderNow(), zone)}</time>;
 }
 
 async function copyText(text: string): Promise<boolean> {

@@ -8,6 +8,7 @@
  * whose entry left stops; every other kind is never restarted and stays until the page is replaced.
  */
 import { useEffect, useRef } from "react";
+import { whenHydrated } from "./render-env.js";
 import type { PageWork } from "../page-work-contract.js";
 import { answerWork } from "./work/answer.js";
 import { regionWork } from "./work/region.js";
@@ -92,6 +93,10 @@ export function usePageWork(epoch: number, work: unknown, may: () => boolean, st
     if (!allowed.current()) { controller.current?.clear(); return; }
     // Work this app does not know (a newer server): nothing new starts; what runs keeps running.
     if (wanted === null) return;
-    controller.current?.reconcile(JSON.parse(wanted) as PageWork[]);
+    // Over a page the server drew, the work starts once React has adopted all of its markup (render-env.ts).
+    const mine = controller.current;
+    let gone = false;
+    whenHydrated(() => { if (!gone) mine?.reconcile(JSON.parse(wanted) as PageWork[]); });
+    return () => { gone = true; };
   }, [epoch, wanted, starter]);
 }

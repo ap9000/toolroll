@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { brotliCompressSync, brotliDecompressSync, gunzipSync, gzipSync } from "node:zlib";
 import { browserAssetPath, browserAssetsAvailable, browserPreloadPaths, browserWorkspaceDocument, retainBrowserAssets, RETAINED_BUILDS, serveBrowserAsset, type RetainedBrowserAssets } from "./browser-shell.js";
 import type { BrowserWorkspace } from "./browser-workspace.js";
-import { html, htmlString } from "./html.js";
+import { html, htmlString, reactMarkup } from "./html.js";
 
 describe("the workspace document", () => {
   test("a `$` pattern in the page's data is kept as text, never expanded into the page", () => {
@@ -18,6 +18,26 @@ describe("the workspace document", () => {
     const data = /<script type="application\/json" id="standing-orders-workspace-data" nonce="n0nce">([^]*?)<\/script>/.exec(page)![1]!;
     expect(JSON.parse(data).firstRun.suggestions[0].label).toBe(title);
     expect(page.match(/<\/script>/g)).toHaveLength(4);
+  });
+
+  test("a page the server drew: its markup replaces the native body, its env rides with it, and its scripts wait their turn", () => {
+    const document = html`<html><head><title>Work</title></head><body><main>old $& layout<noscript><p>Show</p></noscript></main></body></html>`;
+    const env = { now: 1, zone: "Europe/London", locale: "en-GB", width: 390 };
+    const page = htmlString(browserWorkspaceDocument(document, { sensitive: false, view: { kind: "work" } } as unknown as BrowserWorkspace, "n0nce", "",
+      html``, { markup: reactMarkup('<div class="so-workspace">drawn</div>'), env }));
+    expect(page).toContain(`<div id="standing-orders-workspace" data-live-reader="stream" data-render="${JSON.stringify(env).replace(/"/g, "&quot;")}"><div class="so-workspace">drawn</div></div>`);
+    // The native page stays whole, inside one <noscript> that hides the drawn page where script doesn't run; its own
+    // <noscript> parts become spans, so nothing of it escapes the outer one where script does.
+    const native = /<noscript>([\s\S]*)<\/noscript>/.exec(page)![1]!;
+    expect(native).toBe('<style>#standing-orders-workspace{display:none}body:has(.so-workspace){overflow:visible}</style><main>old $& layout<span class="so-noscript"><p>Show</p></span></main>');
+    expect(page.match(/<noscript>/g)).toHaveLength(1);
+    // Its scripts never take the line from what the first paint waits on (fetched at low priority), and every script is
+    // the shell's own, nonce'd.
+    for (const path of browserPreloadPaths(["views"])) expect(page).toContain(`<link rel="modulepreload" href="${path}" nonce="n0nce" fetchpriority="low">`);
+    expect(page).toContain(`<script type="module" src="${browserAssetPath("workspace.js")}" nonce="n0nce" fetchpriority="low"></script>`);
+    const scripts = [...page.matchAll(/<script\b([^>]*)>/g)].map(one => one[1]!);
+    expect(scripts).toHaveLength(4);
+    for (const attrs of scripts) expect(attrs).toContain('nonce="n0nce"');
   });
 });
 

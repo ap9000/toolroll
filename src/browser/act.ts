@@ -15,6 +15,7 @@ import type { BrowserTaskView, BrowserWorkspace } from "../browser-workspace.js"
 import { approvalAsk, termsOf, type ApprovalFacts, type ApprovalKind } from "../design/kit.js";
 import { keyed } from "./mutation-key.js";
 import { isWorkspace, localUrl, readPage } from "./workspace-client.js";
+import { clockWords } from "./render-env.js";
 
 /** How long a press waits for each request before it counts as no answer. */
 export const ACT_TIMEOUT_MS = 15_000;
@@ -57,7 +58,7 @@ export function snapshotOf(workspace: BrowserWorkspace | null): ApprovalSnapshot
   const rebuild = approve.fields["rebuild"] ?? null;
   if (!DIGEST.test(digest) || (rebuild !== null && !RUN.test(rebuild))) return null;
   if (approve.action !== `/t/${encodeURIComponent(view.id)}/approve`) return null;
-  const until = approve.rememberedUntil === null ? null : new Date(approve.rememberedUntil).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const until = approve.rememberedUntil === null ? null : clockWords(new Date(approve.rememberedUntil));
   const facts: ApprovalFacts = { ...approve.facts, rememberedUntil: until };
   // Only the plan sheet, never the task page's editor; a sheet that holds a form control is not shown at all.
   const sheet = typeof approve.sheetHtml === "string" ? approve.sheetHtml : null;

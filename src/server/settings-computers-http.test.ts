@@ -16,6 +16,7 @@ import { createDecisionServer } from "../serve.js";
 import { openStore, type Store } from "../store.js";
 import { createDemoSandbox } from "../demo.js";
 import { inPlaceRoute } from "./in-place.js";
+import { nativePage } from "../../test/native-page.js";
 
 let store: Store, server: Server, base: string, dir: string, repo: string, other: string, password = "", inesPassword = "", token = "";
 const sessions: Record<"operator" | "limited" | "viewer" | "approver", { cookie: string; csrf: string }> = {} as never;
@@ -70,7 +71,7 @@ const runnerRows = () => JSON.stringify(store.raw().prepare("SELECT * FROM runne
 
 describe("who reads what", () => {
   test("everyone reads Connect a builder; the computers as /fleet showed them, to a person with instance access", async () => {
-    const read = async (headers: Record<string, string>) => { const answer = await get("/settings/computers", headers); expect(answer.status).toBe(200); return answer.text(); };
+    const read = async (headers: Record<string, string>) => { const answer = await get("/settings/computers", headers); expect(answer.status).toBe(200); return nativePage(await answer.text()); };
     expect(sectionsOf(await read({ cookie: sessions.operator.cookie }))).toEqual(["start", "builders"]);
     expect(sectionsOf(await read({ cookie: sessions.viewer.cookie }))).toEqual(["start", "builders"]);
     expect(sectionsOf(await read({ authorization: `Bearer ${token}` }))).toEqual(["start", "builders"]);

@@ -15,6 +15,7 @@ import { PostForm } from "./ui/index.js";
 import { chimeOn, setChime } from "./chime.js";
 import { ASK_LABEL } from "../needs-you.js";
 import { useLiveConnection } from "./live.js";
+import { useBrowserState } from "./render-env.js";
 
 /** The one Needs-you count, its words and the list it opens. */
 export type Needs = { count: number; saturated: boolean; label: string; href: string; scope: string | null };
@@ -102,7 +103,7 @@ function RailProjects({ workspace, states, current }: { workspace: BrowserWorksp
 function Account({ workspace }: { workspace: BrowserWorkspace }) {
   const signOut = useRef<HTMLFormElement>(null);
   const forget = useRef<HTMLFormElement>(null);
-  const [chime, setChimeState] = useState(chimeOn);
+  const [chime, setChimeState] = useBrowserState(() => false, chimeOn);
   // A remembered password is said in this menu, not on every page: only a password typed in this session makes one.
   const remembered = workspace.fresh && !workspace.sensitive ? workspace.fresh : null;
   const menu = (trigger: HTMLElement) => {

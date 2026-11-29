@@ -17,6 +17,7 @@ import { KButton } from "./k-button.js";
 import { KIcon } from "./k-icon.js";
 import { KSeg } from "./k-seg.js";
 import { cn } from "./utils.js";
+import { clockWords, useBrowserState } from "../render-env.js";
 
 type Kind = "session" | "message" | "edit" | "command" | "read" | "search" | "lookup" | "plan" | "delegate" | "tool";
 type WireRecord =
@@ -183,7 +184,7 @@ export function useConversation(url: string | null, live: boolean, paused = fals
  * work's reader asks for nothing. Read again whenever the page changes. */
 const passwordShown = (): boolean => typeof document !== "undefined" && document.querySelector('input[type="password" i]') !== null;
 export function usePasswordAsked(): boolean {
-  const [asked, setAsked] = useState(passwordShown);
+  const [asked, setAsked] = useBrowserState(() => false, passwordShown);
   useEffect(() => {
     const read = () => setAsked(passwordShown());
     read();
@@ -202,7 +203,7 @@ const KIND_VERBS: Partial<Record<Kind, string>> = { edit: "Edited", read: "Read"
 
 const clock = (iso: string): string => {
   const at = Date.parse(iso);
-  return Number.isNaN(at) ? "" : new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  return Number.isNaN(at) ? "" : clockWords(at);
 };
 const lasted = (from: string, to: string): string | null => {
   const ms = Date.parse(to) - Date.parse(from);
@@ -395,7 +396,7 @@ function savedView(): "conversation" | "terminal" {
  * view; a panel follows the conversation itself (`useConversation`) and draws it with `KWorkRecords`. */
 export function KWorkConversation({ url, live, paused = false }: { url: string | null; live: boolean; paused?: boolean }) {
   const conversation = useConversation(url, live, paused);
-  const [view, setView] = useState<"conversation" | "terminal">(savedView);
+  const [view, setView] = useBrowserState<"conversation" | "terminal">(() => "conversation", savedView);
   const choose = (next: "conversation" | "terminal") => { setView(next); try { window.localStorage.setItem(VIEW_SETTING, next); } catch { /* this browser keeps no settings */ } };
   return <section aria-label="Conversation" className="k-work-conv">
     <div className="k-work-conv-h">

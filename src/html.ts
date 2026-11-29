@@ -176,6 +176,16 @@ export function replaceMarkup(page: Html, pattern: RegExp, replace: (match: stri
   }));
 }
 
+/**
+ * Markup React's server renderer made of the workspace (workspace-ssr.ts): React escapes every value it writes, and
+ * the console's own markup it places (a guarded region) was made here first. It never carries a script element: the
+ * document's scripts are the shell's own, each with the response's nonce, so anything else is refused.
+ */
+export function reactMarkup(markup: string): Html {
+  if (/<script/i.test(markup)) throw new Error("reactMarkup: a server render carries no script element");
+  return make(markup);
+}
+
 // ---- the page shell's own elements ---------------------------------------------------------------------------
 
 /** An inline script whose source is code. Its text may not close the element or open a comment. */

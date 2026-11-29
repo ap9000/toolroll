@@ -23,7 +23,7 @@ import {
 import { RETRY_NOTE_LIMIT } from "../../needs-you.js";
 import { TEXT_LIMITS } from "../../text-limits.js";
 import { pausedWords } from "../../steer-status.js";
-import { fullWhen, shortWhen, viewerZone } from "../../when-html.js";
+import { fullWhen, shortWhen } from "../../when-html.js";
 import { threadWhen, whenTitle } from "./when.js";
 import { ActivityLine, AlsoViewing, useLiveTask, WORKSPACE_NUDGE } from "../live-task.js";
 import { presenceSummary, useWorkspacePresence } from "../presence.js";
@@ -31,6 +31,7 @@ import { TaskMultiplayerBar } from "../multiplayer-bar.js";
 import { cn } from "../kit/utils.js";
 import { HEADLINE_GLYPH, RetryPinFields, statusWhyLines, type RetryPins } from "./status-summary.js";
 import type { GlyphKind } from "../components/ui/status-glyph.js";
+import { clockWords, renderMatches, renderNow, renderZone, useBrowserState } from "../render-env.js";
 
 /** Bring an element of this page into view: open the step row or the Activity panel that holds it (bodies stay
  * mounted, so it is always found), open the Details drawer when it is there, open every fold around it, then scroll
@@ -75,7 +76,7 @@ function focusPlace(target: HTMLElement, tries = 4): void {
   target.focus({ preventScroll: true });
 }
 function useNarrow(): boolean {
-  const [narrow, setNarrow] = useState(isNarrow);
+  const [narrow, setNarrow] = useState(() => renderMatches(NARROW));
   useEffect(() => {
     if (typeof window.matchMedia !== "function") return;
     const query = window.matchMedia(NARROW);
@@ -292,7 +293,7 @@ function ApprovalBox({ approve, latest, onEdit, reject = false, inRow = false, s
   // the box then offers Reload, never the same form again.
   const [answered, setAnswered] = useState<{ words: string; done: boolean } | null>(null);
   const changed = latest == null || latest.fields["digest"] !== approve.fields["digest"];
-  const until = approve.rememberedUntil === null ? null : new Date(approve.rememberedUntil).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const until = approve.rememberedUntil === null ? null : clockWords(new Date(approve.rememberedUntil));
   const facts = { ...approve.facts, rememberedUntil: until };
   const terms = approve.termsWords ?? termsOf(approve.kind, facts);
   const taskPage = approve.action.replace(/\/approve$/, "");
@@ -453,7 +454,7 @@ function headingOf(card: AssignmentCard): string {
 
 /** How the plan was approved, in one line: by whom, when and how, or the rule that approved it automatically. */
 function approvedWords(approved: NonNullable<BrowserTaskView["approved"]>): string {
-  const at = shortWhen(approved.at, new Date(), viewerZone());
+  const at = shortWhen(approved.at, renderNow(), renderZone());
   return approved.automatic ? `Approved automatically by ${approved.rule ?? "a rule"} · ${at}`
     : `Approved by ${approved.by} · ${at}${approved.how === "" ? "" : ` · ${approved.how}`}`;
 }
@@ -485,7 +486,7 @@ function StatusBox({ view, card, csrf, approved, watch = null, checksElsewhere =
   const pause = view.stop != null && csrf !== "" ? view.pause ?? null : null;
   const [steering, setSteering] = useState(false);
   const pausedLine = pause?.state == null || stuck !== null ? null : pause.state === "pausing" ? "Pausing…"
-    : pausedWords({ until: pause.until ?? null, limitMs: pause.limitMs ?? null }, iso => shortWhen(iso, new Date(), viewerZone(), true));
+    : pausedWords({ until: pause.until ?? null, limitMs: pause.limitMs ?? null }, iso => shortWhen(iso, renderNow(), renderZone(), true));
   const waits = card.status.headline === "Needs you" || card.status.headline === "Ready";
   const acts: ReactNode = confirm != null && csrf !== "" ? <RecheckStopped form={confirm} label={card.action?.label ?? "Check again"} />
     : rebuild != null && csrf !== "" ? <PostForm action={rebuild.action} data-rebuild><RetryPinFields pins={rebuild.pins} /><KButton type="submit" variant="primary" label={card.action?.label ?? "Retry"} data-primary-action="" /></PostForm>
@@ -909,7 +910,7 @@ export function TaskView({ view, chat = null, csrf = "", result }: { view: Brows
     && (readyRow.state === "current" || readyRow.state === "stuck" || rows.every(row => row.state === "done" || row.state === "skipped"));
   const [stepsOpen, setStepsOpen] = useState(() => { const asked = rowOfTab(view.tab); return asked !== null && asked !== "ready"; });
   // The work panel: ?tab=activity opens it; otherwise as this viewer last left it.
-  const [activity, setActivityState] = useState(() => view.tab === "activity" || savedWorkOpen());
+  const [activity, setActivityState] = useBrowserState(() => view.tab === "activity", () => view.tab === "activity" || savedWorkOpen());
   const setActivity = (open: boolean) => { setActivityState(open); keepWorkOpen(open); };
   const [details, setDetails] = useState<HTMLElement | null>(null);
   const detailsButton = useRef<HTMLButtonElement>(null);
@@ -1136,7 +1137,7 @@ export function TaskView({ view, chat = null, csrf = "", result }: { view: Brows
       <TaskMultiplayerBar taskId={view.id} csrf={csrf} presence={workspacePresence} />
       {view.version !== null && <KInfoLine>{view.version.label} · <a className="k-link" href={view.version.current.href}>{view.version.current.label}</a></KInfoLine>}
       {view.archived != null && <KSlots status={<><KChip word="Archived" /><h2>Put away</h2></>}
-        text={<>{view.archived.words} · <time dateTime={view.archived.at} title={fullWhen(view.archived.at, viewerZone())}>{shortWhen(view.archived.at, new Date(), viewerZone())}</time></>}
+        text={<>{view.archived.words} · <time dateTime={view.archived.at} title={fullWhen(view.archived.at, renderZone())}>{shortWhen(view.archived.at, renderNow(), renderZone())}</time></>}
         acts={view.archived.restore !== null ? <PostForm action={view.archived.restore.action}>
           <input type="hidden" name="return" value={view.archived.restore.returnTo} />
           <KButton type="submit" variant="primary" label="Restore" data-restore="" />

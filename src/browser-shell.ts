@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { brotliDecompressSync, gunzipSync } from 'node:zlib';
 import { type BrowserWorkspace } from './browser-workspace.js';
-import { html, jsonScript, replaceMarkup, scriptElement, type Html } from './html.js';
+import { attributes, html, jsonScript, replaceMarkup, scriptElement, styleElement, type Html } from './html.js';
 import { acceptedEncodings, identityAccepted } from './style-asset.js';
 import { LAZY_PARTS, lazyPartsOf, type LazyPart } from './browser-lazy-parts.js';
 
@@ -313,24 +313,54 @@ export function serveBrowserAsset(request: IncomingMessage, response: ServerResp
   return true;
 }
 
-/** Retain the complete native document as the no-JavaScript/unloaded-bundle
- * fallback. React replaces its root only once the local module has loaded.
+/** Without script, the native document shows and the drawn page doesn't; the shell's rule that lets only the drawn
+ * page scroll (workspace.css) lets go too. */
+const NO_SCRIPT_STYLE = "#standing-orders-workspace{display:none}body:has(.so-workspace){overflow:visible}";
+
+/** The workspace document. With `drawn` (workspace-ssr.ts), its body leads with the server's render of the workspace,
+ * which the bundle hydrates: the page paints before any script arrives (and stays usable if the bundle never does), and
+ * the complete native document follows inside a <noscript> for a browser without script. Without it, the native
+ * document is the no-JavaScript/unloaded-bundle fallback, and React replaces its root once the local module has loaded.
  * The data script is escaped for HTML parsing, not merely valid JSON. */
-export function browserWorkspaceDocument(document: Html, workspace: BrowserWorkspace, nonce: string, functionalScript: string, beside: Html = html``): Html {
-  const initialize = `window.addEventListener('standing-orders:workspace-rendered',function initializeWorkspace(){window.removeEventListener('standing-orders:workspace-rendered',initializeWorkspace);${functionalScript}});`;
+export function browserWorkspaceDocument(document: Html, workspace: BrowserWorkspace, nonce: string, functionalScript: string, beside: Html = html``,
+  drawn: { markup: Html; env: { now: number; zone: string; locale: string; width: number } } | null = null): Html {
+  // The kit's script runs here (html.k-js, kit.css): said before the first paint, so a page the server drew is laid out
+  // as the app will keep it (a gated form's idle save bar hidden), never re-laid out once the bundle arrives.
+  const scripted = drawn === null ? "" : "document.documentElement.classList.add('k-js');";
+  const initialize = `${scripted}window.addEventListener('standing-orders:workspace-rendered',function initializeWorkspace(){window.removeEventListener('standing-orders:workspace-rendered',initializeWorkspace);${functionalScript}});`;
   // A cross-page fade the browser gives up on rejects its promises; settle them from the head, before the
   // first frame (the app's own listener arrives too late when a page is revealed before the bundle runs).
   const settleFades = `(function(){function s(e){var f=e.viewTransition;if(f)[f.finished,f.ready,f.updateCallbackDone].forEach(function(p){if(p)p.catch(function(){})})}addEventListener('pageswap',s);addEventListener('pagereveal',s)})();`;
   // Each insertion is markup built here; the page's own markup (and its data) is never re-read as a pattern.
-  let out = replaceMarkup(document, /<\/head>/, () =>
-    // A page showing a password keeps to its one script (the sensitivity contract), so it goes without.
-    html`<link rel="stylesheet" href="${browserAssetPath('workspace.css')}">${workspace.sensitive ? "" : scriptElement(settleFades, { nonce })}</head>`);
-  // The workspace reads its live stream with fetch (browser/live-supervisor.ts): this server sends the frames it needs
-  // (`hello`, named `tick`). Without the mark the page keeps its EventSource.
-  out = replaceMarkup(out, /<body>/, () => html`<body><div id="standing-orders-workspace" data-live-reader="stream">`);
+  // A page showing a password keeps to its one script (the sensitivity contract), so it goes without. Ahead of the
+  // stylesheets: an inline script after one waits for it, and the document's parsing with it.
+  const head = workspace.sensitive ? null : scriptElement(scripted + settleFades, { nonce });
+  let early = false;
+  let out = head === null ? document : replaceMarkup(document, /<meta charset="utf-8">/, () => { early = true; return html`<meta charset="utf-8">${head}`; });
+  out = replaceMarkup(out, /<\/head>/, () => html`<link rel="stylesheet" href="${browserAssetPath('workspace.css')}">${head === null || early ? "" : head}</head>`);
   // The chunks the bundle imports, and those of a split view this page shows, fetched beside it rather than after it (a
   // password page takes only what its bundle imports at once, as it would anyway).
   const preloads = browserPreloadPaths(workspace.sensitive ? [] : lazyPartsOf(workspace));
-  out = replaceMarkup(out, /<\/head>/, () => html`${preloads.map(path => html`<link rel="modulepreload" href="${path}" nonce="${nonce}">`)}</head>`);
-  return replaceMarkup(out, /<\/body>/, () => html`</div>${beside}${jsonScript(workspace, { id: "standing-orders-workspace-data", nonce })}${scriptElement(initialize, { nonce })}<script type="module" src="${browserAssetPath('workspace.js')}" nonce="${nonce}"></script></body>`);
+  // A page the server drew paints from its markup and stylesheets alone, so its scripts are fetched at low priority:
+  // the browser holds them back while the stylesheets load (HTTP/1.1) rather than share the line with what the first
+  // paint waits on.
+  const low = drawn === null ? null : "low";
+  out = replaceMarkup(out, /<\/head>/, () => html`${preloads.map(path => html`<link rel="modulepreload" href="${path}" nonce="${nonce}"${attributes({ fetchpriority: low })}>`)}</head>`);
+  const scripts = html`${beside}${jsonScript(workspace, { id: "standing-orders-workspace-data", nonce })}${scriptElement(initialize, { nonce })}<script type="module" src="${browserAssetPath('workspace.js')}" nonce="${nonce}"${attributes({ fetchpriority: low })}></script>`;
+  // The workspace reads its live stream with fetch (browser/live-supervisor.ts): this server sends the frames it needs
+  // (`hello`, named `tick`). Without the mark the page keeps its EventSource.
+  if (drawn !== null) {
+    // The server's render is the page, as React's own first render would draw it; `data-render` is the env it was drawn
+    // with, which the hydrating render reads (browser/render-env.ts). The native document stays whole for a browser
+    // without script: inside one <noscript> (raw text, never parsed, wherever script runs), which hides the drawn page
+    // there. The native page's own <noscript> parts are what that browser shows anyway, so they become plain spans
+    // (a nested one would end the outer early).
+    out = replaceMarkup(out, /<noscript>(?<=<body>[\s\S]*<noscript>)/g, () => html`<span class="so-noscript">`);
+    out = replaceMarkup(out, /<\/noscript>(?<=<body>[\s\S]*<\/noscript>)/g, () => html`</span>`);
+    out = replaceMarkup(out, /<body>/, () => html`<body><div id="standing-orders-workspace" data-live-reader="stream" data-render="${JSON.stringify(drawn.env)}">${drawn.markup}</div><noscript>${styleElement(NO_SCRIPT_STYLE)}`);
+    return replaceMarkup(out, /<\/body>/, () => html`</noscript>${scripts}</body>`);
+  }
+  out = replaceMarkup(out, /<body>/, () => html`<body><div id="standing-orders-workspace" data-live-reader="stream">`);
+  return replaceMarkup(out, /<\/body>/, () => html`</div>${scripts}</body>`);
 }
+

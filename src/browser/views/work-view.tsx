@@ -25,9 +25,10 @@ import { AgentReport } from "./agent-report.js";
 import { ShellOverlay } from "../shell.js";
 import { RestoreAct, TaskBoard, ToolsMenu, usageSummary } from "./tasks-view.js";
 import { TaskVitals, WithCode } from "./task-view.js";
+import { renderMatches, searchOf, usePagePath } from "../render-env.js";
 
 const nudge = () => window.dispatchEvent(new CustomEvent(WORKSPACE_NUDGE));
-const matches = (query: string): boolean => typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia(query).matches;
+const matches = (query: string): boolean => renderMatches(query);
 /** One column: a row is a link to the task's own page. */
 export const WORK_ONE_COLUMN = "(max-width: 900px)";
 /** The panel opens as a drawer over the list. */
@@ -158,7 +159,6 @@ export function sectionsOf(view: BrowserWorkView, gone: ReadonlySet<string>): Se
 
 /** The task a link names (`?task=`), when it isn't a row on screen: read through its own page like any other. */
 const namedItem = (id: string): Item => ({ id, title: id, href: `/t/${encodeURIComponent(id)}`, meta: "", reason: null, chip: { word: "", tone: "" }, act: "Open", home: null, task: null });
-const selectedFromUrl = (): string | null => typeof window === "undefined" ? null : new URL(window.location.href).searchParams.get("task");
 /** The address with the selection in it (replaced, never pushed: Back leaves Work, as it always did). */
 function keepSelection(id: string | null): void {
   const url = new URL(window.location.href);
@@ -180,7 +180,7 @@ export function WorkView({ view }: { view: BrowserWorkView }) {
   const [teamFilter, setTeamFilter] = useState<TeamFilter>("everyone");
   useEffect(() => { setGone(new Set()); }, [view]);
   const rawSections = sectionsOf(view, gone);
-  const sections = teamFilter === "everyone" || presence === null
+  const sections = teamFilter === "everyone" || presence === null || presence.seeded === true
     ? rawSections
     : rawSections
         .map(section => {
@@ -189,13 +189,15 @@ export function WorkView({ view }: { view: BrowserWorkView }) {
         })
         .filter(section => section.items.length > 0);
   const items = sections.flatMap(section => section.items);
-  const [selected, setSelected] = useState<string | null>(() => selectedFromUrl() ?? null);
+  // The task a link named (?task=), as the page's own address says it: the server's render and the browser's agree.
+  const named = searchOf(usePagePath()).get("task");
+  const [selected, setSelected] = useState<string | null>(named);
   // The drawer opens only for a row the person chose (or one a link named); a wide desk always shows the panel.
-  const [open, setOpen] = useState<boolean>(() => selectedFromUrl() !== null);
+  const [open, setOpen] = useState<boolean>(named !== null);
   const list = useRef<HTMLDivElement>(null);
   const choose = (id: string, opened = true) => { setSelected(id); setSaid(null); if (opened) { setOpen(true); keepSelection(id); } };
   // A wide desk shows the first row when nothing is chosen, and the first again when a re-read took the chosen one away.
-  const shownId = selected !== null && (items.some(one => one.id === selected) || selected === selectedFromUrl()) ? selected : drawer || oneColumn ? null : items[0]?.id ?? null;
+  const shownId = selected !== null && (items.some(one => one.id === selected) || selected === named) ? selected : drawer || oneColumn ? null : items[0]?.id ?? null;
   const shown = shownId === null ? null : items.find(one => one.id === shownId) ?? namedItem(shownId);
   const done = (id: string, words: string) => {
     const at = items.findIndex(one => one.id === id);

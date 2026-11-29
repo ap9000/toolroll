@@ -9,6 +9,10 @@ import { fileURLToPath } from "node:url";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const outdir = join(root, "dist", "browser");
+// --development: React's development build, unminified, for the hydration check (scripts/hydration-check.mjs), which
+// reads React's own warnings for markup the server and the browser drew differently. Never shipped.
+const development = process.argv.includes("--development");
+const mode = { minify: !development, define: { "process.env.NODE_ENV": development ? '"development"' : '"production"' } };
 
 // Remove stale bundles produced by an earlier entry point or compiler config.
 await rm(outdir, { recursive: true, force: true });
@@ -25,14 +29,14 @@ const browserOptions = {
   target: ["es2022"],
   jsx: "automatic",
   tsconfig: "tsconfig.browser.json",
-  minify: true,
+  minify: mode.minify,
   sourcemap: false,
   charset: "utf8",
   legalComments: "eof",
   metafile: true,
   // Typefaces are the console's own pre-auth assets (pages-assets.ts), never bundled.
   external: ["/fonts/*"],
-  define: { "process.env.NODE_ENV": '"production"' },
+  define: mode.define,
   banner: { js: "/*! Third-party notices: /assets/THIRD_PARTY_NOTICES.txt */" },
   logLevel: "info",
 };
@@ -111,12 +115,12 @@ const tui = await build({
   target: ["node22"],
   jsx: "automatic",
   tsconfig: "tsconfig.tui.json",
-  minify: true,
+  minify: mode.minify,
   sourcemap: false,
   charset: "utf8",
   legalComments: "eof",
   metafile: true,
-  define: { "process.env.NODE_ENV": '"production"' },
+  define: mode.define,
   // Bundled CommonJS (signal-exit, stack-utils) requires Node built-ins, which an ESM bundle has no `require` for.
   banner: { js: 'import { createRequire as __tuiCreateRequire } from "node:module"; const require = __tuiCreateRequire(import.meta.url); /*! Third-party notices: browser/THIRD_PARTY_NOTICES.txt */' },
   plugins: [{
@@ -128,6 +132,33 @@ const tui = await build({
       builder.onLoad({ filter: /.*/, namespace: "ink-no-devtools" }, () => ({ contents: "export {};", loader: "js" }));
     },
   }],
+  logLevel: "info",
+});
+
+// The workspace drawn on the server (src/browser/ssr.tsx): the same React tree as the workspace bundle, as one Node
+// bundle the console imports to put a page's first render in its document (src/workspace-ssr.ts). React and every
+// view go in, so the package gains no runtime dependency; stylesheets are the browser bundle's, so they are left out.
+const ssr = await build({
+  absWorkingDir: root,
+  entryPoints: ["src/browser/ssr.tsx"],
+  outfile: join(root, "dist", "ssr-workspace.js"),
+  bundle: true,
+  preserveSymlinks: true,
+  format: "esm",
+  platform: "node",
+  target: ["node22"],
+  jsx: "automatic",
+  tsconfig: "tsconfig.browser.json",
+  minify: mode.minify,
+  sourcemap: false,
+  charset: "utf8",
+  legalComments: "eof",
+  metafile: true,
+  loader: { ".css": "empty" },
+  external: ["/fonts/*"],
+  define: mode.define,
+  // React's Node server renderer requires Node built-ins (util, stream), which an ESM bundle has no `require` for.
+  banner: { js: 'import { createRequire as __ssrCreateRequire } from "node:module"; const require = __ssrCreateRequire(import.meta.url); /*! Third-party notices: browser/THIRD_PARTY_NOTICES.txt */' },
   logLevel: "info",
 });
 
@@ -180,7 +211,7 @@ const tui = await build({
 // otherwise be absent from the deployed dist. Include only packages actually
 // present in the bundle, in a stable order without machine-specific paths.
 const packageRoots = new Set();
-for (const input of [...Object.keys(result.metafile.inputs), ...Object.keys(terminalBuild.metafile.inputs), ...Object.keys(tui.metafile.inputs)]) {
+for (const input of [...Object.keys(result.metafile.inputs), ...Object.keys(terminalBuild.metafile.inputs), ...Object.keys(tui.metafile.inputs), ...Object.keys(ssr.metafile.inputs)]) {
   const match = input.match(/^(.*node_modules\/(?:@[^/]+\/)?[^/]+)\//);
   if (match) packageRoots.add(match[1]);
 }

@@ -7,6 +7,7 @@ import { expect } from "vitest";
 import type { Store } from "../src/store.js";
 import { approve, propose } from "../src/scope.js";
 import { parseWorkspaceText } from "../src/browser/workspace-client.js";
+import { nativePage } from "./native-page.js";
 
 export { presented } from "./route-fixture.js";
 
@@ -24,7 +25,8 @@ export async function stylesOf(html: string, base: string): Promise<string> {
  * visible-copy assertions on the fallback and inspect snapshot admission
  * separately; never strip it from whole-response secret/XSS assertions. */
 export function renderedHtmlOf(html: string): string {
-  return html.replace(/<script type="application\/json" id="standing-orders-workspace-data"[^>]*>[\s\S]*?<\/script>/, '');
+  // The fallback: the native page a browser without script reads (the server's drawing of the workspace is left out).
+  return nativePage(html).replace(/<script type="application\/json" id="standing-orders-workspace-data"[^>]*>[\s\S]*?<\/script>/, '');
 }
 
 export function workspaceOf(html: string): import('../src/browser-workspace.js').BrowserWorkspace {

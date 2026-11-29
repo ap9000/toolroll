@@ -19,6 +19,7 @@ import { register } from "./runner.js";
 import { createDecisionServer } from "./serve.js";
 import { initLocalMode, openStore } from "./store.js";
 import { advancedOnForEveryone } from "../test/advanced-on.js";
+import { nativePage } from "../test/native-page.js";
 
 const NAME = "Fix footer «scope digest sealed lease»";
 const IDENTITY = `unit:src/footer.test.ts::${NAME}`;
@@ -121,7 +122,8 @@ describe("the pages", () => {
 
   test("the list's one action is the ordinary task form, with no rerun and no skip", async () => {
     const html = (await http("/projects/repo/flaky")).body;
-    const forms = [...html.matchAll(/<form[^>]*action="([^"]*)"/g)].map(match => match[1]);
+    // The page's own forms, as a browser without script reads it (the app draws its own account forms beside it).
+    const forms = [...nativePage(html).matchAll(/<form[^>]*action="([^"]*)"/g)].map(match => match[1]);
     // Beside the app's own project switcher, the only form is the task form.
     expect([...new Set(forms.filter(action => action !== undefined && !/^\/(?:search|projects\/(?:select|open))/.test(action)))]).toEqual(["/tasks/add"]);
     expect(visible(html)).toContain("Make a task to fix it");

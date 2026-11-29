@@ -18,6 +18,7 @@ import { createDecisionServer, redactedPath, SIGN_IN_LINK_MS, wrongHostPage, typ
 import { enrollOwnerPassword, initLocalMode, openStore, setLocalModeOff, type Store } from "./store.js";
 import { LEAD_BY_DEFAULT_FACT } from "./server/render-chat.js";
 import { updateProjectRegistry } from "./repos.js";
+import { nativePage } from "../test/native-page.js";
 
 const answer = (stdout: string, code = 0): ExecResult => ({ code, stdout, stderr: "", timedOut: false, notFound: false });
 const notInstalled: ExecResult = { code: -1, stdout: "", stderr: "", timedOut: false, notFound: true };
@@ -290,7 +291,7 @@ test("the welcome: Use this one turns on exactly the agent named, only when it i
   const cookie = await signIn();
   // A page never checks; the welcome's own check button would. Ask once, as the background check does.
   await fetch(`${base}/lead/check`, { method: "POST", headers: { cookie, origin: base, accept: "application/json" }, body: new URLSearchParams({ csrf: (await workspace(cookie)).csrf }) });
-  const page = await (await fetch(`${base}/welcome`, { headers: { cookie } })).text();
+  const page = nativePage(await (await fetch(`${base}/welcome`, { headers: { cookie } })).text());
   expect([...page.matchAll(/data-step="([a-z]+)"/g)].map(one => one[1])).toEqual(["agent", "project", "task"]);
   const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(page)![1]!;
   store.setChatConfig({ provider: "claude-subscription", model: "default", dailyTurns: 50, weeklyCeilingMicrousd: 0, priceInMicrousd: 0, priceOutMicrousd: 0 }, "alex", new Date());
