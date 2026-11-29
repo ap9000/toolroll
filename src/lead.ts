@@ -58,7 +58,7 @@ import { composeSubscriptionLeadPrompt, performSubscriptionLeadRequest, type Sub
 import { LEAD_REPLY_LIMITS, leadContext, type LeadChannel } from './lead-context.js';
 import { shortenAsk } from './text-limits.js';
 import { envValue } from "./names.js";
-import { attachmentNotes } from "./companion/attachments.js";
+import { attachmentDataSection, attachmentNotes, type AttachmentDataEntry, type AttachmentFiles } from "./companion/attachments.js";
 import { deliverableClaim, deliverableRepair, dropDeliverableClaims, replyCarriesDeliverable } from "./reply-shape.js";
 
 export const LEAD_MESSAGE_MAX_CHARS = 2_000;
@@ -143,9 +143,11 @@ export type LeadTurnInput = {
    * is given in its place (lead-queue-runtime.ts ATTACHMENTS_ONLY_MESSAGE). Admission still binds the row only while it
    * holds exactly these words. */
   queuedText?: string;
-  /** The contents of files attached to this message (companion/attachments.ts turnAttachments): a DATA section the
-   * server wrote — untrusted file contents, framed as data, never the operator's words or instructions. */
-  attachmentData?: string;
+  /** The files attached to this message (companion/attachments.ts turnAttachments): written into DATA, redacted with the
+   * lead's view, framed as untrusted file contents — never the operator's words or instructions. */
+  attachmentFiles?: readonly AttachmentDataEntry[];
+  /** Where attachments are kept, for get_attachment (absent: it says it can't read them here). */
+  attachments?: AttachmentFiles;
 };
 
 /** Why a chat's standing changed under a turn: each has its own plain words (LEAD_CHANNEL_COPY). */
@@ -274,7 +276,7 @@ function settleBy<T>(work: Promise<T>, ms: number): Promise<T | typeof LATE> {
   return Promise.race([work, late]).finally(() => clearTimeout(timer));
 }
 
-const READ_TOOLS = new Set(["get_brief", "get_project_context", "get_code_map", "get_project_activity", "get_actions", "get_action_status", "get_skills", "get_acceptance_evidence", "recap", "list_repos", "list_tasks", "get_task", "get_result", "get_result_images", "get_controls", "get_agents", "get_project_knowledge", "get_flaky_tests", "get_task_conversation", "get_diff", "get_check_log", "get_project_tools", "get_flows", "get_flow_insights", "list_decisions", "get_decision", "queue", "list_direct_chats", "get_direct_chat", "get_usage_limits", "get_recent_updates"]);
+const READ_TOOLS = new Set(["get_brief", "get_project_context", "get_code_map", "get_project_activity", "get_actions", "get_action_status", "get_skills", "get_acceptance_evidence", "recap", "list_repos", "list_tasks", "get_task", "get_result", "get_result_images", "get_controls", "get_agents", "get_project_knowledge", "get_flaky_tests", "get_task_conversation", "get_attachment", "get_diff", "get_check_log", "get_project_tools", "get_flows", "get_flow_insights", "list_decisions", "get_decision", "queue", "list_direct_chats", "get_direct_chat", "get_usage_limits", "get_recent_updates"]);
 
 /** The last messages of the thread as provider-neutral history, newest kept first until the byte cap. */
 export function historyFor(store: Store, thread: number, queuedMessageId?: number, named = queuedMessageId !== undefined): LeadHistoryMessage[] {
@@ -368,7 +370,7 @@ export async function runLeadTurn(input: LeadTurnInput): Promise<LeadTurnOutcome
   if (liveThread.closedAt !== null) return refuse("thread-closed");
   if (liveSession.ceilingDigest !== who.ceilingDigest || liveThread.ceilingDigest !== who.ceilingDigest) return refuse("ceiling-changed");
   const digest = createHash("sha256").update(JSON.stringify([thread.id, message, input.context ?? null, ...(input.replyImage === undefined ? [] : [input.replyImage]),
-    ...(input.attachmentData === undefined ? [] : [{ attachments: createHash("sha256").update(input.attachmentData).digest("hex") }])])).digest("hex");
+    ...(input.attachmentFiles === undefined ? [] : [{ attachments: createHash("sha256").update(JSON.stringify(input.attachmentFiles)).digest("hex") }])])).digest("hex");
   const receipt = request === undefined ? null : store.leadRequestReceipt(session.id, request);
   if (receipt !== null) return receipt.digest === digest ? { ok: true, replayed: true, turn: receipt.turn } : refuse("request-changed");
   // The channel's standing, proved before anything is admitted or sent.
@@ -391,7 +393,8 @@ export async function runLeadTurn(input: LeadTurnInput): Promise<LeadTurnOutcome
     projectName: (path, index) => projectLabelForLead(path, index, view.names),
     ...(input.evidenceRoot === undefined ? {} : { evidenceRoot: input.evidenceRoot }), ...(input.channel === undefined ? {} : { channel: input.channel }), ...(input.leadName === undefined ? {} : { leadName: input.leadName }) });
   // Attached files' contents are DATA too (the contract: untrusted, embedded commands ignored), after everything else.
-  const document = input.attachmentData === undefined ? contextDocument : `${contextDocument}\n\n${input.attachmentData}`;
+  const attachmentData = input.attachmentFiles === undefined ? null : attachmentDataSection(input.attachmentFiles, text => redactForLead(text, view));
+  const document = attachmentData === null ? contextDocument : `${contextDocument}\n\n${attachmentData}`;
   // A team room names who wrote each message; a person's own queued message is just theirs.
   const authoredMessage = input.queuedMessageId === undefined || personalQueued ? message : `From ${who.name}:\n${message}`;
   const historyMessage = input.context === undefined ? authoredMessage : `${redactForLead(input.context, view)}\n\n${authoredMessage}`;
@@ -756,7 +759,7 @@ export async function runLeadTurn(input: LeadTurnInput): Promise<LeadTurnOutcome
       progress({ kind: "tool", turn: turnId, step: steps, id: progressId, label: leadToolLabel(call.name) });
       // A registered tool this request did not advertise is refused before it is read or run (the only production
       // caller of executeLeadTool): the model learns the road (find_tools, then the next step) and the reply goes on.
-      const toolContext = (): LeadToolContext => ({ store, who, now: clock(), draft, selectEvidence, ...(input.replyImage === undefined ? {} : { replyImage: input.replyImage }), step: steps, readDecisions, readResults, searchedMemory, checkedCapabilities, ask, findTools, ...(input.integrations === undefined ? {} : { integrations: input.integrations }), thread: thread.id, turn: turnId, ...(promiseChannelOfTurn(input.channel) === undefined ? {} : { channel: promiseChannelOfTurn(input.channel)! }), ...(input.evidenceRoot === undefined ? {} : { evidenceRoot: input.evidenceRoot }), ...(input.mediaDelivery === undefined ? {} : { mediaDelivery: input.mediaDelivery }), ...(input.view === undefined ? {} : { view: input.view }), ...(input.directChatStop === undefined ? {} : { directChatStop: input.directChatStop }), ...(input.directChatDiff === undefined ? {} : { directChatDiff: input.directChatDiff }), ...(input.publishDirectChat === undefined ? {} : { publishDirectChat: input.publishDirectChat }) });
+      const toolContext = (): LeadToolContext => ({ store, who, now: clock(), draft, selectEvidence, ...(input.replyImage === undefined ? {} : { replyImage: input.replyImage }), step: steps, readDecisions, readResults, searchedMemory, checkedCapabilities, ask, findTools, ...(input.integrations === undefined ? {} : { integrations: input.integrations }), thread: thread.id, turn: turnId, ...(promiseChannelOfTurn(input.channel) === undefined ? {} : { channel: promiseChannelOfTurn(input.channel)! }), ...(input.evidenceRoot === undefined ? {} : { evidenceRoot: input.evidenceRoot }), ...(input.attachments === undefined ? {} : { attachments: input.attachments }), ...(input.mediaDelivery === undefined ? {} : { mediaDelivery: input.mediaDelivery }), ...(input.view === undefined ? {} : { view: input.view }), ...(input.directChatStop === undefined ? {} : { directChatStop: input.directChatStop }), ...(input.directChatDiff === undefined ? {} : { directChatDiff: input.directChatDiff }), ...(input.publishDirectChat === undefined ? {} : { publishDirectChat: input.publishDirectChat }) });
       // propose_start (docs/plans/one-step-chat.md C3), after the advertisement gate: its input is validated first (so
       // invalid input never reaches the classifier), then Toolroll prepares this call's own preview in this turn (up to
       // the classifier's budget), then the person's standing and the thread are re-proved after that wait, and only then

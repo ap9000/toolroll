@@ -5,7 +5,7 @@
  */
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { addApprover, approve, propose } from "../scope.js";
@@ -18,7 +18,7 @@ import { subscriptionCredentialKey } from "../converse.js";
 import { retireRestoredAuthority } from "../restore-retirement.js";
 import type { ChatEnablement, LiveTurn } from "../server/render-chat.js";
 import { createCompanionChat, CompanionChatError } from "./chat.js";
-import { ATTACHMENT_LIMITS, jpegProblem, pngProblem, sanitizeAttachmentName, UPLOAD_PART_BYTES } from "./attachments.js";
+import { ATTACHMENT_LIMITS, AttachmentFiles, jpegProblem, pdfProblem, pngProblem, sanitizeAttachmentName, sweepChatAttachments, UPLOAD_PART_BYTES } from "./attachments.js";
 import { activatePendingDevice, loadOrCreateCompanionHostKeys, revokePairedDeviceRecord, savePendingDevice } from "./store.js";
 import type { PairedDevicePrincipal } from "./daemon.js";
 
@@ -558,5 +558,197 @@ describe("restore", () => {
     expect(store.handle.prepare("SELECT state FROM chat_attachment WHERE id = ?").get(unsent.id)!["state"]).toBe("retired");
     // The phone message itself was cancelled before the wipe (Slice 1); its attachment is no longer in a readable state for a new device.
     expect(store.handle.prepare("SELECT count(*) AS n FROM chat_attachment WHERE state = 'ready'").get()!["n"]).toBe(0);
+  });
+});
+
+// ---- review round 1 (Codex, 8fdb9612) ----------------------------------------------------------------------------------
+
+describe("review round 1: content checks hold over the whole file", () => {
+  const fixture = (name: string) => readFileSync(join(process.cwd(), "test", "fixtures", "chat-attachments", name));
+
+  test("F1: a decodable progressive JPEG with Exif GPS between its scans is refused; the same image without it passes", async () => {
+    const clean = fixture("progressive-clean.jpg"), evil = fixture("progressive-gps-between-scans.jpg");
+    expect(jpegProblem(clean)).toBeNull();
+    expect(jpegProblem(evil)).toMatch(/details/);
+    // Metadata after the end of the image, and a comment between scans, are refused too.
+    expect(jpegProblem(Buffer.concat([clean, EXIF_GPS]))).not.toBeNull();
+    const h = harness();
+    const phone = pairPhone("dev-a");
+    expect(await codeOf(() => upload(h, phone, evil, { key: 1 }))).toBe("photo_metadata");
+    expect(upload(h, phone, clean, { key: 2 }).kind).toBe("image");
+  });
+
+  test("F2: a PDF stream past the extraction limit, a token in a hex string or split across a TJ array, and filters it can't read are refused", async () => {
+    const { deflateSync } = await import("node:zlib");
+    const token = "AKIAIOSFODNN7EXAMPLE wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY";
+    const streamPdf = (stream: Buffer, filter: string) => Buffer.concat([Buffer.from(`%PDF-1.4\n1 0 obj << /Filter ${filter} /Length ${stream.length} >>\nstream\n`, "latin1"), stream,
+      Buffer.from("\nendstream\nendobj\ntrailer << /Root 1 0 R >>\n%%EOF\n", "latin1")]);
+    // About 9 KB compressed, 9 MiB inflated, the key at the very end.
+    const bomb = deflateSync(Buffer.concat([Buffer.alloc(9 * 1024 * 1024 - 200, 0x20), Buffer.from(`BT (aws_secret_access_key = ${token.split(" ")[1]}) Tj ET`)]), { level: 9 });
+    expect(bomb.length).toBeLessThan(20 * 1024);
+    expect(pdfProblem(streamPdf(bomb, "/FlateDecode"))).not.toBeNull();
+    const hex = Buffer.from(`aws_secret_access_key = ${token.split(" ")[1]}`).toString("hex").toUpperCase();
+    expect(pdfProblem(pdf(`BT <${hex}> Tj ET`))).toMatch(/password or key/);
+    expect(pdfProblem(pdf("BT [(aws_secret_acc) -20 (ess_key = wJalrXUtnFEMI/K7) 10 (MDENG/bPxRfiCYEXAMPLEKEY)] TJ ET"))).toMatch(/password or key/);
+    expect(pdfProblem(pdf("BT (aws_secret_access_key = wJalrXUtnFEMI\\/K7MDENG\\/bPxRfi\\103YEXAMPLEKEY) Tj ET"))).toMatch(/password or key/);
+    expect(pdfProblem(streamPdf(deflateSync(Buffer.from("BT (Quarterly plan) Tj ET")), "/FlateDecode"))).toBeNull();
+    expect(pdfProblem(streamPdf(Buffer.from("garbage that is not deflate"), "/FlateDecode"))).not.toBeNull();
+    expect(pdfProblem(streamPdf(Buffer.from("\u0080\u000b`"), "/LZWDecode"))).not.toBeNull();
+    // A real macOS (Quartz) PDF: the key drawn as kerned pieces around a ligature span is still read; plain text passes.
+    expect(pdfProblem(fixture("quartz-key-with-ligature.pdf"))).toMatch(/password or key/);
+    expect(pdfProblem(fixture("quartz-text.pdf"))).toBeNull();
+    // A text stream through ASCIIHex then Flate is decoded and checked.
+    const chained = deflateSync(Buffer.from(`BT (aws_secret_access_key = ${token.split(" ")[1]}) Tj ET`)).toString("hex") + ">";
+    expect(pdfProblem(streamPdf(Buffer.from(chained), "[/ASCIIHexDecode /FlateDecode]"))).toMatch(/password or key/);
+  });
+});
+
+describe("review round 1: thumbnails re-prove access after converting", () => {
+  test("F3: the task leaves the account's projects, or the thread closes, while the thumbnail is made: nothing is returned", async () => {
+    let release: () => void = () => undefined;
+    const gate = () => new Promise<void>(resolve => { release = resolve; });
+    let waiting: Promise<void> = Promise.resolve();
+    const queue = new PersonalQueue(store);
+    const chat = createCompanionChat({
+      runtime: { store, clock, managedRepos: () => admitted, visible: path => admitted.includes(path), chatEnablement: enablement, familyOf: task => store.taskFamilyOf(task, admitted, false) },
+      queue: { queue, kick: () => undefined }, liveTurns, nowMs: () => clockAt, watchPollMs: 60_000,
+      attachmentsRoot: join(dir, "chat-attachments"), evidenceRoot: join(dir, "evidence"),
+      thumbnail: async image => { await waiting; return { bytes: image, mime: "image/jpeg" }; },
+    });
+    const h = { chat, att: chat.attachments!, queue };
+    const phone = pairPhone("dev-a");
+    const kept = upload(h, phone, jpeg([], 3), { key: 1 });
+    send(h, phone, "about the task", 10, [kept.id], { kind: "task", task: "t-1" });
+    waiting = gate();
+    const pending = codeOf(() => h.att.attachmentRead(phone, { id: kept.id, variant: "thumb" }));
+    await Promise.resolve();
+    admitted = [];
+    release();
+    expect(await pending).not.toBe("ok");
+    // The control: with access unchanged, the same read succeeds.
+    admitted = [repo];
+    waiting = Promise.resolve();
+    expect(await codeOf(() => h.att.attachmentRead(phone, { id: kept.id, variant: "thumb" }))).toBe("ok");
+    // The thread closed during conversion (another image, so its thumbnail is made now).
+    const other = upload(h, phone, jpeg([], 4), { key: 2 });
+    send(h, phone, "and this one", 11, [other.id], { kind: "task", task: "t-1" });
+    waiting = gate();
+    const second = codeOf(() => h.att.attachmentRead(phone, { id: other.id, variant: "thumb" }));
+    await Promise.resolve();
+    store.handle.prepare("UPDATE lead_thread SET closed_at = ?").run(clock().toISOString());
+    release();
+    expect(await second).not.toBe("ok");
+  });
+});
+
+describe("review round 1: reclaiming space", () => {
+  test("F4: a sweep visits every blob in turn (live ones don't hide a later orphan), and space stays counted until it is freed", () => {
+    const h = harness();
+    const phone = pairPhone("dev-a");
+    const files = new AttachmentFiles(join(dir, "chat-attachments"));
+    // Live attachments, then an orphan blob (a file no row names) that sorts after all of them.
+    for (let n = 1; n <= 4; n++) send(h, phone, `live ${n}`, 100 + n, [upload(h, phone, jpeg([], n), { key: n }).id]);
+    const orphanSha = "f".repeat(64);
+    mkdirSync(join(dir, "chat-attachments", "blobs", "ff"), { recursive: true });
+    writeFileSync(join(dir, "chat-attachments", "blobs", "ff", orphanSha), "left behind by a crash");
+    const stands = () => true;
+    for (let pass = 0; pass < 6; pass++) sweepChatAttachments(store, files, clock(), stands, { blobsPerPass: 2 });
+    expect(files.blobs(10_000)).not.toContain(orphanSha);
+    // A cancelled upload's bytes count until its blob is gone.
+    const big = jpeg([], 9, 200_000);
+    const done = upload(h, phone, big, { key: 50 });
+    const uploadId = String(store.handle.prepare("SELECT upload_id FROM companion_upload WHERE attachment = ?").get(done.id)!["upload_id"]);
+    h.att.uploadCancel(phone, { uploadId });
+    const counted = () => Number(store.handle.prepare("SELECT COALESCE(SUM(bytes), 0) AS n FROM chat_attachment WHERE account = 'alex'").get()!["n"]);
+    expect(counted()).toBeGreaterThanOrEqual(big.length);
+    for (let pass = 0; pass < 6; pass++) sweepChatAttachments(store, files, clock(), stands, { blobsPerPass: 2 });
+    expect(files.blobs(10_000)).not.toContain(done.sha256);
+    expect(store.handle.prepare("SELECT count(*) AS n FROM chat_attachment WHERE id = ?").get(done.id)!["n"]).toBe(0);
+  });
+
+  test("F4: the console's waiting images count against the account's space, and are refused past it", () => {
+    const who = verifyApproverStanding(store, "alex", store.accountOf("alex")!.generation, admitted);
+    if (!who.ok) throw new Error("standing");
+    const session = store.mintLeadSession({ approver: "alex", approverGeneration: who.who.generation, credentialKey: subscriptionCredentialKey("claude-subscription"), ceilingMicrousd: 0, ceilingDigest: who.who.ceilingDigest, termsDigest: "t" }, T0);
+    const thread = store.openLeadThread("alex", who.who.ceilingDigest, T0).thread;
+    store.handle.prepare("INSERT INTO lead_queue (message, thread, approver, approver_generation, session, ceiling_digest, request_id, payload_hash, status, created_at) VALUES (?, ?, 'alex', ?, ?, ?, ?, 'h', 'queued', ?)")
+      .run(store.appendLeadMessage({ thread: thread.id, turn: null, role: "operator", text: "earlier", pending: true }, T0), thread.id, who.who.generation, session, who.who.ceilingDigest, "e".repeat(32), T0.toISOString());
+    store.handle.prepare(`INSERT INTO chat_attachment (id, account, origin, kind, mime, bytes, sha256, filename, state, thread, message, created_at)
+      VALUES ('${"e".repeat(32)}', 'alex', 'console', 'image', 'image/png', ?, 'x', 'big.png', 'attached', 1, 1, ?)`).run(ATTACHMENT_LIMITS.accountBytes - 10, T0.toISOString());
+    const files = new AttachmentFiles(join(dir, "chat-attachments"));
+    const queue = new PersonalQueue(store, () => files);
+    const decided = queue.sendOrQueue({ approver: "alex", approverGeneration: who.who.generation, session, ceilingDigest: who.who.ceilingDigest, thread: thread.id,
+      text: "Does this look right?", requestId: "c".repeat(32), context: null, images: [{ mediaType: "image/png", dataBase64: png().toString("base64") }] }, clock());
+    expect(decided.kind).toBe("full");
+    expect(rows("chat_attachment")).toBe(1);
+  });
+});
+
+describe("review round 1: attached text goes through the lead's redaction", () => {
+  test("F5: a log naming the project's path and folder, and a filename naming it, reach DATA redacted", async () => {
+    const h = harness();
+    const phone = pairPhone("dev-a");
+    const folder = repo.split("/").pop()!;
+    const log = upload(h, phone, Buffer.from(`error in ${repo}/src/login.ts\nsee ${folder} for details\n`), { key: 1, kind: "file", mime: "text/plain", filename: `${folder}-build.log` });
+    send(h, phone, "Why?", 10, [log.id]);
+    type Request = Parameters<NonNullable<Parameters<typeof createPersonalQueueRuntime>[0]["subscriptionRunner"]>>[0];
+    const seen: Request[] = [];
+    const runtime = createPersonalQueueRuntime({ store, evidenceRoot: join(dir, "evidence"), clock, everyMs: 60_000, admittedReposFor: () => admitted, contextStands: () => true,
+      provider: () => ({ config: CONFIG, key: null }), names: { project: path => path, modes: {} }, attachmentsRoot: join(dir, "chat-attachments"),
+      subscriptionRunner: async request => { seen.push(request); return { ok: true as const, answer: { text: "Ok.", calls: [], tokensIn: 1, tokensOut: 1, reportedCostMicrousd: null } }; } });
+    await runtime.drain();
+    await runtime.close();
+    const data = seen[0]!.dataDocument;
+    const section = data.slice(data.indexOf("ATTACHMENTS (files"));
+    expect(section).toContain("[path]");
+    expect(section).not.toContain(repo);
+    expect(section).not.toContain(folder);
+  });
+});
+
+describe("review round 1: reading on in an attached file", () => {
+  type Request = Parameters<NonNullable<Parameters<typeof createPersonalQueueRuntime>[0]["subscriptionRunner"]>>[0];
+  const step = (calls: { id: string; name: string; args: Record<string, unknown> }[], text = "") =>
+    ({ ok: true as const, answer: { text, calls, tokensIn: 1, tokensOut: 1, reportedCostMicrousd: null } });
+  const runtimeWith = (script: (request: Request, index: number) => ReturnType<typeof step>) => {
+    let index = 0;
+    const seen: Request[] = [];
+    const runtime = createPersonalQueueRuntime({ store, evidenceRoot: join(dir, "evidence"), clock, everyMs: 60_000, admittedReposFor: () => admitted, contextStands: () => true,
+      provider: () => ({ config: CONFIG, key: null }), names: { project: path => path, modes: {} }, attachmentsRoot: join(dir, "chat-attachments"),
+      subscriptionRunner: async request => { seen.push(request); return script(request, index++); } });
+    return { runtime, seen };
+  };
+  const toolResult = (request: Request, name: string): string => request.history.filter(one => one.role === "tool" && one.name === name).map(one => (one as { result: string }).result).join("\n");
+
+  test("F8: get_attachment reads a long log on from where DATA stopped (redacted, framed as the file's words); a PDF's own text too; another thread's file is refused", async () => {
+    const h = harness();
+    const phone = pairPhone("dev-a");
+    const long = Buffer.from(`${"ok line\n".repeat(5_000)}FAILED at ${repo}/src/session.ts:88 expected 302 to be 200\n`);
+    const log = upload(h, phone, long, { key: 1, kind: "file", mime: "text/plain", filename: "build.log" });
+    const doc = upload(h, phone, pdf("BT (Renew the session cookie before expiry) Tj ET"), { key: 2, kind: "file", mime: "application/pdf", filename: "plan.pdf" });
+    const sent = send(h, phone, "Where does it fail?", 10, [log.id, doc.id]);
+    // A file in another thread (this task's), which this conversation must not reach.
+    const other = upload(h, phone, Buffer.from("secretless notes"), { key: 3, kind: "file", mime: "text/plain", filename: "other.txt" });
+    const elsewhere = send(h, phone, "notes", 11, [other.id], { kind: "task", task: "t-1" });
+    const { runtime, seen } = runtimeWith((_request, index) => {
+      if (index === 0) return step([{ id: "c0", name: "find_tools", args: { query: "attachment" } }]);
+      if (index === 1) return step([
+        { id: "c1", name: "get_attachment", args: { file: `${sent.message}.1`, offset: 32 * 1024 } },
+        { id: "c2", name: "get_attachment", args: { file: `${sent.message}.2` } },
+        { id: "c3", name: "get_attachment", args: { file: `${elsewhere.message}.1` } },
+      ]);
+      return step([], "It fails at the session check.");
+    });
+    await runtime.drain();
+    await runtime.close();
+    const data = seen[0]!.dataDocument;
+    expect(data).toContain(`"file":"${sent.message}.1"`);
+    expect(data).toContain('"nextOffset":32768');
+    const results = toolResult(seen[2]!, "get_attachment");
+    expect(results).toContain("FAILED at [path]");
+    expect(results).not.toContain(repo);
+    expect(results).toContain("Renew the session cookie before expiry");
+    expect(results).toContain("No attached file by that name in this conversation");
+    expect(results).not.toContain("secretless notes");
   });
 });

@@ -61,7 +61,7 @@ export function quickQuestion(message: string): boolean {
 export const QUICK_READ_TOOLS: ReadonlySet<string> = new Set([
   "get_brief", "get_project_context", "get_code_map", "get_project_activity", "get_actions", "get_action_status", "get_skills",
   "get_acceptance_evidence", "recap", "list_repos", "list_tasks", "get_task", "get_result", "get_result_images", "get_controls",
-  "get_agents", "get_project_knowledge", "get_flaky_tests", "get_task_conversation", "get_diff", "get_check_log",
+  "get_agents", "get_project_knowledge", "get_flaky_tests", "get_task_conversation", "get_attachment", "get_diff", "get_check_log",
   "get_project_tools", "get_flows", "get_flow_insights", "list_decisions", "get_decision", "queue",
   "get_findings", "get_subagents", "get_person", "get_integrations", "get_capabilities", "search_project_memory", "get_models", "get_sweep",
 ]);

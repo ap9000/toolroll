@@ -10,7 +10,7 @@
 import { createHash } from "node:crypto";
 import type { Store } from "./store.js";
 import { chatReceiptOf, insertChatOrigin, type ChatOrigin } from "./companion/chat-origin.js";
-import { attachConsoleImages, imageHashes, type AttachmentFiles } from "./companion/attachments.js";
+import { attachConsoleImages, consoleImagesFit, imageHashes, type AttachmentFiles } from "./companion/attachments.js";
 import type { LeadImageAttachment } from "./converse.js";
 
 /** At most this many messages wait per person, and this many characters in all; a waiting message expires after 7 days. */
@@ -97,6 +97,10 @@ export class PersonalQueue {
       if (waiting.length >= LEAD_QUEUE_MAX_MESSAGES) return { kind: "full" as const, message: `${LEAD_QUEUE_MAX_MESSAGES} messages are already waiting. Remove one, or wait for a reply.` };
       if (waiting.reduce((sum, one) => sum + one.text.length, 0) + input.text.length > LEAD_QUEUE_MAX_CHARS) {
         return { kind: "full" as const, message: "The messages waiting are already long. Remove one, or wait for a reply." };
+      }
+      // Its images are kept until it runs: they must fit the account's attachment space.
+      if (images.length > 0 && !consoleImagesFit(this.store, input.approver, images)) {
+        return { kind: "full" as const, message: "Your attachments use all the space Toolroll keeps for them. Send this without images, or wait for older conversations to end." };
       }
       const message = this.store.appendLeadMessage({ thread: input.thread, turn: null, role: "operator", text: input.text, pending: true }, now);
       this.db.prepare(`INSERT INTO lead_queue (message, thread, approver, approver_generation, session, ceiling_digest, request_id, payload_hash, context_json, status, created_at)

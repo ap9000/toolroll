@@ -736,6 +736,11 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
         if (thumbCache.size > 64) thumbCache.delete(thumbCache.keys().next().value!);
       }
       served = { bytes: made.bytes, mime: made.mime, sha256: createHash("sha256").update(made.bytes).digest("hex") };
+      // The conversion waited: everything is proved again before anything goes out — the device, the approver, the row or
+      // evidence and the thread or task it lives in — and the source must still be the very bytes the thumbnail was made from.
+      admit(principal);
+      const again = sourceOf(principal, approverOf(principal), params["id"]);
+      if (again.sha256 !== source.sha256) throw unavailable();
     }
     admit(principal);
     if (offset > served.bytes.length) throw new CompanionChatError("invalid_params", "offset is past the end");

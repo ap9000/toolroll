@@ -129,12 +129,13 @@ export function createPersonalQueueRuntime(options: PersonalQueueRuntimeOptions)
       // The message's attachments (a phone's files, or a console message's images that waited with it): its images go to
       // the model as images; its files' contents as untrusted data, never as the person's words.
       const attached = turnAttachments(store, attachmentFiles(), claim.message);
-      const message = claim.text.trim() === "" && (attached.images.length > 0 || attached.data !== null) ? ATTACHMENTS_ONLY_MESSAGE : claim.text;
+      const message = claim.text.trim() === "" && (attached.images.length > 0 || attached.entries.length > 0) ? ATTACHMENTS_ONLY_MESSAGE : claim.text;
       // A queued turn is the lead's own work, never a person's act (ADR 0006, F2): every model step and tool runs with
       // the machine actor, so the approval doors refuse it (scope.ts machineActing). No workbench look, no instant actions.
       outcome = await withActor({ account: claim.approver, lead: true }, () => (options.runTurn ?? runLeadTurn)({
         store, who: proof.who, session, thread, config: provider.config, key: provider.key, message, requestId: claim.requestId,
-        ...(attached.images.length === 0 ? {} : { images: attached.images }), ...(attached.data === null ? {} : { attachmentData: attached.data }),
+        ...(attached.images.length === 0 ? {} : { images: attached.images }), ...(attached.entries.length === 0 ? {} : { attachmentFiles: attached.entries }),
+        ...(attachmentFiles() === null ? {} : { attachments: attachmentFiles()! }),
         ...(message === claim.text ? {} : { queuedText: claim.text }),
         queuedMessageId: claim.message, queueClaim: { message: claim.message, runner: claim.runner, generation: claim.generation },
         // The live reply display starts only once this message holds the turn: a refused attempt never blanks the display

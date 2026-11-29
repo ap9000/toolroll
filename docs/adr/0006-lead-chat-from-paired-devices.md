@@ -77,10 +77,13 @@ the Mac.
       (`src/companion/attachments.ts`): resumable and idempotent per device and key, quotas reserved at begin against
       the declared size, each part appended and fsynced only at the committed offset. Finish hashes the file, sniffs its
       type and checks it: photos (JPEG, PNG; ≤ 4 MiB, ≤ 8,192 px a side) must carry no Exif, XMP, IPTC, comments or
-      PNG text chunks (the phone re-encodes and strips them; the Mac refuses any that remain); text, Markdown, JSON and
-      logs (≤ 1 MiB) must be UTF-8 with no NUL and no secret; PDFs (≤ 10 MiB) must not be encrypted and their literal and
-      Flate-compressed text must hold no secret. That scan is a safeguard, not a proof: it can't read text drawn as
-      pixels or hidden by font encoding. A refused file is deleted with its upload.
+      PNG text chunks anywhere in the file — every scan is walked to the end of the image, and nothing may follow it
+      (the phone re-encodes and strips them; the Mac refuses any that remain); text, Markdown, JSON and logs (≤ 1 MiB)
+      must be UTF-8 with no NUL and no secret; PDFs (≤ 10 MiB) must not be encrypted, every non-image stream must decode
+      within the limits through filters the Mac reads (Flate, ASCIIHex, ASCII85; anything else, or a stream past the
+      limit, refuses the file), CID fonts need a ToUnicode map, and the decoded text — literal and hex strings, UTF-16,
+      ToUnicode codes, pieces joined across kerning and ligature spans — must hold no secret. That scan is a safeguard,
+      not a proof: it can't read text drawn as pixels. A refused file is deleted with its upload.
     - *Then the send names them.* `chat.send` takes `attachments: [id…]`. The request hash includes the ids in order, so
       the receipt is looked up **before** their readiness: a replay after the first send consumed them is still the same
       message. A new send's attachments must be this device's own, finished and unsent (`ready`, under 24 hours), at
@@ -88,8 +91,12 @@ the Mac.
       hash) only beside that PDF. They become the message's in the queue transaction; a race for one loses the whole send.
       Words are optional beside an attachment.
     - *Into the turn.* The queue runtime gives the turn its images (photos, then PDF pages, at most 4) and puts its
-      files' contents in DATA, framed as untrusted file contents (text files' first 32 KB; for a PDF, how many pages are
-      shown and that they are an unverified preview rendered on the iPhone), never in the operator's words. Later turns
+      files' contents in DATA, redacted with the lead's view (paths, project names, digests, people) and framed as
+      untrusted file contents (each text file's and PDF's decoded text, the first 32 KB; for a PDF, how many pages are
+      shown and that they are an unverified preview rendered on the iPhone), never in the operator's words. The lead
+      reads on with `get_attachment {file, offset}` (a deferred read tool): only a file attached to a message in the
+      turn's own thread, by its handle `<message>.<n>`, in pieces under the tool result cap, redacted like every tool
+      result. Later turns
       see only counts in the operator's words (`[attached: 2 images, 1 file]`): a filename is text anyone can shape,
       so names and contents reach the lead only inside the DATA framing. A console message that had to wait in the queue now keeps its images the same
       way (`origin = 'console'`): the queue used to drop them.
@@ -98,8 +105,10 @@ the Mac.
       device's unsent upload. Result images are re-verified from their saved record on every read.
     - *Storage and retention.* Bytes live at `<dataDir>/chat-attachments/blobs/<aa>/<sha256>` (0600 files, 0700
       folders, no links followed, hashed before use). Unsent uploads go after 24 hours or when their device stops
-      standing; a message that never ran keeps no attachments; attached ones go 30 days after their thread closed. A
-      restore retires every unsent attachment and wipes the uploads (ADR 0001).
+      standing; a message that never ran keeps no attachments; attached ones go 30 days after their thread closed.
+      Retired rows are a durable deletion queue and count against the quotas until their bytes are freed; files no row
+      names are found by a walk that carries on where the last one stopped. A console message's queued images count
+      against the account's space too. A restore retires every unsent attachment and wipes the uploads (ADR 0001).
 
 ## Considered Options
 
