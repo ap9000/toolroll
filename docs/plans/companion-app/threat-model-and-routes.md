@@ -68,17 +68,29 @@ All methods bind `workspaceId`, `deviceId`, and `recoveryGeneration` in the Nois
 Read only, Gate 1 style (`src/companion/canvas.ts` over `src/canvas-reads.ts`). Allowed only while the read handlers carry
 `canvas`; `device.hello` then lists `features: ["canvas.v1"]` (an older Mac sends none and the phone says "Update Toolroll
 on your Mac"). Device standing before and after each read, run as the account; a project the account can't see answers
-exactly like a missing one. Projects are named by an opaque id, never a path. Images come only from the capture cache in
-the Mac user's home (never the project's ignored mirror), as regular one-link files (no links, no pipes) inside their
-real folder, a real PNG/JPEG by magic bytes, at most 20 MiB; a capture index only ever names `<screen>-<appearance>.png`
-in its own folder. Pins (`.youi/requests`) are repo content: read under the same file rules, cleaned, data only.
+exactly like a missing one. Projects are named by an id that is an HMAC of the path under a key derived (HKDF) from this
+Mac's own companion host key, so a guessed path can't be checked offline. Images come only from the capture cache in the
+Mac user's home (never the project's ignored mirror). Every folder and file is opened through `src/canvas-fs.ts`: each
+folder held open (O_DIRECTORY | O_NOFOLLOW), the one lstat saw just before, and every held folder on the path proved
+unchanged — same identity and the same change time (ctime, through the held descriptor) — after every open and read, so a
+folder swapped for a link and back between two checks still shows. Files are regular one-link files, a real PNG/JPEG by
+magic bytes, at most 20 MiB; a capture index only ever names `<screen>-<appearance>.png` in its own folder. Pins
+(`.youi/requests`) are repo content: read under the same rules, cleaned, data only.
+
+Work a phone can cause is bounded whatever its streams do: at most 4 Canvas reads in flight per phone and 8 for all
+phones, a token bucket per phone (burst 120, 4 a second), refused `busy` past any of them. The out-of-date checks (git)
+run on their own worker thread, one at a time, one per project and paths at a time, at most 16 waiting, kept a minute;
+a listing waits 1.5 s at most and otherwise says unknown (`stale: null`). Thumbnails go through a pool: 2 conversions at
+once, 4 running or waiting (each holding at most one capture's bytes), 2 per phone, the same capture joining the one
+under way; a reservation lasts until its conversion ends, so asking and cancelling in a loop can't pile work up. A full
+capture is read only in the asked range; its digest is kept by capture key.
 
 | RPC Method | Params | Answer and bounds |
 |---|---|---|
 | `canvas.projects` | — | The account's projects (`id`, `name`, `hasCanvas`), at most 200. |
-| `canvas.list` | `project` | Sections (Web, App · iPhone), each screen's variants (`light`/`dark` or `desktop`/`mobile`) with capture key, time, commit, size, and stale (`null` when git can't be read). |
+| `canvas.list` | `project` | Sections (Web, App · iPhone), each screen's variants (`light`/`dark` or `desktop`/`mobile`) with capture key, time, commit, size, and stale (`null` while not known). |
 | `canvas.screen.thumb` | `project, screen, variant, key?` | One JPEG (sips, ≤720 px, ≤256 KiB) as base64 with the capture's `key` and `digest`. |
-| `canvas.screen.image` | `project, screen, variant, offset, length ≤ 262144, key?` | One piece of the full capture as base64 with `total` and the whole image's sha256 `digest`; `key` (from the listing) finds that exact capture and refuses one that changed between pieces; image reads run no git. |
+| `canvas.screen.image` | `project, screen, variant, offset, length ≤ 262144, key?` | One piece of the full capture as base64 with `total` and the whole image's sha256 `digest`; `key` (from the listing) finds that exact capture and refuses one that changed between pieces; image and pin reads run no git. |
 | `canvas.pins` | `project, screen?` | Pins with status (`open`, `filed`, `done`) and the task each became, only when the account can see that task; at most 200 and ~700 KB. |
 
 Every answer, envelope included, is checked under the 1 MiB unary limit before it leaves. No writes: no pins from the

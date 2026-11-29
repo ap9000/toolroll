@@ -2,9 +2,10 @@
  * The phone's Canvas reads (companion/canvas.ts) against a real console (createDecisionServer) and over the daemon's
  * wire: the account sees only its own projects (hidden and missing answer alike), standing is proved before and after,
  * the routes exist only with the handlers (and device.hello says `canvas.v1` only then), every answer fits the framing's
- * unary limit, and a full capture read in pieces over the wire joins back to its digest.
+ * unary limit, a full capture read in pieces over the wire joins back to its digest, project ids are keyed with this
+ * Mac's own key, and the work a phone can cause stays bounded however it asks and cancels.
  */
-import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -14,16 +15,20 @@ import type { Server } from "node:http";
 import { addApprover } from "../scope.js";
 import { createDecisionServer, phoneReadsOf } from "../serve.js";
 import { openStore, type Store } from "../store.js";
-import { CANVAS_CHUNK_BYTES, canvasProjectId, imageMime, resetCanvasCachesForTest } from "../canvas-reads.js";
+import { CANVAS_CHUNK_BYTES, canvasProjectId, CanvasReadError, imageMime, resetCanvasCachesForTest, ThumbnailPool } from "../canvas-reads.js";
+import { CanvasFreshness, stopCanvasStateWorker } from "../canvas-freshness.js";
 import { CANVAS_FEATURE, CompanionDaemonEngine, PAIRED_DEVICE_CANVAS_ROUTES, type CompanionReadHandlers, type PairedDevicePrincipal } from "./daemon.js";
-import { MAX_LOGICAL_UNARY_RESPONSE_BYTES } from "./framing.js";
-import { activatePendingDevice, revokePairedDeviceRecord, savePendingDevice } from "./store.js";
+import { canvasIdKey, CanvasLimiter, createCompanionCanvas } from "./canvas.js";
+import { FrameType, MAX_LOGICAL_UNARY_RESPONSE_BYTES } from "./framing.js";
+import { activatePendingDevice, loadOrCreateCompanionHostKeys, revokePairedDeviceRecord, savePendingDevice } from "./store.js";
 import { EngineWire, PairingPhone, PhoneSession, type PairedPhone } from "../../test/companion-phone.js";
 import { canvasWorld, png, writePin, type CanvasWorld } from "../../test/canvas-fixture.js";
 
 const T0 = new Date("2026-11-28T10:00:00.000Z");
 let store: Store, server: Server, evidenceRoot: string, mine: CanvasWorld, hidden: CanvasWorld, reads: CompanionReadHandlers, principal: PairedDevicePrincipal;
 const engines: CompanionDaemonEngine[] = [];
+
+const idOf = (repo: string): string => canvasProjectId(repo, canvasIdKey(store));
 
 async function refusal(work: () => unknown): Promise<{ code: string; message: string }> {
   try { await work(); } catch (error) { return { code: String((error as { code?: unknown }).code), message: (error as Error).message }; }
@@ -33,6 +38,7 @@ async function refusal(work: () => unknown): Promise<{ code: string; message: st
 beforeEach(() => {
   resetCanvasCachesForTest();
   store = openStore(":memory:");
+  loadOrCreateCompanionHostKeys(store.handle);
   evidenceRoot = mkdtempSync(join(tmpdir(), "so-canvas-ev-"));
   mine = canvasWorld();
   hidden = canvasWorld();
@@ -53,6 +59,7 @@ beforeEach(() => {
   expect(activatePendingDevice(store, "dev_bea", new Date())).toBe("activated");
   principal = { kind: "paired-device", deviceId: "dev_bea", accountName: "bea", workspaceId: identity.id, recoveryGeneration: identity.recoveryGeneration, requestFromThisComputer: false };
 });
+afterAll(async () => { await stopCanvasStateWorker(); });
 afterEach(async () => {
   while (engines.length > 0) engines.pop()!.handleRelayDisconnected();
   vi.unstubAllEnvs();
@@ -67,11 +74,11 @@ describe("the Canvas reads, as the phone's account", () => {
 
   test("projects: only the account's; a hidden project answers exactly like a missing one, for every read", async () => {
     const { projects } = await call("canvas.projects") as { projects: { id: string; name: string; hasCanvas: boolean }[] };
-    expect(projects.map(one => one.id)).toEqual([canvasProjectId(mine.repo)]);
+    expect(projects.map(one => one.id)).toEqual([idOf(mine.repo)]);
     expect(projects[0]!.hasCanvas).toBe(true);
     const missing = await refusal(() => call("canvas.list", { project: "p0000000000000000" }));
     expect(missing).toEqual({ code: "not_found", message: "No such project." });
-    const other = canvasProjectId(hidden.repo);
+    const other = idOf(hidden.repo);
     expect(await refusal(() => call("canvas.list", { project: other }))).toEqual(missing);
     expect(await refusal(() => call("canvas.pins", { project: other }))).toEqual(missing);
     expect(await refusal(() => call("canvas.screen.thumb", { project: other, screen: "app:ios/inbox", variant: "light" }))).toEqual(missing);
@@ -83,7 +90,9 @@ describe("the Canvas reads, as the phone's account", () => {
       devicePsk: Buffer.alloc(32, 6), recoveryGeneration: identity.recoveryGeneration, accountGeneration: store.accountOf("alex")!.generation, createdAt: new Date().toISOString() });
     expect(activatePendingDevice(store, "dev_alex", new Date())).toBe("activated");
     const both = await reads.canvas!.call({ ...alex, deviceId: "dev_alex" }, "canvas.projects", {}) as { projects: { id: string }[] };
-    expect(both.projects.map(one => one.id).sort()).toEqual([canvasProjectId(mine.repo), other].sort());
+    expect(both.projects.map(one => one.id).sort()).toEqual([idOf(mine.repo), other].sort());
+    // Keyed with this Mac's own host key: not a hash of the path anyone could work out from a guessed path.
+    expect(other).not.toBe(`p${createHash("sha256").update(hidden.repo).digest("hex").slice(0, 16)}`);
   });
 
   test("the listing, a thumbnail that is a real image, and pins naming only a task the account can see", async () => {
@@ -93,7 +102,7 @@ describe("the Canvas reads, as the phone's account", () => {
     store.placeTask(store.refFor("built-in", "t-hidden", "ours").id, hidden.repo);
     writePin(mine.repo, "r-0000000001", { body: "Bigger tap target", surface: "ios", route: "app:ios/settings", state: "light", linkedTaskId: "t-mine" });
     writePin(mine.repo, "r-0000000002", { body: "Leaks a task name?", route: "/work", linkedTaskId: "t-hidden" });
-    const project = canvasProjectId(mine.repo);
+    const project = idOf(mine.repo);
     const listing = await call("canvas.list", { project }) as { sections: { id: string; screens: { id: string; pins: number }[] }[] };
     expect(listing.sections.map(one => one.id)).toEqual(["web", "ios"]);
     expect(listing.sections[1]!.screens.find(one => one.id === "app:ios/settings")!.pins).toBe(1);
@@ -105,7 +114,7 @@ describe("the Canvas reads, as the phone's account", () => {
   });
 
   test("a phone that is removed gets nothing more; an unknown Canvas read is refused", async () => {
-    const project = canvasProjectId(mine.repo);
+    const project = idOf(mine.repo);
     expect(await refusal(() => call("canvas.nope", { project }))).toMatchObject({ code: "invalid_params" });
     revokePairedDeviceRecord(store.handle, "dev_bea", new Date());
     expect(await refusal(() => call("canvas.list", { project }))).toEqual({ code: "standing_revoked", message: "This iPhone is no longer paired." });
@@ -113,7 +122,7 @@ describe("the Canvas reads, as the phone's account", () => {
 
   test("the largest piece of an image, envelope included, fits the unary limit; a larger piece is refused", async () => {
     writeFileSync(join(mine.cache, "app", "ios", "s-aaaaaaaaaaaa", "inbox-light.png"), png(400, 400, [0, 0, 0], true));
-    const project = canvasProjectId(mine.repo);
+    const project = idOf(mine.repo);
     const piece = await call("canvas.screen.image", { project, screen: "app:ios/inbox", variant: "light", offset: 0, length: CANVAS_CHUNK_BYTES }) as { length: number; total: number };
     expect(piece.length).toBe(CANVAS_CHUNK_BYTES);
     expect(Buffer.byteLength(JSON.stringify({ ok: true, result: piece }))).toBeLessThan(MAX_LOGICAL_UNARY_RESPONSE_BYTES);
@@ -121,26 +130,26 @@ describe("the Canvas reads, as the phone's account", () => {
   });
 });
 
-describe("over the daemon's wire", () => {
-  async function phoneFor(handlers: CompanionReadHandlers): Promise<{ s: PhoneSession; hello: Record<string, unknown> }> {
-    const engine = new CompanionDaemonEngine({ store, handlers, paths: () => [{ kind: "direct", url: "ws://192.168.1.20:4199/v1/direct" }] });
-    engines.push(engine);
-    const started = engine.startPairing("bea", "bea:session-1", store.accountOf("bea")!.generation);
-    if (!started.ok) throw new Error(started.error);
-    const pairing = await PairingPhone.scan(started.qr, EngineWire.open(engine, "pair", started.qr.pairSessionId));
-    await pairing.ready("Test iPhone");
-    expect((await engine.confirmPairing(started.qr.pairSessionId, "bea:session-1")).ok).toBe(true);
-    const outcome = await pairing.answer(1);
-    if (outcome === null || !outcome.ok) throw new Error("no outcome");
-    const paired: PairedPhone = pairing.paired(outcome.result);
-    await pairing.done(paired.deviceId);
-    await pairing.answer(3);
-    const s = await PhoneSession.connect(paired, EngineWire.open(engine, "device", paired.deviceId));
-    const hello = await s.call("device.hello");
-    if (!hello.ok) throw new Error(hello.code);
-    return { s, hello: hello.result as Record<string, unknown> };
-  }
+async function phoneFor(handlers: CompanionReadHandlers): Promise<{ s: PhoneSession; hello: Record<string, unknown> }> {
+  const engine = new CompanionDaemonEngine({ store, handlers, paths: () => [{ kind: "direct", url: "ws://192.168.1.20:4199/v1/direct" }] });
+  engines.push(engine);
+  const started = engine.startPairing("bea", "bea:session-1", store.accountOf("bea")!.generation);
+  if (!started.ok) throw new Error(started.error);
+  const pairing = await PairingPhone.scan(started.qr, EngineWire.open(engine, "pair", started.qr.pairSessionId));
+  await pairing.ready("Test iPhone");
+  expect((await engine.confirmPairing(started.qr.pairSessionId, "bea:session-1")).ok).toBe(true);
+  const outcome = await pairing.answer(1);
+  if (outcome === null || !outcome.ok) throw new Error("no outcome");
+  const paired: PairedPhone = pairing.paired(outcome.result);
+  await pairing.done(paired.deviceId);
+  await pairing.answer(3);
+  const s = await PhoneSession.connect(paired, EngineWire.open(engine, "device", paired.deviceId));
+  const hello = await s.call("device.hello");
+  if (!hello.ok) throw new Error(hello.code);
+  return { s, hello: hello.result as Record<string, unknown> };
+}
 
+describe("over the daemon's wire", () => {
   test("without the Canvas handlers the routes are refused and hello names no feature", async () => {
     const { canvas: _canvas, ...plain } = reads;
     const { s, hello } = await phoneFor(plain);
@@ -152,7 +161,7 @@ describe("over the daemon's wire", () => {
     writeFileSync(join(mine.cache, "app", "ios", "s-aaaaaaaaaaaa", "inbox-dark.png"), png(500, 520, [0, 0, 0], true));
     const { s, hello } = await phoneFor(reads);
     expect(hello["features"]).toEqual([CANVAS_FEATURE]);
-    const project = canvasProjectId(mine.repo);
+    const project = idOf(mine.repo);
     const list = await s.call("canvas.list", { project });
     expect(list.ok).toBe(true);
     const parts: Buffer[] = [];
@@ -170,6 +179,61 @@ describe("over the daemon's wire", () => {
     expect(parts.length).toBeGreaterThan(1);
     expect(createHash("sha256").update(Buffer.concat(parts)).digest("hex")).toBe(digest);
     // A hidden project over the wire: the same not_found as a missing one.
-    expect(await s.call("canvas.list", { project: canvasProjectId(hidden.repo) })).toEqual({ ok: false, code: "not_found" });
+    expect(await s.call("canvas.list", { project: idOf(hidden.repo) })).toEqual({ ok: false, code: "not_found" });
+  });
+});
+
+describe("the work a phone can cause is bounded", () => {
+  test("reads in flight per phone and in all, and a token bucket per phone", () => {
+    let now = 0;
+    const limiter = new CanvasLimiter({ perDevice: 2, global: 3, burst: 4, perSecond: 1 }, () => now);
+    const a1 = limiter.enter("a"), a2 = limiter.enter("a");
+    expect(() => limiter.enter("a")).toThrow(CanvasReadError);
+    const b1 = limiter.enter("b");
+    expect(() => limiter.enter("c")).toThrow(/busy/);
+    a1(); a1();
+    expect(limiter.running).toBe(2);
+    a2(); b1();
+    // a has spent 2 of its 4 tokens (refusals spend none): two more, then it waits for the bucket.
+    limiter.enter("a")(); limiter.enter("a")();
+    expect(() => limiter.enter("a")).toThrow(/busy/);
+    now += 1_000;
+    limiter.enter("a")();
+    expect(limiter.running).toBe(0);
+  });
+
+  test("asking for thumbnails and cancelling in a loop over the wire never runs more than the limits", async () => {
+    rmSync(join(mine.repo, ".youi", "screens", "screens.json"));
+    for (let n = 0; n < 8; n++) writeFileSync(join(mine.webDir, `page-${n}-desktop.png`), png(6, 6, [n * 20, 0, 0]));
+    const pool = new ThumbnailPool({ maxRunning: 2, maxPending: 4, perOwner: 2 });
+    let running = 0, most = 0, made = 0;
+    const finishes: (() => void)[] = [];
+    const canvas = createCompanionCanvas({
+      runtime: { store, visible: () => true, managedRepos: () => [mine.repo], familyOf: () => null, clock: () => new Date() },
+      reads: {
+        home: () => mine.home, thumbnails: pool, freshness: new CanvasFreshness({ compute: async () => null }),
+        thumbnail: bytes => { running += 1; made += 1; most = Math.max(most, running); return new Promise(resolve => finishes.push(() => { running -= 1; resolve({ bytes, mime: "image/png" }); })); },
+      },
+    });
+    const { canvas: _canvas, ...plain } = reads;
+    const { s } = await phoneFor({ ...plain, canvas });
+    const project = idOf(mine.repo);
+    const opened: Promise<number>[] = [];
+    for (let round = 0; round < 5; round++) {
+      for (let n = 0; n < 8; n++) {
+        const streamId = (s as unknown as { nextStream: number }).nextStream;
+        // Not awaited: a thumbnail being made holds its request open.
+        opened.push(s.open("canvas.screen.thumb", { project, screen: `web:page-${n}`, variant: "desktop" }));
+        await s.sendFrame({ type: FrameType.CANCEL, streamId, seq: 0, payload: Buffer.alloc(0) });
+        expect(running).toBeLessThanOrEqual(2);
+        expect(pool.pending).toBeLessThanOrEqual(2);
+      }
+    }
+    expect(most).toBeLessThanOrEqual(2);
+    // Everything asked for ends once the conversions under way end; nothing piled up behind the cancels.
+    while (finishes.length > 0) { finishes.shift()!(); await new Promise(resolve => setImmediate(resolve)); }
+    await Promise.all(opened);
+    expect(pool.pending).toBe(0);
+    expect(made).toBeLessThanOrEqual(8);
   });
 });
