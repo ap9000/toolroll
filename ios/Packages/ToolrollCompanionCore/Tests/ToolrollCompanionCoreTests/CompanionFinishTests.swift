@@ -246,15 +246,16 @@ func finishWords() {
     #expect(ApprovalCopy.confirmation(.accepted(TaskAcceptResponse(ok: true, accepted: true, published: true), usedPasskey: true)) == "Accepted · opening the pull request")
 }
 
-@Test("the task page's finishing offer follows the console: Merge (anyway), Accept and open pull request, Land, Undo, a kept commit")
+@Test("the task page's finishing offer: Merge on your Mac, Accept and open pull request, Land, Undo, a kept commit")
 func finishOffers() {
     let ready = StepFinish(step: "merge", canAct: true, run: 9, pr: 42, state: "ready", label: "Ready to merge", detail: "CI passed on GitHub.", canMerge: true)
+    // Merge from the phone is off: the step points to the Mac, never a passkey button.
     #expect(FinishOffer.from(ready, task: "t-1", review: nil)
-            == .act(label: "Merge PR #42", request: .ship(task: "t-1", runId: 9, anyway: false), title: "PR #42 · Ready to merge", detail: "CI passed on GitHub."))
+            == .handoff(title: "PR #42 · Ready to merge", detail: "CI passed on GitHub. Merge it on your Mac.", command: nil))
     let waiting = StepFinish(step: "merge", canAct: true, run: 9, pr: 42, state: "waiting", label: "Waiting for full checks", detail: "CI passed.", canMerge: true,
                              anyway: "Built with Quick checks.")
     #expect(FinishOffer.from(waiting, task: "t-1", review: nil)
-            == .act(label: "Merge PR #42 anyway", request: .ship(task: "t-1", runId: 9, anyway: true), title: "PR #42 · Waiting for full checks", detail: "Built with Quick checks."))
+            == .handoff(title: "PR #42 · Waiting for full checks", detail: "Built with Quick checks. Merge it on your Mac.", command: nil))
     let viewer = StepFinish(step: "merge", canAct: false, run: 9, pr: 42, state: "ready", label: "Ready to merge", detail: "CI passed on GitHub.", canMerge: false)
     #expect(FinishOffer.from(viewer, task: "t-1", review: nil) == .status(title: "PR #42 · Ready to merge", detail: "CI passed on GitHub."))
 

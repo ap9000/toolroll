@@ -143,10 +143,12 @@ public enum FinishOffer: Equatable, Sendable {
                         title: accepted ? "No pull request yet" : "Ready for a pull request", detail: finish.target.map { "Opens on \($0)." })
         case "merge":
             let title = finish.pr.map { "PR #\($0) · \(finish.label ?? "Pull request")" } ?? (finish.label ?? "Pull request")
-            if finish.canMerge == true, let run = finish.run, let pr = finish.pr {
-                let anyway = finish.anyway != nil
-                return .act(label: anyway ? "Merge PR #\(pr) anyway" : "Merge PR #\(pr)", request: .ship(task: task, runId: run, anyway: anyway),
-                            title: title, detail: finish.anyway ?? finish.detail)
+            // Merging from the phone is off for now (owner decision, 2026-11-29: GitHub can't condition a merge on its base,
+            // so the base the passkey signs can't be guaranteed). The merge step points to the Mac; the passkey path
+            // (FinishRequest.ship, PreparedFinish, runPrepared) stays for later and the Mac refuses it.
+            if finish.canMerge == true {
+                let why = finish.anyway ?? finish.detail
+                return .handoff(title: title, detail: [why, "Merge it on your Mac."].compactMap { $0 }.joined(separator: " "), command: nil)
             }
             return .status(title: title, detail: finish.detail)
         case "land":
