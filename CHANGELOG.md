@@ -4,6 +4,30 @@ Each release opens with one line on its theme, then **New**, **Changed**, **Fixe
 the ones it has). Each item is at most two lines and says where to find it. Notes for maintainers (CI, the release
 tooling) go on the GitHub release, not here. Entries before 0.9.104 use the older format.
 
+## 0.9.132 — 2026-11-29
+
+Do more from your iPhone: attachments with the lead, new tasks, real diff review, widgets and Siri; pages load faster
+on a phone, and Toolroll keeps itself running through release checks and deploys.
+
+### New
+- iPhone Lead tab: attach photos, files and PDFs (the lead sees PDF pages as images); open the lead's images full
+  screen. Photo location and other metadata are stripped; files are checked for secrets on your Mac.
+- iPhone: file a new task, or start one from a GitHub issue or pull request. Nothing is built until you approve its plan.
+- iPhone diffs: syntax colours, word-level changes, a file list, and line comments you send back as one revise.
+- iPhone widgets, Lock Screen and Dynamic Island: what needs you and what's running. Siri and Shortcuts: "What needs
+  me?", "Ask the lead" (a draft you still send yourself). Titles stay off the Lock Screen unless you turn them on.
+
+### Changed
+- Console pages are smaller and compressed, and the Flows canvas loads only when opened; the Result tab loads each
+  file's diff when you open it (2.1 MB → under 400 KB). Settings changes in place.
+- While a release check runs on this Mac, other builds wait their turn, so the check isn't slowed into failure.
+- A deploy waits for chat answers to finish, and for a slow but healthy restart, instead of stopping.
+- A release whose command was interrupted is picked up again by your console when that's safe.
+
+### Fixed
+- A deploy no longer stops with "console does not answer" when only this Mac's Tailscale name lookup dropped.
+- A builder that restarts tells you once it's back ("restarted automatically"), not before.
+
 ## 0.9.131 — 2026-11-29
 
 Toolroll keeps itself running: builders and releases recover on their own, and every console page answers in tens of
