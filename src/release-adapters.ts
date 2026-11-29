@@ -1059,7 +1059,7 @@ export async function readCheckRuns(run: Exec, gh: string, repo: string, sha: st
   // Which workflow each check suite is a run of (GitHub's workflow-run API): a newer run of a workflow supersedes its
   // older runs on this commit (release.ts prChecksVerdict).
   const flows = await must(run(gh, ["api", "--hostname", "github.com", "--paginate", `repos/${repo}/actions/runs?head_sha=${sha}&per_page=100`,
-    "--jq", ".workflow_runs[] | {suite: .check_suite_id, workflow: .workflow_id, path: .path, head: .head_sha, event: .event, branch: .head_branch, bases: [(.pull_requests // [])[] | .base.ref], prs: [(.pull_requests // [])[] | {number, repo: .base.repo.url}]}"], { cwd: "/", env: ciEnv() }), "gh api actions/runs");
+    "--jq", ".workflow_runs[] | {suite: .check_suite_id, workflow: .workflow_id, path: .path, head: .head_sha, event: .event, branch: .head_branch, from: .head_repository.full_name, bases: [(.pull_requests // [])[] | .base.ref], prs: [(.pull_requests // [])[] | {number, repo: .base.repo.url}]}"], { cwd: "/", env: ciEnv() }), "gh api actions/runs");
   // A pull request's base can be edited after its runs: a run counts only if no pull request it belongs to ever had its
   // base changed (GitHub's timeline), so a run made against another base can't later read as a run into main.
   const retargeted = new Map<number, boolean>();
@@ -1075,17 +1075,22 @@ export async function readCheckRuns(run: Exec, gh: string, repo: string, sha: st
     return changed;
   };
   // GitHub empties a pull_request run's `pull_requests` once its pull request is merged and the branch deleted (the main
-  // road reads its release commit's pull request after the merge). Such a run is bound through the pull requests GitHub
-  // lists for this commit instead: every one whose head was exactly this commit on the run's branch, all of them this
-  // repository's own (a fork's pull request from a branch of the same name refuses the run). Their bases and timelines
-  // then decide as they do for a run that still lists them, with every candidate counted, never fewer.
-  let commitPulls: Promise<Record<string, unknown>[]> | null = null;
-  const pullsOfBranch = async (branch: unknown): Promise<Record<string, unknown>[]> => {
-    commitPulls ??= must(run(gh, ["api", "--hostname", "github.com", "--paginate", `repos/${repo}/commits/${sha}/pulls?per_page=100`,
-      "--jq", ".[] | {number, base: .base.ref, repo: .base.repo.url, head: .head.sha, ref: .head.ref, from: .head.repo.full_name}"], { cwd: "/", env: ciEnv() }), "gh api commits/pulls")
-      .then(text => text.split("\n").filter(Boolean).map(line => object(JSON.parse(line))));
-    const pulls = (await commitPulls).filter(pr => pr["head"] === sha && typeof branch === "string" && branch !== "" && pr["ref"] === branch);
-    return pulls.every(pr => pr["from"] === repo) ? pulls : [];
+  // road reads its release commit's pull request after the merge). Such a run, from a branch of this repository itself
+  // (the run's own head repository), is bound through EVERY pull request ever opened from that branch, whatever its state
+  // or head now (GitHub never deletes a pull request, and a branch's name may be reused): the run belongs to one of them,
+  // so all of them must be into main and never retargeted, which the checks below then require as for a run that still
+  // lists its own. A commit-to-pull-request lookup wouldn't do: it can name a merged pull request into main for a run
+  // that a later pull request from a reused branch made against another base.
+  const owner = repo.split("/")[0]!;
+  const branchPulls = new Map<string, Promise<Record<string, unknown>[]>>();
+  const pullsOfBranch = async (branch: unknown, from: unknown): Promise<Record<string, unknown>[]> => {
+    if (from !== repo || typeof branch !== "string" || !/^[A-Za-z0-9._/-]+$/.test(branch) || branch.includes("..")) return [];
+    if (!branchPulls.has(branch)) branchPulls.set(branch, must(run(gh, ["api", "--hostname", "github.com", "--paginate", `repos/${repo}/pulls?state=all&head=${owner}:${encodeURIComponent(branch)}&per_page=100`,
+      "--jq", ".[] | {number, base: .base.ref, repo: .base.repo.url, label: .head.label}"], { cwd: "/", env: ciEnv() }), "gh api pulls")
+      .then(text => text.split("\n").filter(Boolean).map(line => object(JSON.parse(line)))));
+    const pulls = await branchPulls.get(branch)!;
+    // GitHub's head filter is exact; anything it answers for another head refuses the run rather than be read past.
+    return pulls.every(pr => pr["label"] === `${owner}:${branch}`) ? pulls : [];
   };
   const workflowOf = new Map<number, number>();
   // Each suite's workflow file: a required check counts only from the workflow that defines it (release.ts).
@@ -1094,7 +1099,7 @@ export async function readCheckRuns(run: Exec, gh: string, repo: string, sha: st
     const one = object(JSON.parse(line));
     if (!Number.isSafeInteger(one["suite"]) || !Number.isSafeInteger(one["workflow"]) || one["head"] !== sha || typeof one["path"] !== "string" || one["path"] === "") throw new Error("GitHub answered a workflow run this can't read");
     if (one["event"] === "pull_request" && Array.isArray(one["prs"]) && one["prs"].length === 0 && Array.isArray(one["bases"]) && one["bases"].length === 0) {
-      const pulls = await pullsOfBranch(one["branch"]);
+      const pulls = await pullsOfBranch(one["branch"], one["from"]);
       one["bases"] = pulls.map(pr => pr["base"]);
       one["prs"] = pulls.map(pr => ({ number: pr["number"], repo: pr["repo"] }));
     }
