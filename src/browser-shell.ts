@@ -1,81 +1,104 @@
 /** The browser bundle is a presentation client. Only the assets a build's manifest names are readable here (and the
  * fixed notices); authenticated data stays in the existing page handlers. No request supplies a file path. */
 import { createHash } from 'node:crypto';
-import { copyFileSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, copyFileSync, fstatSync, lstatSync, lutimesSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync, type Stats } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { brotliDecompressSync, gunzipSync } from 'node:zlib';
 import { type BrowserWorkspace } from './browser-workspace.js';
 import { html, jsonScript, replaceMarkup, scriptElement, type Html } from './html.js';
-import { acceptedEncodings } from './style-asset.js';
+import { acceptedEncodings, identityAccepted } from './style-asset.js';
 
 /** The bundles a build makes (scripts/browser-build.mjs): the workspace, and Live mode's own small one. */
 export type BrowserAssetName = 'workspace.js' | 'workspace.css' | 'terminal.js' | 'terminal.css';
 const ASSET_NAMES: readonly BrowserAssetName[] = ['workspace.js', 'workspace.css', 'terminal.js', 'terminal.css'];
 const TYPES = { js: 'text/javascript; charset=utf-8', css: 'text/css; charset=utf-8' } as const;
-/** A build's file for one bundle: its name, the first 16 hex of its SHA-256, its kind. */
-const HASHED = /^(workspace|terminal)\.([0-9a-f]{16})\.(js|css)$/;
+/** A build's file for one bundle: its name, the full SHA-256 of its exact bytes, its kind. The name is the proof: a
+ * file is served under it only when its bytes (decoded, for a compressed copy) hash to it. */
+const HASHED = /^(workspace|terminal)\.([0-9a-f]{64})\.(js|css)$/;
 const NOTICES = 'THIRD_PARTY_NOTICES.txt';
 /** Builds whose assets stay readable after an upgrade, this one included, so a tab opened before it still loads. */
 export const RETAINED_BUILDS = 4;
 const MAX_ASSET_BYTES = 32 * 1024 * 1024;
 const MAX_MANIFEST_BYTES = 64 * 1024;
 const DAY_MS = 86_400_000;
+/** This user, who alone may own the kept builds; null where there is no such owner to prove (Windows: nothing kept). */
+const OWNER = typeof process.getuid === 'function' ? process.getuid() : null;
+const NOFOLLOW = constants.O_NOFOLLOW ?? 0;
 
-type Variant = { sha256: string; bytes: number };
 type Encoding = 'br' | 'gzip';
-/** One bundle of one build: where its files are, and the exact bytes each must have. */
-type Entry = { dir: string; file: string; type: string; identity: Variant; br: Variant | null; gzip: Variant | null };
+/** One bundle of one build: where its file is, the digest its name carries, and the compressed copies beside it.
+ * `kept`: a retained build's, whose folder and files must be plain and this user's own at every read. */
+type Entry = { dir: string; file: string; digest: string; type: string; encodings: readonly Encoding[]; kept: boolean };
 type Manifest = { raw: Buffer; entries: Map<BrowserAssetName, Entry> };
 /** The earlier builds one server still serves, by address (retainBrowserAssets). */
 export type RetainedBrowserAssets = ReadonlyMap<string, Entry>;
 
-const variantOf = (value: unknown): Variant | null => {
-  if (value === null || typeof value !== 'object') return null;
-  const { sha256, bytes } = value as Record<string, unknown>;
-  return typeof sha256 === 'string' && /^[0-9a-f]{64}$/.test(sha256) && typeof bytes === 'number' && Number.isInteger(bytes) && bytes > 0 && bytes <= MAX_ASSET_BYTES
-    ? { sha256, bytes } : null;
-};
-/** A build's manifest, read strictly: a file name must be its bundle's own name and the hash of its exact bytes. */
-function readManifest(dir: string): Manifest | null {
+const sha256 = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
+/** A plain folder (never a link) this user owns that nobody else may open. */
+function privateFolder(path: string): Stats | null {
   try {
-    const path = join(dir, 'manifest.json');
     const stat = lstatSync(path);
-    if (!stat.isFile() || stat.size > MAX_MANIFEST_BYTES) return null;
-    const raw = readFileSync(path);
+    return stat.isDirectory() && stat.uid === OWNER && (stat.mode & 0o077) === 0 ? stat : null;
+  } catch { return null; }
+}
+/** A regular file's bytes, opened without following a link and bounded; `owned`: only when this user owns it. */
+function readPlain(path: string, max: number, owned: boolean): Buffer | null {
+  let fd: number | null = null;
+  try {
+    fd = openSync(path, constants.O_RDONLY | NOFOLLOW);
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.size > max || (owned && stat.uid !== OWNER)) return null;
+    const body = readFileSync(fd);
+    return body.length <= max ? body : null;
+  } catch { return null; } finally { if (fd !== null) closeSync(fd); }
+}
+
+/** A build's manifest, read strictly. It only says which files exist: a file's name, never the manifest, says what its
+ * bytes must be, so a manifest someone else wrote can name nothing but files that prove themselves. */
+function readManifest(dir: string, kept: boolean): Manifest | null {
+  try {
+    const raw = readPlain(join(dir, 'manifest.json'), MAX_MANIFEST_BYTES, kept);
+    if (raw === null) return null;
     const parsed = JSON.parse(raw.toString('utf8')) as { schemaVersion?: unknown; assets?: unknown };
     if (parsed.schemaVersion !== 1 || parsed.assets === null || typeof parsed.assets !== 'object') return null;
     const entries = new Map<BrowserAssetName, Entry>();
     for (const name of ASSET_NAMES) {
       const one = (parsed.assets as Record<string, unknown>)[name];
       if (one === null || typeof one !== 'object') continue;
-      const { file, sha256, bytes, br, gzip } = one as Record<string, unknown>;
-      const identity = variantOf({ sha256, bytes });
+      const { file, br, gzip } = one as Record<string, unknown>;
       const match = typeof file === 'string' ? HASHED.exec(file) : null;
-      if (identity === null || match === null || `${match[1]}.${match[3]}` !== name || match[2] !== identity.sha256.slice(0, 16)) continue;
-      entries.set(name, { dir, file: file as string, type: TYPES[match[3] as keyof typeof TYPES], identity, br: variantOf(br), gzip: variantOf(gzip) });
+      if (match === null || `${match[1]}.${match[3]}` !== name) continue;
+      const encodings = (['br', 'gzip'] as const).filter(encoding => ({ br, gzip })[encoding] !== null && typeof ({ br, gzip })[encoding] === 'object');
+      entries.set(name, { dir, file: file as string, digest: match[2]!, type: TYPES[match[3] as keyof typeof TYPES], encodings, kept });
     }
     return { raw, entries };
   } catch { return null; }
 }
 
-/** One file's bytes, only when they are exactly what the manifest says (a regular file, never a link). */
-const bodies = new Map<string, Buffer>();
-function verified(dir: string, file: string, variant: Variant): Buffer | null {
-  const path = join(dir, file);
-  const held = bodies.get(path);
+/** One encoding of one bundle, only when it proves itself: its bytes (decoded, with a bound, for brotli or gzip) hash to
+ * the digest the name carries. Its validator is the digest of the bytes actually sent. Held by folder, file, digest
+ * and encoding, so a held copy is only ever one that proved this name. */
+const bodies = new Map<string, { bytes: Buffer; etag: string }>();
+function proven(entry: Entry, encoding: Encoding | 'identity'): { bytes: Buffer; etag: string } | null {
+  // A kept build's folder must still be a plain folder of this user's at the moment of use.
+  if (entry.kept && privateFolder(entry.dir) === null) return null;
+  const file = encoding === 'identity' ? entry.file : `${entry.file}.${encoding === 'br' ? 'br' : 'gz'}`;
+  const key = [entry.dir, file, entry.digest, encoding].join('\u0000');
+  const held = bodies.get(key);
   if (held !== undefined) return held;
+  const bytes = readPlain(join(entry.dir, file), MAX_ASSET_BYTES, entry.kept);
+  if (bytes === null) return null;
+  let decoded: Buffer;
   try {
-    const stat = lstatSync(path);
-    if (!stat.isFile() || stat.size !== variant.bytes) return null;
-    const body = readFileSync(path);
-    if (body.length !== variant.bytes || createHash('sha256').update(body).digest('hex') !== variant.sha256) return null;
-    bodies.set(path, body);
-    return body;
+    decoded = encoding === 'identity' ? bytes : encoding === 'br' ? brotliDecompressSync(bytes, { maxOutputLength: MAX_ASSET_BYTES }) : gunzipSync(bytes, { maxOutputLength: MAX_ASSET_BYTES });
   } catch { return null; }
+  if (sha256(decoded) !== entry.digest) return null;
+  const sent = { bytes, etag: `"${(encoding === 'identity' ? entry.digest : sha256(bytes)).slice(0, 32)}"` };
+  bodies.set(key, sent);
+  return sent;
 }
-const fileOf = (entry: Entry, encoding: Encoding | 'identity') => encoding === 'identity' ? entry.file : `${entry.file}.${encoding === 'br' ? 'br' : 'gz'}`;
-const variantFor = (entry: Entry, encoding: Encoding | 'identity') => encoding === 'identity' ? entry.identity : entry[encoding];
 
 /** This build: the compiled installation first; the second location supports source-based development and tests
  * after the browser build. Every bundle must be there, whole, for the workspace to be offered. */
@@ -86,9 +109,9 @@ function currentBuild(): Manifest | null {
   // From the module's own path (a string: a page environment's URL class is not node's).
   const here = dirname(fileURLToPath(import.meta.url));
   for (const dir of [join(here, 'browser'), join(here, '..', 'dist', 'browser')]) {
-    const manifest = readManifest(dir);
+    const manifest = readManifest(dir, false);
     if (manifest === null || manifest.entries.size !== ASSET_NAMES.length) continue;
-    if (![...manifest.entries.values()].every(entry => verified(dir, entry.file, entry.identity) !== null)) continue;
+    if (![...manifest.entries.values()].every(entry => proven(entry, 'identity') !== null)) continue;
     try { notices = readFileSync(join(dir, NOTICES)); } catch { continue; }
     current = manifest;
     return current;
@@ -109,84 +132,122 @@ export function browserAssetPath(name: BrowserAssetName): string {
 /**
  * Keep this build's assets beside the database, and serve the earlier builds kept there (the newest RETAINED_BUILDS,
  * this one included): a tab opened before an upgrade or a restart still loads the bundle it names. Each staged
- * runtime has its own dist, so the files have to outlive it somewhere the next one can read. Only files a kept
- * manifest names are served, and only while their bytes hash to what it says. Best effort: this build is served
- * whatever happens here.
+ * runtime has its own dist, so the files have to outlive it somewhere the next one can read.
+ *
+ * Confined: the folder must be a plain folder of this user's that nobody else may open, and before every step it is
+ * proven to still be the very folder opened at the start (its device and inode), so a link or a swapped folder is never
+ * written, touched or emptied through. Each kept build's folder must be the same kind of folder, named by its manifest's
+ * hash. Anything else stops the whole pass: nothing earlier is served, and this build is served from its own dist as
+ * ever. What a kept build serves proves itself by its name at every read (`proven`).
  */
 export function retainBrowserAssets(cacheDir: string): RetainedBrowserAssets {
-  const retained = new Map<string, Entry>();
   const build = currentBuild();
-  if (build === null) return retained;
+  if (build === null || OWNER === null) return new Map();
+  let fd: number | null = null;
   try {
     mkdirSync(cacheDir, { recursive: true, mode: 0o700 });
-    // Only a real folder (never a link to one): nothing outside it is ever written or removed.
-    if (!isFolder(cacheDir)) return retained;
-    const id = createHash('sha256').update(build.raw).digest('hex').slice(0, 16);
+    fd = openSync(cacheDir, constants.O_RDONLY | constants.O_DIRECTORY | NOFOLLOW);
+    const root = fstatSync(fd);
+    if (!root.isDirectory() || root.uid !== OWNER || (root.mode & 0o077) !== 0) return new Map();
+    /** The folder is still the one opened above, a plain private folder, right before each step; anything else stops. */
+    const steady = (): void => {
+      const now = privateFolder(cacheDir);
+      if (now === null || now.dev !== root.dev || now.ino !== root.ino) throw new Error('The kept-assets folder moved.');
+    };
+    const id = sha256(build.raw).slice(0, 16);
     const home = join(cacheDir, id);
-    if (!isFolder(home)) {
+    steady();
+    if (lstatSync(home, { throwIfNoEntry: false }) === undefined) {
+      steady();
       const incoming = mkdtempSync(join(cacheDir, '.incoming-'));
+      if (privateFolder(incoming) === null) throw new Error('The incoming folder is not private.');
       try {
-        for (const entry of build.entries.values())
-          for (const encoding of ['identity', 'br', 'gzip'] as const) if (variantFor(entry, encoding) !== null) copyFileSync(join(entry.dir, fileOf(entry, encoding)), join(incoming, fileOf(entry, encoding)));
-        writeFileSync(join(incoming, 'manifest.json'), build.raw);
+        for (const entry of build.entries.values()) {
+          for (const file of [entry.file, ...entry.encodings.map(encoding => `${entry.file}.${encoding === 'br' ? 'br' : 'gz'}`)]) {
+            steady();
+            copyFileSync(join(entry.dir, file), join(incoming, file), constants.COPYFILE_EXCL);
+          }
+        }
+        steady();
+        writeFileSync(join(incoming, 'manifest.json'), build.raw, { flag: 'wx', mode: 0o600 });
+        steady();
         renameSync(incoming, home);
-      } catch { rmSync(incoming, { recursive: true, force: true }); }
+      } catch (error) {
+        // Another start may have published the same build first; only that, proven below, lets the pass go on.
+        try { steady(); if (privateFolder(incoming) !== null) rmSync(incoming, { recursive: true, force: true }); } catch { /* left for a later pass */ }
+        if (privateFolder(home) === null) throw error;
+      }
     }
+    // A link or anything but a private folder where this build belongs: stop before touching it.
+    steady();
+    if (privateFolder(home) === null) return new Map();
     const now = new Date();
-    utimesSync(home, now, now);
+    lutimesSync(home, now, now);
+    steady();
     const builds = readdirSync(cacheDir).flatMap(name => {
       if (!/^[0-9a-f]{16}$/.test(name)) return [];
-      try { const stat = lstatSync(join(cacheDir, name)); return stat.isDirectory() ? [{ name, at: stat.mtimeMs }] : []; } catch { return []; }
+      const stat = privateFolder(join(cacheDir, name));
+      return stat === null ? [] : [{ name, at: stat.mtimeMs }];
     }).sort((a, b) => b.at - a.at || a.name.localeCompare(b.name));
     const keep = [id, ...builds.map(one => one.name).filter(name => name !== id)].slice(0, RETAINED_BUILDS);
-    for (const one of builds) if (!keep.includes(one.name)) rmSync(join(cacheDir, one.name), { recursive: true, force: true });
+    for (const one of builds) {
+      if (keep.includes(one.name)) continue;
+      steady();
+      if (privateFolder(join(cacheDir, one.name)) !== null) rmSync(join(cacheDir, one.name), { recursive: true, force: true });
+    }
     // A start that stopped while copying leaves its folder; it goes a day later (another start may be copying now).
+    steady();
     for (const name of readdirSync(cacheDir)) {
       if (!name.startsWith('.incoming-')) continue;
-      try { if (lstatSync(join(cacheDir, name)).mtimeMs < now.getTime() - DAY_MS) rmSync(join(cacheDir, name), { recursive: true, force: true }); } catch { /* gone already */ }
+      steady();
+      const stat = privateFolder(join(cacheDir, name));
+      if (stat !== null && stat.mtimeMs < now.getTime() - DAY_MS) rmSync(join(cacheDir, name), { recursive: true, force: true });
     }
+    const retained = new Map<string, Entry>();
     for (const name of keep.slice(1)) {
-      const kept = readManifest(join(cacheDir, name));
+      steady();
+      const kept = privateFolder(join(cacheDir, name)) === null ? null : readManifest(join(cacheDir, name), true);
       // A kept build's folder is named by its manifest's hash: one that no longer matches is not that build.
-      if (kept === null || createHash('sha256').update(kept.raw).digest('hex').slice(0, 16) !== name) continue;
+      if (kept === null || sha256(kept.raw).slice(0, 16) !== name) continue;
       for (const entry of kept.entries.values()) {
         const path = `/assets/${entry.file}`;
         if (!retained.has(path)) retained.set(path, entry);
       }
     }
-  } catch { /* the earlier builds stay unavailable; this one is served as ever */ }
-  return retained;
+    return retained;
+  } catch {
+    // The earlier builds stay unavailable; this one is served as ever.
+    return new Map();
+  } finally { if (fd !== null) closeSync(fd); }
 }
-/** A real folder: lstat never follows a link, so a link to a folder is not one. */
-const isFolder = (path: string): boolean => { try { return lstatSync(path).isDirectory(); } catch { return false; } };
 
-/** A hashed bundle: kept by the browser for good, sent in the best encoding it accepts. Each encoding has its own
- * validator (its bytes differ), and the same address always means the same content. */
-function sendHashed(request: IncomingMessage, response: ServerResponse, entry: Entry): boolean {
-  const offered = (['br', 'gzip'] as const).filter(encoding => entry[encoding] !== null);
-  for (const encoding of [...acceptedEncodings(request.headers['accept-encoding'], offered), 'identity'] as const) {
-    const variant = variantFor(entry, encoding);
-    const body = variant === null ? null : verified(entry.dir, fileOf(entry, encoding), variant);
+/** A hashed bundle: kept by the browser for good, sent in the best encoding it accepts that proves itself. Each
+ * encoding has its own validator (its own bytes' digest), and the same address always means the same content. With no
+ * acceptable encoding left (identity refused, the rest refused or missing), the answer is 406. */
+function sendHashed(request: IncomingMessage, response: ServerResponse, entry: Entry): 'sent' | 'unacceptable' | 'missing' {
+  const header = request.headers['accept-encoding'];
+  const identity = identityAccepted(header);
+  for (const encoding of [...acceptedEncodings(header, entry.encodings), ...(identity ? ['identity' as const] : [])]) {
+    const body = proven(entry, encoding);
     if (body === null) continue;
-    const etag = `"${entry.identity.sha256.slice(0, 32)}${encoding === 'identity' ? '' : `-${encoding}`}"`;
     const headers = {
       'Content-Type': entry.type,
       'Cache-Control': 'public, max-age=31536000, immutable',
       'Content-Security-Policy': "default-src 'none'",
       'X-Content-Type-Options': 'nosniff',
       'Vary': 'Accept-Encoding',
-      'ETag': etag,
+      'ETag': body.etag,
       ...(encoding === 'identity' ? {} : { 'Content-Encoding': encoding }),
     };
     const ifNoneMatch = request.headers['if-none-match'] ?? '';
-    if (ifNoneMatch.split(',').some(value => value.trim() === '*' || value.trim().replace(/^W\//, '') === etag)) {
-      response.writeHead(304, headers); response.end(); return true;
+    if (ifNoneMatch.split(',').some(value => value.trim() === '*' || value.trim().replace(/^W\//, '') === body.etag)) {
+      response.writeHead(304, headers); response.end(); return 'sent';
     }
-    response.writeHead(200, { ...headers, 'Content-Length': body.length });
-    response.end(request.method === 'HEAD' ? undefined : body);
-    return true;
+    response.writeHead(200, { ...headers, 'Content-Length': body.bytes.length });
+    response.end(request.method === 'HEAD' ? undefined : body.bytes);
+    return 'sent';
   }
-  return false;
+  return identity ? 'missing' : 'unacceptable';
 }
 
 /** `/assets/<a build's file>`, the fixed notices, and the fixed names pages from before hashed names asked for (no-store,
@@ -199,15 +260,22 @@ export function serveBrowserAsset(request: IncomingMessage, response: ServerResp
     response.writeHead(405, { allow: 'GET, HEAD', 'cache-control': 'no-store' }); response.end(); return true;
   }
   const build = currentBuild();
+  const refusal = { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'content-security-policy': "default-src 'none'" };
   if (!fixed) {
     const entry = [...build?.entries.values() ?? []].find(one => one.file === name) ?? retained?.get(path);
-    if (entry !== undefined && sendHashed(request, response, entry)) return true;
-    response.writeHead(404, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'content-security-policy': "default-src 'none'" });
+    const outcome = entry === undefined ? 'missing' : sendHashed(request, response, entry);
+    if (outcome === 'sent') return true;
+    if (outcome === 'unacceptable') {
+      response.writeHead(406, { ...refusal, vary: 'Accept-Encoding' });
+      response.end(request.method === 'HEAD' ? undefined : 'No acceptable encoding.');
+      return true;
+    }
+    response.writeHead(404, refusal);
     response.end(request.method === 'HEAD' ? undefined : 'No such address.');
     return true;
   }
   const entry = build?.entries.get(name as BrowserAssetName);
-  const body = name === NOTICES ? notices : entry === undefined ? null : verified(entry.dir, entry.file, entry.identity);
+  const body = name === NOTICES ? notices : entry === undefined ? null : proven(entry, 'identity')?.bytes ?? null;
   const type = name === NOTICES ? 'text/plain; charset=utf-8' : entry?.type ?? 'text/plain; charset=utf-8';
   response.writeHead(body !== null ? 200 : 404, {
     'content-type': body !== null ? type : 'text/plain; charset=utf-8',

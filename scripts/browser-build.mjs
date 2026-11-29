@@ -92,7 +92,9 @@ const tui = await build({
   for (const name of ["workspace.js", "workspace.css", "terminal.js", "terminal.css"]) {
     const bytes = await readFile(join(outdir, name));
     const sha256 = digest(bytes);
-    const file = name.replace(/\.(js|css)$/, `.${sha256.slice(0, 16)}.$1`);
+    // The full digest: the server serves a file under this name only when its bytes (decoded, for a compressed copy)
+    // hash to it, so the name, not the manifest, says what the content is.
+    const file = name.replace(/\.(js|css)$/, `.${sha256}.$1`);
     const br = brotliCompressSync(bytes, { params: { [zlib.BROTLI_PARAM_MODE]: zlib.BROTLI_MODE_TEXT, [zlib.BROTLI_PARAM_QUALITY]: 11, [zlib.BROTLI_PARAM_SIZE_HINT]: bytes.length } });
     const gzip = gzipSync(bytes, { level: 9 });
     await writeFile(join(outdir, file), bytes);
