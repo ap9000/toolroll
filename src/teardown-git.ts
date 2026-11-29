@@ -14,7 +14,7 @@ import { spawnSync } from "node:child_process";
 import { accessSync, closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync, writeSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { homedir } from "node:os";
-import { ensureGitViewsRoot, withCheckoutLock } from "./git-views.js";
+import { CheckoutBusy, ensureGitViewsRoot, withCheckoutLock } from "./git-views.js";
 import { gitIncident, type GitIncident } from "./git-incident.js";
 import { basename, delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { run, type ExecResult, type RunOptions } from "./exec.js";
@@ -218,7 +218,11 @@ async function inView(cwd: string, binding: GitBinding, work: (view: GitView, re
         return why === null ? result : refused(why);
       } finally { view.dispose(); }
     }, lockTimeoutMs);
-  } catch (error) { return refused(error instanceof Error ? error.message : "the checkout is busy"); }
+  } catch (error) {
+    // Toolroll's own lock on this checkout outlasted the wait: still a refusal to every caller, marked as only that.
+    if (error instanceof CheckoutBusy) return busyRefusal(error.message);
+    return refused(error instanceof Error ? error.message : "the checkout is busy");
+  }
 }
 
 /** The one way teardown runs git, including the target checkout immediately before removal. Every command runs
@@ -1206,4 +1210,17 @@ export function checkoutTop(dir: string, timeoutMs = 10_000): string | null {
     if (up === at) return null;
     at = up;
   }
+}
+
+/** A refusal that is only Toolroll's own checkout lock still held (git-views.ts CheckoutBusy): refusal() reads it as any
+ * other refusal, so every caller still fails closed; checkoutBusy() tells it apart. */
+function busyRefusal(why: string): ExecResult {
+  const result: ExecResult & { checkoutBusy: true } = { ...refused(why), checkoutBusy: true };
+  return result;
+}
+
+/** Whether a refused teardown command was refused only because another of Toolroll's git commands still held the
+ * checkout's lock (never a config, view or repository refusal). */
+export function checkoutBusy(result: ExecResult): boolean {
+  return (result as ExecResult & { checkoutBusy?: unknown }).checkoutBusy === true && refusal(result) !== null;
 }

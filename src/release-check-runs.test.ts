@@ -6,7 +6,10 @@ import { readCheckRuns } from "./release-adapters.js";
 const REPO = "o/r", SHA = "a".repeat(40), BRANCH = "release-9.9.9";
 const API = `https://api.github.com/repos/${REPO}`;
 
-function world(options: { prs?: { number: number; repo: string }[]; bases?: string[]; timeline?: string[]; events?: string[]; eventsFail?: true } = {}) {
+type Pull = { number: number; state: string; merged: boolean; base: string; baseRepo: string; head: string; headRepo: string; headSha: string };
+function world(options: { prs?: { number: number; repo: string }[]; bases?: string[]; timeline?: string[]; events?: string[]; eventsFail?: true;
+  /** The branch's pull requests ever (GitHub's pulls?state=all&head=), and the run's repository and head repository. */
+  pulls?: Pull[] | "unreadable"; runRepo?: string; headRepo?: string } = {}) {
   const asked: string[] = [];
   const run = async (_command: string, args: readonly string[]) => {
     const path = args[4]!;
@@ -15,7 +18,9 @@ function world(options: { prs?: { number: number; repo: string }[]; bases?: stri
     if (path.startsWith(`repos/${REPO}/commits/${SHA}/check-runs`))
       return { code: 0, stderr: "", stdout: line({ id: 1, name: "node 22 · ubuntu-latest", status: "completed", conclusion: "success", app: "github-actions", suite: 10, head: SHA }) };
     if (path.startsWith(`repos/${REPO}/actions/runs?head_sha=${SHA}`))
-      return { code: 0, stderr: "", stdout: line({ suite: 10, workflow: 5, path: ".github/workflows/ci.yml", head: SHA, event: "pull_request", branch: BRANCH, bases: options.bases ?? ["main"], prs: options.prs ?? [{ number: 7, repo: API }] }) };
+      return { code: 0, stderr: "", stdout: line({ run: 99, suite: 10, workflow: 5, path: ".github/workflows/ci.yml", head: SHA, event: "pull_request", branch: BRANCH, repo: options.runRepo ?? REPO, headRepo: options.headRepo ?? REPO, bases: options.bases ?? ["main"], prs: options.prs ?? [{ number: 7, repo: API }] }) };
+    if (path.startsWith(`repos/${REPO}/pulls?state=all&head=${encodeURIComponent(`o:${BRANCH}`)}`))
+      return options.pulls === undefined || options.pulls === "unreadable" ? { code: 1, stderr: "HTTP 502", stdout: "" } : { code: 0, stderr: "", stdout: options.pulls.map(line).join("\n") };
     if (path.startsWith(`repos/${REPO}/issues/7/timeline`)) return { code: 0, stderr: "", stdout: (options.timeline ?? ["committed", "merged"]).join("\n") };
     if (path.startsWith(`repos/${REPO}/issues/7/events`))
       return options.eventsFail === true ? { code: 1, stderr: "HTTP 502", stdout: "" } : { code: 0, stderr: "", stdout: (options.events ?? ["merged", "closed", "head_ref_deleted"]).join("\n") };
@@ -47,9 +52,38 @@ describe("readCheckRuns: a pull request run counts only into main, never retarge
     expect(await pathOf(world({ eventsFail: true }))).toBeNull();
   });
 
-  it("binds nothing for a run GitHub no longer links to a pull request (merged, branch deleted): it fails closed", async () => {
-    // The main road meets this after its release pull request merges; until it has trusted provenance for such a run,
-    // a release from main can't be proven and goes by its branch instead.
+  it("binds nothing for a run GitHub no longer links to a pull request when its branch's pull requests can't be read", async () => {
     expect(await pathOf(world({ prs: [], bases: [] }))).toBeNull();
+  });
+});
+
+describe("readCheckRuns: a run whose binding GitHub emptied after the merge (scripts/release-proof.mjs onlyPullFrom)", () => {
+  const only: Pull = { number: 7, state: "closed", merged: true, base: "main", baseRepo: REPO, head: BRANCH, headRepo: REPO, headSha: SHA };
+  const emptied = (extra: Parameters<typeof world>[0]) => world({ prs: [], bases: [], pulls: [only], ...extra });
+
+  it("binds it when its branch's one pull request ever, from this repository, merged into main at exactly this head, never retargeted", async () => {
+    expect(await pathOf(emptied({}))).toBe(".github/workflows/ci.yml");
+    expect((await readCheckRuns(emptied({}).run, "gh", REPO, SHA))[0]).toMatchObject({ workflowRun: 99 });
+  });
+
+  it("binds nothing for several pull requests, another base, a fork's, a retarget, or a run from another repository", async () => {
+    expect(await pathOf(emptied({ pulls: [only, { ...only, number: 8 }] }))).toBeNull();
+    expect(await pathOf(emptied({ pulls: [{ ...only, base: "next" }] }))).toBeNull();
+    expect(await pathOf(emptied({ pulls: [{ ...only, headRepo: "fork/r" }] }))).toBeNull();
+    expect(await pathOf(emptied({ events: ["base_ref_changed"] }))).toBeNull();
+    expect(await pathOf(emptied({ headRepo: "fork/r" }))).toBeNull();
+    expect(await pathOf(emptied({ runRepo: "other/r" }))).toBeNull();
+    expect(await pathOf(emptied({ pulls: "unreadable" }))).toBeNull();
+  });
+
+  it("binds nothing unless GitHub's own record of that pull request ties it to this run: merged, at this head", async () => {
+    // The branch reused (or moved) since: its one pull request's head is another commit.
+    expect(await pathOf(emptied({ pulls: [{ ...only, headSha: "b".repeat(40) }] }))).toBeNull();
+    // Closed without merging, or still open: not the merged pull request whose binding GitHub emptied.
+    expect(await pathOf(emptied({ pulls: [{ ...only, merged: false }] }))).toBeNull();
+    expect(await pathOf(emptied({ pulls: [{ ...only, state: "open", merged: false }] }))).toBeNull();
+    // A record missing its head or merge state is no proof.
+    const { headSha: _sha, merged: _merged, ...partial } = only;
+    expect(await pathOf(emptied({ pulls: [partial as Pull] }))).toBeNull();
   });
 });

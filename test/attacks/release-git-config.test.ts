@@ -12,8 +12,8 @@
  */
 import { chmodSync, existsSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
-import { lockCheckout } from "../../src/git-views.js";
-import { teardownGit, refusal } from "../../src/teardown-git.js";
+import { CheckoutBusy, lockCheckout } from "../../src/git-views.js";
+import { checkoutBusy, teardownGit, refusal } from "../../src/teardown-git.js";
 import { join } from "node:path";
 import { describe, expect, test, vi } from "vitest";
 import { exec, recordedReleaseRepo, releaseAdapters, releaseConfigProblem, releaseRemote } from "../../src/release-adapters.js";
@@ -188,9 +188,31 @@ describe("the release coordinator's Git: a poisoned gate checkout runs nothing",
         return { code: 0, stdout: "", stderr: "", timedOut: false, notFound: false };
       }, { repo: at.gate }, 1)(at.gate, ["ls-remote", RECORDED]);
       await vi.advanceTimersByTimeAsync(25);
-      expect(refusal(await pending)).toMatch(/still running/);
+      const result = await pending;
+      expect(refusal(result)).toMatch(/still running/);
+      // Still a refusal to every caller (fail closed), marked as only Toolroll's own lock.
+      expect(checkoutBusy(result)).toBe(true);
       expect(spawned).toBe(false);
     } finally { unlock(); vi.useRealTimers(); }
+  });
+
+  test("the release's Git waiting on Toolroll's own lock is CheckoutBusy, never \"remove it from the Git config\"; a planted setting still is", async () => {
+    const at = fixture();
+    const made = releaseAdapters({ checkout: at.gate, database: at.database, tools: { git: "/usr/bin/git", gh: "/bin/false", ssh: "/usr/bin/ssh" } });
+    const unlock = await lockCheckout(homedir(), at.gate);
+    vi.useFakeTimers({ toFake: ["setTimeout", "Date"] });
+    try {
+      const pending = made.repo.tree(at.head).then(() => null, (error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(125_000);
+      const error = await pending;
+      expect(error).toBeInstanceOf(CheckoutBusy);
+      expect(String(error)).not.toMatch(/Git config/);
+    } finally { unlock(); vi.useRealTimers(); }
+    git(at.gate, "config", "--local", "core.fsmonitor", at.script);
+    const refused = await made.repo.tree(at.head).then(() => null, (error: unknown) => error);
+    expect(refused).not.toBeInstanceOf(CheckoutBusy);
+    expect(String(refused)).toMatch(/core\.fsmonitor/);
+    expect(existsSync(at.ran)).toBe(false);
   });
 
   test("the setting check is an allowlist: only local and worktree scope count, and anything else is named", () => {
