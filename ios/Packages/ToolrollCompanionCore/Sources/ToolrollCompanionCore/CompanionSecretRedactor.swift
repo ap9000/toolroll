@@ -10,25 +10,77 @@ import Foundation
 public enum CompanionSecretRedactor {
     public static let mask = "[hidden]"
 
-    /// The Mac's patterns, in the same order. A key whose alphabet has "-" ends where its alphabet does.
-    static let patterns: [NSRegularExpression] = [
-        #"-----BEGIN [A-Z ]*PRIVATE KEY-----"#,
-        #"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"#,
-        #"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36}\b|github_pat_[A-Za-z0-9_]{22,}"#,
-        #"\bxox[baprs]-[A-Za-z0-9-]{10,}(?:\b|(?![\w-]))"#,
-        #"_authToken\s*=\s*[^\s$][^\s]*"#,
-        #"\bsk-[A-Za-z0-9_-]{32,}(?:\b|(?![\w-]))"#,
-        #"\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{24,}\b|\bwhsec_[A-Za-z0-9]{24,}\b"#,
-        #"\bAIza[0-9A-Za-z_-]{35}(?:\b|(?![\w-]))"#,
-        #"\bglpat-[A-Za-z0-9_-]{20,}(?:\b|(?![\w-]))"#,
-        #"\b\d{8,10}:AA[A-Za-z0-9_-]{33}(?:\b|(?![\w-]))"#,
-        #"\b[MN][A-Za-z\d]{23,25}\.[\w-]{6}\.[\w-]{27,}(?:\b|(?![\w-]))"#,
-        #"(?i)\b[a-z][a-z0-9+.-]*://[^\s:@/]+:[^\s:@/]{3,}@[^\s/]+"#,
-        #"PuTTY-User-Key-File-\d+:"#,
-        #"(?i)\b(?:aws_secret_access_key|SecretAccessKey)\b["']?\s*[=:]\s*["']?[A-Za-z0-9/+]{40}"#,
-        // Phone only: a JSON Web Token (a session someone pasted into a title).
-        #"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"#,
-    ].map { try! NSRegularExpression(pattern: $0) }
+    /// A JavaScript regular expression literal: its source and flags, exactly as written on the Mac.
+    public struct JSPattern: Equatable, Sendable {
+        public let source: String
+        public let flags: String
+
+        public init(source: String, flags: String = "") {
+            self.source = source
+            self.flags = flags
+        }
+    }
+
+    /// The Mac's `SECRET_PATTERNS`, copied source for source (a test reads src/evidence.ts and compares), so the two
+    /// sides can't drift. They are translated for ICU by `icuPattern`, never hand-edited.
+    public static let macPatterns: [JSPattern] = [
+        .init(source: #"-----BEGIN [A-Z ]*PRIVATE KEY-----"#),
+        .init(source: #"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"#),
+        .init(source: #"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36}\b|github_pat_[A-Za-z0-9_]{22,}"#),
+        .init(source: #"\bxox[baprs]-[A-Za-z0-9-]{10,}(?:\b|(?![\w-]))"#),
+        .init(source: #"_authToken\s*=\s*[^\s$][^\s]*"#),
+        .init(source: #"\bsk-[A-Za-z0-9_-]{32,}(?:\b|(?![\w-]))"#),
+        .init(source: #"\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{24,}\b|\bwhsec_[A-Za-z0-9]{24,}\b"#),
+        .init(source: #"\bAIza[0-9A-Za-z_-]{35}(?:\b|(?![\w-]))"#),
+        .init(source: #"\bglpat-[A-Za-z0-9_-]{20,}(?:\b|(?![\w-]))"#),
+        .init(source: #"\b\d{8,10}:AA[A-Za-z0-9_-]{33}(?:\b|(?![\w-]))"#),
+        .init(source: #"\b[MN][A-Za-z\d]{23,25}\.[\w-]{6}\.[\w-]{27,}(?:\b|(?![\w-]))"#),
+        .init(source: #"\b[a-z][a-z0-9+.-]*:\/\/[^\s:@/]+:[^\s:@/]{3,}@[^\s/]"#, flags: "i"),
+        .init(source: #"PuTTY-User-Key-File-\d+:"#),
+        .init(source: #"\b(?:aws_secret_access_key|SecretAccessKey)\b["']?\s*[=:]\s*["']?[A-Za-z0-9/+]{40}"#, flags: "i"),
+    ]
+
+    /// Phone only: a JSON Web Token (a session someone pasted into a title).
+    public static let phonePatterns: [JSPattern] = [
+        .init(source: #"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"#),
+    ]
+
+    static let patterns: [NSRegularExpression] = (macPatterns + phonePatterns).map {
+        try! NSRegularExpression(pattern: icuPattern($0))
+    }
+
+    /// JavaScript (no `u` flag) to ICU. JavaScript's `\b`, `\w` and `\d` are ASCII-only; ICU's are Unicode, so "éghp_…"
+    /// would have no boundary before the "g" on the phone while the Mac sees one. Each is spelled out in ASCII here,
+    /// `\s` gets JavaScript's whitespace set, and `\/` becomes `/`.
+    static func icuPattern(_ pattern: JSPattern) -> String {
+        let word = "A-Za-z0-9_"
+        let space = #"\t\n\x{0B}\f\r \x{A0}\x{1680}\x{2000}-\x{200A}\x{2028}\x{2029}\x{202F}\x{205F}\x{3000}\x{FEFF}"#
+        let boundary = "(?:(?<=[\(word)])(?![\(word)])|(?<![\(word)])(?=[\(word)]))"
+        var out = ""
+        var inClass = false
+        let chars = Array(pattern.source)
+        var i = 0
+        while i < chars.count {
+            let c = chars[i]
+            if c == "\\", i + 1 < chars.count {
+                let next = chars[i + 1]
+                switch next {
+                case "b" where !inClass: out += boundary
+                case "w": out += inClass ? word : "[\(word)]"
+                case "d": out += inClass ? "0-9" : "[0-9]"
+                case "s": out += inClass ? space : "[\(space)]"
+                case "/": out += "/"
+                default: out.append(c); out.append(next)
+                }
+                i += 2
+                continue
+            }
+            if c == "[", !inClass { inClass = true } else if c == "]", inClass { inClass = false }
+            out.append(c)
+            i += 1
+        }
+        return (pattern.flags.contains("i") ? "(?i)" : "") + out
+    }
 
     /// True when `text` holds anything shaped like a password or key.
     public static func containsSecret(_ text: String) -> Bool {
