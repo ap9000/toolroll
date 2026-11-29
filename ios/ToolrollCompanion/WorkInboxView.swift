@@ -69,6 +69,7 @@ struct WorkInboxView: View {
                     } else {
                         if !appState.isOffline { filterControl.padding(.bottom, 6) }
                         content
+                        AskLeadEntry(appState: appState).padding(.top, 8)
                     }
                 }
                 .padding(.horizontal, 20)

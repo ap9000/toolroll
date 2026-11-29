@@ -1,0 +1,140 @@
+import CryptoKit
+import Foundation
+
+/// A thread the person opened recently (the thread switcher lists them).
+public struct ChatRecentThread: Codable, Equatable, Sendable, Identifiable {
+    public let thread: ChatThread
+    public var title: String
+    public var openedAt: Date
+
+    public var id: String { thread.key }
+
+    public init(thread: ChatThread, title: String, openedAt: Date) {
+        self.thread = thread
+        self.title = title
+        self.openedAt = openedAt
+    }
+}
+
+/// What the Lead tab keeps for one pairing: unsent drafts per thread, sends the Mac hasn't shown yet (with their
+/// idempotency keys), recently opened threads, and the last conversation read per thread (shown read-only and marked
+/// stale while the Mac can't be reached). Never sent anywhere; a draft goes out only on a tap.
+public struct CompanionChatBook: Codable, Equatable, Sendable {
+    public static let version = 1
+    /// At most this many threads keep a cached conversation, and this many are listed as recent.
+    public static let maxCachedThreads = 6
+    public static let maxRecentThreads = 12
+
+    public var v: Int
+    public var machineId: String
+    public var deviceId: String
+    public var drafts: [String: String]
+    public var outbox: [ChatOutboxEntry]
+    public var recents: [ChatRecentThread]
+    public var chats: [String: CachedChat]
+
+    public struct CachedChat: Codable, Equatable, Sendable {
+        public var chat: PhoneChat
+        public var savedAt: Date
+
+        public init(chat: PhoneChat, savedAt: Date) {
+            self.chat = chat
+            self.savedAt = savedAt
+        }
+    }
+
+    public init(machineId: String, deviceId: String) {
+        v = Self.version
+        self.machineId = machineId
+        self.deviceId = deviceId
+        drafts = [:]
+        outbox = []
+        recents = []
+        chats = [:]
+    }
+
+    public mutating func setDraft(_ text: String, for threadKey: String) {
+        if text.isEmpty { drafts.removeValue(forKey: threadKey) } else { drafts[threadKey] = text }
+    }
+
+    public mutating func noteOpened(_ thread: ChatThread, title: String, at now: Date) {
+        recents.removeAll { $0.thread == thread }
+        recents.insert(ChatRecentThread(thread: thread, title: title, openedAt: now), at: 0)
+        if recents.count > Self.maxRecentThreads { recents = Array(recents.prefix(Self.maxRecentThreads)) }
+    }
+
+    public mutating func cache(_ chat: PhoneChat, for threadKey: String, at now: Date) {
+        chats[threadKey] = CachedChat(chat: chat, savedAt: now)
+        guard chats.count > Self.maxCachedThreads else { return }
+        let keep = Set(chats.sorted { $0.value.savedAt > $1.value.savedAt }.prefix(Self.maxCachedThreads).map(\.key))
+        chats = chats.filter { keep.contains($0.key) }
+    }
+
+    /// Ambiguous sends past the retry horizon stop retrying and ask the person to check the conversation.
+    public mutating func expireRetries(now: Date) {
+        for index in outbox.indices where outbox[index].state == .sending && !outbox[index].withinRetryHorizon(now: now) {
+            outbox[index].state = .unconfirmed
+        }
+    }
+}
+
+/// One book file per pairing in Application Support, written atomically with complete file protection, excluded from
+/// backups. `deleteAll()` runs when the pairing is forgotten.
+public struct CompanionChatBookStore: Sendable {
+    public let directory: URL
+
+    public init(directory: URL) {
+        self.directory = directory
+    }
+
+    public static func standard() -> CompanionChatBookStore {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        return CompanionChatBookStore(directory: base.appendingPathComponent("CompanionChat", isDirectory: true))
+    }
+
+    static func fileName(machineId: String, deviceId: String) -> String {
+        let digest = SHA256.hash(data: Data("\(machineId)\u{0}\(deviceId)".utf8))
+        return "chat-" + digest.prefix(12).map { String(format: "%02x", $0) }.joined() + ".json"
+    }
+
+    private func url(machineId: String, deviceId: String) -> URL {
+        directory.appendingPathComponent(Self.fileName(machineId: machineId, deviceId: deviceId))
+    }
+
+    public func save(_ book: CompanionChatBook) throws {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .millisecondsSince1970
+        let data = try encoder.encode(book)
+        var target = url(machineId: book.machineId, deviceId: book.deviceId)
+        #if os(iOS)
+        try data.write(to: target, options: [.atomic, .completeFileProtection])
+        #else
+        try data.write(to: target, options: [.atomic])
+        #endif
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? target.setResourceValues(values)
+    }
+
+    /// The pairing's book, or an empty one (none, unreadable, another pairing's, another version).
+    public func load(machineId: String, deviceId: String) -> CompanionChatBook {
+        let empty = CompanionChatBook(machineId: machineId, deviceId: deviceId)
+        guard let data = try? Data(contentsOf: url(machineId: machineId, deviceId: deviceId)) else { return empty }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .millisecondsSince1970
+        guard let book = try? decoder.decode(CompanionChatBook.self, from: data),
+              book.v == CompanionChatBook.version, book.machineId == machineId, book.deviceId == deviceId
+        else { return empty }
+        return book
+    }
+
+    /// Removes every book (any pairing).
+    public func deleteAll() {
+        guard let names = try? FileManager.default.contentsOfDirectory(atPath: directory.path) else { return }
+        for name in names where name.hasPrefix("chat-") {
+            try? FileManager.default.removeItem(at: directory.appendingPathComponent(name))
+        }
+    }
+}

@@ -1,0 +1,267 @@
+import Foundation
+import Testing
+@testable import ToolrollCompanionCore
+
+// MARK: - device.hello features
+
+@Test("DeviceHello decodes features, and its explicit CodingKeys carry them through a round trip")
+func helloFeaturesRoundTrip() throws {
+    let json = #"{"version":1,"workspaceId":"w","deviceId":"d","features":["chat.v1","later.v9"]}"#
+    let hello = try JSONDecoder().decode(DeviceHello.self, from: Data(json.utf8))
+    #expect(hello.features == ["chat.v1", "later.v9"])
+    #expect(hello.servesChat)
+    let again = try JSONDecoder().decode(DeviceHello.self, from: try JSONEncoder().encode(hello))
+    #expect(again == hello)
+    #expect(again.features == ["chat.v1", "later.v9"])
+}
+
+@Test("An older Mac's hello (no features) and a malformed list both mean no lead chat, never a failed hello")
+func helloWithoutFeatures() throws {
+    let old = try JSONDecoder().decode(DeviceHello.self, from: Data(#"{"workspaceId":"w","deviceId":"d"}"#.utf8))
+    #expect(old.features == nil)
+    #expect(!old.servesChat)
+    let bad = try JSONDecoder().decode(DeviceHello.self, from: Data(#"{"workspaceId":"w","deviceId":"d","features":"chat.v1"}"#.utf8))
+    #expect(bad.features == nil)
+    #expect(!bad.servesChat)
+}
+
+// MARK: - Models
+
+private let samplePhoneChat = #"""
+{
+  "v": 1, "key": "task:fix-login", "leadName": "Lead", "canSend": true, "problem": null, "busy": true, "earlier": true,
+  "thread": { "kind": "task", "task": "fix-login", "title": "Fix login" },
+  "messages": [
+    { "id": 3, "role": "operator", "text": "Is it done?", "createdAt": "2026-11-28T10:00:00.000Z", "activity": null,
+      "key": "K-1", "delivery": { "state": "waiting", "detail": "Waiting for your earlier messages…" }, "cards": [] },
+    { "id": 4, "role": "assistant", "text": "Almost.", "createdAt": "2026-11-28T10:00:05.000Z", "activity": "Read 1 task",
+      "truncated": true,
+      "cards": [
+        { "id": 7, "kind": "task", "label": "New task", "state": "pending", "lines": ["Add tests"], "said": null,
+          "note": null, "task": null, "truncated": true },
+        { "broken": true }
+      ] },
+    { "id": 5, "role": "system", "text": "unknown role is dropped", "createdAt": "x", "cards": [] },
+    { "id": 6, "role": "operator", "text": "?", "createdAt": "x", "delivery": { "state": "teleported" }, "cards": [] }
+  ]
+}
+"""#
+
+@Test("A sample PhoneChat decodes; an unreadable message or card is dropped, an unknown delivery state reads as other")
+func decodesPhoneChat() throws {
+    let chat = try JSONDecoder().decode(PhoneChat.self, from: Data(samplePhoneChat.utf8))
+    #expect(chat.key == "task:fix-login")
+    #expect(chat.thread.thread == .task("fix-login"))
+    #expect(chat.thread.title == "Fix login")
+    #expect(chat.busy && chat.earlier && chat.canSend)
+    #expect(chat.messages.map(\.id) == [3, 4, 6])
+    #expect(chat.messages[0].delivery == ChatDelivery(state: .waiting, detail: "Waiting for your earlier messages…"))
+    #expect(chat.messages[0].key == "K-1")
+    #expect(chat.messages[1].truncated)
+    #expect(chat.messages[1].cards.count == 1)
+    #expect(chat.messages[1].cards[0].truncated)
+    #expect(chat.messages[2].delivery?.state == .other)
+}
+
+@Test("Threads encode as the wire's {kind, task} and keys round-trip")
+func threadEncoding() throws {
+    let lead = String(decoding: try JSONEncoder().encode(ChatThread.lead), as: UTF8.self)
+    #expect(lead == #"{"kind":"lead"}"#)
+    let task = try JSONSerialization.jsonObject(with: try JSONEncoder().encode(ChatThread.task("t-1"))) as? [String: String]
+    #expect(task == ["kind": "task", "task": "t-1"])
+    #expect(ChatThread(key: "lead") == .lead)
+    #expect(ChatThread(key: "task:t-1") == .task("t-1"))
+    #expect(ChatThread(key: "task:") == nil)
+    #expect(ChatThread(key: "other") == nil)
+}
+
+@Test("chat.send params carry the thread, the text and the tap's key")
+func sendParams() throws {
+    let data = try JSONEncoder().encode(LiveCompanionSource.chatSendParams(thread: .task("a"), text: "hi", idempotencyKey: "K"))
+    let object = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+    #expect(object["text"] as? String == "hi")
+    #expect(object["idempotencyKey"] as? String == "K")
+    #expect((object["thread"] as? [String: String]) == ["kind": "task", "task": "a"])
+}
+
+@Test("Watch records decode leniently: unknown kinds and broken turns are other")
+func decodesWatchRecords() {
+    let turn = ChatWatchRecord.decode(Data(#"{"k":"turn","thread":"lead","turn":4,"seq":2,"phase":"writing","status":"Writing…","text":"Hel","steps":[{"tools":[{"label":"Reading tasks","state":"running"}]}],"done":false,"ok":false}"#.utf8))
+    guard case .turn(let snapshot) = turn else { Issue.record("not a turn"); return }
+    #expect(snapshot.text == "Hel")
+    #expect(snapshot.tools == [ChatTool(label: "Reading tasks", state: "running")])
+    #expect(ChatWatchRecord.decode(Data(#"{"k":"changed","thread":"lead","seq":3}"#.utf8)) == .changed(thread: "lead", seq: 3))
+    #expect(ChatWatchRecord.decode(Data(#"{"k":"cut","dropped":5}"#.utf8)) == .cut(dropped: 5))
+    #expect(ChatWatchRecord.decode(Data(#"{"k":"future"}"#.utf8)) == .other)
+    #expect(ChatWatchRecord.decode(Data(#"{"k":"turn","thread":"lead"}"#.utf8)) == .other)
+    #expect(ChatWatchRecord.decode(Data("not json".utf8)) == .other)
+}
+
+// MARK: - Watch ordering
+
+private func turn(_ thread: String, _ turn: Int, _ seq: Int, text: String = "", done: Bool = false) -> ChatWatchRecord {
+    .turn(ChatTurnSnapshot(thread: thread, turn: turn, seq: seq, phase: "writing", text: text, done: done, ok: done))
+}
+
+@Test("A record for another thread never lands on the one shown")
+func dropsWrongThread() {
+    var state = ChatStreamState(threadKey: "lead")
+    #expect(state.apply(turn("task:a", 1, 1, text: "x")) == .ignored)
+    #expect(state.apply(.changed(thread: "task:a", seq: 2)) == .ignored)
+    #expect(state.live == nil)
+}
+
+@Test("Records apply only when their seq is newer; an older turn never overwrites a newer one")
+func orderingRules() {
+    var state = ChatStreamState(threadKey: "lead")
+    #expect(state.apply(turn("lead", 5, 1, text: "a")) == .updated)
+    #expect(state.apply(turn("lead", 5, 3, text: "abc")) == .updated)
+    #expect(state.apply(turn("lead", 5, 2, text: "ab")) == .ignored)
+    #expect(state.live?.text == "abc")
+    #expect(state.apply(turn("lead", 4, 9, text: "old turn")) == .ignored)
+    #expect(state.live?.text == "abc")
+    #expect(state.apply(.changed(thread: "lead", seq: 3)) == .ignored)
+    #expect(state.apply(.changed(thread: "lead", seq: 4)) == .reread)
+    #expect(state.apply(turn("lead", 6, 5, text: "next")) == .updated)
+    #expect(state.newestTurn == 6)
+}
+
+@Test("A finished turn, a cut and a changed record each ask for a fresh read")
+func rereadEffects() {
+    var state = ChatStreamState(threadKey: "lead")
+    #expect(state.apply(turn("lead", 1, 1, text: "done", done: true)) == .reread)
+    #expect(state.apply(.cut(dropped: 3)) == .reread)
+    #expect(state.apply(.changed(thread: nil, seq: nil)) == .reread)
+}
+
+@Test("A new stream counts seq from scratch but still refuses older turns; switching threads forgets everything")
+func newStreamAndSwitch() {
+    var state = ChatStreamState(threadKey: "lead")
+    _ = state.apply(turn("lead", 7, 40))
+    state.newStream()
+    #expect(state.apply(turn("lead", 7, 1, text: "again")) == .updated)
+    #expect(state.apply(turn("lead", 6, 2)) == .ignored)
+    state.switchThread(to: "task:a")
+    #expect(state.newestTurn == nil && state.live == nil)
+    #expect(state.apply(turn("lead", 8, 3)) == .ignored)
+    #expect(state.apply(turn("task:a", 1, 1)) == .updated)
+}
+
+// MARK: - Optimistic sends
+
+private func message(_ id: Int, key: String? = nil) -> PhoneChatMessage {
+    PhoneChatMessage(id: id, role: .operatorRole, text: "m\(id)", createdAt: "", key: key)
+}
+
+@Test("A send the Mac shows (by key, or by the message id it returned) replaces its bubble; others stay, oldest first")
+func reconcilesOptimisticBubbles() {
+    let t0 = Date(timeIntervalSince1970: 1_000)
+    let outbox = [
+        ChatOutboxEntry(key: "B", threadKey: "lead", text: "b", createdAt: t0.addingTimeInterval(2)),
+        ChatOutboxEntry(key: "A", threadKey: "lead", text: "a", createdAt: t0),
+        ChatOutboxEntry(key: "C", threadKey: "lead", text: "c", createdAt: t0.addingTimeInterval(3), state: .saved(message: 12, delivery: nil)),
+        ChatOutboxEntry(key: "D", threadKey: "task:x", text: "other thread", createdAt: t0),
+    ]
+    let chat = PhoneChat(key: "lead", thread: PhoneChatThreadInfo(kind: "lead"), messages: [message(10, key: "A"), message(12)])
+    let items = ChatTimeline.merge(chat: chat, outbox: outbox, threadKeys: ["lead"])
+    #expect(items.map(\.id) == ["m10", "m12", "pB"])
+    #expect(ChatTimeline.settled(chat: chat, outbox: outbox) == ["A", "C"])
+    #expect(ChatTimeline.merge(chat: nil, outbox: outbox, threadKeys: ["lead"]).map(\.id) == ["pA", "pB", "pC"])
+}
+
+// MARK: - Drafts and the outbox on disk
+
+private func temporaryStore() -> CompanionChatBookStore {
+    CompanionChatBookStore(directory: FileManager.default.temporaryDirectory.appendingPathComponent("chat-tests-\(UUID().uuidString)"))
+}
+
+@Test("Drafts, the outbox and recents persist per pairing; another pairing reads an empty book; deleteAll forgets them")
+func bookPersistence() throws {
+    let store = temporaryStore()
+    var book = CompanionChatBook(machineId: "m", deviceId: "d")
+    book.setDraft("half a thought", for: "lead")
+    book.outbox.append(ChatOutboxEntry(key: "K", threadKey: "lead", text: "hi", createdAt: Date(timeIntervalSince1970: 5)))
+    book.noteOpened(.task("a"), title: "Task A", at: Date(timeIntervalSince1970: 6))
+    book.cache(PhoneChat(key: "lead", thread: PhoneChatThreadInfo(kind: "lead")), for: "lead", at: Date(timeIntervalSince1970: 7))
+    try store.save(book)
+    let loaded = store.load(machineId: "m", deviceId: "d")
+    #expect(loaded == book)
+    #expect(store.load(machineId: "m", deviceId: "other").drafts.isEmpty)
+    book.setDraft("", for: "lead")
+    #expect(book.drafts["lead"] == nil)
+    store.deleteAll()
+    #expect(store.load(machineId: "m", deviceId: "d") == CompanionChatBook(machineId: "m", deviceId: "d"))
+}
+
+@Test("An ambiguous send retries only within 24 hours; past that it asks the person to check the conversation")
+func retryHorizon() {
+    let start = Date(timeIntervalSince1970: 0)
+    let entry = ChatOutboxEntry(key: "K", threadKey: "lead", text: "hi", createdAt: start)
+    #expect(entry.withinRetryHorizon(now: start.addingTimeInterval(23 * 3_600)))
+    #expect(!entry.withinRetryHorizon(now: start.addingTimeInterval(24 * 3_600)))
+    var book = CompanionChatBook(machineId: "m", deviceId: "d")
+    book.outbox = [entry, ChatOutboxEntry(key: "S", threadKey: "lead", text: "x", createdAt: start, state: .notSent(reason: "no"))]
+    book.expireRetries(now: start.addingTimeInterval(23 * 3_600))
+    #expect(book.outbox[0].state == .sending)
+    book.expireRetries(now: start.addingTimeInterval(25 * 3_600))
+    #expect(book.outbox[0].state == .unconfirmed)
+    #expect(book.outbox[1].state == .notSent(reason: "no"))
+    #expect(ChatOutboxEntry.retryDelay(attempt: 1) == 2)
+    #expect(ChatOutboxEntry.retryDelay(attempt: 99) == 60)
+}
+
+@Test("Recents keep the newest first without duplicates; the cache keeps the newest threads")
+func recentsAndCacheBounds() {
+    var book = CompanionChatBook(machineId: "m", deviceId: "d")
+    book.noteOpened(.task("a"), title: "A", at: Date(timeIntervalSince1970: 1))
+    book.noteOpened(.task("b"), title: "B", at: Date(timeIntervalSince1970: 2))
+    book.noteOpened(.task("a"), title: "A2", at: Date(timeIntervalSince1970: 3))
+    #expect(book.recents.map(\.id) == ["task:a", "task:b"])
+    #expect(book.recents[0].title == "A2")
+    for index in 0..<10 {
+        book.cache(PhoneChat(key: "task:\(index)", thread: PhoneChatThreadInfo(kind: "task", task: "\(index)")),
+                   for: "task:\(index)", at: Date(timeIntervalSince1970: Double(index)))
+    }
+    #expect(book.chats.count == CompanionChatBook.maxCachedThreads)
+    #expect(book.chats["task:9"] != nil && book.chats["task:0"] == nil)
+}
+
+@Test("Handoff to the Mac's chat names the thread and refuses unsafe ids")
+func chatHandoff() {
+    #expect(CompanionHandoff.chatURL(consoleUrl: "http://127.0.0.1:4180", thread: .lead)?.absoluteString == "http://127.0.0.1:4180/chat")
+    #expect(CompanionHandoff.chatURL(consoleUrl: "http://127.0.0.1:4180", thread: .task("fix-1"))?.absoluteString == "http://127.0.0.1:4180/chat?task=fix-1")
+    #expect(CompanionHandoff.chatURL(consoleUrl: "http://127.0.0.1:4180", thread: .task("../x")) == nil)
+    #expect(CompanionHandoff.chatURL(consoleUrl: "javascript:alert(1)", thread: .lead) == nil)
+}
+
+@Test("The demo lead saves a send once per key and streams its reply before it joins the conversation")
+func demoChatStreams() async throws {
+    let source = DemoCompanionSource()
+    let thread = ChatThread.task("demo-\(UUID().uuidString.prefix(8))")
+    let first = try await source.chatSend(thread: thread, text: "  How is it going?  ", idempotencyKey: "K1")
+    let again = try await source.chatSend(thread: thread, text: "How is it going?", idempotencyKey: "K1")
+    #expect(!first.replayed && again.replayed && again.message == first.message)
+    var state = ChatStreamState(threadKey: thread.key)
+    var sawText = false
+    for try await record in try await source.watchChat(thread: thread) {
+        let effect = state.apply(record)
+        if effect == .updated, state.live?.text.isEmpty == false { sawText = true }
+        if case .changed = record { break }
+    }
+    #expect(sawText)
+    let chat = try await source.chatRead(thread: thread)
+    #expect(chat.messages.map(\.role) == [.operatorRole, .assistant])
+    #expect(chat.messages[0].delivery?.state == .answered)
+    #expect(chat.messages[0].key == "K1")
+}
+
+@Test("Replies split into prose and fenced code; bullets and headings become plain forms; an open fence is code so far")
+func splitsReplyMarkdown() {
+    let blocks = ChatMarkdown.blocks("# Plan\n- one\n  * two\n\n```swift\nlet x = 1\n```\nDone.\n```\nhalf")
+    #expect(blocks == [
+        .prose("**Plan**\n• one\n  • two"),
+        .code(language: "swift", text: "let x = 1"),
+        .prose("Done."),
+        .code(language: nil, text: "half"),
+    ])
+}

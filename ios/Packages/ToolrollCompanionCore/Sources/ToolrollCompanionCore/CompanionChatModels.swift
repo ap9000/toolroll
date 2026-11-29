@@ -1,0 +1,621 @@
+import Foundation
+
+// MARK: - Threads
+
+/// Which conversation with the lead: the central one, or one task's own thread (the Mac keys it by the task family's
+/// root, so the key it answers with can name a different id than the one the phone asked about).
+public enum ChatThread: Hashable, Codable, Sendable {
+    case lead
+    case task(String)
+
+    /// The phone's key for drafts and caches: `lead` or `task:<id>`.
+    public var key: String {
+        switch self {
+        case .lead: return "lead"
+        case .task(let id): return "task:\(id)"
+        }
+    }
+
+    public var taskId: String? {
+        if case .task(let id) = self { return id }
+        return nil
+    }
+
+    /// A key as the Mac or this phone wrote it; nil for anything else.
+    public init?(key: String) {
+        if key == "lead" { self = .lead; return }
+        guard key.hasPrefix("task:"), key.count > 5 else { return nil }
+        self = .task(String(key.dropFirst(5)))
+    }
+
+    private enum CodingKeys: String, CodingKey { case kind, task }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        switch try c.decode(String.self, forKey: .kind) {
+        case "lead": self = .lead
+        case "task": self = .task(try c.decode(String.self, forKey: .task))
+        default: throw DecodingError.dataCorruptedError(forKey: .kind, in: c, debugDescription: "unknown thread kind")
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .lead:
+            try c.encode("lead", forKey: .kind)
+        case .task(let id):
+            try c.encode("task", forKey: .kind)
+            try c.encode(id, forKey: .task)
+        }
+    }
+}
+
+/// The thread as `chat.read` describes it (a task thread carries its root id and title).
+public struct PhoneChatThreadInfo: Codable, Equatable, Sendable {
+    public let kind: String
+    public let task: String?
+    public let title: String?
+
+    public init(kind: String, task: String? = nil, title: String? = nil) {
+        self.kind = kind
+        self.task = task
+        self.title = title
+    }
+
+    public var thread: ChatThread? {
+        switch kind {
+        case "lead": return .lead
+        case "task": return task.map(ChatThread.task)
+        default: return nil
+        }
+    }
+}
+
+// MARK: - chat.read
+
+/// How a message this person sent is doing on the Mac.
+public enum ChatDeliveryState: String, Codable, Equatable, Sendable {
+    case saved
+    case waiting
+    case replying
+    case answered
+    case notSent = "not_sent"
+    case uncertain
+    case other
+
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self = ChatDeliveryState(rawValue: raw) ?? .other
+    }
+}
+
+public struct ChatDelivery: Codable, Equatable, Sendable {
+    public let state: ChatDeliveryState
+    public let detail: String?
+
+    public init(state: ChatDeliveryState, detail: String? = nil) {
+        self.state = state
+        self.detail = detail
+    }
+}
+
+public enum ChatRole: String, Codable, Equatable, Sendable {
+    case operatorRole = "operator"
+    case assistant
+}
+
+/// One of the lead's proposals, as a read-only card in Slice 1.
+public struct PhoneChatCard: Codable, Equatable, Sendable, Identifiable {
+    public let id: Int
+    public let kind: String
+    public let label: String
+    public let state: String
+    public let lines: [String]
+    public let said: String?
+    public let note: String?
+    public let task: String?
+    public let truncated: Bool
+
+    public init(id: Int, kind: String, label: String, state: String, lines: [String] = [], said: String? = nil,
+                note: String? = nil, task: String? = nil, truncated: Bool = false) {
+        self.id = id
+        self.kind = kind
+        self.label = label
+        self.state = state
+        self.lines = lines
+        self.said = said
+        self.note = note
+        self.task = task
+        self.truncated = truncated
+    }
+
+    private enum CodingKeys: String, CodingKey { case id, kind, label, state, lines, said, note, task, truncated }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(Int.self, forKey: .id)
+        kind = (try? c.decodeIfPresent(String.self, forKey: .kind)) ?? "action"
+        label = (try? c.decodeIfPresent(String.self, forKey: .label)) ?? "Proposal"
+        state = (try? c.decodeIfPresent(String.self, forKey: .state)) ?? "pending"
+        lines = (try? c.decodeIfPresent([String].self, forKey: .lines)) ?? []
+        said = try? c.decodeIfPresent(String.self, forKey: .said)
+        note = try? c.decodeIfPresent(String.self, forKey: .note)
+        task = try? c.decodeIfPresent(String.self, forKey: .task)
+        truncated = (try? c.decodeIfPresent(Bool.self, forKey: .truncated)) ?? false
+    }
+}
+
+public struct PhoneChatMessage: Codable, Equatable, Sendable, Identifiable {
+    public let id: Int
+    public let role: ChatRole
+    public let text: String
+    public let truncated: Bool
+    public let createdAt: String
+    public let activity: String?
+    /// The idempotency key, when this phone sent the message.
+    public let key: String?
+    public let delivery: ChatDelivery?
+    public let cards: [PhoneChatCard]
+
+    public init(id: Int, role: ChatRole, text: String, truncated: Bool = false, createdAt: String, activity: String? = nil,
+                key: String? = nil, delivery: ChatDelivery? = nil, cards: [PhoneChatCard] = []) {
+        self.id = id
+        self.role = role
+        self.text = text
+        self.truncated = truncated
+        self.createdAt = createdAt
+        self.activity = activity
+        self.key = key
+        self.delivery = delivery
+        self.cards = cards
+    }
+
+    private enum CodingKeys: String, CodingKey { case id, role, text, truncated, createdAt, activity, key, delivery, cards }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(Int.self, forKey: .id)
+        role = try c.decode(ChatRole.self, forKey: .role)
+        text = try c.decode(String.self, forKey: .text)
+        truncated = (try? c.decodeIfPresent(Bool.self, forKey: .truncated)) ?? false
+        createdAt = (try? c.decodeIfPresent(String.self, forKey: .createdAt)) ?? ""
+        activity = try? c.decodeIfPresent(String.self, forKey: .activity)
+        key = try? c.decodeIfPresent(String.self, forKey: .key)
+        delivery = try? c.decodeIfPresent(ChatDelivery.self, forKey: .delivery)
+        // A card this build can't read is dropped, never fatal for the message.
+        cards = ((try? c.decodeIfPresent([Lenient<PhoneChatCard>].self, forKey: .cards)) ?? nil)?.compactMap(\.value) ?? []
+    }
+}
+
+/// `chat.read`'s answer.
+public struct PhoneChat: Codable, Equatable, Sendable {
+    public let v: Int
+    public let key: String
+    public let thread: PhoneChatThreadInfo
+    public let leadName: String
+    public let canSend: Bool
+    public let problem: String?
+    public let busy: Bool
+    public let earlier: Bool
+    public let messages: [PhoneChatMessage]
+
+    public init(v: Int = 1, key: String, thread: PhoneChatThreadInfo, leadName: String = "Lead", canSend: Bool = true,
+                problem: String? = nil, busy: Bool = false, earlier: Bool = false, messages: [PhoneChatMessage] = []) {
+        self.v = v
+        self.key = key
+        self.thread = thread
+        self.leadName = leadName
+        self.canSend = canSend
+        self.problem = problem
+        self.busy = busy
+        self.earlier = earlier
+        self.messages = messages
+    }
+
+    private enum CodingKeys: String, CodingKey { case v, key, thread, leadName, canSend, problem, busy, earlier, messages }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        v = (try? c.decodeIfPresent(Int.self, forKey: .v)) ?? 1
+        key = try c.decode(String.self, forKey: .key)
+        thread = try c.decode(PhoneChatThreadInfo.self, forKey: .thread)
+        leadName = (try? c.decodeIfPresent(String.self, forKey: .leadName)) ?? "Lead"
+        canSend = (try? c.decodeIfPresent(Bool.self, forKey: .canSend)) ?? false
+        problem = try? c.decodeIfPresent(String.self, forKey: .problem)
+        busy = (try? c.decodeIfPresent(Bool.self, forKey: .busy)) ?? false
+        earlier = (try? c.decodeIfPresent(Bool.self, forKey: .earlier)) ?? false
+        messages = ((try? c.decodeIfPresent([Lenient<PhoneChatMessage>].self, forKey: .messages)) ?? nil)?.compactMap(\.value) ?? []
+    }
+}
+
+/// Decodes one element of an array without failing the array.
+struct Lenient<T: Decodable>: Decodable {
+    let value: T?
+    init(from decoder: Decoder) throws { value = try? T(from: decoder) }
+}
+
+// MARK: - chat.send
+
+public struct ChatSendResult: Codable, Equatable, Sendable {
+    public let message: Int
+    public let key: String
+    public let replayed: Bool
+    public let delivery: ChatDelivery?
+
+    public init(message: Int, key: String, replayed: Bool = false, delivery: ChatDelivery? = nil) {
+        self.message = message
+        self.key = key
+        self.replayed = replayed
+        self.delivery = delivery
+    }
+
+    private enum CodingKeys: String, CodingKey { case message, key, replayed, delivery }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        message = try c.decode(Int.self, forKey: .message)
+        key = try c.decode(String.self, forKey: .key)
+        replayed = (try? c.decodeIfPresent(Bool.self, forKey: .replayed)) ?? false
+        delivery = try? c.decodeIfPresent(ChatDelivery.self, forKey: .delivery)
+    }
+}
+
+/// `chat.send` refusals the Mac can give. Anything not listed is treated as a refusal with the Mac's own words.
+public enum ChatErrorCode {
+    public static let notApprover = "not_approver"
+    public static let notFound = "not_found"
+    public static let emptyMessage = "empty_message"
+    public static let tooLong = "too_long"
+    public static let secretInMessage = "secret_in_message"
+    public static let rateLimited = "rate_limited"
+    public static let queueFull = "queue_full"
+    public static let keyConflict = "idempotency_key_conflict"
+    public static let unavailable = "chat_unavailable"
+    public static let standingRevoked = "standing_revoked"
+}
+
+public enum ChatLimits {
+    /// The Mac's limit, after trimming.
+    public static let maxCharacters = 2_000
+    /// The composer shows a counter from here.
+    public static let counterFrom = 1_800
+    /// An ambiguous send is retried with the same key for at most this long.
+    public static let retryHorizon: TimeInterval = 24 * 60 * 60
+    /// The Mac serves lead chat when its hello lists this.
+    public static let feature = "chat.v1"
+}
+
+// MARK: - chat.watch.subscribe
+
+public struct ChatTool: Codable, Equatable, Sendable {
+    public let label: String
+    public let state: String
+
+    public init(label: String, state: String) {
+        self.label = label
+        self.state = state
+    }
+}
+
+public struct ChatStep: Codable, Equatable, Sendable {
+    public let tools: [ChatTool]
+
+    public init(tools: [ChatTool]) { self.tools = tools }
+
+    private enum CodingKeys: String, CodingKey { case tools }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        tools = ((try? c.decodeIfPresent([Lenient<ChatTool>].self, forKey: .tools)) ?? nil)?.compactMap(\.value) ?? []
+    }
+}
+
+/// A running reply, as the Mac last showed it. `text` is the whole partial reply (replace, never append).
+public struct ChatTurnSnapshot: Codable, Equatable, Sendable {
+    public let thread: String
+    public let turn: Int
+    public let seq: Int
+    public let phase: String
+    public let status: String
+    public let text: String
+    public let steps: [ChatStep]
+    public let done: Bool
+    public let ok: Bool
+    public let truncated: Bool
+
+    public init(thread: String, turn: Int, seq: Int, phase: String, status: String = "", text: String = "",
+                steps: [ChatStep] = [], done: Bool = false, ok: Bool = false, truncated: Bool = false) {
+        self.thread = thread
+        self.turn = turn
+        self.seq = seq
+        self.phase = phase
+        self.status = status
+        self.text = text
+        self.steps = steps
+        self.done = done
+        self.ok = ok
+        self.truncated = truncated
+    }
+
+    private enum CodingKeys: String, CodingKey { case thread, turn, seq, phase, status, text, steps, done, ok, truncated }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        thread = try c.decode(String.self, forKey: .thread)
+        turn = try c.decode(Int.self, forKey: .turn)
+        seq = try c.decode(Int.self, forKey: .seq)
+        phase = (try? c.decodeIfPresent(String.self, forKey: .phase)) ?? "working"
+        status = (try? c.decodeIfPresent(String.self, forKey: .status)) ?? ""
+        text = (try? c.decodeIfPresent(String.self, forKey: .text)) ?? ""
+        steps = ((try? c.decodeIfPresent([Lenient<ChatStep>].self, forKey: .steps)) ?? nil)?.compactMap(\.value) ?? []
+        done = (try? c.decodeIfPresent(Bool.self, forKey: .done)) ?? false
+        ok = (try? c.decodeIfPresent(Bool.self, forKey: .ok)) ?? false
+        truncated = (try? c.decodeIfPresent(Bool.self, forKey: .truncated)) ?? false
+    }
+
+    /// Tool rows across steps, newest last.
+    public var tools: [ChatTool] { steps.flatMap(\.tools) }
+}
+
+/// One record of a chat watch. A kind this build doesn't know is `.other` and skipped.
+public enum ChatWatchRecord: Equatable, Sendable {
+    case turn(ChatTurnSnapshot)
+    case changed(thread: String?, seq: Int?)
+    case cut(dropped: Int)
+    case other
+
+    private struct Kind: Decodable { let k: String? }
+    private struct Changed: Decodable { let thread: String?; let seq: Int? }
+    private struct Cut: Decodable { let dropped: Int? }
+
+    public static func decode(_ data: Data) -> ChatWatchRecord {
+        let decoder = JSONDecoder()
+        guard let kind = try? decoder.decode(Kind.self, from: data) else { return .other }
+        switch kind.k {
+        case "turn":
+            return (try? decoder.decode(ChatTurnSnapshot.self, from: data)).map(ChatWatchRecord.turn) ?? .other
+        case "changed":
+            let changed = try? decoder.decode(Changed.self, from: data)
+            return .changed(thread: changed?.thread, seq: changed?.seq)
+        case "cut":
+            return .cut(dropped: (try? decoder.decode(Cut.self, from: data))?.dropped ?? 0)
+        default:
+            return .other
+        }
+    }
+}
+
+/// What a watch record means for the screen.
+public enum ChatStreamEffect: Equatable, Sendable {
+    /// Wrong thread, an older turn, or not newer than what was already applied.
+    case ignored
+    /// The running reply changed (`live` holds it).
+    case updated
+    /// Read the conversation again.
+    case reread
+}
+
+/// The ordering rules for one shown thread's watch records (pure, so they're tested without a socket).
+public struct ChatStreamState: Equatable, Sendable {
+    public private(set) var threadKey: String
+    /// The newest turn shown; an older one is never drawn over it.
+    public private(set) var newestTurn: Int?
+    /// The newest `seq` applied on the current stream (a new stream starts over).
+    public private(set) var lastSeq: Int?
+    /// The running reply, while one is running.
+    public private(set) var live: ChatTurnSnapshot?
+
+    public init(threadKey: String) {
+        self.threadKey = threadKey
+    }
+
+    /// Another thread is on screen: nothing from the old one may land.
+    public mutating func switchThread(to key: String) {
+        guard key != threadKey else { return }
+        self = ChatStreamState(threadKey: key)
+    }
+
+    /// The Mac answered with a different key for the same thread (a task's root): adopt it, keep ordering facts.
+    public mutating func adoptKey(_ key: String) {
+        threadKey = key
+    }
+
+    /// A new watch stream: its `seq` counts from scratch; older turns stay refused.
+    public mutating func newStream() {
+        lastSeq = nil
+    }
+
+    /// The conversation was read again and no reply runs: the finished reply is in the messages now.
+    public mutating func clearLive() {
+        live = nil
+    }
+
+    public mutating func apply(_ record: ChatWatchRecord) -> ChatStreamEffect {
+        switch record {
+        case .other:
+            return .ignored
+        case .cut:
+            return .reread
+        case .changed(let thread, let seq):
+            if let thread, thread != threadKey { return .ignored }
+            if let seq {
+                if let last = lastSeq, seq <= last { return .ignored }
+                lastSeq = seq
+            }
+            return .reread
+        case .turn(let snapshot):
+            guard snapshot.thread == threadKey else { return .ignored }
+            if let newest = newestTurn, snapshot.turn < newest { return .ignored }
+            if let last = lastSeq, snapshot.seq <= last { return .ignored }
+            lastSeq = snapshot.seq
+            newestTurn = snapshot.turn
+            live = snapshot
+            return snapshot.done ? .reread : .updated
+        }
+    }
+}
+
+// MARK: - Optimistic sends
+
+/// A message this phone is sending (or couldn't confirm). Kept on disk until the Mac's conversation shows it.
+public struct ChatOutboxEntry: Codable, Equatable, Sendable, Identifiable {
+    public enum State: Codable, Equatable, Sendable {
+        /// The tap happened; no answer yet (or an ambiguous failure: retried with the same key).
+        case sending
+        /// The Mac saved it as message `id`.
+        case saved(message: Int, delivery: ChatDelivery?)
+        /// The Mac refused it, in its words. Retry is a new tap (a new key).
+        case notSent(reason: String)
+        /// Past the retry horizon or the key conflicted: the person checks the conversation.
+        case unconfirmed
+    }
+
+    public let key: String
+    public let threadKey: String
+    public let text: String
+    public let createdAt: Date
+    public var state: State
+    public var attempts: Int
+
+    public var id: String { key }
+
+    public init(key: String, threadKey: String, text: String, createdAt: Date, state: State = .sending, attempts: Int = 0) {
+        self.key = key
+        self.threadKey = threadKey
+        self.text = text
+        self.createdAt = createdAt
+        self.state = state
+        self.attempts = attempts
+    }
+
+    /// Whether an ambiguous send may still be retried automatically with its key.
+    public func withinRetryHorizon(now: Date) -> Bool {
+        now.timeIntervalSince(createdAt) < ChatLimits.retryHorizon
+    }
+
+    /// The wait before automatic retry number `attempts` (1-based): 2 s, 5 s, 15 s, 30 s, then every minute.
+    public static func retryDelay(attempt: Int) -> TimeInterval {
+        let steps: [TimeInterval] = [2, 5, 15, 30, 60]
+        return steps[min(max(attempt, 1), steps.count) - 1]
+    }
+}
+
+/// One row of a conversation on screen: a saved message, or a send the Mac hasn't shown yet.
+public enum ChatTimelineItem: Equatable, Sendable, Identifiable {
+    case message(PhoneChatMessage)
+    case pending(ChatOutboxEntry)
+
+    public var id: String {
+        switch self {
+        case .message(let message): return "m\(message.id)"
+        case .pending(let entry): return "p\(entry.key)"
+        }
+    }
+}
+
+public enum ChatTimeline {
+    /// The Mac's messages, then this phone's sends the Mac doesn't show yet (oldest first). A send is matched by its key
+    /// or by the message id the Mac returned; the Mac's copy always wins.
+    public static func merge(chat: PhoneChat?, outbox: [ChatOutboxEntry], threadKeys: Set<String>) -> [ChatTimelineItem] {
+        let messages = chat?.messages ?? []
+        let keys = Set(messages.compactMap(\.key))
+        let ids = Set(messages.map(\.id))
+        let pending = outbox
+            .filter { threadKeys.contains($0.threadKey) }
+            .filter { entry in
+                if keys.contains(entry.key) { return false }
+                if case .saved(let id, _) = entry.state, ids.contains(id) { return false }
+                return true
+            }
+            .sorted { $0.createdAt < $1.createdAt }
+        return messages.map(ChatTimelineItem.message) + pending.map(ChatTimelineItem.pending)
+    }
+
+    /// Outbox entries the conversation already shows (safe to forget).
+    public static func settled(chat: PhoneChat, outbox: [ChatOutboxEntry]) -> Set<String> {
+        let keys = Set(chat.messages.compactMap(\.key))
+        let ids = Set(chat.messages.map(\.id))
+        return Set(outbox.compactMap { entry in
+            if keys.contains(entry.key) { return entry.key }
+            if case .saved(let id, _) = entry.state, ids.contains(id) { return entry.key }
+            return nil
+        })
+    }
+}
+
+// MARK: - Handoff to the Mac's chat
+
+public extension CompanionHandoff {
+    /// `consoleUrl` + `/chat` (or `/chat?task=<id>`), under the same origin rules as `taskURL`.
+    static func chatURL(consoleUrl: String?, thread: ChatThread) -> URL? {
+        guard let base = taskURL(consoleUrl: consoleUrl, taskId: "chat"),
+              var c = URLComponents(url: base, resolvingAgainstBaseURL: false) else { return nil }
+        c.path = "/chat"
+        if case .task(let id) = thread {
+            guard id.range(of: #"^[A-Za-z0-9_-]{1,128}$"#, options: .regularExpression) != nil else { return nil }
+            c.queryItems = [URLQueryItem(name: "task", value: id)]
+        }
+        return c.url
+    }
+}
+
+// MARK: - Reply text
+
+/// A reply split into prose and fenced code blocks. Prose keeps inline markdown (rendered link-free by CompanionText);
+/// list markers and headings are turned into plain text forms here.
+public enum ChatMarkdown {
+    public enum Block: Equatable, Sendable {
+        case prose(String)
+        case code(language: String?, text: String)
+    }
+
+    public static func blocks(_ text: String) -> [Block] {
+        var blocks: [Block] = []
+        var prose: [String] = []
+        var code: [String]? = nil
+        var language: String? = nil
+        func flushProse() {
+            let joined = prose.joined(separator: "\n").trimmingCharacters(in: .newlines)
+            if !joined.isEmpty { blocks.append(.prose(joined)) }
+            prose = []
+        }
+        for raw in text.components(separatedBy: "\n") {
+            let line = raw.trimmingCharacters(in: .whitespaces)
+            if line.hasPrefix("```") {
+                if let open = code {
+                    blocks.append(.code(language: language, text: open.joined(separator: "\n")))
+                    code = nil
+                    language = nil
+                } else {
+                    flushProse()
+                    let tag = line.dropFirst(3).trimmingCharacters(in: .whitespaces)
+                    language = tag.isEmpty ? nil : tag
+                    code = []
+                }
+                continue
+            }
+            if code != nil {
+                code!.append(raw)
+            } else {
+                prose.append(proseLine(raw))
+            }
+        }
+        // An unclosed fence (a reply still streaming) shows as code so far.
+        if let open = code { blocks.append(.code(language: language, text: open.joined(separator: "\n"))) }
+        flushProse()
+        return blocks
+    }
+
+    private static func proseLine(_ raw: String) -> String {
+        let indent = raw.prefix { $0 == " " }
+        let body = raw.dropFirst(indent.count)
+        if body.hasPrefix("- ") || body.hasPrefix("* ") || body.hasPrefix("+ ") {
+            return String(indent) + "• " + body.dropFirst(2)
+        }
+        if let range = body.range(of: #"^#{1,6} "#, options: .regularExpression) {
+            return "**" + body[range.upperBound...] + "**"
+        }
+        return raw
+    }
+}

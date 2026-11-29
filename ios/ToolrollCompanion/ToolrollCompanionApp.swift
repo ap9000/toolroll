@@ -49,7 +49,7 @@ private struct RootView: View {
                 // Nothing of the work is drawn until the unlock finishes.
                 UnlockCover(appState: appState)
             } else {
-                WorkInboxView(appState: appState)
+                RootTabs(appState: appState)
             }
         }
         .animation(.snappy(duration: 0.25), value: appState.pairing)

@@ -18,6 +18,11 @@
 		AA00000C0000000000000001 /* DiffFileView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB00000C0000000000000001 /* DiffFileView.swift */; };
 		AA00000D0000000000000001 /* LiveWatchView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB00000D0000000000000001 /* LiveWatchView.swift */; };
 		AA00000F0000000000000001 /* PasskeyManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB00000F0000000000000001 /* PasskeyManager.swift */; };
+		AA0000350000000000000001 /* ChatCardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000350000000000000001 /* ChatCardView.swift */; };
+		AA0000340000000000000001 /* ChatMessageRow.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000340000000000000001 /* ChatMessageRow.swift */; };
+		AA0000330000000000000001 /* ChatComposer.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000330000000000000001 /* ChatComposer.swift */; };
+		AA0000320000000000000001 /* LeadChatView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000320000000000000001 /* LeadChatView.swift */; };
+		AA0000310000000000000001 /* LeadChatModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000310000000000000001 /* LeadChatModel.swift */; };
 		AA0000080000000000000001 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = BB0000080000000000000001 /* Assets.xcassets */; };
 		AA00000E0000000000000001 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = BB00000E0000000000000001 /* PrivacyInfo.xcprivacy */; };
 		AA0000090000000000000001 /* ToolrollCompanionCore in Frameworks */ = {isa = PBXBuildFile; productRef = PP0000010000000000000001 /* ToolrollCompanionCore */; };
@@ -35,6 +40,11 @@
 		BB00000C0000000000000001 /* DiffFileView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiffFileView.swift; sourceTree = "<group>"; };
 		BB00000D0000000000000001 /* LiveWatchView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveWatchView.swift; sourceTree = "<group>"; };
 		BB00000F0000000000000001 /* PasskeyManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PasskeyManager.swift; sourceTree = "<group>"; };
+		BB0000350000000000000001 /* ChatCardView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatCardView.swift; sourceTree = "<group>"; };
+		BB0000340000000000000001 /* ChatMessageRow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatMessageRow.swift; sourceTree = "<group>"; };
+		BB0000330000000000000001 /* ChatComposer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatComposer.swift; sourceTree = "<group>"; };
+		BB0000320000000000000001 /* LeadChatView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LeadChatView.swift; sourceTree = "<group>"; };
+		BB0000310000000000000001 /* LeadChatModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LeadChatModel.swift; sourceTree = "<group>"; };
 		BB0000080000000000000001 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		BB00000E0000000000000001 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		BB0000090000000000000001 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
@@ -76,6 +86,11 @@
 				BB00000C0000000000000001 /* DiffFileView.swift */,
 				BB00000D0000000000000001 /* LiveWatchView.swift */,
 				BB00000F0000000000000001 /* PasskeyManager.swift */,
+				BB0000350000000000000001 /* ChatCardView.swift */,
+				BB0000340000000000000001 /* ChatMessageRow.swift */,
+				BB0000330000000000000001 /* ChatComposer.swift */,
+				BB0000320000000000000001 /* LeadChatView.swift */,
+				BB0000310000000000000001 /* LeadChatModel.swift */,
 				BB0000080000000000000001 /* Assets.xcassets */,
 				BB00000E0000000000000001 /* PrivacyInfo.xcprivacy */,
 				BB0000090000000000000001 /* Info.plist */,
@@ -179,6 +194,11 @@
 				AA00000C0000000000000001 /* DiffFileView.swift in Sources */,
 				AA00000D0000000000000001 /* LiveWatchView.swift in Sources */,
 				AA00000F0000000000000001 /* PasskeyManager.swift in Sources */,
+				AA0000350000000000000001 /* ChatCardView.swift in Sources */,
+				AA0000340000000000000001 /* ChatMessageRow.swift in Sources */,
+				AA0000330000000000000001 /* ChatComposer.swift in Sources */,
+				AA0000320000000000000001 /* LeadChatView.swift in Sources */,
+				AA0000310000000000000001 /* LeadChatModel.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
