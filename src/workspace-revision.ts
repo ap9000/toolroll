@@ -250,8 +250,24 @@ export function trackWorkspaceWrites(db: Database): Database {
     if (factsOf(before.run) !== before.facts) wrote(WITNESS_TABLE);
     return result;
   };
+  /** A write that may move a task between projects, outside any transaction: it runs in its own short transaction
+   * with both bumps, so another connection never sees the moved row before the invalidation that announces it. */
+  const atomically = <T>(body: () => T): T => {
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const changes = total();
+      const result = body();
+      if (total() !== changes) bump(true);
+      db.exec('COMMIT');
+      return result;
+    } catch (error) {
+      try { db.exec('ROLLBACK'); } catch { /* the failed statement already ended it */ }
+      throw error;
+    }
+  };
   const measured = <T>(effect: Effect, body: () => T): T => {
     if (effect.kind !== 'write') return body();
+    if (!effect.quiet && (effect.table === '' || PLACEMENT.has(effect.table)) && !inTransaction()) return atomically(body);
     const revival = effect.quiet ? REVIVAL[effect.table] : undefined;
     const beats = (): Map<number, Beat> => new Map(db.prepare(revival!.rows).all()
       .map(row => [Number(row['id']), { h: String(row['h']), e: row['e'] == null ? null : String(row['e']) }]));
@@ -270,9 +286,20 @@ export function trackWorkspaceWrites(db: Database): Database {
   };
   const methods: Database = {
     exec(sql) {
-      let effect = effectOf(sql);
-      // A script of several statements is read by its first; past a quiet first one, any row it changes counts.
-      if (effect.kind === 'none' && /;\s*\S/.test(sql)) effect = { kind: 'write', table: '', quiet: false };
+      // A script of several statements (it may open or end its own transaction) is not read statement by statement:
+      // any row it changes moves both revisions — at the enclosing transaction's commit when one is open after it, else
+      // at once.
+      if (/;\s*\S/.test(sql.replace(/^(?:\s|--[^\n]*(?:\n|$)|\/\*[\s\S]*?\*\/)+/, ''))) {
+        const changes = total();
+        db.exec(sql);
+        if (total() === changes) return;
+        if (inTransaction()) { dirty = true; placed = true; return; }
+        // A script that only opened a transaction and rolled it back (it never commits or releases) kept nothing.
+        if (/;\s*ROLLBACK(?:\s+TRANSACTION)?\s*;?\s*$/i.test(sql) && !/\b(?:COMMIT|END|RELEASE)\b/i.test(sql)) return;
+        bump(true);
+        return;
+      }
+      const effect = effectOf(sql);
       if (effect.kind === 'write' || effect.kind === 'none') measured(effect, () => db.exec(sql));
       else control(effect, () => db.exec(sql));
     },

@@ -5,11 +5,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openStore, type Store } from './store.js';
 import { addApprover } from './scope.js';
-import { prepareWorkspaceRevision, statementEffect, witnessLocator, type WorkspaceRevision } from './workspace-revision.js';
+import { prepareWorkspaceRevision, statementEffect, trackWorkspaceWrites, witnessLocator, WORKSPACE_PLACEMENT_KEY, type WorkspaceRevision } from './workspace-revision.js';
 
 const NOW = new Date('2026-09-21T12:00:00.000Z');
 const at = (ms: number): string => new Date(NOW.getTime() + ms).toISOString();
-let store: Store, revision: WorkspaceRevision, directory: string, file: string;
+let store: Store, revision: Required<WorkspaceRevision>, directory: string, file: string;
 beforeEach(() => {
   directory = mkdtempSync(join(tmpdir(), 'so-workspace-revision-')); file = join(directory, 'orders.db');
   store = openStore(file); revision = prepareWorkspaceRevision(store);
@@ -240,4 +240,65 @@ test('the placement revision moves with a task\'s placement or a project, once p
   const other = openStore(file);
   try { other.raw().prepare("INSERT INTO project(path,name,added_at,last_opened_at) VALUES ('/p','p',?,?)").run(at(0), at(0)); } finally { other.close(); }
   expect(placement()).not.toBe(once);
+});
+
+test('a script of several statements moves both revisions for any row it changes, its own transaction included', () => {
+  const ref = task();
+  const both = () => [revision.current(), revision.placement()];
+  let before = both();
+  // Reviewed escapes: a placement write behind a first statement, and inside the script's own transaction.
+  store.raw().exec(`UPDATE task SET title = 'Script' WHERE id = 'task'; UPDATE task_ref SET repo = '/s1' WHERE id = ${ref}`);
+  expect(both().map((value, at) => value !== before[at])).toEqual([true, true]);
+  before = both();
+  store.raw().exec(`BEGIN; UPDATE task_ref SET repo = '/s2' WHERE id = ${ref}; COMMIT`);
+  expect(both().map((value, at) => value !== before[at])).toEqual([true, true]);
+  // Inside an enclosing transaction: once, at its commit; a script that changes nothing moves nothing.
+  before = both();
+  store.transact(() => {
+    store.raw().exec(`UPDATE task_ref SET repo = '/s3' WHERE id = ${ref}; UPDATE task SET title = 'Again' WHERE id = 'task'`);
+    expect(both()).toEqual(before);
+  });
+  expect(Number(revision.current().slice(3))).toBe(Number(before[0]!.slice(3)) + 1);
+  expect(Number(revision.placement().slice(1))).toBe(Number(before[1]!.slice(1)) + 1);
+  const quiet = both();
+  store.raw().exec("UPDATE task SET title = 'Nobody' WHERE id = 'absent'; SELECT 1");
+  store.raw().exec(`BEGIN; UPDATE task_ref SET repo = '/undone' WHERE id = ${ref}; ROLLBACK`);
+  expect(both()).toEqual(quiet);
+  // A script that commits one transaction and rolls back another kept the first: both move.
+  store.raw().exec(`BEGIN; UPDATE task_ref SET repo = '/s4' WHERE id = ${ref}; COMMIT; BEGIN; UPDATE task SET title = 'Undone' WHERE id = 'task'; ROLLBACK`);
+  expect(both().map((value, at) => value !== quiet[at])).toEqual([true, true]);
+});
+
+test('a placement write outside a transaction commits in one transaction with both bumps', async () => {
+  const ref = task();
+  // The tracker over a connection that records what it is asked to run, in order.
+  const { DatabaseSync } = await import('node:sqlite');
+  const ran: string[] = [];
+  const raw = new DatabaseSync(file);
+  const logged = new Proxy(raw, { get(target, property) {
+    const value = Reflect.get(target, property, target) as unknown;
+    if (property === 'exec') return (sql: string) => { ran.push(sql.replace(/\s+/g, ' ')); return target.exec(sql); };
+    if (property === 'prepare') return (sql: string) => { const statement = target.prepare(sql); return new Proxy(statement, { get(inner, name) {
+      const method = Reflect.get(inner, name, inner) as unknown;
+      if (name === 'run' && /task_ref/.test(sql)) return (...params: unknown[]) => { ran.push(sql.replace(/\s+/g, ' ')); return (method as (...args: unknown[]) => unknown).apply(inner, params); };
+      return typeof method === 'function' ? method.bind(inner) : method;
+    } }); };
+    return typeof value === 'function' ? value.bind(target) : value;
+  } }) as unknown as Parameters<typeof trackWorkspaceWrites>[0];
+  const tracked = trackWorkspaceWrites(logged);
+  try {
+    const placement = revision.placement(), current = revision.current();
+    tracked.prepare('UPDATE task_ref SET repo = ? WHERE id = ?').run('/moved', ref);
+    const begin = ran.indexOf('BEGIN IMMEDIATE'), move = ran.findIndex(one => one.startsWith('UPDATE task_ref')),
+      bumps = ran.findIndex(one => one.includes(WORKSPACE_PLACEMENT_KEY)), commit = ran.lastIndexOf('COMMIT');
+    expect([begin >= 0, begin < move, move < bumps, bumps < commit]).toEqual([true, true, true, true]);
+    // Another connection sees the moved row and both moved revisions together.
+    expect(String(store.raw().prepare('SELECT repo FROM task_ref WHERE id = ?').get(ref)!['repo'])).toBe('/moved');
+    expect(revision.placement()).not.toBe(placement);
+    expect(revision.current()).not.toBe(current);
+    // A write that moves no task is not wrapped.
+    ran.length = 0;
+    tracked.prepare("UPDATE task SET title = ? WHERE id = 'task'").run('Plain');
+    expect(ran.includes('BEGIN IMMEDIATE')).toBe(false);
+  } finally { raw.close(); }
 });
