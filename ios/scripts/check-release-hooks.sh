@@ -1,9 +1,12 @@
 #!/bin/bash
 # Proves the app's DEBUG-only launch hooks never reach a Release build, two ways:
 #  1. source: every `"--flag"` literal in the app's sources (screenshot routes, auto-filing, auto-sending, pairing by
-#     argument, frozen states) sits inside an `#if DEBUG` block, except the Release features listed below;
+#     argument, frozen states) sits in the first branch of an `#if DEBUG` whose condition is exactly `DEBUG` (not its
+#     `#elseif` or `#else`, not `DEBUG || …`, not `!DEBUG`), except the Release features listed below;
 #  2. binary: none of them, nor the DEBUG-only sample words, is in the Release binary (`strings`; Swift keeps literals
 #     of 15 bytes or less inline in code, which is why the source check comes first).
+# The source check first tests itself on the ways around it (a flag in a DEBUG `#else` or `#elseif`, under
+# `#if DEBUG || os(iOS)`): each must be caught, or the script fails.
 # Usage: check-release-hooks.sh [<path to the Release ToolrollCompanion.app>]   (no path: the source check only)
 set -euo pipefail
 here="$(cd "$(dirname "$0")/.." && pwd)"
@@ -14,29 +17,70 @@ markers=("setNonceForTest" "Show tax on the checkout total" "Keep the old name a
 
 allowed() { for one in "${release_args[@]}"; do [ "$1" = "$one" ] && return 0; done; return 1; }
 
+# Each `"--flag"` literal of a folder's Swift files NOT in an unambiguous DEBUG-only branch, as file:line:flag. One
+# frame per open #if: "debug" only for the first branch of `#if DEBUG` exactly; an #elseif or #else branch, and any
+# other condition, is "other". A line is DEBUG-only when any open frame is "debug".
+unguarded() {
+  local folder="$1"
+  for file in "$folder"/*.swift; do
+    [ -e "$file" ] || continue
+    awk -v file="$(basename "$file")" '
+      function cond(text) { sub(/^[[:space:]]*#(if|elseif)[[:space:]]+/, "", text); sub(/[[:space:]]*\/\/.*$/, "", text); gsub(/^[[:space:]]+|[[:space:]]+$/, "", text); return text }
+      function debugOpen(   i) { for (i = 1; i <= depth; i++) if (frame[i] == "debug") return 1; return 0 }
+      /^[[:space:]]*#if[[:space:]]/ { depth++; frame[depth] = (cond($0) == "DEBUG") ? "debug" : "other"; next }
+      /^[[:space:]]*#elseif[[:space:]]/ { if (depth > 0) frame[depth] = "other"; next }
+      /^[[:space:]]*#else([[:space:]]|$)/ { if (depth > 0) frame[depth] = "other"; next }
+      /^[[:space:]]*#endif/ { if (depth > 0) depth--; next }
+      !debugOpen() {
+        line = $0
+        while (match(line, /"--[a-z][a-z-]+"/)) {
+          print file ":" NR ":" substr(line, RSTART + 1, RLENGTH - 2)
+          line = substr(line, RSTART + RLENGTH)
+        }
+      }' "$file"
+  done
+}
+
+# 0. Self-test: the source check catches the ways around it, and passes what is guarded.
+probe="$(mktemp -d)"
+trap 'rm -rf "$probe"' EXIT
+cat > "$probe/Else.swift" <<'SWIFT'
+#if DEBUG
+let ok = "--guarded-flag"
+#else
+let leaked = "--else-flag"
+#endif
+SWIFT
+cat > "$probe/Or.swift" <<'SWIFT'
+#if DEBUG || os(iOS)
+let leaked = "--or-flag"
+#endif
+#if DEBUG // screenshots
+#if os(iOS)
+let nested = "--nested-flag"
+#endif
+#elseif os(macOS)
+let other = "--elseif-flag"
+#endif
+SWIFT
+caught="$(unguarded "$probe" | sed 's/.*://' | sort | tr '\n' ' ')"
+if [ "$caught" != "--else-flag --elseif-flag --or-flag " ]; then
+  echo "self-test: the source check got [$caught], expected [--else-flag --elseif-flag --or-flag ]" >&2
+  exit 3
+fi
+
 # 1. Source.
 found=0
 while IFS= read -r hit; do
+  [ -n "$hit" ] || continue
   arg="${hit##*:}"
   allowed "$arg" && continue
-  echo "launch argument outside #if DEBUG: $hit" >&2
+  echo "launch argument outside an #if DEBUG branch: $hit" >&2
   found=1
-done < <(for file in "$here"/ToolrollCompanion/*.swift; do
-  awk -v file="$(basename "$file")" '
-    /^[[:space:]]*#if DEBUG/ { depth++; next }
-    /^[[:space:]]*#if / { if (depth > 0) depth++; next }
-    /^[[:space:]]*#endif/ { if (depth > 0) depth--; next }
-    depth == 0 {
-      line = $0
-      while (match(line, /"--[a-z][a-z-]+"/)) {
-        print file ":" NR ":" substr(line, RSTART + 1, RLENGTH - 2)
-        line = substr(line, RSTART + RLENGTH)
-      }
-    }' "$file"
-done)
+done < <(unguarded "$here/ToolrollCompanion")
 [ "$found" = 0 ] || exit 1
 args=$(grep -rhoE '"--[a-z][a-z-]+"' "$here/ToolrollCompanion" | tr -d '"' | sort -u)
-echo "source: every launch argument but ${release_args[*]} is inside #if DEBUG"
+echo "source: every launch argument but ${release_args[*]} is in an #if DEBUG branch (self-test caught #else, #elseif and DEBUG || …)"
 
 # 2. Binary.
 [ $# -ge 1 ] || exit 0
