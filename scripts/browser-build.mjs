@@ -36,8 +36,8 @@ const browserOptions = {
   banner: { js: "/*! Third-party notices: /assets/THIRD_PARTY_NOTICES.txt */" },
   logLevel: "info",
 };
-// The workspace splits (src/browser/lazy-views.tsx): the views most pages never show (the Flows canvas, a result, the
-// Agents Live grid) are chunks of their own, imported by the page's own module script. Live mode's terminal stays one
+// The workspace splits (src/browser/lazy-views.tsx): the rebuilt views (one chunk), the Flows canvas, a result, the Live grid and
+// team chat are chunks of their own, imported by the page's own module script. Live mode's terminal stays one
 // file of its own.
 const result = await build({ ...browserOptions, entryPoints: { workspace: "src/browser/app.tsx" }, splitting: true, chunkNames: "chunk-[name]-[hash]", write: false });
 const terminalBuild = await build({ ...browserOptions, entryPoints: { terminal: "src/browser/terminal-app.tsx" } });
@@ -46,7 +46,7 @@ const terminalBuild = await build({ ...browserOptions, entryPoints: { terminal: 
 // the server serves a file only under the name its bytes prove. A file's bytes name the chunks it imports, so a chunk is
 // named after every chunk it imports has its final name (the import graph has no cycles: esbuild's chunks never import
 // an entry point). The workspace entry keeps its plain name here and is hashed with the other bundles below.
-const LAZY_VIEWS = { "src/browser/views/flow-view.tsx": "flow", "src/browser/views/result-view.tsx": "result", "src/browser/views/agents-live-view.tsx": "agents-live" };
+const LAZY_VIEWS = { "src/browser/views/bundle.ts": "views", "src/browser/views/flow-view.tsx": "flow", "src/browser/views/result-view.tsx": "result", "src/browser/views/agents-live-view.tsx": "agents-live", "src/browser/team-chat.tsx": "team-chat" };
 const chunks = {};
 const lazy = {};
 let workspaceImports = [];

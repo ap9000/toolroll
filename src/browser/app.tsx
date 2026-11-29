@@ -12,18 +12,16 @@ import {
   parseWorkspaceText, restoreDraft, sameConversation, saveDraft, sendMessage, submitDraft, WorkspaceAuthError,
 } from "./workspace-client.js";
 import type { ChatDraft, DraftScope, DraftStorage } from "./workspace-client.js";
-import { TeamChat } from "./team-chat.js";
 import { LiveReplyBubble, useLiveReply } from "./live-reply.js";
 import { browserCrewFromIndex } from "../browser-crew.js";
 import type { TeamSnapshot } from "../team-contract.js";
 import { GuardedHtml, notifyWorkspaceRendered, regionIsEditing } from "./guarded-html.js";
 import { ActionCards } from "./chat-cards.js";
 import { LineSteer } from "./line-steer.js";
-import { FirstRun } from "./first-run.js";
 import { TaskDetails, ViewHost, type ThreadChat } from "./views/index.js";
-import { threadWhen, whenTitle } from "./views/task-view.js";
+import { threadWhen, whenTitle } from "./views/when.js";
 import { HeadlineBadge, headlineGlyph } from "./views/status-summary.js";
-import { Toaster, Button as ViewButton, cn } from "./components/ui/index.js";
+import { Button as ViewButton, cn } from "./components/ui/index.js";
 import { updateNoticeWords } from "../update-notice.js";
 import { shortAge } from "../when-html.js";
 import { setLiveQuiet, useLiveRoom } from "./live.js";
@@ -37,9 +35,14 @@ import { LeadChat, returnSends } from "./lead-chat.js";
 import { LiveState, NeedsDock, PhoneHeader, publishNeeds, Rail, useNeeds } from "./shell.js";
 import { SearchMenu } from "./search.js";
 import "./workspace.css";
+// Styles of modules a split chunk may share land in the one stylesheet only when the entry imports them itself.
+import "./shell.css";
+import "./search.css";
+import "./lead-chat.css";
 import { keyed, markAgentSeen } from "./mutation-key.js";
 import { documentLeaving, installNavigation, loadDocument, pageHeld, whenStayed } from "./navigate.js";
-import { lazyPartsReady } from "./lazy-views.js";
+import { lazyPartsReady, TeamChat, Toaster } from "./lazy-views.js";
+import { FirstRun } from "./first-run.js";
 
 export { GuardedHtml, regionIsEditing };
 export { REPLACED_THREAD_DIVIDER, replyTook } from "./lead-chat.js";

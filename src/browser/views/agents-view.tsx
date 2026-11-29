@@ -16,9 +16,8 @@ import {
 import { useLiveRoom } from "../live.js";
 import { useNow, WORKSPACE_NUDGE } from "../live-task.js";
 import { FormToken, PostForm } from "../ui/index.js";
-import { LiveGrid } from "../lazy-views.js";
+import type { ComponentType } from "react";
 import { freshDraft, loadDraft, saveDraft, type SteerDraft } from "./steer-composer.js";
-import "./agents.css";
 import { keyed, markAgentSeen, watchAgent } from "../mutation-key.js";
 import { pageHeld } from "../navigate.js";
 
@@ -417,15 +416,17 @@ function AgentPage({ detail }: { detail: BrowserAgentDetail }) {
 
 // ---- the Live grid -------------------------------------------------------------------------------------------------
 
-function LivePage() {
+/** `LiveGrid`: the Live grid, handed in by the view host (views/index.tsx), which loads it as its own chunk: this view
+ * never imports the loader (lazy-views.tsx), so no chunk imports back into the one that loads it. */
+function LivePage({ LiveGrid }: { LiveGrid: ComponentType }) {
   return <div className="agents-page" id="agents-view" data-agents-board>
     <KPageHeader title="Live" back="/agents" ctx="Every running agent's output, watching only" right={<KLinkButton sm variant="ghost" href="/agents" label="Back to Agents" />} />
     <div className="agents-live"><Suspense fallback={null}><LiveGrid /></Suspense></div>
   </div>;
 }
 
-export function AgentsView({ view }: { view: BrowserAgentsView }) {
-  if (view.live === true) return <LivePage />;
+export function AgentsView({ view, LiveGrid }: { view: BrowserAgentsView; LiveGrid: ComponentType }) {
+  if (view.live === true) return <LivePage LiveGrid={LiveGrid} />;
   if (view.selected !== null) return <AgentPage key={view.selected.runId} detail={view.selected} />;
   return <AgentsList view={view} />;
 }

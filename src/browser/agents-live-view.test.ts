@@ -7,6 +7,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { BrowserAgentsView } from "../browser-workspace.js";
 import { AgentsView } from "./views/agents-view.js";
+import { LiveGrid } from "./views/agents-live-view.js";
 
 class Events extends EventTarget {
   static latest: Events | null = null;
@@ -60,7 +61,7 @@ test("tiles, nested subagents, Needs you, the terminals line, and no control tha
   tiles = [tile(1, { state: "needs-you", why: "quiet", quietSince: iso(300) }), tile(2)];
   sub[2] = [{ k: "child", s: 1, at: iso(100), parent: "s1", desc: "Reproduce the failure" }, { k: "say", s: 1, at: iso(90), t: ["child words"] },
     { k: "child", s: 2, at: iso(80), parent: "s1", desc: "Review the parser" }, { k: "end", s: 2, at: iso(5), ok: true }];
-  await act(async () => { root = createRoot(host); root.render(createElement(AgentsView, { view })); });
+  await act(async () => { root = createRoot(host); root.render(createElement(AgentsView, { view, LiveGrid })); });
   await flush();
   expect([...host.querySelectorAll("[data-live-tile]")].map(one => one.getAttribute("data-live-tile"))).toEqual(["1", "2"]);
   const quiet = host.querySelector('[data-live-tile="1"]')!;
@@ -87,7 +88,7 @@ test("tiles, nested subagents, Needs you, the terminals line, and no control tha
 
 test("nothing leaves while the grid is being looked at; it goes when focus leaves", async () => {
   tiles = [tile(1), tile(2), tile(3)];
-  await act(async () => { root = createRoot(host); root.render(createElement(AgentsView, { view })); });
+  await act(async () => { root = createRoot(host); root.render(createElement(AgentsView, { view, LiveGrid })); });
   await flush();
   const grid = host.querySelector("[data-live-grid] ul")!;
   const link = grid.querySelector("[role=log]")! as HTMLElement;
@@ -162,7 +163,7 @@ test("#5 #6 #9 each file keeps its own state; a restart starts that file over; s
 
 test("#7 one streamed set: the newest 24 local runs are read and shown live; the 25th says so and is never read", async () => {
   tiles = Array.from({ length: 25 }, (_, i) => tile(25 - i));
-  await act(async () => { root = createRoot(host); root.render(createElement(AgentsView, { view })); });
+  await act(async () => { root = createRoot(host); root.render(createElement(AgentsView, { view, LiveGrid })); });
   await flush();
   expect(host.querySelector('[data-live-tile="1"]')?.textContent).toContain("Not shown live");
   expect(requests.some(one => one.url.startsWith("/agents/live/1?"))).toBe(false);
@@ -176,7 +177,7 @@ test("#8 an older answer to the tile list never replaces a newer one", async () 
     if (url === "/agents/live") return new Promise(resolve => held.push(resolve));
     return Promise.resolve({ ok: true, status: 200, json: async () => ({ records: [], more: false }) });
   }));
-  await act(async () => { root = createRoot(host); root.render(createElement(AgentsView, { view })); });
+  await act(async () => { root = createRoot(host); root.render(createElement(AgentsView, { view, LiveGrid })); });
   await act(async () => { Events.latest!.dispatchEvent(new MessageEvent("change", { data: JSON.stringify({ room: "agents-live", at: "x" }) })); });
   const answer = (runs: number[]) => ({ ok: true, json: async () => ({ tiles: runs.map(run => tile(run)) }) });
   await act(async () => { held[1]!(answer([2, 3])); });
@@ -188,7 +189,7 @@ test("#8 an older answer to the tile list never replaces a newer one", async () 
 test("#10 #11 pointer and focus hold the grid together; an expired subagent never comes back", async () => {
   tiles = [tile(1), tile(2)];
   sub[1] = [{ k: "child", s: 1, at: iso(100), desc: "old helper" }, { k: "end", s: 1, at: iso(40), ok: true }];
-  await act(async () => { root = createRoot(host); root.render(createElement(AgentsView, { view })); });
+  await act(async () => { root = createRoot(host); root.render(createElement(AgentsView, { view, LiveGrid })); });
   await flush();
   expect(host.querySelectorAll("[data-live-child]").length).toBe(0); // ended 40 s ago: already gone
   const grid = host.querySelector("[data-live-grid] ul")!;
@@ -208,7 +209,7 @@ test("#10 #11 pointer and focus hold the grid together; an expired subagent neve
 test("#12 repairs nest under their build; a subagent's subagent nests under it", async () => {
   tiles = [tile(1), tile(2, { role: "repair", parentRun: 1, title: "Fix the handoff" })];
   sub[1] = [{ k: "child", s: 1, at: iso(50), desc: "outer" }, { k: "child", s: 2, at: iso(40), desc: "inner", via: 1 }];
-  await act(async () => { root = createRoot(host); root.render(createElement(AgentsView, { view })); });
+  await act(async () => { root = createRoot(host); root.render(createElement(AgentsView, { view, LiveGrid })); });
   await flush();
   const build = host.querySelector('[data-live-tile="1"]')!;
   expect(build.querySelector('[data-live-tile="2"]')?.textContent).toContain("Fix the handoff");
@@ -223,7 +224,7 @@ test("#13 #14 the well keeps every retained line (scrollable); chips print ink t
     if (url.includes("file=main")) return json({ records: Array.from({ length: 40 }, (_, i) => ({ k: "say", t: [`line ${i}`] })), more: false });
     return json({ records: [], more: false });
   }));
-  await act(async () => { root = createRoot(host); root.render(createElement(AgentsView, { view })); });
+  await act(async () => { root = createRoot(host); root.render(createElement(AgentsView, { view, LiveGrid })); });
   await flush();
   expect(host.querySelector("[data-live-lines]")?.textContent).toContain("line 0");
   expect(host.querySelector("[data-live-lines]")?.textContent).toContain("line 39");
@@ -269,7 +270,7 @@ test("r2 C an ended subagent whose time or outcome isn't known reads Ended, neut
 
 test("r2 #7 Show live swaps a run in; a run that leaves the streamed set is no longer read", async () => {
   tiles = Array.from({ length: 25 }, (_, i) => tile(25 - i));
-  await act(async () => { root = createRoot(host); root.render(createElement(AgentsView, { view })); });
+  await act(async () => { root = createRoot(host); root.render(createElement(AgentsView, { view, LiveGrid })); });
   await flush();
   const button = [...host.querySelectorAll('[data-live-tile="1"] button')].find(one => one.textContent === "Show live") as HTMLButtonElement;
   await act(async () => { button.click(); });
@@ -284,7 +285,7 @@ test("r2 #7 Show live swaps a run in; a run that leaves the streamed set is no l
 
 test("r2 E a held tile keeps its output; focus lost with its element lets the grid go", async () => {
   tiles = [tile(1), tile(2)];
-  await act(async () => { root = createRoot(host); root.render(createElement(AgentsView, { view })); });
+  await act(async () => { root = createRoot(host); root.render(createElement(AgentsView, { view, LiveGrid })); });
   await flush();
   const grid = host.querySelector("[data-live-grid] ul")!;
   const log = host.querySelector('[data-live-tile="2"] [role=log]') as HTMLElement;
@@ -326,7 +327,7 @@ test("a tile opens full screen (?run=), keeps 2,000 lines, opens every subagent,
     return json({ records: sub[4], more: false });
   }));
   history.replaceState(null, "", "/agents?view=live");
-  await act(async () => { root = createRoot(host); root.render(createElement(AgentsView, { view })); });
+  await act(async () => { root = createRoot(host); root.render(createElement(AgentsView, { view, LiveGrid })); });
   await flush();
   const opener = host.querySelector('[data-live-open="4"]') as HTMLButtonElement;
   await act(async () => { opener.click(); });
@@ -351,7 +352,7 @@ test("a tile opens full screen (?run=), keeps 2,000 lines, opens every subagent,
 test("reloading ?view=live&run= opens that agent straight away", async () => {
   tiles = [tile(5, { taskId: "t-5", title: "Reloaded one" })];
   history.replaceState(null, "", "/agents?view=live&run=5");
-  await act(async () => { root = createRoot(host); root.render(createElement(AgentsView, { view })); });
+  await act(async () => { root = createRoot(host); root.render(createElement(AgentsView, { view, LiveGrid })); });
   await flush();
   expect(document.querySelector('[role="dialog"] [data-live-full-title]')?.textContent).toBe("Reloaded one");
   history.replaceState(null, "", "/agents?view=live");
@@ -362,7 +363,7 @@ const openFull = async (run: number) => {
   await act(async () => { (host.querySelector(`[data-live-open="${run}"]`) as HTMLButtonElement).click(); });
   await flush();
 };
-const render7 = async () => { await act(async () => { root = createRoot(host); root.render(createElement(AgentsView, { view })); }); await flush(); };
+const render7 = async () => { await act(async () => { root = createRoot(host); root.render(createElement(AgentsView, { view, LiveGrid })); }); await flush(); };
 
 test("av7 #1 the dialog is modal: the grid behind it is hidden from assistive tech and focus stays inside", async () => {
   tiles = [tile(1), tile(2)];
@@ -474,7 +475,7 @@ test("slice 8: the owner's lead turn is a tile, full screen with its chat and ta
   tiles = [tile(1)];
   leads = [{ thread: 9, turn: 4, scope: "task", title: "Fix the login", project: "/p/shop-web", state: "working", startedAt: iso(40), endedAt: null,
     stepAt: [iso(40), iso(20)], doing: "Reading the task", lines: ["· Reading the task…", "Looking at the login form."], earlier: false, chatHref: "/chat?task=t-1", taskHref: "/t/t-1" }];
-  await act(async () => { root = createRoot(host); root.render(createElement(AgentsView, { view })); });
+  await act(async () => { root = createRoot(host); root.render(createElement(AgentsView, { view, LiveGrid })); });
   await flush();
   const lead = host.querySelector('[data-live-lead="9"]')!;
   expect(lead.textContent).toContain("Fix the login");
@@ -628,7 +629,7 @@ test("a thread opens read-only: the person's messages marked You before the agen
     if (url === `/agents/live/thread/${T}/diff?file=0`) return json({ file: { hunks: [{ header: "@@ -0,0 +1 @@", lines: [{ kind: "addition", text: "<img src=x onerror=alert(2)>", oldLine: null, newLine: 1 }] }] } });
     return json({ sessions: [] });
   }));
-  await act(async () => { root = createRoot(host); root.render(createElement(AgentsView, { view })); });
+  await act(async () => { root = createRoot(host); root.render(createElement(AgentsView, { view, LiveGrid })); });
   await flush();
   await act(async () => { (host.querySelector(`[data-live-thread-open="${T}"]`) as HTMLButtonElement).click(); });
   await flush();

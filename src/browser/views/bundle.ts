@@ -1,0 +1,9 @@
+/** The rebuilt views, one chunk (lazy-views.tsx "views"): a page with a view fetches it beside the bundle, a page without
+ * one (Settings, Chat, Spend) never does. One chunk rather than one per view: on HTTP/1.1 every extra file a first visit
+ * fetches costs a round trip, and the views share most of their code. The Flows canvas, a result and the Live grid stay apart. */
+export { WorkView } from "./work-view.js";
+export { TasksView } from "./tasks-view.js";
+export { TaskView, TaskDetails } from "./task-view.js";
+export { ProjectsView } from "./projects-view.js";
+export { AgentsView } from "./agents-view.js";
+export { SearchView } from "./search-view.js";

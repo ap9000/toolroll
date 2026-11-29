@@ -24,6 +24,7 @@ import { RETRY_NOTE_LIMIT } from "../../needs-you.js";
 import { TEXT_LIMITS } from "../../text-limits.js";
 import { pausedWords } from "../../steer-status.js";
 import { fullWhen, shortWhen, viewerZone } from "../../when-html.js";
+import { threadWhen, whenTitle } from "./when.js";
 import { ActivityLine, AlsoViewing, useLiveTask, WORKSPACE_NUDGE } from "../live-task.js";
 import { presenceSummary, useWorkspacePresence } from "../presence.js";
 import { TaskMultiplayerBar } from "../multiplayer-bar.js";
@@ -564,12 +565,7 @@ function FactValue({ fact }: { fact: BrowserTaskFact }) {
       : <a key={index} href={part.href}>{part.label}</a>)}</>;
 }
 
-/** "16:39" today, "Yesterday 16:39", else "Sep 28", in the viewer's zone: the one formatter every time on every
- * surface goes through (when-html.ts); the exact minute in the title (`whenTitle`). */
-export function threadWhen(iso: string, now = new Date()): string {
-  return Number.isNaN(new Date(iso).getTime()) ? "" : shortWhen(iso, now, viewerZone());
-}
-export const whenTitle = (iso: string): string => fullWhen(iso, viewerZone());
+export { threadWhen, whenTitle } from "./when.js";
 
 /** One server-side thread entry: when, who and what, then its words, link and card. */
 function ThreadEntry({ item }: { item: BrowserTaskThreadItem }) {

@@ -157,7 +157,9 @@ try {
       if (answer === null || answer.status() !== 200) throw new Error(`${label} (${path}) answered ${answer?.status()}`);
       // The fact waited on: the app has drawn the page.
       await page.waitForFunction(() => window.__rendered > 0, null, { timeout: 30_000 });
-      const ms = await page.evaluate(() => Math.max(performance.getEntriesByType("navigation")[0].loadEventEnd, window.__rendered));
+      // From navigation to the page drawn by the app (its first render): not the load event, which also waits for the
+      // typefaces (they swap in, text shows at once in the fallback face).
+      const ms = await page.evaluate(() => window.__rendered);
       // What was on the way before the page was drawn: the document, its stylesheets and scripts, as sent.
       let bytes = 0;
       for (const one of fetched) bytes += (await one.sizes()).responseBodySize;

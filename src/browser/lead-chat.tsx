@@ -2,7 +2,6 @@
  * chat look (src/design/KIT.md "Composer"; prototype pages/setup.js chatView). Yours: a soft bubble on the right, its
  * time and Edit below it. The lead's: plain text under its mark and name, code blocks with Copy, what it proposed as
  * slim rows, then Copy and Retry. Sending, the receipt and the queue are useWorkspace's (app.tsx), unchanged. */
-import "./lead-chat.css";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { FormEvent, KeyboardEvent, MouseEvent, ReactNode, RefObject } from "react";
 import { useStickToBottomContext } from "use-stick-to-bottom";

@@ -9,64 +9,64 @@
   ],
   "resources": {
     "Work": {
-      "criticalBytes": 350943,
-      "criticalRequests": 7
+      "criticalBytes": 343454,
+      "criticalRequests": 15
     },
     "Work (board)": {
-      "criticalBytes": 352263,
-      "criticalRequests": 7
+      "criticalBytes": 344757,
+      "criticalRequests": 15
     },
     "Task page": {
-      "criticalBytes": 366573,
-      "criticalRequests": 9
+      "criticalBytes": 359549,
+      "criticalRequests": 17
     },
     "Result tab": {
-      "criticalBytes": 434503,
-      "criticalRequests": 9
+      "criticalBytes": 427368,
+      "criticalRequests": 17
     },
     "Chat": {
-      "criticalBytes": 358295,
-      "criticalRequests": 7
+      "criticalBytes": 302949,
+      "criticalRequests": 10
     },
     "Agents": {
-      "criticalBytes": 349120,
-      "criticalRequests": 7
+      "criticalBytes": 341738,
+      "criticalRequests": 15
     },
     "Agents Live": {
-      "criticalBytes": 365753,
-      "criticalRequests": 9
+      "criticalBytes": 349537,
+      "criticalRequests": 17
     },
     "Settings": {
-      "criticalBytes": 348642,
-      "criticalRequests": 7
+      "criticalBytes": 293277,
+      "criticalRequests": 10
     },
     "Settings: models": {
-      "criticalBytes": 410789,
-      "criticalRequests": 7
+      "criticalBytes": 355782,
+      "criticalRequests": 10
     },
     "Settings: general": {
-      "criticalBytes": 351306,
-      "criticalRequests": 7
+      "criticalBytes": 295926,
+      "criticalRequests": 10
     },
     "Settings: sessions": {
-      "criticalBytes": 385711,
-      "criticalRequests": 7
+      "criticalBytes": 330704,
+      "criticalRequests": 10
     },
     "Spend": {
-      "criticalBytes": 350085,
-      "criticalRequests": 7
+      "criticalBytes": 294658,
+      "criticalRequests": 10
     },
     "Flows": {
-      "criticalBytes": 350120,
-      "criticalRequests": 7
+      "criticalBytes": 294734,
+      "criticalRequests": 10
     },
     "Projects": {
-      "criticalBytes": 350357,
-      "criticalRequests": 7
+      "criticalBytes": 333669,
+      "criticalRequests": 14
     },
     "Search": {
-      "criticalBytes": 347150,
-      "criticalRequests": 7
+      "criticalBytes": 339643,
+      "criticalRequests": 15
     }
   },
   "timings": {
