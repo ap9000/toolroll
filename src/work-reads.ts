@@ -58,6 +58,11 @@ type Scope = { connections: Map<Database, Connection>; pages?: Pages };
 const scopes = new AsyncLocalStorage<Scope>();
 /** Temp table slots in use on each connection, across every open request. */
 const busy = new WeakMap<Database, Set<number>>();
+/** Temp tables made on each connection. Each is kept for the connection's life and emptied when its request ends, never
+ * dropped: making or dropping a table changes the connection's schema, and SQLite then compiles every statement the
+ * connection had prepared again (the projection's own 46 KB text included) on its next run. A later request refills
+ * the same table. */
+const made = new WeakMap<Database, Set<number>>();
 const tableOf = (slot: number) => `so_work_ranked_${slot}`;
 
 /** Run one request's reads with their own work reads; whatever they saved is dropped when `run` (or its promise) ends. */
@@ -125,9 +130,20 @@ function close(scope: Scope): void {
 
 function release(db: Database, slot: number): void {
   try {
-    db.exec(`DROP TABLE IF EXISTS temp."${tableOf(slot)}"`);
+    empty(db, slot);
     busy.get(db)?.delete(slot);
   } catch { /* the slot stays taken: the next request uses another */ }
+}
+
+/** Empty a slot's table, rows only (see `made`). */
+function empty(db: Database, slot: number): void {
+  if (made.get(db)?.has(slot)) db.exec(`DELETE FROM temp."${tableOf(slot)}"`);
+}
+
+/** Drop a slot's table outright (a fill failed, so its shape or rows are not trusted). */
+function discard(db: Database, slot: number): void {
+  try { db.exec(`DROP TABLE IF EXISTS temp."${tableOf(slot)}"`); } catch { /* nothing was kept */ }
+  made.get(db)?.delete(slot);
 }
 
 export type WorkReads = {
@@ -136,8 +152,9 @@ export type WorkReads = {
   /** A value derived from reads, computed once per request while nothing changes. */
   value<T>(name: string, compute: () => T): T;
   /** The temp table holding the projection read for `key` at an instant within reach of `now`, or the one `fill`
-   * materializes now (fill(table) creates it). Null when it can't be kept (the caller reads the projection itself). */
-  ranked(key: string, now: Date, fill: (table: string) => void): string | null;
+   * materializes now: fill(table, false) creates it; fill(table, true) inserts into it, made earlier on this connection
+   * and empty. Null when it can't be kept (the caller reads the projection itself). */
+  ranked(key: string, now: Date, fill: (table: string, made: boolean) => void): string | null;
   /** Forget the projection kept for `key` (it could not be read). */
   forget(key: string): void;
   /** Answers read together in one statement, saved as the one-row statement `sql` would have answered each entry's
@@ -200,10 +217,12 @@ export function workReadsOf(given: Store): WorkReads | null {
         // so the stamp it is kept under never covers anything older than it.
         if (before === null || before !== current.stamp) reset(db, current, before);
         try {
-          db.exec(`DROP TABLE IF EXISTS temp."${table}"`);
-          fill(table);
+          empty(db, slot);
+          const exists = made.get(db)?.has(slot) === true;
+          fill(table, exists);
+          if (!exists) { const tables = made.get(db) ?? new Set<number>(); made.set(db, tables); tables.add(slot); }
         } catch {
-          try { db.exec(`DROP TABLE IF EXISTS temp."${table}"`); } catch { /* nothing was kept */ }
+          discard(db, slot);
           return null;
         }
         const after = stampOf(db, current, true);
@@ -214,7 +233,7 @@ export function workReadsOf(given: Store): WorkReads | null {
           return table;
         }
         // Something was written while it filled: drop the copy and everything else kept, and build again.
-        try { db.exec(`DROP TABLE IF EXISTS temp."${table}"`); } catch { /* nothing was kept */ }
+        try { empty(db, slot); } catch { discard(db, slot); }
         prove(db, current);
       }
       return null;

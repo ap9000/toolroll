@@ -8,11 +8,11 @@ type State = { telemetry: ServerTelemetry; measuringWait: boolean };
  * Counted: every write, every run(), every exec, every statement that fails (an error may roll a transaction back on
  * its own), and every end of a transaction or savepoint — COMMIT, END, ROLLBACK, ROLLBACK TO, RELEASE — because a
  * rollback takes back writes already counted, so an answer read between them must not stand. Not counted: work-reads.ts's
- * own temp tables (its kept copies of the projection), BEGIN, SAVEPOINT and the busy timeout (they change no row), and an
+ * own temp tables (its kept copies of the projection: made, filled, emptied, dropped), BEGIN, SAVEPOINT and the busy timeout (they change no row), and an
  * end of a transaction in which nothing at all was counted since it opened (it has nothing to take back). */
 let writes = 0;
 export const writesSoFar = (): number => writes;
-const ownTemp = (op: string) => /^(?:CREATE\s+TEMP\s+TABLE\s+"so_work_ranked_\d+"|DROP\s+TABLE\s+IF\s+EXISTS\s+temp\."so_work_ranked_\d+"$)/i.test(op);
+const ownTemp = (op: string) => /^(?:CREATE\s+TEMP\s+TABLE\s+"so_work_ranked_\d+"|(?:DROP\s+TABLE\s+IF\s+EXISTS|DELETE\s+FROM)\s+temp\."so_work_ranked_\d+"$|INSERT\s+INTO\s+temp\."so_work_ranked_\d+"\s)/i.test(op);
 const opening = (op: string) => /^(?:BEGIN(?:\s+(?:DEFERRED|IMMEDIATE|EXCLUSIVE))?(?:\s+TRANSACTION)?|SAVEPOINT\s+\w+)\s*;?$/i.test(op);
 const settingOnly = (op: string) => /^PRAGMA\s+busy_timeout\s*=\s*\d+\s*;?$/i.test(op);
 const ending = (op: string) => /^(?:COMMIT|END|ROLLBACK|RELEASE)\b[^;]*;?\s*$/i.test(op);
