@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openStore, type Store } from './store.js';
+import { fakePid } from '../test/fake-pid.js';
 import { addApprover } from './scope.js';
 import { prepareWorkspaceRevision, statementEffect, trackWorkspaceWrites, witnessLocator, WORKSPACE_PLACEMENT_KEY, type WorkspaceRevision } from './workspace-revision.js';
 
@@ -171,30 +172,30 @@ test('a running build\'s process witnesses are quiet except its custody transiti
         AND observed_at = ? AND boot_id IS ? AND containment IS ? AND container IS ? AND container_identity IS ?`)
       .run(at(1), id, live, row['pid'], row['host'], row['machine_id'], row['process_group'], row['observed_at'], row['boot_id'], row['containment'], row['container'], row['container_identity']); };
   // The first witness (and the first unsettled one) moves it once.
-  expect(moved(() => store.recordRunProcess(live, 101, NOW))).toBe(1);
+  expect(moved(() => store.recordRunProcess(live, fakePid(0), NOW))).toBe(1);
   // More processes while one is still unsettled, a reserved witness, its pid, its container and other exits: quiet.
   expect(moved(() => {
     const ids: number[] = [];
-    for (let pid = 102; pid < 140; pid++) ids.push(store.reserveRunProcess(live, NOW));
+    for (let n = 0; n < 38; n++) ids.push(store.reserveRunProcess(live, NOW));
     const reserved = store.reserveRunProcess(live, NOW);
-    store.recordRunProcess(live, 999, NOW, true, reserved);
+    store.recordRunProcess(live, fakePid(1), NOW, true, reserved);
     const boxed = store.reserveRunProcess(live, NOW);
     store.recordRunContainer(boxed, 'job-object', 'box-1');
     store.markRunContainerEmpty(boxed, NOW);
     store.raw().prepare('UPDATE run_process SET exited_at = ? WHERE id = ? AND pid IS NULL AND ((containment IS NULL AND container IS NULL) OR container_empty_at IS NOT NULL)').run(at(1), boxed);
     for (const id of ids) exitOne(id);
-    store.transact(() => store.recordRunProcess(live, 200, NOW));
+    store.transact(() => store.recordRunProcess(live, fakePid(2), NOW));
   })).toBe(0);
   // The last unsettled witness settling moves it once; a new one after none moves it once more.
   expect(moved(() => store.raw().prepare('UPDATE run_process SET exited_at = ? WHERE run = ? AND exited_at IS NULL').run(at(2), live))).toBe(1);
-  expect(moved(() => store.recordRunProcess(live, 300, NOW))).toBe(1);
+  expect(moved(() => store.recordRunProcess(live, fakePid(3), NOW))).toBe(1);
   // Any statement not among a running build's own (an escape from its shape, a named parameter, a script) counts.
   expect(moved(() => store.raw().prepare('UPDATE run_process SET observed_at = $at WHERE run = $run').run({ $at: at(3), $run: live }))).toBe(1);
   expect(moved(() => store.raw().prepare('UPDATE run_process SET observed_at = ? WHERE run = ? AND pid = ? OR(run=?)').run(at(4), live, 300, live))).toBe(1);
   expect(moved(() => store.raw().exec(`UPDATE run_process SET observed_at = '${at(5)}' WHERE run = ${live}`))).toBe(1);
   // Once the build finished, every witness write counts (closeout, orphans and stop proofs read them one by one).
   store.raw().prepare("UPDATE run SET outcome = 'built', finished_at = ? WHERE id = ?").run(at(6), live);
-  expect(moved(() => store.recordRunProcess(live, 400, NOW))).toBe(1);
+  expect(moved(() => store.recordRunProcess(live, fakePid(4), NOW))).toBe(1);
   const last = store.latestRunProcessWitness(live)!;
   expect(moved(() => exitOne(last))).toBe(1);
   // Escapes reproduced in review: an OR glued to its parenthesis and a tuple assignment, on a finished run's witness.
@@ -205,8 +206,8 @@ test('a running build\'s process witnesses are quiet except its custody transiti
   const other = openStore(file);
   try {
     const running = runOf('other');
-    expect(moved(() => other.recordRunProcess(running, 500, NOW))).toBe(1);
-    expect(moved(() => { other.recordRunProcess(running, 501, NOW); other.recordRunProcess(running, 502, NOW); })).toBe(0);
+    expect(moved(() => other.recordRunProcess(running, fakePid(5), NOW))).toBe(1);
+    expect(moved(() => { other.recordRunProcess(running, fakePid(6), NOW); other.recordRunProcess(running, fakePid(7), NOW); })).toBe(0);
   } finally { other.close(); }
 });
 

@@ -17,15 +17,19 @@ import { addApprover, propose } from "./scope.js";
 import { createDecisionServer } from "./serve.js";
 import { PersistentSessions } from "./server/session.js";
 import { openStore, type Store } from "./store.js";
+import { DatabaseSync } from "node:sqlite";
 import { presented, sealScopeFixture } from "../test/serve-kit.js";
 
 const NOW = new Date("2026-11-10T12:00:00.000Z");
-let store: Store, server: Server, directory: string, repo: string, base: string, password: string;
+let store: Store, watcher: DatabaseSync, server: Server, directory: string, repo: string, base: string, password: string;
 
 beforeEach(async () => {
   directory = realpathSync(mkdtempSync(join(tmpdir(), "so-read-purpose-")));
   repo = join(directory, "repo"); mkdirSync(repo);
-  store = openStore(":memory:");
+  // A file, so a second connection can watch it: PRAGMA data_version there moves on every commit to the database by
+  // another connection, and on nothing else (a read's in-memory temp tables, filled and emptied, are not the database).
+  store = openStore(join(directory, "orders.db"));
+  watcher = new DatabaseSync(join(directory, "orders.db"), { readOnly: true });
   for (const phase of ["plan", "build", "review"]) store.setPhaseConfig("installation", phase, "claude", "sonnet", "test", NOW);
   const account = addApprover(store, "alex", NOW);
   if (!account.ok) throw new Error("account fixture");
@@ -47,6 +51,7 @@ afterEach(async () => {
   vi.restoreAllMocks();
   server.closeAllConnections?.();
   await new Promise<void>(resolve => server.close(() => resolve()));
+  watcher.close();
   store.close();
   rmSync(directory, { recursive: true, force: true });
 });
@@ -58,7 +63,8 @@ async function login(): Promise<{ cookie: string; hash: string }> {
   return { cookie, hash: PersistentSessions.hash(cookie.split("=")[1]!) };
 }
 
-const writes = (): number => Number(store.raw().prepare("SELECT total_changes() AS n").get()?.["n"] ?? 0);
+/** Commits to the database since the watcher last looked (another connection's view: temp tables don't count). */
+const writes = (): number => Number(watcher.prepare("PRAGMA data_version").get()?.["data_version"] ?? 0);
 
 /** The session's kept last-seen time after one read made a minute and more after the last save (saves are once a minute). */
 let clockAt = Date.now();
