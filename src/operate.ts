@@ -4702,6 +4702,8 @@ export async function startConsole(options: {
     clock: context.clock,
     telegramTokenFile: context.telegramTokenFile,
     configDir: dirname(context.databaseFile),
+    // Earlier builds' browser bundles, for tabs opened before an upgrade (each staged runtime has its own dist).
+    browserAssetCache: join(dirname(context.databaseFile), "browser-assets"),
     ...(options.localRunner === undefined ? {} : { localRunner: options.localRunner }),
     poolRoot: options.poolRoot,
     ...(options.allowedHosts === undefined ? {} : { allowedHosts: options.allowedHosts }),

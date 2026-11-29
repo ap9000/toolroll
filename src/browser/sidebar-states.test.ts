@@ -35,11 +35,12 @@ test("each project shows its state; the open one lists its tasks, unread ones in
 });
 
 test("a summary snapshot is read strictly: anything malformed is no snapshot", () => {
-  const good = [project("/r/shop", { working: 1 }, "working", [task("a", "working")], 2), project(null, { failed: 1 }, "failed")];
+  const good = [project("/r/shop", { working: 1 }, "working", [task("a", "working")], 2), { ...project(null, { failed: 1 }, "failed"), needsYou: 3 }];
   expect(readProjectStates(JSON.stringify(good))).toEqual(good);
   const bad = (over: Record<string, unknown>) => JSON.stringify([{ ...project("/r", {}, "idle"), ...over }]);
   for (const raw of ["", "{}", "[1]", bad({ state: "on-fire" }), bad({ counts: { ...NO_COUNTS, working: -1 } }), bad({ path: 3 }), bad({ href: "javascript:alert(1)" }),
-    bad({ more: -1 }), bad({ tasks: [{ ...task("a", "working"), href: "https://elsewhere" }] }), bad({ tasks: [{ ...task("a", "working"), state: "x" }] }), bad({ tasks: "no" })])
+    bad({ more: -1 }), bad({ tasks: [{ ...task("a", "working"), href: "https://elsewhere" }] }), bad({ tasks: [{ ...task("a", "working"), state: "x" }] }), bad({ tasks: "no" }),
+    bad({ needsYou: -1 }), bad({ needsYou: 1.5 }), bad({ needsYou: "2" })])
     expect(readProjectStates(raw)).toBeNull();
   expect(readProjectStates(undefined)).toBeNull();
 });
@@ -76,6 +77,45 @@ test("every part of the page shows one snapshot: a newer one reaches the chip an
   await act(async () => { stream.send("gone", { room: "summary" }); });
   expect([seen["chip"], seen["sheet"]]).toEqual([null, null]);
   await act(async () => { root.unmount(); });
+});
+
+test("work moves: the page's Needs-you count follows the summary snapshot's own figure, and no list is read for it", async () => {
+  FakeStream.all = [];
+  (globalThis as unknown as { EventSource: unknown }).EventSource = FakeStream;
+  const { useLiveNeeds } = await import("./app.js");
+  const asked: string[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => { asked.push(String(url)); return new Response("{}", { status: 200 }); }));
+  const shop = "/r/shop";
+  const page = (scope: string | null, count: number) => ({ sensitive: false, navigation: [], projectStates: [project(shop, { "needs-you": 1 }, "needs-you")],
+    needsYou: { count, saturated: false, scope, label: `${count} need you`, href: scope === null ? "/?view=needs-you" : `/?project=${encodeURIComponent(shop)}&view=needs-you` } }) as unknown as BrowserWorkspace;
+  let shown: number | null = null;
+  const Marks = ({ workspace }: { workspace: BrowserWorkspace }) => { shown = useLiveNeeds(workspace).count; return null; };
+  const root = createRoot(document.createElement("div"));
+  try {
+    let workspace = page(null, 2);
+    await act(async () => { root.render(createElement(Marks, { workspace })); });
+    await act(async () => { await Promise.resolve(); });
+    const stream = () => FakeStream.all.find(one => one.url.includes("room=summary") && one.readyState !== FakeStream.CLOSED)!;
+    const change = (rows: BrowserProjectState[], needsYou?: number) => act(async () => { stream().send("change", { room: "summary", at: JSON.stringify(rows), ...(needsYou === undefined ? {} : { needsYou }) }); });
+    // The join's first snapshot, then a move: every project's count rides beside the snapshot.
+    await change([{ ...project(shop, { "needs-you": 1 }, "needs-you"), needsYou: 2 }], 2);
+    expect(shown).toBe(2);
+    await change([{ ...project(shop, { "needs-you": 3 }, "needs-you"), needsYou: 4 }], 5);
+    expect(shown).toBe(5);
+    // A snapshot from a server that sends no count leaves it as it was.
+    await change([project(shop, { "needs-you": 1 }, "needs-you")]);
+    expect(shown).toBe(5);
+    // A new page read is the newest word; a badge scoped to one project reads that project's row.
+    workspace = page(shop, 1);
+    await act(async () => { root.render(createElement(Marks, { workspace })); });
+    expect(shown).toBe(1);
+    await change([{ ...project(shop, { "needs-you": 3 }, "needs-you"), needsYou: 3 }], 7);
+    expect(shown).toBe(3);
+    expect(asked.filter(url => url.includes("needs-you"))).toEqual([]);
+  } finally {
+    await act(async () => { root.unmount(); });
+    vi.unstubAllGlobals();
+  }
 });
 
 test("a large snapshot fits one live frame with every count kept: tasks become more, then quiet projects fold together", async () => {

@@ -33,7 +33,7 @@ type LocalAgent = typeof LOCAL_AGENTS[number];
 const SIGNED_IN_STATES: ReadonlySet<string> = new Set(["connected", "key-works", "key-present"]);
 /** How long a sign-in seen here outlasts checks that couldn't conclude (heldSignIn). */
 const SIGNED_IN_HOLD_MS = 10 * 60_000;
-import { browserCrewFromIndex,browserCrewOf,browserNavigationOf,browserProjectsOf,needsYouLabelOf,type BrowserChatLink,type BrowserPhoneCard,type BrowserProjectState,type BrowserUpdates,type BrowserWorkspace } from './browser-workspace.js';
+import { boundProjectSummary,browserCrewFromIndex,browserCrewOf,browserNavigationOf,browserProjectsOf,needsYouLabelOf,type BrowserChatLink,type BrowserPhoneCard,type BrowserProjectState,type BrowserUpdates,type BrowserWorkspace } from './browser-workspace.js';
 import { PAGE_WORK_HEADER,PAGE_WORK_VERSION } from './page-work-contract.js';
 import { sharedActionPayload } from './chat-actions.js';
 import { prepareCodingContext } from './coding-context.js';
@@ -1936,7 +1936,13 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     const projects = sidebarProjects();
     const actor = requestContext.getStore()?.actor ?? '';
     const access = workAccess();
-    return chromeRead(summaryKey(actor, access, projects), () => projectSummaryOf(store, clock(), access, actor, projects, evidenceRoot));
+    const rows = chromeRead(summaryKey(actor, access, projects), () => projectSummaryOf(store, clock(), access, actor, projects, evidenceRoot));
+    // Each project's Needs-you count, as the Tasks list counts it (the rail's figure; the badge's when it is scoped to
+    // one project), so a live snapshot keeps them current. Orientation only: without them the rows are as ever.
+    let counts: ReturnType<typeof projectCounts>;
+    try { counts = projectCounts(clock()); } catch { return rows; }
+    const needsOf = (path: string | null) => counts.find(one => one.repo === path)?.totals['needs-you'] ?? 0;
+    return boundProjectSummary(rows.map(one => one.others === true ? one : { ...one, needsYou: needsOf(one.path) }));
   }
   /** What one account may see now, as the summary room keys it: a narrowed ceiling or grant is a different key, so a
    * snapshot read for the wider scope never reaches it. Null: no such account. */
@@ -1946,11 +1952,15 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
       const access = workAccess();
       return JSON.stringify({ projects: sidebarProjects().map(one => one.path).sort(), access: { ...access, repos: access.repos === null ? null : [...access.repos].sort() } });
     });
-  /** One account's summary snapshot, read as that account for this exact scope (the summary room's fingerprint): null
-   * when the account is gone or its scope moved. */
+  /** One account's summary snapshot, read as that account for this exact scope, then a newline and its Needs-you count
+   * over every project (the badge's own figure, needsYouCount): the summary room's fingerprint, which live.ts
+   * summaryFrame splits. Null when the account is gone or its scope moved. */
   const projectSummaryFor = (account: string, scope: string): string | null =>
     // One snapshot is one read: its own work reads (work-reads.ts), gone when it is made.
-    projectScopeFor(account) !== scope ? null : requestContext.run({ csrf: '', returnTo: '/', actor: account }, () => withWorkReads(() => JSON.stringify(projectSummary())));
+    projectScopeFor(account) !== scope ? null : requestContext.run({ csrf: '', returnTo: '/', actor: account }, () => withWorkReads(() => {
+      const states = JSON.stringify(projectSummary());
+      try { return `${states}\n${needsYouCount(null).count}`; } catch { return states; }
+    }));
 
   /** The sidebar's facts for this request. */
   function chromeFor(

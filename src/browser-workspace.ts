@@ -30,7 +30,10 @@ export type BrowserProjectState = { path: string | null; name: string; href: str
    * with the task and agent each is about so a tab already showing one stays quiet. */
   asks: BrowserAsk[];
   /** The projects folded together to keep a snapshot inside one live frame: their counts summed, `more` of them. */
-  others?: true };
+  others?: true;
+  /** The Tasks list's own Needs-you count for this project (the rail's figure and a project-scoped badge's), which
+   * the state counts above need not equal; absent on a folded entry. */
+  needsYou?: number };
 
 /** The most a summary snapshot may take in UTF-8 bytes, as the summary room sends it (JSON inside JSON, plus the
  * frame's envelope), well inside one live frame (live-bus.ts STREAM_LIMIT_BYTES). */

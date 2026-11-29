@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 /** Build a self-contained browser client. No CDN, provider token, or runtime loader. */
 import { build } from "esbuild";
+import { createHash } from "node:crypto";
 import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { brotliCompressSync, constants as zlib, gzipSync } from "node:zlib";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -79,6 +81,29 @@ const tui = await build({
   const css = join(outdir, "workspace.css");
   await writeFile(css, (await readFile(css, "utf8")) + "\n" + (await readFile(compiled, "utf8")));
   await rm(compiled);
+}
+
+// Content-hashed names (src/browser-shell.ts): a page names the exact bundle this build made, so browsers may keep it
+// for a year, and each one ships pre-compressed (brotli and gzip) beside it. The manifest is the only list the server
+// serves these from.
+{
+  const digest = bytes => createHash("sha256").update(bytes).digest("hex");
+  const assets = {};
+  for (const name of ["workspace.js", "workspace.css", "terminal.js", "terminal.css"]) {
+    const bytes = await readFile(join(outdir, name));
+    const sha256 = digest(bytes);
+    // The full digest: the server serves a file under this name only when its bytes (decoded, for a compressed copy)
+    // hash to it, so the name, not the manifest, says what the content is.
+    const file = name.replace(/\.(js|css)$/, `.${sha256}.$1`);
+    const br = brotliCompressSync(bytes, { params: { [zlib.BROTLI_PARAM_MODE]: zlib.BROTLI_MODE_TEXT, [zlib.BROTLI_PARAM_QUALITY]: 11, [zlib.BROTLI_PARAM_SIZE_HINT]: bytes.length } });
+    const gzip = gzipSync(bytes, { level: 9 });
+    await writeFile(join(outdir, file), bytes);
+    await writeFile(join(outdir, `${file}.br`), br);
+    await writeFile(join(outdir, `${file}.gz`), gzip);
+    await rm(join(outdir, name));
+    assets[name] = { file, sha256, bytes: bytes.length, br: { sha256: digest(br), bytes: br.length }, gzip: { sha256: digest(gzip), bytes: gzip.length } };
+  }
+  await writeFile(join(outdir, "manifest.json"), `${JSON.stringify({ schemaVersion: 1, assets }, null, 2)}\n`);
 }
 
 // Browser dependencies are bundled, so their package LICENSE files would
