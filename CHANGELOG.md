@@ -4,6 +4,24 @@ Each release opens with one line on its theme, then **New**, **Changed**, **Fixe
 the ones it has). Each item is at most two lines and says where to find it. Notes for maintainers (CI, the release
 tooling) go on the GitHub release, not here. Entries before 0.9.104 use the older format.
 
+## 0.9.133 — 2026-11-29
+
+Pages appear in a third of a second on a phone, the iPhone app answers and acts on the lead's cards, and the app runs
+on iPad with more than one Mac.
+
+### New
+- iPhone lead chat: confirm or dismiss the lead's cards; approve, accept or resume straight from a card, checked
+  against your Mac's own terms first.
+- iPhone: answer questions, release a hold, plan again, retry, steer and stop a running task without your Mac.
+- Approvals on the phone: choose at pairing to be asked every time, or once and then stay unlocked for 15 min, 1 hour
+  or 8 hours (change it in Settings → Phone). Phones paired before keep how they work today.
+- iPad: sidebar and detail layout, keyboard shortcuts (⌘N, ⌘K, ⌘↵), and drag files into the lead chat.
+- Several Macs: pair up to 8, switch between them, and see what needs you on all of them; each Mac's data stays its own.
+
+### Changed
+- Console pages are drawn on your Mac and show at once (about 0.3 s on a phone, first visit included), then become
+  interactive.
+
 ## 0.9.132 — 2026-11-29
 
 Do more from your iPhone: attachments with the lead, new tasks, real diff review, widgets and Siri; pages load faster
