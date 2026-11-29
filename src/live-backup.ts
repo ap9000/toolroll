@@ -1,17 +1,21 @@
 /**
- * The continuous copy (docs/plans/actors-lessons.md): every few minutes (default 5) the worker takes an online SQLite
- * backup of the database into a folder (default `backups/live` beside it), checks it with `PRAGMA integrity_check`,
- * hashes it and renames it into place, then records it as the latest verified copy (path, sha256, time, schema). It
- * keeps the newest 24 and the newest of each of the last 7 days.
+ * The continuous copy (docs/plans/actors-lessons.md): every few minutes (default 5) the worker looks for a change since
+ * the copy that covers the database, and only when something changed (live-backup-change.ts: the marker) takes an
+ * online SQLite backup of the database into a folder (default `backups/live` beside it), checks it, hashes it and
+ * renames it into place, then records it as the latest verified copy (path, sha256, time, schema). Each copy passes
+ * SQLite's quick_check (named `*.quick.db`); at least once a day a copy is made whatever the marker says and passes the
+ * full `PRAGMA integrity_check` (named plain `.db`). The first due pass after a start always copies. It keeps the
+ * newest 24 and the newest of each of the last 7 days.
  *
- * Off the hot path: the copy, the check and the hash run on a worker thread, so neither the console nor the worker's
- * loops wait for them. One process copies at a time (the live_backup lease).
+ * Off the hot path: the change check, the copy, the check and the hash run on worker threads, so neither the console
+ * nor the worker's loops wait for them. A pass that finds nothing changed writes nothing. One process copies at a time
+ * (the live_backup lease).
  *
  * The folder is checked every time before use: a plain directory this user owns, not a link and reached through none,
  * not writable by others, and inside the permanent fenced `backups` namespace beside the actual database, outside
  * every project and build checkout (backup.ts checkBackupFolder). Restoring stays manual (`toolroll restore <file>` with Toolroll stopped). A deploy reuses the latest copy only
- * when it is fresh, its schema matches and its content proves equal to the database it would otherwise copy
- * (scripts/deploy-phases.mjs liveCopyBackup).
+ * when it is fresh, its schema matches and its content proves equal to the database it would otherwise copy, and runs
+ * the full integrity check itself on a quick-checked one (scripts/deploy-phases.mjs liveCopyBackup).
  */
 import { randomBytes, randomUUID } from "node:crypto";
 import { lstatSync, mkdirSync, readdirSync, realpathSync, rmSync } from "node:fs";
@@ -20,6 +24,7 @@ import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { Worker } from "node:worker_threads";
 import { checkBackupFolder, databaseTag } from "./backup.js";
 import { holdLiveBackup, liveBackupState, recordLiveBackup, releaseLiveBackup, type LiveBackupCopy, type LiveBackupSettings, type Store } from "./store.js";
+import { LIVE_FULL_CHECK_EVERY_MS, liveCheckOf, MARKER_SOURCE, markerOffThread, newLiveCopyMemory, QUICK_SUFFIX, type LiveCheck, type LiveCopyMemory } from "./live-backup-change.js";
 
 /** Daily copies are kept this many days besides the newest `keep`. */
 export const LIVE_DAILY_DAYS = 7;
@@ -55,12 +60,13 @@ export function liveFolderProblem(folder: string, forbidden: readonly string[], 
   return null;
 }
 
-const NAME = (tag: string) => new RegExp(`^live-${tag}-(\\d{4}-\\d{2}-\\d{2})-(\\d{6})(?:-(\\d+))?\\.db$`);
+const NAME = (tag: string) => new RegExp(`^live-${tag}-(\\d{4}-\\d{2}-\\d{2})-(\\d{6})(?:-(\\d+))?(?:\\.quick)?\\.db$`);
 const PARTIAL = (tag: string) => new RegExp(`^\\.live-${tag}-.*\\.partial$`);
 const stampOf = (now: Date) => now.toISOString().replace(/\.\d+Z$/, "").replace("T", "-").replace(/:/g, "");
 
-/** This database's copies in a folder, newest first (plain files named for it only). */
-export function liveCopies(folder: string, tag: string): { name: string; path: string; day: string }[] {
+/** This database's copies in a folder, newest first (plain files named for it only), with the check each passed and
+ * when it was made (its name's UTC stamp). */
+export function liveCopies(folder: string, tag: string): { name: string; path: string; day: string; check: LiveCheck; madeAt: string }[] {
   let names: string[];
   try { names = readdirSync(folder); } catch { return []; }
   const pattern = NAME(tag);
@@ -68,8 +74,14 @@ export function liveCopies(folder: string, tag: string): { name: string; path: s
     const m = pattern.exec(name);
     if (m === null) return [];
     try { if (!lstatSync(join(folder, name)).isFile()) return []; } catch { return []; }
-    return [{ name, path: join(folder, name), day: m[1]!, order: `${m[1]}-${m[2]}-${(m[3] ?? "1").padStart(6, "0")}` }];
-  }).sort((a, b) => a.order < b.order ? 1 : a.order > b.order ? -1 : 0).map(({ name, path, day }) => ({ name, path, day }));
+    const time = m[2]!, madeAt = `${m[1]}T${time.slice(0, 2)}:${time.slice(2, 4)}:${time.slice(4, 6)}.000Z`;
+    return [{ name, path: join(folder, name), day: m[1]!, check: liveCheckOf(name), madeAt, order: `${m[1]}-${m[2]}-${(m[3] ?? "1").padStart(6, "0")}` }];
+  }).sort((a, b) => a.order < b.order ? 1 : a.order > b.order ? -1 : 0).map(({ name, path, day, check, madeAt }) => ({ name, path, day, check, madeAt }));
+}
+
+/** When this database's newest copy that passed the full integrity check was made, or null (none in the folder). */
+export function lastFullCheckAt(folder: string, tag: string): string | null {
+  return liveCopies(folder, tag).find(one => one.check === "integrity")?.madeAt ?? null;
 }
 
 /** Keep the newest `keep`, the newest of each of the last LIVE_DAILY_DAYS days, and `protect`; remove the rest (and
@@ -92,13 +104,15 @@ export function pruneLiveCopies(folder: string, tag: string, keep: number, now: 
   return removed;
 }
 
-/** The thread's whole job, plain JavaScript (an eval worker: no loader, the same in a checkout and when installed). */
+/** The thread's whole job, plain JavaScript (an eval worker: no loader, the same in a checkout and when installed). The
+ * marker is the copy's own, read from the copy once it passed its check: bound to exactly the snapshot copied. */
 const COPY_THREAD = `
 const { workerData, parentPort } = require("node:worker_threads");
 const { DatabaseSync, backup } = require("node:sqlite");
 const fs = require("node:fs"), crypto = require("node:crypto"), path = require("node:path");
+${MARKER_SOURCE}
 (async () => {
-  const { source, partial, target } = workerData;
+  const { source, partial, target, check } = workerData;
   try {
     const db = new DatabaseSync(source);
     db.exec("PRAGMA busy_timeout = 5000");
@@ -107,20 +121,23 @@ const fs = require("node:fs"), crypto = require("node:crypto"), path = require("
     try { await backup(db, partial, { rate: 1000000 }); } finally { db.close(); }
     fs.chmodSync(partial, 0o600);
     const copy = new DatabaseSync(partial);
-    let schemaVersion;
+    let schemaVersion, marker;
     try {
       copy.exec("PRAGMA journal_mode = DELETE");
-      const check = copy.prepare("PRAGMA integrity_check").all();
-      if (check.length !== 1 || check[0].integrity_check !== "ok") throw new Error("the copy failed SQLite's integrity check");
+      const pragma = check === "integrity" ? "integrity_check" : "quick_check";
+      const answer = copy.prepare("PRAGMA " + pragma).all();
+      if (answer.length !== 1 || answer[0][pragma] !== "ok") throw new Error(check === "integrity" ? "the copy failed SQLite's integrity check" : "the copy failed SQLite's quick check");
       schemaVersion = Number(copy.prepare("SELECT version FROM schema_version").get()?.version);
       if (!Number.isSafeInteger(schemaVersion) || schemaVersion < 1) throw new Error("the copy has no settled schema version");
+      // A marker that can't be read (no dbstat in this SQLite) only means the next pass copies again.
+      try { marker = backupMarker(copy, crypto); } catch { marker = null; }
     } finally { copy.close(); }
     const hash = crypto.createHash("sha256"), buffer = Buffer.alloc(1 << 20), fd = fs.openSync(partial, "r");
     try { let n; while ((n = fs.readSync(fd, buffer, 0, buffer.length, null)) > 0) hash.update(buffer.subarray(0, n)); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
     fs.renameSync(partial, target);
     const dir = fs.openSync(path.dirname(target), "r");
     try { fs.fsyncSync(dir); } finally { fs.closeSync(dir); }
-    parentPort.postMessage({ ok: true, sha256: hash.digest("hex"), bytes: fs.statSync(target).size, schemaVersion });
+    parentPort.postMessage({ ok: true, sha256: hash.digest("hex"), bytes: fs.statSync(target).size, schemaVersion, marker });
   } catch (error) {
     try { fs.rmSync(partial, { force: true }); } catch {}
     parentPort.postMessage({ ok: false, problem: String((error && error.message) || error).slice(0, 300) });
@@ -128,64 +145,106 @@ const fs = require("node:fs"), crypto = require("node:crypto"), path = require("
 })();
 `;
 
-/** One copy on a worker thread: copied, checked, hashed and renamed into place, or a problem (nothing left behind). */
-export function copyOffThread(source: string, folder: string, tag: string, now: Date): Promise<{ ok: true; copy: Omit<LiveBackupCopy, "madeAt"> } | { ok: false; problem: string }> {
-  const stamp = stampOf(now);
-  let name = `live-${tag}-${stamp}.db`;
-  for (let n = 2; (() => { try { lstatSync(join(folder, name)); return true; } catch { return false; } })(); n++) name = `live-${tag}-${stamp}-${n}.db`;
+type Copied = { ok: true; copy: Omit<LiveBackupCopy, "madeAt">; check: LiveCheck; marker: string | null } | { ok: false; problem: string };
+
+/** One copy on a worker thread: copied, checked (the full integrity check, or the quick check: its name says which),
+ * hashed and renamed into place with its change marker, or a problem (nothing left behind). */
+export function copyOffThread(source: string, folder: string, tag: string, now: Date, check: LiveCheck = "integrity"): Promise<Copied> {
+  const stamp = stampOf(now), end = check === "quick" ? QUICK_SUFFIX : ".db";
+  let name = `live-${tag}-${stamp}${end}`;
+  for (let n = 2; (() => { try { lstatSync(join(folder, name)); return true; } catch { return false; } })(); n++) name = `live-${tag}-${stamp}-${n}${end}`;
   const target = join(folder, name), partial = join(folder, `.live-${tag}-${stamp}.${randomBytes(4).toString("hex")}.partial`);
   return new Promise(done => {
-    const thread = new Worker(COPY_THREAD, { eval: true, workerData: { source, partial, target } });
+    const thread = new Worker(COPY_THREAD, { eval: true, workerData: { source, partial, target, check } });
     let settled = false;
-    const finish = (answer: { ok: true; copy: Omit<LiveBackupCopy, "madeAt"> } | { ok: false; problem: string }): void => { if (!settled) { settled = true; done(answer); } };
-    thread.once("message", (message: { ok: boolean; sha256?: string; bytes?: number; schemaVersion?: number; problem?: string }) => finish(message.ok
-      ? { ok: true, copy: { file: target, sha256: String(message.sha256), bytes: Number(message.bytes), schemaVersion: Number(message.schemaVersion) } }
+    const finish = (answer: Copied): void => { if (!settled) { settled = true; done(answer); } };
+    thread.once("message", (message: { ok: boolean; sha256?: string; bytes?: number; schemaVersion?: number; marker?: string | null; problem?: string }) => finish(message.ok
+      ? { ok: true, check, marker: typeof message.marker === "string" ? message.marker : null, copy: { file: target, sha256: String(message.sha256), bytes: Number(message.bytes), schemaVersion: Number(message.schemaVersion) } }
       : { ok: false, problem: message.problem ?? "the copy failed" }));
     thread.once("error", (error: Error) => { rmSync(partial, { force: true }); finish({ ok: false, problem: String(error.message).slice(0, 300) }); });
     thread.once("exit", () => finish({ ok: false, problem: "the copy stopped before it finished" }));
   });
 }
 
-/** Whether a copy is due: on, and the latest (or the latest try) is at least the schedule old. */
-export function liveCopyDue(store: Store, now: Date): boolean {
+/** Whether a pass is due: on, and the latest copy, the latest try and (this loop's) latest look for a change are all at
+ * least the schedule old. */
+export function liveCopyDue(store: Store, now: Date, memory?: LiveCopyMemory): boolean {
   const state = liveBackupState(store);
   if (!state.settings.enabled) return false;
   const every = state.settings.everyMinutes * 60_000;
-  const last = Math.max(state.latest === null ? 0 : Date.parse(state.latest.madeAt), state.triedAt === null ? 0 : Date.parse(state.triedAt));
+  const last = Math.max(state.latest === null ? 0 : Date.parse(state.latest.madeAt), state.triedAt === null ? 0 : Date.parse(state.triedAt), memory?.lookedAt ?? 0);
   return !Number.isFinite(last) || now.getTime() - last >= every;
 }
 
-/** One pass: hold the lease, and when due check the folder, copy, record and prune. */
-export async function liveBackupPass(store: Store, databaseFile: string, holder: string, forbidden: () => readonly string[], clock: () => Date = () => new Date()): Promise<{ ok: true; copy: LiveBackupCopy } | { ok: false; problem: string } | null> {
+/** A pass's outcome: a new copy (and the check it passed), nothing changed since the copy that covers the database,
+ * a problem, or null (not due, or another process holds the lease). */
+export type LivePass = { ok: true; copy: LiveBackupCopy; check: LiveCheck; unchanged?: undefined } | { ok: true; unchanged: true; copy: LiveBackupCopy }
+  | { ok: false; problem: string } | null;
+
+/** Whether this loop's own copy is still the latest record, in place at its size (cheap: no hash). */
+function stillCovers(covered: LiveCopyMemory["covered"], latest: LiveBackupCopy | null): covered is NonNullable<LiveCopyMemory["covered"]> {
+  if (covered === null || latest === null || latest.file !== covered.file || latest.bytes !== covered.bytes) return false;
+  try { const stat = lstatSync(covered.file); return stat.isFile() && stat.size === covered.bytes; } catch { return false; }
+}
+
+/**
+ * One pass, when due. Unless the full check is due (LIVE_FULL_CHECK_EVERY_MS since the newest fully checked copy),
+ * a loop whose own copy is still the latest compares the database's marker with that copy's, off the thread: equal,
+ * nothing is written. Otherwise: hold the lease, check the folder, copy (quick check, or the full one when due),
+ * record and prune. `memory` is the loop's (startLiveBackups); a pass without one remembers nothing, so it copies.
+ */
+export async function liveBackupPass(store: Store, databaseFile: string, holder: string, forbidden: () => readonly string[], clock: () => Date = () => new Date(),
+  memory: LiveCopyMemory = newLiveCopyMemory()): Promise<LivePass> {
   const now = clock();
-  if (!liveCopyDue(store, now)) return null;
+  if (!liveCopyDue(store, now, memory)) return null;
+  const tag = databaseTag(databaseFile), protectedRoot = dirname(defaultLiveFolder(databaseFile));
+  const before = liveBackupState(store);
+  const folder = liveFolderOf(before.settings, databaseFile);
+  const usable = liveFolderProblem(folder, forbidden(), protectedRoot) === null;
+  const lastFull = usable ? lastFullCheckAt(folder, tag) : null;
+  // A full check stamped in the future (the clock moved back) is no proof of a recent one.
+  const fullAge = lastFull === null ? NaN : now.getTime() - Date.parse(lastFull);
+  const fullDue = !(fullAge >= 0 && fullAge < LIVE_FULL_CHECK_EVERY_MS);
+  if (usable && !fullDue && stillCovers(memory.covered, before.latest)) {
+    const covered = memory.covered;
+    memory.lookedAt = now.getTime();
+    const seen = await markerOffThread(databaseFile);
+    // Unreadable is not unchanged: it copies.
+    if (seen.ok && seen.marker === covered.marker) return { ok: true, unchanged: true, copy: before.latest! };
+  }
   if (!holdLiveBackup(store, holder, now, new Date(now.getTime() + LEASE_MS))) return null;
   try {
     const state = liveBackupState(store);
-    const folder = liveFolderOf(state.settings, databaseFile);
+    const at = liveFolderOf(state.settings, databaseFile);
     const fail = (problem: string) => { recordLiveBackup(store, { ok: false, problem }, clock()); return { ok: false as const, problem }; };
-    let problem = liveFolderProblem(folder, forbidden(), dirname(defaultLiveFolder(databaseFile)));
+    let problem = liveFolderProblem(at, forbidden(), protectedRoot);
     if (problem !== null) return fail(problem);
-    try { mkdirSync(folder, { recursive: true, mode: 0o700 }); } catch (error) { return fail(`${folder} couldn't be made (${(error as Error).message})`); }
+    try { mkdirSync(at, { recursive: true, mode: 0o700 }); } catch (error) { return fail(`${at} couldn't be made (${(error as Error).message})`); }
     // Checked again now that it exists: what was made (or found) is what is used.
-    problem = liveFolderProblem(folder, forbidden(), dirname(defaultLiveFolder(databaseFile)));
+    problem = liveFolderProblem(at, forbidden(), protectedRoot);
     if (problem !== null) return fail(problem);
-    const made = await copyOffThread(databaseFile, folder, databaseTag(databaseFile), now);
+    const full = at !== folder || fullDue || lastFullCheckAt(at, tag) === null;
+    const made = await copyOffThread(databaseFile, at, tag, now, full ? "integrity" : "quick");
     if (!made.ok) return fail(made.problem);
     const copy: LiveBackupCopy = { ...made.copy, madeAt: now.toISOString() };
     recordLiveBackup(store, { ok: true, copy }, clock());
-    pruneLiveCopies(folder, databaseTag(databaseFile), state.settings.keep, clock(), copy.file);
-    return { ok: true, copy };
+    memory.covered = made.marker === null ? null : { file: copy.file, bytes: copy.bytes, marker: made.marker };
+    memory.lookedAt = now.getTime();
+    pruneLiveCopies(at, tag, state.settings.keep, clock(), copy.file);
+    return { ok: true, copy, check: made.check };
   } finally { releaseLiveBackup(store, holder); }
 }
 
-/** The loop in the worker: a pass a minute (the first after 30 s). The returned stop waits for a copy under way. */
+/** The loop in the worker: a pass a minute (the first after 30 s), with one memory of the copy it made. The returned
+ * stop waits for a copy under way. */
 export function startLiveBackups(store: Store, databaseFile: string, forbidden: () => readonly string[], everyMs = 60_000): () => Promise<void> {
   const holder = `${hostname()}:${process.pid}:${randomUUID().slice(0, 8)}`;
+  // In memory only: a restart starts empty, so its first due pass copies.
+  const memory = newLiveCopyMemory();
   let stopped = false, timer: NodeJS.Timeout | null = null, running: Promise<unknown> = Promise.resolve();
   const pass = (): void => {
     if (stopped) return;
-    running = liveBackupPass(store, databaseFile, holder, forbidden).catch(() => null).finally(() => {
+    running = liveBackupPass(store, databaseFile, holder, forbidden, () => new Date(), memory).catch(() => null).finally(() => {
       if (!stopped) { timer = setTimeout(pass, everyMs); timer.unref?.(); }
     });
   };

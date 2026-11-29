@@ -1013,7 +1013,8 @@ function comparable(db) {
 /**
  * The deployment's backup from the worker's latest verified continuous copy, instead of a new one: only when the plane
  * records one (live_backup), made within its own schedule (≤ every_minutes old), on this schema, a plain file whose
- * bytes still hash to what was verified, and — read in one view with the paused database, after `verify` — equal to it
+ * bytes still hash to what was verified, that passes the full integrity check (run here on a quick-checked copy), and
+ * — read in one view with the paused database, after `verify` — equal to it
  * table by table (LIVENESS_ROWS aside) once the database's own triggers (the update pause) are added. Returns the
  * copy's snapshot, or null (nothing left behind) so the caller copies as it always did.
  */
@@ -1037,6 +1038,9 @@ export function liveCopyBackup(database, r, verify, now = Date.now()) {
     const copy = openDeploymentDatabase(r.backup), original = openDeploymentDatabase(database, { readOnly: true });
     let before;
     try {
+      // A copy named *.quick.db passed only SQLite's quick_check (src/live-backup-change.ts), which skips UNIQUE and
+      // index-to-table checks: the deploy's backup gets the full integrity check here, as a fresh copy would.
+      if (String(latest.latest_file).endsWith(".quick.db") && copy.prepare("PRAGMA integrity_check").get()?.integrity_check !== "ok") throw Error("the copy failed SQLite's integrity check");
       original.exec("BEGIN");
       try {
         verify(original);

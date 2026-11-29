@@ -35,7 +35,10 @@ function liveLine(view: BackupView): Html | string {
   if (!live.state.settings.enabled) return note("Continuous copy is off.");
   if (live.state.problem !== null) return notice(`The continuous copy failed: ${live.state.problem}`);
   if (live.state.latest === null) return note("The first continuous copy is made within a few minutes of Toolroll starting.");
-  return html`<p class="k-note" data-live-copy>Continuous copy checked ${when(live.state.latest.madeAt)}, every ${live.state.settings.everyMinutes === 1 ? "minute" : `${live.state.settings.everyMinutes} minutes`}.</p>`;
+  // live-backup-change.ts: a copy named *.quick.db passed SQLite's quick check; any other, the full integrity check.
+  const check = live.state.latest.file.endsWith(".quick.db") ? "quick check" : "full integrity check";
+  const every = live.state.settings.everyMinutes === 1 ? "minute" : `${live.state.settings.everyMinutes} minutes`;
+  return html`<p class="k-note" data-live-copy>Latest continuous copy ${when(live.state.latest.madeAt)} (${check}). Toolroll looks for changes every ${every} and copies only when something changed; at least once a day it copies anyway and runs the full integrity check.</p>`;
 }
 
 /** The last backup as one record: what happened, the next one, and Back up now. */
@@ -106,7 +109,7 @@ function liveFields(view: BackupView): Html | string {
   const every = select({ id: "backup-live-every", name: "live_every", label: "Copy continuously", current: on.enabled ? String(on.everyMinutes) : "off",
     items: [["off", "Off"], ...LIVE_EVERY.map(minutes => [String(minutes), minutes === 1 ? "Every minute" : `Every ${minutes} minutes`] as const)] });
   return joinHtml([
-    formRow("Copy continuously", "A checked copy of the database every few minutes, between backups.", every, "inline"),
+    formRow("Copy continuously", "Between backups, a checked copy of the database whenever it changed, looked for this often.", every, "inline"),
     formRow("Copy folder", "Blank: beside the database.", input({ id: "backup-live-folder", name: "live_folder", value: on.folder ?? "",
       attrs: { placeholder: live.defaultFolder, spellcheck: "false", "aria-label": "Copy folder" } })),
   ]);
