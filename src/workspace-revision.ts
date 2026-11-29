@@ -47,10 +47,9 @@ type Beat = { h: string; e: string | null };
  * (store.ts stopQuiescenceFact answers "still open" before it reads any; work-index.ts and work-summary.ts read only
  * whether a run has any witness and any unsettled one), so such a write is quiet unless it moves one of those two
  * facts for its run: its first witness, its first unsettled witness after none, or its last one settling. A witness of
- * a finished run (closeout, orphans, a stop still being proved) always counts. The write is read by its own statement:
- * the run it touches, located by a positional parameter (`run = ?`, or a row's `id = ?`, or the run column of a plain
- * INSERT … VALUES), ANDed at the top of its WHERE clause. Any other shape, a statement that sets `run`, or a run that
- * can't be read, counts as before.
+ * a finished run (closeout, orphans, a stop still being proved) always counts. Only the exact statements a running
+ * build makes are read this way (WITNESS_WRITES, each naming its run or row by a positional parameter); any other
+ * statement, or a run that can't be read, counts as before.
  */
 const WITNESS_TABLE = 'run_process';
 type WitnessLocator = { kind: 'run' | 'id'; index: number };
@@ -59,61 +58,36 @@ const WITNESS_FACTS = `SELECT r.outcome IS NULL AS live,
   EXISTS(SELECT 1 FROM run_process p WHERE p.run = r.id AND p.exited_at IS NULL AND p.container_empty_at IS NULL) AS unsettled
   FROM run r WHERE r.id = ?`;
 
-/** Split `text` at depth-0 matches of `separator` (anchored, case-insensitive), outside quotes; null when unbalanced. */
-function topLevel(text: string, separator: RegExp): string[] | null {
-  const parts: string[] = [];
-  let depth = 0, quote: string | null = null, start = 0;
-  for (let i = 0; i < text.length; i++) {
-    const c = text[i]!;
-    if (quote !== null) { if (c === quote) quote = null; continue; }
-    if (c === "'" || c === '"' || c === '`') { quote = c; continue; }
-    if (c === '(') depth++;
-    else if (c === ')') { depth--; if (depth < 0) return null; }
-    else if (depth === 0) {
-      const match = separator.exec(text.slice(i));
-      if (match !== null) { parts.push(text.slice(start, i)); i += match[0].length - 1; start = i + 1; }
-    }
-  }
-  if (depth !== 0 || quote !== null) return null;
-  parts.push(text.slice(start));
-  return parts;
-}
+/** The run_process writes a running build makes (store.ts: reserveRunProcess, recordRunProcess, recordRunContainer,
+ * markRunContainerEmpty, recordRunProcessExits, settleUnspawnedWitness's id road, settleRunStop's exit), by their exact
+ * text with runs of whitespace collapsed, and where each names the one run (`run`) or row (`id`) it touches: the
+ * positional parameter's index. Every other statement on the table counts as a meaningful write. */
+const WITNESS_WRITES: ReadonlyMap<string, WitnessLocator> = new Map([
+  ['INSERT INTO run_process (run,host,process_group,observed_at,boot_id,machine_id) VALUES (?,?,?,?,?,?)', { kind: 'run', index: 0 }],
+  ['INSERT INTO run_process (run,pid,host,process_group,observed_at,boot_id,machine_id) VALUES (?,?,?,?,?,?,?)', { kind: 'run', index: 0 }],
+  ['UPDATE run_process SET pid = ? WHERE id = ? AND run = ? AND pid IS NULL AND exited_at IS NULL', { kind: 'run', index: 2 }],
+  ['UPDATE run_process SET containment = ?, container = ?, container_identity = ? WHERE id = ? AND container IS NULL AND exited_at IS NULL', { kind: 'id', index: 3 }],
+  ['UPDATE run_process SET container_empty_at = ? WHERE id = ? AND container IS NOT NULL AND container_empty_at IS NULL', { kind: 'id', index: 1 }],
+  ['UPDATE run_process SET exited_at = ? WHERE id = ? AND run = ? AND exited_at IS NULL AND pid IS ? AND host = ? AND process_group = ? AND observed_at = ? AND boot_id IS ? AND containment IS ? AND container IS ? AND container_identity IS ?', { kind: 'run', index: 2 }],
+  ['UPDATE run_process SET exited_at = ? WHERE id = ? AND run = ? AND exited_at IS NULL AND pid IS ? AND host = ? AND machine_id IS ? AND process_group = ? AND observed_at = ? AND boot_id IS ? AND containment IS ? AND container IS ? AND container_identity IS ?', { kind: 'run', index: 2 }],
+  ['UPDATE run_process SET exited_at = ? WHERE id = ? AND pid IS NULL AND ((containment IS NULL AND container IS NULL) OR container_empty_at IS NOT NULL)', { kind: 'id', index: 1 }],
+  ['UPDATE run_process SET exited_at = ? WHERE run = ? AND exited_at IS NULL', { kind: 'run', index: 1 }],
+]);
 
-const placeholders = (text: string): number => (text.replace(/'(?:[^']|'')*'/g, '').match(/\?/g) ?? []).length;
-
-/** Where a run_process write names the one run it touches, or null (then it counts as a meaningful write). */
+/** Where a run_process write names the one run (or row) it touches: only for an exact statement of WITNESS_WRITES;
+ * null (a meaningful write) for anything else. */
 export function witnessLocator(sql: string): WitnessLocator | null {
-  const text = sql.replace(/^(?:\s|--[^\n]*(?:\n|$)|\/\*[\s\S]*?\*\/)+/, '').replace(/\s+/g, ' ').trim().replace(/;$/, '');
-  // Positional parameters only: a named or numbered one makes positions unreadable.
-  if (/[$:@]\w|\?\d/.test(text.replace(/'(?:[^']|'')*'/g, ''))) return null;
-  const insert = /^INSERT INTO (?:main\.)?"?run_process"? ?\(([^)]*)\) VALUES ?\((.*)\)$/i.exec(text);
-  if (insert !== null) {
-    const columns = insert[1]!.split(',').map(one => one.trim().toLowerCase());
-    const values = topLevel(insert[2]!, /^,/);
-    const at = columns.indexOf('run');
-    if (values === null || values.length !== columns.length || at < 0 || values[at]!.trim() !== '?') return null;
-    return { kind: 'run', index: placeholders(values.slice(0, at).join(',')) };
-  }
-  const head = /^(?:UPDATE (?:main\.)?"?run_process"? SET (.*?)|DELETE FROM (?:main\.)?"?run_process"?) WHERE (.*)$/i.exec(text);
-  if (head === null) return null;
-  const set = head[1] ?? null, where = head[2]!;
-  if (set !== null) {
-    const assignments = topLevel(set, /^,/);
-    if (assignments === null || assignments.some(one => /^"?run"?\s*=/i.test(one.trim()))) return null;
-  }
-  const terms = topLevel(where, /^ AND /i);
-  if (terms === null || terms.some(term => topLevel(term, /^ OR /i)?.length !== 1)) return null;
-  let offset = set === null ? 0 : placeholders(set);
-  let found: WitnessLocator | null = null;
-  for (const term of terms) {
-    const trimmed = term.trim();
-    if (/^"?run"? = \?$/i.test(trimmed)) return { kind: 'run', index: offset };
-    if (found === null && /^"?id"? = \?$/i.test(trimmed)) found = { kind: 'id', index: offset };
-    offset += placeholders(term);
-  }
-  return found;
+  return WITNESS_WRITES.get(sql.replace(/\s+/g, ' ').trim()) ?? null;
 }
 const BUMP = `INSERT INTO service_cursor(key,value,updated_at) VALUES ('${KEY}',1,strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+  ON CONFLICT(key) DO UPDATE SET value=service_cursor.value+1,updated_at=excluded.updated_at`;
+/** The service_cursor row a write that may move a task between projects also moves: a task's own placement or family
+ * (task_ref), a project, or a write the reader can't place ('': a script). A reader limited to some projects may take a
+ * snapshot one workspace revision behind only while this one stands still (work-snapshots.ts): a task moved out of
+ * their projects must never still be shown to them. Cache metadata only. */
+export const WORKSPACE_PLACEMENT_KEY = 'workspace-placement:v1';
+const PLACEMENT = new Set(['task_ref', 'project']);
+const PLACEMENT_BUMP = `INSERT INTO service_cursor(key,value,updated_at) VALUES ('${WORKSPACE_PLACEMENT_KEY}',1,strftime('%Y-%m-%dT%H:%M:%fZ','now'))
   ON CONFLICT(key) DO UPDATE SET value=service_cursor.value+1,updated_at=excluded.updated_at`;
 
 /** What one statement does to the workspace: a transaction boundary, a write to a table (quiet or not), or nothing. */
@@ -199,36 +173,41 @@ export function trackWorkspaceWrites(db: Database): Database {
     }
     return effect;
   };
-  let open = false, dirty = false, bySavepoint = false;
-  let savepoints: { name: string; dirty: boolean }[] = [];
+  // `placed`: the transaction's meaningful writes include one that may move a task between projects (PLACEMENT).
+  let open = false, dirty = false, placed = false, bySavepoint = false;
+  let savepoints: { name: string; dirty: boolean; placed: boolean }[] = [];
   const native = db as Database & { isTransaction?: unknown };
   const inTransaction = (): boolean => typeof native.isTransaction === 'boolean' ? native.isTransaction : open;
   let totals: Statement | null = null;
   const total = (): number => Number((totals ??= db.prepare('SELECT total_changes() AS n')).get()?.['n'] ?? 0);
-  const bump = (): void => {
-    try { db.exec(BUMP); state.bumps++; } catch { /* a file without the cursor (an old shape opened bare) has no revision to move */ }
+  const bump = (placement = placed): void => {
+    try { db.exec(placement ? `${BUMP};${PLACEMENT_BUMP}` : BUMP); state.bumps++; } catch { /* a file without the cursor (an old shape opened bare) has no revision to move */ }
   };
-  const reset = (): void => { open = false; dirty = false; bySavepoint = false; savepoints = []; };
-  /** A meaningful write changed a row: its transaction's commit moves the revision, or this autocommit does now. */
-  const wrote = (): void => { if (inTransaction()) dirty = true; else bump(); };
+  const reset = (): void => { open = false; dirty = false; placed = false; bySavepoint = false; savepoints = []; };
+  /** A meaningful write changed a row: its transaction's commit moves the revision, or this autocommit does now.
+   * `table`: the table written ('' unknown), which also moves the placement revision when it is one of PLACEMENT. */
+  const wrote = (table = ''): void => {
+    const placement = table === '' || PLACEMENT.has(table);
+    if (inTransaction()) { dirty = true; placed ||= placement; } else bump(placement);
+  };
   const control = (effect: Effect, run: () => void): void => {
     switch (effect.kind) {
       case 'begin': run(); reset(); open = true; return;
-      case 'commit': if (dirty) { bump(); dirty = false; } run(); reset(); return;
+      case 'commit': if (dirty) { bump(); dirty = false; placed = false; } run(); reset(); return;
       case 'rollback': try { run(); } finally { reset(); } return;
       case 'savepoint':
         if (!inTransaction()) { reset(); bySavepoint = true; }
-        run(); open = true; savepoints.push({ name: effect.name, dirty }); return;
+        run(); open = true; savepoints.push({ name: effect.name, dirty, placed }); return;
       case 'rollback-to': {
         run();
         const at = savepoints.map(one => one.name).lastIndexOf(effect.name);
-        if (at >= 0) { dirty = savepoints[at]!.dirty; savepoints.length = at + 1; }
+        if (at >= 0) { dirty = savepoints[at]!.dirty; placed = savepoints[at]!.placed; savepoints.length = at + 1; }
         return;
       }
       case 'release': {
         const at = savepoints.map(one => one.name).lastIndexOf(effect.name);
         // Releasing the savepoint that began the transaction commits it.
-        if (at === 0 && bySavepoint && dirty) { bump(); dirty = false; }
+        if (at === 0 && bySavepoint && dirty) { bump(); dirty = false; placed = false; }
         run();
         if (at >= 0) savepoints.length = at;
         if (!inTransaction()) reset();
@@ -268,7 +247,7 @@ export function trackWorkspaceWrites(db: Database): Database {
     const changes = total();
     const result = body();
     if (total() === changes) return result;
-    if (factsOf(before.run) !== before.facts) wrote();
+    if (factsOf(before.run) !== before.facts) wrote(WITNESS_TABLE);
     return result;
   };
   const measured = <T>(effect: Effect, body: () => T): T => {
@@ -280,11 +259,11 @@ export function trackWorkspaceWrites(db: Database): Database {
     const changes = total();
     const result = body();
     if (total() === changes) return result;
-    if (!effect.quiet) wrote();
+    if (!effect.quiet) wrote(effect.table);
     else if (before !== null) {
       for (const [id, after] of beats()) {
         const was = before.get(id);
-        if (was !== undefined && was.h !== after.h && revival!.revived(was, after)) { wrote(); break; }
+        if (was !== undefined && was.h !== after.h && revival!.revived(was, after)) { wrote(effect.table); break; }
       }
     }
     return result;
@@ -332,7 +311,8 @@ function passThrough<T extends object>(inner: T, methods: T): T {
   });
 }
 
-export type WorkspaceRevision = { current(): string; expiresAt(now: Date): number };
+/** `placement`: the placement revision (WORKSPACE_PLACEMENT_KEY), "p0" before any such write. */
+export type WorkspaceRevision = { current(): string; expiresAt(now: Date): number; placement?(): string };
 
 type WorkspaceValidator = { etag: string; revision: string; expiresAt: number };
 
@@ -349,7 +329,7 @@ export class WorkspaceValidatorCache {
   }
 }
 
-export function prepareWorkspaceRevision(store: Store): WorkspaceRevision {
+export function prepareWorkspaceRevision(store: Store): Required<WorkspaceRevision> {
   const db = store.raw();
   db.prepare('INSERT OR IGNORE INTO service_cursor(key,value,updated_at) VALUES (?,0,?)').run(KEY, new Date().toISOString());
   // Another connection's commit moves data_version; this connection's own moves its bump count. Neither moved: the
@@ -357,21 +337,22 @@ export function prepareWorkspaceRevision(store: Store): WorkspaceRevision {
   const dataVersion = db.prepare('PRAGMA data_version');
   const counted = (db as { [BUMPS]?: () => number })[BUMPS];
   const read = workspaceRevisionOf(db);
-  let seen: { data: unknown; bumps: number; revision: string } | null = null;
+  let seen: { data: unknown; bumps: number; revision: string; placement: string } | null = null;
+  const latest = () => {
+    const data = dataVersion.get()?.['data_version'], bumps = counted?.() ?? -1;
+    if (seen !== null && counted !== undefined && seen.data === data && seen.bumps === bumps) return seen;
+    return seen = { data, bumps, revision: read.current(), placement: read.placement() };
+  };
   return {
-    current() {
-      const data = dataVersion.get()?.['data_version'], bumps = counted?.() ?? -1;
-      if (seen !== null && counted !== undefined && seen.data === data && seen.bumps === bumps) return seen.revision;
-      seen = { data, bumps, revision: read.current() };
-      return seen.revision;
-    },
+    current: () => latest().revision,
+    placement: () => latest().placement,
     expiresAt: now => read.expiresAt(now),
   };
 }
 
 /** The revision and its clock boundary as this connection reads them now, with no memo: a read worker's snapshot reads
  * them inside its own read transaction (work-snapshots.ts), so they name exactly the state it read. */
-export function workspaceRevisionOf(db: Database): WorkspaceRevision {
+export function workspaceRevisionOf(db: Database): Required<WorkspaceRevision> {
   const cursor = db.prepare('SELECT CAST(value AS TEXT) AS value FROM service_cursor WHERE key = ?');
   const boundary = db.prepare(`SELECT MIN(at) AS at FROM (
     SELECT MIN(expires_at) AS at FROM claim WHERE released_at IS NULL AND expires_at > ?
@@ -384,6 +365,10 @@ export function workspaceRevisionOf(db: Database): WorkspaceRevision {
     UNION ALL SELECT MIN(reset_at) FROM quota WHERE reset_at > ?
   )`);
   return {
+    placement() {
+      const value = cursor.get(WORKSPACE_PLACEMENT_KEY)?.['value'];
+      return `p${typeof value === 'string' && /^\d+$/.test(value) ? value : '0'}`;
+    },
     current() {
       const value = cursor.get(KEY)?.['value'];
       if (typeof value !== 'string' || !/^\d+$/.test(value)) throw new Error('Workspace revision is unavailable');

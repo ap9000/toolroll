@@ -13,13 +13,15 @@
  * Freshness, honestly bounded:
  * - a snapshot names the workspace revision and clock boundary it read, inside its own read transaction, so it never
  *   stands for anything newer than it read (the revision is read before the rows);
- * - a request takes one at the revision current when it is handed over, or one revision behind (the revision moves several times a second while a
- *   build runs, and a projection read takes longer than that), and never one older than LAGGED_MS;
+ * - a request takes one at the revision current when it is handed over, or one revision behind (the revision moves
+ *   several times a second while agents work, and a projection read takes longer than that) — that only within
+ *   LAGGED_MS of its read and only while the placement revision stands (no task moved between projects since);
  * - never past its clock boundary (a lease, hold, liveness window or mode ending: workspace-revision.ts), nor
  *   SNAPSHOT_MAX_AGE_MS after the instant it was read for (relative words stay within one request's reuse window,
  *   work-reads.ts WORK_READ_REUSE_MS);
  * - concurrent requests for the same key share one job; a request whose revision moved past the running job waits for
- *   a newer job (started at once, never a pile-up), at most twice in all: at most two jobs per key run at a time;
+ *   a newer job (started at once, never a pile-up), at most twice in all: at most two jobs per key run at a time, and
+ *   a key with jobs running is never dropped from the cache;
  * - a key asked for in the last ACTIVE_MS is read again on a worker as soon as the revision moves (and before it ages
  *   out), so the next visit finds one ready instead of waiting.
  * A request that finds none it may take reads as before (the page computes what it lacks).
@@ -39,7 +41,7 @@ export const LAGGED_MS = 2_000;
 /** A key asked for this recently is read again on a worker when the revision moves. */
 const ACTIVE_MS = 10_000;
 /** Keys kept (each its latest snapshot), oldest dropped first. */
-const MAX_KEYS = 64;
+export const MAX_KEYS = 64;
 /** A kept snapshot is read again this long before it would age out, while its reader is active. */
 const AGE_AHEAD_MS = 1_500;
 /** How often the revision is looked at while any key is active (one PRAGMA data_version when nothing moved). */
@@ -55,6 +57,8 @@ export type SnapshotJob = {
 };
 export type WorkSnapshot = {
   revision: string; expiresAt: number; now: string;
+  /** The placement revision it read (workspace-revision.ts WORKSPACE_PLACEMENT_KEY). */
+  placement: string;
   /** The pageKey of each page, in order (set where the job was started). */
   keys: string[];
   counts: WorkProjectCounts[] | null; summary: BrowserProjectState[] | null;
@@ -69,7 +73,7 @@ export function readSnapshot(store: Store, job: SnapshotJob): WorkSnapshot {
   db.exec('BEGIN');
   try {
     const revision = workspaceRevisionOf(db);
-    const current = revision.current(), expiresAt = revision.expiresAt(now);
+    const current = revision.current(), expiresAt = revision.expiresAt(now), placement = revision.placement();
     return withWorkReads(() => {
       const chrome = job.chrome;
       const counts = chrome === null ? null : workCountsByProject(store, now, chrome.access);
@@ -77,7 +81,7 @@ export function readSnapshot(store: Store, job: SnapshotJob): WorkSnapshot {
       const pages = job.pages.map(one => {
         try { return one.kind === 'states' ? workStateRows(store, now, one.access) : workIndexPage(store, now, one.access, one.options); } catch { return null; }
       });
-      return { revision: current, expiresAt, now: job.now, keys: [], counts, summary, pages };
+      return { revision: current, expiresAt, now: job.now, placement, keys: [], counts, summary, pages };
     });
   } finally {
     try { db.exec('COMMIT'); } catch { /* a read transaction: nothing to keep */ }
@@ -127,7 +131,13 @@ export class WorkSnapshots {
     const key = snapshotKey(job);
     let kept = this.#kept.get(key);
     if (kept === undefined) {
-      if (this.#kept.size >= MAX_KEYS) this.#kept.delete(this.#kept.keys().next().value!);
+      // Full: drop the oldest key with no job running (a key's jobs stay counted against it until they end). With
+      // every key busy, this request reads for itself.
+      if (this.#kept.size >= MAX_KEYS) {
+        const idle = [...this.#kept].find(([, one]) => one.flights.length === 0)?.[0];
+        if (idle === undefined) return null;
+        this.#kept.delete(idle);
+      }
       kept = { job, latest: null, flights: [], askedAt: 0 };
     } else this.#kept.delete(key);
     this.#kept.set(key, kept);
@@ -163,7 +173,12 @@ export class WorkSnapshots {
     if (snapshot === null) return false;
     const now = this.#clock().getTime(), read = Date.parse(snapshot.now), behind = wanted - revisionNumber(snapshot.revision);
     if (!(behind >= 0 && behind <= 1) || now >= snapshot.expiresAt || now < read || now - read > SNAPSHOT_MAX_AGE_MS) return false;
-    return behind === 0 || now - read <= LAGGED_MS;
+    if (behind === 0) return true;
+    // One behind: only briefly, and only while no task moved between projects (or a project changed) since: a reader
+    // limited to some projects must never be shown a task that has left them.
+    let placement: string | undefined;
+    try { placement = this.#revision.placement?.(); } catch { return false; }
+    return now - read <= LAGGED_MS && placement !== undefined && placement === snapshot.placement;
   }
 
   #current(): number | null {

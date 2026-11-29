@@ -242,12 +242,18 @@ export function defaultReadWorkers(): number {
 }
 
 /** Fail closed unless `db` refuses writes to its database: a write statement that matches no row (it changes nothing
- * even where it runs) must be refused. */
+ * even where it runs) must be refused as read-only (SQLITE_READONLY, any extended code). Any other answer — success,
+ * or another error such as a missing table — is no proof, and the connection is refused. */
 export function proveReadOnly(db: Database): void {
-  let granted = false;
-  try { db.exec('UPDATE main.service_cursor SET key = key WHERE 0'); granted = true; } catch { /* refused: read-only, as required */ }
-  if (granted) throw new ReadExecutorError('The read worker\'s connection accepts writes; it must be read-only.');
+  try { db.exec('UPDATE main.service_cursor SET key = key WHERE 0'); }
+  catch (error) {
+    const code = (error as { errcode?: unknown }).errcode;
+    if (typeof code === 'number' && (code & 0xff) === SQLITE_READONLY) return;
+  }
+  throw new ReadExecutorError('The read worker\'s connection is not proved read-only; it must be.');
 }
+/** SQLite's primary result code for a write to a read-only database. */
+const SQLITE_READONLY = 8;
 
 const attached = new WeakMap<Store, ReadExecutor>();
 /** The server attaches its executor to its own Store; a command run on that Store reads through it. */

@@ -162,29 +162,42 @@ test('a running build\'s process witnesses are quiet except its custody transiti
   store.recordRunProcess(runOf('warm'), 50, NOW);
   const live = runOf('live');
   const moved = (body: () => void): number => { const before = Number(revision.current().slice(3)); body(); return Number(revision.current().slice(3)) - before; };
+  const exitOne = (id: number) => { const row = store.raw().prepare('SELECT * FROM run_process WHERE id = ?').get(id)!;
+    return store.raw().prepare(`UPDATE run_process SET exited_at = ?
+      WHERE id = ? AND run = ? AND exited_at IS NULL AND pid IS ? AND host = ? AND machine_id IS ? AND process_group = ?
+        AND observed_at = ? AND boot_id IS ? AND containment IS ? AND container IS ? AND container_identity IS ?`)
+      .run(at(1), id, live, row['pid'], row['host'], row['machine_id'], row['process_group'], row['observed_at'], row['boot_id'], row['containment'], row['container'], row['container_identity']); };
   // The first witness (and the first unsettled one) moves it once.
-  const first = moved(() => store.recordRunProcess(live, 101, NOW));
-  expect(first).toBe(1);
-  // More processes while one is still unsettled, a reserved witness, its pid, a container and other exits: quiet.
+  expect(moved(() => store.recordRunProcess(live, 101, NOW))).toBe(1);
+  // More processes while one is still unsettled, a reserved witness, its pid, its container and other exits: quiet.
   expect(moved(() => {
-    for (let pid = 102; pid < 140; pid++) store.recordRunProcess(live, pid, NOW);
+    const ids: number[] = [];
+    for (let pid = 102; pid < 140; pid++) ids.push(store.reserveRunProcess(live, NOW));
     const reserved = store.reserveRunProcess(live, NOW);
     store.recordRunProcess(live, 999, NOW, true, reserved);
-    store.raw().prepare('UPDATE run_process SET exited_at = ? WHERE id = ? AND pid IS NULL').run(at(1), reserved);
-    for (let pid = 102; pid < 140; pid++) store.raw().prepare('UPDATE run_process SET exited_at = ? WHERE run = ? AND pid = ? AND exited_at IS NULL').run(at(1), live, pid);
+    const boxed = store.reserveRunProcess(live, NOW);
+    store.recordRunContainer(boxed, 'job-object', 'box-1');
+    store.markRunContainerEmpty(boxed, NOW);
+    store.raw().prepare('UPDATE run_process SET exited_at = ? WHERE id = ? AND pid IS NULL AND ((containment IS NULL AND container IS NULL) OR container_empty_at IS NOT NULL)').run(at(1), boxed);
+    for (const id of ids) exitOne(id);
     store.transact(() => store.recordRunProcess(live, 200, NOW));
   })).toBe(0);
   // The last unsettled witness settling moves it once; a new one after none moves it once more.
   expect(moved(() => store.raw().prepare('UPDATE run_process SET exited_at = ? WHERE run = ? AND exited_at IS NULL').run(at(2), live))).toBe(1);
   expect(moved(() => store.recordRunProcess(live, 300, NOW))).toBe(1);
-  // A shape it can't place (a script, a named parameter, an OR) counts as before.
+  // Any statement not among a running build's own (an escape from its shape, a named parameter, a script) counts.
   expect(moved(() => store.raw().prepare('UPDATE run_process SET observed_at = $at WHERE run = $run').run({ $at: at(3), $run: live }))).toBe(1);
-  expect(moved(() => store.raw().prepare('UPDATE run_process SET observed_at = ? WHERE run = ? OR pid = 1').run(at(4), live))).toBe(1);
+  expect(moved(() => store.raw().prepare('UPDATE run_process SET observed_at = ? WHERE run = ? AND pid = ? OR(run=?)').run(at(4), live, 300, live))).toBe(1);
   expect(moved(() => store.raw().exec(`UPDATE run_process SET observed_at = '${at(5)}' WHERE run = ${live}`))).toBe(1);
   // Once the build finished, every witness write counts (closeout, orphans and stop proofs read them one by one).
   store.raw().prepare("UPDATE run SET outcome = 'built', finished_at = ? WHERE id = ?").run(at(6), live);
   expect(moved(() => store.recordRunProcess(live, 400, NOW))).toBe(1);
-  expect(moved(() => store.raw().prepare('UPDATE run_process SET exited_at = ? WHERE run = ? AND pid = ?').run(at(7), live, 400))).toBe(1);
+  const last = store.latestRunProcessWitness(live)!;
+  expect(moved(() => exitOne(last))).toBe(1);
+  // Escapes reproduced in review: an OR glued to its parenthesis and a tuple assignment, on a finished run's witness.
+  const settled = store.reserveRunProcess(live, NOW);
+  expect(moved(() => store.raw().prepare('UPDATE run_process SET exited_at=? WHERE run=? AND pid IS NULL OR(run=?)').run(at(7), live, live))).toBe(1);
+  expect(moved(() => store.raw().prepare('UPDATE run_process SET (run,pid)=(?,?) WHERE id = ?').run(live, 501, settled))).toBe(1);
   // Another process's quiet witness write is quiet here too (it reads the same revision row).
   const other = openStore(file);
   try {
@@ -194,15 +207,37 @@ test('a running build\'s process witnesses are quiet except its custody transiti
   } finally { other.close(); }
 });
 
-test('the witness locator reads only one run, by a positional parameter ANDed at the top', () => {
-  expect(witnessLocator('INSERT INTO run_process (run,pid,host) VALUES (?,?,?)')).toEqual({ kind: 'run', index: 0 });
-  expect(witnessLocator('INSERT INTO run_process (host,process_group,run) VALUES (?,0,?)')).toEqual({ kind: 'run', index: 1 });
-  expect(witnessLocator('UPDATE run_process SET exited_at = ? WHERE run = ? AND exited_at IS NULL')).toEqual({ kind: 'run', index: 1 });
-  expect(witnessLocator('UPDATE run_process SET exited_at = ?\n  WHERE id = ? AND run = ? AND pid IS ?')).toEqual({ kind: 'run', index: 2 });
-  expect(witnessLocator('UPDATE run_process SET exited_at = ? WHERE id = ? AND pid IS NULL AND ((containment IS NULL AND container IS NULL) OR container_empty_at IS NOT NULL)')).toEqual({ kind: 'id', index: 1 });
-  expect(witnessLocator('DELETE FROM run_process WHERE run = ? AND exited_at IS NOT NULL')).toEqual({ kind: 'run', index: 0 });
-  for (const unplaced of ['UPDATE run_process SET run = ? WHERE id = ?', 'UPDATE run_process SET exited_at = ? WHERE run = ? OR id = ?',
+test('only the exact statements a running build makes are read for their run; everything else is meaningful', () => {
+  expect(witnessLocator('INSERT INTO run_process (run,pid,host,process_group,observed_at,boot_id,machine_id) VALUES (?,?,?,?,?,?,?)')).toEqual({ kind: 'run', index: 0 });
+  expect(witnessLocator('UPDATE run_process SET exited_at = ?\n   WHERE run = ? AND exited_at IS NULL')).toEqual({ kind: 'run', index: 1 });
+  expect(witnessLocator('UPDATE run_process SET container_empty_at = ? WHERE id = ? AND container IS NOT NULL AND container_empty_at IS NULL')).toEqual({ kind: 'id', index: 1 });
+  for (const other of ['UPDATE run_process SET run = ? WHERE id = ?', 'UPDATE run_process SET exited_at = ? WHERE run = ? OR id = ?',
+    'UPDATE run_process SET exited_at=? WHERE run=? AND pid=? OR(run=?)', 'UPDATE run_process SET (run,pid)=(?,?) WHERE id = ?',
     'UPDATE run_process SET exited_at = ? WHERE run IN (SELECT id FROM run)', 'INSERT INTO run_process (run,host) SELECT id,host FROM run',
-    'UPDATE run_process SET exited_at = ?1 WHERE run = ?2', 'INSERT OR REPLACE INTO run_process (run) VALUES (?)', 'UPDATE run_process SET exited_at = 1'])
-    expect(witnessLocator(unplaced), unplaced).toBeNull();
+    'update run_process set exited_at = ? where run = ? and exited_at is null', 'INSERT OR REPLACE INTO run_process (run) VALUES (?)',
+    'DELETE FROM run_process WHERE run = ? AND exited_at IS NOT NULL'])
+    expect(witnessLocator(other), other).toBeNull();
+});
+
+test('the placement revision moves with a task\'s placement or a project, once per commit, never with other writes', () => {
+  const ref = task();
+  const placement = () => revision.placement!();
+  const start = placement();
+  store.recordAction({ at: at(0), actor: 'alex', repo: null, taskId: null, runId: null, action: 'note', outcome: 'ok', source: 'work' });
+  store.hold(ref, 'Wait', new Date(at(60_000)), NOW);
+  expect(placement()).toBe(start);
+  store.raw().prepare('UPDATE task_ref SET repo = ? WHERE id = ?').run('/elsewhere', ref);
+  const moved = placement();
+  expect(moved).not.toBe(start);
+  // A transaction that moves two tasks moves it once; one rolled back moves nothing.
+  store.transact(() => { store.raw().prepare('UPDATE task_ref SET repo = ? WHERE id = ?').run('/a', ref); store.raw().prepare('UPDATE task_ref SET repo = ? WHERE id = ?').run('/b', ref); });
+  expect(Number(placement().slice(1))).toBe(Number(moved.slice(1)) + 1);
+  const once = placement();
+  expect(() => store.transact(() => { store.raw().prepare('UPDATE task_ref SET repo = ? WHERE id = ?').run('/c', ref); throw new Error('no'); })).toThrow('no');
+  store.transact(() => { expect(() => store.savepoint(() => { store.raw().prepare('UPDATE task_ref SET repo = ? WHERE id = ?').run('/d', ref); throw new Error('undo'); })).toThrow('undo'); store.recordAction({ at: at(1), actor: 'alex', repo: null, taskId: null, runId: null, action: 'note', outcome: 'ok', source: 'work' }); });
+  expect(placement()).toBe(once);
+  // Another process's move reaches this one.
+  const other = openStore(file);
+  try { other.raw().prepare("INSERT INTO project(path,name,added_at,last_opened_at) VALUES ('/p','p',?,?)").run(at(0), at(0)); } finally { other.close(); }
+  expect(placement()).not.toBe(once);
 });

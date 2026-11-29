@@ -217,6 +217,19 @@ test("after each write, every part of the next visit is as now or one revision a
   }
 }, 600_000);
 
+test("a task moved out of a limited reader's projects is gone from their very next visit (never a lagged snapshot)", async () => {
+  const [a, b] = [world.repos[0]!, world.repos[3]!];
+  const moving = String(store.handle.prepare("SELECT t.id FROM task t JOIN task_ref r ON r.external_id = t.id WHERE r.repo = ? AND t.state = 'queued' ORDER BY t.id DESC LIMIT 1").get(a)?.["id"]);
+  for (const path of ["/", "/?view=all"]) await served("pat", path, true);
+  // The move is one revision: the kept snapshot is then one behind, which an ordinary write would let it serve.
+  store.handle.prepare("UPDATE task_ref SET repo = ? WHERE external_id = ?").run(b, moving);
+  for (const path of ["/", "/?view=all"]) {
+    const got = await fast("pat", path, true);
+    expect(got, path).toBe(await plain("pat", path, true));
+    expect(got.includes(`"${moving}"`), path).toBe(false);
+  }
+}, 300_000);
+
 test("an account narrowed between visits reads exactly its new access at once; revoked, it is refused as plain reads refuse it", async () => {
   for (const path of ["/", "/?view=all", "/projects"]) await served("pat", path, true);
   expect(store.setAccountProjects("pat", [world.samProject], "alex", new Date()).ok).toBe(true);

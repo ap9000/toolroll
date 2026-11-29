@@ -5,21 +5,21 @@
  * The read itself is a stand-in here; fast-reads-snapshots.slow.test.ts serves real pages through a real worker.
  */
 import { afterEach, expect, test } from "vitest";
-import { LAGGED_MS, SNAPSHOT_MAX_AGE_MS, snapshotKey, WorkSnapshots, type SnapshotJob, type WorkSnapshot } from "./work-snapshots.js";
+import { LAGGED_MS, MAX_KEYS, SNAPSHOT_MAX_AGE_MS, snapshotKey, WorkSnapshots, type SnapshotJob, type WorkSnapshot } from "./work-snapshots.js";
 
 const T0 = Date.parse("2026-11-02T15:00:00.000Z");
-let revision = 1, clock = T0, boundary = T0 + 60_000;
+let revision = 1, placement = 0, clock = T0, boundary = T0 + 60_000;
 const opened: WorkSnapshots[] = [];
-afterEach(() => { for (const one of opened.splice(0)) one.close(); revision = 1; clock = T0; boundary = T0 + 60_000; });
+afterEach(() => { for (const one of opened.splice(0)) one.close(); revision = 1; placement = 0; clock = T0; boundary = T0 + 60_000; });
 
-type Pending = { job: SnapshotJob; resolve: (snapshot: WorkSnapshot) => void; reject: (error: Error) => void; revision: number };
+type Pending = { job: SnapshotJob; resolve: (snapshot: WorkSnapshot) => void; reject: (error: Error) => void; revision: number; placement: number };
 /** A worker stand-in: each job reads the revision as it starts and answers when the test says. */
 function world(watchMs = 0) {
   const pending: Pending[] = [];
-  const snapshots = new WorkSnapshots({ current: () => `v1:${revision}`, expiresAt: () => boundary }, () => new Date(clock),
-    job => new Promise((resolve, reject) => pending.push({ job, resolve, reject, revision })), { watchMs });
+  const snapshots = new WorkSnapshots({ current: () => `v1:${revision}`, expiresAt: () => boundary, placement: () => `p${placement}` }, () => new Date(clock),
+    job => new Promise((resolve, reject) => pending.push({ job, resolve, reject, revision, placement })), { watchMs });
   opened.push(snapshots);
-  const answer = (one: Pending, tag = "") => one.resolve({ revision: `v1:${one.revision}`, expiresAt: boundary, now: one.job.now,
+  const answer = (one: Pending, tag = "") => one.resolve({ revision: `v1:${one.revision}`, expiresAt: boundary, now: one.job.now, placement: `p${one.placement}`, keys: [],
     counts: [], summary: [], pages: [{ tag: `${one.job.chrome?.actor}:${one.revision}${tag}` } as never] });
   return { snapshots, pending, answer };
 }
@@ -88,7 +88,7 @@ test("one revision behind is taken briefly (a newer one is read meanwhile); two 
   const past = snapshots.take(job());
   await settle();
   expect(pending).toHaveLength(5);
-  pending[4]!.resolve({ ...{ revision: "v1:3", now: new Date(clock).toISOString(), counts: [], summary: [] }, expiresAt: clock + 1000, pages: [{ tag: "alex:3:after" } as never] });
+  pending[4]!.resolve({ ...{ revision: "v1:3", now: new Date(clock).toISOString(), placement: "p0", keys: [], counts: [], summary: [] }, expiresAt: clock + 1000, pages: [{ tag: "alex:3:after" } as never] });
   expect(tag(await past)).toBe("alex:3:after");
 });
 
@@ -193,4 +193,37 @@ test("each address of one reader is its own snapshot (its own pages); another re
   expect(pending).toHaveLength(3);
   answer(pending[2]!);
   expect(tag(await robin)).toBe("robin:1");
+});
+
+test("a full cache never drops a key whose jobs still run: revisiting it joins them, never a third job", async () => {
+  const { snapshots, pending, answer } = world();
+  const first = snapshots.take(job("k0"));
+  revision = 3;
+  const second = snapshots.take(job("k0"));
+  await settle();
+  expect(pending.filter(one => one.job.chrome?.actor === "k0")).toHaveLength(2);
+  // Fill the cache past its size with other readers, each answered at once.
+  for (let i = 1; i <= MAX_KEYS; i++) { const ask = snapshots.take(job(`k${i}`)); answer(pending.at(-1)!); await ask; }
+  // k0 again, at a newer revision: its two running jobs still count; no third starts.
+  revision = 9;
+  const third = snapshots.take(job("k0"));
+  await settle();
+  expect(pending.filter(one => one.job.chrome?.actor === "k0")).toHaveLength(2);
+  expect(await third).toBeNull();
+  void first; void second;
+});
+
+test("one revision behind is never taken once a task moved between projects (the placement revision moved)", async () => {
+  const { snapshots, pending, answer } = world();
+  const first = snapshots.take(job("pat", ["/a"])); answer(pending[0]!); await first;
+  // A task moves from /a to /b: the workspace revision and the placement revision both move.
+  revision = 2; placement = 1;
+  const after = snapshots.take(job("pat", ["/a"]));
+  await settle();
+  expect(pending).toHaveLength(2);
+  answer(pending[1]!);
+  expect(tag(await after)).toBe("pat:2");
+  // An ordinary write (no placement change): one behind is taken again.
+  revision = 3;
+  expect(tag(await snapshots.take(job("pat", ["/a"])))).toBe("pat:2");
 });

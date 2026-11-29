@@ -1110,8 +1110,20 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
             facts.earlyValidator = { key, revision, expiresAt: Math.min(workspaceRevision.expiresAt(now), now.getTime() + EARLY_MAX_AGE_MS) };
           }
           const ahead = await prefetchChrome(route, url, who);
-          // A page served from a snapshot one revision behind stands for that revision, not the one it started at.
-          if (ahead?.revision !== undefined && facts?.earlyValidator !== undefined) facts.earlyValidator.revision = ahead.revision;
+          // A validator stands for the OLDEST revision and the earliest clock boundary of everything the page reads: a
+          // snapshot one revision behind lowers its revision (it will then never match a later request at the newer
+          // one), and a snapshot's own boundary (a hold or lease ending) caps its expiry, whichever revision it read.
+          if (ahead?.snapshot !== undefined && facts !== undefined) {
+            const taken = ahead.snapshot, older = (revision: string) => revisionOrder(taken.revision) < revisionOrder(revision) ? taken.revision : revision;
+            if (facts.earlyValidator !== undefined) facts.earlyValidator = { ...facts.earlyValidator,
+              revision: older(facts.earlyValidator.revision), expiresAt: Math.min(facts.earlyValidator.expiresAt, taken.expiresAt) };
+            const chat = facts.workspaceValidator;
+            if (chat !== undefined) {
+              const revision = older(chat.revision), expiresAt = Math.min(chat.expiresAt, taken.expiresAt);
+              facts.workspaceValidator = { key: chat.key, revision, expiresAt,
+                etag: '"' + createHash('sha256').update(`${chat.key}:${revision}:${expiresAt}`).digest('hex') + '"' };
+            }
+          }
           timeline.mark("chrome and worker reads");
           // The worker wait lets a sign-out, credential/access change or console ceiling change land. Prove the
           // cookie and route again before rendering protected content or answering with a content validator.
@@ -2113,6 +2125,8 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   /** The chat landing's three whole views (chat.ts chatHomeOf), as it asks for them. */
   const chatHomeViews = (): WorkIndexOptions[] => (["all", "needs-you", "completed"] as const)
     .map(view => ({ view, limit: WORK_INDEX_MAX_LIMIT, ...(evidenceRoot === undefined ? {} : { root: evidenceRoot }) }));
+  /** A workspace revision's place in order (`v1:<n>`); unreadable ones sort first, so they are taken as the oldest. */
+  const revisionOrder = (revision: string): number => Number(/^v1:(\d+)$/.exec(revision)?.[1] ?? -1);
   /** Workspace re-reads answered 304 before building when nothing moved (see the GET path): pages whose every fact is
    * in the database or bounded by the revision's clock boundary. Not chat (its own validator), not task, run, result
    * or decision pages (they read saved evidence afresh), not Settings or Agents (provider probes, live processes). */
@@ -2128,7 +2142,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   /** Before a chromed page renders: its chrome reads (and the chat landing's views) run on a read worker, so the
    * request thread finds them cached instead of computing them. The reader is the one this request admitted; the keys
    * carry its exact access (console-chrome.ts). Without a worker, or when one fails, the page computes them as before. */
-  async function prefetchChrome(route: RouteDeclaration, url: URL, who: Who): Promise<{ pages: Map<string, unknown>; learn: string; revision?: string } | null> {
+  async function prefetchChrome(route: RouteDeclaration, url: URL, who: Who): Promise<{ pages: Map<string, unknown>; learn: string; snapshot?: { revision: string; expiresAt: number } } | null> {
     if (reads === null || who.via !== "cookie" || !(CHROME_PAGES.has(route.id) || SNAPSHOT_PAGES.has(route.id) || route.id.startsWith("settings."))) return null;
     // One snapshot for the whole visit (work-snapshots.ts): the chrome and every page this address read last time.
     // Receipt reconciliation, task and result reads read work afresh (and teach nothing).
@@ -2143,13 +2157,13 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
         const job: SnapshotJob = { now: clock().toISOString(), chrome: { access, actor, projects, evidenceRoot: evidenceRoot ?? null }, pages: learnedPages.get(learn) ?? [] };
         const snapshot = await snapshots.take(job);
         if (snapshot !== null && facts !== undefined) {
-          const taken = snapshot.revision;
+
           const held = facts.chromeReads ??= new Map();
           if (snapshot.counts !== null) held.set(countsKey(access), snapshot.counts);
           if (snapshot.summary !== null) held.set(summaryKey(actor, access, projects), snapshot.summary);
           const pages = new Map<string, unknown>();
           snapshot.keys.forEach((one, at) => { const page = snapshot.pages[at]; if (page != null) pages.set(one, page); });
-          return { pages, learn, revision: taken };
+          return { pages, learn, snapshot: { revision: snapshot.revision, expiresAt: snapshot.expiresAt } };
         }
         return { pages: new Map(), learn };
       } catch { /* the page computes what is missing */ }
