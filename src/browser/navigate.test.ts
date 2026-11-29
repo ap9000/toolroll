@@ -183,7 +183,8 @@ test("a menu link changes the page in place: the address, the title, focus, the 
   expect(document.activeElement?.id).toBe("workspace-main");
   expect(document.querySelector('.so-rail a.so-nav[aria-current="page"]')?.getAttribute("href")).toMatch(/^\/projects(\?|$)/);
   expect(document.querySelector("[data-work]")).toBeNull();
-  expect(reads.at(-1)).toEqual({ path: "/projects?format=workspace", purpose: "navigate" });
+  // The page arrived through a navigate read; an idle prefetch of another page ("prefetch") may land after it.
+  expect(reads.filter(read => read.purpose !== "prefetch").at(-1)).toEqual({ path: "/projects?format=workspace", purpose: "navigate" });
   expect(document.getElementById("so-page-announce")?.getAttribute("aria-live")).toBe("polite");
   expect(openStreams().length).toBeLessThanOrEqual(1);
   // Back: the entry is read the same way and swapped without adding one.
@@ -193,7 +194,7 @@ test("a menu link changes the page in place: the address, the title, focus, the 
   await settle();
   expect(loads).toEqual([]);
   expect(document.querySelector("[data-work]")).not.toBeNull();
-  expect(reads.at(-1)).toEqual({ path: "/?format=workspace", purpose: "navigate" });
+  expect(reads.filter(read => read.purpose !== "prefetch").at(-1)).toEqual({ path: "/?format=workspace", purpose: "navigate" });
   expect(window.history.length).toBe(before + 1);
 });
 
@@ -484,7 +485,8 @@ test("a link the pointer rests on is read ahead, never minting or mounting; its 
   expect(mainParts().length).toBeGreaterThan(0);
   expect(mainParts().every(part => part.hasAttribute("inert"))).toBe(true);
   expect(document.getElementById("workspace-main")!.hasAttribute("data-so-provisional")).toBe(true);
-  expect(reads.at(-1)).toEqual({ path: "/projects?format=workspace", purpose: "navigate" });
+  // The page arrived through a navigate read; an idle prefetch of another page ("prefetch") may land after it.
+  expect(reads.filter(read => read.purpose !== "prefetch").at(-1)).toEqual({ path: "/projects?format=workspace", purpose: "navigate" });
   const shown = mainParts()[0];
   confirming.open();
   await waitFor(() => !document.getElementById("workspace-main")!.hasAttribute("data-so-provisional"));
@@ -698,7 +700,7 @@ test("Back and then Forward before the page is read: the page on screen stays un
   window.history.replaceState({ toolroll: "in-place" }, "", "/");
   window.dispatchEvent(new PopStateEvent("popstate", { state: { toolroll: "in-place" } }));
   await settle();
-  expect(reads.at(-1)).toEqual({ path: "/?format=workspace", purpose: "navigate" });
+  expect(reads.filter(read => read.purpose !== "prefetch").at(-1)).toEqual({ path: "/?format=workspace", purpose: "navigate" });
   // Forward, before it lands: the address is the Tasks list's again, the page still on screen.
   window.history.replaceState(tasksEntry, "", "/projects");
   window.dispatchEvent(new PopStateEvent("popstate", { state: tasksEntry }));
