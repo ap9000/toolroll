@@ -7996,8 +7996,9 @@ export class Store {
     this.telemetry = new ServerTelemetry();
     // Every connection's settings (db-tuning.ts), before anything runs on it.
     tuneConnection(db);
-    // Outside in: telemetry, then the workspace revision (one bump per committed meaningful write), then SQLite.
-    this.db = instrumentDatabase(trackWorkspaceWrites(db), this.telemetry);
+    // Outside in: telemetry (with the connection's statement cache), then the workspace revision (one bump per
+    // committed meaningful write), then SQLite.
+    this.db = instrumentDatabase(trackWorkspaceWrites(db), this.telemetry, { cacheStatements: true });
     // And on each instance: the sealed methods as its own locked properties, so nothing shadows one later.
     lockStoreMoneyMethods(this);
     // This machine's recorded names (v150), for the custody checks that hold no store (machine-identity.ts).
