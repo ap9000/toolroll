@@ -263,7 +263,14 @@ struct LeadChatView: View {
                             onEdit: { chat.edit($0) },
                             onRemove: { chat.remove($0) },
                             loader: chat.attachmentLoader,
-                            onOpenAttachment: { open($0) }
+                            onOpenAttachment: { open($0) },
+                            canActOnCards: chat.canActOnCards,
+                            actingCards: chat.actingCards,
+                            onConfirmCard: { chat.confirmCard($0) },
+                            onDismissCard: { chat.dismissCard($0) },
+                            onApproveCard: { chat.approve($0) },
+                            cardOutcomes: chat.cardOutcomes,
+                            approvalAsksPasskey: chat.approvalAsksPasskey
                         )
                         .id(item.id)
                     }
@@ -282,6 +289,17 @@ struct LeadChatView: View {
                 .padding(.bottom, 12)
             }
             .defaultScrollAnchor(.bottom)
+            #if DEBUG
+            .onChange(of: chat.debugScrollTarget) { _, target in
+                if let target { proxy.scrollTo(target, anchor: .top) }
+            }
+            #endif
+            .sensoryFeedback(.impact(weight: .light), trigger: chat.cardTapTick)
+            .sensoryFeedback(.success, trigger: chat.cardDoneTick)
+            .sensoryFeedback(.error, trigger: chat.cardRefusedTick)
+            .sheet(item: Binding(get: { chat.pendingApproval }, set: { if $0 == nil { chat.cancelPendingApproval() } })) { pending in
+                CardApprovalSheet(pending: pending, onConfirm: { chat.confirmPendingApproval() }, onCancel: { chat.cancelPendingApproval() })
+            }
             .scrollDismissesKeyboard(.interactively)
             .refreshable { await chat.refresh() }
             .overlay(alignment: .bottom) {

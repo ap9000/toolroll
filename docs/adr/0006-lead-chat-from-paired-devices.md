@@ -68,7 +68,7 @@ the Mac.
    - `executeSharedAction` refuses approvals, challenge acts (`result_accept`), credential acts and anything needing
      review from a phone.
 
-   Until Slice 3, `PHONE_CARDS_LIVE` is off and every phone confirmation waits for the Mac.
+   Slice 3 turns them on (item 11).
 9. **Drafts need a tap.** Offline, the app keeps what was typed as a draft and never sends it without the person
    tapping Send (threat model invariant 8, unchanged).
 10. **Attachments both ways (Slice 2, schema v191).** `device.hello` adds `chat.attach.v1` when this Mac keeps
@@ -112,6 +112,29 @@ the Mac.
       once its file is deleted or already gone; any other failure keeps it for the next pass, and is logged); files no row
       names are found by a walk that carries on where the last one stopped. A console message's queued images count
       against the account's space too. A restore retires every unsent attachment and wipes the uploads (ADR 0001).
+
+11. **Live cards (Slice 3; schemas v192 and v193).** `chat.read` marks each pending card with what it does on the phone,
+    derived on the Mac from the saved card, never from what the phone sends:
+    - *Tap cards* (`canConfirm`, the positive allowlist): `chat.card.confirm {card, idempotencyKey}` runs the shared door
+      with `via: "phone"`, the device and full authority. The door re-proves the live paired iPhone of the confirming
+      account on every install, before the CAS and in every executor (`soloChatSeatRefusal`, phone branch). A solo
+      install also needs the one active person. Stop and decision records name `'phone'` (v192). Pause and Resume
+      requests also name it (v193). Steering is allowlisted by mode. A steer Resume also needs this phone's approvals
+      unlocked (`unlock: true` on the read; `passkey_step_up_required` otherwise). A Stop card asks before it is sent.
+    - *Approval cards* (`act`: a plan approval, a result acceptance, or a resume in either shape) are never confirmed by a
+      tap. The phone asks the Mac for exactly the card's terms (`approval.challenge`). It refuses before showing
+      anything when the binding differs from the card, then shows the Mac's wording and bound facts beside the lead's
+      card. It confirms through the passkey verb (`task.approve`, `task.accept`, or `task.resume`, a Gate 2 verb bound to
+      the task, the stopped attempt and the stop as it stands). `chat.card.confirm` then only settles a card whose proof
+      exists for exactly that binding (`provedCardOf`). It never settles a card for a similar task, an older proof or
+      another digest.
+    - Everything else offers "Open task" or "Open on your Mac". A card cut short never acts.
+    - Each confirm and dismiss claims its receipt, acts and settles its answer in one transaction, durable and capped
+      per phone. Both are rate-limited.
+
+    Work routes from the phone (Wave 2): an unhold needs the exact hold id. An irreversible answer needs this phone's
+    approvals unlocked, re-proved in the write (`confirm: true` alone is refused). A retry needs the build and plan
+    digest it was pressed on, and never renews a fast start's window.
 
 ## Considered Options
 

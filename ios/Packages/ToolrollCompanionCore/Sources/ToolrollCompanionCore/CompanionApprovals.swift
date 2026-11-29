@@ -12,6 +12,9 @@ public enum ApprovalIntent: Hashable, Sendable {
     case land(task: String, key: String, into: String?, undo: Bool)
     /// Merge the run's pull request at exactly the head, method and base the Mac's challenge bound.
     case ship(task: String, runId: Int, prNumber: Int, headSha: String, method: String, base: String, anyway: Bool)
+    /// Lift exactly this stopped attempt (`task.resume`; the Mac binds the stop as it stands). Inside this iPhone's
+    /// approvals window it needs no new passkey.
+    case resume(task: String, runId: Int)
 
     public var verb: PasskeyApprovalVerb {
         switch self {
@@ -19,12 +22,13 @@ public enum ApprovalIntent: Hashable, Sendable {
         case .accept: return .accept
         case .land: return .land
         case .ship: return .ship
+        case .resume: return .resume
         }
     }
 
     public var task: String {
         switch self {
-        case .approve(let task, _), .accept(let task, _, _, _, _), .land(let task, _, _, _), .ship(let task, _, _, _, _, _, _): return task
+        case .approve(let task, _), .accept(let task, _, _, _, _), .land(let task, _, _, _), .ship(let task, _, _, _, _, _, _), .resume(let task, _): return task
         }
     }
 
@@ -35,6 +39,8 @@ public enum ApprovalIntent: Hashable, Sendable {
         case .approve: return false
         case .accept(_, _, _, _, let publish): return publish
         case .land, .ship: return true
+        // Resuming rides this iPhone's approvals window like a routine approval (owner decision, 2026-11-29).
+        case .resume: return false
         }
     }
 }
@@ -45,12 +51,14 @@ public enum ApprovalResult: Equatable, Sendable {
     case accepted(TaskAcceptResponse, usedPasskey: Bool)
     case landed(TaskLandResponse, undo: Bool)
     case shipped(TaskShipResponse, prNumber: Int)
+    case resumed(TaskResumeResponse)
 
     /// A live passkey assertion confirmed it (false: inside the Mac's unlocked window).
     public var usedPasskey: Bool {
         switch self {
         case .approved(_, let used), .accepted(_, let used): return used
         case .landed, .shipped: return true
+        case .resumed(let response): return response.usedPasskey
         }
     }
 }
@@ -181,6 +189,44 @@ public enum ApprovalRunner {
         return try await send(intent, source: source, keys: keys, key: keys.key(for: intent), challenge: challenge.challenge, assertion: assertion)
     }
 
+    /// A card's approval, prepared (PreparedCardApproval: the Mac's terms checked against the card and shown first).
+    /// Inside the unlocked window it goes with no passkey; if the Mac says the window ended (or this act always asks),
+    /// it steps up once with a live passkey over a new challenge, checked against the card again.
+    @MainActor
+    public static func runPreparedCard(
+        _ prepared: PreparedCardApproval,
+        source: any CompanionDataSource,
+        keys: ApprovalKeyLedger,
+        alwaysAsk: Bool,
+        confirm: (ApprovalChallengeResponse) async throws -> WebAuthnAssertion
+    ) async throws -> ApprovalResult {
+        let intent = prepared.act.intent
+        if let kept = keys.pendingSubmission(for: intent), !(alwaysAsk && kept.assertion == nil) {
+            do { return try await submit(intent, source: source, key: kept.key, challenge: kept.challenge, assertion: kept.assertion) }
+            catch let rpc as CompanionRPCError where startsOver(rpc, verb: intent.verb) { _ = keys.rotate(for: intent) }
+        }
+        if !prepared.asksPasskey {
+            do {
+                return try await send(intent, source: source, keys: keys, key: keys.key(for: intent), challenge: "", assertion: nil)
+            } catch let rpc as CompanionRPCError where rpc.code == ApprovalCopy.stepUpRequired {
+                let key = keys.rotate(for: intent)
+                let live = try await requestChallenge(intent, source: source, forceFresh: true)
+                let checked = try PreparedCardApproval.make(card: prepared.card, act: prepared.act, challenge: live, alwaysAsk: true)
+                let assertion = try await confirm(checked.challenge)
+                return try await send(intent, source: source, keys: keys, key: key, challenge: checked.challenge.challenge, assertion: assertion)
+            }
+        }
+        let assertion = try await confirm(prepared.challenge)
+        return try await send(intent, source: source, keys: keys, key: keys.key(for: intent), challenge: prepared.challenge.challenge, assertion: assertion)
+    }
+
+    /// A card's approval, step one: the Mac's challenge for exactly the card's terms (the window when it allows one),
+    /// checked against the card before anything is shown.
+    public static func prepareCard(card: Int, act: PhoneApprovalAct, source: any CompanionDataSource, alwaysAsk: Bool) async throws -> PreparedCardApproval {
+        let challenge = try await requestChallenge(act.intent, source: source, forceFresh: alwaysAsk ? true : nil)
+        return try PreparedCardApproval.make(card: card, act: act, challenge: challenge, alwaysAsk: alwaysAsk)
+    }
+
     /// A re-sent submission came back with a definite refusal of its proof (the challenge expired or was used, or the
     /// window it relied on closed): nothing was done, so a new ceremony may start. A stale plan or result is reported
     /// as is (a new challenge would be refused the same way), and so is every other answer.
@@ -216,6 +262,10 @@ public enum ApprovalRunner {
                 verb: .accept, task: task, digest: nil, runId: runId, receiptDigest: receipt, note: note, publish: publish,
                 forceFresh: forceFresh
             )
+        case .resume(let task, let runId):
+            return try await source.approvalChallenge(
+                verb: .resume, task: task, digest: nil, runId: runId, receiptDigest: nil, note: nil, publish: nil, forceFresh: forceFresh
+            )
         case .land, .ship:
             throw ApprovalLocalRefusal("Review it first, then confirm with your passkey.")
         }
@@ -245,6 +295,9 @@ public enum ApprovalRunner {
             guard let assertion else { throw ApprovalLocalRefusal("Merging always asks for your passkey.") }
             let result = try await source.shipTask(runId: runId, anyway: anyway, challenge: challenge, idempotencyKey: key, assertion: assertion)
             return .shipped(result, prNumber: prNumber)
+        case .resume(let task, let runId):
+            let result = try await source.resumeTask(task: task, runId: runId, challenge: challenge, idempotencyKey: key, assertion: assertion, useFreshSession: fresh)
+            return .resumed(TaskResumeResponse(ok: result.ok, resumed: result.resumed, task: result.task, runId: result.runId, waiting: result.waiting, usedPasskey: !fresh))
         }
     }
 }
@@ -310,7 +363,7 @@ public enum ApprovalCopy {
         case changed:
             // The Mac says what changed ("Where the pull request opens changed…"); nothing was done.
             return ApprovalFailure(kind: .changed, message: message.isEmpty ? changedMessage(verb) : message)
-        case refused where verb == .land || verb == .ship:
+        case refused where verb == .land || verb == .ship || verb == .resume:
             // The Mac's own reason, already in plain words (checks failing, the branch moved, a release, not this account).
             return ApprovalFailure(kind: .failed, message: message.isEmpty ? "Your Mac refused that." : message)
         case refused:
@@ -353,6 +406,7 @@ public enum ApprovalCopy {
         case .accept: return "Nothing was accepted. Review the new result before accepting."
         case .land: return "Nothing landed. Review what would land now."
         case .ship: return "Nothing merged. Review the pull request again."
+        case .resume: return "Nothing was resumed. The task changed since you looked."
         }
     }
 
@@ -378,6 +432,9 @@ public enum ApprovalCopy {
             return undo ? "Undone on \(branch)\(commit)" : "Landed on \(branch)\(commit)"
         case .shipped(let response, let pr):
             return "Merged PR #\(pr)\(response.commit.map { " · \(String($0.prefix(7)))" } ?? "")"
+        case .resumed(let response):
+            let how = response.usedPasskey ? "Stop lifted with passkey" : "Stop lifted"
+            return response.waiting == nil ? "\(how) · the next attempt may start" : "\(how) · something else still holds the next attempt"
         }
     }
 }

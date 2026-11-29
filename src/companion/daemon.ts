@@ -20,6 +20,8 @@
 
 import { randomUUID, timingSafeEqual } from "node:crypto";
 import type { Store } from "../store.js";
+import { setPhoneApprovalPolicy } from "./passkey-gate.js";
+import { DEFAULT_PHONE_APPROVAL_WINDOW } from "../phone-approvals-schema.js";
 import { pathsAllowed, type CompanionPath } from "./paths.js";
 import type { CompanionCanvasHandlers } from "./canvas.js";
 import {
@@ -146,6 +148,8 @@ export const PAIRED_DEVICE_GATE2_ROUTES = new Set<string>([
   "task.accept",
   "task.land",
   "task.ship",
+  "task.resume",
+  "passkey.policy",
 ]);
 
 /** Lead chat from a paired iPhone (ADR 0006): approvers only (the handlers refuse anyone else), on only when the console
@@ -153,6 +157,8 @@ export const PAIRED_DEVICE_GATE2_ROUTES = new Set<string>([
 export const PAIRED_DEVICE_CHAT_ROUTES = new Set<string>([
   "chat.read",
   "chat.send",
+  "chat.card.confirm",
+  "chat.card.dismiss",
   "chat.watch.subscribe",
 ]);
 
@@ -170,6 +176,7 @@ export const PAIRED_DEVICE_CHAT_ATTACHMENT_ROUTES = new Set<string>([
 /** What device.hello says this Mac serves beyond protocol 1 (the phone hides what isn't listed). */
 export const CHAT_FEATURE = "chat.v1";
 export const CHAT_ATTACH_FEATURE = "chat.attach.v1";
+export const CHAT_CARDS_FEATURE = "chat.cards.v1";
 
 /** Explicit static Canvas read allowlist (mobile Canvas, step 1; companion/canvas.ts): answered only while the read
  * handlers carry `canvas`, and device.hello then lists CANVAS_FEATURE. Read only: no pin, request or capture is written. */
@@ -186,11 +193,18 @@ export const PAIRED_DEVICE_CANVAS_ROUTES = new Set<string>([
  * person's approval (a filing or a revision waits for its plan's yes on the passkey verbs). Answered only while the
  * console wires work handlers; device.hello then lists WORK_FEATURE. Nothing here approves, accepts, lands or ships. */
 export const WORK_FEATURE = "work.v1";
+export const WORK_V2_FEATURE = "work.v2";
 export const PAIRED_DEVICE_WORK_ROUTES = new Set<string>([
   "task.projects",
   "task.link.read",
   "task.create",
   "task.revise",
+  "decision.answer",
+  "task.unhold",
+  "task.requeue",
+  "task.plan",
+  "task.steer",
+  "task.stop",
 ]);
 
 export interface CompanionReadHandlers {
@@ -614,6 +628,9 @@ export class CompanionDaemonEngine {
       accountGeneration: p.accountGeneration,
       createdAt: new Date(now).toISOString(),
     });
+    // A new pairing starts with the default approvals setting (v193: ask once, then an hour), chosen on the Mac by the
+    // person who confirmed it; the phone's setup screen may keep it, tighten it, or loosen it with a passkey.
+    setPhoneApprovalPolicy(this.store, { deviceId, minutes: DEFAULT_PHONE_APPROVAL_WINDOW, by: p.accountName, via: "pairing", now: new Date(now) });
 
     let admissionError: string | null = null;
     try {
@@ -1413,11 +1430,23 @@ export class CompanionDaemonEngine {
         case "task.ship":
           result = await this.actions!.taskShip(principal, params);
           break;
+        case "task.resume":
+          result = await this.actions!.taskResume(principal, params);
+          break;
+        case "passkey.policy":
+          result = await this.actions!.passkeyPolicy(principal, params);
+          break;
         case "chat.read":
           result = await this.chat!.chatRead(principal, params);
           break;
         case "chat.send":
           result = await this.chat!.chatSend(principal, params);
+          break;
+        case "chat.card.confirm":
+          result = await this.chat!.chatCardConfirm(principal, params);
+          break;
+        case "chat.card.dismiss":
+          result = await this.chat!.chatCardDismiss(principal, params);
           break;
         case "chat.upload.begin":
           result = await this.chat!.attachments!.uploadBegin(principal, params);
@@ -1463,9 +1492,11 @@ export class CompanionDaemonEngine {
     const given = (hello as { features?: unknown }).features;
     const features = Array.isArray(given) ? given.filter((one): one is string => typeof one === "string") : [];
     if (this.chat !== null && !features.includes(CHAT_FEATURE)) features.push(CHAT_FEATURE);
+    if (this.chat !== null && !features.includes(CHAT_CARDS_FEATURE)) features.push(CHAT_CARDS_FEATURE);
     if (this.chat?.attachments !== undefined && !features.includes(CHAT_ATTACH_FEATURE)) features.push(CHAT_ATTACH_FEATURE);
     if (this.handlers.canvas !== undefined && !features.includes(CANVAS_FEATURE)) features.push(CANVAS_FEATURE);
     if (this.work !== null && !features.includes(WORK_FEATURE)) features.push(WORK_FEATURE);
+    if (this.work !== null && !features.includes(WORK_V2_FEATURE)) features.push(WORK_V2_FEATURE);
     // Always listed (possibly empty) so a phone can tell a current Mac from an older one that sends none.
     return { features };
   }

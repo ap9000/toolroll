@@ -6,8 +6,10 @@ import ToolrollCompanionCore
 /// Closing the sheet ends the stream (CANCEL), which stops watching only; the agent keeps running.
 struct LiveWatchView: View {
     let appState: CompanionAppState
+    let taskId: String
     let run: Int
     let title: String
+    var steer: StepSteer? = nil
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -18,6 +20,12 @@ struct LiveWatchView: View {
     @State private var atBottom = true
     @State private var hasUnseen = false
     @State private var wasBackgrounded = false
+    @State private var steerDraft = ""
+    @State private var steerInFlight = false
+    @State private var controlFeedback: (text: String, isError: Bool)?
+    @State private var showStopConfirm = false
+    @State private var stopInFlight = false
+    @State private var stopRequested = false
 
     struct Entry: Identifiable {
         let id: Int
@@ -163,6 +171,9 @@ struct LiveWatchView: View {
                         }
                     }
                 }
+                if appState.supportsWorkV2 && (phase == .watching || stopRequested || controlFeedback != nil) {
+                    liveControlBar
+                }
             }
             .background(ToolrollTheme.terminalBg.ignoresSafeArea())
             .navigationTitle("Live output")
@@ -170,11 +181,27 @@ struct LiveWatchView: View {
             .toolbarBackground(ToolrollTheme.terminalBg, for: .navigationBar)
             .toolbarBackground(.visible, for: .navigationBar)
             .toolbar {
+                if appState.supportsWorkV2 && phase == .watching && !stopRequested {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Stop") { showStopConfirm = true }
+                            .fontWeight(.semibold)
+                            .foregroundStyle(ToolrollTheme.terminalRed)
+                            .disabled(stopInFlight || !appState.canRunActions)
+                    }
+                }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }
                         .fontWeight(.semibold)
                         .foregroundStyle(ToolrollTheme.terminalInk)
                 }
+            }
+            .confirmationDialog("Stop run #\(run)?", isPresented: $showStopConfirm, titleVisibility: .visible) {
+                Button("Stop run", role: .destructive) {
+                    Task { await requestStop() }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("Pauses this task once the agent acknowledges the stop. Saved work stays on your Mac and other tasks keep running.")
             }
             .task(id: watchGeneration) { await watch() }
             .onChange(of: scenePhase) { _, newPhase in
@@ -194,6 +221,99 @@ struct LiveWatchView: View {
             .discardingLinks()
         }
         .preferredColorScheme(.dark)
+    }
+
+    private var liveControlBar: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Divider().overlay(ToolrollTheme.terminalBorder)
+            if let feedback = controlFeedback {
+                HStack(spacing: 6) {
+                    Image(systemName: feedback.isError ? "exclamationmark.circle" : "checkmark.circle.fill")
+                        .font(.caption)
+                    Text(feedback.text)
+                        .font(.caption)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                }
+                .foregroundStyle(feedback.isError ? ToolrollTheme.terminalRed : ToolrollTheme.terminalGreen)
+                .padding(.horizontal, 16)
+                .padding(.top, 2)
+            }
+            if phase == .watching {
+                if steer?.canSteer == false {
+                    Text(steer?.reason ?? "This attempt doesn't take steering notes while running.")
+                        .font(.caption)
+                        .foregroundStyle(ToolrollTheme.terminalMuted)
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, 10)
+                } else {
+                    HStack(alignment: .bottom, spacing: 8) {
+                        TextField("Guide this agent…", text: $steerDraft, axis: .vertical)
+                            .lineLimit(1...4)
+                            .font(.subheadline)
+                            .foregroundStyle(ToolrollTheme.terminalInk)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 9)
+                            .background(ToolrollTheme.terminalBg, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(ToolrollTheme.terminalBorder, lineWidth: 1))
+                            .disabled(steerInFlight || !appState.canRunActions)
+                        Button {
+                            Task { await sendSteer() }
+                        } label: {
+                            if steerInFlight {
+                                ProgressView().controlSize(.small).tint(Color.black)
+                                    .frame(width: 44, height: 44)
+                            } else {
+                                Image(systemName: "arrow.up")
+                                    .font(.subheadline.weight(.bold))
+                                    .foregroundStyle(Color.black)
+                                    .frame(width: 44, height: 44)
+                            }
+                        }
+                        .background(
+                            steerDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || steerInFlight || !appState.canRunActions
+                                ? ToolrollTheme.terminalMuted.opacity(0.4)
+                                : ToolrollTheme.terminalInk,
+                            in: Circle()
+                        )
+                        .disabled(steerDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || steerInFlight || !appState.canRunActions)
+                        .accessibilityLabel("Send steering note")
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 10)
+                }
+            }
+        }
+        .background(ToolrollTheme.terminalSurface)
+    }
+
+    private func sendSteer() async {
+        let note = steerDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !note.isEmpty, !steerInFlight else { return }
+        steerInFlight = true
+        controlFeedback = nil
+        defer { steerInFlight = false }
+        do {
+            _ = try await appState.steerTask(taskId: taskId, run: run, note: note)
+            steerDraft = ""
+            controlFeedback = ("Note sent to run #\(run).", false)
+        } catch {
+            controlFeedback = (loadFailureMessage(error), true)
+        }
+    }
+
+    private func requestStop() async {
+        guard !stopInFlight else { return }
+        stopInFlight = true
+        controlFeedback = nil
+        defer { stopInFlight = false }
+        do {
+            _ = try await appState.stopTask(taskId: taskId, run: run)
+            stopRequested = true
+            controlFeedback = ("Stop requested for run #\(run). Waiting for the agent to settle.", false)
+        } catch {
+            controlFeedback = (loadFailureMessage(error), true)
+        }
     }
 
     private var streamSubheader: some View {

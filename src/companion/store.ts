@@ -303,6 +303,8 @@ const COMPANION_RESTORE_TABLES = [
   "account_passkeys",
   "passkey_challenges",
   "device_idempotency",
+  // v193: each phone's approvals setting (a restore retires every phone it names).
+  "phone_approval_policy",
   // ADR 0006: phone message provenance and receipts. restore-retirement.ts ends the phone work they name first.
   "companion_chat_origin",
   // ADR 0006, Slice 2: unfinished iPhone uploads (restore-retirement.ts retires their unsent attachments first).
@@ -321,7 +323,7 @@ export function retireCompanionOnRestore(db: CompanionDb): number {
 
 // ---- Gate 2: Passkeys, Single-Use Challenges, and Mutation Idempotency (ADR 0005) ----------------------------------
 
-export type PasskeyChallengeKind = "register" | "approve" | "accept" | "land" | "ship" | "unlock";
+export type PasskeyChallengeKind = "register" | "approve" | "accept" | "land" | "ship" | "unlock" | "resume" | "policy";
 
 export interface AccountPasskeyRow {
   credentialId: string;
@@ -369,7 +371,11 @@ export const IDEMPOTENCY_MAX_PER_DEVICE = 1_000;
  * that task again, never a second filing. One per task filed (rate-limited), and gone with the pairing (a restore
  * wipes the table; a removed phone can't send).
  */
-export const DURABLE_IDEMPOTENCY_METHODS: readonly string[] = Object.freeze(["task.create", "task.revise"]);
+export const DURABLE_IDEMPOTENCY_METHODS: readonly string[] = Object.freeze(["task.create", "task.revise",
+  // Wave 2's acts and the cards' (Codex Wave 2 #5): a late replay must get its answer, never act again.
+  "decision.answer", "task.unhold", "task.requeue", "task.plan", "task.steer", "task.stop", "chat.card.confirm", "chat.card.dismiss",
+  // task.resume (Codex final #6): its receipt commits with the resume and lasts for the pairing.
+  "task.resume"]);
 /** The most lasting receipts one phone holds. Past it the phone's new filings and send-backs are refused (pairing it
  * again starts afresh); none is ever evicted, so every receipt it holds keeps a retry from filing twice. */
 export const DURABLE_RECEIPTS_PER_DEVICE = 10_000;

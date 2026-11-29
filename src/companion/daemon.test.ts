@@ -164,6 +164,8 @@ describe("lead chat routes (ADR 0006)", () => {
   const chat = (over: Partial<CompanionChatHandlers> = {}): CompanionChatHandlers => ({
     chatRead: () => ({ v: 1, key: "lead", messages: [] }),
     chatSend: () => { throw new CompanionChatError("rate_limited", "You're sending quickly."); },
+    chatCardConfirm: () => ({ card: 1, ok: true, state: "confirmed", said: "Done.", task: null, replayed: false }),
+    chatCardDismiss: () => ({ card: 1, dismissed: true, replayed: false }),
     chatWatchSubscribe: () => ({ ok: true, unsubscribe: () => undefined }),
     ...over,
   });
@@ -181,7 +183,7 @@ describe("lead chat routes (ADR 0006)", () => {
     const { engine, pair } = engineOf({ runWatchSubscribe: () => ({ ok: true, unsubscribe: () => undefined }) }, { chat: chat() });
     const phone = await pair();
     const s = await PhoneSession.connect(phone, EngineWire.open(engine, "device", phone.deviceId));
-    expect(await s.call("device.hello")).toMatchObject({ ok: true, result: { features: ["chat.v1"] } });
+    expect(await s.call("device.hello")).toMatchObject({ ok: true, result: { features: ["chat.v1", "chat.cards.v1"] } });
     expect(await s.call("chat.read", { thread: { kind: "lead" } })).toMatchObject({ ok: true, result: { key: "lead" } });
     expect(await s.call("chat.send", { thread: { kind: "lead" }, text: "hi", idempotencyKey: "x" })).toMatchObject({ ok: false, code: "rate_limited" });
     await s.open("run.watch.subscribe", { run: "1" });
@@ -195,7 +197,7 @@ describe("lead chat routes (ADR 0006)", () => {
     const plain = engineOf({}, { chat: chat() });
     const phone = await plain.pair();
     const s = await PhoneSession.connect(phone, EngineWire.open(plain.engine, "device", phone.deviceId));
-    expect(await s.call("device.hello")).toMatchObject({ ok: true, result: { features: ["chat.v1"] } });
+    expect(await s.call("device.hello")).toMatchObject({ ok: true, result: { features: ["chat.v1", "chat.cards.v1"] } });
     expect(await s.call("chat.upload.begin", {})).toMatchObject({ ok: false, code: "route_not_allowed" });
     expect(await s.call("chat.attachment.read", { id: "a".repeat(32) })).toMatchObject({ ok: false, code: "route_not_allowed" });
     const parts: number[] = [];
@@ -209,7 +211,7 @@ describe("lead chat routes (ADR 0006)", () => {
     const full = engineOf({}, { chat: chat({ attachments }) });
     const other = await full.pair();
     const t = await PhoneSession.connect(other, EngineWire.open(full.engine, "device", other.deviceId));
-    expect(await t.call("device.hello")).toMatchObject({ ok: true, result: { features: ["chat.v1", "chat.attach.v1"] } });
+    expect(await t.call("device.hello")).toMatchObject({ ok: true, result: { features: ["chat.v1", "chat.cards.v1", "chat.attach.v1"] } });
     const data = Buffer.alloc(UPLOAD_PART_BYTES, 7).toString("base64");
     expect(await t.call("chat.upload.part", { uploadId: "u".repeat(32), offset: 0, data })).toMatchObject({ ok: true, result: { received: UPLOAD_PART_BYTES } });
     expect(parts).toEqual([UPLOAD_PART_BYTES]);
@@ -305,7 +307,7 @@ describe("work routes (New task, send back: companion/work.ts)", () => {
     } } });
     const phone = await on.pair();
     const s = await PhoneSession.connect(phone, EngineWire.open(on.engine, "device", phone.deviceId));
-    expect(await s.call("device.hello")).toMatchObject({ ok: true, result: { features: [WORK_FEATURE] } });
+    expect(await s.call("device.hello")).toMatchObject({ ok: true, result: { features: [WORK_FEATURE, "work.v2"] } });
     expect(await s.call("task.projects", {})).toMatchObject({ ok: true, result: { ok: "task.projects" } });
     expect(await s.call("task.create", {})).toMatchObject({ ok: false, code: "not_approver" });
     expect(seen).toEqual(["owner:task.projects", "owner:task.create"]);

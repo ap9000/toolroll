@@ -158,6 +158,7 @@ export const PROOF_INVENTORY: readonly ProofRow[] = [
 
   // A typed password, checked by the handler itself.
   { id: "phone-access", action: "Turn phone access on or off", routes: ["/settings/phone/access"], form: "phoneAccess", field: "password", proof: "typed-password", ...TYPED, role: "operator", secrets: [], terms: ["act"] },
+  { id: "phone-approvals", action: "Change how often a paired phone asks for its passkey", routes: ["/settings/phone/approvals"], form: "phoneApprovals", field: "password", proof: "typed-password", ...TYPED, role: "approver", secrets: [], terms: ["device", "minutes"] },
   { id: "phone-remove", action: "Remove a paired phone", routes: ["/settings/phone/remove"], form: "phoneRemove", field: "password", proof: "typed-password", ...TYPED, role: "approver", secrets: [], terms: ["device"] },
   { id: "phone-pair", action: "Pair an iPhone with Toolroll", routes: ["/settings/phone/pair"], form: "phonePair", field: "password", proof: "typed-password", ...TYPED, role: "approver", secrets: [], terms: [] },
   { id: "phone-passkey-enable", action: "Enable passkey approvals on iPhone", routes: ["/settings/phone/passkey/enable"], form: "phonePasskeyEnable", field: "password", proof: "typed-password", ...TYPED, role: "approver", secrets: [], terms: [] },

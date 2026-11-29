@@ -1,0 +1,253 @@
+/**
+ * Live cards from a paired iPhone (ADR 0006, Slice 3): what each card's button does on the phone (derived on the Mac),
+ * `chat.proposal.confirm` through the shared door as this iPhone's own tap, approval cards only settled by an exact
+ * passkey proof, `chat.proposal.dismiss`, and every adversarial road refused with nothing written.
+ */
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { acquire, finalize } from "../claim.js";
+import { prepareSharedAction, type ChatAction } from "../chat-actions.js";
+import { chatTaskStamp } from "../chat-task-actions.js";
+import { declareNewInstallSolo } from "../install-mode.js";
+import { phoneCardActOf, provedCardOf } from "../lead-doors.js";
+import { PersonalQueue } from "../lead-queue.js";
+import { verifyApproverStanding, type VerifiedApprover } from "../principal.js";
+import { fileTaskProposal } from "../proposal.js";
+import { register } from "../runner.js";
+import { addApprover, approve, APPROVAL_PROOF, propose } from "../scope.js";
+import { openStore, type LeadProposal, type Store } from "../store.js";
+import { requestTaskStop } from "../task-control.js";
+import type { ChatEnablement, LiveTurn } from "../server/render-chat.js";
+import { subscriptionCredentialKey } from "../converse.js";
+import { createCompanionChat, CompanionChatError } from "./chat.js";
+import type { PairedDevicePrincipal } from "./daemon.js";
+import { activatePendingDevice, loadOrCreateCompanionHostKeys, pruneDeviceIdempotency, revokePairedDeviceRecord, savePendingDevice } from "./store.js";
+
+const T0 = new Date("2026-11-29T12:00:00.000Z");
+const REPO = "/repo/cards";
+const KEY = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+
+let store: Store, who: VerifiedApprover, token: string, session: number, thread: number;
+const liveTurns = new Map<number, LiveTurn>();
+
+function pairPhone(deviceId: string, account = "alex"): PairedDevicePrincipal {
+  const identity = store.workspaceIdentity();
+  savePendingDevice(store.handle, { deviceId, accountName: account, deviceName: "iPhone", phoneStaticPub: Buffer.alloc(32, 1), deviceRelayPub: Buffer.alloc(32, 2),
+    devicePsk: Buffer.alloc(32, 3), recoveryGeneration: identity.recoveryGeneration, accountGeneration: store.accountOf(account)!.generation, createdAt: T0.toISOString() });
+  expect(activatePendingDevice(store, deviceId, T0)).toBe("activated");
+  return { kind: "paired-device", deviceId, accountName: account, workspaceId: identity.id, recoveryGeneration: identity.recoveryGeneration, requestFromThisComputer: false };
+}
+const enablement = (): ChatEnablement => ({ ok: true, billing: "subscription", config: { provider: "claude-subscription" } as never, key: null, keySource: null, price: null,
+  credentialKey: subscriptionCredentialKey("claude-subscription") });
+function harness() {
+  return createCompanionChat({
+    runtime: { store, clock: () => T0, managedRepos: () => [REPO], visible: repo => repo === REPO, chatEnablement: enablement, familyOf: task => store.taskFamilyOf(task, [REPO], false) },
+    queue: { queue: new PersonalQueue(store), kick: () => undefined }, liveTurns, nowMs: () => T0.getTime(), watchPollMs: 60_000,
+  });
+}
+function card(kind: LeadProposal["kind"], payload: Record<string, unknown>): number {
+  const turn = store.openLeadTurn({ approver: who.name, session, thread, credentialKey: "cards", reservedMicrousd: 0, dailyTurns: 100, weeklyCeilingMicrousd: 10_000_000, deadlineMs: 60_000 }, T0);
+  if (!turn.ok) throw Error(turn.reason);
+  const started = store.startLeadTurn(turn.id, T0);
+  if (!started.ok) throw Error("start");
+  const id = store.draftLeadProposal({ thread, turn: turn.id, kind, payload, ceilingDigest: who.ceilingDigest }, T0)!;
+  store.finalizeLeadTurn(turn.id, started.generation, { state: "answered", settledMicrousd: 0, tokensIn: 0, tokensOut: 0, message: { text: "Here it is.", activity: "" } }, T0);
+  return id;
+}
+const action = (operation: ChatAction, input: Record<string, unknown>) => card("action", { ...prepareSharedAction(store, who, operation, input, undefined, T0) });
+function building(id = "t-1"): number {
+  if (store.getScope(id) === null) propose(store, { taskId: id, goal: "Tidy.", now: T0 });
+  if (store.getScope(id)!.approvedDigest !== store.getScope(id)!.digest) expect(approve(store, id, "alex", T0, store.getScope(id)!.digest, token).ok).toBe(true);
+  register(store, { name: "worker", host: "test", capacity: 1, repos: [REPO], now: T0, newToken: () => "worker-token" });
+  const ref = store.lookupRef(id)!, claim = acquire(store, ref.id, "worker", { token: "worker-token", now: T0, newLeaseId: () => "lease-1" });
+  if (!claim.ok) throw Error(claim.reason);
+  const route = store.routeAuthorityFor(ref.id, "builder");
+  if (!route?.ok) throw Error("route");
+  return store.startRun({ taskRef: ref.id, leaseId: claim.claim.leaseId, runner: "worker", branch: "fixture", worktree: "/w", route: route.stamp, now: T0 });
+}
+function stopped(): number {
+  const run = building();
+  expect(requestTaskStop(store, { taskId: "t-1", runId: run, by: "alex", via: "web" }, T0).ok).toBe(true);
+  finalize(store, "lease-1", { kind: "interrupted", runId: run, taskId: "t-1", stopRun: run, now: T0 });
+  return run;
+}
+type Shown = { id: number; state: string; said: string | null; canConfirm?: boolean; act?: { kind: string; label: string; task?: string; digest?: string; runId?: number } };
+const cardsOf = (chat: ReturnType<typeof harness>, phone: PairedDevicePrincipal): Shown[] =>
+  ((chat.chatRead(phone, { thread: { kind: "lead" } }) as { messages: { cards: Shown[] }[] }).messages.flatMap(one => one.cards));
+const codeOf = (work: () => unknown): string => {
+  try { work(); return "ok"; } catch (error) { return error instanceof CompanionChatError ? error.code : `threw: ${String(error)}`; }
+};
+const ledgerCount = () => Number(store.handle.prepare("SELECT count(*) AS n FROM action_ledger").get()?.["n"]);
+
+beforeEach(() => {
+  store = openStore(":memory:");
+  liveTurns.clear();
+  const account = addApprover(store, "alex", T0);
+  if (!account.ok) throw new Error("approver");
+  token = account.token;
+  for (const phase of ["plan", "build", "review"] as const) store.setPhaseConfig("installation", phase, "claude", "sonnet", "fixture", T0);
+  store.setChatConfig({ provider: "claude-subscription", model: "default", dailyTurns: 50, weeklyCeilingMicrousd: 0, priceInMicrousd: 0, priceOutMicrousd: 0 }, "alex", T0);
+  loadOrCreateCompanionHostKeys(store.handle, T0);
+  if (!fileTaskProposal(store, { id: "t-1", title: "Tidy the footer", repo: REPO, filedVia: "cli", planning: "skip" }, T0).ok) throw new Error("task");
+  const verified = verifyApproverStanding(store, "alex", store.accountOf("alex")!.generation, [REPO]);
+  if (!verified.ok) throw Error("identity");
+  who = verified.who;
+  session = store.mintLeadSession({ approver: who.name, approverGeneration: who.generation, credentialKey: "cards", ceilingMicrousd: 10_000_000, ceilingDigest: who.ceilingDigest, termsDigest: "fixture" }, T0);
+  thread = store.openLeadThread(who.name, who.ceilingDigest, T0).thread.id;
+});
+afterEach(() => store.close());
+
+describe("what a card's button does on the iPhone (derived on the Mac)", () => {
+  test("allowlisted cards tap; approvals go to their passkey verb with the card's own binding; the rest wait for the Mac", () => {
+    const chat = harness(), phone = pairPhone("dev-a");
+    const archive = action("task_archive", { task: "t-1" });
+    propose(store, { taskId: "t-1", goal: "Tidy the footer.", now: T0 });
+    const digest = store.getScope("t-1")!.digest;
+    const approval = action("scope_approve", { task: "t-1" });
+    const unhold = card("unhold", { task: "t-1", holdId: 1 });
+    const shown = new Map(cardsOf(chat, phone).map(one => [one.id, one] as const));
+    expect(shown.get(archive)).toMatchObject({ state: "pending", canConfirm: true });
+    expect(shown.get(approval)).toMatchObject({ act: { kind: "approve", task: "t-1", digest } });
+    expect(shown.get(unhold)?.canConfirm).toBeUndefined();
+    expect(shown.get(unhold)?.act).toBeUndefined();
+  });
+
+  test("a resume card (either shape) goes to task.resume with its exact attempt, never a tap", () => {
+    const run = stopped();
+    expect(phoneCardActOf({ kind: "task_action", state: "pending", payload: { task: "t-1", operation: "resume", run } })).toEqual({ kind: "resume", task: "t-1", runId: run });
+    const resume = action("task_resume", { task: "t-1", run });
+    expect(phoneCardActOf(store.getLeadProposal(resume)!)).toEqual({ kind: "resume", task: "t-1", runId: run });
+    expect(phoneCardActOf({ kind: "task_action", state: "confirmed", payload: { task: "t-1", operation: "stop", run } })).toBeNull();
+  });
+});
+
+describe("chat.proposal.confirm and dismiss", () => {
+  test("a tap card confirms as this iPhone's own tap; a replay is the same answer; the key can't be reused for another card", () => {
+    const chat = harness(), phone = pairPhone("dev-a");
+    const run = building();
+    const stop = card("task_action", { task: "t-1", operation: "stop", run, stamp: chatTaskStamp(store, who, "t-1") });
+    const first = chat.chatCardConfirm(phone, { card: stop, idempotencyKey: KEY(1) });
+    expect(first).toMatchObject({ ok: true, state: "confirmed", said: expect.stringContaining("Stop requested"), replayed: false });
+    expect(store.stopOf(run)).toMatchObject({ requestedVia: "phone" });
+    expect(chat.chatCardConfirm(phone, { card: stop, idempotencyKey: KEY(1) })).toEqual({ ...(first as object), replayed: true });
+    const other = action("task_archive", { task: "t-1" });
+    expect(codeOf(() => chat.chatCardConfirm(phone, { card: other, idempotencyKey: KEY(1) }))).toBe("idempotency_key_conflict");
+    expect(cardsOf(chat, phone).find(one => one.id === stop)).toMatchObject({ state: "confirmed" });
+  });
+
+  test.each([["person", { person: true }], ["confirm", { confirm: true }], ["typedStart", { typedStart: { provider: "telegram", event: "e" } }], ["via", { via: "web" }]] as const)(
+    "a confirm carrying %s is refused before anything is read or written", (_label, extra) => {
+      const chat = harness(), phone = pairPhone("dev-a");
+      const run = building();
+      const stop = card("task_action", { task: "t-1", operation: "stop", run, stamp: chatTaskStamp(store, who, "t-1") });
+      const before = ledgerCount();
+      expect(codeOf(() => chat.chatCardConfirm(phone, { card: stop, idempotencyKey: KEY(2), ...extra }))).toBe("invalid_params");
+      expect(store.stopOf(run)).toBeNull();
+      expect(store.getLeadProposal(stop)?.state).toBe("pending");
+      expect(ledgerCount()).toBe(before);
+    });
+
+  test("resume by tap is refused in both shapes (its road is task.resume): the stop holds, the card stays pending, no proof", () => {
+    const chat = harness(), phone = pairPhone("dev-a");
+    const run = stopped();
+    const before = ledgerCount();
+    for (const [n, id] of [card("task_action", { task: "t-1", operation: "resume", run, stamp: chatTaskStamp(store, who, "t-1") }), action("task_resume", { task: "t-1", run })].entries()) {
+      expect(codeOf(() => chat.chatCardConfirm(phone, { card: id, idempotencyKey: KEY(10 + n) }))).toBe("needs_passkey");
+      expect(store.getLeadProposal(id)?.state).toBe("pending");
+    }
+    expect(store.stopOf(run)?.resumedAt ?? null).toBeNull();
+    expect(ledgerCount()).toBe(before);
+  });
+
+  test("an approval card settles only on the exact proof: not before, not for another digest, then done everywhere", () => {
+    const chat = harness(), phone = pairPhone("dev-a");
+    propose(store, { taskId: "t-1", goal: "Tidy the footer.", now: T0 });
+    const digest = store.getScope("t-1")!.digest;
+    const approval = action("scope_approve", { task: "t-1" });
+    expect(codeOf(() => chat.chatCardConfirm(phone, { card: approval, idempotencyKey: KEY(20) }))).toBe("needs_passkey");
+    expect(store.getScope("t-1")?.approvedDigest ?? null).toBeNull();
+    // A proof for some other digest of the same task (an earlier plan) settles nothing.
+    store.recordAction({ at: T0.toISOString(), actor: "alex", repo: REPO, taskId: "t-1", runId: null, action: APPROVAL_PROOF, outcome: "passkey", source: "work", detail: JSON.stringify({ v: 1, at: T0.toISOString(), digest: "f".repeat(64) }) });
+    expect(provedCardOf(store, { kind: "approve", task: "t-1", digest })).toBeNull();
+    expect(codeOf(() => chat.chatCardConfirm(phone, { card: approval, idempotencyKey: KEY(21) }))).toBe("needs_passkey");
+    // The person approves exactly this plan (on the passkey verb, or anywhere): the card reads done, and its settle sticks.
+    expect(approve(store, "t-1", "alex", T0, digest, token).ok).toBe(true);
+    expect(cardsOf(chat, phone).find(one => one.id === approval)).toMatchObject({ state: "confirmed", said: "Approved." });
+    expect(chat.chatCardConfirm(phone, { card: approval, idempotencyKey: KEY(22) })).toMatchObject({ ok: true, state: "confirmed", said: "Approved." });
+    expect(store.getLeadProposal(approval)?.outcome).toMatchObject({ via: "phone", proved: "passkey" });
+  });
+
+  test("dismiss is the console's own: pending → dismissed, once", () => {
+    const chat = harness(), phone = pairPhone("dev-a");
+    const archive = action("task_archive", { task: "t-1" });
+    expect(chat.chatCardDismiss(phone, { card: archive, idempotencyKey: KEY(30) })).toMatchObject({ dismissed: true });
+    expect(codeOf(() => chat.chatCardDismiss(phone, { card: archive, idempotencyKey: KEY(31) }))).toBe("already_acted");
+    expect(codeOf(() => chat.chatCardConfirm(phone, { card: archive, idempotencyKey: KEY(32) }))).toBe("already_acted");
+    expect(store.getLeadProposal(archive)?.state).toBe("dismissed");
+  });
+
+  test("a removed iPhone, a viewer, or a card outside the phone's conversation: refused, nothing written", () => {
+    const chat = harness(), phone = pairPhone("dev-a");
+    const run = building();
+    const stop = card("task_action", { task: "t-1", operation: "stop", run, stamp: chatTaskStamp(store, who, "t-1") });
+    expect(codeOf(() => chat.chatCardConfirm(phone, { card: 999_999, idempotencyKey: KEY(40) }))).toBe("not_found");
+    if (!addApprover(store, "sam", T0, { name: "alex", token }).ok) throw Error("sam");
+    store.setAccountProjects("sam", [REPO], "alex", T0);
+    const sam = pairPhone("dev-s", "sam");
+    expect(codeOf(() => chat.chatCardConfirm(sam, { card: stop, idempotencyKey: KEY(41) }))).toBe("not_found");
+    revokePairedDeviceRecord(store.handle, "dev-a", T0);
+    expect(codeOf(() => chat.chatCardConfirm(phone, { card: stop, idempotencyKey: KEY(42) }))).toBe("standing_revoked");
+    expect(codeOf(() => chat.chatCardDismiss(phone, { card: stop, idempotencyKey: KEY(43) }))).toBe("standing_revoked");
+    expect(store.stopOf(run)).toBeNull();
+    expect(store.getLeadProposal(stop)?.state).toBe("pending");
+  });
+
+  test("solo install: the owner's live iPhone taps a Stop card through the whole road", () => {
+    declareNewInstallSolo(store, "alex", T0);
+    const chat = harness(), phone = pairPhone("dev-a");
+    const run = building();
+    const stop = card("task_action", { task: "t-1", operation: "stop", run, stamp: chatTaskStamp(store, who, "t-1") });
+    expect(chat.chatCardConfirm(phone, { card: stop, idempotencyKey: KEY(50) })).toMatchObject({ ok: true, state: "confirmed" });
+    expect(store.stopOf(run)?.requestedVia).toBe("phone");
+  });
+
+  test("receipts are atomic and lasting: a refused confirm leaves none; a confirmed one replays its answer days later", () => {
+    const chat = harness(), phone = pairPhone("dev-a");
+    const run = building();
+    const unhold = card("unhold", { task: "t-1", holdId: 1 });
+    expect(codeOf(() => chat.chatCardConfirm(phone, { card: unhold, idempotencyKey: KEY(60) }))).toBe("not_confirmable");
+    expect(store.handle.prepare("SELECT count(*) AS n FROM device_idempotency WHERE idempotency_key = ?").get(KEY(60))?.["n"]).toBe(0);
+    const stop = card("task_action", { task: "t-1", operation: "stop", run, stamp: chatTaskStamp(store, who, "t-1") });
+    const first = chat.chatCardConfirm(phone, { card: stop, idempotencyKey: KEY(61) }) as Record<string, unknown>;
+    pruneDeviceIdempotency(store.handle, new Date(T0.getTime() + 3 * 24 * 3_600_000));
+    expect(chat.chatCardConfirm(phone, { card: stop, idempotencyKey: KEY(61) })).toEqual({ ...first, replayed: true });
+  });
+
+  test("dismiss is rate-limited per iPhone like any other act", () => {
+    const chat = harness(), phone = pairPhone("dev-a");
+    const ids = Array.from({ length: 8 }, () => action("task_archive", { task: "t-1" }));
+    const codes = ids.map((id, n) => codeOf(() => chat.chatCardDismiss(phone, { card: id, idempotencyKey: KEY(70 + n) })));
+    expect(codes).toContain("rate_limited");
+  });
+
+  test("a stopped attempt's card reads as task.resume with its exact attempt", () => {
+    const chat = harness(), phone = pairPhone("dev-a");
+    const run = stopped();
+    const id = card("task_action", { task: "t-1", operation: "resume", run, stamp: chatTaskStamp(store, who, "t-1") });
+    expect(cardsOf(chat, phone).find(one => one.id === id)).toMatchObject({ act: { kind: "resume", task: "t-1", runId: run } });
+    expect(cardsOf(chat, phone).find(one => one.id === id)?.canConfirm).toBeUndefined();
+  });
+
+  test("an approval card for a plan rewritten since reads as superseded, never Approved, and doesn't settle (Codex final #5)", () => {
+    const chat = harness(), phone = pairPhone("dev-a");
+    propose(store, { taskId: "t-1", goal: "Tidy the footer.", now: T0 });
+    const digestA = store.getScope("t-1")!.digest;
+    const card = action("scope_approve", { task: "t-1" });
+    expect(approve(store, "t-1", "alex", T0, digestA, token).ok).toBe(true);
+    propose(store, { taskId: "t-1", goal: "Tidy the footer and the header.", now: T0 });
+    expect(store.getScope("t-1")!.digest).not.toBe(digestA);
+    expect(cardsOf(chat, phone).find(one => one.id === card)).toMatchObject({ state: "expired", said: null, note: "Superseded — the plan changed." });
+    expect(codeOf(() => chat.chatCardConfirm(phone, { card, idempotencyKey: KEY(80) }))).not.toBe("ok");
+    expect(store.getLeadProposal(card)?.state).toBe("pending");
+  });
+});
+

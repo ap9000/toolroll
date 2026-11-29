@@ -1,20 +1,37 @@
 import SwiftUI
 import ToolrollCompanionCore
 
-/// One of the lead's proposals, read-only on the phone for now: its terms, what happened to it, and where to act on it.
-/// A card whose terms didn't fit is never shown in part next to an action: it says so and offers only "Open on your Mac".
+/// One of the lead's proposals: its terms in full, one primary act and Dismiss (ADR 0006 Slice 3).
+///
+/// The primary act is what the Mac says the card does here: an allowlisted card confirmed as this iPhone's own tap
+/// (a Stop asks first, as Live output's Stop does); an approval card (approve, accept, resume) opens the Mac's own bound
+/// terms before anything is sent; anything else is "Open task" or "Open on your Mac". A card whose terms didn't fit is
+/// never shown in part next to an action: it says so and offers only "Open on your Mac".
 struct ChatCardView: View {
     let card: PhoneChatCard
+    var canAct = false
+    var inFlight = false
+    /// What happened when this phone tapped it (the Mac's words), until the Mac's copy says where it went.
+    var outcome: LeadChatModel.CardOutcome? = nil
+    /// Whether an approval here will show the passkey sheet (false while this iPhone's approvals are unlocked).
+    var approvalAsksPasskey = true
     let onOpenTask: (String) -> Void
     let onOpenOnMac: (String?) -> Void
+    var onConfirm: (() -> Void)? = nil
+    var onDismiss: (() -> Void)? = nil
+    var onApprove: (() -> Void)? = nil
+    @State private var confirmingStop = false
+
+    private var pending: Bool { card.state == "pending" }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(card.label)
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(ToolrollTheme.ink)
                     .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 8)
                 if let word = stateWord {
                     StatusDotLabel(word: word.text, tone: word.tone)
@@ -32,41 +49,151 @@ struct ChatCardView: View {
                         .foregroundStyle(index == 0 ? ToolrollTheme.ink : ToolrollTheme.body)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                if let said = card.said {
+                if let said = card.said, outcomeIsDone == false {
                     Text(said).font(.footnote).foregroundStyle(ToolrollTheme.muted).fixedSize(horizontal: false, vertical: true)
                 }
-                if let note = card.note {
+                // The state chip already says "Dismissed": a note that only repeats it is left out.
+                if let note = card.note, !(card.state == "dismissed" && note == "Dismissed.") {
                     Text(note).font(.footnote).foregroundStyle(ToolrollTheme.muted).fixedSize(horizontal: false, vertical: true)
                 }
             }
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 8) { buttons }
-                VStack(spacing: 8) { buttons }
-            }
-            .padding(.top, 2)
+            outcomeLine
+            controls
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .card(radius: 12)
         .discardingLinks()
         .accessibilityElement(children: .contain)
+        .animation(.easeOut(duration: 0.18), value: outcome)
+        .animation(.easeOut(duration: 0.18), value: inFlight)
+        .confirmationDialog("Stop this task?", isPresented: $confirmingStop, titleVisibility: .visible) {
+            Button("Stop task", role: .destructive) { onConfirm?() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Pauses this task once the run acknowledges the stop. Saved work stays on your Mac and other tasks keep running.")
+        }
+    }
+
+    private var outcomeIsDone: Bool { if case .done? = outcome { return true } else { return false } }
+
+    @ViewBuilder
+    private var outcomeLine: some View {
+        switch outcome {
+        case .done(let words)?:
+            Label { Text(words) } icon: { Image(systemName: "checkmark.circle.fill") }
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(ToolrollTheme.ink)
+                .fixedSize(horizontal: false, vertical: true)
+        case .refused(let words)? where pending:
+            Label { Text(words) } icon: { Image(systemName: "exclamationmark.circle") }
+                .font(.footnote)
+                .foregroundStyle(ToolrollTheme.danger)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityLabel("Didn't go through. \(words)")
+        default:
+            EmptyView()
+        }
+    }
+
+    // MARK: Controls
+
+    @ViewBuilder
+    private var controls: some View {
+        if card.truncated {
+            Button { onOpenOnMac(card.task) } label: { Label("Open on your Mac", systemImage: "arrow.up.right") }
+                .buttonStyle(OutlineButtonStyle(compact: true))
+        } else if pending && !outcomeIsDone {
+            VStack(alignment: .leading, spacing: 4) {
+                primary
+                secondary
+                if !canAct && (card.canConfirm || card.approval != nil) {
+                    Text("Cards wait until your Mac is back.")
+                        .font(.caption)
+                        .foregroundStyle(ToolrollTheme.muted)
+                }
+            }
+            .padding(.top, 2)
+        } else if let task = card.task {
+            Button("Open task") { onOpenTask(task) }
+                .buttonStyle(CardTextButtonStyle())
+        }
     }
 
     @ViewBuilder
-    private var buttons: some View {
-        if let task = card.task, !card.truncated {
-            Button("Open task") { onOpenTask(task) }
+    private var primary: some View {
+        if inFlight {
+            HStack(spacing: 10) {
+                ProgressView()
+                Text(card.approval != nil ? "Checking with your Mac…" : "Confirming…")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(ToolrollTheme.body)
+            }
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .accessibilityElement(children: .combine)
+        } else if let approval = card.approval, let onApprove {
+            Button { onApprove() } label: {
+                if approvalAsksPasskey {
+                    Label("\(approval.label) with passkey", systemImage: "person.badge.key")
+                } else {
+                    Text(approval.label)
+                }
+            }
+            .buttonStyle(SignalButtonStyle(compact: true))
+            .disabled(!canAct)
+            .accessibilityLabel("\(approvalAsksPasskey ? "\(approval.label) with passkey" : approval.label): \(card.label)")
+            .accessibilityHint("Shows what your Mac would \(approval.label.lowercased()) first.")
+        } else if card.canConfirm, let onConfirm {
+            Button {
+                if card.isStop { confirmingStop = true } else { onConfirm() }
+            } label: {
+                if card.needsUnlock && approvalAsksPasskey {
+                    Label("\(card.actionLabel ?? "Confirm") with passkey", systemImage: "person.badge.key")
+                } else {
+                    Text(card.actionLabel ?? "Confirm")
+                }
+            }
+            .buttonStyle(SignalButtonStyle(compact: true))
+            .disabled(!canAct)
+            .accessibilityLabel("\(card.actionLabel ?? "Confirm"): \(card.label)")
+            .accessibilityHint(card.isStop ? "Asks before stopping." : "Your Mac confirms it as your tap from this iPhone.")
+        } else {
+            Button { onOpenOnMac(card.task) } label: { Label("Open on your Mac", systemImage: "arrow.up.right") }
                 .buttonStyle(OutlineButtonStyle(compact: true))
+                .accessibilityHint("This card can't be confirmed from this iPhone.")
         }
-        if card.state == "pending" || card.truncated {
-            Button("Open on your Mac") { onOpenOnMac(card.task) }
-                .buttonStyle(OutlineButtonStyle(compact: true))
+    }
+
+    /// Dismiss and Open task, quiet beside the one primary act: text buttons with full-size tap targets.
+    @ViewBuilder
+    private var secondary: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 20) { secondaryButtons }
+            VStack(alignment: .leading, spacing: 0) { secondaryButtons }
+        }
+    }
+
+    @ViewBuilder
+    private var secondaryButtons: some View {
+        if let onDismiss {
+            Button("Dismiss") { onDismiss() }
+                .buttonStyle(CardTextButtonStyle())
+                .disabled(!canAct || inFlight)
+                .accessibilityLabel("Dismiss: \(card.label)")
+        }
+        if let task = card.task {
+            Button("Open task") { onOpenTask(task) }
+                .buttonStyle(CardTextButtonStyle())
         }
     }
 
     private var stateWord: (text: String, tone: StateTone)? {
+        if inFlight { return ("Working on it", .live) }
+        if outcomeIsDone, card.state == "pending" { return ("Done", .done) }
         switch card.state {
-        case "pending": return ("Waiting for you", .needs)
+        case "pending":
+            if case .refused? = outcome { return ("Didn't go through", .failed) }
+            return ("Waiting for you", .needs)
         case "confirming": return ("Working on it", .live)
         case "confirmed": return ("Done", .done)
         case "refused": return ("Didn't go through", .failed)
@@ -74,5 +201,99 @@ struct ChatCardView: View {
         case "expired": return ("Expired", .neutral)
         default: return nil
         }
+    }
+}
+
+/// A card's secondary act: ink text, no box, a 44pt tap target.
+struct CardTextButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(isEnabled ? ToolrollTheme.ink : ToolrollTheme.subtle)
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+            .opacity(configuration.isPressed ? 0.6 : 1)
+    }
+}
+
+/// An approval card's sheet: the Mac's own words and bound facts for exactly this card (never the lead's words alone),
+/// then one act — with the passkey only when the Mac will ask for it.
+struct CardApprovalSheet: View {
+    let pending: LeadChatModel.PendingCardApproval
+    let onConfirm: () -> Void
+    let onCancel: () -> Void
+
+    private var title: String { pending.card.approval.map { "\($0.label) from this card" } ?? "Confirm" }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    if let prepared = pending.prepared {
+                        Text("Your Mac would do exactly this")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(ToolrollTheme.muted)
+                        Text(prepared.wording)
+                            .font(.body.weight(.semibold))
+                            .foregroundStyle(ToolrollTheme.ink)
+                            .fixedSize(horizontal: false, vertical: true)
+                        VStack(alignment: .leading, spacing: 4) {
+                            ForEach(prepared.facts, id: \.self) { fact in
+                                Text(fact).font(.footnote.monospaced()).foregroundStyle(ToolrollTheme.body)
+                            }
+                        }
+                        Divider()
+                        Text("The lead's card")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(ToolrollTheme.muted)
+                        ForEach(Array(pending.card.lines.enumerated()), id: \.offset) { _, line in
+                            markdownText(line).font(.footnote).foregroundStyle(ToolrollTheme.body).fixedSize(horizontal: false, vertical: true)
+                        }
+                        Text(prepared.asksPasskey ? "Asks for your passkey, then your Mac checks it." : "Approvals are unlocked on this iPhone, so this won't ask for your passkey.")
+                            .font(.footnote)
+                            .foregroundStyle(ToolrollTheme.muted)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else if pending.problem == nil {
+                        HStack(spacing: 10) { ProgressView(); Text("Asking your Mac for the terms…").foregroundStyle(ToolrollTheme.body) }
+                            .accessibilityElement(children: .combine)
+                    }
+                    if let problem = pending.problem {
+                        Label { Text(problem) } icon: { Image(systemName: "exclamationmark.circle") }
+                            .font(.callout)
+                            .foregroundStyle(ToolrollTheme.danger)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .padding(20)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .background(ToolrollTheme.paper.ignoresSafeArea())
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel", action: onCancel).disabled(pending.working && pending.prepared != nil) }
+            }
+            .safeAreaInset(edge: .bottom) {
+                if let prepared = pending.prepared, let act = pending.card.approval {
+                    Button(action: onConfirm) {
+                        if pending.working {
+                            ProgressView().tint(ToolrollTheme.onInk)
+                        } else if prepared.asksPasskey {
+                            Label("\(act.label) with passkey", systemImage: "person.badge.key")
+                        } else {
+                            Text(act.label)
+                        }
+                    }
+                    .buttonStyle(SignalButtonStyle())
+                    .disabled(pending.working)
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 12)
+                    .background(ToolrollTheme.paper)
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
     }
 }

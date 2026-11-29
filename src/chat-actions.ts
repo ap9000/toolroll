@@ -1356,6 +1356,8 @@ export type SharedActionOptions = {
   person?: boolean;
   /** A linked chat's own binding: which chat the yes came from, for the ledger. */
   binding?: number;
+  /** A paired iPhone's device id (ADR 0006 Slice 3): verified for solo seat standing inside the confirm transaction. */
+  deviceId?: string;
   /** A typed yes to a Start card on Telegram (one-step-chat.md C5): the inbound message that was the yes. The only other
    * way past the "confirm this" gate, for `task_start` alone, on Telegram alone, and only while that message's unsettled
    * typed-yes record names this proposal (typedStartOpens). It is never `confirm`, mints no review and changes no `via`. */
@@ -1391,6 +1393,8 @@ export function executeSharedAction(
     if (options.person !== undefined || options.typedStart !== undefined || options.confirm !== undefined || options.review !== undefined || !phoneSharedActionAllowed(payload))
       return refuse("refused", PHONE_NOT_CONFIRMABLE);
     if (!PHONE_CARDS_LIVE) return refuse("refused", PHONE_CARDS_LATER);
+    const solo = soloChatSeatRefusal(store, { provider: "phone", binding: undefined, deviceId: options.deviceId, approver: who.name });
+    if (solo !== null) return refuse("refused", solo);
   }
   // Easy-start C1, a belt under the confirm door's own gate: a local owner runs only an operation that is one of its acts.
   if ((options.authority === "local-owner" || currentLocalOwner() !== null) && (!isChatAction(payload.operation) || CHAT_ACTION_LOCAL_ACTS[payload.operation] === null))
@@ -2336,9 +2340,8 @@ export const PHONE_SHARED_ACTIONS: ReadonlySet<ChatAction> = new Set<ChatAction>
   "suggestion_not_now", "trial_stop", "mode_revoke", "flow_unattended_off", "flow_browser_off", "flow_trigger_pause",
   "flow_archive", "decision_record", "worker_note", "subagent_note", "subagent_ask", "subagent_answer",
 ]);
-/** Slice 1 ships the phone's authority rules without its cards: every confirmation from a phone waits for the Mac until
- * the cards ship (Slice 3). */
-export const PHONE_CARDS_LIVE: boolean = false;
+/** Slice 3 (ADR 0006): allowlisted reversible, non-approval cards can now be confirmed from a paired iPhone. */
+export const PHONE_CARDS_LIVE: boolean = true;
 export const PHONE_CARDS_LATER = "Confirm this on your Mac. Cards can't be confirmed from the iPhone app yet.";
 export const PHONE_NOT_CONFIRMABLE = "This can't be confirmed from the iPhone app. Open it on your Mac.";
 

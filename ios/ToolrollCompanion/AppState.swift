@@ -193,10 +193,13 @@ final class CompanionAppState {
     @ObservationIgnored private let discovery: CompanionDirectDiscovery
     @ObservationIgnored private let demoSource = DemoCompanionSource()
     @ObservationIgnored private let passkeyManager = PasskeyManager()
-    /// The demo's approval keys (each Mac's own are in its session).
+    /// The demo's approval and work-action keys (each Mac's own are in its session).
     @ObservationIgnored private let demoApprovals = ApprovalKeyLedger()
+    @ObservationIgnored private let demoWorkKeys = ActionKeyLedger<WorkAction>()
     /// Finishing acts prepared on a Mac: confirmable only while that Mac is the one on screen.
     @ObservationIgnored private var preparedFinishes: [MacAddressed<PreparedFinish>] = []
+    /// Card approvals prepared on a Mac: confirmable only there, while it's the one on screen.
+    @ObservationIgnored private var preparedCards: [MacAddressed<PreparedCardApproval>] = []
     /// When each other Mac was last read in the background (All Macs, widgets).
     @ObservationIgnored private var glanceReadAt: [String: Date] = [:]
     @ObservationIgnored private var noticeClear: [String: Task<Void, Never>] = [:]
@@ -932,6 +935,16 @@ final class CompanionAppState {
         return try await fetch(read)
     }
 
+    /// Whether this Mac supports Wave 2 task controls (`decision.answer`, `task.unhold`, `task.requeue`, `task.plan`, `task.steer`, `task.stop`).
+    var supportsWorkV2: Bool {
+        isDemoMode || isDebugFrozen || macFeatures?.contains(WorkFeature.v2Flag) == true
+    }
+
+    /// Whether this Mac supports confirming/dismissing allowlisted Lead chat cards (`chat.cards.v1`).
+    var supportsChatCards: Bool {
+        isDemoMode || isDebugFrozen || macFeatures?.contains(ChatLimits.cardsFeature) == true
+    }
+
     private func noteSuccess() {
         guard !isDemoMode, !isDebugFrozen else { return }
         lastUpdated = Date()
@@ -1216,9 +1229,17 @@ final class CompanionAppState {
         let ok = await enrollPasskey()
         guard approvalsSetup == .running else { return }
         if ok {
-            approvalsSetup = nil
             approvalsReadyCount += 1
             refreshTick += 1
+            // One more simple choice: how often this iPhone asks (a Mac from v193 keeps it per phone).
+            await refreshPasskeyStatus()
+            // Another Mac came on screen meanwhile (activate clears the step): nothing more to offer here.
+            guard approvalsSetup == .running else { return }
+            if let policy = passkeyStatus?.policy {
+                approvalsSetup = .choosePolicy(policy.source == "phone" ? policy.minutes : PhoneApprovalPolicy.defaultMinutes)
+            } else {
+                approvalsSetup = nil
+            }
         } else if let message = passkeyMessage, message.isError {
             approvalsSetup = .failed(message.text)
         } else {
@@ -1297,6 +1318,144 @@ final class CompanionAppState {
             case .failed:
                 setNotice(.init(kind: .failed, text: failure.message), for: task)
             }
+            return false
+        }
+    }
+
+    // MARK: Wave 2 Task Controls (Answer, Unhold, Retry, Plan again, Steer, Stop)
+
+    /// The on-screen Mac's keys for task controls and card acts (the demo's own in the demo). Each Mac keeps its own: a
+    /// request kept for a retry is only ever re-sent to the Mac it was made for.
+    var workKeys: ActionKeyLedger<WorkAction> {
+        if isDemoMode || isDebugFrozen { return demoWorkKeys }
+        return sessions.active?.workKeys ?? demoWorkKeys
+    }
+
+    /// A ticket for the Mac on screen now (the Lead tab's card acts carry it to the end).
+    func sessionTicket() -> MacSessions.Ticket? { sessions.ticket() }
+
+    /// Whether `ticket` still names the Mac on screen, in the same generation.
+    func isCurrent(_ ticket: MacSessions.Ticket?) -> Bool { sessions.current(ticket) != nil }
+
+    @discardableResult
+    func answerDecision(taskId: String, decisionId: Int, choice: String, label: String?, note: String?, confirm: Bool) async -> Bool {
+        let clean = note?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? note?.trimmingCharacters(in: .whitespacesAndNewlines) : nil
+        return await runWorkControl(task: taskId, action: .answer(decision: decisionId, choice: choice, note: clean, confirm: confirm),
+                                    confirmMessage: label.map { "Answered: \($0)" } ?? "Answer sent.") { source, key in
+            _ = try await source.answerDecision(DecisionAnswerRequest(decision: decisionId, choice: choice, note: clean, confirm: confirm ? true : nil, idempotencyKey: key))
+        }
+    }
+
+    @discardableResult
+    func unholdTask(taskId: String, holdId: Int?) async -> Bool {
+        await runWorkControl(task: taskId, action: .unhold(task: taskId, hold: holdId), confirmMessage: "Hold released. Back in queue.") { source, key in
+            _ = try await source.unholdTask(TaskUnholdRequest(task: taskId, hold: holdId, idempotencyKey: key))
+        }
+    }
+
+    @discardableResult
+    func requeueTask(taskId: String, run: Int?, digest: String?, note: String?) async -> Bool {
+        let trimmed = note?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let clean = (trimmed?.isEmpty == false) ? trimmed : nil
+        return await runWorkControl(task: taskId, action: .requeue(task: taskId, run: run, digest: digest, note: clean),
+                                    confirmMessage: clean == nil ? "Retrying build." : "Retrying build with your note.") { source, key in
+            _ = try await source.requeueTask(TaskRequeueRequest(task: taskId, run: run, digest: digest, note: clean, idempotencyKey: key))
+        }
+    }
+
+    @discardableResult
+    func planTaskAgain(taskId: String, incident: Int) async -> Bool {
+        await runWorkControl(task: taskId, action: .plan(task: taskId, incident: incident), confirmMessage: "Planning again.") { source, key in
+            _ = try await source.planTaskAgain(TaskPlanAgainRequest(task: taskId, incident: incident, idempotencyKey: key))
+        }
+    }
+
+    /// The source, keys and ticket of the Mac on screen for one act (the demo's in the demo); nil with no Mac.
+    private func actOwner() -> (source: any CompanionDataSource, workKeys: ActionKeyLedger<WorkAction>, ticket: MacSessions.Ticket?, session: MacSession?)? {
+        if isDemoMode || isDebugFrozen { return (demoSource, demoWorkKeys, nil, nil) }
+        guard let ticket = sessions.ticket(), let session = sessions.current(ticket) else { return nil }
+        return (session.source, session.workKeys, ticket, session)
+    }
+
+    /// Still the Mac the act began on (always, in the demo).
+    private func owns(_ ticket: MacSessions.Ticket?, _ session: MacSession?) -> Bool {
+        guard let session else { return isDemoMode || isDebugFrozen }
+        return isCurrent(ticket, session)
+    }
+
+    func steerTask(taskId: String, run: Int?, note: String) async throws -> TaskSteerResult {
+        guard canRunActions, let owner = actOwner() else { throw OfflineError() }
+        let source = owner.source
+        let res = try await ActionRetry.run(WorkAction.steer(task: taskId, run: run, note: note), keys: owner.workKeys) { key in
+            try await source.steerTask(TaskSteerRequest(task: taskId, run: run, note: note, idempotencyKey: key))
+        }
+        if owner.session != nil, owns(owner.ticket, owner.session) { await loadTask(taskId, quiet: true) }
+        return res
+    }
+
+    func stopTask(taskId: String, run: Int) async throws -> TaskStopResult {
+        guard canRunActions, let owner = actOwner() else { throw OfflineError() }
+        let source = owner.source
+        let res = try await ActionRetry.run(WorkAction.stop(task: taskId, run: run), keys: owner.workKeys) { key in
+            try await source.stopTask(TaskStopRequest(task: taskId, run: run, idempotencyKey: key))
+        }
+        if owner.session != nil, owns(owner.ticket, owner.session) { await refreshAfterAction(taskId) }
+        return res
+    }
+
+    /// One act from a task page, on the Mac on screen when it was tapped: that Mac's source and keys for every try (an
+    /// unclear answer is tried again with the same key), and — when that Mac says this act needs approvals unlocked —
+    /// one passkey for that Mac, then the same request once more under the same key, to that Mac only. Nothing is shown
+    /// unless that Mac is still on screen.
+    private func runWorkControl(task: String, action: WorkAction, confirmMessage: String, work: @escaping (any CompanionDataSource, String) async throws -> Void) async -> Bool {
+        guard !actionInFlight else { return false }
+        setNotice(nil, for: task)
+        guard canRunActions, let owner = actOwner() else {
+            setNotice(.init(kind: .failed, text: "Your Mac is offline. Nothing is queued."), for: task)
+            return false
+        }
+        actionInFlight = true
+        defer { actionInFlight = false }
+        let demo = owner.session == nil
+        let source = owner.source, keys = owner.workKeys
+        let key = keys.key(for: action)
+        do {
+            try await ActionRetry.run(action, keys: keys) { key in try await work(source, key) }
+            if demo { demoDoneTasks.insert(task) }
+            guard owns(owner.ticket, owner.session) else { return true }
+            setNotice(.init(kind: .confirmed, text: confirmMessage, at: Date()), for: task, clearAfter: .seconds(8))
+            if !demo { await refreshAfterAction(task) }
+            return true
+        } catch let rpc as CompanionRPCError where rpc.code == ApprovalCopy.stepUpRequired && !demo {
+            // This act needs approvals unlocked (resume, unhold, an answer that can't be undone): one passkey unlocks them
+            // on this Mac (its window, per this iPhone's setting there), then the same act — the same key — goes once more,
+            // to this Mac. Another Mac on screen meanwhile: the act stops (its key is kept for that Mac's retry).
+            keys.restore(action, key: key)
+            guard let session = owner.session, owns(owner.ticket, session) else { return false }
+            do {
+                try await unlockApprovalsNow(ticket: owner.ticket, session: session)
+                guard owns(owner.ticket, session) else { throw CompanionMacRoutingError.notActive }
+                try await ActionRetry.run(action, keys: keys) { key in try await work(source, key) }
+                guard owns(owner.ticket, session) else { return true }
+                setNotice(.init(kind: .confirmed, text: confirmMessage, at: Date()), for: task, clearAfter: .seconds(8))
+                await refreshAfterAction(task)
+                return true
+            } catch is CancellationError {
+                keys.settle(action, error: CancellationError())
+                return false
+            } catch {
+                keys.settle(action, error: error)
+                guard owns(owner.ticket, session) else { return false }
+                await refreshAfterAction(task)
+                guard owns(owner.ticket, session) else { return false }
+                setNotice(.init(kind: .failed, text: ApprovalCopy.failure(error, verb: .approve)?.message ?? loadFailureMessage(error)), for: task)
+                return false
+            }
+        } catch {
+            guard owns(owner.ticket, owner.session) else { return false }
+            if !demo { await refreshAfterAction(task) }
+            guard owns(owner.ticket, owner.session) else { return false }
+            setNotice(.init(kind: .failed, text: loadFailureMessage(error)), for: task)
             return false
         }
     }
@@ -1659,6 +1818,7 @@ final class CompanionAppState {
         passkeyStatus = nil
         clearApprovalState()
         preparedFinishes = []
+        preparedCards = []
         lockState = .open
         localNetworkDenied = false
         liveCache = CompanionCache()
@@ -1732,6 +1892,7 @@ final class CompanionAppState {
         passkeyStatus = nil
         clearApprovalState()
         preparedFinishes = []
+        preparedCards = []
         DiffReviews.shared.clear()
         liveCache = CompanionCache()
         lastUpdated = nil
@@ -1790,6 +1951,7 @@ final class CompanionAppState {
         }
         leadChat.retire(scope: mac.scope)
         preparedFinishes.removeAll { $0.mac == mac.id }
+        preparedCards.removeAll { $0.mac == mac.id }
         glanceReadAt[mac.id] = nil
         dropData(for: mac)
         macReach[mac.id] = nil
@@ -2085,6 +2247,8 @@ enum ApprovalsSetupStep: Equatable {
     case offer
     case running
     case failed(String)
+    /// After the passkey: how often this iPhone asks for it (the default preselected).
+    case choosePolicy(Int)
 }
 
 /// What a task's dock says after an approval on it: one confirmation, or why nothing happened.
@@ -2187,5 +2351,151 @@ private final class FirstAnswer<Value: Sendable>: @unchecked Sendable {
             return continuation
         }
         pending?.resume(returning: value)
+    }
+}
+
+// MARK: - Cards, approvals unlocked on demand, and this iPhone's approvals setting (ADR 0006 Slice 3)
+
+/// How a card's approval went: done, or why not (shown on its sheet).
+enum CardApprovalOutcome {
+    case done(ApprovalResult)
+    case failed(ApprovalFailure)
+}
+
+extension CompanionAppState {
+    /// One live passkey unlocks this iPhone's approvals on the Mac on screen, for its window (this iPhone's own setting on
+    /// that Mac). Throws when that Mac asks every time, the person cancels, or another Mac comes on screen meanwhile.
+    func unlockApprovalsNow() async throws {
+        guard !isDemoMode, !isDebugFrozen else { return }
+        guard let ticket = sessionTicket(), let session = currentSession(ticket) else { throw CompanionMacRoutingError.notActive }
+        try await unlockApprovalsNow(ticket: ticket, session: session)
+    }
+}
+
+extension CompanionAppState {
+    func currentSession(_ ticket: MacSessions.Ticket?) -> MacSession? { sessions.current(ticket) }
+
+    /// The unlock for one Mac's session: its challenge, the passkey, its unlock, all on that session. The on-screen
+    /// approvals state changes only if that Mac is still on screen; if it isn't by the time the Mac answered, the window
+    /// the unlock may have opened there is locked again (over its own session).
+    func unlockApprovalsNow(ticket: MacSessions.Ticket?, session: MacSession) async throws {
+        guard isCurrent(ticket, session) else { throw CompanionMacRoutingError.notActive }
+        let minutes = passkeyStatus?.windowMinutes ?? 0
+        guard minutes > 0 else { throw ApprovalLocalRefusal("This iPhone asks for your passkey every time, so approvals can't stay unlocked. Change it in Settings, or do this on your Mac.") }
+        let challenge = try await session.source.approvalsUnlockChallenge(minutes: minutes)
+        guard isCurrent(ticket, session) else { throw CompanionMacRoutingError.notActive }
+        let assertion = try await confirmWithPasskey(challenge, demo: false)
+        guard isCurrent(ticket, session) else { throw CompanionMacRoutingError.notActive }
+        let response = try await session.source.approvalsUnlock(minutes: minutes, challenge: challenge.challenge, assertion: assertion)
+        guard isCurrent(ticket, session) else {
+            await relockAfterLeaving(session, ticket: ticket)
+            throw CompanionMacRoutingError.notActive
+        }
+        if let until = RelativeTime.date(response.freshUntil) {
+            passkeyStatus = passkeyStatus?.with(freshUntil: response.freshUntil)
+            approvalsAccess = .unlocked(until: until)
+        }
+    }
+
+    /// A card's approval, step one: the challenge of the Mac on screen for exactly the card's terms, checked against the
+    /// card, and kept with that Mac (confirmable only there).
+    func prepareCardApproval(card: Int, act: PhoneApprovalAct) async throws -> PreparedCardApproval {
+        guard canRunActions else { throw ApprovalLocalRefusal("Your Mac is offline. Nothing is queued.") }
+        let demo = isDemoMode || isDebugFrozen
+        let ticket = sessions.ticket()
+        let session = demo ? nil : sessions.current(ticket)
+        guard demo || session != nil else { throw ApprovalLocalRefusal("Your Mac is offline. Nothing is queued.") }
+        let source: any CompanionDataSource = session?.source ?? demoSource
+        let prepared = try await ApprovalRunner.prepareCard(card: card, act: act, source: source, alwaysAsk: alwaysAsk)
+        guard demo || isCurrent(ticket, session!) else { throw ApprovalLocalRefusal(CompanionMacRoutingError.notActive.message) }
+        preparedCards.append(MacAddressed(prepared, mac: session?.id ?? "demo"))
+        if preparedCards.count > 4 { preparedCards.removeFirst(preparedCards.count - 4) }
+        return prepared
+    }
+
+    /// A card's approval, step two (the person's tap on the sheet), on the Mac that prepared it and only while it's on
+    /// screen: inside the window with no prompt, else a live passkey. A failure comes back to the sheet; nil: cancelled
+    /// (or another Mac on screen now).
+    func confirmCardApproval(_ prepared: PreparedCardApproval) async -> CardApprovalOutcome? {
+        guard !actionInFlight else { return nil }
+        let intent = prepared.act.intent
+        guard canRunActions else { return .failed(ApprovalFailure(kind: .failed, message: "Your Mac is offline. Nothing is queued.")) }
+        let demo = isDemoMode || isDebugFrozen
+        guard let addressed = preparedCards.last(where: { (try? $0.value(for: $0.mac)) == prepared }),
+              (try? addressed.value(for: demo ? "demo" : sessions.active?.id)) != nil
+        else { return .failed(ApprovalFailure(kind: .failed, message: CompanionMacRoutingError.notActive.message)) }
+        let ticket = sessions.ticket()
+        let session = demo ? nil : sessions.current(ticket)
+        guard demo || session != nil else { return .failed(ApprovalFailure(kind: .failed, message: CompanionMacRoutingError.notActive.message)) }
+        actionInFlight = true
+        defer { actionInFlight = false }
+        let source: any CompanionDataSource = session?.source ?? demoSource
+        let approvalKeys = session?.approvals ?? demoApprovals
+        let life = lifecycle
+        do {
+            let result = try await ApprovalRunner.runPreparedCard(prepared, source: source, keys: approvalKeys, alwaysAsk: alwaysAsk) { challenge in
+                try await self.confirmWithPasskey(challenge, demo: demo)
+            }
+            approvalKeys.settle(intent, error: nil)
+            preparedCards.removeAll { (try? $0.value(for: $0.mac)) == prepared }
+            // Left the app or the Mac meanwhile: a window this approval opened on its Mac is locked again there.
+            if let session, life != lifecycle || !isCurrent(ticket, session) { await relockAfterLeaving(session, ticket: ticket) }
+            if demo { demoDoneTasks.insert(intent.task) }
+            guard demo || isCurrent(ticket, session!) else { return nil }
+            setNotice(.init(kind: .confirmed, text: ApprovalCopy.confirmation(result), at: Date()), for: intent.task, clearAfter: .seconds(8))
+            if !demo { await refreshAfterAction(intent.task) }
+            return .done(result)
+        } catch {
+            approvalKeys.settle(intent, error: error)
+            guard demo || isCurrent(ticket, session!) else { return nil }
+            if !demo { await refreshAfterAction(intent.task) }
+            guard demo || isCurrent(ticket, session!) else { return nil }
+            guard let failure = ApprovalCopy.failure(error, verb: intent.verb) else { return nil }
+            return .failed(failure)
+        }
+    }
+
+    /// This iPhone's approvals setting on the Mac on screen (each Mac keeps its own for this phone): asking more often goes
+    /// straight to that Mac; asking less often takes a live passkey bound to exactly the new setting. Returns a problem to
+    /// show, or nil.
+    func setApprovalPolicy(minutes: Int) async -> String? {
+        guard !isDemoMode, !isDebugFrozen else { return nil }
+        guard canRunActions, let ticket = sessions.ticket(), let session = sessions.current(ticket) else {
+            return "Your Mac is offline. Change this when it's back."
+        }
+        let current = passkeyStatus?.policy?.minutes ?? passkeyStatus?.windowMinutes ?? 0
+        do {
+            if PhoneApprovalPolicy.loosens(from: current, to: minutes) {
+                let challenge = try await session.source.policyChallenge(minutes: minutes)
+                guard isCurrent(ticket, session) else { return nil }
+                let assertion = try await confirmWithPasskey(challenge, demo: false)
+                guard isCurrent(ticket, session) else { return nil }
+                _ = try await session.source.setApprovalPolicy(minutes: minutes, challenge: challenge.challenge, assertion: assertion)
+            } else {
+                _ = try await session.source.setApprovalPolicy(minutes: minutes, challenge: nil, assertion: nil)
+            }
+            guard isCurrent(ticket, session) else { return nil }
+            await refreshPasskeyStatus()
+            return nil
+        } catch is CancellationError {
+            return nil
+        } catch {
+            guard isCurrent(ticket, session) else { return nil }
+            return ApprovalCopy.failure(error, verb: .approve)?.message
+        }
+    }
+
+    /// The pairing flow's choice: keep the default, ask more often, or (with the passkey) less often — for the Mac just
+    /// paired (the one on screen).
+    func finishApprovalsSetup(minutes: Int) async {
+        guard case .choosePolicy = approvalsSetup else { return }
+        let ticket = sessions.ticket()
+        if passkeyStatus?.policy?.minutes != minutes, let problem = await setApprovalPolicy(minutes: minutes) {
+            guard sessions.current(ticket) != nil, case .choosePolicy = approvalsSetup else { return }
+            approvalsSetup = .failed(problem)
+            return
+        }
+        guard sessions.current(ticket) != nil || isDemoMode else { return }
+        approvalsSetup = nil
     }
 }

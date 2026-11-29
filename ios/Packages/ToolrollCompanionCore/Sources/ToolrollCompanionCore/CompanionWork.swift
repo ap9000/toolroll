@@ -5,6 +5,7 @@ import Foundation
 /// afresh. Nothing here approves.
 public enum WorkFeature {
     public static let flag = "work.v1"
+    public static let v2Flag = "work.v2"
 }
 
 public enum WorkLimits {
@@ -255,5 +256,210 @@ public enum DiffPhoneCopy {
     public static func problem(_ words: String) -> String {
         guard let range = words.range(of: #"\s*Press [^.]*\."#, options: .regularExpression) else { return words }
         return words.replacingCharacters(in: range, with: " Open it on your Mac to see the rest.").trimmingCharacters(in: .whitespaces)
+    }
+}
+
+// MARK: - Wave 2 Task Controls (`work.v2`)
+
+public struct DecisionAnswerRequest: Codable, Equatable, Sendable {
+    public let decision: Int
+    public let choice: String
+    public let note: String?
+    public let confirm: Bool?
+    public let idempotencyKey: String
+
+    public init(decision: Int, choice: String, note: String? = nil, confirm: Bool? = nil, idempotencyKey: String) {
+        self.decision = decision
+        self.choice = choice
+        self.note = note
+        self.confirm = confirm
+        self.idempotencyKey = idempotencyKey
+    }
+}
+
+public struct DecisionAnswerResult: Codable, Equatable, Sendable {
+    public let decision: Int
+    public let choice: String
+    public let label: String?
+    public let task: String?
+    public let replayed: Bool?
+}
+
+public struct TaskUnholdRequest: Codable, Equatable, Sendable {
+    public let task: String
+    public let hold: Int?
+    public let idempotencyKey: String
+
+    public init(task: String, hold: Int? = nil, idempotencyKey: String) {
+        self.task = task
+        self.hold = hold
+        self.idempotencyKey = idempotencyKey
+    }
+}
+
+public struct TaskUnholdResult: Codable, Equatable, Sendable {
+    public let task: String
+    public let released: Bool
+    public let replayed: Bool?
+}
+
+public struct TaskRequeueRequest: Codable, Equatable, Sendable {
+    public let task: String
+    public let run: Int?
+    public let digest: String?
+    public let note: String?
+    public let idempotencyKey: String
+
+    public init(task: String, run: Int? = nil, digest: String? = nil, note: String? = nil, idempotencyKey: String) {
+        self.task = task
+        self.run = run
+        self.digest = digest
+        self.note = note
+        self.idempotencyKey = idempotencyKey
+    }
+}
+
+public struct TaskRequeueResult: Codable, Equatable, Sendable {
+    public let task: String
+    public let requeued: Bool
+    public let noteFiled: Bool?
+    public let replayed: Bool?
+}
+
+public struct TaskPlanAgainRequest: Codable, Equatable, Sendable {
+    public let task: String
+    public let incident: Int
+    public let idempotencyKey: String
+
+    public init(task: String, incident: Int, idempotencyKey: String) {
+        self.task = task
+        self.incident = incident
+        self.idempotencyKey = idempotencyKey
+    }
+}
+
+public struct TaskPlanAgainResult: Codable, Equatable, Sendable {
+    public let task: String
+    public let planned: Bool
+    public let replayed: Bool?
+}
+
+public struct TaskSteerRequest: Codable, Equatable, Sendable {
+    public let task: String
+    public let run: Int?
+    public let note: String
+    public let idempotencyKey: String
+
+    public init(task: String, run: Int? = nil, note: String, idempotencyKey: String) {
+        self.task = task
+        self.run = run
+        self.note = note
+        self.idempotencyKey = idempotencyKey
+    }
+}
+
+public struct TaskSteerResult: Codable, Equatable, Sendable {
+    public let task: String
+    public let run: Int?
+    public let noteId: Int?
+    public let replayed: Bool?
+}
+
+public struct TaskStopRequest: Codable, Equatable, Sendable {
+    public let task: String
+    public let run: Int
+    public let idempotencyKey: String
+
+    public init(task: String, run: Int, idempotencyKey: String) {
+        self.task = task
+        self.run = run
+        self.idempotencyKey = idempotencyKey
+    }
+}
+
+public struct TaskStopResult: Codable, Equatable, Sendable {
+    public let task: String
+    public let run: Int
+    public let stopping: Bool
+    public let repeated: Bool?
+    public let replayed: Bool?
+}
+
+// MARK: - One idempotency key per user action
+
+/// A person's act on a Work route or a card, by what it acts on. Two taps on the same thing are the same action (a retry
+/// keeps its key); anything that changes what is sent (another hold, choice, note, run or card) is another action.
+public enum WorkAction: Hashable, Sendable {
+    case answer(decision: Int, choice: String, note: String?, confirm: Bool)
+    case unhold(task: String, hold: Int?)
+    case requeue(task: String, run: Int?, digest: String?, note: String?)
+    case plan(task: String, incident: Int)
+    case steer(task: String, run: Int?, note: String)
+    case stop(task: String, run: Int)
+    case cardConfirm(card: Int)
+    case cardDismiss(card: Int)
+    /// Settling an approval card whose passkey act went through.
+    case cardSettle(card: Int)
+}
+
+/// One key per user action, from the tap until the Mac gives a definite answer (as `chat.send` and `task.create` keep
+/// theirs). An unclear answer (the socket closed, the call timed out, the Mac says it's still running) keeps the key, so
+/// the automatic retry — and the person's next tap of the same action — is the same request and the Mac replays what
+/// happened instead of acting twice. Success, a definite refusal, or the person cancelling drops it.
+@MainActor
+public final class ActionKeyLedger<Action: Hashable & Sendable> {
+    private var keys: [Action: String] = [:]
+    private let mint: () -> String
+
+    public init(mint: @escaping () -> String = { UUID().uuidString.lowercased() }) {
+        self.mint = mint
+    }
+
+    /// The action's key: the one kept from an unclear attempt, or a new one.
+    public func key(for action: Action) -> String {
+        if let key = keys[action] { return key }
+        let key = mint()
+        keys[action] = key
+        return key
+    }
+
+    public func pendingKey(for action: Action) -> String? { keys[action] }
+
+    /// Puts back a key a refusal dropped when that refusal wrote nothing (the Mac's "unlock approvals first"): the same
+    /// act, sent again after the unlock, keeps its key.
+    public func restore(_ action: Action, key: String) { keys[action] = key }
+
+    /// The attempt ended: forget the key unless the outcome is unknown to the phone. A cancel always forgets it.
+    public func settle(_ action: Action, error: Error?) {
+        if let error, !(error is CancellationError), ApprovalKeyLedger.outcomeUnknownToPhone(error) { return }
+        keys[action] = nil
+    }
+}
+
+public enum ActionRetry {
+    /// Runs `work` with the action's key. An unclear answer is tried again with the same key, up to `attempts` tries in
+    /// all; whatever ends it settles the key (kept only if the outcome is still unknown).
+    @MainActor
+    public static func run<Action: Hashable & Sendable, T>(
+        _ action: Action, keys: ActionKeyLedger<Action>, attempts: Int = 3, pause: Duration = .seconds(1),
+        work: (String) async throws -> T
+    ) async throws -> T {
+        var tries = 0
+        while true {
+            tries += 1
+            do {
+                let value = try await work(keys.key(for: action))
+                keys.settle(action, error: nil)
+                return value
+            } catch {
+                let unclear = !(error is CancellationError) && ApprovalKeyLedger.outcomeUnknownToPhone(error)
+                if unclear && tries < attempts {
+                    if pause > .zero { try await Task.sleep(for: pause) }
+                    continue
+                }
+                keys.settle(action, error: error)
+                throw error
+            }
+        }
     }
 }

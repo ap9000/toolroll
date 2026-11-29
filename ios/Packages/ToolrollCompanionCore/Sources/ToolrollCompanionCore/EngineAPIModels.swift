@@ -492,6 +492,69 @@ public struct StepModel: Codable, Equatable, Sendable {
     public let chosen: String
 }
 
+public struct StepRetry: Codable, Equatable, Sendable {
+    public let run: Int
+    public let digest: String
+
+    public init(run: Int, digest: String) {
+        self.run = run
+        self.digest = digest
+    }
+}
+
+/// An open blocking question on this task, with per-option reversibility (`task.steps` companion enrichment).
+public struct StepQuestion: Codable, Equatable, Sendable {
+    public struct Option: Codable, Equatable, Sendable, Identifiable {
+        public let id: String
+        public let label: String
+        public let consequence: String
+        public let recommended: Bool
+        public let reversible: Bool
+
+        public init(id: String, label: String, consequence: String, recommended: Bool, reversible: Bool) {
+            self.id = id
+            self.label = label
+            self.consequence = consequence
+            self.recommended = recommended
+            self.reversible = reversible
+        }
+
+        private enum CodingKeys: String, CodingKey { case id, label, consequence, recommended, reversible }
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            id = try c.decode(String.self, forKey: .id)
+            label = try c.decode(String.self, forKey: .label)
+            consequence = (try? c.decodeIfPresent(String.self, forKey: .consequence)) ?? ""
+            recommended = (try? c.decodeIfPresent(Bool.self, forKey: .recommended)) ?? false
+            reversible = (try? c.decodeIfPresent(Bool.self, forKey: .reversible)) ?? true
+        }
+    }
+
+    public let id: Int
+    public let text: String
+    public let recap: String
+    public let options: [Option]
+
+    public init(id: Int, text: String, recap: String, options: [Option]) {
+        self.id = id
+        self.text = text
+        self.recap = recap
+        self.options = options
+    }
+}
+
+/// Live steering capability for `liveRun` (`task.steps` companion enrichment; re-proved on `task.steer`).
+public struct StepSteer: Codable, Equatable, Sendable {
+    public let canSteer: Bool
+    public let reason: String?
+
+    public init(canSteer: Bool, reason: String?) {
+        self.canSteer = canSteer
+        self.reason = reason
+    }
+}
+
 public struct StepCards: Codable, Equatable, Sendable {
     public let version: Int
     public let task: StepTask
@@ -507,6 +570,7 @@ public struct StepCards: Codable, Equatable, Sendable {
     public let failure: StepFailure?
     public let waiting: StepWaiting?
     public let held: StepHeld?
+    public let retry: StepRetry?
     public let approval: StepApproval?
     public let landing: StepLanding?
     public let check: WorkCheck?
@@ -519,6 +583,10 @@ public struct StepCards: Codable, Equatable, Sendable {
     /// The task page's next step once a result is ready or accepted — open a pull request, merge it, or land it — sent
     /// by the Mac's companion reads (absent from older Macs). Display only: the challenge reads the exact terms again.
     public let finish: StepFinish?
+    /// Open blocking question on this task (sent by the Mac's companion reads; nil when none or on older Macs).
+    public let question: StepQuestion?
+    /// Whether the live run accepts steering notes right now (nil when not running or on older Macs).
+    public let steer: StepSteer?
 
     /// The Approval card's terms while an approval waits on a person.
     public var waitingTerms: ApprovalTerms? {

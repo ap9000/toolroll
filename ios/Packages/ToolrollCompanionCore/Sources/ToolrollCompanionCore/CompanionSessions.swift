@@ -55,6 +55,9 @@ public final class MacSession {
     public let canvas: LiveCanvasSource
     /// This Mac's approval keys: a retry kept here is only ever re-sent to this Mac.
     public let approvals: ApprovalKeyLedger
+    /// This Mac's keys for task controls and card acts (answer, unhold, retry, steer, stop, card confirm): a request
+    /// kept for a retry here is only ever re-sent to this Mac.
+    public let workKeys = ActionKeyLedger<WorkAction>()
     /// This Mac's approvals window may be open: the lock is sent over this session at the next chance.
     public var lockOwed = false
     /// Removed from this iPhone: nothing may use it any more.

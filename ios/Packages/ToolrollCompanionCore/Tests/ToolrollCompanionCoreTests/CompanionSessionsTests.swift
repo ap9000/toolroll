@@ -228,3 +228,16 @@ func staleDropIsRefused() async {
     #expect(!fence.admits(ticket))
     #expect(fence.admits(fence.ticket()))
 }
+
+@Test("Task-control and card keys are per Mac: a key kept for a retry on A is never A's key on B")
+@MainActor
+func workKeysArePerMac() {
+    let all = sessions()
+    let a = all.activate(mac("aaaa", machine: "m-a", pub: 1))
+    let b = all.session(for: mac("bbbb", machine: "m-b", pub: 2))
+    let action = WorkAction.cardConfirm(card: 7)
+    let keyA = a.workKeys.key(for: action)
+    #expect(a.workKeys.key(for: action) == keyA)
+    #expect(b.workKeys.key(for: action) != keyA)
+    #expect(a.workKeys !== b.workKeys)
+}

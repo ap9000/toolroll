@@ -162,3 +162,87 @@ func partialContextKeepsGaps() {
     let drawn = rows.compactMap { if case .line(let one) = $0, one.id.hasPrefix("k:") { return one.newLine } else { return nil } }
     #expect(drawn == Array(1...12))
 }
+
+@Test("Wave 2: StepQuestion preserves reversible flags and PhoneChatCard strips actions whenever truncated")
+func wave2ModelsAndTruncatedCardSafety() throws {
+    let qJson = Data("""
+    {
+      "id": 7,
+      "text": "How should we roll out?",
+      "recap": "Migration ready.",
+      "options": [
+        { "id": "gradual", "label": "Gradual", "consequence": "24h overlap", "recommended": true, "reversible": true },
+        { "id": "wipe", "label": "Wipe now", "consequence": "Signs everyone out", "recommended": false, "reversible": false }
+      ]
+    }
+    """.utf8)
+    let q = try JSONDecoder().decode(StepQuestion.self, from: qJson)
+    #expect(q.id == 7)
+    #expect(q.options.count == 2)
+    #expect(q.options[0].recommended == true && q.options[0].reversible == true)
+    #expect(q.options[1].recommended == false && q.options[1].reversible == false)
+
+    let normalCard = try JSONDecoder().decode(PhoneChatCard.self, from: Data("""
+    { "id": 1, "kind": "task", "label": "New task", "state": "pending", "lines": ["Add toggle"], "canConfirm": true, "actionLabel": "Create task" }
+    """.utf8))
+    #expect(normalCard.canConfirm == true)
+    #expect(normalCard.actionLabel == "Create task")
+
+    // ADR 0006 F7: a truncated card NEVER exposes canConfirm or actionLabel even if present on the wire.
+    let truncatedCard = try JSONDecoder().decode(PhoneChatCard.self, from: Data("""
+    { "id": 2, "kind": "task", "label": "Long task", "state": "pending", "lines": [], "truncated": true, "canConfirm": true, "actionLabel": "Create task" }
+    """.utf8))
+    #expect(truncatedCard.truncated == true)
+    #expect(truncatedCard.canConfirm == false)
+    #expect(truncatedCard.actionLabel == nil)
+}
+
+// MARK: - One key per user action (Wave 2's routes and the cards)
+
+/// A Mac that keeps each key's first outcome (device_idempotency): the first try commits, then its answer is lost.
+private actor ReplayingMac {
+    private var outcomes: [String: String] = [:]
+    private(set) var keys: [String] = []
+    private var loseNext = 1
+    func call(_ key: String) throws -> (outcome: String, replayed: Bool) {
+        keys.append(key)
+        if let seen = outcomes[key] { return (seen, true) }
+        outcomes[key] = "answered #\(outcomes.count + 1)"
+        if loseNext > 0 { loseNext -= 1; throw CompanionRPCError(code: CompanionRPCError.deadlineExceeded, message: "") }
+        return (outcomes[key]!, false)
+    }
+}
+
+@Test("an unclear answer is tried again with the same key, and the Mac's original outcome comes back")
+@MainActor
+func workActionRetrySameKey() async throws {
+    let mac = ReplayingMac()
+    var n = 0
+    let keys = ActionKeyLedger<WorkAction> { n += 1; return "key-\(n)" }
+    let action = WorkAction.unhold(task: "t-1", hold: 7)
+    let answer = try await ActionRetry.run(action, keys: keys, pause: .zero) { key in try await mac.call(key) }
+    #expect(answer == ("answered #1", true))
+    #expect(await mac.keys == ["key-1", "key-1"])
+    // Settled: the next tap of the same action is a new act with a new key.
+    #expect(keys.pendingKey(for: action) == nil)
+    #expect(keys.key(for: action) == "key-2")
+}
+
+@Test("a key outlives an unclear end (the person's next tap of the same action reuses it); a definite refusal or a cancel drops it")
+@MainActor
+func workActionKeyLifetime() async {
+    var n = 0
+    let keys = ActionKeyLedger<WorkAction> { n += 1; return "key-\(n)" }
+    let stop = WorkAction.stop(task: "t-1", run: 3)
+    _ = keys.key(for: stop)
+    keys.settle(stop, error: CompanionRPCError(code: CompanionRPCError.deadlineExceeded, message: ""))
+    #expect(keys.key(for: stop) == "key-1")
+    keys.settle(stop, error: CompanionRPCError(code: "refused", message: "Run #3 already ended."))
+    #expect(keys.pendingKey(for: stop) == nil)
+    let answer = WorkAction.answer(decision: 4, choice: "drop", note: nil, confirm: true)
+    _ = keys.key(for: answer)
+    keys.settle(answer, error: CancellationError())
+    #expect(keys.pendingKey(for: answer) == nil)
+    // Another action (another card, another run) never shares a key.
+    #expect(keys.key(for: .cardConfirm(card: 1)) != keys.key(for: .cardConfirm(card: 2)))
+}

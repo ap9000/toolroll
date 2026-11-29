@@ -22,6 +22,9 @@
 
 import type { StopVia } from "./store.js";
 import { existsSync } from "node:fs";
+import { checkPasskeyAction, consumePasskeyAction, deviceApprovalWindowMinutes, usesPasskeyLease, verifyPasskeyLease, type PasskeyActionProof } from "./companion/passkey-gate.js";
+import { passkeyProofDetail, type VerbChallengeBinding } from "./companion/webauthn.js";
+import { machineActing } from "./scope.js";
 import { ownedProcessCount, runOwnerTag, terminateOwnedProcesses } from "./exec.js";
 import { diagnoseTaskDispatch, type DispatchDiagnosis } from "./dispatch.js";
 import type { Run, RunStop, Store } from "./store.js";
@@ -119,8 +122,8 @@ export type StopRequest = {
   taskId: string;
   runId: number;
   by: string;
-  /** `phone` (the iPhone app, ADR 0006) is refused here until the stop record can name it (Slice 3). */
-  via: "cli" | "web" | "telegram" | "slack" | "discord" | "teams" | "phone";
+  /** `phone` (the iPhone app, ADR 0006 Slice 3 / Wave 2): recorded directly in run_stop via v192. */
+  via: StopVia;
   /** A composing confirmation transaction runs this effect only after it commits. */
   deferSignal?: ((signal: () => void) => void) | undefined;
 };
@@ -141,7 +144,6 @@ export function requestTaskStop(store: Store, request: StopRequest, now: Date): 
   if (ref === null || store.getTask(request.taskId) === null) {
     return { ok: false, reason: "no-task", detail: `no task \`${request.taskId}\`` };
   }
-  if (request.via === "phone") return { ok: false, reason: "not-live", detail: PHONE_STOP_LATER };
   const asked = store.requestRunStop({ runId: request.runId, taskRef: ref.id, by: request.by, via: request.via }, now);
   if (!asked.ok) return asked;
   let terminated = 0;
@@ -157,7 +159,11 @@ export type ResumeRequest = {
   taskId: string;
   runId: number;
   by: string;
-  via: StopVia | "phone";
+  via: StopVia;
+  /** `phone` only (ADR 0005 and 0006, `task.resume`): this phone's approvals window, re-proved in the resume's own
+   * transaction, or a live passkey assertion for exactly this stop, verified against the stop as it stands and consumed
+   * in the same transaction (it then opens the window). A phone without either never resumes. */
+  passkey?: { accountName: string; proof: PasskeyActionProof };
   /** The workspace occupancy probe (the worktree pool's `inUse`): a
    * checkout some process still holds is not quiescent, whatever the
    * rows say — the concrete gate names the pid. */
@@ -166,7 +172,7 @@ export type ResumeRequest = {
 
 export type ResumeOutcome =
   | { ok: true; stop: RunStop; taskId: string; gate: DispatchDiagnosis | null }
-  | { ok: false; reason: "no-task" | "no-stop" | "wrong-task" | "stopping" | "already-resumed" | "superseded" | "busy" | "review" | "occupied" | "archived"; detail: string };
+  | { ok: false; reason: "no-task" | "no-stop" | "wrong-task" | "stopping" | "already-resumed" | "superseded" | "busy" | "review" | "occupied" | "archived" | "passkey" | "changed"; detail: string };
 
 /**
  * The shared resume door. Refuses in words until the exact stopped attempt
@@ -183,8 +189,10 @@ export function resumeTaskStop(store: Store, request: ResumeRequest, now: Date):
   if (ref === null || store.getTask(request.taskId) === null) {
     return { ok: false, reason: "no-task", detail: `no task \`${request.taskId}\`` };
   }
-  // Resuming is an approval: never from a paired iPhone (ADR 0006), whatever reached this door.
-  if (request.via === "phone") return { ok: false, reason: "review", detail: PHONE_STOP_LATER };
+  // Resuming is an approval: from a paired iPhone only with a live passkey for exactly this stop (`task.resume`), never a
+  // card's tap; a passkey only from the phone, and never under the lead's (or a remote's) chain.
+  if (request.via === "phone" && request.passkey === undefined) return { ok: false, reason: "review", detail: PHONE_RESUME_PASSKEY };
+  if (request.passkey !== undefined && (request.via !== "phone" || machineActing())) return { ok: false, reason: "review", detail: PHONE_RESUME_PASSKEY };
   const run = store.getRun(request.runId);
   if (run !== null && run.worktree !== null && request.occupied !== undefined) {
     const held = request.occupied(run.worktree);
@@ -195,7 +203,9 @@ export function resumeTaskStop(store: Store, request: ResumeRequest, now: Date):
   if (attemptHasLiveChildren(store, request.runId)) {
     return { ok: false, reason: "stopping", detail: `run #${request.runId} still has a live process this worker is stopping` };
   }
-  const resumed = store.resumeRunStop({ runId: request.runId, taskRef: ref.id, by: request.by, via: request.via }, now);
+  const resumed = request.passkey === undefined
+    ? store.resumeRunStop({ runId: request.runId, taskRef: ref.id, by: request.by, via: request.via }, now)
+    : resumeWithPasskey(store, { ...request, passkey: request.passkey }, ref, now);
   if (!resumed.ok) return resumed;
   const gate = diagnoseTaskDispatch(store, request.taskId, now);
   return { ok: true, stop: resumed.stop, taskId: request.taskId, gate: gate === null || gate.condition === "running" ? null : gate };
@@ -269,5 +279,68 @@ export function taskControlOf(store: Store, taskRef: number, now: Date): TaskCon
   return { kind: "none" };
 }
 
-/** What a stop or resume from the iPhone app says while the stop record can't name the phone (ADR 0006, Slice 3). */
-export const PHONE_STOP_LATER = "Stop or resume this task on your Mac. It can't be done from the iPhone app yet.";
+/** What a resume from the iPhone app without its passkey says (ADR 0006, Slice 3: `task.resume` is the only road). */
+export const PHONE_RESUME_PASSKEY = "Resuming needs your passkey. Use Resume on the card, or resume it on your Mac.";
+
+// ---- resume with a passkey (ADR 0005 and 0006, `task.resume`) ------------------------------------------------------
+
+/** The ledger act a passkey resume writes beside the stop it lifts: who, which passkey, which phone, which stop. */
+export const RESUME_PROVED_ACTION = "resume proved";
+
+/**
+ * THE resume binding: the exact execution, its stopped attempt, and that stop's identity and state (when it was asked
+ * for and when it settled), read now. Both the challenge and the gate use it, so the same stop always binds the same
+ * bytes; a stop that moved on (resumed, a newer attempt stopped, still settling) binds other bytes or none, and the
+ * assertion is refused. Null when nothing here can be resumed.
+ */
+export function resumeBindingOf(store: Store, taskId: string, runId: number, now: Date): Extract<VerbChallengeBinding, { verb: "resume" }> | null {
+  const ref = store.lookupRef(taskId);
+  if (ref === null) return null;
+  const control = taskControlOf(store, ref.id, now);
+  if (control.kind !== "paused" || control.run !== runId || control.stop.settledAt === null || control.stop.resumedAt !== null) return null;
+  return { verb: "resume", taskId, runId, stopRequestedAt: control.stop.requestedAt, stopSettledAt: control.stop.settledAt };
+}
+
+/** The passkey's side of the resume: the assertion checked against the stop as it stands, then the resume and the
+ * challenge's consumption and its proof row in one savepoint, inside one transaction — all of them or none. */
+function resumeWithPasskey(store: Store, request: ResumeRequest & { passkey: NonNullable<ResumeRequest["passkey"]> }, ref: { id: number; repo: string | null },
+  now: Date): ReturnType<Store["resumeRunStop"]> | { ok: false; reason: "passkey" | "changed"; detail: string } {
+  const refused: { result?: { ok: false; reason: "passkey"; detail: string } } = {};
+  try {
+    return store.transact(() => {
+      const binding = resumeBindingOf(store, request.taskId, request.runId, now);
+      if (binding === null) return { ok: false as const, reason: "changed" as const, detail: "This stop changed since you looked. Nothing was resumed." };
+      const proof = request.passkey.proof;
+      if (usesPasskeyLease(proof)) {
+        // The phone's approvals window (owner decision, 2026-11-29), looked up and re-proved here by the gate itself.
+        const leased = verifyPasskeyLease(store, { accountName: request.passkey.accountName, repo: ref.repo, proof, now });
+        if (!leased.ok) return { ok: false as const, reason: "passkey" as const, detail: leased.message };
+        const resumed = store.resumeRunStop({ runId: request.runId, taskRef: ref.id, by: request.by, via: "phone" }, now);
+        if (!resumed.ok) return resumed;
+        store.recordAction({ at: now.toISOString(), actor: request.passkey.accountName, repo: ref.repo, taskId: request.taskId, runId: request.runId, action: RESUME_PROVED_ACTION,
+          outcome: "passkey-fresh", source: "request", detail: passkeyProofDetail({ at: now, provedAtMs: leased.provedAtMs, generation: leased.accountGeneration,
+            digest: `${request.runId}@${binding.stopRequestedAt}`, verb: "resume", credentialId: leased.credentialId, pairedDeviceId: leased.deviceId, be: leased.be, bs: leased.bs }) });
+        return resumed;
+      }
+      const checked = checkPasskeyAction(store, { accountName: request.passkey.accountName, repo: ref.repo, verb: "resume", expectedBinding: binding, proof, now });
+      if (!checked.ok) {
+        return checked.code === "binding_mismatch"
+          ? { ok: false as const, reason: "changed" as const, detail: "This stop changed since you looked. Nothing was resumed." }
+          : { ok: false as const, reason: "passkey" as const, detail: checked.message };
+      }
+      return store.savepoint(() => {
+        const resumed = store.resumeRunStop({ runId: request.runId, taskRef: ref.id, by: request.by, via: "phone" }, now);
+        if (!resumed.ok) return resumed;
+        const consumed = consumePasskeyAction(store, checked, { repo: ref.repo, now, startsLease: { minutes: deviceApprovalWindowMinutes(store, checked.deviceId) } });
+        if (!consumed.ok) { refused.result = { ok: false, reason: "passkey", detail: consumed.message }; throw refused; }
+        store.recordAction({ at: now.toISOString(), actor: request.passkey.accountName, repo: ref.repo, taskId: request.taskId, runId: request.runId, action: RESUME_PROVED_ACTION,
+          outcome: "passkey", source: "request", detail: passkeyProofDetail({ at: now, generation: consumed.accountGeneration, digest: `${request.runId}@${binding.stopRequestedAt}`, verb: "resume",
+            credentialId: consumed.credentialId, pairedDeviceId: consumed.deviceId, be: consumed.be, bs: consumed.bs }) });
+        return resumed;
+      });
+    });
+  } catch (error) {
+    if (error === refused && refused.result !== undefined) return refused.result;
+    throw error;
+  }
+}

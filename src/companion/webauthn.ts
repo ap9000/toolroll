@@ -26,7 +26,7 @@ const P256_SPKI_PREFIX = Buffer.from("3059301306072a8648ce3d020106082a8648ce3d03
 const P256_P = BigInt("0xffffffff00000001000000000000000000000000ffffffffffffffffffffffff");
 const P256_B = BigInt("0x5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604b");
 
-export type PasskeyVerb = "approve" | "accept" | "land" | "ship" | "unlock";
+export type PasskeyVerb = "approve" | "accept" | "land" | "ship" | "unlock" | "resume" | "policy";
 
 export interface WebAuthnRegistrationPayload {
   credentialId?: string;
@@ -98,7 +98,11 @@ export type VerbChallengeBinding =
   /** `githubRepo` and `base`: the repository and the base branch the pull request targets on GitHub, read fresh. */
   | { verb: "ship"; runId: number; taskId: string; prNumber: number; headSha: string; method: string; anyway: boolean; githubRepo: string; base: string }
   /** Unlock routine approvals on this phone for `minutes` (the account and device are bound by the challenge row). */
-  | { verb: "unlock"; minutes: number };
+  | { verb: "unlock"; minutes: number }
+  /** Lift exactly one stop (task-control.ts resumeBindingOf): the task, its stopped attempt, and that stop as it stands. */
+  | { verb: "resume"; taskId: string; runId: number; stopRequestedAt: string; stopSettledAt: string }
+  /** Loosen this phone's approvals setting to exactly `minutes` (the device and account are bound by the challenge row). */
+  | { verb: "policy"; minutes: number };
 
 /** An Accept's note as both sides bind it: trimmed, and empty means none. */
 export function normalizeAcceptNote(note: unknown): string | null {
@@ -181,6 +185,10 @@ function wordingForBinding(binding: VerbChallengeBinding): string {
       return `Merge PR #${binding.prNumber} into ${binding.base} for task ${binding.taskId} at ${binding.headSha.slice(0, 10)} (${binding.method})`;
     case "unlock":
       return `Unlock approvals for ${minutesWords(binding.minutes)}`;
+    case "resume":
+      return `Resume task ${binding.taskId} from attempt #${binding.runId}`;
+    case "policy":
+      return `Change approvals on this iPhone (${binding.minutes} minutes)`;
   }
 }
 

@@ -56,6 +56,25 @@ With the phone setting *Unlock approvals when I open Toolroll* (default on), ope
 - The lease never covers `Land`, `Ship`, publishing, protected work, release, exceptions or second-approver votes.
 - Sending the app to the background locks it (`passkey.lock`).
 
+### Each phone's own setting (v193, owner decisions 2026-11-29)
+
+Each paired phone has its own approvals setting, kept on the Mac (`phone_approval_policy`) so the phone can't extend it:
+*Ask every time*, or ask once and then stay unlocked for 15 minutes, 1 hour or 8 hours.
+- **Choosing it.** A new pairing starts at 1 hour, written by the Mac's confirm. The phone shows the choice once after
+  its passkey is set up, and Settings → Phone shows and changes it on both the phone and the Mac.
+- **Changing it.** Asking more often needs nothing. Asking less often takes a live passkey bound to exactly the new
+  setting on the phone (`passkey.policy`, challenge kind `policy`), or the password typed now on the Mac. Asking less often
+  includes a longer window, and an older pairing's fixed window made renewable, even at the same minutes. Any change ends
+  the phone's open window. The ledger records both policies ("fixed 15 min → renewable 60 min").
+- **Older pairings.** A pairing from before v193 has no setting and keeps the workspace window above. The upgrade
+  loosens nothing.
+- **How the window behaves.** It opens for the shorter of what the passkey signed (an unlock may ask for less) and the
+  setting. With a setting of its own, the window is renewed by each act that rode it, and only once that act committed
+  (checking it is read-only). Renewal never goes past twice its span from the live passkey that opened it, nor past 12
+  hours. It still ends on lock, leaving the app, revocation, restore and restart. Resume (`task.resume`), an unhold, a steer Resume and an
+  irreversible answer may ride it, re-proved inside each write. A live resume opens it. Land, ship, publishing,
+  protected work, release and exceptions still always ask, as above.
+
 ### "Passkey required for approvals" policy
 
 `passkeyRequiredForApprovals` (`passkey_approval_policy.required`) is enforced where it is read: when set, `chat-code` approvals are refused. In this release **no route or UI sets it**: there is no console or phone control, so nothing in the product turns it on yet (its setter is exercised only by tests). Exposing it as a setting is future work.

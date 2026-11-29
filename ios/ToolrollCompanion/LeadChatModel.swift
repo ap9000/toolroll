@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import SwiftUI
 import UIKit
 import ToolrollCompanionCore
 
@@ -52,6 +53,8 @@ final class LeadChatModel {
     private(set) var book = CompanionChatBook(machineId: "", deviceId: "")
     /// A refusal to show above the composer (cleared on the next edit or send).
     var notice: String?
+    /// Cards currently being confirmed or dismissed on the Mac.
+    private(set) var actingCards: Set<Int> = []
 
     // Haptic triggers.
     private(set) var sentCount = 0
@@ -123,6 +126,11 @@ final class LeadChatModel {
         // A draft is typed whether or not the Mac answers (an offline draft is the point of it).
         if let i = args.firstIndex(of: "--lead-draft"), i + 1 < args.count { draft = args[i + 1]; flushSave() }
         if let i = args.firstIndex(of: "--lead-send"), i + 1 < args.count { debugSend = args[i + 1] }
+        // `--lead-card-act <card id>`: tap that card's primary act once the conversation has loaded (an approval card opens
+        // its sheet; `--lead-card-confirm` then taps the sheet's button). `--lead-scroll-message <id>`: scroll it to the top.
+        if let i = args.firstIndex(of: "--lead-card-act"), i + 1 < args.count { debugCardAct = Int(args[i + 1]) }
+        debugCardConfirm = args.contains("--lead-card-confirm")
+        if let i = args.firstIndex(of: "--lead-scroll-message"), i + 1 < args.count { debugScrollPending = "m\(args[i + 1])" }
         debugShowThreads = args.contains("--lead-threads")
         // `--lead-attach <path>` (repeatable): a file from this Mac's disk, through the same preparation and upload.
         var index = 0
@@ -144,7 +152,34 @@ final class LeadChatModel {
     @ObservationIgnored var debugOpenImage = false
     @ObservationIgnored var debugOpenFile = false
 
+    @ObservationIgnored private var debugCardAct: Int?
+    @ObservationIgnored private var debugCardConfirm = false
+    @ObservationIgnored private var debugScrollPending: String?
+    /// DEBUG only: the row the screen scrolls to the top (`--lead-scroll-message`).
+    private(set) var debugScrollTarget: String?
+
     private func applyDebugActions() {
+        if let target = debugScrollPending, chat != nil {
+            debugScrollPending = nil
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(2.5))
+                self?.debugScrollTarget = target
+            }
+        }
+        if let id = debugCardAct, let card = chat?.messages.flatMap(\.cards).first(where: { $0.id == id }), canActOnCards {
+            debugCardAct = nil
+            if card.approval != nil {
+                approve(card)
+                if debugCardConfirm {
+                    Task { [weak self] in
+                        try? await Task.sleep(for: .seconds(1.5))
+                        self?.confirmPendingApproval()
+                    }
+                }
+            } else {
+                confirmCard(id)
+            }
+        }
         if !debugAttach.isEmpty, canSendNow {
             let paths = debugAttach
             debugAttach = []
@@ -194,6 +229,222 @@ final class LeadChatModel {
         guard let app else { return false }
         if app.isDemoMode { return true }
         return app.macFeatures?.contains(ChatLimits.attachFeature) == true
+    }
+
+    /// Whether the Mac supports inline card confirm & dismiss (`chat.cards.v1`) and is currently reachable.
+    var canActOnCards: Bool {
+        app?.supportsChatCards == true && app?.canRunActions == true
+    }
+
+    func confirmCard(_ cardId: Int) {
+        guard let app, canActOnCards, !actingCards.contains(cardId) else { return }
+        let card = chat?.messages.flatMap(\.cards).first { $0.id == cardId }
+        actingCards.insert(cardId)
+        cardOutcomes[cardId] = nil
+        notice = nil
+        cardTapTick += 1
+        // The card's Mac and book, taken at the tap: the confirm, any unlock it needs and its resend go to that Mac only,
+        // under that Mac's key; its outcome shows only while that book is still on screen.
+        let owner = cardOwner(app)
+        Task { [weak self] in
+            defer { self?.actingCards.remove(cardId) }
+            do {
+                let res = try await self?.confirmOnce(cardId: cardId, app: app, owner: owner)
+                guard let self, self.fence.admits(owner.book) else { return }
+                self.sentCount += 1
+                self.finish(cardId, label: card?.label, outcome: .done(res?.said ?? "Done."))
+                await self.refresh()
+                if let taskId = res?.task, !taskId.isEmpty, app.isCurrent(owner.session) || app.isDemoMode {
+                    await app.loadInbox(.needsYou, quiet: true)
+                    await app.loadInbox(.all, quiet: true)
+                }
+            } catch is CancellationError {
+                guard let self, self.fence.admits(owner.book) else { return }
+                await self.refresh()
+            } catch {
+                guard let self, self.fence.admits(owner.book) else { return }
+                self.finish(cardId, label: card?.label, outcome: .refused(Self.cardWords(error)))
+                await self.refresh()
+            }
+        }
+    }
+
+    /// Who a card act belongs to: this book (Mac) and the Mac's session, and that Mac's keys.
+    struct CardOwner {
+        let book: CompanionSessionFence.Ticket?
+        let scope: String?
+        let session: MacSessions.Ticket?
+        let keys: ActionKeyLedger<WorkAction>
+    }
+
+    private func cardOwner(_ app: CompanionAppState) -> CardOwner {
+        CardOwner(book: fence.ticket(), scope: bookIdentity, session: app.sessionTicket(), keys: app.workKeys)
+    }
+
+    /// A confirm under this card's own key (one per act: an unclear answer is tried again with it, and the Mac replays
+    /// what happened). If the Mac says this card needs approvals unlocked (a steer Resume), one passkey unlocks them, then
+    /// the same tap, under the same key, goes once more.
+    private func confirmOnce(cardId: Int, app: CompanionAppState, owner: CardOwner) async throws -> ChatCardConfirmResult {
+        let action = WorkAction.cardConfirm(card: cardId), keys = owner.keys, scope = owner.scope
+        let key = keys.key(for: action)
+        let send: (String) async throws -> ChatCardConfirmResult = { key in
+            try await app.chatFetch(scope: scope) { try await $0.confirmChatCard(ChatCardActRequest(card: cardId, idempotencyKey: key)) }
+        }
+        do {
+            return try await ActionRetry.run(action, keys: keys, work: send)
+        } catch let rpc as CompanionRPCError where rpc.code == ApprovalCopy.stepUpRequired {
+            keys.restore(action, key: key)
+            do {
+                if app.isDemoMode {
+                    try await app.unlockApprovalsNow()
+                } else {
+                    // The unlock is for the card's own Mac, and only while it's still on screen.
+                    guard let session = app.currentSession(owner.session) else { throw CompanionMacRoutingError.notActive }
+                    try await app.unlockApprovalsNow(ticket: owner.session, session: session)
+                }
+            } catch {
+                keys.settle(action, error: CancellationError())
+                throw error
+            }
+            return try await ActionRetry.run(action, keys: keys, work: send)
+        }
+    }
+
+    func dismissCard(_ cardId: Int) {
+        guard let app, canActOnCards, !actingCards.contains(cardId) else { return }
+        let card = chat?.messages.flatMap(\.cards).first { $0.id == cardId }
+        actingCards.insert(cardId)
+        cardOutcomes[cardId] = nil
+        notice = nil
+        cardTapTick += 1
+        let owner = cardOwner(app), scope = owner.scope
+        Task { [weak self] in
+            defer { self?.actingCards.remove(cardId) }
+            do {
+                _ = try await ActionRetry.run(WorkAction.cardDismiss(card: cardId), keys: owner.keys) { key in
+                    try await app.chatFetch(scope: scope) { try await $0.dismissChatCard(ChatCardActRequest(card: cardId, idempotencyKey: key)) }
+                }
+                guard let self, self.fence.admits(owner.book) else { return }
+                self.sentCount += 1
+                AccessibilityNotification.Announcement("\(card?.label ?? "Card"): dismissed").post()
+                await self.refresh()
+            } catch {
+                guard let self, self.fence.admits(owner.book) else { return }
+                self.finish(cardId, label: card?.label, outcome: .refused(Self.cardWords(error)))
+                await self.refresh()
+            }
+        }
+    }
+
+    // MARK: Approval cards (the passkey act bound to the card's own terms)
+
+    /// The approval waiting for the person's tap on its sheet: the Mac's bound terms, checked against the card.
+    private(set) var pendingApproval: PendingCardApproval?
+
+    struct PendingCardApproval: Identifiable, Equatable {
+        let card: PhoneChatCard
+        var prepared: PreparedCardApproval?
+        var problem: String?
+        var working = false
+        var id: Int { card.id }
+    }
+
+    /// Step one: ask the Mac for exactly this card's terms (and whether the window covers it), then show them.
+    func approve(_ card: PhoneChatCard) {
+        guard let app, let act = card.approval, card.state == "pending", app.canRunActions, pendingApproval == nil else { return }
+        cardTapTick += 1
+        pendingApproval = PendingCardApproval(card: card, prepared: nil, problem: nil, working: true)
+        let book = fence.ticket()
+        Task { [weak self] in
+            do {
+                let prepared = try await app.prepareCardApproval(card: card.id, act: act)
+                // Another book (Mac) on screen now: this card's terms aren't shown there.
+                guard let self, self.fence.admits(book), self.pendingApproval?.card.id == card.id else { return }
+                self.pendingApproval?.prepared = prepared
+                self.pendingApproval?.working = false
+            } catch {
+                guard let self, self.fence.admits(book), self.pendingApproval?.card.id == card.id else { return }
+                self.pendingApproval?.problem = ApprovalCopy.failure(error, verb: act.intent.verb)?.message ?? Self.cardWords(error)
+                self.pendingApproval?.working = false
+            }
+        }
+    }
+
+    /// Step two: the person's tap on the sheet. The card settles on the Mac once its exact proof exists.
+    func confirmPendingApproval() {
+        guard let app, let pending = pendingApproval, let prepared = pending.prepared, !pending.working else { return }
+        pendingApproval?.working = true
+        pendingApproval?.problem = nil
+        // The card's Mac and book: the settle goes to that Mac only, under its key; the outcome shows only on that book.
+        let owner = cardOwner(app), scope = owner.scope
+        Task { [weak self] in
+            guard let outcome = await app.confirmCardApproval(prepared) else {
+                if let self, self.fence.admits(owner.book) { self.pendingApproval?.working = false }
+                return
+            }
+            switch outcome {
+            case .done(let result):
+                guard let self, self.fence.admits(owner.book) else { return }
+                self.pendingApproval = nil
+                self.finish(pending.card.id, label: pending.card.label, outcome: .done(ApprovalCopy.confirmation(result)))
+                // Settling is bookkeeping the Mac proves itself; if it doesn't arrive, the next read still shows it done.
+                _ = try? await ActionRetry.run(WorkAction.cardSettle(card: pending.card.id), keys: owner.keys) { key in
+                    try await app.chatFetch(scope: scope) { try await $0.confirmChatCard(ChatCardActRequest(card: pending.card.id, idempotencyKey: key)) }
+                }
+                guard self.fence.admits(owner.book) else { return }
+                await self.refresh()
+            case .failed(let failure):
+                guard let self, self.fence.admits(owner.book) else { return }
+                self.pendingApproval?.working = false
+                self.pendingApproval?.problem = failure.message
+                self.cardRefusedTick += 1
+            }
+        }
+    }
+
+    /// Whether an approval tapped now will show the passkey sheet: true unless this iPhone's approvals are unlocked (the
+    /// Mac decides in the end, and the sheet says so before anything is sent).
+    var approvalAsksPasskey: Bool {
+        guard let app else { return true }
+        if app.isDemoMode { return true }
+        return app.approvalsUnlockedUntil(now: Date()) == nil
+    }
+
+    func cancelPendingApproval() {
+        guard pendingApproval?.working != true || pendingApproval?.prepared == nil else { return }
+        pendingApproval = nil
+    }
+
+    // MARK: Card outcomes, haptics and VoiceOver
+
+    enum CardOutcome: Equatable {
+        case done(String)
+        case refused(String)
+    }
+
+    /// What happened to a card tapped on this phone (the Mac's words), until the Mac's copy says where it went.
+    private(set) var cardOutcomes: [Int: CardOutcome] = [:]
+    private(set) var cardTapTick = 0
+    private(set) var cardDoneTick = 0
+    private(set) var cardRefusedTick = 0
+
+    private func finish(_ cardId: Int, label: String?, outcome: CardOutcome) {
+        cardOutcomes[cardId] = outcome
+        switch outcome {
+        case .done(let words):
+            cardDoneTick += 1
+            AccessibilityNotification.Announcement("\(label ?? "Card"): \(words)").post()
+        case .refused(let words):
+            cardRefusedTick += 1
+            errorCount += 1
+            AccessibilityNotification.Announcement("\(label ?? "Card") didn't go through. \(words)").post()
+        }
+    }
+
+    private static func cardWords(_ error: Error) -> String {
+        if let local = error as? ApprovalLocalRefusal { return local.message }
+        if let rpc = error as? CompanionRPCError, !rpc.message.isEmpty { return rpc.message }
+        return loadFailureMessage(error)
     }
 
     /// Every file in the composer is on the Mac (none preparing, uploading or failed).
@@ -554,6 +805,8 @@ final class LeadChatModel {
         stream = ChatStreamState(threadKey: "lead")
         tab = .work
         inFlight = []
+        cardOutcomes = [:]
+        pendingApproval = nil
     }
 
     // MARK: Reading and watching
@@ -896,8 +1149,11 @@ final class LeadChatModel {
         // A new generation: every send, upload and drop ticket of the previous book is stale from here on.
         if let identity { fence.enter(identity) } else { fence.retire() }
         if switching {
-            // Another pairing (or the demo) took over: nothing of the old one stays on screen.
+            // Another pairing (or the demo) took over: nothing of the old one stays on screen (its cards' outcomes and a
+            // card approval waiting on its sheet included).
             readGate.invalidate()
+            cardOutcomes = [:]
+            pendingApproval = nil
             for task in uploadTasks.values { task.cancel() }
             uploadTasks = [:]
             // The left book's composer files are dropped: their uploads are cancelled on their own Mac when it's back.

@@ -13,6 +13,10 @@ struct TaskDetailView: View {
     @State private var showOpenOnMac = false
     @State private var exceptionTarget: ExceptionTarget?
     @State private var finishItem: FinishSheetItem?
+    @State private var selectedOptionId: String?
+    @State private var answerNote = ""
+    @State private var confirmIrreversibleOption: StepQuestion.Option?
+    @State private var showRetryNoteSheet = false
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     static let handoffActivity = "dev.toolroll.ios.task"
@@ -31,9 +35,22 @@ struct TaskDetailView: View {
     private var row: WorkRow? { appState.row(taskId) }
     private var steps: Loadable<StepCards> { appState.steps(taskId) }
     private var diff: Loadable<ResultDiff> { appState.diff(taskId) }
-    private var next: NextStep { NextStep(row: row, steps: steps.value, diff: diff.value) }
+    private var next: NextStep { NextStep(row: row, steps: steps.value, diff: diff.value, supportsWorkV2: appState.supportsWorkV2) }
     private var notice: TaskNotice? { appState.notice(for: taskId) }
     private var isDemoDone: Bool { appState.demoDoneTasks.contains(taskId) }
+    /// The open question from `task.steps` (preferred, carries `reversible`), or fallback from Work row.
+    private var activeQuestion: StepQuestion? {
+        if let q = steps.value?.question { return q }
+        if let q = row?.need?.question {
+            return StepQuestion(
+                id: q.id,
+                text: q.text,
+                recap: q.recap,
+                options: q.options.map { StepQuestion.Option(id: $0.id, label: $0.label, consequence: $0.consequence, recommended: $0.recommended, reversible: true) }
+            )
+        }
+        return nil
+    }
     /// Open pull request, Merge or Land: the console's next step once a result is ready or accepted (FinishViews.swift).
     private var finishOffer: FinishOffer? { FinishOffer.from(steps.value?.finish, task: taskId, review: steps.value?.review) }
 
@@ -61,6 +78,9 @@ struct TaskDetailView: View {
 
                     if let cards = steps.value, let terms = cards.waitingTerms {
                         decideContent(terms: terms, cards: cards)
+                    } else if let question = activeQuestion, next == .answerQuestion {
+                        questionContent(question)
+                        if let cards = steps.value { historySection(cards) }
                     } else if let cards = steps.value, next == .reviewChanges {
                         reviewContent(cards)
                         changesSection.id("changes")
@@ -150,7 +170,45 @@ struct TaskDetailView: View {
             if notice?.kind == .confirmed { appState.clearNotice(for: taskId) }
         }
         .sheet(item: $liveSheet) { sheet in
-            LiveWatchView(appState: appState, run: sheet.run, title: title)
+            LiveWatchView(appState: appState, taskId: taskId, run: sheet.run, title: title, steer: steps.value?.steer)
+        }
+        .sheet(isPresented: $showRetryNoteSheet) {
+            RetryWithNoteSheet(
+                title: title,
+                suggestion: steps.value?.failure?.suggestion,
+                inFlight: appState.actionInFlight
+            ) { note in
+                showRetryNoteSheet = false
+                Task {
+                    let retry = steps.value?.retry
+                    if await appState.requeueTask(taskId: taskId, run: retry?.run, digest: retry?.digest, note: note) {
+                        actionSuccessCount += 1
+                    }
+                }
+            }
+        }
+        .confirmationDialog(
+            confirmIrreversibleOption.map { "“\($0.label)” can't be undone" } ?? "Confirm answer",
+            isPresented: Binding(get: { confirmIrreversibleOption != nil }, set: { if !$0 { confirmIrreversibleOption = nil } }),
+            titleVisibility: .visible
+        ) {
+            if let opt = confirmIrreversibleOption, let q = activeQuestion {
+                Button("Confirm and send", role: .destructive) {
+                    confirmIrreversibleOption = nil
+                    Task {
+                        if await appState.answerDecision(taskId: taskId, decisionId: q.id, choice: opt.id, label: opt.label, note: answerNote, confirm: true) {
+                            answerNote = ""
+                            selectedOptionId = nil
+                            actionSuccessCount += 1
+                        }
+                    }
+                }
+            }
+            Button("Cancel", role: .cancel) { confirmIrreversibleOption = nil }
+        } message: {
+            if let opt = confirmIrreversibleOption {
+                Text(opt.consequence.isEmpty ? "This choice can't be reversed once the agent continues." : opt.consequence)
+            }
         }
         .sheet(item: $finishItem) { item in
             FinishSheet(appState: appState, request: item.request, hasHandoff: handoffURL != nil) { showOpenOnMac = true }
@@ -833,8 +891,20 @@ struct TaskDetailView: View {
                 switch next {
                 case .approvePlan:
                     approveDock
+                case .answerQuestion:
+                    if let question = activeQuestion {
+                        questionDock(question)
+                    } else {
+                        handoffBar("Answer on your Mac")
+                    }
                 case .answerOnMac:
                     handoffBar("Answer on your Mac")
+                case .unblockTask:
+                    if let cards = steps.value {
+                        unblockDock(cards)
+                    } else {
+                        handoffBar("Unblock on your Mac")
+                    }
                 case .unblockOnMac:
                     handoffBar("Unblock on your Mac")
                 case .reviewChanges:
@@ -875,6 +945,198 @@ struct TaskDetailView: View {
         guard alwaysAsks == nil, !appState.isOffline else { return nil }
         return appState.approvalsUnlockedUntil(now: Date())
     }
+
+    // MARK: Question & Unblock (Wave 2)
+
+    @ViewBuilder
+    private func questionContent(_ question: StepQuestion) -> some View {
+        let currentSelection = selectedOptionId ?? question.options.first(where: \.recommended)?.id ?? question.options.first?.id
+
+        if !question.recap.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                SectionLabel("Context")
+                markdownText(question.recap)
+                    .font(.system(size: 14.5))
+                    .lineSpacing(3)
+                    .foregroundStyle(ToolrollTheme.body)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .card()
+        }
+
+        VStack(alignment: .leading, spacing: 10) {
+            SectionLabel("Question")
+            Text(verbatim: question.text)
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(ToolrollTheme.ink)
+                .fixedSize(horizontal: false, vertical: true)
+
+            VStack(spacing: 8) {
+                ForEach(question.options, id: \.id) { (option: StepQuestion.Option) in
+                    let isSelected = currentSelection == option.id
+                    Button {
+                        selectedOptionId = option.id
+                    } label: {
+                        HStack(alignment: .top, spacing: 12) {
+                            Image(systemName: isSelected ? "largecircle.fill.circle" : "circle")
+                                .font(.system(size: 18))
+                                .foregroundStyle(isSelected ? ToolrollTheme.ink : ToolrollTheme.muted)
+                                .padding(.top, 1)
+                                .accessibilityHidden(true)
+
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                    Text(verbatim: option.label)
+                                        .font(.system(size: 15, weight: .semibold))
+                                        .foregroundStyle(ToolrollTheme.ink)
+                                        .multilineTextAlignment(.leading)
+                                    if option.recommended {
+                                        Text("Recommended")
+                                            .font(.caption2.weight(.semibold))
+                                            .foregroundStyle(ToolrollTheme.ink)
+                                            .padding(.horizontal, 7)
+                                            .padding(.vertical, 2)
+                                            .background(ToolrollTheme.ink.opacity(0.09), in: Capsule())
+                                    }
+                                }
+                                if !option.consequence.isEmpty {
+                                    Text(verbatim: option.consequence)
+                                        .font(.footnote)
+                                        .foregroundStyle(ToolrollTheme.muted)
+                                        .multilineTextAlignment(.leading)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                                if !option.reversible {
+                                    Label("Can't be undone", systemImage: "exclamationmark.circle")
+                                        .font(.caption.weight(.medium))
+                                        .foregroundStyle(ToolrollTheme.dangerInk)
+                                        .padding(.top, 2)
+                                }
+                            }
+                            Spacer(minLength: 0)
+                        }
+                        .padding(14)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(ToolrollTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .strokeBorder(isSelected ? ToolrollTheme.ink : ToolrollTheme.hairline, lineWidth: isSelected ? 1.5 : 1)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                SectionLabel("Optional note")
+                TextField("Add context for the agent…", text: $answerNote, axis: .vertical)
+                    .lineLimit(2...5)
+                    .font(.subheadline)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                    .background(ToolrollTheme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(ToolrollTheme.controlLine, lineWidth: 1))
+            }
+            .padding(.top, 4)
+        }
+    }
+
+    @ViewBuilder
+    private func questionDock(_ question: StepQuestion) -> some View {
+        let chosenId = selectedOptionId ?? question.options.first(where: \.recommended)?.id ?? question.options.first?.id
+        let chosen = question.options.first(where: { $0.id == chosenId })
+        if isDemoDone {
+            EmptyView()
+        } else if appState.isOffline {
+            pausedBar
+        } else if let chosen {
+            Button {
+                if !chosen.reversible {
+                    confirmIrreversibleOption = chosen
+                } else {
+                    Task {
+                        if await appState.answerDecision(taskId: taskId, decisionId: question.id, choice: chosen.id, label: chosen.label, note: answerNote, confirm: false) {
+                            answerNote = ""
+                            selectedOptionId = nil
+                            actionSuccessCount += 1
+                        }
+                    }
+                }
+            } label: {
+                if appState.actionInFlight {
+                    ProgressView().tint(ToolrollTheme.muted)
+                } else {
+                    Text(chosen.reversible ? "Send answer" : "Confirm irreversible answer")
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                }
+            }
+            .modifier(PrimaryStyle(deliberate: !chosen.reversible))
+            .disabled(appState.actionInFlight || !appState.canRunActions)
+            caption(chosen.reversible ? "The agent resumes with your choice." : "Can't be undone · asks you to confirm before sending.")
+        }
+    }
+
+    @ViewBuilder
+    private func unblockDock(_ cards: StepCards) -> some View {
+        if isDemoDone {
+            EmptyView()
+        } else if appState.isOffline {
+            pausedBar
+        } else if let held = cards.held {
+            Button {
+                Task {
+                    if await appState.unholdTask(taskId: taskId, holdId: held.id) { actionSuccessCount += 1 }
+                }
+            } label: {
+                if appState.actionInFlight { ProgressView().tint(ToolrollTheme.muted) }
+                else { Text("Release hold") }
+            }
+            .buttonStyle(SignalButtonStyle())
+            .disabled(appState.actionInFlight || !appState.canRunActions)
+            caption("Lifts the hold so this task can return to the queue.")
+        } else if let stopped = cards.planStopped {
+            Button {
+                Task {
+                    if await appState.planTaskAgain(taskId: taskId, incident: stopped.incident) { actionSuccessCount += 1 }
+                }
+            } label: {
+                if appState.actionInFlight { ProgressView().tint(ToolrollTheme.muted) }
+                else { Text("Plan again") }
+            }
+            .buttonStyle(SignalButtonStyle())
+            .disabled(appState.actionInFlight || !appState.canRunActions)
+            caption("Clears the planner stop and tries planning again.")
+        } else if cards.retry != nil || cards.failure != nil {
+            HStack(spacing: 10) {
+                Button("With note") { showRetryNoteSheet = true }
+                    .buttonStyle(OutlineButtonStyle())
+                    .frame(maxWidth: 132)
+                    .disabled(appState.actionInFlight || !appState.canRunActions)
+                Button {
+                    Task {
+                        if await appState.requeueTask(taskId: taskId, run: cards.retry?.run, digest: cards.retry?.digest, note: nil) {
+                            actionSuccessCount += 1
+                        }
+                    }
+                } label: {
+                    if appState.actionInFlight { ProgressView().tint(ToolrollTheme.muted) }
+                    else { Text("Retry build") }
+                }
+                .buttonStyle(SignalButtonStyle())
+                .disabled(appState.actionInFlight || !appState.canRunActions)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            caption("Queues another attempt under the same approved plan.")
+        } else {
+            handoffBar("Unblock on your Mac")
+        }
+    }
+
+    // MARK: Approve
 
     @ViewBuilder
     private var approveDock: some View {
@@ -1349,6 +1611,69 @@ private struct ExceptionAcceptSheet: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
+    }
+}
+
+private struct RetryWithNoteSheet: View {
+    let title: String
+    let suggestion: String?
+    let inFlight: Bool
+    let onSubmit: (String) -> Void
+    @State private var note = ""
+    @Environment(\.dismiss) private var dismiss
+
+    private var trimmed: String { note.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    if let suggestion, !suggestion.isEmpty {
+                        VStack(alignment: .leading, spacing: 4) {
+                            SectionLabel("Suggestion")
+                            Text(verbatim: suggestion)
+                                .font(.footnote)
+                                .foregroundStyle(ToolrollTheme.body)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .padding(14)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .card()
+                    }
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Note for the next attempt")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(ToolrollTheme.ink)
+                        TextField("For example: run npm ci first, or skip the flaky webkit check.", text: $note, axis: .vertical)
+                            .lineLimit(4...8)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 12)
+                            .background(ToolrollTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(ToolrollTheme.controlLine, lineWidth: 1))
+                        Text("Queued with the retry as steering guidance for the builder.")
+                            .font(.caption)
+                            .foregroundStyle(ToolrollTheme.muted)
+                    }
+                }
+                .padding(.horizontal, 20)
+                .padding(.top, 12)
+            }
+            .background(ToolrollTheme.paper.ignoresSafeArea())
+            .safeAreaInset(edge: .bottom) {
+                Button("Retry with note") { onSubmit(trimmed) }
+                    .buttonStyle(SignalButtonStyle())
+                    .disabled(trimmed.isEmpty || inFlight)
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 12)
+                    .background(ToolrollTheme.paper)
+            }
+            .navigationTitle("Retry build")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+            }
+        }
+        .presentationDetents([.medium, .large])
     }
 }
 
