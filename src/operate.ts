@@ -359,6 +359,7 @@ import { expireFastStarts, fastRefusalWords, fastStartBuild, keepGrownChange, pr
 import { fastTermsLines } from "./fast-terms.js";
 import { resumeAllowedReleases } from "./release-next.js";
 import { RELEASE_CHECK_WAIT, runningReleaseCheck } from "./release-quiet.js";
+import { closeStillRestarting, noteRestarted, noteStillRestarting, STILL_RESTARTING_AFTER_MS } from "./builder-notice.js";
 import { fileGithubItem, readGithubItem } from "./github-import.js";
 import { runRelease } from "./release.js";
 import { releaseAdapters } from "./release-adapters.js";
@@ -13784,8 +13785,30 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
     if (relaunchAbort.signal.aborted) done();
     else relaunchAbort.signal.addEventListener("abort", done, { once: true });
   });
+  // Self-healing, item 8 (builder-notice.ts): when each project's builder stopped, for the outbox's one word on it —
+  // "restarted automatically" only once the replacement holds its lease, "still restarting" when it takes 3 minutes.
+  const stoppedAt = new Map<string, Date>();
+  const stillTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  const noticed = (write: () => unknown): void => { try { briefly(store, write); } catch { /* advisory: a busy database skips a notice */ } };
+  const builderBack = (repo: string, relaunching: boolean): void => {
+    const at = stoppedAt.get(repo);
+    stoppedAt.delete(repo);
+    const timer = stillTimers.get(repo);
+    if (timer !== undefined) clearTimeout(timer);
+    stillTimers.delete(repo);
+    if (relaunching && at !== undefined) noticed(() => noteRestarted(store, { repo, stoppedAt: at, now: clock() }));
+    // A stop an earlier worker left "still restarting" is closed by whichever start holds the lease now.
+    else noticed(() => closeStillRestarting(store, repo, clock()));
+  };
   const scheduleRelaunch = (repo: string, detail: string): void => {
     if (relaunches.has(repo) || stopping) return;
+    if (!stoppedAt.has(repo)) {
+      const at = clock();
+      stoppedAt.set(repo, at);
+      const timer = setTimeout(() => { if (!stopping && stoppedAt.get(repo) === at) noticed(() => noteStillRestarting(store, { repo, stoppedAt: at, now: clock() })); }, STILL_RESTARTING_AFTER_MS);
+      timer.unref?.();
+      stillTimers.set(repo, timer);
+    }
     const attempt = relaunchAttempts.get(repo) ?? 0;
     relaunchAttempts.set(repo, attempt + 1);
     const delay = relaunchDelayMs(attempt, context.loopRelaunchMs);
@@ -13882,6 +13905,7 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
         if (bind) progress(`${prefix(repo)}builder connected — queued work can start`);
         // Said only once the replacement holds its lease: recovery succeeded, not merely began.
         if (relaunching) progress(`${prefix(repo)}builder restarted automatically — queued work can start`);
+        builderBack(repo, relaunching);
       },
     }).then(
       result => ({ repo, result }),
