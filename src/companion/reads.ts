@@ -242,8 +242,8 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
         const context = resultDiffContextOf(store, runtime.evidenceRoot, family.root.id, run!, fileRaw as number, from, count, runtime.taskRepoOf(run!.taskRef));
         familyInView(params);
         if (context === null) throw new CompanionReadError("not_found", "No such file.");
-        // The terminal's own words ("Press w…") read as the phone's.
-        const problem = context.problem === null ? null : context.problem.replace(/ Press w to see it in the browser\.$/, " Open it on your Mac to see it.");
+        // The terminal's key hint ("Press w…") never reaches the phone: the phone says where to look instead.
+        const problem = context.problem === null ? null : context.problem.replace(/\s*Press w to see it in the browser\.$/, " Open it on your Mac to see the rest.");
         return checkEngineResponse("resultDiffContext", { ...context, problem });
       }
       const one = resultDiffFileOf(store, runtime.evidenceRoot, family.root.id, run!, fileRaw as number);

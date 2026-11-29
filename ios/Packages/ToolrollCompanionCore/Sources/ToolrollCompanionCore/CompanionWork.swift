@@ -242,3 +242,12 @@ public struct DiffFileAssembly: Equatable, Sendable {
         body = joined
     }
 }
+
+/// Words from the Mac that were written for its terminal or browser ("Press w…", a key to press) never reach the phone
+/// as they are: a key hint becomes where to look instead.
+public enum DiffPhoneCopy {
+    public static func problem(_ words: String) -> String {
+        guard let range = words.range(of: #"\s*Press [^.]*\."#, options: .regularExpression) else { return words }
+        return words.replacingCharacters(in: range, with: " Open it on your Mac to see the rest.").trimmingCharacters(in: .whitespaces)
+    }
+}

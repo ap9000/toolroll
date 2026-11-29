@@ -15,6 +15,7 @@ import { createDecisionServer, phoneReadsOf } from "../serve.js";
 import { openStore, type Store } from "../store.js";
 import type { CompanionReadHandlers, PairedDevicePrincipal } from "./daemon.js";
 import { activatePendingDevice, revokePairedDeviceRecord, savePendingDevice } from "./store.js";
+import { storeEvidence } from "../evidence.js";
 
 const T0 = new Date("2026-11-27T10:00:00.000Z");
 let store: Store, server: Server, evidenceRoot: string, repo: string, hidden: string, reads: CompanionReadHandlers;
@@ -125,6 +126,21 @@ describe("the phone's reads, as its account", () => {
     vi.advanceTimersByTime(10_000);
     expect(emitted.length).toBe(after);
     expect(ends).toEqual(["denied"]);
+  });
+
+  test("a result's diff for the phone: parts, the terms it was read against, and no terminal key hints", async () => {
+    store.finishRun(visibleRun, { outcome: "built", committed: true, now: T0 });
+    const patch = "diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -40,2 +40,2 @@\n-old\n+new\n same\n";
+    storeEvidence(store, evidenceRoot, visibleRun, "terminal-diff", "diff.patch", Buffer.from(patch), "git diff (exit 0)", T0, { captureStatus: "ok" });
+    const list = await reads.taskDiff(principal, { task: "t-mine" }) as { run: number; source: string; current: boolean };
+    expect(list).toMatchObject({ run: visibleRun, source: "none", current: true });
+    expect(await reads.taskDiff(principal, { task: "t-mine", run: String(visibleRun), file: 0, part: 0 })).toMatchObject({ part: 0, parts: 1, continues: false });
+    expect(await refusal(() => reads.taskDiff(principal, { task: "t-mine", run: String(visibleRun), file: 0, part: 1 }))).toMatchObject({ code: "not_found" });
+    expect(await refusal(() => reads.taskDiff(principal, { task: "t-mine", run: String(visibleRun), file: 0, part: 0, from: 1, count: 5 }))).toMatchObject({ code: "invalid_params" });
+    // The run's commit can't be read here: the phone is told where to look, never which key to press.
+    const context = await reads.taskDiff(principal, { task: "t-mine", run: String(visibleRun), file: 0, from: 1, count: 5 }) as { problem: string | null };
+    expect(context.problem).toMatch(/Open it on your Mac to see the rest\.$/);
+    expect(context.problem).not.toMatch(/press/i);
   });
 
   test("bad parameters and cursors are refused with their own codes; hello names exactly its documented fields", async () => {

@@ -133,3 +133,10 @@ func workRequests() throws {
     let diff = try JSONDecoder().decode(ResultDiff.self, from: Data(#"{"version":1,"task":"t","run":2,"totals":null,"files":[],"patchTruncated":false,"problem":null,"source":"abc","current":true}"#.utf8))
     #expect(diff.source == "abc" && diff.current == true)
 }
+
+@Test("A Mac's terminal key hint reads as the phone's words")
+func phoneCopy() {
+    #expect(DiffPhoneCopy.problem("The rest of this file can't be read here. Press w to see it in the browser.")
+        == "The rest of this file can't be read here. Open it on your Mac to see the rest.")
+    #expect(DiffPhoneCopy.problem("This file was removed by the change.") == "This file was removed by the change.")
+}

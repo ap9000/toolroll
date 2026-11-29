@@ -69,6 +69,7 @@ struct DiffFileView: View {
     @State private var showFiles = false
     @State private var showSendBack = false
     @State private var sent = 0
+    @State private var showOpenOnMac = false
 
     struct CommentTarget: Identifiable {
         let key: DiffLineKey
@@ -171,6 +172,21 @@ struct DiffFileView: View {
             SendBackSheet(review: review, onSend: send)
         }
         .sensoryFeedback(.success, trigger: sent)
+        .userActivity(TaskDetailView.handoffActivity, isActive: handoffURL != nil) { activity in
+            activity.title = (route.path as NSString).lastPathComponent
+            activity.webpageURL = handoffURL
+            activity.isEligibleForHandoff = true
+            activity.isEligibleForSearch = false
+            activity.isEligibleForPublicIndexing = false
+        }
+        .confirmationDialog("Open on your Mac", isPresented: $showOpenOnMac, titleVisibility: .visible) {
+            if let url = handoffURL {
+                Button("Copy link") { UIPasteboard.general.url = url }
+            }
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("Your Mac shows this task in its Dock as a Handoff icon. Click it to open the task in Toolroll, or copy the link.")
+        }
         .onAppear(perform: applyDebugComment)
     }
 
@@ -269,18 +285,10 @@ struct DiffFileView: View {
                     partStatus(state, viewport: viewport)
                 }
                 if let problem = state.contextProblem ?? state.gapProblem {
-                    Text(problem)
-                        .font(.footnote)
-                        .foregroundStyle(ToolrollTheme.muted)
-                        .padding(16)
-                        .frame(width: viewport, alignment: .leading)
+                    macNote(DiffPhoneCopy.problem(problem), viewport: viewport)
                 }
                 if state.assembly.linesTruncated {
-                    Text("Some of this file is too long to show here. Open it on your Mac for the rest.")
-                        .font(.footnote)
-                        .foregroundStyle(ToolrollTheme.muted)
-                        .padding(16)
-                        .frame(width: viewport, alignment: .leading)
+                    macNote("Some of this file is too long to show here. Open it on your Mac to see the rest.", viewport: viewport)
                 }
             } else if let failure = state.failure {
                 failureView(failure, viewport: viewport)
@@ -292,6 +300,29 @@ struct DiffFileView: View {
         }
         .padding(.bottom, 16)
     }
+
+    /// What the phone can't show, and the way to the Mac: the task's Handoff (the same dialog as the task page's).
+    private func macNote(_ words: String, viewport: CGFloat) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(words)
+                .font(.footnote)
+                .foregroundStyle(ToolrollTheme.muted)
+                .fixedSize(horizontal: false, vertical: true)
+            if handoffURL != nil {
+                Button { showOpenOnMac = true } label: {
+                    Label("Open on your Mac", systemImage: "laptopcomputer")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(ToolrollTheme.ink)
+                        .frame(minHeight: 44)
+                }
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .frame(width: viewport, alignment: .leading)
+    }
+
+    private var handoffURL: URL? { appState.handoffURL(task: route.task) }
 
     @ViewBuilder
     private func partStatus(_ state: DiffReview.FileState, viewport: CGFloat) -> some View {
