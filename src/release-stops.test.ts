@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 import { RELEASE_LIMITS } from "./release.js";
 import { STOP_POLICY, stopPolicy, TIMEOUT_POLICY } from "./release-stops.js";
-import { budgetFor, exhausted, HEAL_DEADLINE_MS, HEAL_MAX, HEAL_MAX_TOTAL, nextRun } from "./release-supervise.js";
+import { budgetFor, exhausted, HEAL_DEADLINE_MS, HEAL_MAX, HEAL_MAX_TOTAL, nextRun, superviseRelease } from "./release-supervise.js";
 import type { ReleaseJournal, ReleaseOutcome } from "./release.js";
 
 const source = readFileSync(join(import.meta.dirname, "release.ts"), "utf8");
@@ -69,5 +69,24 @@ describe("the journal's budget", () => {
     const done = (state: "pending" | "failed") => ({ ok: true, file: "f", journal: { step: "homebrew", published: { at: "x" }, homebrew: { state } } } as unknown as ReleaseOutcome);
     expect(nextRun(done("pending"))).toEqual({ key: "homebrew-pending", policy: "auto-wait" });
     expect(nextRun(done("failed"))).toBeNull();
+  });
+});
+
+describe("the deadline the journal keeps", () => {
+  test("no pause runs past it, and one that passed during the pause runs nothing again", async () => {
+    let at = Date.parse("2026-11-29T12:00:00.000Z");
+    // Ten seconds left on a budget kept in the journal.
+    const heal = { journal: "j1", candidate: "a", since: new Date(at - HEAL_DEADLINE_MS + 10_000).toISOString(), deadline: new Date(at + 10_000).toISOString(), counts: {}, total: 0, last: null };
+    let disk = { id: "j1", candidate: { sha: "a", tree: "t" }, step: "gate", heal } as unknown as ReleaseJournal;
+    const slept: number[] = [];
+    let again = 0;
+    const stopped: ReleaseOutcome = { ok: false, reason: "network", message: "GitHub didn't answer a read.", step: "gate", journal: disk, file: "f", resume: "r" };
+    const outcome = await superviseRelease(stopped, {
+      again: async () => { again++; return stopped; }, now: () => new Date(at), sleep: async ms => { slept.push(ms); at += ms + 1; }, say: () => {},
+      read: () => structuredClone(disk), write: (_file, journal) => { disk = journal; },
+    });
+    expect(outcome).toBe(stopped);
+    expect(slept).toEqual([10_000]);
+    expect(again).toBe(0);
   });
 });

@@ -88,7 +88,7 @@ export async function superviseRelease(first: ReleaseOutcome, deps: SuperviseDep
     const next = nextRun(outcome);
     if (next === null) return outcome;
     const now = deps.now();
-    let tries: number;
+    let tries: number, deadline: number | null = null;
     if (outcome.journal === null) {
       // Preflight: no journal, nothing changed; only this command counts.
       if (preflight >= HEAL_PREFLIGHT_MAX) { deps.say(`  Toolroll stopped running it again by itself: it already tried ${preflight} times before anything began.`); return outcome; }
@@ -107,13 +107,21 @@ export async function superviseRelease(first: ReleaseOutcome, deps: SuperviseDep
       // Counted before the pause: a crash or restart from here continues this count, never a new one.
       deps.write(outcome.file, journal);
       tries = budget.counts[next.key]!;
+      deadline = Date.parse(budget.deadline);
     }
     const pauses = PAUSE_MS[next.policy];
-    const pause = pauses[Math.min(tries - 1, pauses.length - 1)]!;
+    // Never a pause past the budget's deadline (Codex final review, finding 5).
+    const pause = Math.max(0, Math.min(pauses[Math.min(tries - 1, pauses.length - 1)]!, deadline === null ? Infinity : deadline - now.getTime()));
     deps.say(outcome.ok
       ? `  Homebrew is still pending; Toolroll finishes it by itself in ${Math.round(pause / 60_000)} min.`
       : `  ${outcome.message.split("\n")[0]} Toolroll goes on by itself from ${outcome.step} in ${pause >= 60_000 ? `${Math.round(pause / 60_000)} min` : `${Math.round(pause / 1000)} s`}.`);
     await deps.sleep(pause);
+    // The deadline the journal keeps, read again right before the run: one that passed during the pause runs nothing.
+    if (outcome.journal !== null) {
+      const kept = deps.read(outcome.file)?.heal;
+      const until = kept != null && kept.journal === outcome.journal.id ? Date.parse(kept.deadline) : deadline;
+      if (until !== null && !(deps.now().getTime() < until)) { deps.say(`  Toolroll stopped running it again by itself: its ${Math.round(HEAL_DEADLINE_MS / 3_600_000)}-hour limit passed.`); return outcome; }
+    }
     outcome = await deps.again();
   }
 }
