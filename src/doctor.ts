@@ -42,7 +42,10 @@ export type DoctorReport = { ok: boolean; checked: string[]; findings: DoctorFin
   git?: { floor: string; problem: string | null };
   /** Whether this system can tell a process from a later one with its id (process-identity.ts): `up` won't start
    * without it. Null when it can. */
-  processIdentity?: { problem: string | null } };
+  processIdentity?: { problem: string | null };
+  /** Self-healing: projects whose builder checks in while its loop there stopped (no live watch lease), each with the
+   * queued tasks waiting on it. Absent when the database couldn't be read; Toolroll restarts these by itself. */
+  builders?: { project: string; repo: string; ready: number }[] };
 
 export type DoctorDeps = {
   platform?: NodeJS.Platform;
@@ -54,6 +57,8 @@ export type DoctorDeps = {
   procRoot?: string;
   /** The doctor's own environment: the terminal a `toolroll up` would start from. */
   env?: NodeJS.ProcessEnv;
+  /** The database whose builders are compared with its queue (default: this installation's). */
+  databaseFile?: string;
   /** The installed git's floor problem (a test's stand-in for git-floor.ts installedGitFloorProblem). */
   gitFloorProblem?: string | null;
   /** Agent installs that fail their trust check (a test's stand-in; by default status-probe.ts statusBinaryDiagnosis
@@ -424,6 +429,9 @@ export function doctorLines(report: DoctorReport): string[] {
   if (report.sandbox !== undefined) lines.push("", `Sandbox: ${sandboxRuntimeWords()}${report.sandbox.problem === null ? ", working here." : `, not available here: ${report.sandbox.problem}. Builds don't start ${optIn ? "here." : "unless an instance operator allows unconfined agents."}`}`);
   if (report.sandbox?.repair !== undefined && report.sandbox.repair.length > 0) lines.push(...report.sandbox.repair, ...report.sandbox.kind === "trust" ? ["Then run `toolroll doctor` again."] : []);
   for (const agent of report.agents ?? []) lines.push("", `${agent.name}: ${agent.problem}`);
+  for (const one of report.builders ?? []) {
+    lines.push("", `Builder: ${one.project}'s builder stopped; Toolroll is restarting it.${one.ready === 0 ? "" : ` ${one.ready === 1 ? "1 ready task waits" : `${one.ready} ready tasks wait`} for it.`}`);
+  }
   if (report.checked.length > 0) lines.push("", "Checked:", ...report.checked.map(one => `  ${one}`));
   return lines;
 }
@@ -447,7 +455,26 @@ export async function runDoctorCommand(argv: readonly string[], write: (line: st
   if (report.git.problem !== null) report.ok = false;
   report.processIdentity = { problem: deps.processIdentityProblem === undefined ? processIdentityProblem() : deps.processIdentityProblem };
   if (report.processIdentity.problem !== null) report.ok = false;
+  // Self-healing: the queue against the builders' live watch leases, read without migrating. A database that can't be
+  // read says nothing here (the other checks stand on their own); a stalled builder is reported, not failed on.
+  const builders = await stalledBuilders(deps.databaseFile, deps.env ?? process.env, deps.home ?? homedir());
+  if (builders !== null) report.builders = builders;
   if (json) write(envelopeJson({ command: "doctor", ...report }));
   else for (const line of doctorLines(report)) write(line);
   return report.ok ? 0 : 1;
+}
+
+/** The projects whose builder stopped (dispatch.ts watchStalledProjects), from a database opened without migrating; null
+ * when it doesn't exist or can't be read. */
+async function stalledBuilders(given: string | undefined, env: NodeJS.ProcessEnv, home: string): Promise<{ project: string; repo: string; ready: number }[] | null> {
+  const { openStoreNoMigrate, databasePath } = await import("./store.js");
+  const databaseFile = given ?? databasePath(env, home);
+  const { watchStalledProjects } = await import("./dispatch.js");
+  const { projectName } = await import("./project.js");
+  let opened: ReturnType<typeof openStoreNoMigrate>;
+  try { opened = openStoreNoMigrate(databaseFile); } catch { return null; }
+  if (!opened.ok) return null;
+  try { return watchStalledProjects(opened.store, new Date()).map(one => ({ project: projectName(one.repo), repo: one.repo, ready: one.ready })); }
+  catch { return null; }
+  finally { opened.store.close(); }
 }

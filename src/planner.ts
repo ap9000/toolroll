@@ -27,6 +27,7 @@ import { run } from "./exec.js";
 import { checkoutGit } from "./teardown-git.js";
 import { auditOf, isProviderId } from "./provider.js";
 import type { Store } from "./store.js";
+import { isDatabaseBusy } from "./store.js";
 import { currentClaim, heartbeat } from "./claim.js";
 import { heartbeat as runnerHeartbeat, RUNNER_HEARTBEAT_MS } from "./runner.js";
 import { parseDecision, type ParsedDecision, type Problem } from "./decision.js";
@@ -776,7 +777,10 @@ export async function plan(store: Store, request: PlanRequest): Promise<PlanOutc
           store.touchRunner(runner, clock());
         }
         if (!answer.ok) fencedMidPlan = true;
-      } catch {
+      } catch (error) {
+        // A busy database proves nothing either way (self-healing): this beat is skipped and the next one proves the
+        // lease. Nothing is ingested on it: proveAfterInvocation re-proves the lease and the runner synchronously after every paid turn.
+        if (isDatabaseBusy(error)) return;
         fencedMidPlan = true;
       }
       if (fencedMidPlan && pulseTimer !== undefined) clearInterval(pulseTimer);

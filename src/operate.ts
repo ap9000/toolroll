@@ -391,6 +391,7 @@ import { runModelsCommand } from "./models-cli.js";
 import { ALL_PROJECTS, chatApprovalSettings, chatApprovalWords, setChatApproval } from "./chat-approval.js";
 import { updateAdmissionPaused, UPDATE_PAUSED } from "./desktop-update-gate.js";
 import { abortablePause } from "./chat-follow.js";
+import { endAfterExitProof, watchdogVerdict } from "./shutdown-proof.js";
 import { loopEndRecovery, relaunchAdmission, relaunchDelayMs, LOOP_STABLE_MS, RELAUNCH_WAIT_WORDS } from "./loop-recovery.js";
 import { beads } from "./beads.js";
 import { githubIssues } from "./issues.js";
@@ -7077,8 +7078,6 @@ const TELEGRAM_STOP_WAIT_MS = 5_000;
 const CLEANUP_SLOW_MS = 30_000;
 /** A worker's stop may run this long past its grace before it ends itself, once its own builds are proved stopped. */
 const SHUTDOWN_DEADLINE_MS = 60_000;
-/** How long a forced stop waits for its own builds' exits before it refuses to end without that proof. */
-const PROVIDER_EXIT_PROOF_MS = 15_000;
 /** How often the worker tells `up` it is alive, and how long `up` waits without a word before restarting it. */
 const WORKER_ALIVE_EVERY_MS = 5_000;
 const WORKER_SILENCE_MS = 60_000;
@@ -13408,23 +13407,32 @@ function startUpRole(args: {
   // The watchdog's facts about the current generation: when it last said anything, and since when it says it stops.
   let heardAt = Date.now();
   let stoppingSince: number | null = null;
+  let liveBuilds = 0;
   let saidPaused = false;
+  let saidWaiting = false;
   const watchdog = args.watchdog === undefined ? null : setInterval(() => {
     const owned = child as ChildProcess | null;
     if (stopping || controller.signal.aborted || owned === null || owned.exitCode !== null || owned.signalCode !== null || !generations.current()) return;
     const now = Date.now();
     const silentMs = now - heardAt;
     const silenceMs = args.watchdog!.silenceMs ?? WORKER_SILENCE_MS;
-    const overran = stoppingSince !== null && now - stoppingSince > args.watchdog!.graceMs + SHUTDOWN_DEADLINE_MS + silenceMs / 2;
-    if (silentMs < silenceMs && !overran) { saidPaused = false; return; }
-    let paused = true;
-    try { paused = args.watchdog!.paused(); } catch { paused = true; }
-    if (paused) {
+    const facts = { silentMs, silenceMs, stoppingForMs: stoppingSince === null ? null : now - stoppingSince, graceMs: args.watchdog!.graceMs, deadlineMs: SHUTDOWN_DEADLINE_MS, liveBuilds, paused: false };
+    if (watchdogVerdict(facts) === "fine") { saidPaused = false; saidWaiting = false; return; }
+    try { facts.paused = args.watchdog!.paused(); } catch { facts.paused = true; }
+    const verdict = watchdogVerdict(facts);
+    if (verdict === "leave") {
       if (!saidPaused) args.watchdog!.say(`the ${role} isn't answering, but an update or restart is under way; leaving it to that`);
       saidPaused = true;
       return;
     }
-    args.watchdog!.say(overran
+    if (verdict === "wait") {
+      // Still proving its own builds stopped: a restart now would leave them running. It ends by itself after.
+      if (!saidWaiting) args.watchdog!.say(`the ${role} is still stopping: ${liveBuilds === 1 ? "a build hasn't" : `${liveBuilds} builds haven't`} confirmed ${liveBuilds === 1 ? "it" : "they"} stopped; leaving it to finish`);
+      saidWaiting = true;
+      return;
+    }
+    if (verdict !== "restart") return;
+    args.watchdog!.say(silentMs < silenceMs
       ? `the ${role}'s stop overran its deadline; stopping it and starting it again`
       : `the ${role} hasn't answered for ${Math.round(silentMs / 1000)}s; stopping it and starting it again`);
     // Only the still-owned ChildProcess and its current descendants, never a recorded pid.
@@ -13446,7 +13454,7 @@ function startUpRole(args: {
       owned.on("message", raw => {
         heardAt = Date.now();
         const alive = roleMessage(raw, role);
-        if (alive?.type === "alive") stoppingSince = alive.stopping ? stoppingSince ?? heardAt : null;
+        if (alive?.type === "alive") { stoppingSince = alive.stopping ? stoppingSince ?? heardAt : null; liveBuilds = alive.liveBuilds; }
         receive(raw, () => controller.abort());
       });
       owned.on("error", () => {});
@@ -13692,16 +13700,9 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
   const forceEnd = async (): Promise<void> => {
     const waiting = stillWaitingOn();
     progress(`Stopping is taking too long (still waiting on ${waiting}); stopping this worker's builds now`);
-    hardStop();
-    const until = Date.now() + PROVIDER_EXIT_PROOF_MS;
-    while (liveProviderCount() > 0 && Date.now() < until) await new Promise(resolveLater => setTimeout(resolveLater, 100));
-    if (liveProviderCount() > 0) {
-      progress(`${liveProviderCount()} build(s) didn't confirm they stopped; this worker keeps waiting rather than leave them running`);
-      return;
-    }
-    if (port.exit === undefined) return;
-    port.send({ type: "fatal", detail: `the worker's stop didn't finish (still waiting on ${waiting}); Toolroll is restarting it` });
-    port.exit(EXIT.failed);
+    // Ends only once every build it started has closed (shutdown-proof.ts): never by leaving one running.
+    await endAfterExitProof({ hardStop, liveBuilds: liveProviderCount, say: progress, exit: port.exit, code: EXIT.failed,
+      before: () => port.send({ type: "fatal", detail: `the worker's stop didn't finish (still waiting on ${waiting}); Toolroll is restarting it` }) });
   };
   const armDeadline = (): void => {
     if (deadlineTimer !== undefined) return;
@@ -14123,7 +14124,7 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
   const cleanupSince = new Map<string, { stage: string; at: number }>();
   const aliveTimer = setInterval(() => {
     const repos = [...loopHealth.entries()].filter(([repo]) => loopResults.has(repo)).map(([, read]) => read());
-    port.send({ type: "alive", stopping, repos });
+    port.send({ type: "alive", stopping, repos, liveBuilds: liveProviderCount() });
     if (stopping) return;
     for (const one of repos) {
       if (one.cleanup === null || one.cleanup === "its builds") { cleanupSince.delete(one.repo); continue; }

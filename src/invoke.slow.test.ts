@@ -13,7 +13,7 @@ import { resetAttestationCache } from "./attest.js";
 import { dirname, join } from "node:path";
 import { addApprover } from "./scope.js";
 import { openStore, type Store } from "./store.js";
-import { invokeAgent as invokeGateway, type InvokeResult } from "./invoke.js";
+import { fenceBlocksGit, probeGrants, invokeAgent as invokeGateway, type InvokeResult } from "./invoke.js";
 import { register, retireRunnerIfCurrent } from "./runner.js";
 import { acquire } from "./claim.js";
 import * as command from "./exec.js";
@@ -1245,6 +1245,47 @@ describe("checkout Git preflight", () => {
     } finally { store.close(); process.env["PATH"] = savedPath; }
   });
 
+  test("a fenced git probe whose sandbox never started is no proof the fence blocks git: the build still launches (agent-fence flake, Node 24 CI)", async () => {
+    // CI run 46264206451: on Linux the probe's network relay (sandbox-runtime's ~600 ms socket wait) didn't come up
+    // under load, the launch helper started nothing (exit 126), the next probe's sandbox did start, and the build was
+    // refused as "the fence blocks this checkout's own Git data". Replayed here exactly, without timing.
+    const store = openStore(join(providerHome, "orders.db"));
+    const tree = join(providerHome, "checkout");
+    const privateDir = join(providerHome, "so-tools-fixture");
+    for (const path of [tree, privateDir]) mkdirSync(path, { recursive: true });
+    bindCheckout(store, tree);
+    vi.mocked(projectTools.prepareRunTools).mockResolvedValue({ argv: [], env: {}, omitEnv: [], privateDir, cleanup: () => rmSync(privateDir, { recursive: true, force: true }) });
+    fenceOnly([join(providerHome, "denied")]);
+    vi.mocked(fencing.macosFenceAvailable).mockReturnValue(true);
+    try {
+      registerBuilder(store);
+      store.createTask({ id: "relay", title: "relay" }, T0);
+      const runId = store.startRun({ taskRef: claimTask(store, "relay", "relay-lease"), leaseId: "relay-lease", runner: RUNNER,
+        branch: "relay", worktree: tree, ...bareLegacy("build", "claude"), now: T0 });
+      const runner = vi.fn(async () => OK);
+      const calls: RunOptions[] = [];
+      vi.mocked(command.run).mockImplementation(async (_file, _args, options = {}) => {
+        calls.push(options);
+        return calls.length !== 2 ? OK : { ...OK, code: 126, stderr: "toolroll sandbox: nothing was started: Failed to create bridge sockets after 5 attempts\n" };
+      });
+      const result = await invokeAgent(store, runId, { provider: "claude", model: null }, ASK, { runner, cwd: tree });
+      expect(result.kind).toBe("ran");
+      expect(runner).toHaveBeenCalledOnce();
+      // The probes ran under the launch's file fence without its network: no relay to set up for a question about files.
+      for (const probe of calls.slice(1, 3)) expect(probe.fenceGrants).not.toHaveProperty("network");
+    } finally { store.close(); }
+  });
+
+  test.each([
+    [{ code: 128, stderr: "fatal: not a git repository" }, { code: 0 }, true],
+    [{ code: 126, stderr: "toolroll sandbox: nothing was started: the sandbox can't be made here" }, { code: 0 }, false],
+    [{ code: 126, stderr: "bash: git: Permission denied" }, { code: 0 }, true],
+    [{ code: 128, stderr: "fatal" }, { code: 126 }, false],
+    [{ code: 0, stderr: "" }, { code: 0 }, false],
+  ])("the git preflight's verdict: git %o, trivial %o -> blocks %s", (check, trivial, blocks) => {
+    expect(fenceBlocksGit(check, trivial)).toBe(blocks);
+  });
+
   test.each([
     { own: "with", macos: true, database: true, fence: "macos-sandbox" },
     { own: "without", macos: true, database: true, fence: "macos-sandbox" },
@@ -1338,7 +1379,9 @@ describe("checkout Git preflight", () => {
         expect(checked.omitEnv).toBe(launch!.omitEnv);
         expect(checked.cwd).toBe(launch!.cwd);
         expect(checked.fence).toBe(launch!.fence);
-        expect(checked.fenceGrants).toBe(launch!.fenceGrants);
+        // The launch's exact file fence; the network is left out of the probe (no relay to set up for a question about files).
+        expect(checked.fenceGrants).toEqual(probeGrants(launch!.fenceGrants!));
+        expect(checked.fenceGrants).not.toHaveProperty("network");
         expect(fencing.fenceFor).toHaveBeenCalledWith("build", expect.objectContaining({
           poolRoots: expect.arrayContaining([join(dirname(store.databaseFile()!), "worktrees")]),
         }));
