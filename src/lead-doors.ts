@@ -27,9 +27,9 @@ import { teamChatAuthorization, subscriptionTeamChatProvider, type TeamChatProvi
 import { readProjectAccess } from "./project-access.js";
 import { TeamLeads } from './team-leads.js';
 import { fileTaskProposal } from "./proposal.js";
-import { APPROVAL_PROOF, machineActing, proofDetailOf, proposeGuarded } from "./scope.js";
+import { APPROVAL_PROOF, approvalOf, machineActing, proofDetailOf, proposeGuarded } from "./scope.js";
 import { ACCEPT_PROVED_ACTION } from "./assignment.js";
-import { verifyPasskeyLease } from "./companion/passkey-gate.js";
+import { renewPasskeyLease, verifyPasskeyLease } from "./companion/passkey-gate.js";
 import { isTaskSize, PHASES, specWords } from "./phase-routing.js";
 import { isProviderId } from "./provider.js";
 import type { Phase, ProviderId } from "./provider.js";
@@ -630,6 +630,11 @@ function executeProposal(
     const request = payloadString(payload, "request");
     if (sawRun === null || request === null) return refuse("refused", "this proposal is missing what it saw");
     const asked = store.requestResume({ taskId, runId: sawRun, by: verifiedAuthor(actor.name), via: options.via === "phone" ? "phone" : "chat", requestId: request }, now);
+    // A phone's Resume rode its window: renewed by use once the confirmation commits (never before; Codex final #2).
+    if (asked.ok && options.via === "phone" && options.deviceId !== undefined) {
+      const deviceId = options.deviceId;
+      options.deferSignal(() => renewPasskeyLease(store, { deviceId, accountName: actor.name, now }));
+    }
     if (!asked.ok) {
       return refuse(asked.reason === "stale" || asked.reason === "not-paused" ? "stale" : "refused",
         asked.reason === "stale" ? "that build has stopped taking notes — look again" : asked.reason === "not-paused" ? "that build isn't paused any more — look again" : asked.detail);
@@ -994,7 +999,11 @@ export function provedCardOf(store: Store, act: PhoneCardAct): string | null {
   const proofs = (task: string, action: string) => store.handle.prepare("SELECT detail FROM action_ledger WHERE task_id = ? AND action = ?").all(task, action)
     .map(row => proofDetailOf(row["detail"])?.digest ?? null);
   if (act.kind === "approve") {
-    return store.getScope(act.task)?.approvedDigest === act.digest && proofs(act.task, APPROVAL_PROOF).includes(act.digest) ? "Approved." : null;
+    // The card's plan must still be the task's plan, approved now (Codex final #5): a rewrite keeps the old approval
+    // fields, so an approval of an earlier digest is never this card's.
+    const scope = store.getScope(act.task);
+    return scope !== null && scope.digest === act.digest && scope.approvedDigest === act.digest && approvalOf(scope).approved
+      && proofs(act.task, APPROVAL_PROOF).includes(act.digest) ? "Approved." : null;
   }
   if (act.kind === "accept") return proofs(act.task, ACCEPT_PROVED_ACTION).includes(act.receiptDigest) ? "Accepted." : null;
   if (act.kind === "resume") {
@@ -1009,6 +1018,14 @@ export function provedCardOf(store: Store, act: PhoneCardAct): string | null {
  * as done: `pending → confirmed`, recorded as the iPhone app's, in one transaction with the approver's standing and the
  * thread's ownership re-proved. Authorizes nothing: without the exact proof it refuses and the card stays pending.
  */
+/** An approval card whose plan was rewritten since it was drafted: its terms are no longer the task's. */
+export const CARD_SUPERSEDED = "Superseded — the plan changed.";
+export function phoneCardSuperseded(store: Store, act: PhoneCardAct): boolean {
+  if (act.kind !== "approve") return false;
+  const scope = store.getScope(act.task);
+  return scope === null || scope.digest !== act.digest;
+}
+
 export function settleProvedCard(store: Store, who: VerifiedApprover, proposalId: number, now: Date): DoorOutcome {
   if (!isVerifiedApprover(who)) return { ok: false, kind: null, reason: "standing", said: "Your sign-in changed. Sign in again." };
   return store.transact((): DoorOutcome => {
@@ -1019,6 +1036,7 @@ export function settleProvedCard(store: Store, who: VerifiedApprover, proposalId
     const act = phoneCardActOf(proposal);
     if (act === null) return { ok: false, kind: proposal.kind, reason: "not-pending", said: "This proposal was already acted on." };
     if (act.kind !== "approve" && act.kind !== "accept" && act.kind !== "resume") return { ok: false, kind: proposal.kind, reason: "not-confirmable", said: PHONE_NOT_CONFIRMABLE };
+    if (phoneCardSuperseded(store, act)) return { ok: false, kind: proposal.kind, reason: "stale", said: CARD_SUPERSEDED };
     const said = provedCardOf(store, act);
     if (said === null) return { ok: false, kind: proposal.kind, reason: "needs-confirm", said: "Confirm this with your passkey first." };
     const outcome = { ok: true as const, kind: proposal.kind, said, taskId: act.task };

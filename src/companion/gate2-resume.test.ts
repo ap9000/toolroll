@@ -21,7 +21,7 @@ import { createCompanionActions, type CompanionActionHandlers } from "./actions.
 import type { PairedDevicePrincipal } from "./daemon.js";
 import { activePasskeyLease } from "./passkey-gate.js";
 import type { CompanionReadRuntime } from "./reads.js";
-import { activatePendingDevice, getPasskeyChallenge, revokePairedDeviceRecord, savePendingDevice } from "./store.js";
+import { activatePendingDevice, getPasskeyChallenge, pruneDeviceIdempotency, revokePairedDeviceRecord, savePendingDevice } from "./store.js";
 import { derivePasskeyUserHandle } from "./webauthn.js";
 
 const T0 = new Date("2026-11-29T10:00:00.000Z");
@@ -155,4 +155,15 @@ describe("task.resume: lifting a stop from the iPhone app", () => {
     expect(store.stopOf(run)?.resumedAt ?? null).toBeNull();
     void verifyApproverStanding;
   });
+
+  test("a resume's receipt lasts for the pairing (Codex final #6): a replay days later gets the same answer, not a second act", async () => {
+    const run = stopped();
+    const asked = await challenge(run);
+    const key = crypto.randomUUID();
+    const done = await resume(run, asked.challenge, key);
+    pruneDeviceIdempotency(store.handle, new Date(T0.getTime() + 3 * 24 * 3_600_000));
+    expect(await resume(run, asked.challenge, key)).toEqual(done);
+    expect(store.handle.prepare("SELECT state FROM device_idempotency WHERE idempotency_key = ?").get(key)).toEqual({ state: "completed" });
+  });
 });
+

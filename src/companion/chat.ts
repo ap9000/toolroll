@@ -32,7 +32,7 @@ import { isDirectChatProvider } from "../converse.js";
 import { leadChatOf } from "../engine-chat.js";
 import { scanForSecrets } from "../evidence.js";
 import { leadNameOf } from "../lead-identity.js";
-import { confirmLeadProposal, dismissLeadProposal, phoneCardActOf, phoneConfirmable, provedCardOf, settleProvedCard, type PhoneCardAct } from "../lead-doors.js";
+import { CARD_SUPERSEDED, confirmLeadProposal, dismissLeadProposal, phoneCardActOf, phoneCardSuperseded, phoneConfirmable, provedCardOf, settleProvedCard, type PhoneCardAct } from "../lead-doors.js";
 import { LEAD_MESSAGE_MAX_CHARS } from "../lead.js";
 import type { LeadQueueContext, LeadQueueRow, PersonalQueue } from "../lead-queue.js";
 import { verifyApproverStanding, type VerifiedApprover } from "../principal.js";
@@ -464,6 +464,8 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
           const act = proposal === undefined || card.data ? null : phoneCardActOf(proposal);
           // An approval card whose exact act a passkey verb already did reads as done, before its settle reaches the Mac.
           if (act !== null && (act.kind === "approve" || act.kind === "accept" || act.kind === "resume")) {
+            // A plan rewritten since the card: it says so, offers nothing, and never reads as Approved (Codex final #5).
+            if (phoneCardSuperseded(store, act)) return { id: card.id, kind: card.kind, label: card.label, state: "expired", lines: card.lines, said: null, note: CARD_SUPERSEDED, task };
             const done = provedCardOf(store, act);
             if (done !== null) return { id: card.id, kind: card.kind, label: card.label, state: "confirmed", lines: card.lines, said: done, note: null, task };
             return { id: card.id, kind: card.kind, label: card.label, state: card.state, lines: card.lines, said: card.said, note: card.note, task, ...(pending === null ? { act } : {}) };

@@ -13,7 +13,7 @@ import { openStore, type Store } from "../store.js";
 import { enrollAndUnlock, simulatedPasskey, assertionPayload, type SimulatedPasskey } from "../../test/webauthn-test-support.js";
 import { createCompanionActions, type CompanionActionHandlers } from "./actions.js";
 import type { PairedDevicePrincipal } from "./daemon.js";
-import { activePasskeyLease, deviceApprovalWindowMinutes, phoneApprovalPolicyOf, setPhoneApprovalPolicy } from "./passkey-gate.js";
+import { activePasskeyLease, deviceApprovalWindowMinutes, phoneApprovalPolicyOf, renewPasskeyLease, setPhoneApprovalPolicy } from "./passkey-gate.js";
 import type { CompanionReadRuntime } from "./reads.js";
 import { activatePendingDevice, loadOrCreateCompanionHostKeys, savePendingDevice } from "./store.js";
 import { derivePasskeyUserHandle } from "./webauthn.js";
@@ -90,7 +90,8 @@ describe("each phone's approvals setting, kept on the Mac", () => {
     expect(deviceApprovalWindowMinutes(store, other.deviceId)).toBe(480);
     // Per phone: the other one is untouched.
     expect(deviceApprovalWindowMinutes(store, old.deviceId)).toBe(15);
-    expect(store.handle.prepare("SELECT outcome FROM action_ledger WHERE action = 'phone approvals changed'").all()).toEqual([{ outcome: "15→480" }]);
+    expect(store.handle.prepare("SELECT outcome, detail FROM action_ledger WHERE action = 'phone approvals changed'").all())
+      .toEqual([{ outcome: "fixed 15 min → renewable 480 min", detail: "device dev-new · mac" }]);
   });
 
   test("passkey.policy: asking more often needs nothing; asking less often without a live passkey is refused; with one it sticks", async () => {
@@ -186,3 +187,75 @@ describe("retry from the phone", () => {
     expect(store.handle.prepare("SELECT fast_start_until FROM task_ref WHERE id = ?").get(refId)?.["fast_start_until"]).toBe(until);
   });
 });
+
+describe("the window's bounds (Codex final #2, #3, #4)", () => {
+  async function unlockedPhone(policyMinutes: number, unlockMinutes?: number) {
+    const phone = pairPhone("dev-w"), handlers = actions(), key = simulatedPasskey();
+    store.transact(() => setPhoneApprovalPolicy(store, { deviceId: phone.deviceId, minutes: policyMinutes as never, by: "alex", via: "mac", now: clock() }));
+    await enrollAndUnlock(handlers, phone, key, handle(), { unlock: false });
+    const asked = await handlers.approvalChallenge(phone, { verb: "unlock", ...(unlockMinutes === undefined ? {} : { minutes: unlockMinutes }) }) as { challenge: string };
+    await handlers.passkeyUnlock(phone, { challenge: asked.challenge, assertion: assertionPayload(key, asked.challenge, handle()), ...(unlockMinutes === undefined ? {} : { minutes: unlockMinutes }) });
+    return { phone, handlers, key };
+  }
+  const expiresAt = (deviceId: string) => activePasskeyLease(store, deviceId, "alex", clock())?.expiresAtMs ?? null;
+
+  test("a refused act inside the window doesn't extend it", async () => {
+    const { phone, handlers } = await unlockedPhone(15);
+    const { digest } = taskWithRun("t-r");
+    void digest;
+    const opened = expiresAt(phone.deviceId);
+    clockAt += 10 * 60_000;
+    expect(await codeOf(() => handlers.taskApprove(phone, { task: "t-r", digest: "0".repeat(32), useFreshSession: true, idempotencyKey: crypto.randomUUID() }))).not.toBe("ok");
+    expect(expiresAt(phone.deviceId)).toBe(opened);
+  });
+
+  test("renewal by use stops at the absolute bound: twice the window from the passkey that opened it", async () => {
+    const { phone } = await unlockedPhone(15);
+    const openedAt = clockAt;
+    clockAt = openedAt + 10 * 60_000;
+    renewPasskeyLease(store, { deviceId: phone.deviceId, accountName: "alex", now: clock() });
+    expect(expiresAt(phone.deviceId)).toBe(openedAt + 25 * 60_000);
+    clockAt = openedAt + 20 * 60_000;
+    renewPasskeyLease(store, { deviceId: phone.deviceId, accountName: "alex", now: clock() });
+    // Not +35: the window can't run past twice its 15 minutes from the passkey that opened it.
+    expect(expiresAt(phone.deviceId)).toBe(openedAt + 30 * 60_000);
+    clockAt = openedAt + 29 * 60_000;
+    renewPasskeyLease(store, { deviceId: phone.deviceId, accountName: "alex", now: clock() });
+    clockAt = openedAt + 30 * 60_000;
+    expect(activePasskeyLease(store, phone.deviceId, "alex", clock())).toBeNull();
+  });
+
+  test("an act that rode the window and committed renews it (and only then)", async () => {
+    const { phone } = await unlockedPhone(15);
+    const openedAt = clockAt;
+    const { refId } = taskWithRun("t-renew");
+    store.hold(refId, "Waiting", null, clock());
+    const holdId = store.activeHolds(refId, clock())[0]!.id;
+    clockAt = openedAt + 10 * 60_000;
+    expect(await codeOf(() => work().call(phone, "task.unhold", { task: "t-renew", hold: holdId + 99, idempotencyKey: KEY(90) }))).toBe("stale_hold");
+    expect(expiresAt(phone.deviceId)).toBe(openedAt + 15 * 60_000);
+    expect(await work().call(phone, "task.unhold", { task: "t-renew", hold: holdId, idempotencyKey: KEY(91) })).toMatchObject({ released: true });
+    expect(expiresAt(phone.deviceId)).toBe(openedAt + 25 * 60_000);
+  });
+
+  test("an unlock signed for 1 minute opens 1 minute under a 60-minute setting, and renewal keeps that restriction", async () => {
+    const { phone } = await unlockedPhone(60, 1);
+    const openedAt = clockAt;
+    expect(expiresAt(phone.deviceId)).toBe(openedAt + 60_000);
+    clockAt += 30_000;
+    renewPasskeyLease(store, { deviceId: phone.deviceId, accountName: "alex", now: clock() });
+    expect((expiresAt(phone.deviceId) ?? Infinity) <= openedAt + 2 * 60_000).toBe(true);
+  });
+
+  test("a phone from before v193 (a fixed workspace window) can't become a renewable window without a live passkey, even at the same minutes", async () => {
+    const phone = pairPhone("dev-legacy"), handlers = actions(), key = simulatedPasskey();
+    await enrollAndUnlock(handlers, phone, key, handle(), { unlock: false });
+    expect(phoneApprovalPolicyOf(store, phone.deviceId)).toEqual({ minutes: 15, source: "workspace" });
+    expect(await codeOf(() => handlers.passkeyPolicy(phone, { minutes: 15 }))).toBe("passkey_step_up_required");
+    expect(phoneApprovalPolicyOf(store, phone.deviceId).source).toBe("workspace");
+    // Asking every time is tighter whatever it was.
+    expect(await handlers.passkeyPolicy(phone, { minutes: 0 })).toMatchObject({ ok: true });
+    expect(store.handle.prepare("SELECT outcome FROM action_ledger WHERE action = 'phone approvals changed'").all()).toEqual([{ outcome: "fixed 15 min → every time" }]);
+  });
+});
+

@@ -236,4 +236,18 @@ describe("chat.proposal.confirm and dismiss", () => {
     expect(cardsOf(chat, phone).find(one => one.id === id)).toMatchObject({ act: { kind: "resume", task: "t-1", runId: run } });
     expect(cardsOf(chat, phone).find(one => one.id === id)?.canConfirm).toBeUndefined();
   });
+
+  test("an approval card for a plan rewritten since reads as superseded, never Approved, and doesn't settle (Codex final #5)", () => {
+    const chat = harness(), phone = pairPhone("dev-a");
+    propose(store, { taskId: "t-1", goal: "Tidy the footer.", now: T0 });
+    const digestA = store.getScope("t-1")!.digest;
+    const card = action("scope_approve", { task: "t-1" });
+    expect(approve(store, "t-1", "alex", T0, digestA, token).ok).toBe(true);
+    propose(store, { taskId: "t-1", goal: "Tidy the footer and the header.", now: T0 });
+    expect(store.getScope("t-1")!.digest).not.toBe(digestA);
+    expect(cardsOf(chat, phone).find(one => one.id === card)).toMatchObject({ state: "expired", said: null, note: "Superseded — the plan changed." });
+    expect(codeOf(() => chat.chatCardConfirm(phone, { card, idempotencyKey: KEY(80) }))).not.toBe("ok");
+    expect(store.getLeadProposal(card)?.state).toBe("pending");
+  });
 });
+

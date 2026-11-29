@@ -109,8 +109,22 @@ describe("a phone's approvals setting (v193)", () => {
     expect(phoneApprovalPolicyOf(store, "dev-ap").minutes).toBe(0);
     expect((await post("/settings/phone/approvals", { cookie: sessions.limited.cookie }, { csrf: sessions.limited.csrf, device: "dev-ap", minutes: "0" })).status).toBe(404);
     expect((await post("/settings/phone/approvals", { cookie: s.cookie }, { csrf: s.csrf, device: "dev-ap", minutes: "45" })).status).toBe(400);
-    expect(store.raw().prepare("SELECT outcome, detail FROM action_ledger WHERE action = 'phone approvals changed'").all()).toEqual([{ outcome: "15→0", detail: "device dev-ap · mac" }]);
+    expect(store.raw().prepare("SELECT outcome, detail FROM action_ledger WHERE action = 'phone approvals changed'").all()).toEqual([{ outcome: "fixed 15 min → every time", detail: "device dev-ap · mac" }]);
     const page = await (await get("/settings/phone", { cookie: s.cookie })).text();
     expect(page).toContain("Approvals: ask every time");
+  });
+});
+
+describe("a pairing from before v193 on the Mac (Codex final #3)", () => {
+  test("making its fixed window renewable, even at the same minutes, needs the password", async () => {
+    const { activatePendingDevice, savePendingDevice } = await import("../companion/store.js");
+    const { phoneApprovalPolicyOf } = await import("../companion/passkey-gate.js");
+    const identity = store.workspaceIdentity();
+    savePendingDevice(store.handle, { deviceId: "dev-old", accountName: "alex", deviceName: "iPhone", phoneStaticPub: Buffer.alloc(32, 1), deviceRelayPub: Buffer.alloc(32, 2),
+      devicePsk: Buffer.alloc(32, 3), recoveryGeneration: identity.recoveryGeneration, accountGeneration: store.accountOf("alex")!.generation, createdAt: new Date().toISOString() });
+    expect(activatePendingDevice(store, "dev-old", new Date())).toBe("activated");
+    const s = sessions.operator;
+    expect((await post("/settings/phone/approvals", { cookie: s.cookie }, { csrf: s.csrf, device: "dev-old", minutes: "15" })).status).toBe(403);
+    expect(phoneApprovalPolicyOf(store, "dev-old").source).toBe("workspace");
   });
 });

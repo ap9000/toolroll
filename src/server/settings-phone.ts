@@ -555,8 +555,9 @@ ${note("Keep the Toolroll app open until it says it's paired.")}</div>\
     const saved = store.transact((): "missing" | "password" | "same" | "changed" => {
       const phone = getPairedDevice(store.handle, deviceId);
       if (phone === null || phone.accountName !== who.name || phone.revokedAt !== null) return "missing";
-      const before = phoneApprovalPolicyOf(store, deviceId).minutes;
-      if (before === minutes && phoneApprovalPolicyOf(store, deviceId).source === "phone") return "same";
+      const before = phoneApprovalPolicyOf(store, deviceId);
+      if (before.minutes === minutes && before.source === "phone") return "same";
+      // Asking less often — a longer window, or a fixed one made renewable — takes the password typed now.
       if (loosens(before, minutes) && !passwordHolds(who, body.get("password") ?? "")) return "password";
       setPhoneApprovalPolicy(store, { deviceId, minutes, by: who.name, via: "mac", now });
       return "changed";

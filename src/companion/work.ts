@@ -46,7 +46,7 @@ import { TASK_TEXT_LIMITS, validateTaskText } from "../task-text.js";
 import { canvasIdKey } from "./canvas.js";
 import type { PairedDevicePrincipal } from "./daemon.js";
 import { TokenBucket } from "./framing.js";
-import { verifyPasskeyLease } from "./passkey-gate.js";
+import { renewPasskeyLease, verifyPasskeyLease } from "./passkey-gate.js";
 import { claimDeviceIdempotency, deviceAccountStands, DURABLE_RECEIPTS_PER_DEVICE, durableReceiptsOf, getDeviceIdempotency, getPairedDevice, settleDeviceIdempotency } from "./store.js";
 
 /** A refusal the phone sees as an RPC error code (daemon.ts sends `{code, message}`). */
@@ -506,7 +506,8 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
     }
 
     writes.take(principal.deviceId, principal.accountName, nowMs());
-    return claimAndFile(principal, key, "decision.answer", hash, () => {
+    let rodeWindow = false;
+    const answered = claimAndFile(principal, key, "decision.answer", hash, () => {
       const verified = approverOf(principal);
       if (verified.name !== who.name) refuse("standing_revoked", "This iPhone is no longer paired.");
       const live = store.getDecision(decisionId as number);
@@ -522,7 +523,7 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
       const now = runtime.clock();
       // A choice that can't be undone: the phone's confirm:true is only its screen's word. The person's proof is this
       // phone's unlocked approvals, re-proved here, in the write (Codex Wave 2 #3; owner decision 2026-11-29).
-      if (!liveOption!.reversible) unlockedOrRefuse(principal, who.name, liveRef!.repo, now);
+      if (!liveOption!.reversible) { unlockedOrRefuse(principal, who.name, liveRef!.repo, now); rodeWindow = true; }
       const answered = store.answerDecisionLocked(
         { id: decisionId as number, choice, by: who.name, via: "phone", ...(cleanNote === null ? {} : { note: cleanNote }) },
         now,
@@ -539,6 +540,9 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
       }
       return { decision: decisionId as number, choice, label: liveOption!.label, task: liveRef!.externalId };
     });
+    // Committed: a use of the window renews it (its own setting only; Codex final #2: never before the act succeeded).
+    if (rodeWindow && answered["replayed"] !== true) renewPasskeyLease(store, { deviceId: principal.deviceId, accountName: who.name, now: runtime.clock() });
+    return answered;
   }
 
   // ---- task.unhold (work.v2) ---------------------------------------------------------------------------------------
@@ -564,7 +568,7 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
     if (replay !== null) return replay;
 
     writes.take(principal.deviceId, principal.accountName, nowMs());
-    return claimAndFile(principal, key, "task.unhold", hash, () => {
+    const unheld = claimAndFile(principal, key, "task.unhold", hash, () => {
       const verified = approverOf(principal);
       if (verified.name !== who.name) refuse("standing_revoked", "This iPhone is no longer paired.");
       const liveRef = store.lookupRef(task);
@@ -582,6 +586,8 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
       store.recordAction({ at: now.toISOString(), actor: who.name, repo: liveRef!.repo, taskId: task, runId: null, action: "unheld from iPhone", outcome: released ? "released" : "no-hold", source: "work", detail: `device ${principal.deviceId}` });
       return { task, released };
     });
+    if (unheld["replayed"] !== true) renewPasskeyLease(store, { deviceId: principal.deviceId, accountName: who.name, now: runtime.clock() });
+    return unheld;
   }
 
   // ---- task.requeue (work.v2) --------------------------------------------------------------------------------------
