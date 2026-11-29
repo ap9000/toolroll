@@ -770,6 +770,16 @@ export async function runRelease(options: ReleaseOptions, adapters: ReleaseAdapt
     // A start over the journal recorded but didn't finish (a crash between its steps) is finished first, whatever this
     // command asked: the person asked for it when it was recorded.
     if (journal !== null && (options.fresh === true || journal.superseding != null) && journal.step !== "done") {
+      // This journal must be this command's own release before anything is recovered or set aside (Codex final review,
+      // finding 2): journals are named by branch or version alone, so another checkout's release of the same name is
+      // never touched. The checkout, the mode, the release's own name and the recorded repository, read first.
+      // Another release's journal is left exactly as it is: not even this stop is written into it.
+      const theirs = journal;
+      const foreign = (stop: Stop): Stop => { journal = null; return stop; };
+      if (theirs.checkout !== options.checkout) throw foreign(new Stop("checkout", `This release runs in ${theirs.checkout}; nothing was set aside. Rerun with --repo ${theirs.checkout}.`));
+      if ((theirs.mode === "main") !== fromMain) throw foreign(new Stop("usage", `This journal is ${theirs.mode === "main" ? `the release of ${theirs.packageVersion} from main` : "a branch release"}; nothing was set aside.`));
+      if (fromMain ? theirs.packageVersion !== options.version : theirs.branch !== options.branch) throw foreign(new Stop("drift", `This journal is the release of ${fromMain ? theirs.packageVersion : theirs.branch}, not ${fromMain ? options.version : options.branch}; nothing was set aside.`));
+      if (await adapters.repo.github() !== theirs.github) throw foreign(new Stop("drift", `This journal's release is in ${theirs.github}, not this checkout's repository; nothing was set aside.`));
       // A release from main is past its point of no return once it began tagging: it finishes, never starts over.
       if (journal.mode === "main" && (journal.intents.tag !== undefined || journal.tagged !== null)) throw new Stop("tagging", `The release of ${journal.candidate.sha.slice(0, 7)} already began tagging ${journal.tag}; finish it with \`${resume}\` instead of starting over.`);
       if (journal.intents.merge !== undefined) throw new Stop("merging", `The release of ${journal.candidate.sha.slice(0, 7)} already began merging; finish it with \`${resume}\` instead of starting over.`);

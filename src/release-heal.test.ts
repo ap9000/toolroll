@@ -254,6 +254,25 @@ describe("--new sets the earlier release aside, resumably", () => {
     expect([once(s, "fileGate"), once(s, "deploy"), once(s, "merge"), once(s, "createTag")]).toEqual([2, 1, 1, 1]);
   });
 
+  test("another checkout's (or repository's) release of the same branch is never recovered or set aside", async () => {
+    const dir = stateDir();
+    const w = releaseWorld();
+    w.s.onSleep.unshift(state => { if (state.gate.approval !== null && state.gate.result === null) state.gate.result = { run: 2700, head: SHA, check: "failed", level: "full", receipt: "r-failed", worktree: "/w" }; });
+    expect(await runRelease(options(dir), w.adapters)).toMatchObject({ ok: false, reason: "check-failed" });
+    const asked: string[] = [];
+    w.adapters.release!.supersede = async input => { asked.push(input.taskId); return { state: "done", steps: [] }; };
+    // Project B, same state folder and branch name: its --new never touches project A's journaled task.
+    expect(await runRelease({ ...options(dir), checkout: "/other-project", fresh: true }, w.adapters)).toMatchObject({ ok: false, reason: "checkout" });
+    const github = w.adapters.repo.github;
+    w.adapters.repo.github = async () => "someone/else";
+    expect(await runRelease({ ...options(dir), fresh: true }, w.adapters)).toMatchObject({ ok: false, reason: "drift" });
+    w.adapters.repo.github = github;
+    expect(asked).toEqual([]);
+    // Project A's journal is exactly as A left it: not even B's stop is written into it.
+    expect(readJournal(journalFile(dir, BRANCH))).toMatchObject({ task: { id: "release-0.9.52-aaaaaaa" }, stopped: { reason: "check-failed" } });
+    expect(readJournal(journalFile(dir, BRANCH))?.superseding ?? null).toBeNull();
+  });
+
   test("refused once the earlier release began merging: nothing new starts", async () => {
     const dir = stateDir();
     const w = releaseWorld();
