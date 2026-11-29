@@ -7,6 +7,7 @@
  */
 
 import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -14,12 +15,13 @@ import { createRequire } from "node:module";
 // Loaded on first use, like the store: a static import prints Node's SQLite warning before the CLI can quiet it.
 const sqlite = (): typeof import("node:sqlite") => createRequire(import.meta.url)("node:sqlite") as typeof import("node:sqlite");
 import { checkedEnvelopeJson } from "./contracts/cli.js";
-import { RELEASE_LIMITS, RELEASE_STEPS, runRelease, type ReleaseAdapters, type ReleaseOutcome } from "./release.js";
+import { readJournal, RELEASE_LIMITS, RELEASE_STEPS, runRelease, writeJournal, type ReleaseAdapters, type ReleaseOptions, type ReleaseOutcome } from "./release.js";
+import { superviseRelease } from "./release-supervise.js";
 import { exec, prepareRelease, processes, readMainVersion, recordedReleaseRepo, releaseAdapters, releaseTools } from "./release-adapters.js";
 import { mainRunKey, releaseBranchFor } from "./release-main.js";
 import { journals, releaseGate, type GateReleaseWorld } from "./release-gate.js";
 import { rescueDeployment, type RescueWorld } from "./deploy-rescue.js";
-import { settleDeployment, takeReleaseRun, type RunLockSeams, type SettleWorld } from "./release-next.js";
+import { RELEASE_WAIT_MS, settleDeployment, takeReleaseRun, type RunLockSeams, type SettleWorld } from "./release-next.js";
 import { databasePath, elapsedSeconds, latestReleaseStepTask, openStore, readSchemaVersion, releaseProgressFor, revokeRelease, SCHEMA_VERSION, type Database } from "./store.js";
 import { dur, plural } from "./design/kit.js";
 import { carryRefusalWords, proveCarry, setAskEveryReleaseCommit, setUnsandboxedCarry } from "./release-carry.js";
@@ -57,10 +59,13 @@ toolroll release <branch> — the earlier way: release from a pushed branch with
   squash-merges, deletes the matching remote branch, verifies the merged tree and tags. Both macOS legs gate npm
   publication; Homebrew waits for its checks to register and all pass before merging.
 
-  Run the same command to go on after any stop. It reads where the release got to and does the one thing that's next:
-  finishes a deployment forward, puts one back, lifts a pause left before a swap, waits for another run of the release
-  (naming its computer and process), or waits for your approval. It says what it did. A branch behind main is brought up
-  to date for you; that new commit needs its own approval, CI and check.
+  A stop that clears on its own (GitHub not answering, Toolroll's own git busy on the checkout, CI, npm or Homebrew
+  catching up, an earlier operation's process ending) doesn't end the release: it goes on by itself from its journal,
+  within a budget the journal keeps. A failed CI job whose runner failed before the tests is run again once; any other red check waits for
+  you to rerun it or push a fix. Run the same command to go on after any other stop. It reads where the release got to
+  and does the one thing that's next: finishes a deployment forward, puts one back, lifts a pause left before a swap,
+  follows another run of the release (naming its computer and process), or waits for your approval. It says what it
+  did. A branch behind main is brought up to date for you; that new commit needs its own approval, CI and check.
 
   A branch whose name is one of this command's own words (approve, status, nightly, carry…) is named with --branch <name>
   or after --: \`toolroll release --branch status\`.
@@ -291,7 +296,7 @@ export async function runReleaseCommand(args: readonly string[], write: (line: s
   const lockKey = version === undefined ? branch : mainRunKey(version);
   // One command: wait out another run of this release, settle what a stopped deployment left, then go on from the journal.
   const taken = await takeReleaseRun(stateDir, lockKey, say, deps.runLock);
-  if (!taken.ok) return refuse("running", `Another release of ${version ?? branch} is still running on ${taken.holder.host} (process ${taken.holder.pid}). Nothing was changed.`, 3);
+  if (!taken.ok) return refuse("running", `The release of ${version ?? branch} is being run by ${taken.holder.host} (process ${taken.holder.pid}), which goes on by itself; this command followed it for ${Math.max(1, Math.round((deps.runLock?.waitMs ?? RELEASE_WAIT_MS) / 60_000))} min and changed nothing. \`toolroll release status\` shows where it is.`, 3);
   let next: string | null = null;
   try {
     const world = deps.settle ?? (deps.adapters === undefined ? { rescue: installedRescueWorld(checkout), gate: installedGateWorld() } : null);
@@ -299,9 +304,19 @@ export async function runReleaseCommand(args: readonly string[], write: (line: s
       const settled = await settleDeployment(world, say);
       if (!settled.ok) return refuse("deployment", settled.message, 3);
     }
-    const outcome = await runRelease({ branch: version === undefined ? branch : releaseBranchFor(version), checkout, stateDir, limits, fresh: bare.has("--new"), noCarry: bare.has("--no-carry"),
-      ...(version === undefined ? {} : { version, full: bare.has("--full") }) }, adapters);
-    if (deps.adapters === undefined) next = deployedBuildToContinue(outcome, deps.database ?? databasePath(process.env, homedir()));
+    // One lease owner for this command's runs in a row (release.ts leaseOwner): its own earlier run is never "another
+    // coordinator", while two commands never share one.
+    const base: ReleaseOptions = { branch: version === undefined ? branch : releaseBranchFor(version), checkout, stateDir, limits, noCarry: bare.has("--no-carry"), leaseOwner: randomUUID(),
+      ...(version === undefined ? {} : { version, full: bare.has("--full") }) };
+    // A stop release-stops.ts lets the release take again by itself is taken again from its journal, under this run
+    // lock, within the budget the journal keeps (release-supervise.ts): `base` alone, never --new again.
+    const outcome = await superviseRelease(await runRelease({ ...base, fresh: bare.has("--new") }, adapters), {
+      again: () => runRelease(base, adapters), now: () => adapters.now(), sleep: ms => adapters.sleep(ms), say, read: readJournal, write: writeJournal,
+      handOver: done => {
+        if (deps.adapters === undefined) next = deployedBuildToContinue(done, deps.database ?? databasePath(process.env, homedir()));
+        return next !== null;
+      },
+    });
     if (next === null) return report(outcome, write, json, lines);
   } finally { taken.release(); }
   // The run's lock is free again: the deployed build takes the release over from its journal, with the same words

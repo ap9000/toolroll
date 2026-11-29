@@ -722,8 +722,11 @@ describe("toolroll release", () => {
     expect(await runRelease(options(stateDir(), { limits: { deploy: 1 } }), adapters)).toMatchObject({ ok: false, step: "deploy", reason: "timeout" });
     expect(s.calls).not.toContain("switchLinks");
     expect(s.calls).not.toContain("merge");
+    // Work that started after the quiet step: waited out (deploy-busy) only when the plane proves nothing changed.
     const refused = world();
     refused.adapters.toolroll.deploy = async () => ({ ok: false, message: "Current work must finish first." });
+    expect(await runRelease(options(stateDir()), refused.adapters)).toMatchObject({ ok: false, step: "deploy", reason: "deploy-busy", message: expect.stringContaining("Nothing was changed") });
+    refused.adapters.toolroll.deploymentIdle = async () => false;
     expect(await runRelease(options(stateDir()), refused.adapters)).toMatchObject({ ok: false, step: "deploy", reason: "deploy", message: expect.stringContaining("Current work must finish first") });
     // The runtime comes from the deployer's JSON and must be a dist folder.
     const odd = world();
@@ -737,6 +740,8 @@ describe("toolroll release", () => {
     s.linkFails = true;
     const first = await runRelease(options(dir), adapters);
     expect(first).toMatchObject({ ok: false, step: "link", reason: "link", message: expect.stringContaining("point where they did") });
+    // Tried a bounded number of times, each one put back.
+    expect(s.calls.filter(one => one === "switchLinks")).toHaveLength(3);
     expect([...s.links.values()]).toEqual([`${OLD}/bin.js`, `${OLD}/bin.js`]);
     // Where they pointed is saved before anything moves, with the runtime the deployer named.
     expect(readJournal(journalFile(dir, "toolroll/simplify-release"))).toMatchObject({
@@ -746,7 +751,7 @@ describe("toolroll release", () => {
     s.linkFails = false;
     expect(await runRelease(options(dir), adapters)).toMatchObject({ ok: true });
     expect(s.calls.filter(one => one === "deploy")).toHaveLength(1);
-    expect(s.calls.filter(one => one === "switchLinks")).toHaveLength(2);
+    expect(s.calls.filter(one => one === "switchLinks")).toHaveLength(4);
     expect([...s.links.values()]).toEqual([`${NEW}/bin.js`, `${NEW}/bin.js`]);
   });
 
@@ -1788,7 +1793,7 @@ describe("toolroll release: approve automatically when checks pass", () => {
     expect(await runRelease(options(dir), adapters)).toMatchObject({ ok: false, reason: "ci-failed", message: expect.stringContaining("Nothing was approved") });
     expect(plane.approvals).toBe(0);
     expect(seen.sealedWhileRunning).toBe(false);
-    expect(plane.gaveUp).toEqual([expect.stringContaining("Pull request checks already failed")]);
+    expect(plane.gaveUp).toEqual([expect.stringContaining("Pull request checks failed")]);
     expect(readJournal(journalFile(dir, "toolroll/simplify-release"))).toMatchObject({ step: "approval", auto: { state: "refused" }, ciAhead: true });
     // Run again: the person's road stops on the failed check before asking anyone.
     s.gate.approval = null;

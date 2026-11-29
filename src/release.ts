@@ -40,6 +40,8 @@ import { dirname, join } from "node:path";
 import { personProof } from "./person-proof.js";
 import { RELEASE_CI_RUNNING_WORDS as CI_RUNNING_WORDS } from "./release-ci-hold.js";
 import { transientFailure } from "./release-net.js";
+import { CheckoutBusy } from "./git-views.js";
+import { NotYetPublished, type HealBudget, type StopReason, type WaitLimit } from "./release-stops.js";
 import { changelogHas, harnessChanges, mainJournalFile, mainResumeCommand, releaseBranchFor, sameRelease, VERSION_PATTERN, type MainProof, type MainPull } from "./release-main.js";
 
 /** The pull-request checks a release waits for, by exact job name (docs/plans/test-matrix.md). Every one must have
@@ -150,12 +152,15 @@ export const RELEASE_TAG_WORKFLOW = ".github/workflows/publish.yml";
 
 export const RELEASE_STEPS = ["gate", "approval", "check", "complete", "quiet", "deploy", "link", "ci", "merge", "tree", "tag", "publish", "homebrew", "done"] as const;
 export type ReleaseStep = typeof RELEASE_STEPS[number];
-type WaitingStep = "gate" | "approval" | "check" | "quiet" | "deploy" | "ci" | "publish" | "homebrew";
+type WaitingStep = WaitLimit;
 /** How long each waiting step may take, in minutes, before the release stops there (rerunning continues from it). The
  * check's covers the first attempt and the two same-commit reruns the plane may give it, each of which a busy machine
  * may stretch to two hours (check-load.ts). */
 export const RELEASE_LIMITS: Readonly<Record<WaitingStep, number>> = { gate: 60, approval: 24 * 60, check: 360, quiet: 60, deploy: 30, ci: 60, publish: 45, homebrew: 45 };
 const POLL_MS = 15_000;
+/** How many times the link step tries to move the CLI names, and the pause before the next try (times the try). */
+const RELINK_TRIES = 3;
+const RELINK_PAUSE_MS = 15_000;
 
 /** One check attempt; `app` is the GitHub App that made it (github-actions for a workflow), when known; `id` its check
  * run id, `suite` its check suite (one workflow run: its re-runs stay in it) and `head` the commit GitHub filed it
@@ -165,6 +170,8 @@ export type CheckRun = { name: string; status: string; conclusion: string | null
   workflow?: number | null;
   /** That workflow's file in the repository (GitHub's workflow-run `path`), when known. */
   workflowPath?: string | null;
+  /** The workflow run (GitHub Actions' run id) this check's suite is, when known: what a whole-workflow rerun names. */
+  workflowRun?: number | null;
   /** GitHub's own job record (its steps, read by the plane's gh) shows this unsuccessful attempt ended before any of the
    * workflow's own steps ran: the runner failed, not the tests. Absent or false: nothing shows that. */
   beforeTests?: boolean | null };
@@ -231,6 +238,8 @@ export type OperationView = { id: string; kind: "deploy" | "merge"; state: "rese
   direct: boolean;
   /** Whether the process that issued it is proven gone (store.ts releaseIssuerGone): read when the view is made. */
   issuerGone: boolean;
+  /** Issued by this very process (and not proven gone): its call already ended here, so waiting for it would never end. */
+  issuedHere?: boolean;
   /** A direct deploy's staging folder. */
   stage: string | null };
 /** The release's authority record, through the plane's store (release-once.md). Absent: a plane too old to carry, and
@@ -381,6 +390,9 @@ export type ReleaseAdapters = {
     mainHead(repo: string): Promise<string>;
     /** Whether `sha` already holds `ancestor`, by GitHub's own comparison. */
     contains(repo: string, sha: string, ancestor: string): Promise<boolean>;
+    /** Run a whole workflow run again (GitHub's `rerun`, never `rerun-failed-jobs`: that drops the passing required
+     * jobs from the new attempt). A write, never asked again by itself. Absent: nothing is rerun automatically. */
+    rerun?(repo: string, run: number): Promise<{ ok: true } | { ok: false; why: string }>;
     /** Bring a pull request's branch up to main, only while its head is `expectedHead` (GitHub's own compare-and-swap: a
      * push that got there first refuses). Absent: a behind branch stops, for a person to update. */
     updateBranch?(repo: string, pr: number, expectedHead: string): Promise<{ ok: true } | { ok: false; why: string }>;
@@ -483,14 +495,24 @@ export type ReleaseJournal = {
   main?: { head: string; branch: string; previousTag: string | null; harness: string[] | null; after: string[] };
   /** When each step was about to change something outside this machine: what a resume must look for before acting. */
   intents: Partial<Record<ReleaseStep, string>>;
-  stopped: { step: ReleaseStep; reason: string; message: string; at: string } | null;
+  stopped: { step: ReleaseStep; reason: string; message: string; at: string;
+    /** For a timeout: the waiting limit that ran out (release-stops.ts TIMEOUT_POLICY). */
+    waited?: WaitLimit | null } | null;
+  /** The supervisor's budget for running this journal again by itself (release-supervise.ts): bound to this journal and
+   * candidate, kept across runs and restarts. */
+  heal?: HealBudget | null;
+  /** The one automatic rerun of a workflow whose required job GitHub showed failing before its steps ran (self-healing
+   * item 14): which commit, which workflow runs, when. Never a second for the same commit. */
+  ciRerun?: { sha: string; runs: number[]; at: string } | null;
   createdAt: string;
   updatedAt: string;
 };
 
 export type ReleaseOutcome =
   | { ok: true; journal: ReleaseJournal; file: string }
-  | { ok: false; reason: string; message: string; step: ReleaseStep | "preflight"; journal: ReleaseJournal | null; file: string; resume: string };
+  | { ok: false; reason: string; message: string; step: ReleaseStep | "preflight"; journal: ReleaseJournal | null; file: string; resume: string;
+    /** For a timeout: the waiting limit that ran out. */
+    waited?: WaitLimit | null };
 
 export type ReleaseOptions = {
   branch: string;
@@ -508,12 +530,17 @@ export type ReleaseOptions = {
   pollMs?: number;
   /** File the release without carrying later commits: each one asks again. */
   noCarry?: boolean;
+  /** The release lease's owner token for this coordinator (release-supervise.ts): one per command, kept across the runs
+   * it makes in a row under its run lock, so its own earlier run never reads as another coordinator. Default: a new one
+   * for each run. */
+  leaseOwner?: string;
 };
 
 /** A stop the release reports: the step it stopped at and why, in words. */
 class Stop extends Error {
-  /** `build`: the release build itself failed before its check (not a failed check). */
-  constructor(readonly reason: string, message: string, readonly build = false) { super(message); }
+  /** `build`: the release build itself failed before its check (not a failed check). `waited`: for a timeout, the limit
+   * that ran out. `reason` is one release-stops.ts gives a policy. */
+  constructor(readonly reason: StopReason, message: string, readonly build = false, readonly waited: WaitingStep | null = null) { super(message); }
 }
 /** The tap change's checks failed: Homebrew's own state, never a stop of a published release. */
 class HomebrewFailed extends Error {}
@@ -637,27 +664,54 @@ export async function runRelease(options: ReleaseOptions, adapters: ReleaseAdapt
     save();
   };
   /** Ask `probe` until it answers, within this step's limit. A short network failure on the way to GitHub (git or gh
-   * timing out) is no answer yet, never the release's end: the next poll asks again, until the step's own limit. */
-  const waitFor = async <T>(at: WaitingStep, what: string, probe: () => Promise<T | null>): Promise<T> => {
+   * timing out) is no answer yet, never the release's end: the next poll asks again, until the step's own limit. So is
+   * Toolroll's own git still holding the checkout (git-views.ts CheckoutBusy: a check's build, say): the release waits
+   * for it, it is never told to anyone as a config problem. `atLimit`: what to stop with instead of a plain timeout when
+   * the limit runs out (a check that failed and nobody fixed, say). */
+  const waitFor = async <T>(at: WaitingStep, what: string, probe: () => Promise<T | null>, atLimit?: () => Stop | null): Promise<T> => {
     const deadline = adapters.now().getTime() + limits[at] * 60_000;
-    let said = false, unreachable: string | null = null;
+    let said = false, unreachable: string | null = null, busy = false;
     for (;;) {
       let answer: T | null;
       try {
         answer = await probe();
         unreachable = null;
+        busy = false;
       } catch (error) {
-        if (!transientNetworkError(error)) throw error;
-        if (unreachable === null) say(`  GitHub didn't answer in time (${networkWords(error)}); asking again`);
-        unreachable = networkWords(error);
-        answer = null;
+        if (error instanceof CheckoutBusy) {
+          if (!busy) say("  waiting for Toolroll's own git on this checkout (another of its git commands is still running)");
+          busy = true;
+          answer = null;
+        } else {
+          if (!transientNetworkError(error)) throw error;
+          if (unreachable === null) say(`  GitHub didn't answer in time (${networkWords(error)}); asking again`);
+          unreachable = networkWords(error);
+          answer = null;
+        }
       }
       if (answer !== null) { if (said && journal !== null) mark(journal.step, "running"); return answer; }
-      if (adapters.now().getTime() >= deadline) throw new Stop("timeout", `Still waiting for ${what} after ${limits[at]} minutes${unreachable === null ? "" : ` (GitHub last didn't answer: ${unreachable})`}.`);
+      if (adapters.now().getTime() >= deadline) {
+        const instead = atLimit?.() ?? null;
+        if (instead !== null) throw instead;
+        throw new Stop("timeout", `Still waiting for ${what} after ${limits[at]} minutes${unreachable === null ? busy ? " (Toolroll's own git on this checkout was still busy)" : "" : ` (GitHub last didn't answer: ${unreachable})`}.`, false, at);
+      }
       if (!said) { say(`  waiting for ${what} (up to ${limits[at]} min)`); said = true; if (journal !== null) mark(journal.step, "waiting", `waiting for ${what}`); }
       await adapters.sleep(pollMs);
     }
   };
+
+  /**
+   * A GitHub write whose answer was lost (self-healing item 10): GitHub's record is read, within the ci limit (a read
+   * that GitHub doesn't answer is asked again), and only what it proves counts. Null: it doesn't prove the write landed.
+   */
+  const writeTruth = async <T>(what: string, read: () => Promise<T | null>): Promise<T | null> => {
+    say(`  GitHub's answer to ${what} was lost: reading GitHub's record of it`);
+    let looks = 0;
+    try { return await waitFor("ci", `GitHub's record of ${what}`, async () => { const seen = await read(); return seen !== null ? { seen } : ++looks >= 2 ? { seen: null } : null; }).then(found => found.seen); }
+    catch (error) { if (error instanceof Stop && error.reason === "timeout") return null; throw error; }
+  };
+  /** A write GitHub's record didn't prove: never asked again by itself (release-stops.ts `write-unknown`). */
+  const writeUnknown = (what: string, error: unknown) => new Stop("write-unknown", `GitHub didn't answer ${what} (${networkWords(error)}), and GitHub's record doesn't show it happened. It wasn't asked again: check it on GitHub, then run \`${resume}\`.`);
 
   try {
     journal = readJournal(file);
@@ -744,7 +798,18 @@ export async function runRelease(options: ReleaseOptions, adapters: ReleaseAdapt
       if (journaled !== null && state.kind === "proposed" && (state.pr !== journaled.pr || state.head !== journaled.head)) {
         return { state: "failed", why: `${brew.repo}'s change for ${j.packageVersion} is now #${state.pr} at ${state.head.slice(0, 7)}, not the #${journaled.pr} at ${journaled.head.slice(0, 7)} this release proposed` };
       }
-      if (state.kind === "missing") { intend("homebrew"); const proposed = await brew.propose(j.packageVersion); state = { kind: "proposed", ...proposed }; }
+      if (state.kind === "missing") {
+        intend("homebrew");
+        let proposed: { pr: number; head: string };
+        try { proposed = await brew.propose(j.packageVersion); }
+        catch (error) {
+          // npm lists a version before its CDN serves the tarball: nothing was written, and the change waits for it.
+          if (error instanceof NotYetPublished) return { state: "pending", why: error.message };
+          if (transientNetworkError(error)) throw writeUnknown(`proposing ${brew.repo}'s change for ${j.packageVersion}`, error);
+          throw error;
+        }
+        state = { kind: "proposed", ...proposed };
+      }
       const proposed = state;
       j.homebrew = { pr: proposed.pr, head: proposed.head, merged: false, state: "pending", why: null };
       save();
@@ -784,7 +849,12 @@ export async function runRelease(options: ReleaseOptions, adapters: ReleaseAdapt
       if (now.kind === "current") return { state: "current", why: null };
       const verified = await brew.verified(proposed.pr, proposed.head, j.packageVersion);
       if (!verified.ok) return { state: "failed", why: verified.why };
-      await brew.merge(proposed.pr, proposed.head);
+      try { await brew.merge(proposed.pr, proposed.head); }
+      catch (error) {
+        if (!transientNetworkError(error)) throw error;
+        // A lost answer: the tap as GitHub has it decides, never a second merge.
+        if (await writeTruth("the Homebrew merge", async () => (await brew.state(j.packageVersion)).kind === "current" ? true : null) === null) throw writeUnknown(`merging ${brew.repo} #${proposed.pr}`, error);
+      }
       return { state: "current", why: null };
     };
     // ---- one approval per release (release-once.md) -------------------------------------------------------------
@@ -793,15 +863,53 @@ export async function runRelease(options: ReleaseOptions, adapters: ReleaseAdapt
     const tell = async (act: (ready: ReleaseReadyAdapter) => Promise<void>) => { if (rel?.ready === undefined) return; try { await act(rel.ready); } catch { /* best effort */ } };
     /** The last pull request checks this run read on the candidate (the gate reads them before the task exists). */
     let lastCi: { candidate: string; state: "passed" | "running" | "failed"; failed: readonly string[]; runs: readonly CheckRun[] } | null = null;
+    /** The last red reading of the required checks on the candidate while waiting, in words (null once it isn't red):
+     * what a stop at the step's limit says. */
+    let red: string | null = null;
     const noteCi = async (runs: readonly CheckRun[], verdict: { state: "passed" | "pending" | "failed"; failed?: readonly string[] }) => {
+      if (verdict.state !== "failed") red = null;
       lastCi = { candidate: j.candidate.sha, state: verdict.state === "pending" ? "running" : verdict.state, failed: verdict.failed ?? [], runs: runs.filter(run => (REQUIRED_PR_CHECKS as readonly string[]).includes(run.name)) };
       const seen = lastCi;
       await tell(ready => ready.ci({ taskId: j.task.id, ...seen }));
     };
     const currentCi = () => lastCi;
+    /**
+     * A required check failed while the release waits (self-healing item 14): it keeps waiting within the step's limit
+     * instead of stopping. Once per commit, when GitHub's own job record shows every failed job ending before any of its
+     * workflow's steps ran (`beforeTests`: the runner failed, not the tests) and those workflow runs have finished,
+     * Toolroll runs them again whole (never only the failed jobs: that drops the passing required jobs from the new
+     * attempt). Anything else waits for a person to rerun the job on GitHub or push a fix (a push restarts the release
+     * for the new commit). Nothing deploys before every required check passed on the exact commit, whatever this does.
+     */
+    const ciRed = async (runs: readonly CheckRun[], verdict: { failed: string[]; attempts?: CheckRun[] }): Promise<void> => {
+      const short = j.candidate.sha.slice(0, 7), words = verdict.failed.join(", ");
+      const attempts = verdict.attempts ?? [];
+      const runner = attempts.length > 0 && attempts.every(one => one.beforeTests === true && one.app === "github-actions" && typeof one.workflowRun === "number" && Number.isSafeInteger(one.workflowRun) && one.workflowRun > 0);
+      const suites = new Set(attempts.map(one => one.suite));
+      const finished = runner && runs.filter(one => suites.has(one.suite)).every(one => one.status === "completed");
+      const already = j.ciRerun?.sha === j.candidate.sha;
+      if (runner && finished && !already && adapters.github.rerun !== undefined) {
+        const ids = [...new Set(attempts.map(one => one.workflowRun!))];
+        // Recorded before it is asked: a crash or a lost answer never asks a second time for this commit.
+        j.ciRerun = { sha: j.candidate.sha, runs: ids, at: adapters.now().toISOString() }; save();
+        for (const id of ids) {
+          let asked: { ok: true } | { ok: false; why: string };
+          try { asked = await adapters.github.rerun(j.github, id); } catch (error) { asked = { ok: false, why: String((error as Error)?.message ?? error).slice(0, 200) }; }
+          say(asked.ok ? `  GitHub's runner failed before the tests ran (${words}): Toolroll ran workflow run ${id} again, once, on ${short}`
+            : `  GitHub didn't run workflow run ${id} again (${asked.why}). Rerun the failed job on GitHub or push a fix; Toolroll waits for it.`);
+        }
+        red = `GitHub's checks failed on ${short}: ${words}.`;
+        return;
+      }
+      const now = `GitHub's checks failed on ${short}: ${words}.`;
+      if (red !== now) say(`  ${now} ${runner && already ? "Toolroll already ran it again once. " : ""}Rerun the failed job on GitHub or push a fix; Toolroll waits for it.`);
+      red = now;
+    };
+    /** What a wait stops with when its limit runs out while the required checks read red. */
+    const redAtLimit = (nothing: string) => () => red === null ? null : new Stop("ci-failed", `${red} ${nothing}. ${j.approval === null ? "" : `The approval covers ${j.candidate.sha.slice(0, 7)} only. `}Rerun the failed job on GitHub or push a fix, then run \`${resume}\`.`);
     let epoch: number | null = null;
     // This invocation's own lease owner (review round 1): two runs of the same journal never share an epoch.
-    const owner = `${j.id}:${randomUUID()}`;
+    const owner = `${j.id}:${options.leaseOwner ?? randomUUID()}`;
     /** Take the release's lease (a takeover raises its epoch), then settle every operation still open before any new work. */
     const hold = async () => {
       if (rel === undefined || !j.authority) return;
@@ -812,15 +920,29 @@ export async function runRelease(options: ReleaseOptions, adapters: ReleaseAdapt
     };
     const reconcile = async () => {
       if (rel === undefined || !j.authority) return;
-      for (const op of (await rel.operations(j.authority.id)).filter(one => one.state === "reserved" || one.state === "running" || one.state === "unknown")) {
+      for (let op of (await rel.operations(j.authority.id)).filter(one => one.state === "reserved" || one.state === "running" || one.state === "unknown")) {
         // A started call whose issuer may still be alive may still land (review round 2): nothing is settled for it on
-        // elapsed time. It stays as it is, and a person looks.
-        const inFlight = () => new Stop("operation-in-flight", `An earlier ${op.kind} (operation ${op.id}) was started by a process that may still be running. Nothing was settled: check that process, then rerun.`);
+        // elapsed time. Its process's end is waited for (proved by the plane, never vouched for by a person), within the
+        // quiet limit; one this very process issued already ended here, and stays as it is for a person.
+        const inFlight = (why = "was started by a process that may still be running") => new Stop("operation-in-flight", `An earlier ${op.kind} (operation ${op.id}) ${why}. Nothing was settled.`);
+        if (op.state !== "reserved" && !op.issuerGone && op.issuedHere !== true && !(op.kind === "deploy" && await served(adapters, builtHead()) !== null)) {
+          const authority = j.authority.id;
+          const waited = await waitFor("quiet", `the process that started the earlier ${op.kind} (operation ${op.id}) to end`, async () => {
+            if (epoch !== null && !await rel.renew(authority, owner, epoch)) throw new Stop("lease", "Another release coordinator took over this release.");
+            const now = (await rel.operations(authority)).find(one => one.id === op.id);
+            if (now === undefined || now.state === "succeeded" || now.state === "failed") return { settled: true as const };
+            if (now.issuerGone) return { settled: false as const, op: now };
+            if (now.issuedHere === true) throw inFlight("was started by this process, and its answer was lost");
+            return null;
+          }, () => inFlight(`was started by a process still running after ${limits.quiet} minutes`));
+          if (waited.settled) continue;
+          op = waited.op;
+        }
         if (op.kind === "deploy") {
           // Reserved and never started: nothing to undo (a start after this takeover is refused: its epoch moved).
           if (op.state === "reserved") { await rel.finish(op.id, "failed", { detail: "the call never started" }, epoch!); continue; }
           if (await served(adapters, builtHead()) !== null) { await rel.finish(op.id, "succeeded", { detail: "reconciled: the services run the candidate" }, epoch!); continue; }
-          if (!op.issuerGone) throw inFlight();
+          if (!op.issuerGone) throw inFlight(op.issuedHere === true ? "was started by this process, and its answer was lost" : undefined);
           if (op.direct) {
             // A person's own deploy: its process is gone; its lock, update pause and journal must say nothing is half done.
             if (!await adapters.toolroll.deploymentIdle(op.stage)) throw new Stop("deploy-recovery", `A person's deploy of this release (operation ${op.id}) ended without finishing${op.stage === null ? "" : `; its journal is in ${op.stage}`}. Recover it, then rerun.`);
@@ -834,7 +956,7 @@ export async function runRelease(options: ReleaseOptions, adapters: ReleaseAdapt
           const pr = await adapters.github.pullRequest(j.github, j.branch);
           if (pr?.state === "merged" && pr.number === j.pr && pr.head === op.candidate && pr.mergeCommit !== null) await rel.finish(op.id, "succeeded", { externalRef: pr.mergeCommit, detail: "reconciled: the pull request is merged from the gated head" }, epoch!);
           else if (op.state === "reserved") await rel.finish(op.id, "failed", { detail: "reconciled: the merge never started" }, epoch!);
-          else if (!op.issuerGone) throw inFlight();
+          else if (!op.issuerGone) throw inFlight(op.issuedHere === true ? "was started by this process, and its answer was lost" : undefined);
           else if (pr?.state === "open" && pr.number === j.pr && pr.head === op.candidate) await rel.finish(op.id, "failed", { detail: "reconciled: the merge's process ended and the pull request is still open at the gated head" }, epoch!);
           else throw new Stop("merge-unknown", `The merge of pull request #${j.pr} can't be reconciled: it is ${pr?.state ?? "gone"}. Check it on GitHub before rerunning.`);
         }
@@ -1053,9 +1175,9 @@ export async function runRelease(options: ReleaseOptions, adapters: ReleaseAdapt
       catch (error) { if (transientNetworkError(error)) return false; throw error; }
       const verdict = prChecksVerdict(runs, j.candidate.sha, REQUIRED_PR_CHECKS, { workflow: REQUIRED_PR_CHECKS_WORKFLOW });
       await noteCi(runs, verdict);
-      if (verdict.state === "failed") {
-        throw new Stop("ci-failed", `GitHub's checks failed on ${j.candidate.sha.slice(0, 7)}: ${verdict.failed.join(", ")}. ${nothing}. ${j.approval === null ? "" : `The approval covers ${j.candidate.sha.slice(0, 7)} only. `}Rerun the failed job on GitHub and run \`${resume}\` again, or fix the branch and release the new commit with \`toolroll release ${releaseBranchArg(j.branch)} --repo ${j.checkout} --new\`.`);
-      }
+      // Red: waited for within the step's limit (a rerun, once, for the runner's own failure); never a stop by itself.
+      if (verdict.state === "failed") { await ciRed(runs, verdict); return false; }
+      red = null;
       if (verdict.state !== "passed") return false;
       // The plane's note can survive a crash before the journal saved ciAhead. Clear it on the plane's own reading,
       // even on an older/resumed journal whose flags say nothing about CI.
@@ -1071,9 +1193,9 @@ export async function runRelease(options: ReleaseOptions, adapters: ReleaseAdapt
       await waitFor("ci", `the pull request checks on ${j.candidate.sha.slice(0, 7)} before the deploy`, async () => {
         await watch("deploy");
         if (await ciWhileRunning("Nothing was deployed, merged, tagged or published", false)) return true;
-        if (!said) { say(`  ${CI_RUNNING_WORDS}`); said = true; }
+        if (!said && red === null) { say(`  ${CI_RUNNING_WORDS}`); said = true; }
         return null;
-      });
+      }, redAtLimit("Nothing was deployed, merged, tagged or published"));
     };
     /**
      * The task is approved for `action`: a release task (a carried commit, or any task once the release has an
@@ -1166,7 +1288,7 @@ export async function runRelease(options: ReleaseOptions, adapters: ReleaseAdapt
             // the release check runs beside it (pipeline-speed.md, D2 and "Decision: a person's release asks during
             // CI"). The automatic approval waits for CI (the check step); nothing deploys before it passes (the deploy).
             // A release from main was proven just now: every required check passed on its pull request's tested head.
-            const settled = isMain ? true : await earlyChecks(adapters, j, (what, probe) => waitFor("gate", what, probe), { pendingIsEnough: true, seen: (runs, verdict) => noteCi(runs, verdict) });
+            const settled = isMain ? true : await earlyChecks(adapters, j, (what, probe) => waitFor("gate", what, probe), { pendingIsEnough: true, seen: (runs, verdict) => noteCi(runs, verdict), red: ciRed });
             // Recorded before the task exists, so its approval card says CI still runs from the first moment.
             if (!settled) await rel?.auto?.ciRunning?.(j.task.id, j.candidate.sha);
             j.ciAhead = !settled;
@@ -1221,8 +1343,15 @@ export async function runRelease(options: ReleaseOptions, adapters: ReleaseAdapt
             }
           }
           // Filed while CI still runs: the person is asked now (Alex, 2026-10-29), and told nothing deploys until CI passes.
-          // A check that already failed asks nobody (as at the gate).
-          if (j.ciAhead === true) await ciWhileRunning("Nothing was deployed or merged", true);
+          // A check that already failed asks nobody (as at the gate): it waits, within the approval's limit, for a rerun
+          // or a fix (a push restarts the release for the new commit).
+          if (j.ciAhead === true && !await ciWhileRunning("Nothing was deployed or merged", true) && red !== null) {
+            await waitFor("approval", `a rerun or a fix of the failed checks on ${j.candidate.sha.slice(0, 7)}`, async () => {
+              await watch("dispatch");
+              await ciWhileRunning("Nothing was deployed or merged", true);
+              return red === null ? true : null;
+            }, redAtLimit("Nothing was deployed or merged"));
+          }
           // One push, on every entry to this step (a fresh filing or a resumed one): the plane files it once per task and
           // scope digest, so a crash between filing and here is healed by the next run.
           await tell(ready => ready.asked(j.task.id));
@@ -1239,7 +1368,7 @@ export async function runRelease(options: ReleaseOptions, adapters: ReleaseAdapt
             const owner = ownerApproval(gate, j.task.scopeDigest);
             if (!owner.ok && gate.approval !== null && owner.why !== "the approval is for different scope text") throw new Stop("approval", `Task ${j.task.id} was ${owner.why}; the release needs a person to approve it.`);
             return owner.ok ? owner : null;
-          });
+          }, redAtLimit("Nothing was deployed or merged"));
           j.approval = { by: approved.by, at: approved.at };
           say(`  approved by ${approved.by}`);
           // The person's yes to release terms opened the release's authority: hold its lease from here on.
@@ -1312,7 +1441,7 @@ export async function runRelease(options: ReleaseOptions, adapters: ReleaseAdapt
             // The check ran beside CI (the gate didn't wait): it waits for every pull request check now. A failure ends the
             // automatic road, and the person's road refuses it too (the approval step waits for CI first).
             if (j.ciAhead === true) {
-              try { await earlyChecks(adapters, j, (what, probe) => waitFor("gate", what, probe), { nothing: "Nothing was approved" }); await liftCiHold(false, "Nothing was approved"); }
+              try { await earlyChecks(adapters, j, (what, probe) => waitFor("gate", what, probe), { nothing: "Nothing was approved", red: ciRed }); await liftCiHold(false, "Nothing was approved"); }
               catch (error) {
                 if (error instanceof Stop && error.reason === "ci-failed") { rewindTo("approval", { auto: { state: "refused", why: error.message }, check: null }); await rel?.auto?.giveUp(j.task.id, error.message.replace(/\.$/, "")); }
                 throw error;
@@ -1424,6 +1553,12 @@ export async function runRelease(options: ReleaseOptions, adapters: ReleaseAdapt
             if (operation !== undefined && !await rel!.start(operation, epoch!)) throw new Stop("lease", "Another release coordinator took over this release; the deploy didn't start.");
             const result = await adapters.toolroll.deploy({ run: check.run, worktree: check.worktree, stage: j.deployAttempt.stage, ...(operation === undefined ? {} : { operation: { id: operation, secret } }) });
             if (operation !== undefined) await rel!.finish(operation, result.ok ? "succeeded" : "failed", { detail: result.ok ? result.runtime : result.message.slice(0, 500) }, epoch!);
+            // Work (a chat still answering, say) started after the quiet step: the deployment refused before changing
+            // anything, which the plane proves (no deployment running, no pause held, the stage never past a phase that
+            // changed nothing). It is waited out and tried again, never told to a person.
+            if (!result.ok && result.gate === undefined && result.message.includes("Current work must finish first") && await adapters.toolroll.deploymentIdle(j.deployAttempt.stage)) {
+              throw new Stop("deploy-busy", `The deployment of run ${check.run} waited: ${result.message.replace(/\s*The deployment checks once[\s\S]*$/, "")} Nothing was changed.`);
+            }
             if (!result.ok) throw deployStop("deploy", `The deployment of run ${check.run} stopped: ${result.message}`, result);
             if (!/[\\/]dist$/.test(result.runtime)) throw new Stop("deploy", `The deployment named ${result.runtime} as its runtime, which is not a dist folder.`);
             runtime = result.runtime;
@@ -1448,8 +1583,17 @@ export async function runRelease(options: ReleaseOptions, adapters: ReleaseAdapt
             j.links = await adapters.toolroll.cliLinks();
             intend("link");
           }
-          try { await adapters.toolroll.switchLinks(j.links, join(runtime, "bin.js"), j.packageVersion); }
-          catch (error) { throw new Stop("link", `The CLI names were not moved to ${runtime} (they point where they did): ${(error as Error).message}. The service already runs the new build; rerun to try again.`); }
+          // A relink that fails puts every name back (switchLinks): it is tried again a bounded number of times, each try
+          // only while the console and worker still run this runtime, and it counts only once all of them answer it.
+          for (let attempt = 1; ; attempt++) {
+            try { await adapters.toolroll.switchLinks(j.links, join(runtime, "bin.js"), j.packageVersion); break; }
+            catch (error) {
+              if (attempt >= RELINK_TRIES) throw new Stop("link", `The CLI names were not moved to ${runtime} after ${RELINK_TRIES} tries (they point where they did): ${(error as Error).message}. The service already runs the new build; nothing else changed.`);
+              say(`  the CLI names didn't move to ${runtime} (${(error as Error).message}); they point where they did, and Toolroll tries again`);
+              await adapters.sleep(RELINK_PAUSE_MS * attempt);
+              if (await served(adapters, builtHead()) !== runtime) throw new Stop("drift", `The console and worker no longer run ${runtime}; the CLI names were not moved.`);
+            }
+          }
           const everywhere = await deployed(adapters, builtHead());
           if (everywhere !== runtime) throw new Stop("mixed-runtime", `After relinking, the console, worker and both CLI names don't all run ${runtime} at ${j.candidate.sha.slice(0, 7)}.`);
           say(`  toolroll and standing-orders run ${join(runtime, "bin.js")}`);
@@ -1519,7 +1663,19 @@ export async function runRelease(options: ReleaseOptions, adapters: ReleaseAdapt
             if (operation !== undefined && !await rel!.start(operation, epoch!)) throw new Stop("lease", "Another release coordinator took over this release; the merge didn't start.");
             let merged: string;
             try { merged = await adapters.github.merge(j.github, j.pr, j.candidate.sha, ...(message === "" ? [] : [message])); }
-            catch (error) { if (operation !== undefined) await rel!.finish(operation, "unknown", { detail: String((error as Error)?.message ?? error).slice(0, 500) }, epoch!); throw error; }
+            catch (error) {
+              if (operation !== undefined) await rel!.finish(operation, "unknown", { detail: String((error as Error)?.message ?? error).slice(0, 500) }, epoch!);
+              if (!transientNetworkError(error)) throw error;
+              // The answer was lost: GitHub's own record decides, never a second merge. Merged from the gated head is the
+              // merge; anything else stays unknown for a person (an open pull request doesn't prove the call never lands).
+              const truth = await writeTruth("the merge", async () => {
+                const pr = await adapters.github.pullRequest(j.github, j.branch);
+                return pr?.state === "merged" && pr.number === j.pr && pr.head === j.candidate.sha && pr.base === "main" && pr.mergeCommit !== null ? pr.mergeCommit : null;
+              });
+              if (truth === null) throw writeUnknown(`merging pull request #${j.pr}`, error);
+              if (operation !== undefined) await rel!.finish(operation, "succeeded", { externalRef: truth, detail: "reconciled: GitHub shows it merged from the gated head" }, epoch!);
+              merged = truth;
+            }
             if (operation !== undefined) await rel!.finish(operation, "succeeded", { externalRef: merged }, epoch!);
             j.merge = { sha: merged, tree: null };
           }
@@ -1549,7 +1705,13 @@ export async function runRelease(options: ReleaseOptions, adapters: ReleaseAdapt
             // A release from main: its complete proof again, immediately before the tag (publish.yml proves it once more).
             if (isMain) await mainProof("It runs here; nothing was tagged or published");
             else await autoCiHolds("the tag");
-            await nightlyHolds("tag"); intend("tag"); await adapters.github.createTag(j.github, j.tag, merge.sha);
+            await nightlyHolds("tag"); intend("tag");
+            try { await adapters.github.createTag(j.github, j.tag, merge.sha); }
+            catch (error) {
+              if (!transientNetworkError(error)) throw error;
+              // A lost answer: the tag as GitHub has it decides, never a second tag push.
+              if (await writeTruth("the tag", async () => (await adapters.github.tag(j.github, j.tag)) === merge.sha ? true : null) === null) throw writeUnknown(`creating ${j.tag}`, error);
+            }
           }
           j.tagged = { sha: merge.sha };
           advance("publish");
@@ -1596,9 +1758,15 @@ export async function runRelease(options: ReleaseOptions, adapters: ReleaseAdapt
     for (const line of landedWords(j.landed ?? [])) say(line);
     return { ok: true, journal: j, file };
   } catch (error) {
-    const stop = error instanceof Stop ? error : new Stop("error", String((error as Error)?.message ?? error));
+    // Typed, so the supervisor knows what it may run again (release-stops.ts): Toolroll's own git still holding the
+    // checkout, and GitHub not answering a read at a step boundary. A write's lost answer was turned into its own stop
+    // where it happened (writeUnknown); anything else unnamed is a person's.
+    const stop = error instanceof Stop ? error
+      : error instanceof CheckoutBusy ? new Stop("checkout-busy", `Toolroll's own git on ${options.checkout} was still busy (another of its git commands is still running). Nothing was changed.`)
+      : transientNetworkError(error) ? new Stop("network", `GitHub didn't answer a read (${networkWords(error)}).`)
+      : new Stop("error", String((error as Error)?.message ?? error));
     if (journal !== null) {
-      journal.stopped = { step: journal.step, reason: stop.reason, message: stop.message, at: adapters.now().toISOString() };
+      journal.stopped = { step: journal.step, reason: stop.reason, message: stop.message, at: adapters.now().toISOString(), ...(stop.waited === null ? {} : { waited: stop.waited }) };
       try { save(); } catch { /* the stop is still reported */ }
       mark(journal.step, "failed", stop.message);
       // A person's release that stops tells them (trusted-release-reports.md A5); the automatic road keeps its own notices.
@@ -1607,7 +1775,7 @@ export async function runRelease(options: ReleaseOptions, adapters: ReleaseAdapt
         try { await ready.stopped({ taskId: journal.task.id, step: journal.step, reason: stop.reason, message: stop.message }); } catch { /* best effort */ }
       }
     }
-    return { ok: false, reason: stop.reason, message: stop.message, step: journal?.step ?? step, journal, file, resume };
+    return { ok: false, reason: stop.reason, message: stop.message, step: journal?.step ?? step, journal, file, resume, ...(stop.waited === null ? {} : { waited: stop.waited }) };
   }
 }
 
@@ -1726,7 +1894,7 @@ export function previousVersion(version: string): string | null {
 }
 
 /** A deployment stop; when it left an update pause before the swap, the guided way to lift it. */
-function deployStop(reason: string, message: string, stop: DeployStop): Stop {
+function deployStop(reason: StopReason, message: string, stop: DeployStop): Stop {
   if (stop.gate === undefined) return new Stop(reason, message);
   return new Stop("gate-held", `${message} New work is still paused by update ${stop.gate.id} (its journal stopped at ${stop.gate.phase}, before the swap). Check and lift that pause with \`toolroll release --release-gate ${stop.gate.id}\`, then rerun.`);
 }
@@ -1793,11 +1961,14 @@ async function mainProtection(adapters: ReleaseAdapters, j: ReleaseJournal, auto
  * once they all passed. `nothing` says what hasn't happened yet when a check failed.
  */
 async function earlyChecks(adapters: ReleaseAdapters, j: ReleaseJournal, wait: <T>(what: string, probe: () => Promise<T | null>) => Promise<T>,
-  options: { pendingIsEnough?: boolean; nothing?: string; seen?: (runs: readonly CheckRun[], verdict: { state: "passed" | "pending" | "failed"; failed?: readonly string[] }) => Promise<void> } = {}): Promise<boolean> {
+  options: { pendingIsEnough?: boolean; nothing?: string; seen?: (runs: readonly CheckRun[], verdict: { state: "passed" | "pending" | "failed"; failed?: readonly string[] }) => Promise<void>;
+    /** A required check failed: the release keeps waiting within the limit, and this decides what to do meanwhile
+     * (runRelease's ciRed). Absent: a failed check stops at once, as before. */
+    red?: (runs: readonly CheckRun[], verdict: { failed: string[]; attempts?: CheckRun[] }) => Promise<void> } = {}): Promise<boolean> {
   const nothing = options.nothing ?? "Nothing was filed or sent for approval";
   const sha = j.candidate.sha.slice(0, 7);
   const required: readonly string[] = REQUIRED_PR_CHECKS;
-  let named = "", unread = false;
+  let named = "", unread = false, failing: string[] | null = null;
   try {
     return await wait(`the pull request checks on ${sha}`, async () => {
       let runs: CheckRun[];
@@ -1809,6 +1980,8 @@ async function earlyChecks(adapters: ReleaseAdapters, j: ReleaseJournal, wait: <
       }
       const verdict = prChecksVerdict(runs.filter(run => required.includes(run.name)), j.candidate.sha, required, { workflow: REQUIRED_PR_CHECKS_WORKFLOW });
       await options.seen?.(runs, verdict);
+      failing = verdict.state === "failed" ? verdict.failed : null;
+      if (verdict.state === "failed" && options.red !== undefined) { await options.red(runs, verdict); return null; }
       if (verdict.state === "failed") {
         throw new Stop("ci-failed", `Pull request checks already failed on ${sha}: ${verdict.failed.join(", ")}. ${nothing}. Fix the branch, then release the new commit with \`toolroll release ${j.branch} --repo ${j.checkout} --new\` (or rerun the failed job on GitHub and run this command again).`);
       }
@@ -1820,6 +1993,9 @@ async function earlyChecks(adapters: ReleaseAdapters, j: ReleaseJournal, wait: <
     });
   } catch (error) {
     if (!(error instanceof Stop) || error.reason !== "timeout") throw error;
+    // Still red at the limit: a person reruns the job on GitHub or pushes a fix; never run again by itself.
+    const stillRed = failing as string[] | null;
+    if (stillRed !== null) throw new Stop("ci-failed", `Pull request checks failed on ${sha}: ${stillRed.join(", ")}. ${nothing}. Rerun the failed job on GitHub or push a fix, then run this command again.`);
     throw new Stop("ci-missing", `Pull request checks on ${sha} didn't all finish in time${named === "" ? (unread ? " (GitHub didn't answer)" : "") : `: ${named}`}. ${nothing}. Start or rerun them on GitHub, then run this command again.`);
   }
 }
@@ -1848,8 +2024,13 @@ function networkWords(error: unknown): string {
  * a typecheck, or one nothing explains — fails the verdict, so a person decides. The failures it tolerated are returned.
  */
 export function prChecksVerdict(runs: readonly CheckRun[], head: string, required: readonly string[], options: { auto?: true; workflow?: string | Readonly<Record<string, string>> } = {}):
-  { state: "passed"; failures: CheckFailure[] } | { state: "pending"; waiting: string[] } | { state: "failed"; failed: string[] } {
+  { state: "passed"; failures: CheckFailure[] } | { state: "pending"; waiting: string[] } | { state: "failed"; failed: string[];
+    /** Every failure, when each is a current job's latest attempt that concluded unsuccessfully (that attempt, so a
+     * caller can read GitHub's job record of it); absent when any failure is something else (a binding, a workflow, a
+     * skip, a history rule), which no rerun answers. */
+    attempts?: CheckRun[] } {
   const failed: string[] = [], waiting: string[] = [], failures: CheckFailure[] = [];
+  const failedAttempts: CheckRun[] = [];
   const valid: CheckRun[] = [];
   for (const run of runs) {
     // youiyoux's drift check from its own workflow neither holds nor fails a release (ADVISORY_PR_CHECKS).
@@ -1897,7 +2078,7 @@ export function prChecksVerdict(runs: readonly CheckRun[], head: string, require
     // never does. A documentation-only pull request skips the area lanes, and any pull request but a release-* branch's
     // skips Node 22, so a release needs every lane executed on its exact head.
     if (latest.conclusion === "skipped" && required.includes(name)) { failed.push(`${name} (skipped: a release needs it run on this exact commit; release from a branch named release-*, whose pull request runs every lane)`); continue; }
-    if (latest.conclusion !== "success") { failed.push(`${name} (${latest.conclusion ?? "no conclusion"})`); continue; }
+    if (latest.conclusion !== "success") { failed.push(`${name} (${latest.conclusion ?? "no conclusion"})`); failedAttempts.push(latest); continue; }
   }
   // Every failed attempt on the commit that no current job stands on — an earlier attempt of a job, a job a newer run
   // renamed, dropped, or never ran again — is classified before anything is superseded (eval-harness review 1, finding
@@ -1918,7 +2099,7 @@ export function prChecksVerdict(runs: readonly CheckRun[], head: string, require
   failures.push(...flaked.map(one => ({ id: one.id!, name: one.name, conclusion: one.conclusion })));
   if (options.auto === true && infrastructure > INFRA_RERUNS_PER_CANDIDATE) failed.push(`GitHub's runners failed ${infrastructure} times on this commit before the tests ran (at most ${INFRA_RERUNS_PER_CANDIDATE} are rerun)`);
   for (const name of required) if (!judged.has(name)) waiting.push(`${name} (not started)`);
-  if (failed.length > 0) return { state: "failed", failed };
+  if (failed.length > 0) return failedAttempts.length === failed.length ? { state: "failed", failed, attempts: failedAttempts } : { state: "failed", failed };
   return waiting.length > 0 ? { state: "pending", waiting } : { state: "passed", failures };
 }
 

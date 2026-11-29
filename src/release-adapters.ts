@@ -50,6 +50,7 @@ export { failedBeforeTests, type JobRecord } from "./github-jobs.js";
 import { extractCommit } from "./commit-extract.js";
 import { checkoutBusy, teardownGit, refusal as gitRefusal } from "./teardown-git.js";
 import { CheckoutBusy } from "./git-views.js";
+import { NotYetPublished } from "./release-stops.js";
 import { RELEASE_REMOTE, releaseConfigProblem, releaseGitArgs, releaseGitEnv, releaseRemote, releaseTools, type ReleaseRepo, type ReleaseTools } from "./release-git.js";
 import { ciEnv, exec, githubReads, type Exec } from "./github-read.js";
 export { exec, githubReads, type Exec } from "./github-read.js";
@@ -587,6 +588,7 @@ export function releaseAdapters(options: AdapterOptions): ReleaseAdapters {
       async mainHead(repo) { return readMainHead(reads, ciGh, repo); },
       async contains(repo, sha, ancestor) { return readContains(reads, ciGh, repo, sha, ancestor); },
       async updateBranch(repo, pr, expectedHead) { return updatePullRequestBranch(reads, ciGh, repo, pr, expectedHead); },
+      async rerun(repo, id) { return rerunWorkflowRun(run, ciGh, repo, id); },
       async upToDateRequired(repo) { return readMainProtection(reads, ciGh, repo); },
       async merge(repo, pr, head, message) {
         // The squash commit's message lists every commit that landed after the approval (release-once.md). Never asked
@@ -673,6 +675,8 @@ export function releaseAdapters(options: AdapterOptions): ReleaseAdapters {
       async propose(version) {
         const tarball = `https://registry.npmjs.org/toolroll/-/toolroll-${version}.tgz`;
         const response = await get(tarball, { signal: AbortSignal.timeout(60_000) });
+        // npm lists the version before its CDN serves the tarball: nothing is written yet, and the change waits for it.
+        if (response.status === 404) throw new NotYetPublished(`npm doesn't serve ${tarball} yet`);
         if (!response.ok) throw new Error(`downloading ${tarball} answered ${response.status}`);
         const sha256 = createHash("sha256").update(Buffer.from(await response.arrayBuffer())).digest("hex");
         const base = await defaultBranch();
@@ -960,7 +964,7 @@ export function storeReleaseAdapter(open: () => Store, done: (store: Store) => v
     async needsApproval(authority, reason, epoch) { return withStore(store => requireFreshReleaseApproval(store, authority, reason, epoch, now())); },
     async operations(authority) {
       return withStore(store => releaseOperations(store, authority).map(op => ({ id: op.id, kind: op.kind, state: op.state, candidate: op.candidate, externalRef: op.externalRef, reservedAt: op.reservedAt,
-        direct: op.direct, issuerGone: releaseIssuerGone(op), stage: op.stage })));
+        direct: op.direct, issuerGone: releaseIssuerGone(op), issuedHere: op.issuer !== null && op.issuer.pid === process.pid && !releaseIssuerGone(op), stage: op.stage })));
     },
   };
 }
@@ -1063,7 +1067,7 @@ export async function readCheckRuns(run: Exec, gh: string, repo: string, sha: st
   // Which workflow each check suite is a run of (GitHub's workflow-run API): a newer run of a workflow supersedes its
   // older runs on this commit (release.ts prChecksVerdict).
   const flows = await must(run(gh, ["api", "--hostname", "github.com", "--paginate", `repos/${repo}/actions/runs?head_sha=${sha}&per_page=100`,
-    "--jq", ".workflow_runs[] | {suite: .check_suite_id, workflow: .workflow_id, path: .path, head: .head_sha, event: .event, branch: .head_branch, bases: [(.pull_requests // [])[] | .base.ref], prs: [(.pull_requests // [])[] | {number, repo: .base.repo.url}]}"], { cwd: "/", env: ciEnv() }), "gh api actions/runs");
+    "--jq", ".workflow_runs[] | {run: .id, suite: .check_suite_id, workflow: .workflow_id, path: .path, head: .head_sha, event: .event, branch: .head_branch, bases: [(.pull_requests // [])[] | .base.ref], prs: [(.pull_requests // [])[] | {number, repo: .base.repo.url}]}"], { cwd: "/", env: ciEnv() }), "gh api actions/runs");
   // A pull request's base can be edited after its runs: a run counts only if no pull request it belongs to ever had its
   // base changed, so a run made against another base can't later read as a run into main. Both GitHub's timeline and its
   // issue events are read (GitHub documents `base_ref_changed` for the events, not the timeline), and an automatic
@@ -1084,6 +1088,8 @@ export async function readCheckRuns(run: Exec, gh: string, repo: string, sha: st
     return changed;
   };
   const workflowOf = new Map<number, number>();
+  // Each suite's workflow run (its id: what a rerun names; GitHub keeps a run's re-runs in its one suite).
+  const runOf = new Map<number, number>();
   // Each suite's workflow file: a required check counts only from the workflow that defines it (release.ts).
   const pathOf = new Map<number, string>();
   for (const line of flows.split("\n").filter(Boolean)) {
@@ -1092,6 +1098,7 @@ export async function readCheckRuns(run: Exec, gh: string, repo: string, sha: st
     const known = workflowOf.get(Number(one["suite"]));
     if (known !== undefined && (known !== Number(one["workflow"]) || pathOf.get(Number(one["suite"])) !== one["path"])) throw new Error("GitHub named two workflows for one check suite");
     workflowOf.set(Number(one["suite"]), Number(one["workflow"]));
+    if (Number.isSafeInteger(one["run"]) && Number(one["run"]) > 0) runOf.set(Number(one["suite"]), Number(one["run"]));
     // Only a run on a pull request into main, or a push to main, binds its workflow file: a pull request into another
     // branch reads that branch's workflow and join verifier, which the candidate may control (security scan of the
     // join). Any other run keeps no path, so no required check counts from it.
@@ -1107,7 +1114,9 @@ export async function readCheckRuns(run: Exec, gh: string, repo: string, sha: st
     if (!Number.isSafeInteger(one["id"]) || typeof one["name"] !== "string" || typeof one["status"] !== "string") throw new Error("GitHub answered a check run this can't read");
     const suite = Number.isSafeInteger(one["suite"]) ? Number(one["suite"]) : null;
     return { id: Number(one["id"]), name: one["name"], status: one["status"], conclusion: textOr(one["conclusion"]), app: textOr(one["app"]),
-      suite, head: textOr(one["head"]), workflow: suite === null ? null : workflowOf.get(suite) ?? null, workflowPath: suite === null ? null : pathOf.get(suite) ?? null } satisfies CheckRun;
+      suite, head: textOr(one["head"]), workflow: suite === null ? null : workflowOf.get(suite) ?? null, workflowPath: suite === null ? null : pathOf.get(suite) ?? null,
+      // Its workflow run, when GitHub named it: what a whole-workflow rerun names (release.ts ciRed).
+      ...(suite !== null && runOf.has(suite) ? { workflowRun: runOf.get(suite)! } : {}) } satisfies CheckRun;
   });
   if (new Set(runs.map(one => one.id)).size !== runs.length) throw new Error("GitHub answered the same check run twice");
   // Each unsuccessful GitHub Actions attempt: whether GitHub's own job record (a check run's id is its job's) shows it
@@ -1484,4 +1493,15 @@ export async function readMainVersion(run: Exec, gh: string, repo: string): Prom
     const version = object(JSON.parse(Buffer.from(out.stdout.replace(/\\n|\s/g, ""), "base64").toString("utf8")))["version"];
     return typeof version === "string" && /^\d+\.\d+\.\d+$/.test(version) ? version : null;
   } catch { return null; }
+}
+
+/**
+ * Run one whole workflow run again (GitHub's `rerun`): every job, so the passing required jobs are in the new attempt
+ * too (`rerun-failed-jobs` leaves them out, and the release then waits on checks that never come). A write: asked once,
+ * never retried here.
+ */
+export async function rerunWorkflowRun(run: Exec, gh: string, repo: string, id: number): Promise<{ ok: true } | { ok: false; why: string }> {
+  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo) || !Number.isSafeInteger(id) || id < 1) return { ok: false, why: "not a workflow run GitHub can be asked to run again" };
+  const ran = await run(gh, ["api", "--hostname", "github.com", "--method", "POST", `repos/${repo}/actions/runs/${id}/rerun`], { cwd: "/", env: ciEnv() });
+  return ran.code === 0 ? { ok: true } : { ok: false, why: (ran.stderr.trim().split("\n")[0] ?? "").slice(0, 200) || `gh exited ${ran.code}` };
 }

@@ -20,7 +20,7 @@ import type { Store } from "./store.js";
 import { sameMachineHost } from "./machine-identity.js";
 
 const lockFile = (stateDir: string, branch: string): string => journalFile(stateDir, branch).replace(/\.json$/, ".running");
-/** How long a run waits for another before it says so and stops. */
+/** How long a run follows another (waits for it to finish) before it says so and ends, having changed nothing. */
 export const RELEASE_WAIT_MS = 30 * 60_000;
 
 export type RunHolder = { host: string; pid: number };
@@ -56,7 +56,7 @@ export async function takeReleaseRun(stateDir: string, branch: string, say: (lin
     // A lock with no readable holder, or a process proved gone on this computer, holds nothing. Another computer's can't
     // be proved gone from here, so it is waited for.
     if (holder === null || (sameMachineHost(holder.host, host) && !alive(holder.pid))) { rmSync(file, { force: true }); continue; }
-    if (!said) { say(`Waiting: another release of ${branch} is running on ${holder.host} (process ${holder.pid}).`); said = true; }
+    if (!said) { say(`Following: the release of ${branch} is already being run by ${holder.host} (process ${holder.pid}), which goes on by itself; this command waits for it to finish (up to ${Math.max(1, Math.round((seams.waitMs ?? RELEASE_WAIT_MS) / 60_000))} min).`); said = true; }
     if (now() >= deadline) return { ok: false, holder };
     await sleep(seams.pollMs ?? 5_000);
   }
