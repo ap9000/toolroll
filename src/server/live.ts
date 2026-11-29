@@ -91,8 +91,8 @@ const TURN_SETTLE_MS = 80;
 /** What the chat room says about a running reply (docs/plans/responsive-chat.md §3.4): the tools per step (fixed
  * copy), one status line, the phase, and the partial text already settled, checked and shaped on the server. Raw
  * model text never leaves the server. */
-type ChatSnapshot = { steps: { tools: string[]; toolCalls: LeadLiveTool[] }[]; phase: LiveView["phase"]; status: string; text: string; done: boolean; ok: boolean };
-function chatSnapshot(turn: LiveTurn): ChatSnapshot {
+export type ChatSnapshot = { steps: { tools: string[]; toolCalls: LeadLiveTool[] }[]; phase: LiveView["phase"]; status: string; text: string; done: boolean; ok: boolean };
+export function chatSnapshot(turn: LiveTurn): ChatSnapshot {
   const view: LiveView = turn.reply?.view() ?? { phase: "working", status: LIVE_STATUS.thinking };
   const steps = (turn.reply?.tools() ?? []).map(calls => ({ tools: calls.map(call => call.label), toolCalls: calls }));
   return { steps, phase: view.phase, status: turn.done ? "" : turn.reply?.status() ?? LIVE_STATUS.thinking, text: view.phase === "writing" ? view.text : "", done: turn.done, ok: turn.ok };

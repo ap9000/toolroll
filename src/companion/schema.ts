@@ -281,3 +281,69 @@ export function companionPasskeyShapeProblem(db: Database): string | null {
   }
   return null;
 }
+
+/**
+ * v189 (ADR 0006, lead chat from paired devices): where a lead message came from, kept for the life of the message.
+ *
+ * - lead_queue.origin: 'console' (every row before v189, and every console send) or 'phone'. A 'phone' row runs only
+ *   while its companion_chat_origin row proves the device still stands; a 'phone' row without one fails closed.
+ * - companion_chat_origin: the phone send's receipt and provenance, written in the same transaction as the queue row —
+ *   the device, the account and its credential generation, the workspace and its recovery generation, the phone's
+ *   idempotency key and the canonical request hash, the session and the thread it was sent into. A replay with the same
+ *   key and hash returns this message for as long as the row lives (not the 24-hour device_idempotency horizon); the
+ *   same key with another hash is a conflict. Wiped on restore (ADR 0001) after the phone work it names is cancelled.
+ */
+export const V189_LEAD_QUEUE_ORIGIN = "origin TEXT NOT NULL DEFAULT 'console' CHECK (origin IN ('console', 'phone'))";
+export const V189_SCHEMA = `
+CREATE TABLE IF NOT EXISTS companion_chat_origin (
+  message INTEGER PRIMARY KEY,
+  device_id TEXT NOT NULL,
+  account TEXT NOT NULL,
+  account_generation INTEGER NOT NULL,
+  workspace_id TEXT NOT NULL,
+  recovery_generation TEXT NOT NULL,
+  idempotency_key TEXT NOT NULL,
+  request_hash TEXT NOT NULL,
+  session INTEGER NOT NULL,
+  thread INTEGER NOT NULL,
+  thread_key TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  UNIQUE (device_id, idempotency_key)
+);
+CREATE INDEX IF NOT EXISTS idx_companion_chat_origin_account ON companion_chat_origin (account, created_at);
+`;
+
+export const V189_STEPS = Object.freeze(["companion-chat-origin"] as const);
+export const V189_TABLES = Object.freeze(["companion_chat_origin"] as const);
+
+const CHAT_ORIGIN_V189: Column[] = [
+  ["message", "INTEGER", 0, 1], ["device_id", "TEXT", 1, 0], ["account", "TEXT", 1, 0], ["account_generation", "INTEGER", 1, 0],
+  ["workspace_id", "TEXT", 1, 0], ["recovery_generation", "TEXT", 1, 0], ["idempotency_key", "TEXT", 1, 0], ["request_hash", "TEXT", 1, 0],
+  ["session", "INTEGER", 1, 0], ["thread", "INTEGER", 1, 0], ["thread_key", "TEXT", 1, 0], ["created_at", "TEXT", 1, 0],
+];
+
+/**
+ * v189's step: lead_queue gains `origin` (every saved row is a console send: they all predate phone chat) and
+ * companion_chat_origin is made. Idempotent: a column or table already here (a resumed epoch) must be exactly this shape.
+ */
+export function adoptCompanionChatOrigin(db: Database): void {
+  const queue = columnsOf(db, "lead_queue");
+  if (queue.length === 0) throw new Error("the lead queue table lead_queue is missing; refusing to add phone origins");
+  if (!queue.some(([name]) => name === "origin")) db.exec(`ALTER TABLE lead_queue ADD COLUMN ${V189_LEAD_QUEUE_ORIGIN}`);
+  db.exec(V189_SCHEMA);
+}
+
+/** The v189 shapes as a current file holds them: lead_queue.origin as this build declares it, and companion_chat_origin
+ * in exactly this build's shape. Null when they are; else what is wrong, in words. */
+export function companionChatShapeProblem(db: Database): string | null {
+  const origin = columnsOf(db, "lead_queue").find(([name]) => name === "origin");
+  if (origin === undefined) return "the lead queue's phone origin column is missing";
+  if (origin[1] !== "TEXT" || origin[2] !== 1) return "the lead queue's phone origin column has an unknown shape";
+  const declared = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'lead_queue'").get();
+  if (!String(declared?.["sql"] ?? "").includes("CHECK (origin IN ('console', 'phone'))")) return "the lead queue's phone origin column has an unknown shape";
+  for (const table of V189_TABLES) {
+    if (!tableExists(db, table)) return `the phone chat table ${table} is missing`;
+    if (shapeOf(columnsOf(db, table)) !== shapeOf(CHAT_ORIGIN_V189)) return `the phone chat table ${table} has an unknown shape`;
+  }
+  return null;
+}

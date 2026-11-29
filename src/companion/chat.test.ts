@@ -1,0 +1,403 @@
+/**
+ * Lead chat from a paired iPhone (ADR 0006, Slice 1): the send's validation order and limits (F6), its durable receipt
+ * (F5), threads and viewers (F8), whole-record byte bounds (F7), and the queued turn's authority and provenance (F2, F3).
+ */
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { addApprover, approve, machineActing } from "../scope.js";
+import { openStore, type ChatConfig, type Store } from "../store.js";
+import { fileTaskProposal } from "../proposal.js";
+import { PersonalQueue } from "../lead-queue.js";
+import { createPersonalQueueRuntime } from "../lead-queue-runtime.js";
+import { verifyApproverStanding } from "../principal.js";
+import { subscriptionCredentialKey } from "../converse.js";
+import { retireRestoredAuthority } from "../restore-retirement.js";
+import type { LiveTurn } from "../server/render-chat.js";
+import type { ChatEnablement } from "../server/render-chat.js";
+import { boundedRead, CHAT_NOT_APPROVER, CHAT_READ_BYTES, CHAT_WATCH_RECORD_BYTES, chatTurnRecord, createCompanionChat, CompanionChatError } from "./chat.js";
+import { cancelPhoneWork, PHONE_ORIGIN_GONE, PHONE_RESTORED } from "./chat-origin.js";
+import { activatePendingDevice, loadOrCreateCompanionHostKeys, revokePairedDeviceRecord, savePendingDevice } from "./store.js";
+import type { PairedDevicePrincipal } from "./daemon.js";
+
+const T0 = new Date("2026-11-28T12:00:00.000Z");
+const REPO = "/repo/chat";
+const CONFIG: ChatConfig = { provider: "claude-subscription", model: "default", dailyTurns: 50, weeklyCeilingMicrousd: 0, priceInMicrousd: 0, priceOutMicrousd: 0, updatedAt: T0.toISOString(), updatedBy: "alex" };
+const KEY = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+const LEAD = { kind: "lead" } as const;
+
+let store: Store;
+let clockAt = T0.getTime();
+const clock = () => new Date(clockAt);
+const liveTurns = new Map<number, LiveTurn>();
+
+function pairPhone(deviceId: string, account = "alex"): PairedDevicePrincipal {
+  const identity = store.workspaceIdentity();
+  savePendingDevice(store.handle, { deviceId, accountName: account, deviceName: "iPhone", phoneStaticPub: Buffer.alloc(32, 1), deviceRelayPub: Buffer.alloc(32, 2),
+    devicePsk: Buffer.alloc(32, 3), recoveryGeneration: identity.recoveryGeneration, accountGeneration: store.accountOf(account)!.generation, createdAt: clock().toISOString() });
+  expect(activatePendingDevice(store, deviceId, clock())).toBe("activated");
+  return { kind: "paired-device", deviceId, accountName: account, workspaceId: identity.id, recoveryGeneration: identity.recoveryGeneration, requestFromThisComputer: false };
+}
+
+const enablement = (): ChatEnablement => ({ ok: true, billing: "subscription", config: CONFIG as ChatConfig & { provider: "claude-subscription" }, key: null, keySource: null, price: null, credentialKey: subscriptionCredentialKey("claude-subscription") });
+
+function harness(options: { kick?: () => void } = {}) {
+  const queue = new PersonalQueue(store);
+  const chat = createCompanionChat({
+    runtime: {
+      store, clock, managedRepos: () => [REPO], visible: repo => repo === REPO, chatEnablement: enablement,
+      familyOf: task => store.taskFamilyOf(task, [REPO], false),
+    },
+    queue: { queue, kick: options.kick ?? (() => undefined) }, liveTurns, nowMs: () => clockAt, watchPollMs: 60_000,
+  });
+  return { chat, queue };
+}
+
+const counts = () => ({
+  sessions: Number(store.handle.prepare("SELECT count(*) AS n FROM lead_session").get()!["n"]),
+  threads: Number(store.handle.prepare("SELECT count(*) AS n FROM lead_thread").get()!["n"]),
+  messages: Number(store.handle.prepare("SELECT count(*) AS n FROM lead_message").get()!["n"]),
+  queued: Number(store.handle.prepare("SELECT count(*) AS n FROM lead_queue").get()!["n"]),
+  origins: Number(store.handle.prepare("SELECT count(*) AS n FROM companion_chat_origin").get()!["n"]),
+});
+const codeOf = (work: () => unknown): string => {
+  try { work(); return "ok"; } catch (error) { return error instanceof CompanionChatError ? error.code : `threw: ${String(error)}`; }
+};
+const send = (chat: ReturnType<typeof harness>["chat"], phone: PairedDevicePrincipal, text: string, key: string, thread: unknown = LEAD) =>
+  chat.chatSend(phone, { thread, text, idempotencyKey: key }) as { message: number; replayed: boolean; delivery: { state: string } };
+
+beforeEach(() => {
+  store = openStore(":memory:");
+  clockAt = T0.getTime();
+  liveTurns.clear();
+  if (!addApprover(store, "alex", T0).ok) throw new Error("approver");
+  store.setChatConfig({ provider: "claude-subscription", model: "default", dailyTurns: 50, weeklyCeilingMicrousd: 0, priceInMicrousd: 0, priceOutMicrousd: 0 }, "alex", T0);
+  loadOrCreateCompanionHostKeys(store.handle, T0);
+  for (const id of ["t-1", "t-2"]) if (!fileTaskProposal(store, { id, title: `Task ${id}`, repo: REPO, filedVia: "cli" }, T0).ok) throw new Error("task");
+});
+afterEach(() => store.close());
+
+describe("chat.send: the order of checks (F6)", () => {
+  test("each refusal writes no row and starts no session", () => {
+    const { chat } = harness();
+    const phone = pairPhone("dev-a");
+    const before = counts();
+    expect(codeOf(() => send(chat, phone, "   ", KEY(1)))).toBe("empty_message");
+    expect(codeOf(() => send(chat, phone, "x".repeat(2_001), KEY(2)))).toBe("too_long");
+    expect(codeOf(() => send(chat, phone, "use AKIAIOSFODNN7EXAMPLE and wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", KEY(3)))).toBe("secret_in_message");
+    expect(codeOf(() => send(chat, phone, "hi", "not-a-uuid"))).toBe("invalid_params");
+    expect(codeOf(() => send(chat, phone, "hi", KEY(4), { kind: "task", task: "nope" }))).toBe("not_found");
+    expect(codeOf(() => chat.chatSend(phone, { thread: LEAD, text: "hi", idempotencyKey: KEY(5), attachments: [] }))).toBe("invalid_params");
+    expect(counts()).toEqual(before);
+  });
+
+  test("the minute and the hour limits trip independently, per iPhone and per account", () => {
+    const { chat, queue } = harness();
+    const a = pairPhone("dev-a"), b = pairPhone("dev-b");
+    const settle = () => store.handle.prepare("UPDATE lead_queue SET status = 'answered'").run();
+    let n = 0;
+    for (let i = 0; i < 6; i++) expect(send(chat, a, `a${i}`, KEY(++n)).replayed).toBe(false);
+    const before = counts();
+    expect(codeOf(() => send(chat, a, "a6", KEY(++n)))).toBe("rate_limited");
+    expect(counts()).toEqual(before);
+    // The other phone of the same account still has the account's minute: 4 more, then the account limit holds it too.
+    for (let i = 0; i < 4; i++) send(chat, b, `b${i}`, KEY(++n));
+    expect(codeOf(() => send(chat, b, "b4", KEY(++n)))).toBe("rate_limited");
+    settle();
+    // The hour: each minute the minute bucket is full again, but the hour bucket refills only one a minute. Sending as
+    // fast as the minute allows, a send inside a minute's six is refused for the hour, alone.
+    let hourHit = false;
+    for (let minute = 0; minute < 20 && !hourHit; minute++) {
+      clockAt += 60_000;
+      for (let i = 0; i < 6; i++) {
+        let refused: unknown = null;
+        try { send(chat, a, `m${minute}-${i}`, KEY(++n)); } catch (error) { refused = error; }
+        settle();
+        if (refused === null) continue;
+        expect((refused as CompanionChatError).code).toBe("rate_limited");
+        hourHit = (refused as Error).message.includes("this hour");
+        break;
+      }
+    }
+    expect(hourHit).toBe(true);
+    expect(queue.backlog("alex")).toEqual([]);
+  });
+
+  test("the queue's caps are the person's, shared with console sends", () => {
+    const { chat, queue } = harness();
+    const phone = pairPhone("dev-a");
+    const who = verifyApproverStanding(store, "alex", store.accountOf("alex")!.generation, [REPO]);
+    if (!who.ok) throw new Error("standing");
+    // The first phone send starts the conversation and waits; console sends then wait behind it, phone sends fill the rest.
+    send(chat, phone, "first", KEY(1));
+    const session = store.activeLeadSession("alex")!, thread = store.liveLeadThreadFor("alex")!;
+    for (let i = 0; i < 5; i++) {
+      expect(queue.sendOrQueue({ approver: "alex", approverGeneration: who.who.generation, session: session.id, ceilingDigest: who.who.ceilingDigest, thread: thread.id, text: `console ${i}`, requestId: `${i}`.repeat(32).slice(0, 32), context: null }, clock()).kind).toBe("queued");
+    }
+    for (let i = 0; i < 4; i++) send(chat, phone, `phone ${i}`, KEY(10 + i));
+    expect(queue.backlog("alex")).toHaveLength(10);
+    const before = counts();
+    expect(codeOf(() => send(chat, phone, "one too many", KEY(99)))).toBe("queue_full");
+    expect(counts()).toEqual(before);
+    expect(queue.sendOrQueue({ approver: "alex", approverGeneration: who.who.generation, session: session.id, ceilingDigest: who.who.ceilingDigest, thread: thread.id, text: "console late", requestId: "z".repeat(32), context: null }, clock()).kind).toBe("full");
+  });
+});
+
+describe("chat.send: the durable receipt (F5)", () => {
+  test("a throw after the commit but before the answer: the retry returns the same message, and no second one exists", () => {
+    let fail = true;
+    const { chat } = harness({ kick: () => { if (fail) { fail = false; throw new Error("lost the answer"); } } });
+    const phone = pairPhone("dev-a");
+    expect(() => send(chat, phone, "hello", KEY(1))).toThrow("lost the answer");
+    const again = send(chat, phone, "hello", KEY(1));
+    expect(again.replayed).toBe(true);
+    expect(counts()).toMatchObject({ messages: 1, queued: 1, origins: 1 });
+    expect(store.handle.prepare("SELECT message FROM companion_chat_origin").get()!["message"]).toBe(again.message);
+  });
+
+  test("the session rotates between attempts: still the same message, never re-resolved into the new conversation", () => {
+    const { chat } = harness();
+    const phone = pairPhone("dev-a");
+    const first = send(chat, phone, "hello", KEY(1));
+    const session = store.activeLeadSession("alex")!;
+    store.endLeadSession(session.id, "test", clock());
+    const again = send(chat, phone, "hello", KEY(1));
+    expect(again).toMatchObject({ message: first.message, replayed: true, delivery: { state: "not_sent" } });
+    expect(counts()).toMatchObject({ messages: 1, queued: 1, origins: 1 });
+    expect(store.activeLeadSession("alex")).toBeNull();
+  });
+
+  test("the same key with other words or another thread is a conflict, and writes nothing", () => {
+    const { chat } = harness();
+    const phone = pairPhone("dev-a");
+    send(chat, phone, "hello", KEY(1));
+    const before = counts();
+    expect(codeOf(() => send(chat, phone, "hello again", KEY(1)))).toBe("idempotency_key_conflict");
+    expect(codeOf(() => send(chat, phone, "hello", KEY(1), { kind: "task", task: "t-1" }))).toBe("idempotency_key_conflict");
+    expect(counts()).toEqual(before);
+  });
+});
+
+describe("threads and who reads them (F8)", () => {
+  test("a task's thread is its family's own: the one the console's task chat speaks in", () => {
+    const { chat } = harness();
+    const phone = pairPhone("dev-a");
+    const sent = send(chat, phone, "how is it going?", KEY(1), { kind: "task", task: "t-1" });
+    const thread = store.liveLeadThreadFor("alex", { kind: "task", key: "t-1" });
+    expect(thread).not.toBeNull();
+    expect(store.handle.prepare("SELECT thread FROM lead_message WHERE id = ?").get(sent.message)!["thread"]).toBe(thread!.id);
+    expect(store.liveLeadThreadFor("alex")).toBeNull();
+    const read = chat.chatRead(phone, { thread: { kind: "task", task: "t-1" } }) as { key: string; messages: { text: string; key?: string; delivery?: { state: string } }[] };
+    expect(read.key).toBe("task:t-1");
+    expect(read.messages).toEqual([expect.objectContaining({ text: "how is it going?", key: KEY(1), delivery: { state: "saved", detail: null } })]);
+  });
+
+  test("a read never opens a thread or starts a session", () => {
+    const { chat } = harness();
+    const phone = pairPhone("dev-a");
+    const before = counts();
+    expect(chat.chatRead(phone, { thread: LEAD })).toMatchObject({ key: "lead", messages: [], canSend: true });
+    expect(chat.chatRead(phone, { thread: { kind: "task", task: "t-2" } })).toMatchObject({ key: "task:t-2", messages: [] });
+    expect(counts()).toEqual(before);
+  });
+
+  test("a viewer gets no read, no send and no watch: the empty state's words", () => {
+    const { chat } = harness();
+    const phone = pairPhone("dev-a");
+    send(chat, phone, "mine", KEY(1));
+    store.handle.prepare("UPDATE approver SET role = 'viewer' WHERE name = 'alex'").run();
+    expect(() => chat.chatRead(phone, { thread: LEAD })).toThrow(CHAT_NOT_APPROVER);
+    expect(codeOf(() => chat.chatRead(phone, { thread: LEAD }))).toBe("not_approver");
+    expect(codeOf(() => send(chat, phone, "again", KEY(2)))).toBe("not_approver");
+    expect(chat.chatWatchSubscribe(phone, { thread: LEAD }, () => undefined)).toMatchObject({ ok: false, code: "not_approver" });
+  });
+
+  test("a retired iPhone reads nothing", () => {
+    const { chat } = harness();
+    const phone = pairPhone("dev-a");
+    revokePairedDeviceRecord(store.handle, "dev-a", clock(), "removed");
+    expect(codeOf(() => chat.chatRead(phone, { thread: LEAD }))).toBe("standing_revoked");
+  });
+});
+
+describe("byte bounds (F7)", () => {
+  const snapshot = (text: string, labels: string[] = []) => ({ steps: [{ tools: labels, toolCalls: labels.map((label, i) => ({ id: `${i}`, label, state: "running" as const })) }], phase: "writing" as const, status: "Writing…", text, done: false, ok: false });
+
+  test.each([
+    ["long plain text", snapshot("word ".repeat(30_000))],
+    ["text that escapes to six bytes a character", snapshot("\u0001".repeat(20_000))],
+    ["four-byte characters", snapshot("😀".repeat(20_000))],
+    ["huge tool metadata", snapshot("ok", Array.from({ length: 500 }, () => "\u0002".repeat(5_000)))],
+  ])("a watch record with %s fits whole under the frame budget", (_label, shot) => {
+    const record = chatTurnRecord("lead", 1, 7, shot);
+    expect(Buffer.byteLength(JSON.stringify(record), "utf8")).toBeLessThanOrEqual(CHAT_WATCH_RECORD_BYTES);
+    expect(record).toMatchObject({ thread: "lead" });
+  });
+
+  test("a read drops whole oldest messages first, then cuts one message alone, never past 512 KiB with its envelope", () => {
+    const message = (id: number, text: string) => ({ id, role: "assistant" as const, text, createdAt: T0.toISOString(), activity: null, cards: [] });
+    const many = boundedRead({ v: 1 }, Array.from({ length: 40 }, (_, i) => message(i + 1, "y".repeat(30_000))), false) as { earlier: boolean; messages: { id: number }[] };
+    expect(many.earlier).toBe(true);
+    expect(many.messages.at(-1)!.id).toBe(40);
+    expect(many.messages.every((one, i, all) => i === 0 || one.id === all[i - 1]!.id + 1)).toBe(true);
+    expect(Buffer.byteLength(JSON.stringify({ ok: true, result: many }), "utf8")).toBeLessThanOrEqual(CHAT_READ_BYTES);
+    const card = { id: 1, kind: "task", label: "New task", state: "pending", lines: Array.from({ length: 200 }, () => "z".repeat(5_000)), said: null, note: null, task: null };
+    const one = boundedRead({ v: 1 }, [{ ...message(1, "\u0003".repeat(200_000)), cards: [card] }], false) as { messages: { truncated?: boolean; cards: { truncated?: boolean; lines: string[] }[] }[] };
+    expect(one.messages[0]).toMatchObject({ truncated: true, cards: [{ truncated: true, lines: [] }] });
+    expect(Buffer.byteLength(JSON.stringify({ ok: true, result: one }), "utf8")).toBeLessThanOrEqual(CHAT_READ_BYTES);
+    // A card with long lines alone is marked cut (Open on your Mac only), never shown partly as if whole.
+    const cut = boundedRead({ v: 1 }, [{ ...message(1, "fine"), cards: [card] }], false) as { messages: { cards: { truncated?: boolean }[] }[] };
+    expect(cut.messages[0]!.cards[0]!.truncated).toBe(true);
+  });
+});
+
+describe("the watch (F7)", () => {
+  test("a new message in the thread is a `changed`; a retired iPhone ends the watch as denied", async () => {
+    const { chat } = harness();
+    const phone = pairPhone("dev-a");
+    const records: Record<string, unknown>[] = [];
+    let ended: string | undefined | null = null;
+    const watch = chat.chatWatchSubscribe(phone, { thread: LEAD }, record => records.push(JSON.parse(record.toString("utf8"))), reason => { ended = reason; });
+    expect(watch.ok).toBe(true);
+    await Promise.resolve();
+    send(chat, phone, "hello", KEY(1));
+    expect(records).toEqual([expect.objectContaining({ k: "changed", thread: "lead" })]);
+    revokePairedDeviceRecord(store.handle, "dev-a", clock(), "removed");
+    chat.turnStarted(0);
+    expect(ended).toBe("denied");
+    if (watch.ok) watch.unsubscribe();
+  });
+
+  test("a running reply in the thread streams as bounded turn records, then a `changed` when it ends", async () => {
+    const { chat } = harness();
+    const phone = pairPhone("dev-a");
+    send(chat, phone, "hello", KEY(1));
+    const thread = store.liveLeadThreadFor("alex")!;
+    const records: Record<string, unknown>[] = [];
+    const watch = chat.chatWatchSubscribe(phone, { thread: LEAD }, record => records.push(JSON.parse(record.toString("utf8"))));
+    await Promise.resolve();
+    const turn: LiveTurn = { steps: [], done: false, ok: false, listeners: new Set(), turn: 41 };
+    liveTurns.set(thread.id, turn);
+    chat.turnStarted(thread.id);
+    expect(records.at(-1)).toMatchObject({ k: "turn", thread: "lead", turn: 41, done: false });
+    turn.done = true;
+    turn.ok = true;
+    for (const listener of turn.listeners) listener();
+    expect(records.some(one => one["k"] === "turn" && one["done"] === true)).toBe(true);
+    expect(records.every(one => Buffer.byteLength(JSON.stringify(one), "utf8") <= CHAT_WATCH_RECORD_BYTES)).toBe(true);
+    if (watch.ok) watch.unsubscribe();
+  });
+});
+
+describe("the queued phone turn (F2, F3)", () => {
+  type Runner = NonNullable<Parameters<typeof createPersonalQueueRuntime>[0]["subscriptionRunner"]>;
+  const runtimeWith = (subscriptionRunner: Runner, extra: Partial<Parameters<typeof createPersonalQueueRuntime>[0]> = {}) => createPersonalQueueRuntime({
+    store, evidenceRoot: "/nowhere", clock, everyMs: 60_000, admittedReposFor: () => [REPO], contextStands: () => true,
+    provider: () => ({ config: CONFIG, key: null }), names: { project: path => path, modes: {} }, subscriptionRunner, ...extra,
+  });
+  const answer = (text: string, calls: { id: string; name: string; args: Record<string, unknown> }[] = []) =>
+    ({ ok: true as const, answer: { text, calls, tokensIn: 1, tokensOut: 1, reportedCostMicrousd: null } });
+
+  test("it runs as the lead's own work: a machine actor, so an approval attempted inside it is refused", async () => {
+    const { chat, queue } = harness();
+    const phone = pairPhone("dev-a");
+    const sent = send(chat, phone, "approve t-1 for me", KEY(1));
+    const seen: { machine: boolean; approval: unknown }[] = [];
+    const runtime = runtimeWith(async () => {
+      seen.push({ machine: machineActing(), approval: approve(store, "t-1", "alex", clock(), "d".repeat(64), "", {}, undefined, { modeDigest: "m", shown: null }) });
+      return answer("I can't approve that; approve it yourself.");
+    });
+    await runtime.drain();
+    expect(seen).toEqual([{ machine: true, approval: { ok: false, reason: "machine-proof" } }]);
+    expect(queue.get(sent.message)).toMatchObject({ status: "answered", origin: "phone" });
+    expect(machineActing()).toBe(false);
+    await runtime.close();
+  });
+
+  test("it gets no workbench look and no instant actions", async () => {
+    const { chat } = harness();
+    const phone = pairPhone("dev-a");
+    send(chat, phone, "hello", KEY(1));
+    const inputs: Record<string, unknown>[] = [];
+    const runtime = runtimeWith(async () => answer("hi"), { runTurn: (async (input: Record<string, unknown>) => { inputs.push(input); return { ok: false, refused: "channel", message: "stop" }; }) as never });
+    await runtime.drain();
+    expect(inputs).toHaveLength(1);
+    expect(inputs[0]).not.toHaveProperty("view");
+    expect(inputs[0]).not.toHaveProperty("instantLocal");
+    expect(inputs[0]).not.toHaveProperty("directChatStop");
+    await runtime.close();
+  });
+
+  test.each(["record", "cancel"] as const)("the iPhone removed while the model answers (%s): no tool runs and no proposal is kept", async how => {
+    const { chat, queue } = harness();
+    const phone = pairPhone("dev-a");
+    const sent = send(chat, phone, "hold t-1", KEY(1));
+    const runtime = runtimeWith(async () => {
+      if (how === "record") revokePairedDeviceRecord(store.handle, "dev-a", clock(), "removed");
+      else { revokePairedDeviceRecord(store.handle, "dev-a", clock(), "removed"); cancelPhoneWork(store, { deviceId: "dev-a" }, PHONE_ORIGIN_GONE, clock()); }
+      return answer("", [{ id: "c1", name: "propose_hold", args: { task: "t-1", reason: "later" } }]);
+    });
+    await runtime.drain();
+    expect(store.handle.prepare("SELECT count(*) AS n FROM lead_proposal").get()!["n"]).toBe(0);
+    expect(store.activeHolds(store.lookupRef("t-1")!.id, clock())).toEqual([]);
+    expect(queue.get(sent.message)?.status).toBe("failed");
+    await runtime.close();
+  });
+
+  test("the same turn with its iPhone still paired keeps its proposal (the control for the case above)", async () => {
+    const { chat } = harness();
+    const phone = pairPhone("dev-a");
+    send(chat, phone, "hold t-1", KEY(1));
+    let step = 0;
+    const runtime = runtimeWith(async () => (step++ === 0 ? answer("", [{ id: "c1", name: "propose_hold", args: { task: "t-1", reason: "later" } }]) : answer("Drafted a hold.")));
+    await runtime.drain();
+    expect(store.handle.prepare("SELECT state FROM lead_proposal").all().map(row => row["state"])).toEqual(["pending"]);
+    await runtime.close();
+  });
+
+  test("removed while the Mac was down: after a restart the message never runs", async () => {
+    const { chat, queue } = harness();
+    const phone = pairPhone("dev-a");
+    const sent = send(chat, phone, "hello", KEY(1));
+    revokePairedDeviceRecord(store.handle, "dev-a", clock(), "removed");
+    let called = 0;
+    const runtime = runtimeWith(async () => { called++; return answer("hi"); });
+    await runtime.drain();
+    expect(called).toBe(0);
+    expect(queue.get(sent.message)).toMatchObject({ status: "cancelled", error: PHONE_ORIGIN_GONE, text: "" });
+    await runtime.close();
+  });
+
+  test("a phone row with no origin fails closed: never run as console work", async () => {
+    const { chat, queue } = harness();
+    const phone = pairPhone("dev-a");
+    const sent = send(chat, phone, "hello", KEY(1));
+    store.handle.prepare("DELETE FROM companion_chat_origin").run();
+    let called = 0;
+    const runtime = runtimeWith(async () => { called++; return answer("hi"); });
+    await runtime.drain();
+    expect(called).toBe(0);
+    expect(queue.get(sent.message)?.status).toBe("cancelled");
+    await runtime.close();
+  });
+
+  test("a password change (a new credential generation) ends the phone's waiting messages", async () => {
+    const { chat, queue } = harness();
+    const phone = pairPhone("dev-a");
+    const sent = send(chat, phone, "hello", KEY(1));
+    store.handle.prepare("UPDATE approver SET generation = generation + 1 WHERE name = 'alex'").run();
+    const runtime = runtimeWith(async () => answer("hi"));
+    await runtime.drain();
+    expect(queue.get(sent.message)?.status).not.toBe("answered");
+    expect(["cancelled", "failed"]).toContain(queue.get(sent.message)?.status);
+    await runtime.close();
+  });
+
+  test("a restore ends phone work before it wipes the provenance, and the postcondition holds", () => {
+    const { chat, queue } = harness();
+    const phone = pairPhone("dev-a");
+    const sent = send(chat, phone, "hello", KEY(1));
+    store.transact(() => { retireRestoredAuthority(store, { now: clock(), actor: "test" }); });
+    expect(queue.get(sent.message)).toMatchObject({ status: "cancelled", error: PHONE_RESTORED });
+    expect(store.handle.prepare("SELECT count(*) AS n FROM lead_queue WHERE origin = 'phone' AND status IN ('queued','running')").get()!["n"]).toBe(0);
+    expect(store.handle.prepare("SELECT count(*) AS n FROM companion_chat_origin").get()!["n"]).toBe(0);
+  });
+});

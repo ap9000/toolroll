@@ -51,6 +51,8 @@ import {
 } from "./framing.js";
 import { decodeRelayEnvelope, encodeRelayEnvelope, RelayOp, signRelayToken } from "./relay-auth.js";
 import type { CompanionActionHandlers } from "./actions.js";
+import { cancelPhoneWork, PHONE_ORIGIN_GONE } from "./chat-origin.js";
+import type { CompanionChatHandlers } from "./chat.js";
 import {
   activatePendingDevice,
   deletePendingDevice,
@@ -143,6 +145,17 @@ export const PAIRED_DEVICE_GATE2_ROUTES = new Set<string>([
   "task.land",
   "task.ship",
 ]);
+
+/** Lead chat from a paired iPhone (ADR 0006): approvers only (the handlers refuse anyone else), on only when the console
+ * wires chat handlers. Read, send (always queued, as the lead's own work) and watch; no card is confirmed here. */
+export const PAIRED_DEVICE_CHAT_ROUTES = new Set<string>([
+  "chat.read",
+  "chat.send",
+  "chat.watch.subscribe",
+]);
+
+/** What device.hello says this Mac serves beyond protocol 1 (the phone hides what isn't listed). */
+export const CHAT_FEATURE = "chat.v1";
 
 export interface CompanionReadHandlers {
   deviceHello: (principal: PairedDevicePrincipal) => Promise<unknown> | unknown;
@@ -368,6 +381,8 @@ export interface CompanionDaemonOptions {
   handlers: CompanionReadHandlers;
   /** Gate 2 passkey registration & high-trust approval handlers (ADR 0005). */
   actions?: CompanionActionHandlers;
+  /** Lead chat (ADR 0006): PAIRED_DEVICE_CHAT_ROUTES answer only when these are given. */
+  chat?: CompanionChatHandlers;
   /** The single relay link of a one-relay setup (tests, the reference relay). Links are otherwise passed per call. */
   sendToRelay?: (envelope: Buffer) => void;
   /** A pairing was confirmed and its PENDING row saved: every connected hosted relay must admit the phone before it is
@@ -393,6 +408,7 @@ export class CompanionDaemonEngine {
   private readonly store: Store;
   private readonly handlers: CompanionReadHandlers;
   readonly actions: CompanionActionHandlers | null;
+  private readonly chat: CompanionChatHandlers | null;
   private readonly defaultLink: PeerLink | null;
   private readonly onDeviceRegistered: ((deviceId: string, deviceRelayPubB64: string) => Promise<void> | void) | undefined;
   private readonly onDeviceRevoked: ((deviceId: string) => Promise<void> | void) | undefined;
@@ -414,6 +430,7 @@ export class CompanionDaemonEngine {
     this.store = opts.store;
     this.handlers = opts.handlers;
     this.actions = opts.actions ?? null;
+    this.chat = opts.chat ?? null;
     this.defaultLink = opts.sendToRelay === undefined ? null : relayEnvelopeLink("relay", opts.sendToRelay);
     this.onDeviceRegistered = opts.onDeviceRegistered;
     this.onDeviceRevoked = opts.onDeviceRevoked;
@@ -659,6 +676,8 @@ export class CompanionDaemonEngine {
    * the relays are told in the background. False when it wasn't live. */
   revokeDevice(deviceId: string, reason: RetiredReason = "removed"): boolean {
     const revoked = revokePairedDeviceRecord(this.store.handle, deviceId, new Date(this.nowMs()), reason);
+    // Its lead messages end with it (ADR 0006): waiting ones are cancelled, a running turn fails before its next step.
+    if (revoked) cancelPhoneWork(this.store, { deviceId }, PHONE_ORIGIN_GONE, new Date(this.nowMs()));
     for (const peer of [...this.peers.values()]) {
       if (peer.role === "device" && peer.peerId === deviceId) {
         if (peer.state === "authenticated" || peer.state === "awaiting_hello") this.refuseLive(peer, standingCodeOf(reason));
@@ -1234,7 +1253,8 @@ export class CompanionDaemonEngine {
 
     const isGate1 = PAIRED_DEVICE_GATE1_ROUTES.has(method);
     const isGate2 = this.actions !== null && PAIRED_DEVICE_GATE2_ROUTES.has(method);
-    if (!isGate1 && !isGate2) {
+    const isChat = this.chat !== null && PAIRED_DEVICE_CHAT_ROUTES.has(method);
+    if (!isGate1 && !isGate2 && !isChat) {
       this.sendRpcError(peer, frame.streamId, "route_not_allowed", `Method '${method}' is not on the paired-device allowlist`);
       return;
     }
@@ -1252,8 +1272,11 @@ export class CompanionDaemonEngine {
         this.revokeDevice(principal.deviceId, "removed");
         return;
       }
-      if (method === "run.watch.subscribe") {
-        if (this.handlers.runWatchSubscribe === undefined) {
+      // The watches (a run's live window, a lead conversation): one shared road — the two-watch cap, the phone's budget,
+      // access re-proved before anything queued goes out, `denied` on lost standing.
+      if (method === "run.watch.subscribe" || method === "chat.watch.subscribe") {
+        const subscribe = method === "run.watch.subscribe" ? this.handlers.runWatchSubscribe : this.chat?.chatWatchSubscribe;
+        if (subscribe === undefined) {
           this.sendRpcError(peer, streamId, "unsupported", "Live watch not configured");
           return;
         }
@@ -1268,7 +1291,7 @@ export class CompanionDaemonEngine {
         // Admitted before the handler runs, so records it emits (or an end) inside the call are delivered (L6).
         peer.watchStreams.set(streamId, watchEntry);
         let unsubscribed = false;
-        const sub = this.handlers.runWatchSubscribe(principal, params, record => {
+        const sub = subscribe(principal, params, record => {
           if (peer.watchStreams.get(streamId) !== watchEntry) return; // stopped watching
           buffer.push(record);
           this.pumpWatchStream(peer, streamId, watchEntry);
@@ -1297,7 +1320,7 @@ export class CompanionDaemonEngine {
           // console's address for Handoff.
           const paths = this.pathsOf();
           result = hello !== null && typeof hello === "object"
-            ? { ...hello, consoleUrl: this.consoleUrl(), ...(pathsAllowed(paths) ? { paths } : {}) }
+            ? { ...hello, consoleUrl: this.consoleUrl(), features: this.chat === null ? [] : [CHAT_FEATURE], ...(pathsAllowed(paths) ? { paths } : {}) }
             : hello;
           break;
         }
@@ -1345,6 +1368,12 @@ export class CompanionDaemonEngine {
           break;
         case "task.ship":
           result = await this.actions!.taskShip(principal, params);
+          break;
+        case "chat.read":
+          result = await this.chat!.chatRead(principal, params);
+          break;
+        case "chat.send":
+          result = await this.chat!.chatSend(principal, params);
           break;
         default:
           this.sendRpcError(peer, streamId, "route_not_allowed", "Not allowed");

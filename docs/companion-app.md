@@ -1,9 +1,29 @@
 # The Toolroll iPhone app
 
 The Toolroll iPhone app keeps an eye on your Toolroll from your pocket. It shows what needs you, lets you read plans,
-steps and changes (diffs included), and lets you watch agents work live. It is read-only on purpose: approving a plan,
-accepting a result and every other decision still happen on your Mac. When a screen asks for a decision, Handoff
-offers that exact page in Toolroll on your Mac.
+steps and changes (diffs included), lets you watch agents work live, and lets you talk to your lead. Decisions stay
+deliberate: talking to the lead never approves anything, and when a screen asks for a decision the phone can't make,
+Handoff offers that exact page in Toolroll on your Mac.
+
+## Talking to the lead
+
+The **Lead** tab is your lead conversation, the same one Chat shows on your Mac. Pick the conversation from the title
+at the top: the lead's own, or a task's (**Ask Lead** on a task opens that task's). Type, tap Send, and watch the reply
+being written. Messages you send from the phone wait in the same queue as the ones you send from your Mac, so
+nothing gets ahead of anything else.
+
+- **Approvers only.** A viewer sees that the lead talks with approvers.
+- **Text only for now.** You can't attach photos or files yet. Cards the lead suggests show what they would do, with
+  **Open task** and **Open on your Mac**. Confirm them on your Mac.
+- **Nothing sends by itself.** If your Mac can't be reached, what you type stays as a draft until you tap Send. A send
+  that may not have arrived is retried safely: your Mac never takes the same message twice.
+- **Limits.** Up to 2,000 characters a message. Anything that looks like a password or key is refused and not saved.
+  A phone can send 6 messages a minute and 60 an hour.
+- **Membership chat.** The phone talks to the lead through your Claude or Codex membership. If chat on your Mac uses
+  an API key, chat from the phone stays off, so it can't spend your API budget.
+
+The lead treats messages from the phone as its own work. It can draft suggestions, but it can't approve, accept, land,
+ship or resume anything for you. Removing the phone in Settings → Phone stops anything it sent that hasn't run yet.
 
 Notifications aren't built yet. Open the app to check what needs you.
 

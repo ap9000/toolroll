@@ -1,0 +1,94 @@
+# Lead Chat from Paired Devices
+
+An approver can talk to their lead from the Toolroll iPhone app: read the central conversation or a task's own thread,
+send a message, and watch the reply being written. The phone is another way into the same conversation the console
+shows, not a second chat system: the same threads, the same personal queue, the same projected replies and cards.
+
+A message from a paired iPhone is **the lead's own work, never a person's act**. It cannot approve, accept, land, ship,
+resume or confirm anything. Those acts stay on the passkey verbs of [ADR 0005](0005-passkey-phone-approvals.md) and on
+the Mac.
+
+## Decision
+
+1. **Approvers only.** `chat.read`, `chat.send` and `chat.watch.subscribe` (`src/companion/daemon.ts`,
+   `PAIRED_DEVICE_CHAT_ROUTES`) answer only when the console wires chat handlers (`src/companion/chat.ts`). They answer
+   only to a device that still stands, for an account that is an approver over the projects the console admits for it.
+   A viewer gets `not_approver` and the app shows "The lead talks with approvers. Ask an approver to change your role."
+   Nobody's conversation is readable without that standing. `device.hello` lists `features: ["chat.v1"]`, and the
+   protocol stays at version 1.
+2. **Threads are the console's own.** The phone names either the central conversation or a task. A task resolves to its
+   family and is checked visible to the account. The thread key is the family's root (`task-views.ts` `taskChatFocus`,
+   `lead-doors.ts` `recordInTaskChat`). A read never opens a thread or starts a session; the first send does, through
+   `resolveChannelLead(…, scope)`, under the same membership terms a paired chat app uses. Direct-API chat stays on the
+   Mac.
+3. **Every send waits in the person's queue** (`PersonalQueue.queueFromPhone`). The queue runtime runs it under
+   `withActor({ account, lead: true })`, so every model step and every tool runs as the lead (`scope.ts`
+   `machineActing`), and the approval doors refuse it. It gets no workbench look, no instant actions and no Direct Chat
+   hooks. The queue's caps (10 messages, 20,000 characters) are the person's, shared with console sends.
+4. **Durable provenance, re-proved at every step (schema v189).** The message, its `lead_queue` row with
+   `origin = 'phone'`, its `companion_chat_origin` row and a ledger line ("phone chat message", never the words) are
+   written in one transaction. The origin row records the device, account, credential generation, workspace, recovery
+   generation, idempotency key, request hash, session and thread. Before admission, before every model dispatch, after
+   every wait and before every tool, the queue checks `phoneOriginStands`: the device is paired, activated and not
+   retired, under the same account and generation, in the same workspace and recovery generation. A phone row with no
+   origin row fails closed and is never run as console work.
+   - Removing the device (`revokeDevice`, Settings → Phone with the service off) cancels its waiting messages and fails
+     its running turn now. Every queue pass also ends phone work whose origin no longer stands, which covers password
+     changes, access changes and swept tombstones.
+   - A restore ends phone work before it wipes the origins (`restore-retirement.ts` step 9a). Its postcondition checks
+     that no phone row is waiting or running.
+5. **The receipt is the origin row (F5).** `chat.send` does not use `device_idempotency`, which expires after 24 hours.
+   A replay with the same device, key and canonical request hash (thread kind, family root, words, attachments and
+   context) returns the original message for as long as the row lives, even after the session has changed. The same key
+   with a different hash is `idempotency_key_conflict`. The phone retries an ambiguous send with the same key for at
+   most 24 hours. A new key only ever comes from a new tap.
+6. **Fixed validation order (F6).** The checks run in this order:
+   1. parameters;
+   2. the text is 1 to 2,000 characters after trimming, and `scanForSecrets` finds nothing;
+   3. who is asking and which thread (no side effects);
+   4. the receipt;
+   5. the limits on new sends: per iPhone 6 a minute and 60 an hour, per account 10 a minute and 120 an hour, each its
+      own token bucket;
+   6. the conversation (this may start a session);
+   7. the queue transaction.
+
+   No refusal writes a row or starts a session.
+7. **Bounded by bytes, whole (F7).** Every watch record is capped field by field and collection by collection: at most
+   8 steps of 12 tools, labels of 120 characters, a 40,000-character text cut further until the record fits. The whole
+   record, the RPC envelope included, is ≤ 56,000 bytes, under the 60,000-byte frame. A record that still can't fit is
+   sent as `{k:"changed"}`. `chat.read` drops whole oldest messages (setting `earlier`) until the response, envelope
+   included, is ≤ 512 KiB. A single message still too big has its text cut and its cards emptied and marked cut. A cut
+   card offers only "Open on your Mac", so terms are never shown in part beside an action. The chat watch goes through
+   the same two-watch promotion as the run watch.
+8. **Cards are read-only in Slice 1.** They show their terms, with "Open task" and "Open on your Mac". The door rules
+   for a later phone confirmation already apply (`lead-doors.ts`):
+   - the person inference never counts a phone (`doorPerson`);
+   - `phoneConfirmable` is a positive allowlist (never resume, unhold, scope, agents or approvals);
+   - a phone call carrying `person`, `typedStart`, or `confirm` (except on a reversible answer) is refused;
+   - `executeSharedAction` refuses approvals, challenge acts (`result_accept`), credential acts and anything needing
+     review from a phone.
+
+   Until Slice 3, `PHONE_CARDS_LIVE` is off and every phone confirmation waits for the Mac.
+9. **Drafts need a tap.** Offline, the app keeps what was typed as a draft and never sends it without the person
+   tapping Send (threat model invariant 8, unchanged).
+
+## Considered Options
+
+- **Run phone messages straight away when the lead is free, as the console does.** The console's direct turn carries
+  the browser's local look and instant actions. A separate phone path would have to strip each of them and keep
+  stripping new ones as they're added. Always queueing gives one road with one set of rules, at the cost of one queue
+  pass of latency.
+- **Use `device_idempotency` for sends.** Its 24-hour, 1,000-row horizon is right for passkey verbs. A chat receipt must
+  outlive a session rotation and an expiry, or a late retry becomes a second message.
+- **Let viewers read the central conversation.** `/engine/chat` gives non-approvers nothing today. Changing that is a
+  product decision, not phone parity.
+
+## Consequences
+
+- A lost or handed-over unlocked phone can add messages to its person's queue until it is removed. It cannot act: every
+  card waits for the Mac, and the lead's turn runs as the lead.
+- Removing a phone, changing a password or restoring a backup ends its waiting and running messages before their next
+  step.
+- Slice 2 (attachments) and Slice 3 (cards) build on these rules. Slice 3 needs a migration that lets the stop and
+  decision records name the phone, the paired-device seat check for solo installs (in the shared door and in
+  `applyChatTaskAction`), and typed card bindings for any passkey-backed card.
