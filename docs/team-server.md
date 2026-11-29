@@ -113,6 +113,8 @@ last copy, and only when something changed copies the database online and checks
 (those copies end in `.quick.db`). At least once a day, and on the first look after the service starts, it copies
 whatever it finds; the daily copy gets SQLite's full integrity check (it also checks unique constraints and that
 every index matches its table) and a plain `.db` name. Heartbeats and the copy's own record don't count as changes.
+A change made outside Toolroll (a script, or the database edited by hand) is usually seen, but may wait for the
+daily copy.
 It keeps the newest 24 plus the newest of each of the last seven days. The
 folder must be a plain folder you own that only you can write to, reached through no link, outside every project and
 build checkout. A deploy uses the latest copy instead of making a new one only when it is no older than the schedule,

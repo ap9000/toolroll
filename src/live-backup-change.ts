@@ -9,18 +9,20 @@
  * - the exact rows of every table the workspace revision never moves for (EXACT: its omitted tables, and a chat
  *   worker's poll cursor) less their liveness columns — delivery receipts, chat message refs, cursors, the revision
  *   itself;
- * - for every other table and index, its b-tree's shape from dbstat (pages, cells, payload and free bytes): every row
- *   added or removed and every value whose length changed, whoever wrote it — the net for raw writers that bypass the
- *   Store's revision.
+ * - for every other table: its row count, its highest rowid and, per column, the total length of its values (less
+ *   liveness columns, LIVENESS_COLUMNS); and for every table and index, its b-tree's shape from dbstat (pages, cells,
+ *   payload and free bytes). This is the net for writers that bypass the Store's revision tracking: a row added or
+ *   removed, a new rowid, or any value whose length changed in any column is seen.
  *
  * Left out on purpose (LIVE_ONLY): bookkeeping that is never restore content — the continuous copy's own record,
  * service heartbeats, latency timelines, who is watching an agent, and the derived run-efficiency cache. So the copy's
- * own writes never call for another copy. Heartbeat columns rewritten in place keep their length, so their b-trees'
- * shapes stay put.
+ * own writes never call for another copy.
  *
- * Honest limit: a raw writer (no Store, so no revision) that rewrites a value in place with one of the same length
- * changes no shape. The daily copy with the full integrity check (LIVE_FULL_CHECK_EVERY_MS) is made whatever the
- * marker says, so such a change is in a copy within a day.
+ * Honest limit: every write through the Store moves the workspace revision, which the marker reads exactly. A change
+ * by a writer that bypasses the Store's revision tracking (a raw connection, a script, sqlite3 by hand) is seen only
+ * when it changes a count, a rowid, a column's total length or a b-tree's shape; one that doesn't (a value rewritten
+ * with another of the same length, or rows swapped for others of the same lengths under the same rowids) may wait for
+ * the daily copy, which is made with the full integrity check whatever the marker says (LIVE_FULL_CHECK_EVERY_MS).
  *
  * Checks: each copy passes SQLite's quick_check; the first copy of each day (and the first after the full check is a
  * day old) passes the full integrity_check instead, which also checks UNIQUE constraints and that every index matches
@@ -47,6 +49,14 @@ export function liveCheckOf(file: string): LiveCheck {
 /** Tables whose every write is bookkeeping, never restore content: left out of the marker whole. */
 export const LIVE_ONLY_TABLES: readonly string[] = Object.freeze(["live_backup", "service_lifecycle", "latency_timeline", "agent_view", "run_efficiency"]);
 
+/** Columns rewritten in place as liveness (heartbeats, lease expiries, watch ticks, sign-in times): left out of the
+ * per-column lengths, so a beat never calls for a copy. The same columns workspace-revision.ts calls quiet and the
+ * deploy's comparison calls liveness (scripts/deploy-phases.mjs LIVENESS_ROWS). */
+export const LIVENESS_COLUMNS: Readonly<Record<string, readonly string[]>> = Object.freeze({
+  runner: ["heartbeat_at"], claim: ["heartbeat_at", "expires_at"], watch_lease: ["heartbeat_at", "expires_at"], watch_episode: ["ticks"],
+  provider_readiness: ["observed_at"], web_session: ["last_seen"], backup_lease: ["holder", "held_until"],
+});
+
 /** Tables the workspace revision never moves for, read row for row, less their liveness columns. sqlite_sequence
  * leaves out the LIVE_ONLY tables' counters. */
 export const EXACT_TABLES: Readonly<Record<string, readonly string[]>> = Object.freeze({
@@ -62,6 +72,7 @@ export const MARKER_SOURCE = `
 function backupMarker(db, crypto) {
   const LIVE_ONLY = new Set(${JSON.stringify(LIVE_ONLY_TABLES)});
   const EXACT = ${JSON.stringify(EXACT_TABLES)};
+  const LIVENESS = ${JSON.stringify(LIVENESS_COLUMNS)};
   const quote = name => '"' + String(name).replaceAll('"', '""') + '"';
   const plain = (key, value) => typeof value === "bigint" ? String(value) : value instanceof Uint8Array ? Buffer.from(value).toString("base64") : value;
   const hash = crypto.createHash("sha256");
@@ -72,7 +83,7 @@ function backupMarker(db, crypto) {
     // same on the copy as on the database it copied.
     put("user_version", db.prepare("PRAGMA user_version").get().user_version);
     for (const one of db.prepare("SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY type, name").all()) put("schema", one.type, one.name, one.tbl_name, one.sql);
-    const objects = db.prepare("SELECT type, name, tbl_name FROM sqlite_master WHERE type IN ('table', 'index') ORDER BY name").all();
+    const objects = db.prepare("SELECT type, name, tbl_name, sql FROM sqlite_master WHERE type IN ('table', 'index') ORDER BY name").all();
     const owner = new Map(objects.map(one => [one.name, one.tbl_name]));
     const tables = new Set(objects.filter(one => one.type === "table").map(one => one.name));
     for (const table of Object.keys(EXACT).sort()) {
@@ -85,6 +96,18 @@ function backupMarker(db, crypto) {
         if (table === "sqlite_sequence" && LIVE_ONLY.has(Array.isArray(row) ? row[0] : row.name)) continue;
         put(row);
       }
+    }
+    // Every other real table: rows, highest rowid, and each column's total length (liveness columns aside).
+    for (const one of objects) {
+      if (one.type !== "table" || one.name.startsWith("sqlite_") || LIVE_ONLY.has(one.name) || Object.hasOwn(EXACT, one.name)) continue;
+      if (/^CREATE\\s+VIRTUAL\\b/i.test(one.sql ?? "")) continue; // its shadow tables are real tables, read here
+      const skip = LIVENESS[one.name] ?? [];
+      const columns = db.prepare("PRAGMA table_info(" + quote(one.name) + ")").all().map(row => row.name).filter(column => !skip.includes(column));
+      const rowid = !/WITHOUT\\s+ROWID/i.test(one.sql ?? "");
+      const parts = ["count(*)", rowid ? "max(rowid)" : "NULL", ...columns.map(column => "total(length(" + quote(column) + "))")];
+      const totals = db.prepare("SELECT " + parts.join(", ") + " FROM " + quote(one.name));
+      totals.setReturnArrays?.(true);
+      put("table", one.name, columns, totals.get());
     }
     for (const tree of db.prepare("SELECT name, pageno, ncell, payload, unused FROM dbstat WHERE aggregate = TRUE ORDER BY name").all()) {
       const table = owner.get(tree.name) ?? tree.name;

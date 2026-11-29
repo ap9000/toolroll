@@ -201,6 +201,20 @@ test("a loop copies only when something changed: heartbeats and its own record a
   try { ddl.exec("PRAGMA busy_timeout = 5000; CREATE TABLE so_test_extra (id INTEGER PRIMARY KEY)"); } finally { ddl.close(); }
   expect(await pass()).toMatchObject({ ok: true, check: "quick" });
   expect(await pass()).toMatchObject({ ok: true, unchanged: true });
+  // Codex review: raw writes the b-tree shape alone missed. A length-shifting rewrite (one value a byte longer, another
+  // a byte shorter, same row) and a delete + insert under a new rowid are now seen through each column's total length
+  // and the highest rowid.
+  const rawly = (sql: string) => { const db = new DatabaseSync(file); try { db.exec("PRAGMA busy_timeout = 5000"); db.exec(sql); } finally { db.close(); } };
+  rawly("CREATE TABLE so_test_raw (id INTEGER PRIMARY KEY, title TEXT, body TEXT); INSERT INTO so_test_raw VALUES (1, 'a', 'bbbb'), (2, 'cc', 'dd')");
+  expect(await pass()).toMatchObject({ ok: true, check: "quick" });
+  rawly("UPDATE so_test_raw SET title = 'aa', body = 'bbb' WHERE id = 1");
+  expect(await pass()).toMatchObject({ ok: true, check: "quick" });
+  rawly("DELETE FROM so_test_raw WHERE id = 1; INSERT INTO so_test_raw VALUES (3, 'aa', 'bbb')");
+  expect(await pass()).toMatchObject({ ok: true, check: "quick" });
+  // The stated limit: a raw rewrite to a value of the same length, in place, changes none of these. It waits for the
+  // daily copy (the next test shows that copy is made whatever the marker says).
+  rawly("UPDATE so_test_raw SET title = 'zz' WHERE id = 3");
+  expect(await pass()).toMatchObject({ ok: true, unchanged: true });
 });
 
 test("a restart starts conservative, the full check runs at least daily whatever the marker, and a missing copy is never taken as covering", async () => {

@@ -38,7 +38,7 @@ function liveLine(view: BackupView): Html | string {
   // live-backup-change.ts: a copy named *.quick.db passed SQLite's quick check; any other, the full integrity check.
   const check = live.state.latest.file.endsWith(".quick.db") ? "quick check" : "full integrity check";
   const every = live.state.settings.everyMinutes === 1 ? "minute" : `${live.state.settings.everyMinutes} minutes`;
-  return html`<p class="k-note" data-live-copy>Latest continuous copy ${when(live.state.latest.madeAt)} (${check}). Toolroll looks for changes every ${every} and copies only when something changed; at least once a day it copies anyway and runs the full integrity check.</p>`;
+  return html`<p class="k-note" data-live-copy>Latest continuous copy ${when(live.state.latest.madeAt)} (${check}). Toolroll looks for changes every ${every} and copies only when something changed; at least once a day it copies anyway and runs the full integrity check. A change made outside Toolroll (a script, or the database edited by hand) may wait for that daily copy.</p>`;
 }
 
 /** The last backup as one record: what happened, the next one, and Back up now. */
