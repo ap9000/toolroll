@@ -42,14 +42,14 @@ describe("the iPhone app's cards", () => {
     for (const op of CHALLENGE_ACTIONS) expect(phoneSharedActionAllowed(action(op) as never), op).toBe(false);
   });
 
-  test("a phone's call carrying a person's flags is refused outright, and until the cards ship every card waits for the Mac", () => {
+  test("a phone's call carrying a person's flags is refused outright, while allowlisted reversible cards are now live (Slice 3)", () => {
     const refusal = (kind: Parameters<typeof phoneDoorRefusal>[0], payload: Record<string, unknown>, options: Pick<DoorOptions, "person" | "typedStart" | "confirm"> = {}) => phoneDoorRefusal(kind, payload, options);
-    expect(refusal("task_action", { operation: "stop" })).toBe(PHONE_CARDS_LATER);
+    expect(refusal("task_action", { operation: "stop" })).toBeNull();
     expect(refusal("task_action", { operation: "stop" }, { person: true })).toBe(PHONE_NOT_CONFIRMABLE);
     expect(refusal("task_action", { operation: "stop" }, { person: false })).toBe(PHONE_NOT_CONFIRMABLE);
     expect(refusal("task_action", { operation: "stop" }, { confirm: true })).toBe(PHONE_NOT_CONFIRMABLE);
     expect(refusal("action", action("task_start"), { typedStart: { provider: "telegram", event: "e" } })).toBe(PHONE_NOT_CONFIRMABLE);
-    expect(refusal("answer", { reversible: true }, { confirm: true })).toBe(PHONE_CARDS_LATER);
+    expect(refusal("answer", { reversible: true }, { confirm: true })).toBeNull();
     expect(refusal("answer", { reversible: false }, { confirm: true })).toBe(PHONE_NOT_CONFIRMABLE);
     expect(refusal("task_action", { operation: "resume" })).toBe(PHONE_NOT_CONFIRMABLE);
     expect(refusal("unhold", { task: "a" })).toBe(PHONE_NOT_CONFIRMABLE);

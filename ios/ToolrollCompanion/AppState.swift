@@ -825,6 +825,16 @@ final class CompanionAppState {
         try await fetch(read)
     }
 
+    /// Whether this Mac supports Wave 2 task controls (`decision.answer`, `task.unhold`, `task.requeue`, `task.plan`, `task.steer`, `task.stop`).
+    var supportsWorkV2: Bool {
+        isDemoMode || isDebugFrozen || macFeatures?.contains(WorkFeature.v2Flag) == true
+    }
+
+    /// Whether this Mac supports confirming/dismissing allowlisted Lead chat cards (`chat.cards.v1`).
+    var supportsChatCards: Bool {
+        isDemoMode || isDebugFrozen || macFeatures?.contains(ChatLimits.cardsFeature) == true
+    }
+
     private func noteSuccess() {
         guard !isDemoMode, !isDebugFrozen else { return }
         lastUpdated = Date()
@@ -1149,6 +1159,85 @@ final class CompanionAppState {
             case .failed:
                 setNotice(.init(kind: .failed, text: failure.message), for: task)
             }
+            return false
+        }
+    }
+
+    // MARK: Wave 2 Task Controls (Answer, Unhold, Retry, Plan again, Steer, Stop)
+
+    @discardableResult
+    func answerDecision(taskId: String, decisionId: Int, choice: String, label: String?, note: String?, confirm: Bool) async -> Bool {
+        await runWorkControl(task: taskId, confirmMessage: label.map { "Answered: \($0)" } ?? "Answer sent.") { source in
+            let req = DecisionAnswerRequest(
+                decision: decisionId,
+                choice: choice,
+                note: note?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? note?.trimmingCharacters(in: .whitespacesAndNewlines) : nil,
+                confirm: confirm ? true : nil,
+                idempotencyKey: UUID().uuidString.lowercased()
+            )
+            _ = try await source.answerDecision(req)
+        }
+    }
+
+    @discardableResult
+    func unholdTask(taskId: String, holdId: Int?) async -> Bool {
+        await runWorkControl(task: taskId, confirmMessage: "Hold released. Back in queue.") { source in
+            _ = try await source.unholdTask(TaskUnholdRequest(task: taskId, hold: holdId, idempotencyKey: UUID().uuidString.lowercased()))
+        }
+    }
+
+    @discardableResult
+    func requeueTask(taskId: String, run: Int?, digest: String?, note: String?) async -> Bool {
+        let trimmed = note?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let clean = (trimmed?.isEmpty == false) ? trimmed : nil
+        return await runWorkControl(task: taskId, confirmMessage: clean == nil ? "Retrying build." : "Retrying build with your note.") { source in
+            _ = try await source.requeueTask(TaskRequeueRequest(task: taskId, run: run, digest: digest, note: clean, idempotencyKey: UUID().uuidString.lowercased()))
+        }
+    }
+
+    @discardableResult
+    func planTaskAgain(taskId: String, incident: Int) async -> Bool {
+        await runWorkControl(task: taskId, confirmMessage: "Planning again.") { source in
+            _ = try await source.planTaskAgain(TaskPlanAgainRequest(task: taskId, incident: incident, idempotencyKey: UUID().uuidString.lowercased()))
+        }
+    }
+
+    func steerTask(taskId: String, run: Int?, note: String) async throws -> TaskSteerResult {
+        guard canRunActions else { throw OfflineError() }
+        let source: any CompanionDataSource = isDemoMode || isDebugFrozen ? demoSource : liveSource
+        let res = try await source.steerTask(TaskSteerRequest(task: taskId, run: run, note: note, idempotencyKey: UUID().uuidString.lowercased()))
+        if !isDemoMode && !isDebugFrozen { await loadTask(taskId, quiet: true) }
+        return res
+    }
+
+    func stopTask(taskId: String, run: Int) async throws -> TaskStopResult {
+        guard canRunActions else { throw OfflineError() }
+        let source: any CompanionDataSource = isDemoMode || isDebugFrozen ? demoSource : liveSource
+        let res = try await source.stopTask(TaskStopRequest(task: taskId, run: run, idempotencyKey: UUID().uuidString.lowercased()))
+        if !isDemoMode && !isDebugFrozen { await refreshAfterAction(taskId) }
+        return res
+    }
+
+    private func runWorkControl(task: String, confirmMessage: String, work: (any CompanionDataSource) async throws -> Void) async -> Bool {
+        guard !actionInFlight else { return false }
+        setNotice(nil, for: task)
+        guard canRunActions else {
+            setNotice(.init(kind: .failed, text: "Your Mac is offline. Nothing is queued."), for: task)
+            return false
+        }
+        actionInFlight = true
+        defer { actionInFlight = false }
+        let demo = isDemoMode || isDebugFrozen
+        let source: any CompanionDataSource = demo ? demoSource : liveSource
+        do {
+            try await work(source)
+            if demo { demoDoneTasks.insert(task) }
+            setNotice(.init(kind: .confirmed, text: confirmMessage, at: Date()), for: task, clearAfter: .seconds(8))
+            if !demo { await refreshAfterAction(task) }
+            return true
+        } catch {
+            if !demo { await refreshAfterAction(task) }
+            setNotice(.init(kind: .failed, text: loadFailureMessage(error)), for: task)
             return false
         }
     }

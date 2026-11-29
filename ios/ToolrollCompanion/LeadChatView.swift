@@ -258,7 +258,11 @@ struct LeadChatView: View {
                             onEdit: { chat.edit($0) },
                             onRemove: { chat.remove($0) },
                             loader: chat.attachmentLoader,
-                            onOpenAttachment: { open($0) }
+                            onOpenAttachment: { open($0) },
+                            canActOnCards: chat.canActOnCards,
+                            actingCards: chat.actingCards,
+                            onConfirmCard: { chat.confirmCard($0) },
+                            onDismissCard: { chat.dismissCard($0) }
                         )
                         .id(item.id)
                     }

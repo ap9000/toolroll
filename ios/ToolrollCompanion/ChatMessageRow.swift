@@ -14,6 +14,10 @@ struct ChatMessageRow: View {
     let onRemove: (String) -> Void
     let loader: ChatAttachmentLoader
     var onOpenAttachment: (PhoneChatAttachment) -> Void = { _ in }
+    var canActOnCards = false
+    var actingCards: Set<Int> = []
+    var onConfirmCard: (Int) -> Void = { _ in }
+    var onDismissCard: (Int) -> Void = { _ in }
     @State private var selecting = false
 
     var body: some View {
@@ -40,7 +44,15 @@ struct ChatMessageRow: View {
                         ChatAttachmentGroup(attachments: message.attachments, loader: loader, alignment: .leading, onOpen: onOpenAttachment)
                     }
                     ForEach(message.cards) { card in
-                        ChatCardView(card: card, onOpenTask: onOpenTask, onOpenOnMac: onOpenOnMac)
+                        ChatCardView(
+                            card: card,
+                            canAct: canActOnCards,
+                            inFlight: actingCards.contains(card.id),
+                            onOpenTask: onOpenTask,
+                            onOpenOnMac: onOpenOnMac,
+                            onConfirm: { onConfirmCard(card.id) },
+                            onDismiss: { onDismissCard(card.id) }
+                        )
                     }
                     if let activity = message.activity, !activity.isEmpty {
                         Text(activity)

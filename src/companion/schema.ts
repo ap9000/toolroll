@@ -468,3 +468,93 @@ export function chatAttachmentShapeProblem(db: Database): string | null {
   }
   return null;
 }
+
+/**
+ * v192 (ADR 0006, Slice 3 / Wave 2): `decision.answered_via`, `run_stop.requested_via` and `run_stop.resumed_via`
+ * widen to admit `'phone'` so answering questions, stopping live runs, and confirming allowlisted chat cards from a
+ * paired iPhone record their true provenance in SQLite. No saved row changes.
+ */
+export const V192_STEPS = Object.freeze(["phone-via"] as const);
+
+const VIA_V191 = "IN ('cli','web','telegram','slack','discord','teams')";
+const VIA_V192 = "IN ('cli','web','telegram','slack','discord','teams','phone')";
+
+const DECISION_V192_INDEXES = `
+CREATE INDEX IF NOT EXISTS decision_attention ON decision (run, id) WHERE state IN ('open','expired');
+CREATE INDEX IF NOT EXISTS work_open_decision ON decision (run, id DESC) WHERE state <> 'answered' AND answered_at IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS one_open_decision_per_run ON decision (run) WHERE state IN ('open','expired');
+`;
+
+const DECISION_V192_TRIGGERS = `
+CREATE TRIGGER IF NOT EXISTS ledger_decision_opened AFTER INSERT ON decision BEGIN
+  INSERT INTO action_ledger(at,actor,repo,task_id,run_id,action,outcome,source) VALUES (NEW.created_at,'system',(SELECT repo FROM task_ref WHERE id = (SELECT task_ref FROM run WHERE id = NEW.run)),(SELECT external_id FROM task_ref WHERE id = (SELECT task_ref FROM run WHERE id = NEW.run)),NEW.run,'decision opened',NEW.state,'work');
+END;
+CREATE TRIGGER IF NOT EXISTS ledger_decision_answered AFTER UPDATE OF answered_at ON decision
+WHEN NEW.answered_at IS NOT NULL AND OLD.answered_at IS NULL AND NEW.superseded_reason IS NULL BEGIN
+  INSERT INTO action_ledger(at,actor,repo,task_id,run_id,action,outcome,source) VALUES (NEW.answered_at,COALESCE(NEW.answered_by,'system'),(SELECT repo FROM task_ref WHERE id = (SELECT task_ref FROM run WHERE id = NEW.run)),(SELECT external_id FROM task_ref WHERE id = (SELECT task_ref FROM run WHERE id = NEW.run)),NEW.run,'decision answered',NEW.state,'work');
+END;
+CREATE TRIGGER IF NOT EXISTS ledger_decision_closed AFTER UPDATE OF answered_at ON decision
+WHEN NEW.answered_at IS NOT NULL AND OLD.answered_at IS NULL AND NEW.superseded_reason IS NOT NULL BEGIN
+  INSERT INTO action_ledger(at,actor,repo,task_id,run_id,action,outcome,source) VALUES (NEW.answered_at,COALESCE(NEW.answered_by,'system'),(SELECT repo FROM task_ref WHERE id = (SELECT task_ref FROM run WHERE id = NEW.run)),(SELECT external_id FROM task_ref WHERE id = (SELECT task_ref FROM run WHERE id = NEW.run)),NEW.run,'decision closed',NEW.superseded_reason,'work');
+END;
+`;
+
+const RUN_STOP_V192_INDEXES = `
+CREATE INDEX IF NOT EXISTS run_stop_by_task ON run_stop (task_ref, requested_at DESC);
+`;
+
+function rebuildViaTable(db: Database, table: "decision" | "run_stop", expectedOccurrences: number): void {
+  const row = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?").get(table);
+  if (row === undefined) throw new Error(`the ${table} table is missing; refusing to widen its via check`);
+  const sql = String(row["sql"]);
+  const v192Count = sql.split(VIA_V192).length - 1;
+  if (v192Count === expectedOccurrences) return;
+  const v191Count = sql.split(VIA_V191).length - 1;
+  if (v191Count !== expectedOccurrences) {
+    throw new Error(`the ${table} table has an unknown shape; refusing to widen its via check`);
+  }
+  const sequenceBefore = tableExists(db, "sqlite_sequence")
+    ? (db.prepare("SELECT name, seq FROM sqlite_sequence ORDER BY rowid").all() as { name: string; seq: number | bigint }[])
+    : [];
+  const temp = `${table}_v192`;
+  const nextSql = sql
+    .replace(new RegExp(`^CREATE\\s+TABLE\\s+(?:"${table}"|${table})(?=\\s|\\()`, "i"), `CREATE TABLE "${temp}"`)
+    .replaceAll(VIA_V191, VIA_V192);
+  const cols = columnsOf(db, table).map(([name]) => name).join(", ");
+  db.exec(`DROP TABLE IF EXISTS "${temp}"`);
+  db.exec(nextSql);
+  db.exec(`INSERT INTO "${temp}" (${cols}) SELECT ${cols} FROM "${table}"`);
+  db.exec(`DROP TABLE "${table}"`);
+  db.exec(`ALTER TABLE "${temp}" RENAME TO "${table}"`);
+  if (sequenceBefore.some(item => item.name === table)) {
+    db.exec("DELETE FROM sqlite_sequence");
+    const restore = db.prepare("INSERT INTO sqlite_sequence (name, seq) VALUES (?, ?)");
+    for (const item of sequenceBefore) restore.run(item.name, typeof item.seq === "bigint" ? item.seq : BigInt(item.seq));
+  } else if (tableExists(db, "sqlite_sequence")) {
+    db.prepare("DELETE FROM sqlite_sequence WHERE name = ?").run(table);
+  }
+}
+
+/** v192's step (called inside an IMMEDIATE transaction with foreign_keys OFF): widens decision & run_stop via checks. */
+export function adoptPhoneVia(db: Database): void {
+  rebuildViaTable(db, "decision", 1);
+  db.exec(DECISION_V192_INDEXES);
+  db.exec(DECISION_V192_TRIGGERS);
+  rebuildViaTable(db, "run_stop", 2);
+  db.exec(RUN_STOP_V192_INDEXES);
+  const broken = db.prepare("PRAGMA foreign_key_check").all();
+  if (broken.length > 0) throw new Error("foreign keys did not survive the v192 phone-via rebuild");
+}
+
+/** Whether decision and run_stop carry v192's widened via checks and their indexes/triggers. */
+export function phoneViaShapeProblem(db: Database): string | null {
+  const decisionSql = String(db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'decision'").get()?.["sql"] ?? "");
+  if (decisionSql.split(VIA_V192).length - 1 !== 1) return "the decision table's phone via check is missing";
+  const stopSql = String(db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'run_stop'").get()?.["sql"] ?? "");
+  if (stopSql.split(VIA_V192).length - 1 !== 2) return "the run_stop table's phone via check is missing";
+  for (const idx of ["decision_attention", "work_open_decision", "one_open_decision_per_run", "run_stop_by_task"]) {
+    const found = db.prepare("SELECT 1 AS hit FROM sqlite_master WHERE type = 'index' AND name = ?").get(idx);
+    if (found === undefined) return `the index ${idx} is missing`;
+  }
+  return null;
+}

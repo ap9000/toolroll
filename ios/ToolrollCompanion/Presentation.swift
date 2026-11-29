@@ -107,20 +107,26 @@ extension WorkRow {
 /// The one next step a task screen offers.
 enum NextStep: Equatable {
     case approvePlan
+    case answerQuestion
     case answerOnMac
     case reviewChanges
     case watchLive(run: Int)
     case viewChanges
+    case unblockTask
     case unblockOnMac
     case none
 
-    init(row: WorkRow?, steps: StepCards?, diff: ResultDiff?) {
+    init(row: WorkRow?, steps: StepCards?, diff: ResultDiff?, supportsWorkV2: Bool = true) {
         let kind = row?.kind
         let hasFiles = !(diff?.files.isEmpty ?? true)
         if steps?.waitingTerms != nil || steps?.cards?.contains(where: { $0.key == .approve && $0.needsYou }) == true {
             self = .approvePlan
-        } else if kind == .decide && row?.need?.ask == .answer {
-            self = .answerOnMac
+        } else if steps?.question != nil || (kind == .decide && row?.need?.ask == .answer) {
+            if supportsWorkV2, steps?.question != nil || row?.need?.question != nil {
+                self = .answerQuestion
+            } else {
+                self = .answerOnMac
+            }
         } else if kind == .decide {
             self = .approvePlan
         } else if steps?.review != nil || kind == .review
@@ -128,8 +134,12 @@ enum NextStep: Equatable {
             self = .reviewChanges
         } else if let run = steps?.liveRun {
             self = .watchLive(run: run)
-        } else if kind == .unblock || kind == .failed || steps?.failure != nil {
-            self = .unblockOnMac
+        } else if kind == .unblock || kind == .failed || steps?.failure != nil || steps?.held != nil || steps?.planStopped != nil {
+            if supportsWorkV2, steps?.held != nil || steps?.planStopped != nil || steps?.retry != nil || steps?.failure != nil {
+                self = .unblockTask
+            } else {
+                self = .unblockOnMac
+            }
         } else if hasFiles {
             self = .viewChanges
         } else {
@@ -137,7 +147,7 @@ enum NextStep: Equatable {
         }
     }
 
-    /// Answered on the Mac (answer, unblock).
+    /// Answered on the Mac (only when connected to an older Mac or without actionable details).
     var isOnMac: Bool {
         switch self {
         case .answerOnMac, .unblockOnMac: return true
@@ -148,11 +158,11 @@ enum NextStep: Equatable {
     /// The state word when the task's Work row isn't loaded (opened from a link).
     var chip: (word: String, tone: StateTone)? {
         switch self {
-        case .approvePlan, .answerOnMac: return ("Decide", .needs)
+        case .approvePlan, .answerQuestion, .answerOnMac: return ("Decide", .needs)
         case .reviewChanges: return ("Review", .needs)
         case .watchLive: return ("Running", .live)
         case .viewChanges: return ("Done", .done)
-        case .unblockOnMac: return ("Unblock", .needs)
+        case .unblockTask, .unblockOnMac: return ("Unblock", .needs)
         case .none: return nil
         }
     }
@@ -161,11 +171,11 @@ enum NextStep: Equatable {
     var headline: String {
         switch self {
         case .approvePlan: return "Waiting for your approval"
-        case .answerOnMac: return "Waiting for your answer"
+        case .answerQuestion, .answerOnMac: return "Waiting for your answer"
         case .reviewChanges: return "Waiting for your review"
         case .watchLive: return "An agent is working on it"
         case .viewChanges: return "Done"
-        case .unblockOnMac: return "This task is stuck"
+        case .unblockTask, .unblockOnMac: return "This task is stuck"
         case .none: return "Nothing needs you"
         }
     }

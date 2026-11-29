@@ -32,6 +32,7 @@ import { isDirectChatProvider } from "../converse.js";
 import { leadChatOf } from "../engine-chat.js";
 import { scanForSecrets } from "../evidence.js";
 import { leadNameOf } from "../lead-identity.js";
+import { confirmLeadProposal, dismissLeadProposal, phoneConfirmable } from "../lead-doors.js";
 import { LEAD_MESSAGE_MAX_CHARS } from "../lead.js";
 import type { LeadQueueContext, LeadQueueRow, PersonalQueue } from "../lead-queue.js";
 import { verifyApproverStanding, type VerifiedApprover } from "../principal.js";
@@ -44,7 +45,7 @@ import { LEAD_THREAD, type LeadThreadScope, type Store, type TaskFamily } from "
 import { chatKeysOf, chatReceiptOf } from "./chat-origin.js";
 import type { PairedDevicePrincipal } from "./daemon.js";
 import { TokenBucket } from "./framing.js";
-import { deviceAccountStands, getPairedDevice } from "./store.js";
+import { claimDeviceIdempotency, deviceAccountStands, getDeviceIdempotency, getPairedDevice, settleDeviceIdempotency } from "./store.js";
 import { ATTACHMENT_CHUNK_BYTES, ATTACHMENT_LIMITS, AttachmentError, AttachmentFiles, attachmentRow, attachmentsOfMessages, createChatAttachments, isAttachmentId,
   phoneAttachmentOf, sanitizeAttachmentName, sweepChatAttachments, uploadPromiseOf, type ChatAttachments, type PhoneAttachment } from "./attachments.js";
 
@@ -58,6 +59,8 @@ export class CompanionChatError extends Error {
 export interface CompanionChatHandlers {
   chatRead: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => Promise<unknown> | unknown;
   chatSend: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => Promise<unknown> | unknown;
+  chatCardConfirm: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => Promise<unknown> | unknown;
+  chatCardDismiss: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => Promise<unknown> | unknown;
   chatWatchSubscribe: (
     principal: PairedDevicePrincipal,
     params: Record<string, unknown>,
@@ -97,6 +100,8 @@ export interface CompanionChatDeps {
   evidenceRoot?: string;
   /** Test seam: the thumbnail maker (sips on macOS). */
   thumbnail?: (image: Buffer) => Promise<{ bytes: Buffer; mime: "image/png" | "image/jpeg" }>;
+  /** Called after a card confirmation or dismissal commits so live console/watches refresh immediately. */
+  onMutated?: () => void;
 }
 
 /** Each watch record, whole, must fit one frame with room to spare (framing.ts LiveWatchBuffer drops a bigger one). */
@@ -212,7 +217,7 @@ export function chatTurnRecord(key: string, seq: number, turn: number, snapshot:
   return bytesOf(record) <= CHAT_WATCH_RECORD_BYTES ? record : { k: "changed", thread: key, seq };
 }
 
-type PhoneCard = { id: number; kind: string; label: string; state: string; lines: string[]; said: string | null; note: string | null; task: string | null; truncated?: true };
+type PhoneCard = { id: number; kind: string; label: string; state: string; lines: string[]; said: string | null; note: string | null; task: string | null; truncated?: true; canConfirm?: boolean; actionLabel?: string };
 /** An attachment as a read lists it: one of the person's files (`id` its attachment id) or one of the lead's result
  * images (`id` = `evidence:<turn>:<ordinal>`). */
 type PhoneFile = PhoneAttachment & { caption?: string };
@@ -240,10 +245,14 @@ function boundedCard(card: PhoneCard): PhoneCard {
   const cut = card.kind.length > READ_LIMITS.kind || card.label.length > READ_LIMITS.label || card.state.length > READ_LIMITS.state
     || (card.task?.length ?? 0) > READ_LIMITS.task || card.lines.length > CARD_LINES || card.lines.some(line => line.length > CARD_LINE_CHARS)
     || (card.said?.length ?? 0) > CARD_WORDS_CHARS || (card.note?.length ?? 0) > CARD_WORDS_CHARS;
-  const bounded: PhoneCard = cut
+  const actionLabel = typeof card.actionLabel === "string" && card.actionLabel.trim() !== "" ? clip(card.actionLabel.trim(), 60) : undefined;
+  // ADR 0006 F7: a cut/truncated card NEVER carries an action on the phone.
+  const bounded: PhoneCard = cut || card.truncated === true
     ? { ...head, lines: card.lines.slice(0, CARD_LINES).map(line => clip(line, CARD_LINE_CHARS)), said: card.said === null ? null : clip(card.said, CARD_WORDS_CHARS),
       note: card.note === null ? null : clip(card.note, CARD_WORDS_CHARS), truncated: true }
-    : { ...head, lines: card.lines, said: card.said, note: card.note, ...(card.truncated === true ? { truncated: true as const } : {}) };
+    : { ...head, lines: card.lines, said: card.said, note: card.note,
+      ...(card.canConfirm === true ? { canConfirm: true } : {}),
+      ...(actionLabel === undefined ? {} : { actionLabel }) };
   return bytesOf(bounded) <= READ_LIMITS.cardBytes ? bounded : unavailable;
 }
 
@@ -427,6 +436,7 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
     const queued = new Map(queueRows.map(row => [row.message, row] as const));
     const keys = chatKeysOf(store.handle, principal.deviceId, thread.id);
     const files = filesOf(messages);
+    const proposalById = new Map(proposals.map(p => [p.id, p] as const));
     const phoneMessages: PhoneMessage[] = projected.messages.map(message => {
       const row = queued.get(message.id);
       const ahead = row !== undefined && queueRows.some(other => other.message < row.message && (other.status === "queued" || other.status === "running"));
@@ -437,10 +447,17 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
         ...(key === undefined ? {} : { key }),
         ...(row === undefined ? {} : { delivery: deliveryOf(row, ahead) }),
         ...(attached === undefined ? {} : { attachments: attached }),
-        cards: message.cards.map(card => ({
-          id: card.id, kind: card.kind, label: card.label, state: card.state, lines: card.lines, said: card.said, note: card.note,
-          task: card.links.find(link => link.task !== null)?.task ?? (card.primary?.kind === "link" ? card.primary.task : null) ?? null,
-        })),
+        cards: message.cards.map(card => {
+          const proposal = proposalById.get(card.id);
+          const canConfirm = card.state === "pending" && proposal !== undefined && phoneConfirmable(proposal.kind, proposal.payload);
+          const actionLabel = card.primary?.kind === "confirm" ? card.primary.label : undefined;
+          return {
+            id: card.id, kind: card.kind, label: card.label, state: card.state, lines: card.lines, said: card.said, note: card.note,
+            task: card.links.find(link => link.task !== null)?.task ?? (card.primary?.kind === "link" ? card.primary.task : null) ?? null,
+            ...(canConfirm ? { canConfirm: true } : {}),
+            ...(actionLabel === undefined ? {} : { actionLabel }),
+          };
+        }),
       };
     });
     return boundedRead(threadHead(resolved, who, pending !== null), phoneMessages, earlier);
@@ -859,9 +876,112 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
     return { message, key, replayed: false, delivery: { state: "replying", detail: null } };
   }
 
+  // ---- card confirm & dismiss (ADR 0006 Slice 3 / chat.cards.v1) ---------------------------------------------------
+
+  function parseCardAct(params: Record<string, unknown>): { cardId: number; key: string } {
+    for (const k of Object.keys(params)) {
+      if (k !== "card" && k !== "idempotencyKey") throw new CompanionChatError("invalid_params", `unknown parameter ${k}`);
+    }
+    const cardId = params["card"];
+    if (typeof cardId !== "number" || !Number.isSafeInteger(cardId) || cardId < 1) {
+      throw new CompanionChatError("invalid_params", "card must be a card id");
+    }
+    const key = params["idempotencyKey"];
+    if (typeof key !== "string" || !IDEMPOTENCY_KEY.test(key)) {
+      throw new CompanionChatError("invalid_params", "idempotencyKey must be a UUID");
+    }
+    return { cardId, key: key.toLowerCase() };
+  }
+
+  function cardReceipt(principal: PairedDevicePrincipal, key: string, method: string, hash: string): Record<string, unknown> | null {
+    const row = getDeviceIdempotency(store.handle, principal.deviceId, key);
+    if (row === null) return null;
+    if (row.method !== method || row.requestHash !== hash) {
+      throw new CompanionChatError("idempotency_key_conflict", "This action was already sent with different details.");
+    }
+    if (row.state !== "completed" || row.outcomeJson === null) {
+      throw new CompanionChatError("outcome_unknown", "An earlier attempt didn't finish cleanly. Refresh to check the card.");
+    }
+    const stored = JSON.parse(row.outcomeJson) as { kind: "ok"; value: Record<string, unknown> };
+    return { ...stored.value, replayed: true };
+  }
+
+  function cardConfirm(principal: PairedDevicePrincipal, params: Record<string, unknown>): Record<string, unknown> {
+    const { cardId, key } = parseCardAct(params);
+    admit(principal);
+    const who = approverOf(principal);
+    if (store.isDemo()) throw new CompanionChatError("refused", "The demo authorizes nothing.");
+    const hash = createHash("sha256").update(JSON.stringify({ v: 1, method: "chat.card.confirm", card: cardId })).digest("hex");
+    const replay = cardReceipt(principal, key, "chat.card.confirm", hash);
+    if (replay !== null) return replay;
+    const limited = limits.take(principal.deviceId, principal.accountName, nowMs());
+    if (limited !== "ok") throw new CompanionChatError("rate_limited", "You're acting quickly. Wait a moment, then try again.");
+
+    const now = runtime.clock();
+    const outcome = confirmLeadProposal(store, who, cardId, now, {
+      authority: "full",
+      via: "phone",
+      deviceId: principal.deviceId,
+      ...(deps.evidenceRoot === undefined ? {} : { evidenceRoot: deps.evidenceRoot }),
+    });
+    if (!outcome.ok) {
+      const code = outcome.reason === "not-yours" ? "not_found"
+        : outcome.reason === "standing" ? "standing_revoked"
+        : outcome.reason === "not-confirmable" || outcome.reason === "needs-confirm" ? "not_confirmable"
+        : outcome.reason === "not-pending" ? "already_acted"
+        : "refused";
+      throw new CompanionChatError(code, outcome.said);
+    }
+    const value: Record<string, unknown> = {
+      card: cardId,
+      ok: true,
+      state: outcome.awaiting === true ? "pending" : "confirmed",
+      said: outcome.said,
+      task: outcome.taskId ?? null,
+    };
+    const claim = claimDeviceIdempotency(store.handle, { deviceId: principal.deviceId, idempotencyKey: key, method: "chat.card.confirm", requestHash: hash, now });
+    if (claim.status === "claimed") {
+      settleDeviceIdempotency(store.handle, principal.deviceId, key, "completed", JSON.stringify({ kind: "ok", value }), now);
+    }
+    deps.onMutated?.();
+    for (const watcher of watchers) watcher();
+    return { ...value, replayed: false };
+  }
+
+  function cardDismiss(principal: PairedDevicePrincipal, params: Record<string, unknown>): Record<string, unknown> {
+    const { cardId, key } = parseCardAct(params);
+    admit(principal);
+    const who = approverOf(principal);
+    if (store.isDemo()) throw new CompanionChatError("refused", "The demo authorizes nothing.");
+    const hash = createHash("sha256").update(JSON.stringify({ v: 1, method: "chat.card.dismiss", card: cardId })).digest("hex");
+    const replay = cardReceipt(principal, key, "chat.card.dismiss", hash);
+    if (replay !== null) return replay;
+
+    const now = runtime.clock();
+    const dismissed = dismissLeadProposal(store, who, cardId, now);
+    if (!dismissed) {
+      const proposal = store.getLeadProposal(cardId);
+      const thread = proposal === null ? null : store.getLeadThread(proposal.thread);
+      if (proposal === null || thread === null || thread.approver !== who.name) {
+        throw new CompanionChatError("not_found", "No such card.");
+      }
+      throw new CompanionChatError("already_acted", "That card was already acted on.");
+    }
+    const value: Record<string, unknown> = { card: cardId, dismissed: true };
+    const claim = claimDeviceIdempotency(store.handle, { deviceId: principal.deviceId, idempotencyKey: key, method: "chat.card.dismiss", requestHash: hash, now });
+    if (claim.status === "claimed") {
+      settleDeviceIdempotency(store.handle, principal.deviceId, key, "completed", JSON.stringify({ kind: "ok", value }), now);
+    }
+    deps.onMutated?.();
+    for (const watcher of watchers) watcher();
+    return { ...value, replayed: false };
+  }
+
   return {
     chatRead: (principal, params) => { admit(principal); const read = readThread(principal, threadParam(params)); admit(principal); return read; },
     chatSend: (principal, params) => { admit(principal); return sendMessage(principal, params); },
+    chatCardConfirm: (principal, params) => cardConfirm(principal, params),
+    chatCardDismiss: (principal, params) => cardDismiss(principal, params),
     chatWatchSubscribe: watch,
     ...(attachmentHandlers === undefined ? {} : { attachments: attachmentHandlers }),
     /** A reply starts in some thread (server/chat.ts beginLiveTurn): every watch looks now. */

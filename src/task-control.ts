@@ -119,8 +119,8 @@ export type StopRequest = {
   taskId: string;
   runId: number;
   by: string;
-  /** `phone` (the iPhone app, ADR 0006) is refused here until the stop record can name it (Slice 3). */
-  via: "cli" | "web" | "telegram" | "slack" | "discord" | "teams" | "phone";
+  /** `phone` (the iPhone app, ADR 0006 Slice 3 / Wave 2): recorded directly in run_stop via v192. */
+  via: StopVia;
   /** A composing confirmation transaction runs this effect only after it commits. */
   deferSignal?: ((signal: () => void) => void) | undefined;
 };
@@ -141,7 +141,6 @@ export function requestTaskStop(store: Store, request: StopRequest, now: Date): 
   if (ref === null || store.getTask(request.taskId) === null) {
     return { ok: false, reason: "no-task", detail: `no task \`${request.taskId}\`` };
   }
-  if (request.via === "phone") return { ok: false, reason: "not-live", detail: PHONE_STOP_LATER };
   const asked = store.requestRunStop({ runId: request.runId, taskRef: ref.id, by: request.by, via: request.via }, now);
   if (!asked.ok) return asked;
   let terminated = 0;

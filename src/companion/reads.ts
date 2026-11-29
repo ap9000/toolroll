@@ -23,6 +23,7 @@ import { DIFF_CONTEXT_MAX } from "../contracts/engine-api.js";
 import { revisionSourceOf } from "../result-review.js";
 import { boundedContext, phoneDiffPart } from "./diff-parts.js";
 import { readMainWindow } from "../live-main-read.js";
+import { steerCapabilityOf } from "../steer-capabilities.js";
 import { runLiveCommands, type Store, type TaskFamily } from "../store.js";
 import type { HandlerContext } from "../server/handler-context.js";
 import { requestContext } from "../server/request-context.js";
@@ -196,13 +197,32 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
 
     taskSteps: (principal, params) => asDevice(principal, () => {
       const family = familyInView(params);
-      const cards = stepCardsOf({ store, family, now: runtime.clock(), access: runtime.workAccess(), evidenceRoot: runtime.evidenceRoot, viewer: principal.accountName, withChoices: false });
+      const now = runtime.clock();
+      const cards = stepCardsOf({ store, family, now, access: runtime.workAccess(), evidenceRoot: runtime.evidenceRoot, viewer: principal.accountName, withChoices: false });
       const passkey = passkeyHintsOf(family);
-      const finish = phoneFinishOf(store, family, principal.accountName, { now: runtime.clock(), access: runtime.workAccess(), evidenceRoot: runtime.evidenceRoot, git: finishGit });
+      const finish = phoneFinishOf(store, family, principal.accountName, { now, access: runtime.workAccess(), evidenceRoot: runtime.evidenceRoot, git: finishGit });
+      // Open blocking question for this task (with per-option reversibility so the phone can arm irreversible choices).
+      const openDecision = store.decisionsForTask(family.current.refId).find(d => d.state !== "answered" && d.answeredAt === null && d.supersededReason === null) ?? null;
+      const question = openDecision === null ? null : {
+        id: openDecision.id,
+        text: openDecision.question,
+        recap: openDecision.recap,
+        options: openDecision.options.map(one => ({
+          id: one.id,
+          label: one.label,
+          consequence: one.consequence,
+          recommended: one.id === openDecision.recommendation,
+          reversible: one.reversible,
+        })),
+      };
+      // Live steering availability for the current running attempt (display only; task.steer re-proves it).
+      const steer = cards.liveRun === null ? null : (() => {
+        const cap = steerCapabilityOf(store, cards.liveRun, now);
+        return cap === null ? { canSteer: true, reason: null } : { canSteer: cap.send !== null, reason: cap.send === null ? cap.words : null };
+      })();
       familyInView(params);
-      // `passkey` and `finish` are the phone's own additions (not the Engine API's): what its approval dock says before
-      // the tap, and the task page's next step once a result is ready or accepted (open a pull request, merge, land).
-      return { ...checkEngineResponse("stepCards", cards), passkey, finish };
+      // `passkey`, `finish`, `question`, and `steer` are the phone's own additions (not the Engine API's).
+      return { ...checkEngineResponse("stepCards", cards), passkey, finish, question, steer };
     }),
 
     taskDiff: (principal, params) => asDevice(principal, () => {

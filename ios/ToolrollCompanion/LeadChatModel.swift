@@ -52,6 +52,8 @@ final class LeadChatModel {
     private(set) var book = CompanionChatBook(machineId: "", deviceId: "")
     /// A refusal to show above the composer (cleared on the next edit or send).
     var notice: String?
+    /// Cards currently being confirmed or dismissed on the Mac.
+    private(set) var actingCards: Set<Int> = []
 
     // Haptic triggers.
     private(set) var sentCount = 0
@@ -163,6 +165,53 @@ final class LeadChatModel {
         guard let app else { return false }
         if app.isDemoMode { return true }
         return app.macFeatures?.contains(ChatLimits.attachFeature) == true
+    }
+
+    /// Whether the Mac supports inline card confirm & dismiss (`chat.cards.v1`) and is currently reachable.
+    var canActOnCards: Bool {
+        app?.supportsChatCards == true && app?.canRunActions == true
+    }
+
+    func confirmCard(_ cardId: Int) {
+        guard let app, canActOnCards, !actingCards.contains(cardId) else { return }
+        actingCards.insert(cardId)
+        notice = nil
+        let key = UUID().uuidString.lowercased()
+        Task { [weak self] in
+            defer { self?.actingCards.remove(cardId) }
+            do {
+                let res = try await app.chatFetch { try await $0.confirmChatCard(ChatCardActRequest(card: cardId, idempotencyKey: key)) }
+                self?.sentCount += 1
+                await self?.refresh()
+                if let taskId = res.task, !taskId.isEmpty {
+                    await app.loadInbox(.needsYou, quiet: true)
+                    await app.loadInbox(.all, quiet: true)
+                }
+            } catch {
+                self?.notice = loadFailureMessage(error)
+                self?.errorCount += 1
+                await self?.refresh()
+            }
+        }
+    }
+
+    func dismissCard(_ cardId: Int) {
+        guard let app, canActOnCards, !actingCards.contains(cardId) else { return }
+        actingCards.insert(cardId)
+        notice = nil
+        let key = UUID().uuidString.lowercased()
+        Task { [weak self] in
+            defer { self?.actingCards.remove(cardId) }
+            do {
+                _ = try await app.chatFetch { try await $0.dismissChatCard(ChatCardActRequest(card: cardId, idempotencyKey: key)) }
+                self?.sentCount += 1
+                await self?.refresh()
+            } catch {
+                self?.notice = loadFailureMessage(error)
+                self?.errorCount += 1
+                await self?.refresh()
+            }
+        }
     }
 
     /// Every file in the composer is on the Mac (none preparing, uploading or failed).

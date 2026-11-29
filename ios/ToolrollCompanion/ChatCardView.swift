@@ -1,12 +1,16 @@
 import SwiftUI
 import ToolrollCompanionCore
 
-/// One of the lead's proposals, read-only on the phone for now: its terms, what happened to it, and where to act on it.
+/// One of the lead's proposals: allowlisted reversible cards can be confirmed or dismissed inline (ADR 0006 Slice 3).
 /// A card whose terms didn't fit is never shown in part next to an action: it says so and offers only "Open on your Mac".
 struct ChatCardView: View {
     let card: PhoneChatCard
+    var canAct = false
+    var inFlight = false
     let onOpenTask: (String) -> Void
     let onOpenOnMac: (String?) -> Void
+    var onConfirm: (() -> Void)? = nil
+    var onDismiss: (() -> Void)? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -54,12 +58,39 @@ struct ChatCardView: View {
 
     @ViewBuilder
     private var buttons: some View {
-        if let task = card.task, !card.truncated {
-            Button("Open task") { onOpenTask(task) }
-                .buttonStyle(OutlineButtonStyle(compact: true))
-        }
-        if card.state == "pending" || card.truncated {
+        if card.truncated {
             Button("Open on your Mac") { onOpenOnMac(card.task) }
+                .buttonStyle(OutlineButtonStyle(compact: true))
+        } else if card.state == "pending" {
+            if card.canConfirm, canAct, let onConfirm {
+                Button {
+                    onConfirm()
+                } label: {
+                    if inFlight {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Text(card.actionLabel ?? "Confirm")
+                    }
+                }
+                .buttonStyle(PillButtonStyle(filled: true))
+                .disabled(inFlight)
+            } else if let task = card.task {
+                Button("Open task") { onOpenTask(task) }
+                    .buttonStyle(OutlineButtonStyle(compact: true))
+            } else {
+                Button("Open on your Mac") { onOpenOnMac(card.task) }
+                    .buttonStyle(OutlineButtonStyle(compact: true))
+            }
+            if canAct, let onDismiss {
+                Button("Dismiss") { onDismiss() }
+                    .buttonStyle(OutlineButtonStyle(compact: true))
+                    .disabled(inFlight)
+            } else if card.canConfirm, let task = card.task {
+                Button("Open task") { onOpenTask(task) }
+                    .buttonStyle(OutlineButtonStyle(compact: true))
+            }
+        } else if let task = card.task {
+            Button("Open task") { onOpenTask(task) }
                 .buttonStyle(OutlineButtonStyle(compact: true))
         }
     }

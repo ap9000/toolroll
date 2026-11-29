@@ -88,6 +88,8 @@ export type DoorOptions = {
   person?: boolean;
   /** A linked chat's own binding: which chat the yes came from, for the ledger. */
   binding?: number;
+  /** A paired iPhone's device id (ADR 0006 Slice 3): verified for solo seat standing inside the confirm transaction. */
+  deviceId?: string;
   /** A typed yes to a Start card on Telegram (one-step-chat.md C5), set only by confirmTypedStart: the one new way past
    * the "confirm this" gate, for `task_start` alone. It is not `confirm`, mints no review and changes no `via`. */
   typedStart?: { provider: string; event: string };
@@ -258,7 +260,7 @@ export function confirmLeadProposal(store: Store, who: VerifiedApprover, proposa
     // Both executors run as the card's own act: the prover answers "local-owner" only for it.
     const execute = <T,>(body: () => T): T => localAct === null ? body() : withLocalAct(localAct, body);
     const outcome: DoorOutcome = proposal.kind === "action"
-      ? { ...execute(() => executeSharedAction(store, who, proposal.id, sharedActionPayload(proposal.payload)!, now, {via:options.via, ...(options.person === undefined ? {} : { person: options.person }), ...(options.binding === undefined ? {} : { binding: options.binding }), authority: localAct === null ? "full" : "local-owner", ...(options.evidenceRoot===undefined?{}:{root:options.evidenceRoot}), ...(options.actionReview===undefined?{}:{review:options.actionReview}), ...(options.confirm===undefined?{}:{confirm:options.confirm}), ...(options.typedStart===undefined?{}:{typedStart:options.typedStart})})), kind: proposal.kind }
+      ? { ...execute(() => executeSharedAction(store, who, proposal.id, sharedActionPayload(proposal.payload)!, now, {via:options.via, ...(options.person === undefined ? {} : { person: options.person }), ...(options.binding === undefined ? {} : { binding: options.binding }), ...(options.deviceId === undefined ? {} : { deviceId: options.deviceId }), authority: localAct === null ? "full" : "local-owner", ...(options.evidenceRoot===undefined?{}:{root:options.evidenceRoot}), ...(options.actionReview===undefined?{}:{review:options.actionReview}), ...(options.confirm===undefined?{}:{confirm:options.confirm}), ...(options.typedStart===undefined?{}:{typedStart:options.typedStart})})), kind: proposal.kind }
       : execute(() => executeProposal(store, who, proposal.kind, proposal.payload, now, { ...options, deferSignal: defer }));
     if (!outcome.ok && outcome.reason === "needs-confirm") {
       store.casLeadProposal(proposalId, "confirming", "pending", null, null, now);
@@ -461,7 +463,7 @@ function executeProposal(
   // A chat app's yes on a solo install stands only from the owner's own paired chat identity: read here, inside the
   // confirmation's transaction (both doors reach this). A chat road with no binding names no identity, and refuses.
   if (options.via !== "web" && options.via !== "cli") {
-    const solo = soloChatSeatRefusal(store, { provider: options.via, binding: options.binding, approver: actor.name });
+    const solo = soloChatSeatRefusal(store, { provider: options.via, binding: options.binding, deviceId: options.deviceId, approver: actor.name });
     if (solo !== null) return { ok: false, kind, reason: "standing", said: solo };
   }
   const taskId = payloadString(payload, "task");
@@ -523,9 +525,10 @@ function executeProposal(
       return refuse("stale", "this decision is no longer open — answer it on its own page if you still mean to");
     }
     if (!chosen.reversible && options.confirm !== true) return refuse("needs-confirm", "an irreversible choice must be confirmed explicitly");
-    // A phone answers only a reversible choice, decided from the live decision (and, until its record can name the
-    // phone, not at all: phoneDoorRefusal already refused above).
-    if (options.via === "phone") return refuse("not-confirmable", chosen.reversible ? PHONE_CARDS_LATER : PHONE_NOT_CONFIRMABLE);
+    // A phone answers only a reversible choice from a chat card, decided from the live decision (irreversible choices
+    // must be confirmed on the task's dedicated question screen or the Mac).
+    if (options.via === "phone" && !chosen.reversible) return refuse("not-confirmable", PHONE_NOT_CONFIRMABLE);
+    if (options.via === "phone" && !PHONE_CARDS_LIVE) return refuse("not-confirmable", PHONE_CARDS_LATER);
     const answered = store.answerDecision({ id: decision.id, choice: chosen.id, by: actor.name, via: options.via }, now);
     // The same choice landed first from somewhere else: the decision keeps
     // its first answerer, and this card did not answer it (finding 5).
@@ -543,7 +546,7 @@ function executeProposal(
   if (kind === "task_action") {
     // A person's own surface (the console, the paired phone) honours the
     // operator's own automatic-approval mode; the CLI keeps its ceremony.
-    const result = applyChatTaskAction(store, actor, payload, now, options.via !== "cli", { deferSignal: options.deferSignal, via: options.via, person: doorPerson(options), ...(options.evidenceRoot === undefined ? {} : { evidenceRoot: options.evidenceRoot }), ...(options.binding === undefined ? {} : { binding: options.binding }) });
+    const result = applyChatTaskAction(store, actor, payload, now, options.via !== "cli", { deferSignal: options.deferSignal, via: options.via, person: doorPerson(options), ...(options.evidenceRoot === undefined ? {} : { evidenceRoot: options.evidenceRoot }), ...(options.binding === undefined ? {} : { binding: options.binding }), ...(options.deviceId === undefined ? {} : { deviceId: options.deviceId }) });
     return result.ok ? { ok: true, kind, taskId: result.taskId, said: result.said } : refuse("stale", result.message);
   }
 

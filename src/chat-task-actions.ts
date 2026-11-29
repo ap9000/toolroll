@@ -40,12 +40,12 @@ export function chatTaskRun(store: Store, task: string, operation: "stop" | "res
   const control = taskControlOf(store, ref.id, now);
   return (operation === "stop" && control.kind === "stop") || (operation === "resume" && control.kind === "paused") ? control.run : null;
 }
-export function applyChatTaskAction(store: Store, who: VerifiedApprover, payload: Record<string, unknown>, now: Date, web: boolean, controls: Pick<StopRequest, "deferSignal"> & { via?: StopRequest["via"]; evidenceRoot?: string; person?: boolean; /** The chat binding a chat road came from. */ binding?: number } = {}):
+export function applyChatTaskAction(store: Store, who: VerifiedApprover, payload: Record<string, unknown>, now: Date, web: boolean, controls: Pick<StopRequest, "deferSignal"> & { via?: StopRequest["via"]; evidenceRoot?: string; person?: boolean; /** The chat binding a chat road came from. */ binding?: number; /** The paired iPhone's device id (ADR 0006 Slice 3). */ deviceId?: string } = {}):
   { ok: true; taskId: string; said: string } | { ok: false; message: string } {
-  // A chat app's act on a solo install stands only from the owner's own paired chat identity (read in the caller's
-  // transaction); a chat road naming no binding refuses.
+  // A chat app's or paired phone's act on a solo install stands only from the owner's own paired seat (read in the
+  // caller's transaction); a road naming no seat refuses.
   if (controls.via !== undefined && controls.via !== "web" && controls.via !== "cli") {
-    const solo = soloChatSeatRefusal(store, { provider: controls.via, binding: controls.binding, approver: who.name });
+    const solo = soloChatSeatRefusal(store, { provider: controls.via, binding: controls.binding, deviceId: controls.deviceId, approver: who.name });
     if (solo !== null) return { ok: false, message: solo };
   }
   const task = payload["task"], operation = payload["operation"];

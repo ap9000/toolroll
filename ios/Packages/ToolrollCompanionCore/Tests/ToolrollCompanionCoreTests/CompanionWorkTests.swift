@@ -162,3 +162,37 @@ func partialContextKeepsGaps() {
     let drawn = rows.compactMap { if case .line(let one) = $0, one.id.hasPrefix("k:") { return one.newLine } else { return nil } }
     #expect(drawn == Array(1...12))
 }
+
+@Test("Wave 2: StepQuestion preserves reversible flags and PhoneChatCard strips actions whenever truncated")
+func wave2ModelsAndTruncatedCardSafety() throws {
+    let qJson = Data("""
+    {
+      "id": 7,
+      "text": "How should we roll out?",
+      "recap": "Migration ready.",
+      "options": [
+        { "id": "gradual", "label": "Gradual", "consequence": "24h overlap", "recommended": true, "reversible": true },
+        { "id": "wipe", "label": "Wipe now", "consequence": "Signs everyone out", "recommended": false, "reversible": false }
+      ]
+    }
+    """.utf8)
+    let q = try JSONDecoder().decode(StepQuestion.self, from: qJson)
+    #expect(q.id == 7)
+    #expect(q.options.count == 2)
+    #expect(q.options[0].recommended == true && q.options[0].reversible == true)
+    #expect(q.options[1].recommended == false && q.options[1].reversible == false)
+
+    let normalCard = try JSONDecoder().decode(PhoneChatCard.self, from: Data("""
+    { "id": 1, "kind": "task", "label": "New task", "state": "pending", "lines": ["Add toggle"], "canConfirm": true, "actionLabel": "Create task" }
+    """.utf8))
+    #expect(normalCard.canConfirm == true)
+    #expect(normalCard.actionLabel == "Create task")
+
+    // ADR 0006 F7: a truncated card NEVER exposes canConfirm or actionLabel even if present on the wire.
+    let truncatedCard = try JSONDecoder().decode(PhoneChatCard.self, from: Data("""
+    { "id": 2, "kind": "task", "label": "Long task", "state": "pending", "lines": [], "truncated": true, "canConfirm": true, "actionLabel": "Create task" }
+    """.utf8))
+    #expect(truncatedCard.truncated == true)
+    #expect(truncatedCard.canConfirm == false)
+    #expect(truncatedCard.actionLabel == nil)
+}

@@ -5,6 +5,7 @@ import Foundation
 /// afresh. Nothing here approves.
 public enum WorkFeature {
     public static let flag = "work.v1"
+    public static let v2Flag = "work.v2"
 }
 
 public enum WorkLimits {
@@ -256,4 +257,130 @@ public enum DiffPhoneCopy {
         guard let range = words.range(of: #"\s*Press [^.]*\."#, options: .regularExpression) else { return words }
         return words.replacingCharacters(in: range, with: " Open it on your Mac to see the rest.").trimmingCharacters(in: .whitespaces)
     }
+}
+
+// MARK: - Wave 2 Task Controls (`work.v2`)
+
+public struct DecisionAnswerRequest: Codable, Equatable, Sendable {
+    public let decision: Int
+    public let choice: String
+    public let note: String?
+    public let confirm: Bool?
+    public let idempotencyKey: String
+
+    public init(decision: Int, choice: String, note: String? = nil, confirm: Bool? = nil, idempotencyKey: String) {
+        self.decision = decision
+        self.choice = choice
+        self.note = note
+        self.confirm = confirm
+        self.idempotencyKey = idempotencyKey
+    }
+}
+
+public struct DecisionAnswerResult: Codable, Equatable, Sendable {
+    public let decision: Int
+    public let choice: String
+    public let label: String?
+    public let task: String?
+    public let replayed: Bool?
+}
+
+public struct TaskUnholdRequest: Codable, Equatable, Sendable {
+    public let task: String
+    public let hold: Int?
+    public let idempotencyKey: String
+
+    public init(task: String, hold: Int? = nil, idempotencyKey: String) {
+        self.task = task
+        self.hold = hold
+        self.idempotencyKey = idempotencyKey
+    }
+}
+
+public struct TaskUnholdResult: Codable, Equatable, Sendable {
+    public let task: String
+    public let released: Bool
+    public let replayed: Bool?
+}
+
+public struct TaskRequeueRequest: Codable, Equatable, Sendable {
+    public let task: String
+    public let run: Int?
+    public let digest: String?
+    public let note: String?
+    public let idempotencyKey: String
+
+    public init(task: String, run: Int? = nil, digest: String? = nil, note: String? = nil, idempotencyKey: String) {
+        self.task = task
+        self.run = run
+        self.digest = digest
+        self.note = note
+        self.idempotencyKey = idempotencyKey
+    }
+}
+
+public struct TaskRequeueResult: Codable, Equatable, Sendable {
+    public let task: String
+    public let requeued: Bool
+    public let noteFiled: Bool?
+    public let replayed: Bool?
+}
+
+public struct TaskPlanAgainRequest: Codable, Equatable, Sendable {
+    public let task: String
+    public let incident: Int
+    public let idempotencyKey: String
+
+    public init(task: String, incident: Int, idempotencyKey: String) {
+        self.task = task
+        self.incident = incident
+        self.idempotencyKey = idempotencyKey
+    }
+}
+
+public struct TaskPlanAgainResult: Codable, Equatable, Sendable {
+    public let task: String
+    public let planned: Bool
+    public let replayed: Bool?
+}
+
+public struct TaskSteerRequest: Codable, Equatable, Sendable {
+    public let task: String
+    public let run: Int?
+    public let note: String
+    public let idempotencyKey: String
+
+    public init(task: String, run: Int? = nil, note: String, idempotencyKey: String) {
+        self.task = task
+        self.run = run
+        self.note = note
+        self.idempotencyKey = idempotencyKey
+    }
+}
+
+public struct TaskSteerResult: Codable, Equatable, Sendable {
+    public let task: String
+    public let run: Int?
+    public let noteId: Int?
+    public let replayed: Bool?
+}
+
+public struct TaskStopRequest: Codable, Equatable, Sendable {
+    public let task: String
+    public let run: Int
+    public let idempotencyKey: String
+
+    public init(task: String, run: Int, idempotencyKey: String) {
+        self.task = task
+        self.run = run
+        self.idempotencyKey = idempotencyKey
+    }
+}
+
+public struct TaskStopResult: Codable, Equatable, Sendable {
+    public let task: String
+    public let run: Int
+    public let stopping: Bool
+    public let repeated: Bool?
+    public let replayed: Bool?
 }

@@ -294,15 +294,37 @@ export function declareSoloOnUpgrade(store: Store, now: Date): boolean {
  * identity (fully scoped). Read inside the act's own transaction, with the mode. On a team install this says nothing:
  * the team rules decide, as before. Null when the act may go on; otherwise why not.
  */
-export function soloChatSeatRefusal(store: Pick<Store, "handle">, seat: { provider: string; binding: number | undefined; approver: string }): string | null {
-  const refusal = "On this install, chat acts come only from the chat account its owner paired. Nothing was done.";
+export function soloChatSeatRefusal(store: Pick<Store, "handle">, seat: { provider: string; binding: number | undefined; deviceId?: string | undefined; approver: string }): string | null {
+  const refusal = seat.provider === "phone"
+    ? "On this install, iPhone acts come only from an active paired iPhone of its owner. Nothing was done."
+    : "On this install, chat acts come only from the chat account its owner paired. Nothing was done.";
   try {
     if (!soloNow(store)) return null;
+    const people = store.handle.prepare("SELECT name, generation FROM approver WHERE revoked_at IS NULL").all();
+    if (people.length !== 1 || people[0]!["name"] !== seat.approver) return refusal;
+    if (seat.provider === "phone") {
+      if (typeof seat.deviceId !== "string" || seat.deviceId.length === 0) return refusal;
+      const identity = store.handle.prepare("SELECT recovery_generation FROM workspace_identity WHERE singleton = 1").get();
+      const device = store.handle.prepare(
+        "SELECT account_name, account_generation, recovery_generation, activated_at, revoked_at FROM companion_paired_device WHERE device_id = ?",
+      ).get(seat.deviceId);
+      if (
+        identity === undefined ||
+        device === undefined ||
+        device["activated_at"] === null ||
+        device["revoked_at"] !== null ||
+        device["account_name"] !== seat.approver ||
+        Number(device["account_generation"]) !== Number(people[0]!["generation"]) ||
+        String(device["recovery_generation"]) !== String(identity["recovery_generation"])
+      ) {
+        return refusal;
+      }
+      return null;
+    }
     if (seat.binding === undefined) return refusal;
-    const people = store.handle.prepare("SELECT name FROM approver WHERE revoked_at IS NULL").all();
     const live = store.handle.prepare("SELECT provider, id, approver FROM chat_binding WHERE revoked IS NULL").all();
     const mine = live.find(row => row["provider"] === seat.provider && Number(row["id"]) === seat.binding);
-    if (people.length !== 1 || people[0]!["name"] !== seat.approver || mine === undefined || mine["approver"] !== seat.approver) return refusal;
+    if (mine === undefined || mine["approver"] !== seat.approver) return refusal;
     return count(store, `SELECT count(*) AS n FROM (${CHAT_IDENTITIES} WHERE revoked IS NULL)`) === 1 ? null : refusal;
   } catch {
     return refusal;

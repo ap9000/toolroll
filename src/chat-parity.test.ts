@@ -547,11 +547,11 @@ describe("the new chat actions", () => {
     });
   });
 
-  test("from the iPhone app, approvals and acceptance never run, and allowlisted cards wait for the Mac (ADR 0006, F1/F2)", () => {
+  test("from the iPhone app, allowlisted reversible cards confirm cleanly while approvals and non-allowlisted cards never run (ADR 0006, Slice 3)", () => {
     for (const operation of ["task_archive", "lead_identity"] as const) {
       const id = draft(operation, operation === "task_archive" ? { task: "t-1" } : { name: "Maya", persona: "Brief." });
-      expect(confirmLeadProposal(store, who, id, now, { authority: "full", via: "phone", evidenceRoot: root })).toMatchObject({ ok: false, said: PHONE_CARDS_LATER });
-      expect(store.getLeadProposal(id)?.state).toBe("pending");
+      expect(confirmLeadProposal(store, who, id, now, { authority: "full", via: "phone", evidenceRoot: root })).toMatchObject({ ok: true });
+      expect(store.getLeadProposal(id)?.state).toBe("confirmed");
     }
     // A card the phone may never confirm: the reason says so, whatever the gate.
     const unhold = store.draftLeadProposal({ thread, turn: store.listLeadProposals(thread)[0]!.turn, kind: "unhold", payload: { task: "t-1", holdId: 1 }, ceilingDigest: who.ceilingDigest }, now)!;

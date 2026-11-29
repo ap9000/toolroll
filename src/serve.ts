@@ -2630,9 +2630,11 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   const companionChat = createCompanionChat({ runtime: handlerRuntime, queue: personalQueue, liveTurns,
     subscribeBus: listener => liveBus.subscribe(() => listener()), demoLead: demoLeadHere,
     // Attachments (Slice 2) are kept beside the database; result images are re-verified from the evidence folder.
-    attachmentsRoot: chatAttachmentsRoot, ...(evidenceRoot === undefined ? {} : { evidenceRoot }) });
-  // New task and send-back from the iPhone (companion/work.ts): filings and revisions that wait for a person's approval.
-  const companionWork = createCompanionWork({ runtime: handlerRuntime });
+    attachmentsRoot: chatAttachmentsRoot, ...(evidenceRoot === undefined ? {} : { evidenceRoot }),
+    onMutated: () => liveBus.publish({ revision: `phone:${Date.now()}` }) });
+  // New task, send-back, and Wave 2 task controls from the iPhone (companion/work.ts).
+  const companionWork = createCompanionWork({ runtime: handlerRuntime,
+    onMutated: () => liveBus.publish({ revision: `phone:${Date.now()}` }) });
   phoneWorkByServer.set(server, companionWork);
   const phoneAccess = createPhoneAccess({
     store,

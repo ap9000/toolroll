@@ -105,7 +105,7 @@ public enum ChatRole: String, Codable, Equatable, Sendable {
     case assistant
 }
 
-/// One of the lead's proposals, as a read-only card in Slice 1.
+/// One of the lead's proposals; allowlisted reversible cards can be confirmed inline on `chat.cards.v1` Macs.
 public struct PhoneChatCard: Codable, Equatable, Sendable, Identifiable {
     public let id: Int
     public let kind: String
@@ -116,9 +116,13 @@ public struct PhoneChatCard: Codable, Equatable, Sendable, Identifiable {
     public let note: String?
     public let task: String?
     public let truncated: Bool
+    /// True only when this card is pending, un-truncated, and on the Mac's phone-confirmable allowlist.
+    public let canConfirm: Bool
+    /// The console's primary verb for this card (e.g. "Create task", "Stop task").
+    public let actionLabel: String?
 
     public init(id: Int, kind: String, label: String, state: String, lines: [String] = [], said: String? = nil,
-                note: String? = nil, task: String? = nil, truncated: Bool = false) {
+                note: String? = nil, task: String? = nil, truncated: Bool = false, canConfirm: Bool = false, actionLabel: String? = nil) {
         self.id = id
         self.kind = kind
         self.label = label
@@ -128,9 +132,11 @@ public struct PhoneChatCard: Codable, Equatable, Sendable, Identifiable {
         self.note = note
         self.task = task
         self.truncated = truncated
+        self.canConfirm = truncated ? false : canConfirm
+        self.actionLabel = truncated ? nil : actionLabel
     }
 
-    private enum CodingKeys: String, CodingKey { case id, kind, label, state, lines, said, note, task, truncated }
+    private enum CodingKeys: String, CodingKey { case id, kind, label, state, lines, said, note, task, truncated, canConfirm, actionLabel }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -142,8 +148,36 @@ public struct PhoneChatCard: Codable, Equatable, Sendable, Identifiable {
         said = try? c.decodeIfPresent(String.self, forKey: .said)
         note = try? c.decodeIfPresent(String.self, forKey: .note)
         task = try? c.decodeIfPresent(String.self, forKey: .task)
-        truncated = (try? c.decodeIfPresent(Bool.self, forKey: .truncated)) ?? false
+        let isTruncated = (try? c.decodeIfPresent(Bool.self, forKey: .truncated)) ?? false
+        truncated = isTruncated
+        canConfirm = isTruncated ? false : ((try? c.decodeIfPresent(Bool.self, forKey: .canConfirm)) ?? false)
+        actionLabel = isTruncated ? nil : (try? c.decodeIfPresent(String.self, forKey: .actionLabel))
     }
+}
+
+public struct ChatCardActRequest: Codable, Equatable, Sendable {
+    public let card: Int
+    public let idempotencyKey: String
+
+    public init(card: Int, idempotencyKey: String) {
+        self.card = card
+        self.idempotencyKey = idempotencyKey
+    }
+}
+
+public struct ChatCardConfirmResult: Codable, Equatable, Sendable {
+    public let card: Int
+    public let ok: Bool
+    public let state: String?
+    public let said: String?
+    public let task: String?
+    public let replayed: Bool?
+}
+
+public struct ChatCardDismissResult: Codable, Equatable, Sendable {
+    public let card: Int
+    public let dismissed: Bool
+    public let replayed: Bool?
 }
 
 /// A file on a message (chat.attach.v1): one the person attached (`id` is its attachment id), or one of the lead's result
@@ -342,6 +376,8 @@ public enum ChatLimits {
     public static let feature = "chat.v1"
     /// The Mac takes attachments when its hello lists this.
     public static let attachFeature = "chat.attach.v1"
+    /// The Mac confirms and dismisses allowlisted chat cards when its hello lists this.
+    public static let cardsFeature = "chat.cards.v1"
     /// A message takes up to this many photos and files (a PDF's rendered pages ride along with it).
     public static let maxImages = 4
     public static let maxFiles = 3
