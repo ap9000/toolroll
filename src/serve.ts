@@ -737,6 +737,11 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
       }
     });
   });
+  // Keep idle kept-alive connections longer than a fronting proxy does (Tailscale serve, a reverse proxy) so the
+  // backend never closes a socket the proxy is about to reuse (a reset request); headers must outlast keep-alive.
+  // Node's 5 s default also raced slow test runs: a request sent just as the server closed the idle socket was reset.
+  server.keepAliveTimeout = 65_000;
+  server.headersTimeout = 66_000;
 
   if (options.rehearsal !== true) {
     server.once('listening', () => store.telemetry.start());
