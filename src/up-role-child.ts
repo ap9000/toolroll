@@ -29,6 +29,9 @@ const port: RolePort = {
   send: (message: RoleToParent) => { if (process.connected) { try { process.send?.(message); } catch { /* the parent is gone; its loss stops this role */ } } },
   onMessage: handler => { handlers.push(handler); },
   onStop: handler => { stops.push(handler); if (stopRequested) handler(false); },
+  // A stop that overran its deadline after its own builds were proved stopped (operate.ts runUpWorkerRole): the
+  // supervisor in `up` sees this process end and starts it again.
+  exit: code => { if (process.connected) process.disconnect?.(); process.exit(code); },
 };
 
 // A terminal's Ctrl-C reaches the whole process group: the parent decides what a signal means (drain, then a hard

@@ -174,7 +174,7 @@ import { createConnection as createNetConnection, createServer as createNetServe
 import type { ChildProcess } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { superviseController } from "./controller-supervisor.js";
-import { buildIdentity, memoryChannel, RoleGenerations, roleMessage, type ParentToRole, type RolePort, type RoleToParent, type UpConsoleConfig, type UpRoleName, type UpRoleStart, type UpStartAuthority, type UpWorkerConfig } from "./up-processes.js";
+import { buildIdentity, memoryChannel, RoleGenerations, roleMessage, type ParentToRole, type RolePort, type RoleToParent, type UpConsoleConfig, type UpRoleName, type UpRoleStart, type UpStartAuthority, type UpWorkerConfig, type WorkerLoopHealth } from "./up-processes.js";
 // Every envelope is checked against its command's schema (logged, never refused), then serialized unchanged.
 import { checkedEnvelopeJson as envelopeJson } from "./contracts/cli.js";
 import { auditCommand } from "./audit-cli.js";
@@ -308,6 +308,7 @@ import {
   registerRunnerIfIdle,
   retireRunnerIfCurrent,
   drainRunnerIfCurrent,
+  drainOf,
   RUNNER_HEARTBEAT_MS,
   MAX_WATCH_LEASE_MS,
   normalizeRunnerName,
@@ -377,7 +378,7 @@ import { attachTmux, elapsedWords, openInTmux, PEEK_TAIL_LINES, runPeek, snapsho
 import { scout as scoutTask } from "./scout.js";
 import { profileDigestOf } from "./scope.js";
 import { PROVIDER_KEY_ENV, clearProviderKey, keyStatus, readAuthMode, readAuthModeStrict, readProviderKey, saveProviderKey, setAuthMode, verifyProviderKey, verdictWords } from "./keys.js";
-import { run, terminateLiveProviders, run as execRun } from "./exec.js";
+import { run, terminateLiveProviders, liveProviderCount, run as execRun } from "./exec.js";
 import { hardenedGit, lazyFetchSafeGit, noLazyFetch, PARTIAL_CLONE_REFUSAL } from "./teardown-git.js";
 import { installedGitFloorProblem } from "./git-floor.js";
 import { noticeGitIncidents } from "./git-incident.js";
@@ -479,7 +480,7 @@ export type OperateOptions = {
   /** Injected by tests: `onboard`'s home folder, terminal and probes. */
   onboardSeams?: OnboardSeams;
   /** Injected by tests: whether `up` has a person at a terminal, and how it opens a browser. */
-  upSeams?: { terminal?: boolean; env?: Record<string, string | undefined>; /** The one-time sign-in link's opener (sign-in-page.ts): tests see exactly what it is started with. */ signInOpener?: import("./sign-in-page.js").SignInOpener; /** The platform that opener is chosen for (tests: one with none). */ signInPlatform?: NodeJS.Platform; home?: string; fenceAvailable?: () => boolean; laptopPorts?: readonly number[] };
+  upSeams?: { terminal?: boolean; env?: Record<string, string | undefined>; /** The one-time sign-in link's opener (sign-in-page.ts): tests see exactly what it is started with. */ signInOpener?: import("./sign-in-page.js").SignInOpener; /** The platform that opener is chosen for (tests: one with none). */ signInPlatform?: NodeJS.Platform; home?: string; fenceAvailable?: () => boolean; laptopPorts?: readonly number[]; /** Tests: how long `up` waits without a word from its worker before restarting it (default WORKER_SILENCE_MS). */ watchdogSilenceMs?: number };
   /** Injected by tests: the background service handoff's supervisor, HOME, processes and console proof (laptop-background.ts). */
   laptopSeams?: LaptopSeams;
   /** Injected by tests: `open`, `welcome` and `password set` — the terminal, the easy start's seams, the prompts. */
@@ -1537,7 +1538,7 @@ type Context = {
   releaseIo?: ReleaseIo;
   installBin?: string;
   onboardSeams?: OnboardSeams;
-  upSeams?: { terminal?: boolean; env?: Record<string, string | undefined>; /** The one-time sign-in link's opener (sign-in-page.ts): tests see exactly what it is started with. */ signInOpener?: import("./sign-in-page.js").SignInOpener; /** The platform that opener is chosen for (tests: one with none). */ signInPlatform?: NodeJS.Platform; home?: string; fenceAvailable?: () => boolean; laptopPorts?: readonly number[] };
+  upSeams?: { terminal?: boolean; env?: Record<string, string | undefined>; /** The one-time sign-in link's opener (sign-in-page.ts): tests see exactly what it is started with. */ signInOpener?: import("./sign-in-page.js").SignInOpener; /** The platform that opener is chosen for (tests: one with none). */ signInPlatform?: NodeJS.Platform; home?: string; fenceAvailable?: () => boolean; laptopPorts?: readonly number[]; /** Tests: how long `up` waits without a word from its worker before restarting it (default WORKER_SILENCE_MS). */ watchdogSilenceMs?: number };
   /** Injected by tests: the background service handoff's supervisor, HOME, processes and console proof (laptop-background.ts). */
   laptopSeams?: LaptopSeams;
   easySeams?: EasyCommandSeams;
@@ -7072,6 +7073,16 @@ function startTelegramFollower(args: {
 /** How long a stopping service waits for the aborted Telegram follower. */
 const TELEGRAM_STOP_WAIT_MS = 5_000;
 
+/** A watch's cleanup step still running after this long says which (self-healing, item 6). */
+const CLEANUP_SLOW_MS = 30_000;
+/** A worker's stop may run this long past its grace before it ends itself, once its own builds are proved stopped. */
+const SHUTDOWN_DEADLINE_MS = 60_000;
+/** How long a forced stop waits for its own builds' exits before it refuses to end without that proof. */
+const PROVIDER_EXIT_PROOF_MS = 15_000;
+/** How often the worker tells `up` it is alive, and how long `up` waits without a word before restarting it. */
+const WORKER_ALIVE_EVERY_MS = 5_000;
+const WORKER_SILENCE_MS = 60_000;
+
 let staleStatusesRepaired = false;
 
 async function runWatchLoop(args: {
@@ -7097,6 +7108,8 @@ async function runWatchLoop(args: {
   leaseWaitMs?: number;
   /** What ends that wait early, when not isStopping: a removed project's drain still waits to recover its predecessor. */
   leaseWaitStopping?: () => boolean;
+  /** Hands the caller a reader of this loop's state, for `up`'s watchdog (self-healing, item 6). */
+  health?: (read: () => WorkerLoopHealth) => void;
 }): Promise<WatchLoopResult> {
   const { context, flags, runner, token, repo, progress } = args;
   const { store } = context;
@@ -7242,6 +7255,11 @@ async function runWatchLoop(args: {
     if (heartbeatTimer !== null) clearTimeout(heartbeatTimer);
     heartbeatTimer = null;
   };
+  // Self-healing, item 6: what `up`'s watchdog reads of this loop (WorkerLoopHealth): custody proved, the last pass,
+  // whether it is stopping, and which cleanup step it is in.
+  let cleanupStage: string | null = null;
+  let lastPassAt: string | null = null;
+  args.health?.(() => ({ repo, leaseLive: !leaseLost && !custodyUnknown && cleanupStage === null, lastPassAt, stopping: stopping(), cleanup: cleanupStage }));
 
   // The follower rides along when Telegram is configured: taps apply the
   // moment they arrive, and answering bumps the wake sequence, so the very
@@ -7591,6 +7609,7 @@ async function runWatchLoop(args: {
         const code = await tickCommand(passFlags(yieldBuilds ? { "yield-builds": "1" } : {}), quietContext);
         passes.passed(repo);
         ticks++;
+        lastPassAt = new Date().toISOString();
         if (code === EXIT.ok) {
           tickDidWork = true;
           built++;
@@ -7684,24 +7703,35 @@ async function runWatchLoop(args: {
     // Kept, not thrown yet: the lanes must see the stop, and the cleanup below must run first.
     fail(error);
   } finally {
+    // Self-healing, item 6: each cleanup step is named while it runs, and one still running after CLEANUP_SLOW_MS
+    // says which. Nothing is abandoned here (a lane may hold a build); the worker's deadline and `up`'s watchdog
+    // deal with a step that never ends, through the owned-process containment.
+    const step = async (name: string, work: () => Promise<unknown>): Promise<void> => {
+      cleanupStage = name;
+      const slow = setTimeout(() => progress(`watch: stopping is still waiting on ${name}`), CLEANUP_SLOW_MS);
+      slow.unref?.();
+      try { await work(); } finally { clearTimeout(slow); }
+    };
     // Every build lane finishes or hands its attempt back before the
     // loop's lease and episode end.
-    await Promise.all(lanes);
-    await maintenance.stop();
-    await followUpChecks.stop();
-    await codeMapChecks.stop();
-    await flowMoves.stop();
-    await flowSteps.stop();
-    await modelWatch.stop();
-    await leaveServiceBeats();
+    await step("its builds", () => Promise.all(lanes));
+    await step("reconciliation", () => maintenance.stop());
+    await step("follow-up checks", () => followUpChecks.stop());
+    await step("the code map check", () => codeMapChecks.stop());
+    await step("flow moves", () => flowMoves.stop());
+    await step("flow steps", () => flowSteps.stop());
+    await step("the model check", () => modelWatch.stop());
+    await step("deliveries and fast CI", () => leaveServiceBeats());
     stopHeartbeat();
     followController.abort();
-    if (follower !== null) await follower;
-    await slackFollower;
-    await teamsFollower;
-    await discordFollower;
+    if (follower !== null) await step("the Telegram follower", () => follower);
+    await step("the Slack follower", () => slackFollower);
+    await step("the Teams follower", () => teamsFollower);
+    await step("the Discord follower", () => discordFollower);
+    cleanupStage = "releasing the project";
     store.endWatchEpisode(incarnation, { ticks, built, broke: brokeCount }, new Date());
     store.releaseWatchLease(runner, repo, incarnation, new Date());
+    cleanupStage = null;
   }
   if (failed) throw failure;
 
@@ -8510,6 +8540,17 @@ async function upCommand(
       role: "worker", split, context, build, onSpawned: pid => roleSpawned("worker", pid),
       // The worker drains its builds for the stop grace, then stops them; past that it is stopped outright.
       shutdownMs: Math.max(1, stopGraceMs) + 15_000,
+      // Self-healing, item 6: a worker that stops answering is stopped and started again, unless an update or this
+      // builder's own drain is under way.
+      watchdog: {
+        graceMs: stopGraceMs, say: line => roleLine("worker")(line),
+        ...(context.upSeams?.watchdogSilenceMs === undefined ? {} : { silenceMs: context.upSeams.watchdogSilenceMs }),
+        paused: () => briefly(store, () => {
+          if (updateAdmissionPaused(store.raw())) return true;
+          const own = store.getRunner(runnerName)?.runner;
+          return own !== undefined && drainOf(store, own, clock()) !== null;
+        }),
+      },
       start: generation => ({
         type: "start", role: "worker", databaseFile: context.databaseFile, containment: containmentFlag, build,
         config: {
@@ -13285,6 +13326,13 @@ function startUpRole(args: {
   onEnded: (detail: string, restarting: boolean) => void;
   /** A role child was spawned with this pid, before its start (and any credential) is sent to it. */
   onSpawned?: (pid: number) => boolean;
+  /**
+   * Self-healing, item 6 (split only): restart a ready child that stopped answering for WORKER_SILENCE_MS (a blocked
+   * event loop can't run its own deadline), or whose own stop overran `graceMs` + its deadline. The child's whole
+   * process tree is stopped through its still-owned handle, never a recorded pid, and the supervisor starts it again
+   * once it has exited. Never while `up` itself stops, nor while `paused()` (an update or a drain: someone else's).
+   */
+  watchdog?: { graceMs: number; paused: () => boolean; say: (line: string) => void; silenceMs?: number };
 }): UpRoleHandle {
   const { role } = args;
   let resolveReady: (value: UpRoleReady) => void = () => {};
@@ -13326,6 +13374,8 @@ function startUpRole(args: {
     if (message.type === "failed") { failed = { reason: message.reason, detail: message.detail }; generations.refused(message.detail); return; }
     if (message.type === "fatal") { fatal = message.detail; return; }
     if (message.type === "closed") { closedProblem = message.problem; return; }
+    // The worker's liveness word is the watchdog's (split only); nothing else acts on it.
+    if (message.type === "alive") return;
     args.onMessage(message);
   };
 
@@ -13355,6 +13405,33 @@ function startUpRole(args: {
   const controller = new AbortController();
   let child: ChildProcess | null = null;
   const command = upRoleChildCommand(role);
+  // The watchdog's facts about the current generation: when it last said anything, and since when it says it stops.
+  let heardAt = Date.now();
+  let stoppingSince: number | null = null;
+  let saidPaused = false;
+  const watchdog = args.watchdog === undefined ? null : setInterval(() => {
+    const owned = child as ChildProcess | null;
+    if (stopping || controller.signal.aborted || owned === null || owned.exitCode !== null || owned.signalCode !== null || !generations.current()) return;
+    const now = Date.now();
+    const silentMs = now - heardAt;
+    const silenceMs = args.watchdog!.silenceMs ?? WORKER_SILENCE_MS;
+    const overran = stoppingSince !== null && now - stoppingSince > args.watchdog!.graceMs + SHUTDOWN_DEADLINE_MS + silenceMs / 2;
+    if (silentMs < silenceMs && !overran) { saidPaused = false; return; }
+    let paused = true;
+    try { paused = args.watchdog!.paused(); } catch { paused = true; }
+    if (paused) {
+      if (!saidPaused) args.watchdog!.say(`the ${role} isn't answering, but an update or restart is under way; leaving it to that`);
+      saidPaused = true;
+      return;
+    }
+    args.watchdog!.say(overran
+      ? `the ${role}'s stop overran its deadline; stopping it and starting it again`
+      : `the ${role} hasn't answered for ${Math.round(silentMs / 1000)}s; stopping it and starting it again`);
+    // Only the still-owned ChildProcess and its current descendants, never a recorded pid.
+    if (!stopProcessTree(owned)) owned.kill("SIGKILL");
+    heardAt = now;
+  }, WORKER_ALIVE_EVERY_MS);
+  watchdog?.unref?.();
   const supervised = superviseController({
     file: command.file, argv: command.argv, signal: controller.signal, ipc: true, shutdownMs: args.shutdownMs,
     // Each role's own output carries its name; a JSON log stays one JSON object a line.
@@ -13364,7 +13441,14 @@ function startUpRole(args: {
       fatal = null;
       failed = null;
       generations.spawned();
-      owned.on("message", raw => receive(raw, () => controller.abort()));
+      heardAt = Date.now();
+      stoppingSince = null;
+      owned.on("message", raw => {
+        heardAt = Date.now();
+        const alive = roleMessage(raw, role);
+        if (alive?.type === "alive") stoppingSince = alive.stopping ? stoppingSince ?? heardAt : null;
+        receive(raw, () => controller.abort());
+      });
       owned.on("error", () => {});
       let recorded = false;
       try { recorded = owned.pid !== undefined && (args.onSpawned?.(owned.pid) ?? true); } catch { /* refuse credential delivery */ }
@@ -13402,10 +13486,16 @@ function startUpRole(args: {
       }
       // A build mismatch already aborted: that is the end, not a restart.
       if (controller.signal.aborted) { endForGood(fatal ?? `the ${role} stopped (exit ${exit})`); return; }
+      // Replacements that keep ending before readiness keep being started (self-healing, item 6), and say so plainly:
+      // still restarting, never "restarted".
+      if (generations.struggling()) {
+        args.onEnded(`${fatal === null ? "" : `${fatal} — `}the ${role} is still restarting (${generations.notReady()} tries so far, exit ${exit})`, true);
+        return;
+      }
       args.onEnded(`${fatal === null ? "" : `${fatal} — `}the ${role} stopped unexpectedly (exit ${exit})`, true);
     },
   }).catch(error => { if (!generations.wasReady()) resolveReady({ ok: false, reason: "start", detail: describe(error) }); });
-  const done = supervised.then(() => {
+  const done = supervised.finally(() => { if (watchdog !== null) clearInterval(watchdog); }).then(() => {
     if (!generations.wasReady()) resolveReady({ ok: false, ...(failed ?? { reason: "start" as const, detail: fatal ?? `the ${role} did not start` }) });
     // The supervisor ended without `up` stopping it (an abort on a refusal emits no backoff): `up` hears it either way.
     else endForGood(generations.refusedWith() ?? fatal ?? `the ${role} stopped`);
@@ -13589,12 +13679,42 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
     const terminated = terminateLiveProviders();
     if (terminated > 0) progress(`Stopped ${terminated} running build(s). Their work is saved, and each resumes when the builder starts again.`);
   };
+  // Self-healing, item 6: the stop's deadline. Past its grace plus SHUTDOWN_DEADLINE_MS a stop still waiting on
+  // something (named, from each project loop's cleanup) ends this worker, but only once every build it started is
+  // proved stopped (each provider's own exit, after its whole group was stopped): never by leaving them running, and
+  // never by signalling a recorded pid. Only a worker in a process of its own ends (port.exit); `up` starts it again.
+  const loopHealth = new Map<string, () => WorkerLoopHealth>();
+  let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
+  const stillWaitingOn = (): string => {
+    const named = [...loopHealth.values()].map(read => read()).filter(one => one.cleanup !== null).map(one => `${projectName(one.repo)}: ${one.cleanup}`);
+    return named.length === 0 ? "the worker's own shutdown" : named.join(", ");
+  };
+  const forceEnd = async (): Promise<void> => {
+    const waiting = stillWaitingOn();
+    progress(`Stopping is taking too long (still waiting on ${waiting}); stopping this worker's builds now`);
+    hardStop();
+    const until = Date.now() + PROVIDER_EXIT_PROOF_MS;
+    while (liveProviderCount() > 0 && Date.now() < until) await new Promise(resolveLater => setTimeout(resolveLater, 100));
+    if (liveProviderCount() > 0) {
+      progress(`${liveProviderCount()} build(s) didn't confirm they stopped; this worker keeps waiting rather than leave them running`);
+      return;
+    }
+    if (port.exit === undefined) return;
+    port.send({ type: "fatal", detail: `the worker's stop didn't finish (still waiting on ${waiting}); Toolroll is restarting it` });
+    port.exit(EXIT.failed);
+  };
+  const armDeadline = (): void => {
+    if (deadlineTimer !== undefined) return;
+    deadlineTimer = setTimeout(() => { void forceEnd(); }, config.stopGraceMs + SHUTDOWN_DEADLINE_MS);
+    deadlineTimer.unref?.();
+  };
   const stop = (): void => {
     if (stopping) {
       hardStop();
       return;
     }
     stopping = true;
+    armDeadline();
     resolveStopped();
     for (const controller of followControllers) controller.abort();
     // Every project loop's doze ends now (wake-hub.ts), not at its next beat.
@@ -13744,6 +13864,7 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
       containmentLines,
       passes: projectPasses,
       serviceBridge: true,
+      health: read => loopHealth.set(repo, read),
       leaseWaitMs: config.leaseWaitMs,
       ...(drain ? { leaseWaitStopping: () => stopping } : {}),
       onReady: () => {
@@ -13996,6 +14117,26 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
   // Ready once every project's loop holds its lease; a loop that failed to start ends this worker instead.
   if (fatal === null && !stopping) port.send({ type: "ready", role: "worker", build, pid: process.pid, url: null, port: null });
 
+  // Self-healing, item 6: the worker's word to `up` that its event loop runs, with each project loop's state, every
+  // few seconds; `up` restarts a worker that stops saying it. A project loop whose cleanup (past its builds) hasn't
+  // ended long after its grace is wedged: the worker stops, and its deadline ends it once its builds are proved stopped.
+  const cleanupSince = new Map<string, { stage: string; at: number }>();
+  const aliveTimer = setInterval(() => {
+    const repos = [...loopHealth.entries()].filter(([repo]) => loopResults.has(repo)).map(([, read]) => read());
+    port.send({ type: "alive", stopping, repos });
+    if (stopping) return;
+    for (const one of repos) {
+      if (one.cleanup === null || one.cleanup === "its builds") { cleanupSince.delete(one.repo); continue; }
+      const since = cleanupSince.get(one.repo);
+      if (since === undefined || since.stage !== one.cleanup) { cleanupSince.set(one.repo, { stage: one.cleanup, at: Date.now() }); continue; }
+      if (Date.now() - since.at < config.stopGraceMs + SHUTDOWN_DEADLINE_MS) continue;
+      fatal = `${prefix(one.repo)}its loop stopped but never finished stopping (still waiting on ${one.cleanup})`;
+      stop();
+      return;
+    }
+  }, WORKER_ALIVE_EVERY_MS);
+  aliveTimer.unref?.();
+
   await stopped;
   if (readinessTimer !== undefined) clearInterval(readinessTimer);
   await registrySupervisor;
@@ -14010,6 +14151,8 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
     void telegramSupervisor.then(finish, finish);
   });
   if (graceTimer !== undefined) clearTimeout(graceTimer);
+  if (deadlineTimer !== undefined) clearTimeout(deadlineTimer);
+  clearInterval(aliveTimer);
   if (fatal !== null) {
     port.send({ type: "fatal", detail: fatal });
     return EXIT.failed;

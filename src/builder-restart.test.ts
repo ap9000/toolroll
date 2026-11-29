@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { openStore, reportLifecycle, type Store } from "./store.js";
 import { register, workerComponent } from "./runner.js";
-import { admitBuilderRestart, databaseFormat, recordBuilderWish, RESTART_LIMIT, RESTART_WINDOW_MS } from "./builder-restart.js";
+import { admitBuilderRestart, databaseFormat, recordBuilderWish, RESTART_BACKOFF_MAX_MS, RESTART_BACKOFF_MS, RESTART_LIMIT } from "./builder-restart.js";
 import { backgroundOff, laptopStop, restartOwnBuilder, type LaptopSeams } from "./laptop-background.js";
 import { laptopServiceDefinition, LAPTOP_LABEL_DARWIN } from "./laptop-service.js";
 import { RUNNER_PROCESS_DIR, runnerProcessFile, sealRunnerProcessRecord, writeRunnerProcessRecord, credentialDigest } from "./runner-process.js";
@@ -133,11 +133,29 @@ describe("must refuse", () => {
     expect(started()).toEqual([]);
   });
 
-  test("past the attempt cap, and the cap counts tries that came to nothing", async () => {
+  test("past the first tries it never gives up: it keeps trying at a capped backoff, counting tries that came to nothing", async () => {
+    const at = (ms: number) => new Date(NOW.getTime() + ms);
     for (let one = 0; one < RESTART_LIMIT; one++) expect(await restart()).toEqual({ restarted: true });
     expect(await restart()).toMatchObject({ restarted: false, reason: "attempts" });
     expect(started()).toHaveLength(RESTART_LIMIT);
-    expect(await restart({}, new Date(NOW.getTime() + RESTART_WINDOW_MS + 1))).toEqual({ restarted: true });
+    // 5 minutes after the last try, then 10, then 20, then never more than 30 apart.
+    expect(await restart({}, at(RESTART_BACKOFF_MS - 1))).toMatchObject({ reason: "attempts" });
+    expect(await restart({}, at(RESTART_BACKOFF_MS))).toEqual({ restarted: true });
+    expect(await restart({}, at(RESTART_BACKOFF_MS + 2 * RESTART_BACKOFF_MS - 1))).toMatchObject({ reason: "attempts" });
+    expect(await restart({}, at(3 * RESTART_BACKOFF_MS))).toEqual({ restarted: true });
+    let last = 3 * RESTART_BACKOFF_MS;
+    for (let one = 0; one < 4; one++) {
+      last += one === 0 ? 4 * RESTART_BACKOFF_MS : RESTART_BACKOFF_MAX_MS;
+      expect(await restart({}, at(last - 1))).toMatchObject({ reason: "attempts" });
+      expect(await restart({}, at(last))).toEqual({ restarted: true });
+    }
+    expect(started()).toHaveLength(RESTART_LIMIT + 6);
+  });
+
+  test("a person's stop still ends automatic restarts, however long they have been tried", async () => {
+    for (let one = 0; one < RESTART_LIMIT; one++) expect(await restart()).toEqual({ restarted: true });
+    recordBuilderWish(store, "stopped", "alex", "x", NOW);
+    expect(await restart({}, new Date(NOW.getTime() + RESTART_BACKOFF_MAX_MS * 4))).toMatchObject({ restarted: false, reason: "not-wanted" });
   });
 
   test("concurrent restarts can't both take the last attempt", () => {

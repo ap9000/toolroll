@@ -10,9 +10,13 @@ import { updateAdmissionPaused } from "./desktop-update-gate.js";
 import { drainOf } from "./runner.js";
 import { readSchemaVersion, type Store } from "./store.js";
 
-/** At most this many automatic restarts in this window (tried, whatever came of them). */
+/** This many automatic restarts go at once (tried, whatever came of them). Past that burst it never gives up
+ * (self-healing, item 6): it keeps trying, 5 minutes after the last try and doubling to at most 30, while tries keep
+ * coming within RESTART_MEMORY_MS. A person's stop, an update or a drain still stops it (restartPaused, the wish). */
 export const RESTART_LIMIT = 3;
-export const RESTART_WINDOW_MS = 30 * 60_000;
+export const RESTART_BACKOFF_MS = 5 * 60_000;
+export const RESTART_BACKOFF_MAX_MS = 30 * 60_000;
+export const RESTART_MEMORY_MS = 6 * 60 * 60_000;
 
 export type BuilderWish = { desired: "running" | "stopped"; build: string; schema: number; setBy: string; setAt: string };
 
@@ -47,10 +51,19 @@ export function admitBuilderRestart(store: Store, now: Date): RestartAdmission {
   return store.transact(() => {
     if (builderWish(store)?.desired !== "running") return "not-wanted";
     if (restartPaused(store, now)) return "paused";
-    const since = new Date(now.getTime() - RESTART_WINDOW_MS).toISOString();
-    const tried = Number(store.handle.prepare("SELECT COUNT(*) AS n FROM builder_restart WHERE at > ?").get(since)?.["n"] ?? 0);
-    if (tried >= RESTART_LIMIT) return "attempts";
+    // The first RESTART_LIMIT go at once; past them, each waits its backoff (restartBackoffMs). Never a final "no".
+    if (restartBackoffMs(store, now) > 0) return "attempts";
     store.handle.prepare("INSERT INTO builder_restart (at) VALUES (?)").run(now.toISOString());
     return "admitted";
   });
+}
+
+/** How long until the next automatic restart may be tried, past the first RESTART_LIMIT: 0 when one may go now. */
+export function restartBackoffMs(store: Store, now: Date): number {
+  const remembered = new Date(now.getTime() - RESTART_MEMORY_MS).toISOString();
+  const row = store.handle.prepare("SELECT COUNT(*) AS n, MAX(at) AS last FROM builder_restart WHERE at > ?").get(remembered);
+  const count = Number(row?.["n"] ?? 0);
+  if (count < RESTART_LIMIT || row?.["last"] == null) return 0;
+  const wait = Math.min(RESTART_BACKOFF_MAX_MS, RESTART_BACKOFF_MS * 2 ** Math.min(count - RESTART_LIMIT, 8));
+  return Math.max(0, Date.parse(String(row["last"])) + wait - now.getTime());
 }

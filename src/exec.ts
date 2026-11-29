@@ -516,6 +516,12 @@ export function terminateLiveProviders(): number {
   return terminated;
 }
 
+/** How many providers this process started are still open: each leaves the count only when its own `close` arrived
+ * (it exited and its output ended). Zero after a hard stop is the exit proof a forced shutdown waits for. */
+export function liveProviderCount(): number {
+  return liveProviders.size;
+}
+
 /** The one place a child's environment is decided (audit IV-5). */
 /**
  * Chat credentials never reach a child process (Codex chat v3 review,
