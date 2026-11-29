@@ -282,3 +282,50 @@ private final class ProgressLog: @unchecked Sendable {
     func add(_ value: Double) { lock.withLock { log.append(value) } }
     var values: [Double] { lock.withLock { log } }
 }
+
+// MARK: - Files written for Quick Look
+
+@Test("A downloaded file is written only inside its folder: a bad hash, a traversal name or a planted link writes nothing outside")
+func attachmentFilesStayInside() throws {
+    let fm = FileManager.default
+    let sandbox = fm.temporaryDirectory.appendingPathComponent("chatfiles-\(UUID().uuidString)", isDirectory: true)
+    let root = sandbox.appendingPathComponent("ChatFiles", isDirectory: true)
+    let outside = sandbox.appendingPathComponent("outside", isDirectory: true)
+    try fm.createDirectory(at: outside, withIntermediateDirectories: true)
+    defer { try? fm.removeItem(at: sandbox) }
+    let data = Data("step 3 failed\n".utf8)
+    let sha = ChatAttachmentHash.sha256(data)
+
+    // The Mac's hash is used as a folder name only when it is a hash.
+    #expect(throws: ChatAttachmentFiles.Refusal.badHash) { try ChatAttachmentFiles.write(data, sha256: "../../x", filename: "a.log", mime: "text/plain", root: root) }
+    #expect(throws: ChatAttachmentFiles.Refusal.badHash) { try ChatAttachmentFiles.write(data, sha256: "../" + String(sha.dropFirst(3)), filename: "a.log", mime: "text/plain", root: root) }
+    // Bytes that don't hash to the attachment's hash are never handed on.
+    #expect(throws: ChatAttachmentFiles.Refusal.changedBytes) { try ChatAttachmentFiles.write(Data("other".utf8), sha256: sha, filename: "a.log", mime: "text/plain", root: root) }
+
+    // A traversal name keeps only its last component, inside the hash's folder.
+    let url = try ChatAttachmentFiles.write(data, sha256: sha, filename: "../../Library/x", mime: "text/plain", root: root)
+    #expect(url.lastPathComponent == "x.txt")
+    #expect(url.deletingLastPathComponent().lastPathComponent == sha)
+    #expect(url.resolvingSymlinksInPath().path.hasPrefix(root.resolvingSymlinksInPath().path + "/"))
+    #expect(ChatAttachmentFiles.safeName("..", mime: "application/pdf") == "Attachment.pdf")
+    #expect(ChatAttachmentFiles.safeName(".hidden.log", mime: "text/plain") == "hidden.log.txt")
+
+    // A link planted at the target is replaced, never written through.
+    let victim = outside.appendingPathComponent("victim.txt")
+    try Data("keep".utf8).write(to: victim)
+    let target = root.appendingPathComponent(sha).appendingPathComponent("build.log.txt")
+    try? fm.removeItem(at: target)
+    try fm.createSymbolicLink(at: target, withDestinationURL: victim)
+    let written = try ChatAttachmentFiles.write(data, sha256: sha, filename: "build.log", mime: "text/plain", root: root)
+    #expect(try Data(contentsOf: victim) == Data("keep".utf8))
+    #expect(try Data(contentsOf: written) == data)
+    #expect((try fm.attributesOfItem(atPath: written.path)[.type] as? FileAttributeType) == .typeRegular)
+
+    // A link planted as the hash's folder is replaced too.
+    let other = Data("other file".utf8)
+    let otherSha = ChatAttachmentHash.sha256(other)
+    try fm.createSymbolicLink(at: root.appendingPathComponent(otherSha), withDestinationURL: outside)
+    let inside = try ChatAttachmentFiles.write(other, sha256: otherSha, filename: "n.txt", mime: "text/plain", root: root)
+    #expect(!fm.fileExists(atPath: outside.appendingPathComponent("n.txt").path))
+    #expect(inside.resolvingSymlinksInPath().path.hasPrefix(root.resolvingSymlinksInPath().path + "/"))
+}

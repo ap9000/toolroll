@@ -271,3 +271,65 @@ public enum ChatAttachmentDownload {
         return (data, expected.mime)
     }
 }
+
+// MARK: - Files for Quick Look and Share
+
+/// Writes a downloaded attachment where Quick Look and Share can open it, inside one private folder only. Everything that
+/// names the file came from the Mac, so none of it is trusted as a path: the folder is the attachment's hash only when it
+/// is exactly 64 lowercase hex characters (anything else is refused), the name is a sanitized last path component
+/// (no separators, no "..", no leading dot, at most 120 characters) with an extension Quick Look reads for its type, the
+/// final path is checked to be inside the root after resolving links, an existing link at the target is never followed,
+/// and the bytes must hash to the attachment's own hash.
+public enum ChatAttachmentFiles {
+    public enum Refusal: Error, Equatable, Sendable {
+        case badHash
+        case changedBytes
+        case outsideFolder
+    }
+
+    /// A name safe to write under: the last component, no control or reserved characters, no leading dots, capped.
+    public static func safeName(_ raw: String, mime: String) -> String {
+        let last = raw.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last.map(String.init) ?? ""
+        var name = String(last.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) && !":*?\"<>|".unicodeScalars.contains($0) })
+        while name.hasPrefix(".") { name.removeFirst() }
+        name = name.trimmingCharacters(in: .whitespaces)
+        if name.isEmpty || name == ".." { name = "Attachment" }
+        if name.count > 120 { name = String(name.prefix(120)) }
+        // Quick Look previews by extension: give each type one it reads.
+        let ext = (name as NSString).pathExtension.lowercased()
+        let wanted: [String]
+        switch mime {
+        case "application/pdf": wanted = ["pdf"]
+        case "image/jpeg": wanted = ["jpg", "jpeg"]
+        case "image/png": wanted = ["png"]
+        case "application/json": wanted = ["json"]
+        case "text/markdown": wanted = ["md", "markdown"]
+        default: wanted = ["txt"]
+        }
+        return wanted.contains(ext) ? name : name + "." + wanted[0]
+    }
+
+    @discardableResult
+    public static func write(_ data: Data, sha256: String, filename: String, mime: String, root: URL) throws -> URL {
+        guard sha256.range(of: "^[0-9a-f]{64}$", options: .regularExpression) != nil else { throw Refusal.badHash }
+        guard ChatAttachmentHash.sha256(data) == sha256 else { throw Refusal.changedBytes }
+        let fm = FileManager.default
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        let base = root.resolvingSymlinksInPath().standardizedFileURL
+        let folder = base.appendingPathComponent(sha256, isDirectory: true)
+        // The folder is ours: never a link someone left there.
+        if let kind = try? fm.attributesOfItem(atPath: folder.path)[.type] as? FileAttributeType, kind != .typeDirectory { try fm.removeItem(at: folder) }
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        let url = folder.appendingPathComponent(safeName(filename, mime: mime))
+        let resolvedFolder = url.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL.path
+        guard resolvedFolder == folder.standardizedFileURL.path, resolvedFolder.hasPrefix(base.path + "/") else { throw Refusal.outsideFolder }
+        // An existing entry at the target (a file or a planted link) is replaced, never written through.
+        if (try? fm.attributesOfItem(atPath: url.path)) != nil { try fm.removeItem(at: url) }
+        #if os(iOS)
+        try data.write(to: url, options: [.withoutOverwriting, .completeFileProtection])
+        #else
+        try data.write(to: url, options: [.withoutOverwriting])
+        #endif
+        return url
+    }
+}

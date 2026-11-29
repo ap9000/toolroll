@@ -102,25 +102,12 @@ final class ChatAttachmentLoader {
         return read
     }
 
-    /// A file on disk for Quick Look or Share (named as it was attached, in a private folder).
+    /// A file on disk for Quick Look or Share, written only inside the private ChatFiles folder (ChatAttachmentFiles:
+    /// the Mac's hash and name are never trusted as a path, and the bytes must match the attachment's hash).
     func fileURL(_ attachment: PhoneChatAttachment) async -> URL? {
         guard let bytes = await load(attachment, variant: .full) else { return nil }
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("ChatFiles", isDirectory: true)
-            .appendingPathComponent(String(attachment.sha256.prefix(16)).isEmpty ? UUID().uuidString : String(attachment.sha256.prefix(16)), isDirectory: true)
-        var name = (attachment.filename as NSString).lastPathComponent
-        if name.isEmpty || name.hasPrefix(".") { name = "Attachment" }
-        // Quick Look previews by extension: a text file under another one (a .log) is shown as the text it is.
-        let ext = (name as NSString).pathExtension.lowercased()
-        if attachment.mime.hasPrefix("text/") || attachment.mime == "application/json" {
-            let known = ["txt", "md", "markdown", "json"]
-            if !known.contains(ext) { name += ".txt" }
-        }
-        let url = folder.appendingPathComponent(name)
-        do {
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            if !FileManager.default.fileExists(atPath: url.path) { try bytes.write(to: url, options: [.atomic, .completeFileProtection]) }
-            return url
-        } catch { return nil }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("ChatFiles", isDirectory: true)
+        return try? ChatAttachmentFiles.write(bytes, sha256: attachment.sha256, filename: attachment.filename, mime: attachment.mime, root: root)
     }
 
     /// The pairing went: nothing stays.
