@@ -1,21 +1,21 @@
 import { parentPort, workerData } from 'node:worker_threads';
-import { openStoreReadOnly, type Store } from './store.js';
+import type { Store } from './store.js';
+import { openReadWorkerStore } from './read-worker-connection.js';
 import { workCountsByProject, workIndexPage } from './work-index.js';
 import { projectSummaryOf } from './console-chrome.js';
 import { readSnapshot } from './work-snapshots.js';
 import { proveReadOnly, type ReadJob, type ReadReply } from './read-executor.js';
 import { cacheStatements } from './worker-statement-cache.js';
 
-/** One read-only, query-only connection per worker (read-executor.ts). Jobs arrive one at a time. */
+/** One read-only connection per worker (read-executor.ts). Jobs arrive one at a time. */
 let store: Store | null = null;
 function connection(): Store {
   if (store !== null) return store;
-  const opened = openStoreReadOnly(String((workerData as { file: string }).file));
-  if (opened === null) throw new Error('The read worker could not open the database read-only at the current schema.');
-  // The connection is opened read-only (SQLITE_OPEN_READONLY): the database file and anything attached refuse every
-  // write, proved below. query_only is not set because it also refuses the in-memory temp tables a snapshot keeps its
-  // one materialized projection in (work-reads.ts, work-snapshots.ts).
-  opened.handle.exec('PRAGMA temp_store=MEMORY; PRAGMA cache_size=-16000;');
+  // Opened read-only (SQLITE_OPEN_READONLY) with the shared connection profile (db-tuning.ts: 32 MiB cache, temp in
+  // memory): the database file and anything attached refuse every write, proved below. query_only is not set because it
+  // also refuses the in-memory temp tables a snapshot keeps its one materialized projection in (work-reads.ts,
+  // work-snapshots.ts).
+  const opened = openReadWorkerStore(String((workerData as { file: string }).file));
   proveReadOnly(opened.handle);
   // Its plain reads are compiled once and kept for the worker's life (worker-statement-cache.ts), as work-reads.ts's saving
   // store reads through its own handle.

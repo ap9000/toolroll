@@ -120,7 +120,7 @@ beforeAll(async () => {
     store.finishRun(run, i === 1 ? { outcome: "built", committed: true, now: new Date() } as never : { outcome: "failed", reason: "retryable-infra", now: new Date() } as never);
     // The engine's own count (claim.ts): a failure strikes, a success clears them.
     if (i === 1) store.resetStrikes(failRef); else store.addStrike(failRef);
-    const lease = store.handle.prepare("SELECT lease_id FROM claim WHERE task_ref = ?").get(failRef) as { lease_id?: string } | undefined;
+    const lease = store.handle.prepare("SELECT lease_id FROM claim WHERE task_ref = ? ORDER BY lease_generation DESC LIMIT 1").get(failRef) as { lease_id?: string } | undefined;
     if (lease?.lease_id !== undefined) release(store, lease.lease_id, new Date());
   }
   store.setTaskState("t-fail", "failed", T0);
