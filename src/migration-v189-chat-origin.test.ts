@@ -84,6 +84,21 @@ describe("v189: phone chat origins", () => {
     expect(() => openStore(file)).toThrow(/refusing to open — the phone chat table companion_chat_origin has an unknown shape/);
   });
 
+  test("an origin table without its receipt uniqueness refuses to open, even with the right columns", () => {
+    const file = fileIn("no-unique.db");
+    openStore(file).close();
+    const raw = new DatabaseSync(file);
+    const columns = "message INTEGER PRIMARY KEY, device_id TEXT NOT NULL, account TEXT NOT NULL, account_generation INTEGER NOT NULL, workspace_id TEXT NOT NULL, recovery_generation TEXT NOT NULL, idempotency_key TEXT NOT NULL, request_hash TEXT NOT NULL, session INTEGER NOT NULL, thread INTEGER NOT NULL, thread_key TEXT NOT NULL, created_at TEXT NOT NULL";
+    raw.exec(`DROP TABLE companion_chat_origin; CREATE TABLE companion_chat_origin (${columns})`);
+    raw.close();
+    expect(() => openStore(file)).toThrow(/refusing to open — the phone chat table companion_chat_origin has lost its receipt uniqueness/);
+    // A unique index on other columns (or the right ones in another order) is not the receipt's.
+    const again = new DatabaseSync(file);
+    again.exec("CREATE UNIQUE INDEX wrong_order ON companion_chat_origin (idempotency_key, device_id)");
+    again.close();
+    expect(() => openStore(file)).toThrow(/lost its receipt uniqueness/);
+  });
+
   test("a restore wipes the phone chat origins with the rest of the companion's records (ADR 0001)", () => {
     const store = openStore(":memory:");
     try {

@@ -345,5 +345,19 @@ export function companionChatShapeProblem(db: Database): string | null {
     if (!tableExists(db, table)) return `the phone chat table ${table} is missing`;
     if (shapeOf(columnsOf(db, table)) !== shapeOf(CHAT_ORIGIN_V189)) return `the phone chat table ${table} has an unknown shape`;
   }
+  // The receipt's identity (ADR 0006, F5): one message per device and key, enforced by SQLite itself. Without a unique
+  // index on exactly (device_id, idempotency_key) two racing sends could both be saved.
+  if (!uniqueIndexOn(db, "companion_chat_origin", ["device_id", "idempotency_key"])) return "the phone chat table companion_chat_origin has lost its receipt uniqueness";
   return null;
+}
+
+/** Whether `table` has a full (not partial) unique index on exactly these columns, in this order. */
+function uniqueIndexOn(db: Database, table: string, columns: readonly string[]): boolean {
+  for (const index of db.prepare(`PRAGMA index_list(${table})`).all()) {
+    if (Number(index["unique"]) !== 1 || Number(index["partial"]) !== 0) continue;
+    const names = db.prepare(`PRAGMA index_info(${JSON.stringify(String(index["name"]))})`).all()
+      .sort((a, b) => Number(a["seqno"]) - Number(b["seqno"])).map(row => String(row["name"]));
+    if (names.length === columns.length && names.every((name, at) => name === columns[at])) return true;
+  }
+  return false;
 }
