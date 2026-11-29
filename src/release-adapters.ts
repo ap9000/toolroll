@@ -48,7 +48,8 @@ import { noteReleaseReady, noteReleaseStopped, recordReleaseCi } from "./release
 import { recordVerifiedRelease } from "./release-card.js";
 export { failedBeforeTests, type JobRecord } from "./github-jobs.js";
 import { extractCommit } from "./commit-extract.js";
-import { teardownGit, refusal as gitRefusal } from "./teardown-git.js";
+import { checkoutBusy, teardownGit, refusal as gitRefusal } from "./teardown-git.js";
+import { CheckoutBusy } from "./git-views.js";
 import { RELEASE_REMOTE, releaseConfigProblem, releaseGitArgs, releaseGitEnv, releaseRemote, releaseTools, type ReleaseRepo, type ReleaseTools } from "./release-git.js";
 import { ciEnv, exec, githubReads, type Exec } from "./github-read.js";
 export { exec, githubReads, type Exec } from "./github-read.js";
@@ -306,6 +307,9 @@ export function releaseAdapters(options: AdapterOptions): ReleaseAdapters {
           return { ...result, timedOut: result.code === 124, notFound: result.code === 127 };
         }, { repo: repo.checkout }, Math.max(0, left()), tools.git);
         const result = await viewed(repo.checkout, full.slice(2));
+        // Toolroll's own git on this checkout still holds its lock (a check's build, say): not a config refusal, so never
+        // "remove it from the Git config". The release reads it as still waiting (release.ts waitFor).
+        if (checkoutBusy(result)) throw new CheckoutBusy();
         const why = gitRefusal(result);
         if (why !== null) throw stop(why);
         return result;
