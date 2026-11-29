@@ -339,13 +339,28 @@ export const installationLock = (j: UpdateJournal) => sqliteLock(join(dirname(j.
 export function desktopUpdateStatus(stateDir: string) {
   const j = readUpdateJournal(stateDir);
   if (!j) return { active: false, phase: "none", detail: "No update is in progress.", running: false, canResume: false, canCancel: false };
+  const { running, recovery, wantsAutomatic, automatic } = recoveryFacts(j);
+  // A guardian that stopped running is started again through its own door by the app's supervisor (desktop-host.ts,
+  // healUpdateRecovery): its record and budgets are kept, and nothing asks a person to do it.
+  const detail = wantsAutomatic && !automatic ? "Automatic recovery stopped running; the app starts it again by itself, keeping its progress. Work remains paused until it finishes." : recovery?.state === "attention" || (automatic && (!running || j.phase === "needs-attention")) ? recovery?.detail ?? j.detail : j.detail;
+  return { active: !terminal(j.phase), phase: j.phase, detail, error: j.error ?? null, running, automaticRecovery: automatic, recoveryAttempts: recovery?.attempts ?? 0, recoveryRepairs: recovery?.repairs ?? 0, canResume: !running && !automatic && !terminal(j.phase), canCancel: !terminal(j.phase), wasRunning: j.wasRunning && !updateStopRequested(j), backupPath: j.backupPath ?? null, updateId: j.id, version: j.next.version, buildId: j.next.buildId, workDir: j.workDir };
+}
+/** The update's worker and automatic-recovery facts, as Update status reads them. */
+function recoveryFacts(j: UpdateJournal): { running: boolean; recovery: DesktopRecoveryView | null; wantsAutomatic: boolean; automatic: boolean } {
   const running = lockHeld(join(j.workDir, "worker.sqlite"));
   let recovery: DesktopRecoveryView | null = null;
   try { privateFile(join(j.workDir, "recovery.json")); recovery = readDesktopRecoveryView(JSON.parse(readFileSync(join(j.workDir, "recovery.json"), "utf8"))); } catch { /* A legacy/manual update has no guardian. */ }
   const wantsAutomatic = recovery?.id === j.id && ["armed", "running", "backoff"].includes(recovery.state ?? "") && !terminal(j.phase);
   const automatic = wantsAutomatic && (lockHeld(join(j.workDir, "guardian.sqlite")) || Date.now() - Date.parse(recovery?.updatedAt ?? "") < 45_000);
-  const detail = wantsAutomatic && !automatic ? "Automatic recovery has not restarted. Work remains paused; use Retry safely in Update status." : recovery?.state === "attention" || (automatic && (!running || j.phase === "needs-attention")) ? recovery?.detail ?? j.detail : j.detail;
-  return { active: !terminal(j.phase), phase: j.phase, detail, error: j.error ?? null, running, automaticRecovery: automatic, recoveryAttempts: recovery?.attempts ?? 0, recoveryRepairs: recovery?.repairs ?? 0, canResume: !running && !automatic && !terminal(j.phase), canCancel: !terminal(j.phase), wasRunning: j.wasRunning && !updateStopRequested(j), backupPath: j.backupPath ?? null, updateId: j.id, version: j.next.version, buildId: j.next.buildId, workDir: j.workDir };
+  return { running, recovery, wantsAutomatic, automatic };
+}
+/** Whether an armed automatic recovery stopped running: no guardian holds its lock, its record hasn't moved for 45 s,
+ * no update worker runs, and its update isn't finished. Only then does healUpdateRecovery start it again. */
+export function updateRecoveryStalled(stateDir: string): boolean {
+  const j = readUpdateJournal(stateDir);
+  if (!j || terminal(j.phase)) return false;
+  const facts = recoveryFacts(j);
+  return facts.wantsAutomatic && !facts.automatic && !facts.running;
 }
 export function updateStopRequested(j: UpdateJournal): boolean {
   const file = join(j.workDir, "stop-request.json");

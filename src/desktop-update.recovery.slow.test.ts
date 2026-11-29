@@ -11,7 +11,7 @@ import { openStore, SCHEMA_VERSION } from "./store.js";
 import { loadOrCreateDesktopConfig, writeDesktopConfig, pairDesktopLogin, desktopServiceCommand } from "./desktop-host.js";
 import { bundleHash } from "./desktop-bundle.js";
 import { previewDesktopUpdate, prepareDesktopUpdate, runDesktopUpdate, readUpdateJournal, desktopUpdateStatus, requestUpdateRestore, requestUpdateStop, durableJson, desktopUpdateWaitingOf, type UpdateHooks, type UpdateJournal } from "./desktop-update.js";
-import { superviseDesktopUpdate, runUpdateAttempt, updateRecoveryDefinition, armUpdateRecovery } from "./desktop-update-recovery.js";
+import { superviseDesktopUpdate, runUpdateAttempt, updateRecoveryDefinition, armUpdateRecovery, healUpdateRecovery } from "./desktop-update-recovery.js";
 import { installUpdateGate, removeUpdateGate, updateAdmissionPaused, freezeUpdateGate, UPDATE_PAUSED } from "./desktop-update-gate.js";
 import { CodingWorkspace } from "./coding-workspace.js";
 import { runOperate } from "./operate.js";
@@ -160,6 +160,48 @@ test.skipIf(process.platform !== "darwin")("failed OS registration leaves a clea
     await expect(armUpdateRecovery(f.state, false, async () => ({ code: 1, stdout: "", stderr: "activation unavailable", timedOut: false, notFound: false }), f.root)).rejects.toThrow(/activation unavailable/);
     expect(desktopUpdateStatus(f.state)).toMatchObject({ automaticRecovery: false, canResume: true });
     expect(desktopUpdateStatus(f.state).detail).toBeTruthy();
+  } finally { f.close(); }
+});
+
+test("an armed recovery whose guardian stopped running is started again through its own door, keeping its progress", async () => {
+  const f = fixture();
+  try {
+    const j = await f.prepare(); const record = armFixture(j);
+    const armed: Array<[string, boolean]> = [];
+    const arm = async (state: string, retry: boolean) => { armed.push([state, retry]); };
+    // Fresh: the guardian is (or just was) at work.
+    expect(await healUpdateRecovery(f.state, arm)).toBe(false);
+    // No progress for a minute and no guardian: started again, never as a retry (which would reset its budgets).
+    durableJson(join(j.workDir, "recovery.json"), { ...record(), state: "backoff", attempts: 2, updatedAt: new Date(Date.now() - 60_000).toISOString() });
+    expect(desktopUpdateStatus(f.state).detail).toMatch(/starts it again by itself/);
+    expect(desktopUpdateStatus(f.state).detail).not.toMatch(/Retry safely/);
+    expect(await healUpdateRecovery(f.state, arm)).toBe(true);
+    expect(armed).toEqual([[f.state, false]]);
+  } finally { f.close(); }
+});
+
+// Adversarial: nothing is started for a recovery a person must look at, one still running, or an update with no guardian.
+test("no restart for a recovery needing attention, a live guardian, a running update worker, a finished update, or a manual update", async () => {
+  const f = fixture();
+  try {
+    const j = await f.prepare(); const base = armFixture(j)();
+    const record = () => base;
+    let armed = 0;
+    const arm = async () => { armed++; };
+    const stale = { updatedAt: new Date(Date.now() - 60_000).toISOString() };
+    durableJson(join(j.workDir, "recovery.json"), { ...record(), state: "attention", ...stale });
+    expect(await healUpdateRecovery(f.state, arm)).toBe(false);
+    durableJson(join(j.workDir, "recovery.json"), { ...record(), state: "running", ...stale });
+    for (const lock of ["guardian.sqlite", "worker.sqlite"]) {
+      const held = new DatabaseSync(join(j.workDir, lock)); held.exec("BEGIN EXCLUSIVE");
+      try { expect(await healUpdateRecovery(f.state, arm)).toBe(false); } finally { held.exec("ROLLBACK"); held.close(); }
+    }
+    rmSync(join(j.workDir, "recovery.json"));
+    expect(await healUpdateRecovery(f.state, arm)).toBe(false);
+    durableJson(join(j.workDir, "recovery.json"), { ...record(), state: "running", ...stale });
+    durableJson(join(f.state, "desktop-update.json"), { ...readUpdateJournal(f.state)!, phase: "complete" });
+    expect(await healUpdateRecovery(f.state, arm)).toBe(false);
+    expect(armed).toBe(0);
   } finally { f.close(); }
 });
 

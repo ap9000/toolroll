@@ -351,12 +351,29 @@ export async function claimInstance(store: Store, databaseFile: string, facts: {
 export type AttachProof =
   | { ok: true; url: string; port: number; pid: number; build: string }
   | { ok: false; state: "none"; message: string }
-  | { ok: false; state: "refused"; message: string };
+  | { ok: false; state: "refused"; message: string; cause?: AttachRefusal };
+
+/**
+ * Why a console that seems to be there couldn't be attached to (self-healing: transient unavailability apart from damage,
+ * identity and mixed builds). Each cause has its policy (ATTACH_REFUSAL_POLICY): only `busy` is waited out — asked
+ * again, bounded — and its words never ask a person to restart a console that is merely slow. The others are a
+ * person's: a record this build can't read, a socket that isn't this user's, a console that can't prove it is this
+ * installation's, or one of another build.
+ */
+export type AttachRefusal = "busy" | "damaged" | "untrusted" | "identity" | "build";
+export const ATTACH_REFUSAL_POLICY: Readonly<Record<AttachRefusal, "wait" | "person">> = {
+  busy: "wait", damaged: "person", untrusted: "person", identity: "person", build: "person",
+};
+/** How many times a busy console is asked in all, and the pause between asks. */
+export const ATTACH_TRIES = 3;
+export const ATTACH_PAUSE_MS = 1_000;
 
 export type AttachSeams = {
   ask?: typeof askSocket;
   fetch?: typeof fetch;
   challenge?: () => string;
+  /** The pause between asks of a busy console (tests). */
+  pause?: (ms: number) => Promise<void>;
 };
 
 /**
@@ -366,50 +383,65 @@ export type AttachSeams = {
  */
 export async function proveLiveConsole(databaseFile: string, store: Store, build: string, seams: AttachSeams = {}): Promise<AttachProof> {
   const restart = "stop it and run `toolroll up` again";
+  const refused = (cause: AttachRefusal, message: string): AttachProof => ({ ok: false, state: "refused", message, cause });
   // No record: nothing is running here (a console that couldn't claim one isn't offered). One this build can't read
   // isn't "nothing": it is refused.
   const read = readInstanceState(store);
   // A database too deep for a socket never has a findable console (none can claim a record): the state stays "none"
   // (what `up` decides by), and the words say why and how to fix it instead of "no console is running".
   if (read.state === "none") return { ok: false, state: "none", message: instanceSocketTooLong(databaseFile) ?? "no console is running" };
-  if (read.state === "invalid") return { ok: false, state: "refused", message: `the console's record can't be read — ${restart}` };
+  if (read.state === "invalid") return refused("damaged", `the console's record can't be read — ${restart}`);
   const record = read.record;
   const dir = instanceRunDir(databaseFile);
   const problem = runDirProblem(dir) ?? socketPathProblem(join(dir, record.socket));
-  if (problem !== null) return { ok: false, state: "refused", message: `the console's socket can't be trusted: ${problem}` };
+  if (problem !== null) return refused("untrusted", `the console's socket can't be trusted: ${problem}`);
   const socketPath = join(dir, record.socket);
   try {
     const socket = lstatSync(socketPath);
-    if (!socket.isSocket() || (process.getuid !== undefined && socket.uid !== process.getuid())) return { ok: false, state: "refused", message: `the console's socket can't be trusted: ${socketPath} isn't this user's socket` };
+    if (!socket.isSocket() || (process.getuid !== undefined && socket.uid !== process.getuid())) return refused("untrusted", `the console's socket can't be trusted: ${socketPath} isn't this user's socket`);
   } catch (error) {
     // Only "not there" means nothing is running; a socket the system won't show can't be checked.
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return { ok: false, state: "none", message: "no console is running" };
-    return { ok: false, state: "refused", message: `the console's socket can't be checked — ${restart}` };
+    return refused("untrusted", `the console's socket can't be checked — ${restart}`);
   }
   const challenge = seams.challenge ?? (() => randomBytes(32).toString("hex"));
-  const first = challenge();
-  const asked = await (seams.ask ?? askSocket)(socketPath, { verb: "hello", challenge: first });
-  if ("none" in asked) {
-    // Stale (a console that died): nobody is listening, so nothing is running. Discovery removes nothing.
-    if (asked.none === "no-listener") return { ok: false, state: "none", message: "no console is running" };
-    return { ok: false, state: "refused", message: `the console's socket didn't answer — ${restart}` };
+  /** One ask on both channels, each with a fresh challenge. */
+  const once = async (): Promise<AttachProof> => {
+    const first = challenge();
+    const asked = await (seams.ask ?? askSocket)(socketPath, { verb: "hello", challenge: first });
+    if ("none" in asked) {
+      // Stale (a console that died): nobody is listening, so nothing is running. Discovery removes nothing.
+      if (asked.none === "no-listener") return { ok: false, state: "none", message: "no console is running" };
+      return refused("busy", "the console is running but didn't answer on its socket in time (it may be busy); nothing was changed");
+    }
+    const hello = asked.answer;
+    if (hello["build"] !== record.build || hello["build"] !== build) {
+      return refused("build", `the running console is a different build (${String(hello["build"] ?? "unknown")}, this is ${build}) — ${restart}`);
+    }
+    if (hello["pid"] !== record.pid || hello["port"] !== record.port || !same(hello["proof"], socketProof(record.secret, first))) {
+      return refused("identity", `the console on the socket couldn't prove it's this installation's — ${restart}`);
+    }
+    const second = challenge();
+    let body: unknown;
+    let answered = true;
+    try {
+      const answer = await (seams.fetch ?? fetch)(`http://127.0.0.1:${record.port}${INSTANCE_PATH}?c=${second}`, { redirect: "manual", signal: AbortSignal.timeout(3_000) });
+      body = answer.status === 200 ? await answer.json() : null;
+    } catch { body = null; answered = false; }
+    // The address didn't answer at all (a timeout, a reset): busy, never proof of an impostor. One that answered without
+    // the proof is refused for identity.
+    if (!answered) return refused("busy", `the console at 127.0.0.1:${record.port} is running but didn't answer in time (it may be busy); nothing was changed`);
+    const proof = body !== null && typeof body === "object" ? (body as { proof?: unknown }).proof : undefined;
+    if (!same(proof, httpProof(record.secret, second, "127.0.0.1", record.port))) {
+      return refused("identity", `the address 127.0.0.1:${record.port} couldn't prove it's the console — ${restart}`);
+    }
+    return { ok: true, url: `http://127.0.0.1:${record.port}`, port: record.port, pid: record.pid, build: record.build };
+  };
+  // Only a busy console is asked again, a few times: a slow answer under load is not a reason to restart it.
+  let proof = await once();
+  for (let tries = 1; tries < ATTACH_TRIES && !proof.ok && proof.state === "refused" && proof.cause === "busy"; tries++) {
+    await (seams.pause ?? (ms => new Promise<void>(done => setTimeout(done, ms))))(ATTACH_PAUSE_MS);
+    proof = await once();
   }
-  const hello = asked.answer;
-  if (hello["build"] !== record.build || hello["build"] !== build) {
-    return { ok: false, state: "refused", message: `the running console is a different build (${String(hello["build"] ?? "unknown")}, this is ${build}) — ${restart}` };
-  }
-  if (hello["pid"] !== record.pid || hello["port"] !== record.port || !same(hello["proof"], socketProof(record.secret, first))) {
-    return { ok: false, state: "refused", message: `the console on the socket couldn't prove it's this installation's — ${restart}` };
-  }
-  const second = challenge();
-  let body: unknown;
-  try {
-    const answer = await (seams.fetch ?? fetch)(`http://127.0.0.1:${record.port}${INSTANCE_PATH}?c=${second}`, { redirect: "manual", signal: AbortSignal.timeout(3_000) });
-    body = answer.status === 200 ? await answer.json() : null;
-  } catch { body = null; }
-  const proof = body !== null && typeof body === "object" ? (body as { proof?: unknown }).proof : undefined;
-  if (!same(proof, httpProof(record.secret, second, "127.0.0.1", record.port))) {
-    return { ok: false, state: "refused", message: `the address 127.0.0.1:${record.port} couldn't prove it's the console — ${restart}` };
-  }
-  return { ok: true, url: `http://127.0.0.1:${record.port}`, port: record.port, pid: record.pid, build: record.build };
+  return proof;
 }

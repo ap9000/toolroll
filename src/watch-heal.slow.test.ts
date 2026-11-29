@@ -215,6 +215,8 @@ describe("self-healing: up restarts a project loop that stopped", () => {
       observer?.close();
     }
   };
+  const builderNotices = (store: ReturnType<typeof openStore>): string[] =>
+    store.handle.prepare("SELECT subject FROM notification WHERE kind = 'builder-restart' ORDER BY id").all().map(row => String(row["subject"]));
   const live = (store: ReturnType<typeof openStore>) =>
     store.handle.prepare("SELECT runner, owner FROM watch_lease WHERE repo = ? AND expires_at > ?").get(repo, new Date().toISOString()) as { runner: string; owner: string } | undefined ?? null;
 
@@ -228,6 +230,8 @@ describe("self-healing: up restarts a project loop that stopped", () => {
       expect(now).not.toBeNull();
       expect([held.owner, "gone-owner"]).not.toContain(now!.owner);
       expect(said(/Toolroll is restarting it in \d+s/)).toBe(true);
+      // The outbox's one word, said once the replacement held its lease (builder-notice.ts).
+      expect(builderNotices(observer)).toEqual([expect.stringMatching(/^Builder for \S+ stopped at .+; restarted automatically$/)]);
     }, code => expect(code, lines.join("\n")).toBe(EXIT.ok));
   });
 
@@ -239,6 +243,8 @@ describe("self-healing: up restarts a project loop that stopped", () => {
       await until(() => lines.filter(line => /Toolroll is restarting it in/.test(line)).length >= 3);
       expect(watchLeaseRow(observer, live(observer)!.runner, repo)).toMatchObject({ owner: "the-winner", expiresAt: winnerUntil });
       expect(said(/builder restarted automatically/)).toBe(false);
+      // Never "restarted automatically" in the outbox for a builder that isn't back.
+      expect(builderNotices(observer).filter(one => /restarted automatically/.test(one))).toEqual([]);
     }, code => expect(code, lines.join("\n")).toBe(EXIT.ok));
   });
 

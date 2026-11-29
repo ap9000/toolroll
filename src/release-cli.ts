@@ -155,6 +155,15 @@ const VALUE_FLAGS = new Set(["--repo", "--limit", "--tap", "--release-gate", "--
 const BARE_FLAGS = new Set(["--new", "--json", "--help", "--yes", "--no-carry", "--start", "--recover-deploy", "--github", "--full"]);
 /** A version, as `toolroll release <version>` takes it: never a branch (a branch shaped so is named with --branch). */
 const VERSION_ARG = /^\d+\.\d+\.\d+$/;
+/** A strict release version (MAJOR.MINOR.PATCH, no leading zeros, nothing else): what the plane hands back to this command
+ * when it continues a release by itself (release-resume.ts). Every one also passes VERSION_ARG. */
+export const STRICT_RELEASE_VERSION = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/;
+/** A branch name this command takes: plain characters, never an option (a leading "-"), and within git's ref-name rules
+ * (no "..", no empty, dot-led, ".lock" or dot-ended component, not HEAD), so it can't be read as anything but a branch. */
+export function releaseBranchName(name: string): boolean {
+  if (name === "" || name === "HEAD" || name.length > 255 || name.startsWith("-") || !/^[A-Za-z0-9._/-]+$/.test(name) || name.includes("..")) return false;
+  return name.split("/").every(part => part !== "" && !part.startsWith(".") && !part.endsWith(".lock") && !part.endsWith("."));
+}
 
 export async function runReleaseCommand(args: readonly string[], write: (line: string) => void, deps: ReleaseCliDeps = {}): Promise<number> {
   // The flag, not a secret's value that happens to read "--json".
@@ -274,7 +283,7 @@ export async function runReleaseCommand(args: readonly string[], write: (line: s
     if (deps.releaseLease === undefined) return refuse("usage", "This build can't return leases from here: use `toolroll worker release <lease>`.", 2);
     return deps.releaseLease(args);
   }
-  if (!fromMain && (!/^[A-Za-z0-9._/-]+$/.test(branch) || branch.startsWith("-") || branch.includes(".."))) return refuse("usage", `${branch} is not a branch name this command takes.`, 2);
+  if (!fromMain && !releaseBranchName(branch)) return refuse("usage", `${branch} is not a branch name this command takes.`, 2);
 
   const checkout = resolve(deps.cwd ?? process.cwd(), repo ?? ".");
   const stateDir = deps.stateDir ?? dirname(databasePath(process.env, homedir()));

@@ -229,6 +229,81 @@ describe("Never Stuck dispatch diagnosis", () => {
     expect(workIndexTask(store, "t-stalled", at(63_000), { principal: "operator", repos: null, includeUnplaced: true })?.status.detail).not.toMatch(/restarting/);
   });
 
+  describe("a running release check holds other builds on this Mac (plane-enforced quiet)", () => {
+    const at = (ms: number) => new Date(T0.getTime() + ms);
+    const TWO = "two-builder-token";
+    /** A release task whose builder has its check under way: a live claim, an unfinished run and a sealed attempt. */
+    function checking(id: string, options: { release?: "purpose" | "authority"; ttlMs?: number } = {}): { ref: number; run: number; lease: string } {
+      const ref = file(store, id);
+      if ((options.release ?? "purpose") === "purpose") store.raw().prepare("UPDATE task_scope SET release_check_json = '{\"purpose\":\"release-check\"}' WHERE task_id = ?").run(id);
+      const lease = `lease-${id}`;
+      const taken = acquireIfReady(store, ref, "checker", { token: TWO, repo: REPO, now: T0, newLeaseId: () => lease, ...(options.ttlMs === undefined ? {} : { ttlMs: options.ttlMs }) });
+      if (!taken.ok) throw new Error(`check claim refused: ${taken.reason}`);
+      const run = Number(store.raw().prepare("INSERT INTO run (task_ref, lease_id, runner, role, provider, branch, worktree, started_at) VALUES (?, ?, 'checker', 'builder', 'claude', 'release', '/tmp/w', ?)").run(ref, lease, T0.toISOString()).lastInsertRowid);
+      let authority: number | null = null;
+      if (options.release === "authority") { store.raw().exec("PRAGMA foreign_keys = OFF"); authority = 4242; }
+      store.raw().prepare("INSERT INTO release_check_attempt (run, authority, mode, inventory_digest, context_digest, nonce_hash, created_at) VALUES (?, ?, 'full', 'i', 'c', 'n', ?)").run(run, authority, T0.toISOString());
+      return { ref, run, lease };
+    }
+    beforeEach(() => {
+      register(store, { name: "worker", host: "test", capacity: 1, repos: [REPO], now: T0, newToken: () => TOKEN });
+      register(store, { name: "checker", host: "test", capacity: 1, repos: [REPO], now: T0, newToken: () => TWO });
+    });
+
+    test("another build waits, in words, and can't be claimed; the check's own task is never held", () => {
+      const check = checking("t-release");
+      const other = file(store, "t-other");
+      expect(diagnoseTaskDispatch(store, "t-other", at(1_000))).toMatchObject({
+        code: "release-check-quiet", condition: "waiting", action: null, detail: "Waiting: a release check is running on this Mac. This task starts by itself when the check ends.",
+      });
+      expect(diagnosisIsDispatchable(diagnoseTaskDispatch(store, "t-other", at(1_000)))).toBe(false);
+      expect(acquireIfReady(store, other, "worker", { token: TOKEN, repo: REPO, now: at(1_000) })).toMatchObject({ ok: false, reason: "release-check" });
+      // The Tasks list reads the same wait, never a person's need.
+      const row = workIndexTask(store, "t-other", at(1_000), { principal: "operator", repos: null, includeUnplaced: true });
+      expect(row?.status.detail).toBe("Waiting: a release check is running on this Mac.");
+      expect(row?.ask).toBeNull();
+      // The check's own task: it is running, never "waiting for a release check".
+      expect(diagnoseTaskDispatch(store, "t-release", at(1_000))?.code).toBe("running");
+      // It ends: the other task is ready again by itself, and its claim goes through.
+      store.raw().prepare("UPDATE run SET outcome = 'built', finished_at = ? WHERE id = ?").run(at(2_000).toISOString(), check.run);
+      expect(diagnoseTaskDispatch(store, "t-other", at(3_000))).toMatchObject({ code: "ready" });
+      expect(acquireIfReady(store, other, "worker", { token: TOKEN, repo: REPO, now: at(3_000) })).toMatchObject({ ok: true });
+    });
+
+    test("a check sealed under a release authority holds too; planning never waits", () => {
+      checking("t-auth", { release: "authority" });
+      file(store, "t-held");
+      expect(diagnoseTaskDispatch(store, "t-held", at(1_000))?.code).toBe("release-check-quiet");
+      // A planner only talks to a model: it is never held.
+      store.createTask({ id: "t-plan", title: "t-plan" }, T0);
+      const planRef = store.refFor("built-in", "t-plan").id;
+      store.placeTask(planRef, REPO);
+      store.requestPlan(planRef, T0);
+      expect(diagnoseTaskDispatch(store, "t-plan", at(1_000))?.code).not.toBe("release-check-quiet");
+    });
+
+    // Adversarial: the hold never outlives the check, and nothing but a release check makes one.
+    test("no hold from a check whose lease lapsed, a released claim, a settled attempt, or a check that isn't a release's", () => {
+      const lapsed = checking("t-lapsed", { ttlMs: 60_000 });
+      /** The builders keep checking in throughout. */
+      const live = (ms: number) => { store.touchRunner("worker", at(ms)); store.touchRunner("checker", at(ms)); return at(ms); };
+      file(store, "t-free");
+      expect(diagnoseTaskDispatch(store, "t-free", live(30_000))?.code).toBe("release-check-quiet");
+      // Its builder died: the lease ran out, nothing released it, the run never finished. The hold lifts by itself.
+      expect(diagnoseTaskDispatch(store, "t-free", live(61_000))?.code).toBe("ready");
+      store.raw().prepare("UPDATE claim SET expires_at = ? WHERE lease_id = ?").run(at(3_600_000).toISOString(), lapsed.lease);
+      store.raw().prepare("UPDATE claim SET released_at = ?, released_by = 'released' WHERE lease_id = ?").run(at(40_000).toISOString(), lapsed.lease);
+      expect(diagnoseTaskDispatch(store, "t-free", live(41_000))?.code).toBe("ready");
+      store.raw().prepare("UPDATE claim SET released_at = NULL, released_by = NULL WHERE lease_id = ?").run(lapsed.lease);
+      store.raw().prepare("UPDATE release_check_attempt SET settled_at = ? WHERE run = ?").run(at(42_000).toISOString(), lapsed.run);
+      expect(diagnoseTaskDispatch(store, "t-free", live(43_000))?.code).toBe("ready");
+      // The nightly check of main (a sealed attempt, no release terms, purpose or authority) holds nothing.
+      store.raw().prepare("UPDATE release_check_attempt SET settled_at = NULL WHERE run = ?").run(lapsed.run);
+      store.raw().prepare("UPDATE task_scope SET release_check_json = NULL WHERE task_id = 't-lapsed'").run();
+      expect(diagnoseTaskDispatch(store, "t-free", live(44_000))?.code).toBe("ready");
+    });
+  });
+
   test("the queue against the builders' live watch leases: a stalled project is listed with its ready tasks, nothing else (doctor)", () => {
     file(store, "t-a");
     file(store, "t-b");

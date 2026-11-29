@@ -14,6 +14,7 @@
     { "path": "src/release.ts", "why": "the checks a release waits for and the ones it leaves out (the whole file)" },
     { "path": "src/release-stops.ts", "why": "which release stops run again by themselves and which a person decides" },
     { "path": "src/release-supervise.ts", "why": "how often and for how long a release runs itself again" },
+    { "path": "src/heal-stops.ts", "why": "which supervision and deployment stops a person decides and which Toolroll takes again" },
     { "path": "scripts/ci-shards.mjs", "why": "the shard verifier: which files must run and which skips are allowed" },
     { "path": "scripts/ci-no-skips.mjs", "why": "the git lanes' no-skip rule" },
     { "path": "scripts/ci-scope.mjs", "why": "which pull requests skip the area lanes" },

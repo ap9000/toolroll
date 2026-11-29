@@ -358,6 +358,9 @@ import { recordBuilderWish } from "./builder-restart.js";
 import { expireFastStarts, fastRefusalWords, fastStartBuild, keepGrownChange, prepareFastStart, type FastBuild, type PasswordFacts } from "./fast-start.js";
 import { fastTermsLines } from "./fast-terms.js";
 import { resumeAllowedReleases } from "./release-next.js";
+import { RELEASE_CHECK_WAIT, runningReleaseCheck } from "./release-quiet.js";
+import { closeStillRestarting, noteRestarted, noteStillRestarting, STILL_RESTARTING_AFTER_MS } from "./builder-notice.js";
+import { sweepOrphanedReleases } from "./release-resume.js";
 import { fileGithubItem, readGithubItem } from "./github-import.js";
 import { runRelease } from "./release.js";
 import { releaseAdapters } from "./release-adapters.js";
@@ -3284,6 +3287,13 @@ async function tickCommand(
       isAcpProvider(provider) ? store.agentFor(provider, provider === spec.provider ? spec.model ?? sealedModel : sealedModel, runner) : store.agentsFor([provider])[0]!));
     if (budgeted.over !== null) {
       dispatched.push({ id, outcome: "skipped", reason: "budget", detail: budgetWords(budgeted) });
+      continue;
+    }
+
+    // PLANE-ENFORCED QUIET (release-quiet.ts): a build or research waits while a release check runs on this Mac — before
+    // the day's start is reserved below, so waiting spends nothing. The claim refuses the same fact in its transaction.
+    if (!wantsPlan && runningReleaseCheck(store, clock(), ref.id) !== null) {
+      dispatched.push({ id, outcome: "skipped", reason: "release-check", detail: RELEASE_CHECK_WAIT });
       continue;
     }
 
@@ -7399,6 +7409,12 @@ async function runWatchLoop(args: {
       if (batched > 0) progress(`watch: settled ${batched} batch-checked result(s)`);
       // A held release a person let go on resumes by itself, in the background of this pass (release-next.ts).
       if (context.agentRunner === undefined) void resumeHeldReleases(store, dirname(context.databaseFile), context.clock());
+      // A release whose coordinator died at a stop it may run again by itself is continued from its journal, by the
+      // same command a person would type, at most every minute (release-resume.ts).
+      if (context.agentRunner === undefined && context.databaseFile !== ":memory:") {
+        void sweepOrphanedReleases(store, context.databaseFile, dirname(context.databaseFile), context.clock())
+          .then(resumed => { for (const one of resumed) progress(`watch: ${basename(one.file, ".json")}: continued the release by itself — ${one.why}`); });
+      }
       // A result whose verdict went missing asks for its one automatic recheck (check-only.ts).
       requestMissingRechecks(store, context.evidenceRoot, context.clock());
       // A failed check that was parked takes its next step once its task is free again (check-repair.ts).
@@ -13776,8 +13792,30 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
     if (relaunchAbort.signal.aborted) done();
     else relaunchAbort.signal.addEventListener("abort", done, { once: true });
   });
+  // Self-healing, item 8 (builder-notice.ts): when each project's builder stopped, for the outbox's one word on it —
+  // "restarted automatically" only once the replacement holds its lease, "still restarting" when it takes 3 minutes.
+  const stoppedAt = new Map<string, Date>();
+  const stillTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  const noticed = (write: () => unknown): void => { try { briefly(store, write); } catch { /* advisory: a busy database skips a notice */ } };
+  const builderBack = (repo: string, relaunching: boolean): void => {
+    const at = stoppedAt.get(repo);
+    stoppedAt.delete(repo);
+    const timer = stillTimers.get(repo);
+    if (timer !== undefined) clearTimeout(timer);
+    stillTimers.delete(repo);
+    if (relaunching && at !== undefined) noticed(() => noteRestarted(store, { repo, stoppedAt: at, now: clock() }));
+    // A stop an earlier worker left "still restarting" is closed by whichever start holds the lease now.
+    else noticed(() => closeStillRestarting(store, repo, clock()));
+  };
   const scheduleRelaunch = (repo: string, detail: string): void => {
     if (relaunches.has(repo) || stopping) return;
+    if (!stoppedAt.has(repo)) {
+      const at = clock();
+      stoppedAt.set(repo, at);
+      const timer = setTimeout(() => { if (!stopping && stoppedAt.get(repo) === at) noticed(() => noteStillRestarting(store, { repo, stoppedAt: at, now: clock() })); }, STILL_RESTARTING_AFTER_MS);
+      timer.unref?.();
+      stillTimers.set(repo, timer);
+    }
     const attempt = relaunchAttempts.get(repo) ?? 0;
     relaunchAttempts.set(repo, attempt + 1);
     const delay = relaunchDelayMs(attempt, context.loopRelaunchMs);
@@ -13874,6 +13912,7 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
         if (bind) progress(`${prefix(repo)}builder connected — queued work can start`);
         // Said only once the replacement holds its lease: recovery succeeded, not merely began.
         if (relaunching) progress(`${prefix(repo)}builder restarted automatically — queued work can start`);
+        builderBack(repo, relaunching);
       },
     }).then(
       result => ({ repo, result }),

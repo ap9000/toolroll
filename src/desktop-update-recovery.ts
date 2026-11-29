@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 import { bundleHash } from "./desktop-bundle.js";
 import { installLaunchdService, launchdPlist, type ServiceDefinition, type SupervisorRunner } from "./daemon.js";
 import { run } from "./exec.js";
-import { desktopUpdateStatus, durableJson, installationLock, pauseUpdateRecovery, readUpdateJournal, requestUpdateRestore, sqliteLock, updateTerminal, type UpdateJournal } from "./desktop-update.js";
+import { desktopUpdateStatus, durableJson, installationLock, pauseUpdateRecovery, readUpdateJournal, requestUpdateRestore, sqliteLock, updateRecoveryStalled, updateTerminal, type UpdateJournal } from "./desktop-update.js";
 import { sleep } from "./sleep.js";
 
 type Recovery = {
@@ -68,6 +68,18 @@ export async function armUpdateRecovery(stateDir: string, retry = false, supervi
     }
     throw error;
   }
+}
+
+/**
+ * An armed automatic recovery whose guardian stopped running (no lock, no progress for 45 s, no update worker) is started
+ * again through its own door — armUpdateRecovery without `retry`, so its record, attempts and repairs are kept, a record
+ * needing attention stays a person's (it throws), and an existing guardian is never restarted (its lock). The app's own
+ * supervisor asks this (desktop-host.ts serve), instead of "use Retry safely" asking a person. Answers whether it armed.
+ */
+export async function healUpdateRecovery(stateDir: string, arm: (stateDir: string, retry: boolean) => Promise<void> = armUpdateRecovery): Promise<boolean> {
+  if (!updateRecoveryStalled(stateDir)) return false;
+  await arm(stateDir, false);
+  return true;
 }
 
 export type RecoveryHooks = {
