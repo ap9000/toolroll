@@ -594,8 +594,10 @@ public struct ChatOutboxAttachment: Codable, Equatable, Hashable, Sendable, Iden
     public let filename: String
     /// A PDF's rendered pages (their attachment ids), sent with it for the lead.
     public let pages: [String]
+    /// The Mac's upload ids it came from (the file's and each page's): what cancels it there if it is removed unsent.
+    public let uploadIds: [String]
 
-    public init(id: String, kind: String, mime: String, bytes: Int, sha256: String, filename: String, pages: [String] = []) {
+    public init(id: String, kind: String, mime: String, bytes: Int, sha256: String, filename: String, pages: [String] = [], uploadIds: [String] = []) {
         self.id = id
         self.kind = kind
         self.mime = mime
@@ -603,6 +605,21 @@ public struct ChatOutboxAttachment: Codable, Equatable, Hashable, Sendable, Iden
         self.sha256 = sha256
         self.filename = filename
         self.pages = pages
+        self.uploadIds = uploadIds
+    }
+
+    private enum CodingKeys: String, CodingKey { case id, kind, mime, bytes, sha256, filename, pages, uploadIds }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        kind = try c.decode(String.self, forKey: .kind)
+        mime = try c.decode(String.self, forKey: .mime)
+        bytes = try c.decode(Int.self, forKey: .bytes)
+        sha256 = try c.decode(String.self, forKey: .sha256)
+        filename = try c.decode(String.self, forKey: .filename)
+        pages = (try? c.decodeIfPresent([String].self, forKey: .pages)) ?? []
+        uploadIds = (try? c.decodeIfPresent([String].self, forKey: .uploadIds)) ?? []
     }
 
     /// As a message attachment (for the same rendering path as the Mac's copy).

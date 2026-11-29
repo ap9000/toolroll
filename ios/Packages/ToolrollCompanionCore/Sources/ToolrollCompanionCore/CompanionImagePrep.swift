@@ -108,42 +108,63 @@ public enum JPEGMetadata {
         return false
     }
 
-    /// The JPEG with every segment the policy refuses removed (bytes after the scan start are copied as they are).
+    /// The JPEG with every segment the policy refuses removed — before the first scan, between progressive scans and
+    /// after the last — and nothing kept after the end of the image. Entropy-coded data is copied as it is (0xFF00
+    /// stuffing, restart markers and fill bytes walked through). Bytes it can't walk are returned unchanged (the Mac
+    /// refuses them).
     public static func strip(_ data: Data) -> Data {
         let bytes = [UInt8](data)
-        guard bytes.count >= 4, bytes[0] == 0xff, bytes[1] == 0xd8 else { return data }
-        var out: [UInt8] = [0xff, 0xd8]
-        var at = 2
-        while at + 4 <= bytes.count {
-            guard bytes[at] == 0xff else { break }
-            let marker = bytes[at + 1]
-            if marker == 0xff { at += 1; continue }
-            if marker == 0xda || marker == 0xd9 { break }
-            let length = Int(bytes[at + 2]) << 8 | Int(bytes[at + 3])
-            guard length >= 2, at + 2 + length <= bytes.count else { break }
-            let body = Data(bytes[(at + 4)..<(at + 2 + length)])
-            if keeps(marker: marker, body: body) { out.append(contentsOf: bytes[at..<(at + 2 + length)]) }
-            at += 2 + length
-        }
-        out.append(contentsOf: bytes[min(at, bytes.count)...])
+        guard let walked = walk(bytes) else { return data }
+        var out: [UInt8] = []
+        out.reserveCapacity(bytes.count)
+        for piece in walked where piece.keep { out.append(contentsOf: bytes[piece.range]) }
         return Data(out)
     }
 
-    /// The application segments and comments a JPEG carries before its image (for checks and tests).
+    /// The application segments and comments a JPEG carries anywhere (for checks and tests).
     public static func segments(_ data: Data) -> [(marker: UInt8, body: Data)] {
         let bytes = [UInt8](data)
-        guard bytes.count >= 4, bytes[0] == 0xff, bytes[1] == 0xd8 else { return [] }
-        var out: [(UInt8, Data)] = []
-        var at = 2
-        while at + 4 <= bytes.count, bytes[at] == 0xff {
-            let marker = bytes[at + 1]
-            if marker == 0xda || marker == 0xd9 { break }
-            let length = Int(bytes[at + 2]) << 8 | Int(bytes[at + 3])
-            guard length >= 2, at + 2 + length <= bytes.count else { break }
-            out.append((marker, Data(bytes[(at + 4)..<(at + 2 + length)])))
-            at += 2 + length
+        return (walk(bytes) ?? []).compactMap { piece in
+            guard let marker = piece.marker, piece.range.count >= 4 else { return nil }
+            return (marker, Data(bytes[(piece.range.lowerBound + 4)..<piece.range.upperBound]))
         }
-        return out
+    }
+
+    /// The file as pieces in order: SOI, each marker segment (with its marker), each scan's entropy data, EOI. Nil when it
+    /// isn't a JPEG this can walk to its end.
+    private static func walk(_ bytes: [UInt8]) -> [(range: Range<Int>, marker: UInt8?, keep: Bool)]? {
+        guard bytes.count >= 4, bytes[0] == 0xff, bytes[1] == 0xd8 else { return nil }
+        var pieces: [(range: Range<Int>, marker: UInt8?, keep: Bool)] = [(0..<2, nil, true)]
+        var at = 2
+        while at + 2 <= bytes.count {
+            guard bytes[at] == 0xff else { return nil }
+            let marker = bytes[at + 1]
+            if marker == 0xff { at += 1; continue }
+            if marker == 0xd9 { pieces.append((at..<(at + 2), nil, true)); return pieces }
+            if marker == 0x01 || (0xd0...0xd7).contains(marker) { pieces.append((at..<(at + 2), nil, true)); at += 2; continue }
+            guard at + 4 <= bytes.count else { return nil }
+            let length = Int(bytes[at + 2]) << 8 | Int(bytes[at + 3])
+            guard length >= 2, at + 2 + length <= bytes.count else { return nil }
+            let body = Data(bytes[(at + 4)..<(at + 2 + length)])
+            let isMeta = (0xe0...0xef).contains(marker) || marker == 0xfe
+            pieces.append((at..<(at + 2 + length), isMeta ? marker : nil, keeps(marker: marker, body: body)))
+            at += 2 + length
+            if marker == 0xda {
+                // The scan's entropy-coded data, up to the next marker that isn't stuffing, a restart or fill.
+                let start = at
+                var next = at
+                while true {
+                    guard let found = bytes[next...].firstIndex(of: 0xff), found + 1 < bytes.count else { return nil }
+                    let after = bytes[found + 1]
+                    if after == 0x00 || (0xd0...0xd7).contains(after) { next = found + 2; continue }
+                    if after == 0xff { next = found + 1; continue }
+                    at = found
+                    break
+                }
+                pieces.append((start..<at, nil, true))
+            }
+        }
+        return nil
     }
 
     /// Whether the JPEG still carries anything the Mac refuses (Exif, GPS, XMP, IPTC, comments).

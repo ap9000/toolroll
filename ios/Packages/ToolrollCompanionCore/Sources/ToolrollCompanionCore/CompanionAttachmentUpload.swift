@@ -200,12 +200,16 @@ public struct ChatUploader: Sendable {
         }
     }
 
-    public func upload(_ data: Data, promise: ChatUploadPromise, progress: @escaping @Sendable (Double) -> Void = { _ in }) async throws -> PhoneChatAttachment {
+    /// `begun` is told the Mac's upload id as soon as the Mac names it (before any part), so a removed or abandoned upload
+    /// can be cancelled on the Mac by that id — never by the attachment id it may later become.
+    public func upload(_ data: Data, promise: ChatUploadPromise, begun: @escaping @Sendable (String) -> Void = { _ in },
+                       progress: @escaping @Sendable (Double) -> Void = { _ in }) async throws -> PhoneChatAttachment {
         var failures = 0
         while true {
             try Task.checkCancellation()
             do {
                 let state = try await begin(promise)
+                begun(state.uploadId)
                 if let done = state.attachment { progress(1); return done }
                 var offset = state.received
                 let size = max(1, min(state.partBytes, ChatAttachmentLimits.partBytes))
@@ -331,5 +335,61 @@ public enum ChatAttachmentFiles {
         try data.write(to: url, options: [.withoutOverwriting])
         #endif
         return url
+    }
+}
+
+// MARK: - Cancelling uploads
+
+/// The Mac's upload ids of the files in the composer (a file's own and each of its PDF pages'), and the cancellations the
+/// Mac hasn't confirmed yet. Removing a file cancels every upload it began — finished, under way or interrupted — and a
+/// cancellation that fails is kept to try again (never silently dropped).
+public struct ChatUploadLedger: Equatable, Sendable {
+    private var byItem: [UUID: [String]] = [:]
+    public private(set) var unconfirmed: [String] = []
+
+    public init() {}
+
+    /// The Mac named an upload for this composer item.
+    public mutating func began(_ uploadId: String, for item: UUID) {
+        if !(byItem[item] ?? []).contains(uploadId) { byItem[item, default: []].append(uploadId) }
+    }
+
+    public func uploads(of item: UUID) -> [String] { byItem[item] ?? [] }
+
+    /// The item was removed: every upload it began is to be cancelled (with any still unconfirmed from before).
+    public mutating func remove(_ item: UUID) -> [String] {
+        let ids = byItem.removeValue(forKey: item) ?? []
+        for id in ids where !unconfirmed.contains(id) { unconfirmed.append(id) }
+        return unconfirmed
+    }
+
+    /// The item was sent: its uploads are the message's now, not to be cancelled.
+    public mutating func sent(_ item: UUID) { byItem.removeValue(forKey: item) }
+
+    /// The Mac confirmed this cancellation (or the upload is gone there already).
+    public mutating func confirmed(_ uploadId: String) { unconfirmed.removeAll { $0 == uploadId } }
+
+    public mutating func forgetAll() { byItem = [:]; unconfirmed = [] }
+}
+
+// MARK: - Reading a picked file
+
+/// A file picked in Files, read with a bound: its size is checked first (when the file system says it), then at most
+/// `limit + 1` bytes are read, so a multi-gigabyte log is refused without ever being loaded. Run it off the main actor.
+public enum ChatFileReader {
+    public static func read(_ url: URL, limit: Int) throws -> Data {
+        if let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size > limit {
+            throw ChatPrepError.tooLarge(limitMB: max(1, limit / (1024 * 1024)))
+        }
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        var data = Data()
+        while data.count <= limit {
+            let want = min(256 * 1024, limit + 1 - data.count)
+            guard want > 0, let chunk = try handle.read(upToCount: want), !chunk.isEmpty else { break }
+            data.append(chunk)
+        }
+        if data.count > limit { throw ChatPrepError.tooLarge(limitMB: max(1, limit / (1024 * 1024))) }
+        return data
     }
 }

@@ -92,7 +92,7 @@ func jpegStripPolicy() {
     #expect(JPEGMetadata.carriesMetadata(jpeg))
     let stripped = JPEGMetadata.strip(jpeg)
     #expect(!JPEGMetadata.carriesMetadata(stripped))
-    #expect(JPEGMetadata.segments(stripped).map(\.marker) == [0xe0, 0xe2, 0xdb])
+    #expect(JPEGMetadata.segments(stripped).map(\.marker) == [0xe0, 0xe2])
     // The scan and everything after it are untouched.
     #expect(stripped.suffix(14) == jpeg.suffix(14))
 }
@@ -182,7 +182,7 @@ func chunkedResume() async throws {
     let promise = ChatUploadPromise(idempotencyKey: "k", kind: "image", mime: "image/jpeg", filename: "a.jpg", sha256: ChatAttachmentHash.sha256(bytes), bytes: bytes.count)
     let mac = UploadMac(promise: promise, loseAnswerOfPart: [2])
     let seen = ProgressLog()
-    let attachment = try await uploader(mac).upload(bytes, promise: promise) { seen.add($0) }
+    let attachment = try await uploader(mac).upload(bytes, promise: promise, progress: { seen.add($0) })
     #expect(attachment.id == "a1")
     #expect(await mac.data == bytes)
     // The lost answer cost one extra begin (to learn the Mac's offset), and no part was sent at a wrong offset.
@@ -328,4 +328,90 @@ func attachmentFilesStayInside() throws {
     let inside = try ChatAttachmentFiles.write(other, sha256: otherSha, filename: "n.txt", mime: "text/plain", root: root)
     #expect(!fm.fileExists(atPath: outside.appendingPathComponent("n.txt").path))
     #expect(inside.resolvingSymlinksInPath().path.hasPrefix(root.resolvingSymlinksInPath().path + "/"))
+}
+
+// MARK: - Review round 1
+
+/// A decodable progressive JPEG (ImageIO writes several scans) with an Exif GPS segment put between its first two scans.
+private func progressiveWithGPSBetweenScans() -> (clean: Data, evil: Data) {
+    let out = NSMutableData()
+    let destination = CGImageDestinationCreateWithData(out, UTType.jpeg.identifier as CFString, 1, nil)!
+    CGImageDestinationAddImage(destination, makeImage(width: 64, height: 48),
+                               [kCGImagePropertyJFIFDictionary: [kCGImagePropertyJFIFIsProgressive: true]] as CFDictionary)
+    CGImageDestinationFinalize(destination)
+    let clean = [UInt8](JPEGMetadata.strip(out as Data))
+    var scans: [Int] = []
+    for index in 0..<(clean.count - 1) where clean[index] == 0xff && clean[index + 1] == 0xda { scans.append(index) }
+    let body = Array("Exif\u{0}\u{0}MM\u{0}*GPSLatitude 25.2048 GPSLongitude 55.2708".utf8)
+    let segment: [UInt8] = [0xff, 0xe1, UInt8((body.count + 2) >> 8), UInt8((body.count + 2) & 0xff)] + body
+    let evil = Array(clean[..<scans[1]]) + segment + Array(clean[scans[1]...])
+    return (Data(clean), Data(evil))
+}
+
+@Test("F1: Exif GPS between progressive scans is found and stripped; the image still decodes; nothing is kept after the end")
+func stripBetweenScans() throws {
+    let (clean, evil) = progressiveWithGPSBetweenScans()
+    #expect(!JPEGMetadata.carriesMetadata(clean))
+    #expect(JPEGMetadata.carriesMetadata(evil))
+    let stripped = JPEGMetadata.strip(evil)
+    #expect(!JPEGMetadata.carriesMetadata(stripped))
+    #expect(stripped == clean)
+    let source = try #require(CGImageSourceCreateWithData(stripped as CFData, nil))
+    #expect(CGImageSourceCreateImageAtIndex(source, 0, nil) != nil)
+    // Bytes after the end of the image go too.
+    #expect(JPEGMetadata.strip(clean + Data("trailing Exif GPS".utf8)) == clean)
+    // Through the whole preparation: what goes to the Mac carries none.
+    #expect(!JPEGMetadata.carriesMetadata(try ChatImagePrep.prepare(evil).data))
+}
+
+@Test("F6: the uploader names the Mac's upload id before any part (also for an upload that is then interrupted); the ledger cancels every one a removed file began, and keeps failed ones")
+func uploadIdsForCancel() async throws {
+    let bytes = Data(repeating: 1, count: 100)
+    let promise = ChatUploadPromise(idempotencyKey: "k", kind: "image", mime: "image/jpeg", filename: "a.jpg", sha256: ChatAttachmentHash.sha256(bytes), bytes: bytes.count)
+    let seen = IdLog()
+    let interrupted = ChatUploader(begin: { _ in ChatUploadState(uploadId: "up-1", partBytes: 43_000, received: 0) },
+                                   part: { _, _, _ in throw CompanionRPCError(code: CompanionRPCError.deadlineExceeded, message: "gone") },
+                                   finish: { _ in throw CancellationError() }, pace: { _ in }, retries: 0)
+    await #expect(throws: ChatUploadError.interrupted) { _ = try await interrupted.upload(bytes, promise: promise, begun: { seen.add($0) }) }
+    #expect(seen.values == ["up-1"])
+    // A PDF and its pages: every upload id it began is cancelled when it is removed; an unconfirmed one stays listed.
+    var ledger = ChatUploadLedger()
+    let pdf = UUID(), photo = UUID()
+    ledger.began("up-pdf", for: pdf)
+    ledger.began("up-page-1", for: pdf)
+    ledger.began("up-page-2", for: pdf)
+    ledger.began("up-photo", for: photo)
+    #expect(ledger.remove(pdf) == ["up-pdf", "up-page-1", "up-page-2"])
+    ledger.confirmed("up-pdf")
+    ledger.confirmed("up-page-1")
+    #expect(ledger.unconfirmed == ["up-page-2"])
+    ledger.sent(photo)
+    #expect(ledger.remove(photo) == ["up-page-2"])
+}
+
+@Test("F7: a picked file is read with a bound: a huge (sparse) file is refused by its size, one byte over is refused, the limit itself is read")
+func boundedFileRead() throws {
+    let fm = FileManager.default
+    let folder = fm.temporaryDirectory.appendingPathComponent("chatread-\(UUID().uuidString)", isDirectory: true)
+    try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? fm.removeItem(at: folder) }
+    let huge = folder.appendingPathComponent("huge.log")
+    fm.createFile(atPath: huge.path, contents: nil)
+    let handle = try FileHandle(forWritingTo: huge)
+    try handle.truncate(atOffset: 3 * 1024 * 1024 * 1024)
+    try handle.close()
+    #expect(throws: ChatPrepError.tooLarge(limitMB: 10)) { _ = try ChatFileReader.read(huge, limit: ChatAttachmentLimits.pdfBytes) }
+    let over = folder.appendingPathComponent("over.txt")
+    try Data(repeating: 0x61, count: 1_025).write(to: over)
+    #expect(throws: ChatPrepError.self) { _ = try ChatFileReader.read(over, limit: 1_024) }
+    let exact = folder.appendingPathComponent("exact.txt")
+    try Data(repeating: 0x61, count: 1_024).write(to: exact)
+    #expect(try ChatFileReader.read(exact, limit: 1_024).count == 1_024)
+}
+
+private final class IdLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var log: [String] = []
+    func add(_ value: String) { lock.withLock { log.append(value) } }
+    var values: [String] { lock.withLock { log } }
 }
