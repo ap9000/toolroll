@@ -10,7 +10,7 @@ import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import { extractCommit, readVerifiedCommit, verifiedBlobs } from "../../src/commit-extract.js";
+import { extractCommit, readVerifiedCommit, verifiedBlobs, verifiedView } from "../../src/commit-extract.js";
 import { lazyFetchSupported, setLazyFetchSupportedForTest } from "../../src/teardown-git.js";
 
 let root: string, source: string, partial: string, missing: string, head: string;
@@ -41,8 +41,14 @@ for (const road of ["the installed git", "a git without --no-lazy-fetch (forced)
 
     test("attack: reading a blob the partial clone lacks never fetches it", () => {
       expect(holds(missing)).toBe(false);
-      const read = verifiedBlobs(join(partial, ".git"), git(source, "rev-parse", "HEAD^{tree}").trim(), ["big.txt"]);
+      const tree = git(source, "rev-parse", "HEAD^{tree}").trim();
+      const read = verifiedBlobs(join(partial, ".git"), tree, ["big.txt"]);
       expect(read.ok).toBe(false);
+      expect(holds(missing)).toBe(false);
+      // Through one view too (release-auto.ts changeProblem), asked twice: a refused read is never kept as an answer.
+      const view = verifiedView(join(partial, ".git"));
+      const viewed = () => view.ok ? view.value.blobs(tree, ["big.txt"]).ok : false;
+      expect([viewed(), viewed()]).toEqual([false, false]);
       expect(holds(missing)).toBe(false);
     });
 
@@ -54,6 +60,11 @@ for (const road of ["the installed git", "a git without --no-lazy-fetch (forced)
 
     test("a plain repository still reads", () => {
       expect(readVerifiedCommit(join(source, ".git"), head)).toMatchObject({ ok: true });
+      // One view reads what the one-shot readers read.
+      const view = verifiedView(join(source, ".git"));
+      const tree = git(source, "rev-parse", "HEAD^{tree}").trim();
+      expect(view.ok && view.value.commit(head)).toEqual(readVerifiedCommit(join(source, ".git"), head));
+      expect(view.ok && view.value.blobs(tree, ["a.txt"])).toEqual(verifiedBlobs(join(source, ".git"), tree, ["a.txt"]));
       const dest = realpathSync(mkdtempSync(join(root, "out-")));
       expect(extractCommit(join(source, ".git"), head, dest)).toEqual({ ok: true, files: 2 });
     });
