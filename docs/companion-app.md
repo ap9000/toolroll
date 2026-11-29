@@ -28,16 +28,18 @@ ship or resume anything for you. Removing the phone in Settings → Phone stops 
 ## Starting work and sending it back
 
 **New task** (the pencil at the top of Work) files a task on your Mac, as New task there does: pick the project, say what
-should change (and any details), and choose whether the agent reads the code before planning. You can start from a
-GitHub issue or pull request instead: your Mac reads the link with its own `gh` and shows it to you first. Nothing is
-built until you approve the task's plan.
+should change (and any details), and choose whether the agent reads the code before planning; without it, your words
+are the plan you approve. You can start from a GitHub issue or pull request instead: your Mac reads the link with its
+own `gh` and shows it to you first, and its text is the plan you approve. Text that looks like a password or key is
+refused, typed or linked. Nothing is built until you approve the task's plan.
 
 In a result's changes, tap a line to comment on it. **Send back** sends your comments (and an optional note) to your Mac
 as one revision of the task, which plans afresh and waits for your approval. You can comment only on a task's current
 result. Comments stay on the phone until you tap Send back, and they're forgotten when the app quits.
 
-Both are for approvers, and follow the chat limits: 6 a minute and 60 an hour per phone. A tap that may not have arrived
-can be tapped again: your Mac never files the same thing twice.
+Both are for approvers, and follow the chat limits: 6 a minute and 60 an hour per phone. If your Mac didn't confirm a
+tap, tap again on the same screen: your Mac remembers each tap for as long as the phone is paired and never files it
+twice.
 
 Changes show with syntax colours and the changed words marked. Long stretches of unchanged lines fold away; tap to show
 them. A large file arrives in parts as you read.

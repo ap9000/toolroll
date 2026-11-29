@@ -15,7 +15,7 @@ import { addApprover, approve, propose } from "../scope.js";
 import { openStore, type Artifact, type Store } from "../store.js";
 import { canvasIdKey } from "./canvas.js";
 import type { PairedDevicePrincipal } from "./daemon.js";
-import { activatePendingDevice, loadOrCreateCompanionHostKeys, revokePairedDeviceRecord, savePendingDevice } from "./store.js";
+import { activatePendingDevice, IDEMPOTENCY_MAX_PER_DEVICE, loadOrCreateCompanionHostKeys, pruneDeviceIdempotency, revokePairedDeviceRecord, savePendingDevice } from "./store.js";
 import { CompanionWorkError, createCompanionWork, PHONE_ACCEPTANCE, WORK_NOT_APPROVER } from "./work.js";
 import type { GhExec } from "../github-import.js";
 
@@ -187,11 +187,61 @@ describe("task.create", () => {
     const shown = read.head;
     head = "b".repeat(40);
     const before = tasks();
-    expect(await codeOf(() => work.call(alex, "task.create", { project: idOf(repo), planFirst: true, link: { url: "https://github.com/acme/alpha/pull/7", head: shown }, idempotencyKey: KEY(20) }))).toBe("head_moved");
+    expect(await codeOf(() => work.call(alex, "task.create", { project: idOf(repo), planFirst: false, link: { url: "https://github.com/acme/alpha/pull/7", head: shown }, idempotencyKey: KEY(20) }))).toBe("head_moved");
     expect(tasks()).toBe(before);
-    const made = await work.call(alex, "task.create", { project: idOf(repo), planFirst: true, link: { url: "https://github.com/acme/alpha/pull/7", head }, idempotencyKey: KEY(21) }) as { task: string };
+    const made = await work.call(alex, "task.create", { project: idOf(repo), planFirst: false, link: { url: "https://github.com/acme/alpha/pull/7", head }, idempotencyKey: KEY(21) }) as { task: string };
     expect(store.handle.prepare("SELECT filed_via, filed_by FROM task_ref WHERE external_id = ?").get(made.task)).toEqual({ filed_via: "issue-import", filed_by: "alex" });
     expect(approved(made.task)).toBe(false);
+  });
+});
+
+describe("task.create: review round 1", () => {
+  const SECRET = "use AKIAIOSFODNN7EXAMPLE and wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY";
+  const linked = (body: string, title = "Totals are off by one") => {
+    store.upsertProject(repo, "alpha-project", T0, { remoteUrl: "https://github.com/acme/alpha.git" });
+    gh = async () => ({ code: 0, stderr: "", stdout: JSON.stringify({ number: 3, title, body, html_url: "https://github.com/acme/alpha/issues/3", user: { login: "sam" } }) });
+  };
+
+  test("a linked issue whose words look like a password or key is refused at the read and at the filing, filing nothing", async () => {
+    const work = harness();
+    const alex = pairPhone("dev-alex", "alex");
+    const before = tasks();
+    linked(`Steps: ${SECRET}`);
+    expect(await codeOf(() => work.call(alex, "task.link.read", { project: idOf(repo), url: "https://github.com/acme/alpha/issues/3" }))).toBe("secret_in_message");
+    // Read clean, then the issue changes before the filing: the filing reads it again and refuses.
+    linked("Steps to reproduce.");
+    expect(await work.call(alex, "task.link.read", { project: idOf(repo), url: "https://github.com/acme/alpha/issues/3" })).toMatchObject({ number: 3 });
+    linked("Steps to reproduce.", `Rotate ${SECRET}`);
+    expect(await codeOf(() => work.call(alex, "task.create", { project: idOf(repo), planFirst: false, link: { url: "https://github.com/acme/alpha/issues/3", head: null }, idempotencyKey: KEY(30) }))).toBe("secret_in_message");
+    expect(tasks()).toBe(before);
+  });
+
+  test("a filing's receipt outlives the 24-hour retention and the per-phone cap: a late retry is the same task", async () => {
+    const work = harness();
+    const alex = pairPhone("dev-alex", "alex");
+    const params = { project: idOf(repo), title: "Round totals", planFirst: true, idempotencyKey: KEY(31) };
+    const made = await work.call(alex, "task.create", params) as { task: string };
+    const before = tasks();
+    // A day and a half later, after the sweep and with the phone's other receipts past the cap.
+    clockAt += 36 * 60 * 60 * 1000;
+    const insert = store.handle.prepare("INSERT INTO device_idempotency (device_id, idempotency_key, method, request_hash, state, outcome_json, updated_at) VALUES (?, ?, 'task.approve', 'h', 'completed', '{}', ?)");
+    for (let n = 0; n < IDEMPOTENCY_MAX_PER_DEVICE + 5; n++) insert.run("dev-alex", `k-${n}`, new Date(clockAt).toISOString());
+    pruneDeviceIdempotency(store.handle, new Date(clockAt));
+    expect(await work.call(alex, "task.create", params)).toMatchObject({ task: made.task, replayed: true });
+    expect(tasks()).toBe(before);
+  });
+
+  test("without reading code first, a title alone still becomes terms to approve; a link takes no planning choice", async () => {
+    const work = harness();
+    const alex = pairPhone("dev-alex", "alex");
+    const made = await work.call(alex, "task.create", { project: idOf(repo), title: "Show tax on the checkout total", planFirst: false, idempotencyKey: KEY(32) }) as { task: string; planning: boolean };
+    expect(made.planning).toBe(false);
+    const scope = store.getScope(made.task);
+    expect(scope?.goal).toBe("Show tax on the checkout total");
+    expect(scope?.acceptance.map(one => one.statement)).toEqual([PHONE_ACCEPTANCE]);
+    expect(approved(made.task)).toBe(false);
+    linked("Steps to reproduce.");
+    expect(await codeOf(() => work.call(alex, "task.create", { project: idOf(repo), planFirst: true, link: { url: "https://github.com/acme/alpha/issues/3", head: null }, idempotencyKey: KEY(33) }))).toBe("invalid_params");
   });
 });
 

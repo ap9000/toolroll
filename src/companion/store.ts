@@ -357,6 +357,13 @@ export interface DeviceIdempotencyRow {
 
 export const IDEMPOTENCY_RETENTION_MS = 24 * 60 * 60 * 1000;
 export const IDEMPOTENCY_MAX_PER_DEVICE = 1_000;
+/**
+ * Receipts kept for the life of the pairing, never swept by age or by the per-phone cap: a filing or a send-back from
+ * the phone (companion/work.ts). Each binds the phone's key and request to the task it made, so a retry however late is
+ * that task again, never a second filing. One per task filed (rate-limited), and gone with the pairing (a restore
+ * wipes the table; a removed phone can't send).
+ */
+export const DURABLE_IDEMPOTENCY_METHODS: readonly string[] = Object.freeze(["task.create", "task.revise"]);
 
 function passkeyRowOf(row: Record<string, unknown>): AccountPasskeyRow {
   return {
@@ -553,22 +560,25 @@ export function reconcileIdempotencyOnStartup(db: CompanionDb, now: Date): numbe
  */
 export function pruneDeviceIdempotency(db: CompanionDb, now: Date): number {
   const cutoff = new Date(now.getTime() - IDEMPOTENCY_RETENTION_MS).toISOString();
-  let deleted = Number(db.prepare("DELETE FROM device_idempotency WHERE state IN ('completed', 'unknown') AND updated_at < ?").run(cutoff).changes);
-  const devices = db.prepare("SELECT device_id FROM device_idempotency GROUP BY device_id HAVING count(*) > ?").all(IDEMPOTENCY_MAX_PER_DEVICE);
+  const kept = DURABLE_IDEMPOTENCY_METHODS.map(() => "?").join(", ");
+  let deleted = Number(db.prepare(`DELETE FROM device_idempotency WHERE state IN ('completed', 'unknown') AND updated_at < ? AND method NOT IN (${kept})`)
+    .run(cutoff, ...DURABLE_IDEMPOTENCY_METHODS).changes);
+  const devices = db.prepare(`SELECT device_id FROM device_idempotency WHERE method NOT IN (${kept}) GROUP BY device_id HAVING count(*) > ?`)
+    .all(...DURABLE_IDEMPOTENCY_METHODS, IDEMPOTENCY_MAX_PER_DEVICE);
   for (const row of devices) {
     const deviceId = String(row["device_id"]);
-    const total = Number(db.prepare("SELECT count(*) AS n FROM device_idempotency WHERE device_id = ?").get(deviceId)?.["n"] ?? 0);
+    const total = Number(db.prepare(`SELECT count(*) AS n FROM device_idempotency WHERE device_id = ? AND method NOT IN (${kept})`).get(deviceId, ...DURABLE_IDEMPOTENCY_METHODS)?.["n"] ?? 0);
     const excess = total - IDEMPOTENCY_MAX_PER_DEVICE;
     if (excess <= 0) continue;
     deleted += Number(db.prepare(`
       DELETE FROM device_idempotency
       WHERE rowid IN (
         SELECT rowid FROM device_idempotency
-        WHERE device_id = ? AND state IN ('completed', 'unknown')
+        WHERE device_id = ? AND state IN ('completed', 'unknown') AND method NOT IN (${kept})
         ORDER BY updated_at ASC, rowid ASC
         LIMIT ?
       )
-    `).run(deviceId, excess).changes);
+    `).run(deviceId, ...DURABLE_IDEMPOTENCY_METHODS, excess).changes);
   }
   return deleted;
 }

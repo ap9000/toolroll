@@ -78,7 +78,8 @@ final class NewTaskModel {
             project: project,
             title: link == nil ? words : nil,
             description: link == nil && !more.isEmpty ? more : nil,
-            planFirst: planFirst,
+            // A link's text is the plan to approve (as the console's import): no code-reading choice for it.
+            planFirst: link == nil ? planFirst : false,
             link: link.map { TaskCreateRequest.Link(url: $0.url, head: $0.head) },
             idempotencyKey: UUID().uuidString.lowercased()
         )
@@ -180,8 +181,10 @@ struct NewTaskView: View {
                 } else {
                     words
                 }
-                planToggle
-                if model.link == nil { linkEntry }
+                if model.link == nil {
+                    planToggle
+                    linkEntry
+                }
                 if let problem = model.problem {
                     Text(problem)
                         .font(.footnote)
@@ -357,7 +360,7 @@ struct NewTaskView: View {
                     .lineLimit(8)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            Text("Written outside Toolroll\(link.author.map { " by \($0)" } ?? ""). It becomes the task's goal, and you'll approve its plan.")
+            Text("Written outside Toolroll\(link.author.map { " by \($0)" } ?? ""). Its text becomes the plan, and you approve it.")
                 .font(.footnote)
                 .foregroundStyle(ToolrollTheme.muted)
                 .fixedSize(horizontal: false, vertical: true)

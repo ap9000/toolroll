@@ -247,6 +247,8 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
     links.take(principal.deviceId, principal.accountName, nowMs());
     const read = await readGithubItem(store, { url, repo }, deps.github);
     if (!read.ok) return refuse("bad_link", read.message);
+    // Outside words that look like a password or key are refused as typed ones are: never shown, never filed.
+    noSecrets(read.item.title, read.item.body);
     // Read through this Mac's gh as the account: proved again after the await.
     admit(principal);
     if (!canSee(principal, repo)) refuse("not_found", "No such project.");
@@ -289,6 +291,9 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
       noSecrets(title, description);
     } else if (title !== "" || description !== "") {
       refuse("invalid_params", "A task from a link takes its words from the link.");
+    } else if (planFirst) {
+      // As the console's import: the link's text is the plan to approve; there is no code-reading choice for it.
+      refuse("invalid_params", "A task from a link is planned from its text.");
     }
     // 2. Who and where.
     admit(principal);
@@ -306,6 +311,8 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
       // Read (and quoted) through this Mac's own gh, then filed on what was read, in one transaction with the receipt.
       const read = await readGithubItem(store, { url: link.url, repo }, deps.github);
       if (!read.ok) return refuse("bad_link", read.message);
+      // Read again for the filing: what it would file is checked, not only what was shown.
+      noSecrets(read.item.title, read.item.body);
       if (read.item.kind === "pull" && (link.head === null || link.head !== read.item.head)) {
         refuse("head_moved", "That pull request moved since you read it. Read it again.");
       }
@@ -323,9 +330,12 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
       approverOf(principal);
       if (!canSee(principal, repo)) refuse("not_found", "No such project.");
       const now = runtime.clock();
+      // Without reading code first, the words are the terms to approve (the title, when there is no description), so
+      // the filing lands at its approval as the console's Build offer does; with it, the planner writes them.
+      const goal = description !== "" ? description : planFirst ? "" : title;
       const filed = fileTaskProposal(store, {
         title, repo,
-        ...(description === "" ? {} : { goal: description, acceptance: [{ id: "c1", statement: PHONE_ACCEPTANCE, how: null, evidence: ["manual-review"] }] }),
+        ...(goal === "" ? {} : { goal, acceptance: [{ id: "c1", statement: PHONE_ACCEPTANCE, how: null, evidence: ["manual-review"] }] }),
         planning: planFirst ? "required" : "skip",
         filedVia: "phone", filedBy: { name: actor, kind: "person" as const }, admittedRepos: [repo],
       }, now);
