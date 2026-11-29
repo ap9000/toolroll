@@ -18,6 +18,9 @@ struct ChatMessageRow: View {
     var actingCards: Set<Int> = []
     var onConfirmCard: (Int) -> Void = { _ in }
     var onDismissCard: (Int) -> Void = { _ in }
+    var onApproveCard: (PhoneChatCard) -> Void = { _ in }
+    var cardOutcomes: [Int: LeadChatModel.CardOutcome] = [:]
+    var approvalAsksPasskey = true
     @State private var selecting = false
 
     var body: some View {
@@ -48,10 +51,13 @@ struct ChatMessageRow: View {
                             card: card,
                             canAct: canActOnCards,
                             inFlight: actingCards.contains(card.id),
+                            outcome: cardOutcomes[card.id],
+                            approvalAsksPasskey: approvalAsksPasskey,
                             onOpenTask: onOpenTask,
                             onOpenOnMac: onOpenOnMac,
                             onConfirm: { onConfirmCard(card.id) },
-                            onDismiss: { onDismissCard(card.id) }
+                            onDismiss: { onDismissCard(card.id) },
+                            onApprove: { onApproveCard(card) }
                         )
                     }
                     if let activity = message.activity, !activity.isEmpty {

@@ -103,6 +103,27 @@ public protocol CompanionDataSource: Sendable {
     func chatUploadFinish(uploadId: String) async throws -> ChatUploadFinishResult
     func chatUploadCancel(uploadId: String) async throws
     func chatAttachmentRead(id: String, offset: Int, variant: ChatAttachmentVariant) async throws -> ChatAttachmentPiece
+
+    // MARK: Resuming and this iPhone's approvals setting (Macs from v193)
+    /// `task.resume` for exactly the stop the challenge bound, or inside this iPhone's approvals window.
+    func resumeTask(task: String, runId: Int, challenge: String, idempotencyKey: String, assertion: WebAuthnAssertion?, useFreshSession: Bool) async throws -> TaskResumeResponse
+    /// A live challenge bound to asking less often (`minutes`).
+    func policyChallenge(minutes: Int) async throws -> ApprovalChallengeResponse
+    /// `passkey.policy`: asking more often needs nothing; asking less often sends the live assertion.
+    func setApprovalPolicy(minutes: Int, challenge: String?, assertion: WebAuthnAssertion?) async throws -> PhoneApprovalPolicyResponse
+}
+
+/// A source that predates them (a test double, an older Mac's shape) says so.
+public extension CompanionDataSource {
+    func resumeTask(task: String, runId: Int, challenge: String, idempotencyKey: String, assertion: WebAuthnAssertion?, useFreshSession: Bool) async throws -> TaskResumeResponse {
+        throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Resume this on your Mac.")
+    }
+    func policyChallenge(minutes: Int) async throws -> ApprovalChallengeResponse {
+        throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Change this on your Mac.")
+    }
+    func setApprovalPolicy(minutes: Int, challenge: String?, assertion: WebAuthnAssertion?) async throws -> PhoneApprovalPolicyResponse {
+        throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Change this on your Mac.")
+    }
 }
 
 /// A source without attachments (a test double, an older shape) says so; a send without any is the plain send.
@@ -415,6 +436,48 @@ public struct LiveCompanionSource: CompanionDataSource {
         try await client.call("task.ship", params: Self.shipParams(runId: runId, anyway: anyway, challenge: challenge, idempotencyKey: idempotencyKey, assertion: assertion))
     }
 
+    private struct ResumeParams: Encodable, Sendable {
+        let task: String
+        let runId: Int
+        let challenge: String
+        let idempotencyKey: String
+        let assertion: WebAuthnAssertion?
+        let useFreshSession: Bool
+    }
+
+    /// The `task.resume` params exactly as sent (the assertion omitted inside the window).
+    static func resumeParams(task: String, runId: Int, challenge: String, idempotencyKey: String, assertion: WebAuthnAssertion?, useFreshSession: Bool) -> some Encodable & Sendable {
+        ResumeParams(task: task, runId: runId, challenge: challenge, idempotencyKey: idempotencyKey, assertion: assertion, useFreshSession: useFreshSession)
+    }
+
+    public func resumeTask(task: String, runId: Int, challenge: String, idempotencyKey: String, assertion: WebAuthnAssertion?, useFreshSession: Bool) async throws -> TaskResumeResponse {
+        try await client.call("task.resume", params: Self.resumeParams(task: task, runId: runId, challenge: challenge, idempotencyKey: idempotencyKey, assertion: assertion, useFreshSession: useFreshSession))
+    }
+
+    private struct PolicyChallengeParams: Encodable, Sendable {
+        let verb = "policy"
+        let minutes: Int
+    }
+
+    private struct PolicyParams: Encodable, Sendable {
+        let minutes: Int
+        let challenge: String?
+        let assertion: WebAuthnAssertion?
+    }
+
+    /// The `passkey.policy` params exactly as sent (no proof when asking more often).
+    static func policyParams(minutes: Int, challenge: String?, assertion: WebAuthnAssertion?) -> some Encodable & Sendable {
+        PolicyParams(minutes: minutes, challenge: challenge, assertion: assertion)
+    }
+
+    public func policyChallenge(minutes: Int) async throws -> ApprovalChallengeResponse {
+        try await client.call("approval.challenge", params: PolicyChallengeParams(minutes: minutes))
+    }
+
+    public func setApprovalPolicy(minutes: Int, challenge: String?, assertion: WebAuthnAssertion?) async throws -> PhoneApprovalPolicyResponse {
+        try await client.call("passkey.policy", params: Self.policyParams(minutes: minutes, challenge: challenge, assertion: assertion))
+    }
+
     /// The Mac answers `passkey.unlock`; an older Mac refuses the `unlock` verb (`invalid_params`) or the route, and the
     /// app then unlocks viewing only (AppLockPolicy.fallback).
     public var supportsApprovalsUnlock: Bool { true }
@@ -667,6 +730,7 @@ public struct DemoCompanionSource: CompanionDataSource {
         try await Task.sleep(for: latency)
         let wording = verb == .approve
             ? "Approve task \(task) plan (\((digest ?? "").prefix(12)))"
+            : verb == .resume ? "Resume task \(task) from attempt #\(runId ?? 0)"
             : "Accept task \(task) result (\((receiptDigest ?? "").prefix(12)))"
         return ApprovalChallengeResponse(
             challenge: "ZGVtby1jaGFsbGVuZ2U",
@@ -677,7 +741,9 @@ public struct DemoCompanionSource: CompanionDataSource {
             wording: wording,
             expiresAt: ISO8601DateFormatter().string(from: Date().addingTimeInterval(120)),
             freshApproved: false,
-            freshUntil: nil
+            freshUntil: nil,
+            // The demo binds exactly what was asked, as a real Mac would for a current card.
+            binding: ChallengeBinding(verb: verb.rawValue, taskId: task, runId: runId, receiptDigest: receiptDigest, publish: publish, sawDigest: digest)
         )
     }
 
@@ -738,6 +804,11 @@ public struct DemoCompanionSource: CompanionDataSource {
     public func shipTask(runId: Int, anyway: Bool, challenge: String, idempotencyKey: String, assertion: WebAuthnAssertion) async throws -> TaskShipResponse {
         try await Task.sleep(for: latency)
         return TaskShipResponse(ok: true, shipped: true, commit: "b1c2d3e4f5a6978877665544332211ffeeddccbb")
+    }
+
+    public func resumeTask(task: String, runId: Int, challenge: String, idempotencyKey: String, assertion: WebAuthnAssertion?, useFreshSession: Bool) async throws -> TaskResumeResponse {
+        try await Task.sleep(for: latency)
+        return TaskResumeResponse(ok: true, resumed: true, task: task, runId: runId)
     }
 
     public var supportsApprovalsUnlock: Bool { false }

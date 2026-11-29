@@ -439,3 +439,146 @@ func unlockParamsEncoding() throws {
     let decoded = try JSONDecoder().decode(ApprovalsUnlockResponse.self, from: body)
     #expect(decoded.unlocked == true && decoded.minutes == 15 && decoded.windowMinutes == 60)
 }
+
+// MARK: - Cards: the passkey act bound to the card's own terms (ADR 0006 Slice 3)
+
+/// Answers challenges with a binding for whatever was asked (or a different one), inside the window or not.
+private final class CardSource: CompanionDataSource, @unchecked Sendable {
+    private let lock = NSLock()
+    private var _sent: [(method: String, fresh: Bool?, forceFresh: Bool?, assertion: Bool)] = []
+    var window: Bool
+    var bindDigest: String?
+    var stepUpOnce = false
+    var sent: [(method: String, fresh: Bool?, forceFresh: Bool?, assertion: Bool)] { lock.withLock { _sent } }
+    init(window: Bool, bindDigest: String? = nil) { self.window = window; self.bindDigest = bindDigest }
+
+    func approvalChallenge(verb: PasskeyApprovalVerb, task: String, digest: String?, runId: Int?, receiptDigest: String?, note: String?, publish: Bool?, forceFresh: Bool?) async throws -> ApprovalChallengeResponse {
+        lock.withLock { _sent.append(("approval.challenge", nil, forceFresh, false)) }
+        let fresh = window && forceFresh != true
+        return ApprovalChallengeResponse(challenge: fresh ? "" : "live-challenge", rpId: "toolroll.dev", allowCredentials: [], userVerification: "required", verb: verb.rawValue,
+            wording: "Approve task \(task) plan", expiresAt: "2026-11-29T10:00:00Z", freshApproved: fresh,
+            binding: ChallengeBinding(verb: verb.rawValue, taskId: task, runId: runId, receiptDigest: receiptDigest, publish: publish, sawDigest: bindDigest ?? digest))
+    }
+    func approveTask(task: String, digest: String, challenge: String, idempotencyKey: String, assertion: WebAuthnAssertion?, useFreshSession: Bool) async throws -> TaskApproveResponse {
+        lock.withLock { _sent.append(("task.approve", useFreshSession, nil, assertion != nil)) }
+        if useFreshSession && stepUpOnce { stepUpOnce = false; throw CompanionRPCError(code: ApprovalCopy.stepUpRequired, message: "") }
+        return TaskApproveResponse(ok: true, approved: true, task: task, digest: digest)
+    }
+    func acceptTask(task: String, runId: Int?, receiptDigest: String, note: String?, publish: Bool, challenge: String, idempotencyKey: String, assertion: WebAuthnAssertion?, useFreshSession: Bool) async throws -> TaskAcceptResponse {
+        TaskAcceptResponse(ok: true, accepted: true, published: false)
+    }
+    func resumeTask(task: String, runId: Int, challenge: String, idempotencyKey: String, assertion: WebAuthnAssertion?, useFreshSession: Bool) async throws -> TaskResumeResponse {
+        lock.withLock { _sent.append(("task.resume", useFreshSession, nil, assertion != nil)) }
+        return TaskResumeResponse(ok: true, resumed: true, task: task, runId: runId)
+    }
+    func workRows(view: WorkView, cursor: String?) async throws -> WorkRows { throw CancellationError() }
+    func taskSteps(task: String) async throws -> StepCards { throw CancellationError() }
+    func taskDiff(task: String, run: Int?) async throws -> ResultDiff { throw CancellationError() }
+    func taskDiffFile(task: String, run: Int, file: Int) async throws -> ResultDiffFile { throw CancellationError() }
+    func runWindow(run: Int, cursor: String?) async throws -> LiveSessionWindow { throw CancellationError() }
+    func watchRun(run: Int, cursor: String?) async throws -> AsyncThrowingStream<LiveRecord, Error> { throw CancellationError() }
+    func passkeyStatus() async throws -> PasskeyStatus { throw CancellationError() }
+    func passkeyLock() async throws -> PasskeyLockResponse { throw CancellationError() }
+    func passkeyRegisterBegin() async throws -> PasskeyRegisterBeginResponse { throw CancellationError() }
+    func passkeyRegisterFinish(challenge: String, credentialId: String, clientDataJSON: String, attestationObject: String, label: String?) async throws -> PasskeyRegisterFinishResponse { throw CancellationError() }
+    var supportsApprovalsUnlock: Bool { false }
+    func approvalsUnlockChallenge(minutes: Int) async throws -> ApprovalChallengeResponse { throw CancellationError() }
+    func approvalsUnlock(minutes: Int, challenge: String, assertion: WebAuthnAssertion) async throws -> ApprovalsUnlockResponse { throw CancellationError() }
+    func chatRead(thread: ChatThread) async throws -> PhoneChat { throw CancellationError() }
+    func chatSend(thread: ChatThread, text: String, idempotencyKey: String) async throws -> ChatSendResult { throw CancellationError() }
+    func watchChat(thread: ChatThread) async throws -> AsyncThrowingStream<ChatWatchRecord, Error> { throw CancellationError() }
+}
+
+@Test("a card's approval inside the unlocked window: the Mac's terms are checked against the card, then it goes with no passkey")
+@MainActor
+func cardApprovalInsideWindow() async throws {
+    let source = CardSource(window: true)
+    let prepared = try await ApprovalRunner.prepareCard(card: 7, act: .approve(task: "t-1", digest: "7a4e"), source: source, alwaysAsk: false)
+    #expect(!prepared.asksPasskey)
+    #expect(prepared.facts == ["Task t-1", "Plan 7a4e"])
+    var prompted = false
+    let result = try await ApprovalRunner.runPreparedCard(prepared, source: source, keys: counterLedger(), alwaysAsk: false) { _ in prompted = true; return assertion }
+    #expect(!prompted)
+    #expect(!result.usedPasskey)
+    #expect(source.sent.last?.method == "task.approve" && source.sent.last?.fresh == true && source.sent.last?.assertion == false)
+}
+
+@Test("a lapsed window on the Mac steps up once: a live challenge, checked against the card again, and the passkey")
+@MainActor
+func cardApprovalStepsUp() async throws {
+    let source = CardSource(window: true)
+    source.stepUpOnce = true
+    let prepared = try await ApprovalRunner.prepareCard(card: 7, act: .approve(task: "t-1", digest: "7a4e"), source: source, alwaysAsk: false)
+    let result = try await ApprovalRunner.runPreparedCard(prepared, source: source, keys: counterLedger(), alwaysAsk: false) { _ in assertion }
+    #expect(result.usedPasskey)
+    #expect(source.sent.map(\.method) == ["approval.challenge", "task.approve", "approval.challenge", "task.approve"])
+    #expect(source.sent[2].forceFresh == true)
+    #expect(source.sent.last?.assertion == true)
+}
+
+@Test("a card whose terms the Mac binds differently is refused before anything is shown or sent; Always ask asks for the passkey")
+@MainActor
+func cardApprovalMismatchAndAlwaysAsk() async throws {
+    let other = CardSource(window: true, bindDigest: "ffff")
+    do {
+        _ = try await ApprovalRunner.prepareCard(card: 7, act: .approve(task: "t-1", digest: "7a4e"), source: other, alwaysAsk: false)
+        Issue.record("expected a mismatch")
+    } catch let refusal as ApprovalLocalRefusal {
+        #expect(refusal.message.contains("doesn't match this card"))
+    }
+    #expect(other.sent.map(\.method) == ["approval.challenge"])
+    let strict = CardSource(window: true)
+    let prepared = try await ApprovalRunner.prepareCard(card: 7, act: .approve(task: "t-1", digest: "7a4e"), source: strict, alwaysAsk: true)
+    #expect(prepared.asksPasskey)
+    #expect(strict.sent.first?.forceFresh == true)
+}
+
+@Test("resume rides the window like a routine approval (owner decision); outside it, the passkey")
+@MainActor
+func resumeRidesWindow() async throws {
+    let inside = CardSource(window: true)
+    let prepared = try await ApprovalRunner.prepareCard(card: 9, act: .resume(task: "t-1", runId: 812), source: inside, alwaysAsk: false)
+    let result = try await ApprovalRunner.runPreparedCard(prepared, source: inside, keys: counterLedger(), alwaysAsk: false) { _ in assertion }
+    #expect(!result.usedPasskey)
+    #expect(inside.sent.last?.method == "task.resume" && inside.sent.last?.fresh == true)
+    let outside = CardSource(window: false)
+    let live = try await ApprovalRunner.prepareCard(card: 9, act: .resume(task: "t-1", runId: 812), source: outside, alwaysAsk: false)
+    #expect(live.asksPasskey)
+    let done = try await ApprovalRunner.runPreparedCard(live, source: outside, keys: counterLedger(), alwaysAsk: false) { _ in assertion }
+    #expect(done.usedPasskey)
+    #expect(ApprovalCopy.confirmation(done).hasPrefix("Stop lifted with passkey"))
+}
+
+@Test("wire shapes: task.resume carries useFreshSession and omits the assertion inside the window; passkey.policy omits the proof when tightening")
+func resumeAndPolicyParams() throws {
+    let fresh = try json(LiveCompanionSource.resumeParams(task: "t-1", runId: 812, challenge: "", idempotencyKey: "k", assertion: nil, useFreshSession: true))
+    #expect(fresh["useFreshSession"] as? Bool == true)
+    #expect(fresh["assertion"] == nil)
+    let tighten = try json(LiveCompanionSource.policyParams(minutes: 0, challenge: nil, assertion: nil))
+    #expect(Set(tighten.keys) == ["minutes"])
+}
+
+@Test("approvals setting: words, which way is looser, and the Mac's status decodes it (absent on an older Mac)")
+func approvalPolicyWords() throws {
+    #expect(PhoneApprovalPolicy.words(0) == "Ask every time")
+    #expect(PhoneApprovalPolicy.words(60) == "Ask once an hour")
+    #expect(PhoneApprovalPolicy.loosens(from: 0, to: 15) && PhoneApprovalPolicy.loosens(from: 60, to: 480))
+    #expect(!PhoneApprovalPolicy.loosens(from: 480, to: 60) && !PhoneApprovalPolicy.loosens(from: 15, to: 0))
+    let status = try JSONDecoder().decode(PasskeyStatus.self, from: Data(#"{"registered":true,"count":1,"enrollmentOpen":false,"rpId":"toolroll.dev","windowMinutes":60,"policy":{"minutes":60,"source":"phone","words":"Ask once an hour","choices":[0,15,60,480]}}"#.utf8))
+    #expect(status.policy == PhoneApprovalPolicy(minutes: 60, source: "phone", words: "Ask once an hour"))
+    let old = try JSONDecoder().decode(PasskeyStatus.self, from: Data(#"{"registered":true,"count":1,"enrollmentOpen":false,"rpId":"toolroll.dev"}"#.utf8))
+    #expect(old.policy == nil)
+}
+
+@Test("a card's approval act decodes with what it binds; an incomplete one, or one on a card cut short, is no act")
+func cardApprovalActDecodes() throws {
+    let decode = { (json: String) in try JSONDecoder().decode(PhoneChatCard.self, from: Data(json.utf8)) }
+    #expect(try decode(#"{"id":1,"act":{"kind":"approve","task":"t-1","digest":"7a4e"}}"#).approval == .approve(task: "t-1", digest: "7a4e"))
+    #expect(try decode(#"{"id":1,"act":{"kind":"accept","task":"t-1","runId":38,"receiptDigest":"4a8d"}}"#).approval == .accept(task: "t-1", runId: 38, receiptDigest: "4a8d"))
+    #expect(try decode(#"{"id":1,"act":{"kind":"resume","task":"t-1","runId":812}}"#).approval?.intent == .resume(task: "t-1", runId: 812))
+    #expect(try decode(#"{"id":1,"act":{"kind":"approve","task":"t-1"}}"#).approval == nil)
+    #expect(try decode(#"{"id":1,"act":{"kind":"ship","task":"t-1"}}"#).approval == nil)
+    #expect(try decode(#"{"id":1,"truncated":true,"act":{"kind":"approve","task":"t-1","digest":"7a4e"},"unlock":true}"#).approval == nil)
+    #expect(try decode(#"{"id":1,"canConfirm":true,"actionLabel":"Resume","unlock":true}"#).needsUnlock)
+    #expect(try decode(#"{"id":1,"kind":"task_action","canConfirm":true,"actionLabel":"Stop task"}"#).isStop)
+}

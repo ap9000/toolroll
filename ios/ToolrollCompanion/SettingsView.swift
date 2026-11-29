@@ -181,6 +181,8 @@ struct SettingsView: View {
     private var registered: Bool { appState.isDemoMode || appState.passkeyStatus?.registered == true }
     private var macWindow: Int? { appState.passkeyStatus?.windowMinutes }
 
+    @State private var policyProblem: String?
+
     private var passkeySection: some View {
         section("Passkey approvals") {
             VStack(spacing: 0) {
@@ -188,14 +190,40 @@ struct SettingsView: View {
                     unlockRow(now: context.date)
                 }
                 divider
-                HStack(spacing: 12) {
-                    labelStack("Passkey prompt", "Set on your Mac in Settings → Phone")
-                    Spacer(minLength: 8)
-                    Text(windowText).font(.system(size: 15)).foregroundStyle(ToolrollTheme.body)
+                if let policy = appState.passkeyStatus?.policy, !appState.isDemoMode {
+                    // This iPhone's own setting (kept on the Mac): asking less often asks for the passkey once.
+                    HStack(spacing: 12) {
+                        labelStack("Approvals", policy.source == "phone" ? "Kept on your Mac for this iPhone" : "Your Mac's setting until you choose one")
+                        Spacer(minLength: 8)
+                        Picker("Approvals", selection: Binding(
+                            get: { policy.minutes },
+                            set: { chosen in Task { policyProblem = await appState.setApprovalPolicy(minutes: chosen) } }
+                        )) {
+                            ForEach(PhoneApprovalPolicy.choices, id: \.self) { minutes in
+                                Text(PhoneApprovalPolicy.words(minutes)).tag(minutes)
+                            }
+                        }
+                        .pickerStyle(.menu)
+                        .tint(ToolrollTheme.ink)
+                        .accessibilityLabel("Approvals: \(policy.words)")
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    if let policyProblem {
+                        Text(policyProblem).font(.footnote).foregroundStyle(ToolrollTheme.danger)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 16).padding(.bottom, 10)
+                    }
+                } else {
+                    HStack(spacing: 12) {
+                        labelStack("Passkey prompt", "Set on your Mac in Settings → Phone")
+                        Spacer(minLength: 8)
+                        Text(windowText).font(.system(size: 15)).foregroundStyle(ToolrollTheme.body)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 14)
+                    .accessibilityElement(children: .combine)
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 14)
-                .accessibilityElement(children: .combine)
                 divider
                 Toggle(isOn: $appState.unlockOnOpen) {
                     labelStack("Unlock approvals when I open Toolroll", "One \(DeviceUnlockName.current) when you open the app covers routine approvals")

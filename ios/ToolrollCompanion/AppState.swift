@@ -1094,9 +1094,15 @@ final class CompanionAppState {
         let ok = await enrollPasskey()
         guard approvalsSetup == .running else { return }
         if ok {
-            approvalsSetup = nil
             approvalsReadyCount += 1
             refreshTick += 1
+            // One more simple choice: how often this iPhone asks (a Mac from v193 keeps it per phone).
+            await refreshPasskeyStatus()
+            if let policy = passkeyStatus?.policy {
+                approvalsSetup = .choosePolicy(policy.source == "phone" ? policy.minutes : PhoneApprovalPolicy.defaultMinutes)
+            } else {
+                approvalsSetup = nil
+            }
         } else if let message = passkeyMessage, message.isError {
             approvalsSetup = .failed(message.text)
         } else {
@@ -1235,6 +1241,22 @@ final class CompanionAppState {
             setNotice(.init(kind: .confirmed, text: confirmMessage, at: Date()), for: task, clearAfter: .seconds(8))
             if !demo { await refreshAfterAction(task) }
             return true
+        } catch let rpc as CompanionRPCError where rpc.code == ApprovalCopy.stepUpRequired && !demo {
+            // This act needs approvals unlocked (resume, unhold, an answer that can't be undone): one passkey unlocks them
+            // (the Mac's window, per this iPhone's setting), then the act goes once more. Cancel leaves it undone.
+            do {
+                try await unlockApprovalsNow()
+                try await work(source)
+                setNotice(.init(kind: .confirmed, text: confirmMessage, at: Date()), for: task, clearAfter: .seconds(8))
+                await refreshAfterAction(task)
+                return true
+            } catch is CancellationError {
+                return false
+            } catch {
+                await refreshAfterAction(task)
+                setNotice(.init(kind: .failed, text: ApprovalCopy.failure(error, verb: .approve)?.message ?? loadFailureMessage(error)), for: task)
+                return false
+            }
         } catch {
             if !demo { await refreshAfterAction(task) }
             setNotice(.init(kind: .failed, text: loadFailureMessage(error)), for: task)
@@ -1684,6 +1706,8 @@ enum ApprovalsSetupStep: Equatable {
     case offer
     case running
     case failed(String)
+    /// After the passkey: how often this iPhone asks for it (the default preselected).
+    case choosePolicy(Int)
 }
 
 /// What a task's dock says after an approval on it: one confirmation, or why nothing happened.
@@ -1786,5 +1810,97 @@ private final class FirstAnswer<Value: Sendable>: @unchecked Sendable {
             return continuation
         }
         pending?.resume(returning: value)
+    }
+}
+
+// MARK: - Cards, approvals unlocked on demand, and this iPhone's approvals setting (ADR 0006 Slice 3)
+
+/// How a card's approval went: done, or why not (shown on its sheet).
+enum CardApprovalOutcome {
+    case done(ApprovalResult)
+    case failed(ApprovalFailure)
+}
+
+extension CompanionAppState {
+    /// One live passkey unlocks this iPhone's approvals for its window (its own setting on the Mac). Throws when the Mac
+    /// asks every time (nothing can be unlocked) or the person cancels.
+    func unlockApprovalsNow() async throws {
+        guard !isDemoMode, !isDebugFrozen else { return }
+        let minutes = passkeyStatus?.windowMinutes ?? 0
+        guard minutes > 0 else { throw ApprovalLocalRefusal("This iPhone asks for your passkey every time, so approvals can't stay unlocked. Change it in Settings, or do this on your Mac.") }
+        let challenge = try await liveSource.approvalsUnlockChallenge(minutes: minutes)
+        let assertion = try await confirmWithPasskey(challenge, demo: false)
+        let response = try await liveSource.approvalsUnlock(minutes: minutes, challenge: challenge.challenge, assertion: assertion)
+        if let until = RelativeTime.date(response.freshUntil) {
+            passkeyStatus = passkeyStatus?.with(freshUntil: response.freshUntil)
+            approvalsAccess = .unlocked(until: until)
+        }
+    }
+
+    /// A card's approval, step one: the Mac's challenge for exactly the card's terms, checked against the card.
+    func prepareCardApproval(card: Int, act: PhoneApprovalAct) async throws -> PreparedCardApproval {
+        guard canRunActions else { throw ApprovalLocalRefusal("Your Mac is offline. Nothing is queued.") }
+        let source: any CompanionDataSource = isDemoMode || isDebugFrozen ? demoSource : liveSource
+        return try await ApprovalRunner.prepareCard(card: card, act: act, source: source, alwaysAsk: alwaysAsk)
+    }
+
+    /// A card's approval, step two (the person's tap on the sheet): inside the window with no prompt, else a live passkey.
+    /// Success leaves the confirmation in the task's dock too. A failure comes back to the sheet; nil: cancelled.
+    func confirmCardApproval(_ prepared: PreparedCardApproval) async -> CardApprovalOutcome? {
+        guard !actionInFlight else { return nil }
+        let intent = prepared.act.intent
+        guard canRunActions else { return .failed(ApprovalFailure(kind: .failed, message: "Your Mac is offline. Nothing is queued.")) }
+        actionInFlight = true
+        defer { actionInFlight = false }
+        let demo = isDemoMode || isDebugFrozen
+        let source: any CompanionDataSource = demo ? demoSource : liveSource
+        do {
+            let result = try await ApprovalRunner.runPreparedCard(prepared, source: source, keys: approvalKeys, alwaysAsk: alwaysAsk) { challenge in
+                try await self.confirmWithPasskey(challenge, demo: demo)
+            }
+            approvalKeys.settle(intent, error: nil)
+            if demo { demoDoneTasks.insert(intent.task) }
+            setNotice(.init(kind: .confirmed, text: ApprovalCopy.confirmation(result), at: Date()), for: intent.task, clearAfter: .seconds(8))
+            if !demo { await refreshAfterAction(intent.task) }
+            return .done(result)
+        } catch {
+            approvalKeys.settle(intent, error: error)
+            if !demo { await refreshAfterAction(intent.task) }
+            guard let failure = ApprovalCopy.failure(error, verb: intent.verb) else { return nil }
+            return .failed(failure)
+        }
+    }
+
+    /// This iPhone's approvals setting: asking more often goes straight to the Mac; asking less often takes a live passkey
+    /// bound to exactly the new setting. Returns a problem to show, or nil.
+    func setApprovalPolicy(minutes: Int) async -> String? {
+        guard !isDemoMode, !isDebugFrozen else { return nil }
+        guard canRunActions else { return "Your Mac is offline. Change this when it's back." }
+        let current = passkeyStatus?.policy?.minutes ?? passkeyStatus?.windowMinutes ?? 0
+        do {
+            if PhoneApprovalPolicy.loosens(from: current, to: minutes) {
+                let challenge = try await liveSource.policyChallenge(minutes: minutes)
+                let assertion = try await confirmWithPasskey(challenge, demo: false)
+                _ = try await liveSource.setApprovalPolicy(minutes: minutes, challenge: challenge.challenge, assertion: assertion)
+            } else {
+                _ = try await liveSource.setApprovalPolicy(minutes: minutes, challenge: nil, assertion: nil)
+            }
+            await refreshPasskeyStatus()
+            return nil
+        } catch is CancellationError {
+            return nil
+        } catch {
+            return ApprovalCopy.failure(error, verb: .approve)?.message
+        }
+    }
+
+    /// The pairing flow's choice: keep the default, ask more often, or (with the passkey) less often.
+    func finishApprovalsSetup(minutes: Int) async {
+        guard case .choosePolicy = approvalsSetup else { return }
+        if passkeyStatus?.policy?.minutes != minutes, let problem = await setApprovalPolicy(minutes: minutes) {
+            approvalsSetup = .failed(problem)
+            return
+        }
+        approvalsSetup = nil
     }
 }

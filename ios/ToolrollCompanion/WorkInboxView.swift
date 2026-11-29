@@ -119,6 +119,10 @@ struct WorkInboxView: View {
                     }
                 }
             }
+            #if DEBUG
+            // DEBUG only, for screenshots: `--screen settings` opens Settings once.
+            .task { if appState.debugScreen == "settings" { appState.debugScreen = nil; showSettings = true } }
+            #endif
             .sheet(isPresented: $showSettings) {
                 SettingsView(appState: appState)
             }

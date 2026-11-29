@@ -120,9 +120,16 @@ public struct PhoneChatCard: Codable, Equatable, Sendable, Identifiable {
     public let canConfirm: Bool
     /// The console's primary verb for this card (e.g. "Create task", "Stop task").
     public let actionLabel: String?
+    /// An approval card (Macs from v193): its passkey act, bound to the card's own task and terms. nil otherwise.
+    public let approval: PhoneApprovalAct?
+    /// A tap card that also needs this iPhone's approvals unlocked (a steer Resume).
+    public let needsUnlock: Bool
 
     public init(id: Int, kind: String, label: String, state: String, lines: [String] = [], said: String? = nil,
-                note: String? = nil, task: String? = nil, truncated: Bool = false, canConfirm: Bool = false, actionLabel: String? = nil) {
+                note: String? = nil, task: String? = nil, truncated: Bool = false, canConfirm: Bool = false, actionLabel: String? = nil,
+                approval: PhoneApprovalAct? = nil, needsUnlock: Bool = false) {
+        self.approval = truncated ? nil : approval
+        self.needsUnlock = !truncated && needsUnlock
         self.id = id
         self.kind = kind
         self.label = label
@@ -136,7 +143,7 @@ public struct PhoneChatCard: Codable, Equatable, Sendable, Identifiable {
         self.actionLabel = truncated ? nil : actionLabel
     }
 
-    private enum CodingKeys: String, CodingKey { case id, kind, label, state, lines, said, note, task, truncated, canConfirm, actionLabel }
+    private enum CodingKeys: String, CodingKey { case id, kind, label, state, lines, said, note, task, truncated, canConfirm, actionLabel, act, unlock }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -152,6 +159,126 @@ public struct PhoneChatCard: Codable, Equatable, Sendable, Identifiable {
         truncated = isTruncated
         canConfirm = isTruncated ? false : ((try? c.decodeIfPresent(Bool.self, forKey: .canConfirm)) ?? false)
         actionLabel = isTruncated ? nil : (try? c.decodeIfPresent(String.self, forKey: .actionLabel))
+        // A card cut short never acts here; an act missing what it binds is no act (the card then offers the Mac).
+        approval = isTruncated ? nil : ((try? c.decodeIfPresent(PhoneApprovalAct.self, forKey: .act)) ?? nil)
+        needsUnlock = !isTruncated && ((try? c.decodeIfPresent(Bool.self, forKey: .unlock)) ?? false)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id); try c.encode(kind, forKey: .kind); try c.encode(label, forKey: .label); try c.encode(state, forKey: .state)
+        try c.encode(lines, forKey: .lines); try c.encodeIfPresent(said, forKey: .said); try c.encodeIfPresent(note, forKey: .note)
+        try c.encodeIfPresent(task, forKey: .task); try c.encode(truncated, forKey: .truncated); try c.encode(canConfirm, forKey: .canConfirm)
+        try c.encodeIfPresent(actionLabel, forKey: .actionLabel); try c.encodeIfPresent(approval, forKey: .act)
+        if needsUnlock { try c.encode(true, forKey: .unlock) }
+    }
+
+    /// Whether confirming this card is a Stop (a deliberate act: it asks before it's sent).
+    public var isStop: Bool { kind == "task_action" && (actionLabel ?? "").localizedCaseInsensitiveContains("stop") }
+}
+
+/// An approval card's act (lead-doors.ts phoneCardActOf): the passkey verb and exactly what the Mac bound on the card.
+/// The phone acts on these values, never on the card's words; the Mac refuses any other terms.
+public enum PhoneApprovalAct: Codable, Equatable, Sendable {
+    case approve(task: String, digest: String)
+    case accept(task: String, runId: Int, receiptDigest: String)
+    case resume(task: String, runId: Int)
+
+    public var label: String {
+        switch self {
+        case .approve: return "Approve"
+        case .accept: return "Accept"
+        case .resume: return "Resume"
+        }
+    }
+
+    public var task: String {
+        switch self {
+        case .approve(let task, _), .accept(let task, _, _), .resume(let task, _): return task
+        }
+    }
+
+    /// The passkey act bound to the card's own terms (never a publish, never a note).
+    public var intent: ApprovalIntent {
+        switch self {
+        case .approve(let task, let digest): return .approve(task: task, digest: digest)
+        case .accept(let task, let runId, let receipt): return .accept(task: task, runId: runId, receiptDigest: receipt, note: nil, publish: false)
+        case .resume(let task, let runId): return .resume(task: task, runId: runId)
+        }
+    }
+
+    private enum CodingKeys: String, CodingKey { case kind, task, digest, runId, receiptDigest }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        func text(_ key: CodingKeys) -> String? {
+            guard let value = (try? c.decodeIfPresent(String.self, forKey: key)) ?? nil, !value.isEmpty else { return nil }
+            return value
+        }
+        let run = (try? c.decodeIfPresent(Int.self, forKey: .runId)) ?? nil
+        guard let task = text(.task) else { throw Self.incomplete }
+        switch text(.kind) {
+        case "approve":
+            guard let digest = text(.digest) else { throw Self.incomplete }
+            self = .approve(task: task, digest: digest)
+        case "accept":
+            guard let run, let receipt = text(.receiptDigest) else { throw Self.incomplete }
+            self = .accept(task: task, runId: run, receiptDigest: receipt)
+        case "resume":
+            guard let run else { throw Self.incomplete }
+            self = .resume(task: task, runId: run)
+        default:
+            throw Self.incomplete
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .approve(let task, let digest):
+            try c.encode("approve", forKey: .kind); try c.encode(task, forKey: .task); try c.encode(digest, forKey: .digest)
+        case .accept(let task, let run, let receipt):
+            try c.encode("accept", forKey: .kind); try c.encode(task, forKey: .task); try c.encode(run, forKey: .runId); try c.encode(receipt, forKey: .receiptDigest)
+        case .resume(let task, let run):
+            try c.encode("resume", forKey: .kind); try c.encode(task, forKey: .task); try c.encode(run, forKey: .runId)
+        }
+    }
+
+    private static var incomplete: DecodingError { DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "an approval act without what it binds")) }
+}
+
+/// An approval card made ready to confirm: the Mac's challenge for exactly the card's terms, checked to match before
+/// anything is shown. `asksPasskey`: whether confirming will show the passkey sheet (false inside the unlocked window).
+public struct PreparedCardApproval: Equatable, Sendable {
+    public let card: Int
+    public let act: PhoneApprovalAct
+    public let challenge: ApprovalChallengeResponse
+    public let asksPasskey: Bool
+    /// The Mac's own words for what is being approved (shown before confirming), then the bound facts.
+    public let wording: String
+    public let facts: [String]
+
+    /// Refuses (nothing shown, nothing sent) unless the Mac bound exactly what the card says: the same verb, task and
+    /// digest, run and receipt, or stopped attempt.
+    public static func make(card: Int, act: PhoneApprovalAct, challenge: ApprovalChallengeResponse, alwaysAsk: Bool) throws -> PreparedCardApproval {
+        let mismatch = ApprovalLocalRefusal("What your Mac would approve doesn't match this card. Nothing was done. Open the task to see what's current.")
+        guard let binding = challenge.binding else { throw ApprovalLocalRefusal("Your Mac sent something this iPhone can't read. Update Toolroll on both.") }
+        var facts: [String] = []
+        switch act {
+        case .approve(let task, let digest):
+            guard binding.verb == "approve", challenge.verb == "approve", binding.taskId == task, binding.sawDigest == digest else { throw mismatch }
+            facts = ["Task \(task)", "Plan \(digest.prefix(12))"]
+        case .accept(let task, let runId, let receipt):
+            guard binding.verb == "accept", challenge.verb == "accept", binding.taskId == task, binding.receiptDigest == receipt, binding.runId == runId,
+                  binding.publish != true else { throw mismatch }
+            facts = ["Task \(task)", "Result of build #\(runId)", "Receipt \(receipt.prefix(12))"]
+        case .resume(let task, let runId):
+            guard binding.verb == "resume", challenge.verb == "resume", binding.taskId == task, binding.runId == runId else { throw mismatch }
+            facts = ["Task \(task)", "Stopped attempt #\(runId)"]
+        }
+        let live = alwaysAsk || challenge.freshApproved != true
+        if live && challenge.challenge.isEmpty { throw mismatch }
+        return PreparedCardApproval(card: card, act: act, challenge: challenge, asksPasskey: live, wording: challenge.wording, facts: facts)
     }
 }
 

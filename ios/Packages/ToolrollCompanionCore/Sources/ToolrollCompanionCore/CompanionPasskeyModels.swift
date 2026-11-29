@@ -13,11 +13,14 @@ public struct PasskeyStatus: Codable, Equatable, Sendable {
     public let freshUntil: String?
     /// The account's active passkeys, when the Mac sends them (optional on the wire).
     public let passkeys: [PasskeySummary]?
+    /// This iPhone's own approvals setting (Macs from v193), kept on the Mac.
+    public let policy: PhoneApprovalPolicy?
 
     public init(
         registered: Bool, count: Int, enrollmentOpen: Bool, rpId: String, windowMinutes: Int? = nil,
-        freshUntil: String? = nil, passkeys: [PasskeySummary]? = nil
+        freshUntil: String? = nil, passkeys: [PasskeySummary]? = nil, policy: PhoneApprovalPolicy? = nil
     ) {
+        self.policy = policy
         self.registered = registered
         self.count = count
         self.enrollmentOpen = enrollmentOpen
@@ -36,15 +39,54 @@ public struct PasskeyStatus: Codable, Equatable, Sendable {
         windowMinutes = try c.decodeIfPresent(Int.self, forKey: .windowMinutes)
         freshUntil = try c.decodeIfPresent(String.self, forKey: .freshUntil)
         passkeys = (try? c.decodeIfPresent([PasskeySummary].self, forKey: .passkeys)) ?? nil
+        policy = (try? c.decodeIfPresent(PhoneApprovalPolicy.self, forKey: .policy)) ?? nil
     }
 
     /// This copy with a new unlocked-until time.
     public func with(freshUntil: String?) -> PasskeyStatus {
         PasskeyStatus(
             registered: registered, count: count, enrollmentOpen: enrollmentOpen, rpId: rpId,
-            windowMinutes: windowMinutes, freshUntil: freshUntil, passkeys: passkeys
+            windowMinutes: windowMinutes, freshUntil: freshUntil, passkeys: passkeys, policy: policy
         )
     }
+}
+
+/// How often this iPhone asks for its passkey (kept on the Mac: the phone can't extend it). `minutes` 0: every time.
+/// `source` "workspace": a pairing from before per-phone settings, which keeps the Mac's own window until changed.
+public struct PhoneApprovalPolicy: Codable, Equatable, Sendable {
+    public let minutes: Int
+    public let source: String
+    public let words: String
+    public let choices: [Int]
+
+    public init(minutes: Int, source: String = "phone", words: String? = nil, choices: [Int] = PhoneApprovalPolicy.choices) {
+        self.minutes = minutes
+        self.source = source
+        self.words = words ?? PhoneApprovalPolicy.words(minutes)
+        self.choices = choices
+    }
+
+    public static let choices = [0, 15, 60, 480]
+    /// What a new pairing starts with: ask once, then stay unlocked for an hour.
+    public static let defaultMinutes = 60
+
+    public static func words(_ minutes: Int) -> String {
+        switch minutes {
+        case ...0: return "Ask every time"
+        case 60: return "Ask once an hour"
+        case 480: return "Ask once every 8 hours"
+        default: return "Ask once every \(minutes) minutes"
+        }
+    }
+
+    /// Whether `to` asks less often than `from` (that takes a live passkey on the phone).
+    public static func loosens(from: Int, to: Int) -> Bool { from <= 0 ? to > 0 : to > from }
+}
+
+/// `passkey.policy`: the setting the Mac saved.
+public struct PhoneApprovalPolicyResponse: Codable, Equatable, Sendable {
+    public let ok: Bool
+    public let policy: PhoneApprovalPolicy
 }
 
 /// One active passkey, as the Mac lists it.
@@ -104,6 +146,8 @@ public enum PasskeyApprovalVerb: String, Codable, Equatable, Sendable {
     case accept
     case land
     case ship
+    /// Lift one stopped attempt (`task.resume`): always a live passkey.
+    case resume
 }
 
 public struct ApprovalChallengeResponse: Codable, Equatable, Sendable {
@@ -186,12 +230,21 @@ public struct ChallengeBinding: Codable, Equatable, Sendable {
     public let base: String?
     /** Open pull request: exactly where it opens. */
     public let destination: PublishDestination?
+    /** Approve: the exact plan digest the challenge binds. */
+    public let sawDigest: String?
+    /** Resume: the stop as the Mac bound it (when it was asked for and when it settled). */
+    public let stopRequestedAt: String?
+    public let stopSettledAt: String?
 
     public init(
         verb: String, taskId: String? = nil, runId: Int? = nil, receiptDigest: String? = nil, publish: Bool? = nil, planKey: String? = nil,
         into: String? = nil, undo: Bool? = nil, prNumber: Int? = nil, headSha: String? = nil, method: String? = nil, anyway: Bool? = nil,
-        githubRepo: String? = nil, base: String? = nil, destination: PublishDestination? = nil
+        githubRepo: String? = nil, base: String? = nil, destination: PublishDestination? = nil, sawDigest: String? = nil,
+        stopRequestedAt: String? = nil, stopSettledAt: String? = nil
     ) {
+        self.sawDigest = sawDigest
+        self.stopRequestedAt = stopRequestedAt
+        self.stopSettledAt = stopSettledAt
         self.verb = verb
         self.taskId = taskId
         self.runId = runId
@@ -476,6 +529,40 @@ public struct TaskLandResponse: Codable, Equatable, Sendable {
 }
 
 /// `task.ship`: `{ok, shipped, commit, freshUntil}` (`commit`: the merge commit, when GitHub reported one).
+/// `task.resume`: the stop lifted. `waiting`: what still keeps the next attempt from starting, if anything (the Mac's
+/// dispatch condition, e.g. an approval to sign again or a worker offline).
+public struct TaskResumeResponse: Codable, Equatable, Sendable {
+    public let ok: Bool
+    public let resumed: Bool
+    public let task: String?
+    public let runId: Int?
+    public let waiting: String?
+    /// Set on this phone: whether a live passkey confirmed it (false: inside the approvals window).
+    public let usedPasskey: Bool
+
+    public init(ok: Bool, resumed: Bool, task: String? = nil, runId: Int? = nil, waiting: String? = nil, usedPasskey: Bool = true) {
+        self.ok = ok
+        self.resumed = resumed
+        self.task = task
+        self.runId = runId
+        self.waiting = waiting
+        self.usedPasskey = usedPasskey
+    }
+
+    public init(from decoder: Decoder) throws {
+        try ReplayedRefusal.check(decoder)
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        ok = try c.decode(Bool.self, forKey: .ok)
+        resumed = try c.decodeIfPresent(Bool.self, forKey: .resumed) ?? false
+        task = try c.decodeIfPresent(String.self, forKey: .task)
+        runId = try c.decodeIfPresent(Int.self, forKey: .runId)
+        waiting = try c.decodeIfPresent(String.self, forKey: .waiting)
+        usedPasskey = true
+    }
+
+    private enum CodingKeys: String, CodingKey { case ok, resumed, task, runId, waiting }
+}
+
 public struct TaskShipResponse: Codable, Equatable, Sendable {
     public let ok: Bool
     public let shipped: Bool

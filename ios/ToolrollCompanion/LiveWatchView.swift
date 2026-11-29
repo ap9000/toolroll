@@ -262,12 +262,12 @@ struct LiveWatchView: View {
                         } label: {
                             if steerInFlight {
                                 ProgressView().controlSize(.small).tint(Color.black)
-                                    .frame(width: 36, height: 36)
+                                    .frame(width: 44, height: 44)
                             } else {
                                 Image(systemName: "arrow.up")
                                     .font(.subheadline.weight(.bold))
                                     .foregroundStyle(Color.black)
-                                    .frame(width: 36, height: 36)
+                                    .frame(width: 44, height: 44)
                             }
                         }
                         .background(

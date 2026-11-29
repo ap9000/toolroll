@@ -165,10 +165,34 @@ actor DemoChatBook {
                              delivery: ChatDelivery(state: .answered)),
             PhoneChatMessage(
                 id: 2, role: .assistant,
-                text: "Two things need you:\n\n- **Rate-limit the login endpoint** has a plan waiting for your approval.\n- **Fix flaky checkout test** is ready for review.\n\nI drafted a follow-up task for the retry budget:",
+                text: "Two things need you:\n\n- **Make the refresh cookie strict** has a plan waiting for your approval.\n- **Fix flaky checkout test** is ready for review.\n\nI drafted a follow-up task for the retry budget:",
                 createdAt: later, activity: "Read 4 tasks",
-                cards: [PhoneChatCard(id: 9, kind: "task", label: "New task", state: "pending",
-                                      lines: ["Add a retry budget to the payments client", "project: payments-api", "deliverable: branch"])]
+                cards: [
+                    PhoneChatCard(id: 10, kind: "action", label: "Approve work: Make the refresh cookie strict", state: "pending",
+                                  lines: ["Set SameSite=Strict and Secure on the refresh cookie, and rotate it on every refresh.",
+                                          "Not in scope: the access token's lifetime.", "Agent: Claude Opus 5.5 · standard permissions · up to $4.00"],
+                                  task: "t-auth-refresh", approval: .approve(task: "t-auth-refresh", digest: "7a4e91c0b2f3d5e6a7b8c9d0e1f2a3b4")),
+                    PhoneChatCard(id: 9, kind: "task", label: "New task", state: "pending",
+                                  lines: ["Add a retry budget to the payments client", "project: payments-api", "deliverable: branch"],
+                                  canConfirm: true, actionLabel: "Create task"),
+                ]
+            ),
+            PhoneChatMessage(id: 3, role: .operatorRole, text: "Stop the live-output build for now, I want to look at it first.", createdAt: later,
+                             delivery: ChatDelivery(state: .answered)),
+            PhoneChatMessage(
+                id: 4, role: .assistant,
+                text: "**Show live output for a running build** is still running attempt #812. I can stop it, and resume it later from its saved work:",
+                createdAt: later, activity: "Read 1 task",
+                cards: [
+                    PhoneChatCard(id: 11, kind: "task_action", label: "Stop task", state: "pending",
+                                  lines: ["Show live output for a running build", "Pauses this task once the run acknowledges the stop. Saved work remains; other tasks continue."],
+                                  task: "t-live-watch", canConfirm: true, actionLabel: "Stop task"),
+                    PhoneChatCard(id: 12, kind: "task_action", label: "Resume task", state: "pending",
+                                  lines: ["Cap message size and pace large replies", "Lifts this stop's hold and continues from saved work. Other holds and approval requirements still apply."],
+                                  task: "t-frame-limits", approval: .resume(task: "t-frame-limits", runId: 798)),
+                    PhoneChatCard(id: 13, kind: "scope", label: "Plan change", state: "pending",
+                                  lines: ["Show live output for a running build", "Also stream the check log while checks run."], task: "t-live-watch"),
+                ]
             ),
         ]
     }
