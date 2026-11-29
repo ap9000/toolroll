@@ -25,6 +25,7 @@ import { routeChangeOf } from "./route-change.js";
 import { wasInterrupted } from "./run-ending.js";
 import { BUILT_IN, PLANNER_INCIDENT_KINDS, refArchived, parseCapabilityKey, type ChatSnapshot, type ReviewRequestOrigin, type ReviewRetryState, type Store, type TaskState } from "./store.js";
 import { shortWhen, viewerZone } from "./when-html.js";
+import { quietHolds, RELEASE_CHECK_WAIT_DETAIL, runningReleaseCheck } from "./release-quiet.js";
 
 export const DEFAULT_MAX_OPEN_DECISIONS = 5;
 
@@ -95,6 +96,8 @@ export type DispatchDiagnosisCode =
   /** Self-healing: the builder checks in but its loop for this project stopped (no live watch lease); Toolroll is
    * restarting it. Never "ready" without a live watch. */
   | "watch-stalled"
+  /** A release check is running on this Mac: new builds wait for it (release-quiet.ts), then start by themselves. */
+  | "release-check-quiet"
   | "worker-at-capacity"
   | "provider-quota"
   /** The provider's sign-in stopped working; its dispatch is paused. */
@@ -523,6 +526,8 @@ export function diagnoseTaskDispatch(store: Store, taskId: string, now: Date, re
     if (sourceProblem !== null) return answer("planner-source", "waiting", sourceProblem.title, sourceProblem.detail, { action: "write-scope", role });
     return answer("planning-ready", "retrying", "Waiting to plan", "A builder can draft the plan next.", { role });
   }
+  // Plane-enforced quiet (release-quiet.ts): the claim refuses the same fact, inside its transaction.
+  if (quietHolds(role) && runningReleaseCheck(store, now, ref.id) !== null) return answer("release-check-quiet", "waiting", "Waiting for a release check", RELEASE_CHECK_WAIT_DETAIL, { role });
   if (role === "scout") return answer("scouting-ready", "retrying", "Waiting to research", "A builder can write the report next.", { role });
   return answer("ready", "retrying", "Ready to run", "A builder is free and nothing is in the way.", { role });
 }

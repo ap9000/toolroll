@@ -13,7 +13,7 @@ export type NeedKey =
   | "connect-builder" | "start-builder" | "vanished" | "review-result" | "rebuild" | "replan" | "earlier-version" | "history" | "finding" | "plan-again" | "planning-stopped" | "other";
 /** What the work waits for when no person can act. */
 export type WaitKey = "build-stopping" | "build-finishing" | "build-checking" | "other-computer" | "card-reply" | "card-time" | "card-ci"
-  | "plan-next" | "research-next" | "builders-busy" | "retry-later" | "plan-retry-later" | "app-update" | "other-task" | "builder-restarting";
+  | "plan-next" | "research-next" | "builders-busy" | "retry-later" | "plan-retry-later" | "app-update" | "other-task" | "builder-restarting" | "release-check";
 
 /** The action's code: the WorkAction that owns the act, or one of the acts a surface renders itself. */
 /** The reason a storage hold carries before the check's own words (dispose.ts holdForStorage; dispatch.ts and
@@ -177,6 +177,8 @@ export const WAITS: Readonly<Record<WaitKey, (context: NeedContext) => string>> 
   "other-task": context => context.task == null ? "Waiting for another task to finish first." : `Waiting for ${context.task} to finish first.`,
   // Self-healing: the project's builder loop stopped while the builder checks in; Toolroll restarts it, nobody is asked.
   "builder-restarting": () => "Waiting: this project's builder stopped, and Toolroll is restarting it.",
+  // Plane-enforced quiet (release-quiet.ts): new builds wait while a release check runs here, then start by themselves.
+  "release-check": () => "Waiting: a release check is running on this Mac.",
 };
 
 /** Words that name the machine's internals (plain-words.ts, the one table); no Needs you or Waiting sentence carries
@@ -247,6 +249,7 @@ export const CODE_READING: Readonly<Record<string, CodeReading>> = {
   "plan-retry": { stage: "waiting", wait: "plan-retry-later" },
   updating: { stage: "waiting", wait: "app-update" }, "waiting-dependency": { stage: "waiting", wait: "other-task" },
   "watch-stalled": { stage: "waiting", wait: "builder-restarting" },
+  "release-check-quiet": { stage: "waiting", wait: "release-check" },
   // Needs, each over the act it has always had.
   "history-problem": { stage: "needs-you", need: "history", act: "inspect-task" },
   "earlier-active": { stage: "needs-you", need: "earlier-version", act: "inspect-task" },

@@ -78,6 +78,7 @@ import type { AuthorityChangeField } from "./plan.js";
 import type { ParsedReport } from "./scout-report.js";
 import { moveOnIfExhausted } from "./fallback.js";
 import { moveTask } from "./task-moves.js";
+import { quietHolds, RELEASE_CHECK_WAIT, runningReleaseCheck } from "./release-quiet.js";
 
 
 export type Claim = {
@@ -378,7 +379,7 @@ function latest(db: Store["handle"], taskRef: number): Record<string, unknown> |
  */
 export type NotReady = {
   ok: false;
-  reason: "not-ready" | "capability" | "attention-budget" | "capacity" | "quota" | "provider-unavailable";
+  reason: "not-ready" | "capability" | "attention-budget" | "capacity" | "quota" | "provider-unavailable" | "release-check";
   message: string;
 };
 
@@ -547,6 +548,12 @@ export function acquireIfReady(
           message: `${store.countUnanswered()} decisions already wait and this task parks ${Math.round(rate * 100)}% of its attempts — answer some before it may add more`,
         };
       }
+    }
+    // PLANE-ENFORCED QUIET (release-quiet.ts), in the same write transaction as the take: while a release check runs on
+    // this plane, no new build or research claim starts beside it; the check's own task is never held.
+    if (quietHolds(role)) {
+      const checking = runningReleaseCheck(store, options.now, taskRef);
+      if (checking !== null) return { ok: false as const, reason: "release-check" as const, message: `${RELEASE_CHECK_WAIT} (run ${checking.run}); it starts by itself when the check ends` };
     }
     const taken = acquireLocked(store, taskRef, runner, options, "refuse");
     // The half-open probe slot is consumed only WITH the claim it admits —

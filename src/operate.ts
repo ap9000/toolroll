@@ -358,6 +358,7 @@ import { recordBuilderWish } from "./builder-restart.js";
 import { expireFastStarts, fastRefusalWords, fastStartBuild, keepGrownChange, prepareFastStart, type FastBuild, type PasswordFacts } from "./fast-start.js";
 import { fastTermsLines } from "./fast-terms.js";
 import { resumeAllowedReleases } from "./release-next.js";
+import { RELEASE_CHECK_WAIT, runningReleaseCheck } from "./release-quiet.js";
 import { fileGithubItem, readGithubItem } from "./github-import.js";
 import { runRelease } from "./release.js";
 import { releaseAdapters } from "./release-adapters.js";
@@ -3284,6 +3285,13 @@ async function tickCommand(
       isAcpProvider(provider) ? store.agentFor(provider, provider === spec.provider ? spec.model ?? sealedModel : sealedModel, runner) : store.agentsFor([provider])[0]!));
     if (budgeted.over !== null) {
       dispatched.push({ id, outcome: "skipped", reason: "budget", detail: budgetWords(budgeted) });
+      continue;
+    }
+
+    // PLANE-ENFORCED QUIET (release-quiet.ts): a build or research waits while a release check runs on this Mac — before
+    // the day's start is reserved below, so waiting spends nothing. The claim refuses the same fact in its transaction.
+    if (!wantsPlan && runningReleaseCheck(store, clock(), ref.id) !== null) {
+      dispatched.push({ id, outcome: "skipped", reason: "release-check", detail: RELEASE_CHECK_WAIT });
       continue;
     }
 
