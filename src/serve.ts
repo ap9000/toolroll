@@ -215,6 +215,7 @@ import { defaultAgentOf,fillDefaultRouting,fillRoutingOnSignIn } from "./model-c
 import { authoredSensitive,chromeScript,DEMO_BANNER,DEMO_BANNER_SHORT,focusDocument,KBD_HELP,pinnedTheme,QUEUE_VIEW,refuse,screen,SENSITIVE_INPUT,shell,sidebarScript,type Chrome,type Screen } from "./server/chrome.js";
 import { BODY_CAP,form,loginHref,passwordSetNext,refusalNext,matchTaskPath,page,projectChatHref,redactedPath,redirect,respond,safeReturn,SHUTDOWN_WAIT_MS,taskChatHref,type ServeOptions } from "./server/http.js";
 import { type Compression } from "./server/compress.js";
+import { validatorMatches, weakValidator } from "./server/validators.js";
 import { decisionsFor,LEAD_BY_DEFAULT_FACT,leadBrowserMessages,leadChatVersion,NOT_STARTED_SESSION,TASK_COMPOSER_MODES,teamProposalCardParts,type ChatEnablement,type LiveTurn,type ReplacedThread,type TaskChatFocus } from "./server/render-chat.js";
 import { type ProjectPeek } from "./server/render-pages.js";
 import { localOwnerStepUps,serverErrorPage,ssoStepUps,wrongHostPage } from "./server/render-people.js";
@@ -243,19 +244,6 @@ reviewFactsOf,
 type ReviewFacts
 } from "./workspace-ui.js";
 import { WorktreePool } from "./worktree.js";
-/**
- * A workspace read's validator (its ETag). Weak, always: it is taken over the page's content before the body is masked
- * (csrf-mask.ts) and encoded (compress.ts), so the same validator stands for bodies whose bytes differ, which a strong
- * one may not (RFC 9110 §8.8.1). Compared weakly: `W/` on either side is ignored, and a list matches on any member.
- */
-const weakValidator = (opaque: string): string => `W/"${opaque}"`;
-function validatorMatches(header: string | undefined, etag: string): boolean {
-  if (header === undefined || header === '') return false;
-  const bare = (one: string) => one.trim().replace(/^W\//, '');
-  const want = bare(etag);
-  return header.split(',').some(one => bare(one) === want);
-}
-
 export function createDecisionServer(options: ServeOptions): DecisionServer {
   // A rehearsal (release-from-main.md, part C) is entered before anything is made: the handlers below read it, and no
   // signal leaves this process until the server closes (rehearsal.ts). A construction that throws leaves it at once.
