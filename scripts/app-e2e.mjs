@@ -1508,6 +1508,18 @@ await journey("pages", SCRIPTED, "A task with an open question opens in place, o
   await until("the Changes section, named in the address", async () => section() === "changes" && await page.locator('[data-result-view="changes"]').isVisible() && await same(page), { timeoutMs: 10_000, everyMs: 200, seen: () => page.url() });
   // A line of the change, pinned: the feedback form opens on it, and a note typed there is kept as a draft.
   await page.locator('button[data-diff-mode="annotate"]').first().click();
+  // A changed file after the first is listed until opened, then read from its run (render-results.ts reviewDiffHtml
+  // `lazy`, browser/lazy-diff.ts): its lines arrive in place and a pin there names that file, as in the first.
+  const later = page.locator('[data-result-view="changes"] details.diff-file[data-diff-lazy]').first();
+  await waitFor(later, "a later changed file, listed until it is opened", { timeoutMs: 10_000, seen: () => says(page) });
+  const laterPath = (await later.locator(".diff-file-name").innerText()).trim();
+  if ((await later.locator("button.pick-line").count()) !== 0) throw new Error(`${laterPath} came with its lines before it was opened`);
+  await later.locator("summary").click();
+  const laterPin = later.locator("button.pick-line:visible").first();
+  await waitFor(laterPin, `${laterPath}'s lines, read when it was opened`, { timeoutMs: 10_000, seen: () => says(page) });
+  await laterPin.click();
+  await until(`the pin in ${laterPath} to name it`, async () => await page.locator('#comment-form [name="path"]').inputValue() === laterPath
+    && /^[1-9][0-9]*$/.test(await page.locator('#comment-form [name="line"]').inputValue()), { timeoutMs: 10_000, everyMs: 200, seen: async () => page.locator('#comment-form [name="path"]').inputValue() });
   await page.locator("button.pick-line:visible").first().click();
   const note = page.locator('#comment-form textarea[name="note"]');
   await waitFor(note, "the feedback form, opened by the pin", { timeoutMs: 10_000, seen: () => says(page) });
