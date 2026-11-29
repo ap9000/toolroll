@@ -23,7 +23,7 @@ import { existsSync, lstatSync, readdirSync, rmSync, writeFileSync } from "node:
 import { join } from "node:path";
 import { RETENTION_NOTE } from "./evidence.js";
 import { finishedTask } from "./finished-task-sql.js";
-import { lifecycleWords, NOTIFICATION_RETENTION_WORDS, sweepNotificationLifecycle, type NotificationLifecycleSweep } from "./notification-retention.js";
+import { lifecycleWords, NOTIFICATION_RETENTION_WORDS, sweepNotificationLifecycle, UNDER_LIFECYCLE_KEY, type NotificationLifecycleSweep } from "./notification-retention.js";
 import { bytesWords, treeBytes } from "./storage.js";
 import type { Database, Store } from "./store.js";
 import { RETENTION_DAYS, retentionDaysSchema, retentionKindSchema, type RetentionKind, type RetentionPeriods } from "./contracts/retention.js";
@@ -184,8 +184,10 @@ export function retentionPlan(store: Store, evidenceRoot: string, now: Date, per
   }
 
   if (periods.notifications !== null) {
+    // Never a lifecycle key: putting a task away resolves its progress updates, and deleting one of a family on its own
+    // makes the producer reuse a key still in use and drop its next update (notification-retention.ts goes by family).
     const rows = db.prepare(`SELECT n.id AS id, length(n.subject) + length(n.body) + 64 AS bytes FROM notification n
-      WHERE n.created_at < ? AND n.resolved_at IS NOT NULL
+      WHERE n.created_at < ? AND n.resolved_at IS NOT NULL AND NOT ${UNDER_LIFECYCLE_KEY("n")}
         AND NOT EXISTS (SELECT 1 FROM notification_delivery d WHERE d.notification = n.id AND d.claim_owner IS NOT NULL AND d.claim_expires_at > ?)
         AND NOT (n.resolved_at IS NULL AND n.task_ref IS NOT NULL AND NOT EXISTS (SELECT 1 FROM task_ref r WHERE r.id = n.task_ref AND ${finishedTask("r")}))
       ORDER BY n.id LIMIT ?`).all(cutoff(now, periods.notifications), now.toISOString(), SWEEP_BATCH + 1);

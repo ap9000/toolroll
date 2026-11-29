@@ -174,3 +174,20 @@ test("the daily sweep runs the fixed rule whatever the periods and says what it 
   const again = sweepRetention(store, join(dir, "evidence"), new Date(NOW.getTime() + 86_400_000));
   expect(again).toMatchObject({ ledgerId: null, freed: 0 });
 });
+
+test("resolved-notification retention never splits a lifecycle family: the producer's next ping isn't dropped (Codex review)", () => {
+  const placed = task(false);
+  const held = () => keys().filter(key => key.startsWith(`life:task-held:t${placed.ref}:`));
+  // Held and released a month ago (ordinal 1), and again this week (ordinal 2).
+  store.hold(placed.ref, "waiting", null, OLD); store.unhold(placed.ref, {}, OLD);
+  store.hold(placed.ref, "waiting", null, RECENT); store.unhold(placed.ref, {}, RECENT);
+  expect(held()).toEqual([`life:task-held:t${placed.ref}:1`, `life:task-held:t${placed.ref}:2`]);
+  // Putting the task away resolves its updates (store.ts archive); here the old one is resolved the same way.
+  store.handle.prepare("UPDATE notification SET resolved_at = ? WHERE dedupe_key = ?").run(OLD.toISOString(), `life:task-held:t${placed.ref}:1`);
+  store.setRetentionPeriod("notifications", 30, "alex", NOW);
+  sweepRetention(store, join(dir, "evidence"), NOW);
+  // Ordinal 1 stays: deleting it would make the producer count one, number the next ping 2, and collide.
+  expect(held()).toHaveLength(2);
+  store.hold(placed.ref, "waiting", null, NOW);
+  expect(held()).toEqual([1, 2, 3].map(n => `life:task-held:t${placed.ref}:${n}`));
+});

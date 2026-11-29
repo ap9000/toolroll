@@ -14,7 +14,8 @@
  *   nothing open below or around it).
  *   Pings go a whole key family at a time: the producer numbers the next ping of a family by counting the ones left
  *   (store.ts noteLifecycle), so deleting part of a family would make it reuse a key still in use and drop the new
- *   ping. A family with any ping that must stay keeps all of them.
+ *   ping. A family with any ping that must stay keeps all of them; and retention's resolved-notification rule leaves
+ *   every `life:` key alone.
  * - LEGACY_DELIVERY: a receipt v114 kept for a notification's old single-destination delivery
  *   (`legacy:single-destination`). No sender claims one, so one never delivered can never be. The sweep settles each
  *   (receipt LEGACY_SETTLED_RECEIPT, the same `skipped:` form every reader already takes as settled), and a settled
@@ -50,6 +51,9 @@ const LIFECYCLE_PING = (n: string): string => `(${n}.kind IN (${KINDS})
   AND substr(${n}.dedupe_key, 1, length('${LIFECYCLE_KEY_PREFIX}' || ${n}.kind || ':')) = '${LIFECYCLE_KEY_PREFIX}' || ${n}.kind || ':'
   AND length(${n}.dedupe_key) - length(replace(${n}.dedupe_key, ':', '')) = 3
   AND rtrim(${n}.dedupe_key, '0123456789') <> ${n}.dedupe_key AND substr(rtrim(${n}.dedupe_key, '0123456789'), -1) = ':')`;
+/** A notification `n` under a lifecycle key (`life:` prefix, any shape): the producer numbers these by counting their
+ * family, so only the whole-family rule here may delete them — never retention's per-row resolved rule. */
+export const UNDER_LIFECYCLE_KEY = (n: string): string => `substr(${n}.dedupe_key, 1, ${LIFECYCLE_KEY_PREFIX.length}) = '${LIFECYCLE_KEY_PREFIX}'`;
 /** A key family: the key without its ordinal (what the producer counts under). */
 const FAMILY = (n: string): string => `rtrim(${n}.dedupe_key, '0123456789')`;
 /** A delivery on `d` that still owes something or is held right now. Settled = delivered, or a `skipped:` receipt. */
