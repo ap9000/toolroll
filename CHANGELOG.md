@@ -4,6 +4,19 @@ Each release opens with one line on its theme, then **New**, **Changed**, **Fixe
 the ones it has). Each item is at most two lines and says where to find it. Notes for maintainers (CI, the release
 tooling) go on the GitHub release, not here. Entries before 0.9.104 use the older format.
 
+## 0.9.130 — 2026-11-29
+
+`toolroll update` brings a background service that fell behind up to date, and Toolroll says when the two differ.
+
+### Changed
+
+- **Version drift is shown**: when the background service runs a different build from `toolroll`, the update preview, `toolroll status` and the console (Settings → Updates, General → Version) say which is newer and to run `toolroll update --yes`.
+
+### Fixed
+
+- **`toolroll update` updates the background service too**: a launchd service still running an older build is drained, pointed at the new build and restarted, instead of refusing "Stop it first" or leaving it behind.
+- **Already up to date, service behind**: `toolroll update --yes` reinstalls the current release and points the service at it.
+
 ## 0.9.129 — 2026-11-28
 
 The Toolroll iPhone app: see what needs you, read plans and changes, and approve with a passkey, from anywhere.
