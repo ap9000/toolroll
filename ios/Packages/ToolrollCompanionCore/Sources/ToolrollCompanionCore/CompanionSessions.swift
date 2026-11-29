@@ -61,7 +61,12 @@ public final class MacSession {
     /// This Mac's approvals window may be open: the lock is sent over this session at the next chance. A new session
     /// starts owing one: this process can't know whether the last one left a window open (killed or crashed before its
     /// leave-time lock), so its first contact with the Mac closes it. An unlock asks after that lock, never before.
-    public var lockOwed = true
+    public var lockOwed = true {
+        didSet { if lockOwed { lockGeneration &+= 1 } }
+    }
+    /// Bumped each time a lock becomes owed: a payment settles only the obligation it was started for, so one owed
+    /// again while a lock is on its way (the person left again) is sent again.
+    private(set) var lockGeneration = 0
     /// The lock being sent now, so a second payer waits for it instead of sending another (or racing an unlock).
     var lockPayment: Task<Void, Never>?
     /// Removed from this iPhone: nothing may use it any more.
@@ -145,19 +150,32 @@ public final class MacSessions {
 
     /// Sends `session`'s owed lock over that session (never another's). It stays owed only while the answer is unknown.
     public func payOwedLock(_ session: MacSession, send: @escaping (MacSession) async throws -> Void) async {
-        if let running = session.lockPayment { await running.value; return }
-        guard session.lockOwed, !session.retired else { return }
-        let payment = Task { @MainActor in
-            do {
-                try await send(session)
-                session.lockOwed = false
-            } catch {
-                if !ApprovalKeyLedger.outcomeUnknownToPhone(error) { session.lockOwed = false }
+        // Bounded: each round either waits for the lock already on its way or sends one; a lock owed again meanwhile
+        // takes another round. Only this session is ever sent anything.
+        for _ in 0..<4 {
+            if let running = session.lockPayment {
+                let waitedFor = session.lockGeneration
+                await running.value
+                // That lock answered for this obligation (sent, or its outcome unknown and kept owed for next time);
+                // only one owed since it started takes another round.
+                if session.lockGeneration == waitedFor { return }
+                continue
             }
+            guard session.lockOwed, !session.retired else { return }
+            let generation = session.lockGeneration
+            let payment = Task { @MainActor in
+                do {
+                    try await send(session)
+                    if session.lockGeneration == generation { session.lockOwed = false }
+                } catch {
+                    if !ApprovalKeyLedger.outcomeUnknownToPhone(error), session.lockGeneration == generation { session.lockOwed = false }
+                }
+            }
+            session.lockPayment = payment
+            await payment.value
+            if session.lockPayment == payment { session.lockPayment = nil }
+            if session.lockGeneration == generation { return }
         }
-        session.lockPayment = payment
-        await payment.value
-        session.lockPayment = nil
     }
 }
 

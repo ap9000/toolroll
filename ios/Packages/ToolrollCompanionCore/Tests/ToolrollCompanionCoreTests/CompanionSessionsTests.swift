@@ -102,8 +102,10 @@ func owedLocksGoToTheirOwnMac() async {
     #expect(!sessionA.lockOwed && sessionB.lockOwed)
     // An unknown outcome keeps it owed; a retired Mac is never sent anything.
     sessionA.lockOwed = true
-    await all.payOwedLock(sessionA) { _ in throw CompanionConnectionError.closed }
+    var tries = 0
+    await all.payOwedLock(sessionA) { _ in tries += 1; throw CompanionConnectionError.closed }
     #expect(sessionA.lockOwed)
+    #expect(tries == 1) // kept owed for the next chance, not retried in a loop
     all.retire("aaaa")
     await all.payOwedLock(sessionA) { sentTo.append($0.id) }
     #expect(sentTo == ["aaaa"])
@@ -131,6 +133,28 @@ func newSessionsOweALockPaidOnce() async {
     #expect(!session.lockOwed)
     // The same Mac's session is reused, not owed again.
     #expect(all.activate(a) === session && !session.lockOwed)
+}
+
+@Test("A lock owed again while one is being sent is sent again: the first answer doesn't settle the newer obligation")
+@MainActor
+func lockOwedAgainMidFlightIsSentAgain() async {
+    // Security review: the in-flight payment cleared lockOwed for an obligation made after it started (the person left
+    // the app again), and its waiter returned, so the Mac's window stayed open.
+    let all = sessions()
+    let session = all.activate(mac("aaaa", machine: "m-a", pub: 1))
+    let gate = Gate()
+    var sent = 0
+    let first = Task { @MainActor in await all.payOwedLock(session) { _ in sent += 1; if sent == 1 { await gate.wait() } } }
+    await Task.yield()
+    session.lockOwed = true // owed again while the first lock is on its way
+    let second = Task { @MainActor in await all.payOwedLock(session) { _ in sent += 1 } }
+    await Task.yield()
+    #expect(session.lockOwed)
+    await gate.release()
+    await first.value
+    await second.value
+    #expect(sent == 2)
+    #expect(!session.lockOwed)
 }
 
 @Test("A session's client is pinned to its own Mac")
