@@ -86,9 +86,29 @@ public enum CompanionSecretRedactor {
     public static func containsSecret(_ text: String) -> Bool {
         let lines = text.split(omittingEmptySubsequences: true, whereSeparator: \.isNewline).map(String.init)
         return ([text] + lines).contains { candidate in
-            let range = NSRange(candidate.startIndex..., in: candidate)
-            return patterns.contains { $0.firstMatch(in: candidate, range: range) != nil }
+            let ascii = jsASCII(candidate)
+            let range = NSRange(ascii.startIndex..., in: ascii)
+            return patterns.contains { $0.firstMatch(in: ascii, range: range) != nil }
         }
+    }
+
+    /// JavaScript's whitespace (`\s`), as UTF-16 units.
+    static let jsWhitespace: Set<UInt16> = [
+        0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x20, 0xA0, 0x1680, 0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005, 0x2006,
+        0x2007, 0x2008, 0x2009, 0x200A, 0x2028, 0x2029, 0x202F, 0x205F, 0x3000, 0xFEFF,
+    ]
+
+    /// The text the patterns run on: ASCII kept, each UTF-16 unit JavaScript's `\s` matches made a space, every other
+    /// unit made U+0001 (not a word character, not a space, not any character a pattern names). The Mac's patterns
+    /// only ever match a non-ASCII unit through a negated class (`[^\s…]`), and JavaScript's non-Unicode `/i` never
+    /// folds a non-ASCII letter to ASCII, so this is exact; it also stops ICU's `(?i)` from folding ſ to S or the
+    /// Kelvin sign to k. Masking is whole-field, so positions in this copy don't matter.
+    static func jsASCII(_ text: String) -> String {
+        let units = text.utf16.map { unit -> UInt16 in
+            if jsWhitespace.contains(unit) { return 0x20 }
+            return unit < 0x80 ? unit : 0x01
+        }
+        return String(decoding: units, as: UTF16.self)
     }
 
     /// `text` unchanged, or "[hidden]" for the whole field when any part of it looks like a password or key.
