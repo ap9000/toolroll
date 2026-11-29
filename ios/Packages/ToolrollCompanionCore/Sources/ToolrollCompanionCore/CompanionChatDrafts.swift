@@ -166,19 +166,41 @@ extension ChatErrorCode {
 }
 
 extension CompanionChatBook {
-    /// Removes what a refusal takes away: the cached conversations (all of them, or the thread's under each key it was
-    /// known by), those threads in the recent list, and any send still retrying there — it stops and says why. Drafts stay:
-    /// they are the person's own words and never leave the phone without a tap.
-    public mutating func forget(_ refusal: ChatAccessRefusal, threadKeys: Set<String>) {
+    /// Every key a refused conversation is known by here: the keys named, the canonical key the Mac reported for any of
+    /// them (a task's family root), and every cached alias whose conversation has one of those canonical keys (two tasks of
+    /// one family both cache the root's conversation).
+    public func refusedKeys(_ threadKeys: Set<String>) -> Set<String> {
+        var canonical = threadKeys
+        for key in threadKeys { if let reported = chats[key]?.chat.key { canonical.insert(reported) } }
+        var keys = canonical
+        for (key, cached) in chats where canonical.contains(cached.chat.key) { keys.insert(key) }
+        return keys
+    }
+
+    /// Removes what a refusal takes away: the cached conversations (all of them, or the refused thread's under every key
+    /// it is known by), those threads in the recent list, and any send still retrying there — it stops and says why.
+    /// Drafts stay: they are the person's own words and never leave the phone without a tap. Returns the keys refused.
+    @discardableResult
+    public mutating func forget(_ refusal: ChatAccessRefusal, threadKeys: Set<String>) -> Set<String> {
         let reason = refusal == .notApprover
             ? "The lead talks with approvers. Ask an approver to change your role."
             : "This conversation isn't available to you any more."
-        let gone: (String) -> Bool = { refusal == .notApprover || threadKeys.contains($0) }
+        let keys = refusal == .notApprover ? refusedKeys(threadKeys).union(chats.keys) : refusedKeys(threadKeys)
+        let gone: (String) -> Bool = { refusal == .notApprover || keys.contains($0) }
         chats = chats.filter { !gone($0.key) }
         recents.removeAll { gone($0.thread.key) }
         for index in outbox.indices where gone(outbox[index].threadKey) && outbox[index].state == .sending {
             outbox[index].state = .notSent(reason: reason)
         }
+        return keys
+    }
+}
+
+extension ChatAccessRefusal {
+    /// Whether a refusal reaches what is on screen: a viewer refusal always does; a thread's only when the screen shows
+    /// one of the refused keys. A send refused for another thread (answered late) leaves the shown thread alone.
+    public func affects(screenKeys: Set<String>, refused: Set<String>) -> Bool {
+        self == .notApprover || !screenKeys.isDisjoint(with: refused)
     }
 }
 

@@ -302,24 +302,27 @@ final class LeadChatModel {
         }
     }
 
-    /// The Mac refused access (review round 2): every read and watch started before this is void, watching and retries
-    /// stop, and the refused conversation leaves the screen, memory and disk — a delayed read can't put it back, and an
-    /// offline launch won't show it.
-    private func refuse(_ refusal: ChatAccessRefusal) {
-        readGate.invalidate()
-        stopWatch()
-        retryTask?.cancel()
-        retryTask = nil
-        book.forget(refusal, threadKeys: threadKeys)
-        chat = nil
-        live = nil
-        stream.clearLive()
-        tokenTurn = nil
-        stale = false
-        savedAt = nil
-        phase = refusal == .notApprover ? .notApprover : .failed("This conversation isn't available to you any more.")
+    /// The Mac refused access (review round 2): the refused conversation leaves memory and disk under every key it is
+    /// known by (`threadKeys`: the shown thread's by default, or a send's own thread captured when it was sent). When the
+    /// refusal reaches the screen, every read and watch started before it is void and watching stops — a delayed read
+    /// can't put it back, and an offline launch won't show it. A late send refusal for another thread leaves the screen be.
+    private func refuse(_ refusal: ChatAccessRefusal, threadKeys submitted: Set<String>? = nil) {
+        let refused = book.forget(refusal, threadKeys: submitted ?? threadKeys)
         errorCount += 1
+        if refusal.affects(screenKeys: threadKeys, refused: refused) {
+            readGate.invalidate()
+            stopWatch()
+            chat = nil
+            live = nil
+            stream.clearLive()
+            tokenTurn = nil
+            stale = false
+            savedAt = nil
+            phase = refusal == .notApprover ? .notApprover : .failed("This conversation isn't available to you any more.")
+        }
         flushSave()
+        // Retries carry on for other threads' sends; the refused thread's are Not sent now, so nothing retries there.
+        scheduleRetries()
     }
 
     private func showCached() {
@@ -452,6 +455,13 @@ final class LeadChatModel {
             update(key) { $0.state = .saved(message: result.message, delivery: result.delivery) }
             if visible { await refresh() }
         } catch {
+            // An authorization refusal on a send is a refusal of its thread (or of every thread, for a viewer): the same
+            // cleanup as a read's, keyed by the thread this send was made in, never by whatever is on screen now.
+            if let rpc = error as? CompanionRPCError, let refusal = ChatAccessRefusal.of(code: rpc.code) {
+                update(key) { $0.state = .notSent(reason: rpc.message.isEmpty ? "This conversation isn't available to you any more." : rpc.message) }
+                refuse(refusal, threadKeys: [entry.threadKey, target.key])
+                return
+            }
             switch Self.verdict(error) {
             case .ambiguous:
                 // Maybe it reached the Mac: try again with the same key (the Mac answers a repeat with the same message).

@@ -314,3 +314,42 @@ func refusalForgetsThread() throws {
     viewer.forget(.notApprover, threadKeys: [])
     #expect(viewer.chats.isEmpty)
 }
+
+@Test("Two tasks of one family cache the root's conversation under both keys: refusing one removes both, after save and reload")
+func refusalRemovesAliases() throws {
+    let store = temporaryStore()
+    defer { try? FileManager.default.removeItem(at: store.directory) }
+    var book = CompanionChatBook(machineId: "m", deviceId: "d")
+    let at = Date(timeIntervalSince1970: 7)
+    let root = PhoneChat(key: "task:root", thread: PhoneChatThreadInfo(kind: "task", task: "root"))
+    book.cache(root, for: "task:a", at: at)
+    book.cache(root, for: "task:b", at: at)
+    book.cache(PhoneChat(key: "lead", thread: PhoneChatThreadInfo(kind: "lead")), for: "lead", at: at)
+    book.noteOpened(.task("a"), title: "A", at: at)
+    book.noteOpened(.task("b"), title: "B", at: at)
+    book.outbox.append(ChatOutboxEntry(key: "K", threadKey: "task:b", text: "hi", createdAt: at))
+    let refused = book.forget(.thread, threadKeys: ["task:a"])
+    #expect(refused.isSuperset(of: ["task:a", "task:b", "task:root"]))
+    try store.save(book)
+    let reopened = store.load(machineId: "m", deviceId: "d")
+    #expect(reopened.chats["task:a"] == nil)
+    #expect(reopened.chats["task:b"] == nil)
+    #expect(reopened.chats["lead"] != nil)
+    #expect(reopened.recents.isEmpty)
+    guard case .notSent = reopened.outbox.first?.state else { Issue.record("a send to an alias of a refused thread must stop retrying"); return }
+}
+
+@Test("A send refused late for thread X, while Y is on screen, clears X only; a viewer refusal reaches the screen")
+func lateSendRefusalClearsOnlyItsThread() {
+    var book = CompanionChatBook(machineId: "m", deviceId: "d")
+    let at = Date(timeIntervalSince1970: 7)
+    book.cache(PhoneChat(key: "task:x", thread: PhoneChatThreadInfo(kind: "task", task: "x")), for: "task:x", at: at)
+    book.cache(PhoneChat(key: "lead", thread: PhoneChatThreadInfo(kind: "lead")), for: "lead", at: at)
+    // The send's own thread, captured when it was sent; the screen shows the lead conversation.
+    let refused = book.forget(.thread, threadKeys: ["task:x"])
+    #expect(!ChatAccessRefusal.thread.affects(screenKeys: ["lead"], refused: refused))
+    #expect(ChatAccessRefusal.thread.affects(screenKeys: ["task:x"], refused: refused))
+    #expect(book.chats["task:x"] == nil)
+    #expect(book.chats["lead"] != nil)
+    #expect(ChatAccessRefusal.notApprover.affects(screenKeys: ["lead"], refused: []))
+}
