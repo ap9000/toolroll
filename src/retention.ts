@@ -218,7 +218,8 @@ export function sweepRetention(store: Store, evidenceRoot: string, now: Date, ac
   store.setServiceCursor(SWEEP_CURSOR, now.getTime(), now);
   // Progress updates and undeliverable legacy receipts go on a fixed rule, whatever the chosen periods.
   const lifecycle = sweepNotificationLifecycle(store, now);
-  const lifecycleDid = lifecycle.settled + lifecycle.pings + lifecycle.legacyCleared > 0;
+  // A family held over (too large for one sweep) is reported in the ledger too.
+  const lifecycleDid = lifecycle.settled + lifecycle.pings + lifecycle.legacyCleared + lifecycle.deferred.families > 0;
   if (!lifecycleDid && RETENTION_KINDS.every(({ kind }) => periods[kind] === null)) return { at: now.toISOString(), counts: [], freed: 0, ledgerId: null, lifecycle };
   const plan = retentionPlan(store, evidenceRoot, now, periods);
   const db = store.handle;
@@ -288,7 +289,7 @@ export function sweepRetention(store: Store, evidenceRoot: string, now: Date, ac
   const removed = freed > 0 || counts.some(one => one.count > 0) || lifecycle.pings + lifecycle.legacyCleared > 0;
   const what = [counts.filter(one => one.count > 0).map(countWords).join(", "), lifecycleWords(lifecycle)].filter(Boolean).join("; ");
   const detail = what === "" ? "nothing was due" : freed > 0 ? `${what}; about ${bytesWords(freed)} freed` : what;
-  const ledgerId = store.recordAction({ at: now.toISOString(), actor, repo: null, taskId: null, runId: null, action: "retention sweep", outcome: removed ? "removed" : lifecycleDid ? "changed" : "nothing due", source: "policy", detail });
+  const ledgerId = store.recordAction({ at: now.toISOString(), actor, repo: null, taskId: null, runId: null, action: "retention sweep", outcome: removed ? "removed" : lifecycle.settled > 0 ? "changed" : "nothing due", source: "policy", detail });
   reclaimDatabase(store.handle, "retention");
   return { at: now.toISOString(), counts, freed, ledgerId, lifecycle };
 }

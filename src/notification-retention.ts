@@ -14,8 +14,8 @@
  *   nothing open below or around it).
  *   Pings go a whole key family at a time: the producer numbers the next ping of a family by counting the ones left
  *   (store.ts noteLifecycle), so deleting part of a family would make it reuse a key still in use and drop the new
- *   ping. A family with any ping that must stay keeps all of them; and retention's resolved-notification rule leaves
- *   every `life:` key alone.
+ *   ping. A family with any ping that must stay keeps all of them; a family larger than one sweep's batch is held over
+ *   and reported, never deleted in part; and retention's resolved-notification rule leaves every `life:` key alone.
  * - LEGACY_DELIVERY: a receipt v114 kept for a notification's old single-destination delivery
  *   (`legacy:single-destination`). No sender claims one, so one never delivered can never be. The sweep settles each
  *   (receipt LEGACY_SETTLED_RECEIPT, the same `skipped:` form every reader already takes as settled), and a settled
@@ -81,7 +81,8 @@ function finishedRefs(store: Store, cutoff: string, only?: readonly number[]): s
   return JSON.stringify(store.handle.prepare(`SELECT r.id AS id FROM task_ref r WHERE r.id IN (${among}) AND ${finishedTask("r")}`).all(params).map(row => Number(row["id"])));
 }
 
-export type NotificationLifecycleSweep = { settled: number; pings: number; legacyCleared: number; bytes: number; more: boolean };
+/** `deferred`: whole families left alone because each is larger than one sweep's batch on its own. */
+export type NotificationLifecycleSweep = { settled: number; pings: number; legacyCleared: number; bytes: number; more: boolean; deferred: { families: number; pings: number } };
 
 const cutoffOf = (now: Date): string => new Date(now.getTime() - LIFECYCLE_RETENTION_DAYS * 86_400_000).toISOString();
 const hasTable = (store: Store, name: string): boolean =>
@@ -121,11 +122,14 @@ export function sweepNotificationLifecycle(store: Store, now: Date, batch = NOTI
       SELECT d.rowid FROM notification_delivery d WHERE d.destination = :legacy AND d.delivered_at IS NULL AND d.receipt IS NULL
         AND NOT (d.claim_owner IS NOT NULL AND d.claim_expires_at > :now) LIMIT :batch)`)
     .run({ settled: LEGACY_SETTLED_RECEIPT, legacy: LEGACY_DESTINATION, now: at, batch }).changes));
-  // 2. Whole lifecycle families, up to `batch` pings (always the first family, however large: none starves).
+  // 2. Whole lifecycle families, up to `batch` pings in all. A family larger than the batch on its own is held over
+  // and reported (never deleted in part: that would make the producer reuse a key still in use).
   const families: string[] = [];
+  const deferred = { families: 0, pings: 0 };
   let pings = 0, bytes = 0, more = false;
-  for (const one of familiesThatMayGo(store, now, batch + 1)) {
-    if (families.length > 0 && pings + one.pings > batch) { more = true; break; }
+  for (const one of familiesThatMayGo(store, now, -1)) {
+    if (one.pings > batch) { deferred.families++; deferred.pings += one.pings; continue; }
+    if (more || pings + one.pings > batch) { more = true; continue; }
     families.push(one.family); pings += one.pings;
   }
   return store.transact(() => {
@@ -158,16 +162,19 @@ export function sweepNotificationLifecycle(store: Store, now: Date, batch = NOTI
         WHERE d.destination = :legacy AND d.receipt = :settled AND n.created_at < :cutoff LIMIT :batch)`)
       .run({ legacy: LEGACY_DESTINATION, settled: LEGACY_SETTLED_RECEIPT, cutoff, batch }).changes);
     more ||= settled === batch || legacyCleared === batch;
-    return { settled, pings: removed, legacyCleared, bytes: removed > 0 ? bytes : 0, more };
+    return { settled, pings: removed, legacyCleared, bytes: removed > 0 ? bytes : 0, more, deferred };
   });
 }
 
-/** "120 progress updates, 348 undeliverable delivery records", or "" when it did nothing. */
+/** "120 progress updates, 348 undeliverable delivery records; …settled; …held over", or "" when it did nothing. */
 export function lifecycleWords(sweep: NotificationLifecycleSweep): string {
   const parts = [
     sweep.pings > 0 ? `${sweep.pings} progress update${sweep.pings === 1 ? "" : "s"}` : "",
     sweep.legacyCleared > 0 ? `${sweep.legacyCleared} undeliverable delivery record${sweep.legacyCleared === 1 ? "" : "s"}` : "",
   ].filter(Boolean);
   const settled = sweep.settled > 0 ? `${sweep.settled} undeliverable delivery record${sweep.settled === 1 ? "" : "s"} settled` : "";
-  return [parts.join(", "), settled].filter(Boolean).join("; ");
+  const held = sweep.deferred.families > 0
+    ? `${sweep.deferred.families} progress update famil${sweep.deferred.families === 1 ? "y" : "ies"} (${sweep.deferred.pings} updates) held over: each is larger than one sweep's limit of ${NOTIFICATION_SWEEP_BATCH}`
+    : "";
+  return [parts.join(", "), settled, held].filter(Boolean).join("; ");
 }

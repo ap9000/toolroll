@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { LEGACY_NOTIFICATION_DESTINATION, openStore, type Store } from "./store.js";
 import { sweepRetention } from "./retention.js";
-import { LEGACY_DESTINATION, LEGACY_SETTLED_RECEIPT, notificationLifecyclePreview, sweepNotificationLifecycle } from "./notification-retention.js";
+import { LEGACY_DESTINATION, LEGACY_SETTLED_RECEIPT, lifecycleWords, notificationLifecyclePreview, sweepNotificationLifecycle } from "./notification-retention.js";
 
 let dir: string, store: Store;
 const NOW = new Date("2026-11-29T12:00:00.000Z");
@@ -45,6 +45,7 @@ const deliver = (notification: number, destination: string, fields: Record<strin
     .run(notification, destination, ...Object.values(fields));
 };
 const delivered = (notification: number) => deliver(notification, "telegram:1:2:3:1", { delivered_at: OLD.toISOString(), receipt: "telegram:1:2:3" });
+const NOTHING = { settled: 0, pings: 0, legacyCleared: 0, bytes: 0, more: false, deferred: { families: 0, pings: 0 } };
 const keys = () => store.handle.prepare("SELECT dedupe_key FROM notification ORDER BY id").all().map(row => String(row["dedupe_key"]));
 
 test("settled progress updates of finished tasks older than 30 days go, whole families; anything still needed keeps its family", () => {
@@ -92,7 +93,7 @@ test("settled progress updates of finished tasks older than 30 days go, whole fa
   expect(swept.pings).toBe(gone.length);
   expect(store.handle.prepare("SELECT COUNT(*) AS n FROM notification_delivery WHERE notification IN (?, ?)").get(a1, a2)!["n"]).toBe(0);
   // Idempotent: the same moment again removes nothing.
-  expect(sweepNotificationLifecycle(store, NOW)).toEqual({ settled: 0, pings: 0, legacyCleared: 0, bytes: 0, more: false });
+  expect(sweepNotificationLifecycle(store, NOW)).toEqual(NOTHING);
 
   // Once the failed delivery settles, its whole family goes.
   deliver(b2, "telegram:1:2:3:1", { delivered_at: NOW.toISOString(), receipt: "telegram:9" });
@@ -136,7 +137,7 @@ test("legacy single-destination receipts are settled, then cleared once 30 days 
   expect(legacy()).toEqual([["decision:new", LEGACY_SETTLED_RECEIPT], ["incident:claimed", null]]);
   expect(swept.legacyCleared).toBe(1);
   // Idempotent; and the claimed one is settled once its claim lapses.
-  expect(sweepNotificationLifecycle(store, NOW)).toEqual({ settled: 0, pings: 0, legacyCleared: 0, bytes: 0, more: false });
+  expect(sweepNotificationLifecycle(store, NOW)).toEqual(NOTHING);
   const later = new Date(NOW.getTime() + 120_000);
   expect(sweepNotificationLifecycle(store, later)).toMatchObject({ settled: 1, legacyCleared: 1 });
   expect(legacy()).toEqual([["decision:new", LEGACY_SETTLED_RECEIPT]]);
@@ -156,9 +157,6 @@ test("each step is bounded: whole families up to the batch, the rest on the next
   expect(sweepNotificationLifecycle(store, NOW, 4)).toMatchObject({ pings: 4, more: true });
   expect(sweepNotificationLifecycle(store, NOW, 4)).toMatchObject({ pings: 4, more: false });
   expect(keys()).toEqual([]);
-  // A family larger than the batch still goes (one family per pass): nothing starves.
-  for (let ordinal = 1; ordinal <= 3; ordinal++) delivered(ping(done.ref, "check-progress", "r50", ordinal));
-  expect(sweepNotificationLifecycle(store, NOW, 2)).toMatchObject({ pings: 3 });
 });
 
 test("the daily sweep runs the fixed rule whatever the periods and says what it did in one ledger entry", () => {
@@ -190,4 +188,17 @@ test("resolved-notification retention never splits a lifecycle family: the produ
   expect(held()).toHaveLength(2);
   store.hold(placed.ref, "waiting", null, NOW);
   expect(held()).toEqual([1, 2, 3].map(n => `life:task-held:t${placed.ref}:${n}`));
+});
+
+test("a family larger than the batch is held over and reported, never deleted in part (Codex review)", () => {
+  const done = task(true);
+  for (let ordinal = 1; ordinal <= 7; ordinal++) delivered(ping(done.ref, "check-progress", "r50", ordinal));
+  for (let ordinal = 1; ordinal <= 2; ordinal++) delivered(ping(done.ref, "run-phase", "r51", ordinal));
+  store.handle.prepare("DELETE FROM notification WHERE dedupe_key NOT LIKE 'life:check-progress:r50:%' AND dedupe_key NOT LIKE 'life:run-phase:r51:%'").run();
+  const swept = sweepNotificationLifecycle(store, NOW, 2);
+  // The small family goes; the family of 7 stays whole and is reported.
+  expect(swept).toMatchObject({ pings: 2, deferred: { families: 1, pings: 7 } });
+  expect(keys().filter(key => key.startsWith("life:check-progress:r50:"))).toHaveLength(7);
+  expect(keys().filter(key => key.startsWith("life:run-phase:r51:"))).toEqual([]);
+  expect(lifecycleWords(swept)).toContain("1 progress update family (7 updates) held over");
 });
