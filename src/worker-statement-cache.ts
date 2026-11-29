@@ -33,7 +33,7 @@ export function cacheStatements(db: Database): Database {
   let chars = 0, schema: unknown = undefined;
   const version = db.prepare('PRAGMA schema_version');
   /** Forget every kept statement when the schema moved since they were compiled. */
-  const fresh = (): void => {
+  const recompileIfSchemaMoved = (): void => {
     const now = version.get()?.['schema_version'];
     if (now === schema) return;
     // The connection reloads its own copy of the schema only when a statement next reads the database; until then a new
@@ -42,7 +42,7 @@ export function cacheStatements(db: Database): Database {
     kept.clear(); chars = 0; schema = now;
   };
   const compiled = (sql: string): Statement => {
-    fresh();
+    recompileIfSchemaMoved();
     const hit = kept.get(sql);
     if (hit !== undefined) { kept.delete(sql); kept.set(sql, hit); return hit; }
     const statement = db.prepare(sql);
