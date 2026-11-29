@@ -4,56 +4,29 @@
  * Wave 2 acts, live cards and passkey verbs run their real Mac paths. Nothing here calls a model, starts an agent or
  * reaches outside: the lead is a scripted stub, no builder is registered that could pick up work.
  *
- * It runs only inside an isolated world (scripts/isolated-env.mjs; ios/scripts/run-ui-journeys.sh starts it through
- * scripts/companion-e2e-macs.mjs) and only in a folder it makes itself: --dir must not exist yet, its parent must be
- * that world's own root (where HOME is) under the temp area, with no symlink on the way, and the environment must pass
- * assertIsolated (HOME, XDG folders and PATH inside the world). Anything else is refused before any write or any import
- * that could touch a database (exit 2).
- *
- * Usage (inside a world): node --import tsx scripts/companion-e2e-mac.mts --dir <world>/<new folder> --port <port>
- *   [--label <Mac name>]   with TOOLROLL_PHONE_PORT and TOOLROLL_RELAY_URL=off.
+ * Never run directly: scripts/companion-e2e-mac.mjs (plain JavaScript) checks the world and makes --dir before it loads
+ * tsx and this file, and marks this process as checked; without that mark this file refuses (exit 2).
  * Prints one JSON line: { url, name, password, tasks } once it listens (also <dir>/mac.json); SIGTERM / SIGINT stop it.
  */
-import { lstatSync, mkdirSync, realpathSync } from "node:fs";
+import { mkdirSync, realpathSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
-import { dirname, isAbsolute, join, sep } from "node:path";
-// @ts-expect-error plain ESM script without declarations
-import { assertIsolated } from "./isolated-env.mjs";
+import { join } from "node:path";
 
 function refuse(why: string): never {
   process.stderr.write(`refused: ${why}\n`);
   process.exit(2);
 }
+const checked = (globalThis as { __toolrollE2EMacChecked?: { dir: string } }).__toolrollE2EMacChecked;
+if (checked === undefined) refuse("start it with node scripts/companion-e2e-mac.mjs, which checks the world first");
+const dir = checked.dir;
 const arg = (name: string): string => {
   const at = process.argv.indexOf(name);
   const value = at === -1 ? undefined : process.argv[at + 1];
-  if (value === undefined || value.startsWith("--")) refuse(`usage: companion-e2e-mac.mts --dir <new folder> --port <port> (missing ${name})`);
+  if (value === undefined || value.startsWith("--")) refuse(`missing ${name}`);
   return value;
 };
-const inside = (path: string, root: string): boolean => path === root || path.startsWith(root.endsWith(sep) ? root : root + sep);
-const realOrNull = (path: string): string | null => { try { return realpathSync(path); } catch { return null; } };
-
-const dir = arg("--dir");
 const port = Number(arg("--port"));
-if (!Number.isInteger(port) || port < 0 || port > 65_535 || port === 4180) refuse(`--port ${port} isn't a port this fixture may use`);
-if (!isAbsolute(dir)) refuse(`--dir ${dir} isn't an absolute path`);
-// A destination that exists in any form (a folder, a file, a symlink) is refused: this run makes its own.
-try { lstatSync(dir); refuse(`${dir} already exists; the fixture only runs in a folder it makes`); } catch (error) {
-  if ((error as NodeJS.ErrnoException).code !== "ENOENT") refuse(`${dir} can't be checked (${(error as NodeJS.ErrnoException).code})`);
-}
-const root = dirname(dir);
-const rootStat = (() => { try { return lstatSync(root); } catch { return null; } })();
-if (rootStat === null || !rootStat.isDirectory() || rootStat.isSymbolicLink() || realOrNull(root) !== root) refuse(`${root} isn't a real folder (no symlinks on the way)`);
-const temps = ["/tmp", "/var/folders", os.tmpdir()].map(realOrNull).filter((one): one is string => one !== null);
-if (!temps.some(base => inside(root, base) && root !== base)) refuse(`${root} isn't under the temp area`);
-const home = realOrNull(process.env["HOME"] ?? "");
-const account = realOrNull(os.userInfo().homedir);
-if (home === null || !inside(home, root) || home === account) refuse(`HOME (${process.env["HOME"] ?? "unset"}) isn't inside ${root}, the world this fixture runs in`);
-// The person's home is the account's (this process's HOME is the world's own, checked above).
-try { assertIsolated(process.env, { root, homes: account === null ? [] : [account] }); } catch (error) { refuse(`the environment isn't an isolated world: ${(error as Error).message}`); }
-// Made here, now, by this process (fails if anything appeared meanwhile).
-try { mkdirSync(dir, { mode: 0o700 }); } catch (error) { refuse(`${dir} couldn't be made fresh (${(error as NodeJS.ErrnoException).code})`); }
 
 // The name the phone shows for this Mac (normally the host name): a fixed one, so screenshots never carry a real
 // machine's name and two fixture Macs can be told apart.

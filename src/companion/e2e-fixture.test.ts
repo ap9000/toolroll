@@ -1,6 +1,7 @@
 /**
- * The seeded Mac for the app's UI journeys (scripts/companion-e2e-mac.mts) runs only in a disposable root it makes
- * itself, inside an isolated world: pointed anywhere else it refuses before writing anything (Codex e2e review #4).
+ * The seeded Mac for the app's UI journeys (scripts/companion-e2e-mac.mjs → .mts) runs only in a disposable root it
+ * makes itself, inside an isolated world: pointed anywhere else it refuses before writing anything, tsx's cache included
+ * (Codex e2e review #4, final #3). Its launcher (companion-e2e-macs.mjs) refuses a temp folder inside the home.
  */
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, symlinkSync, rmSync } from "node:fs";
@@ -9,11 +10,12 @@ import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 
 const repo = resolve(import.meta.dirname, "../..");
-const script = join(repo, "scripts/companion-e2e-mac.mts");
+const script = join(repo, "scripts/companion-e2e-mac.mjs");
+const launcher = join(repo, "scripts/companion-e2e-macs.mjs");
 let world: string;
 
 function run(dir: string, env: Record<string, string> = {}) {
-  return spawnSync(process.execPath, ["--import", "tsx", script, "--dir", dir, "--port", "0"], {
+  return spawnSync(process.execPath, [script, "--dir", dir, "--port", "0"], {
     cwd: repo, encoding: "utf8", timeout: 20_000, killSignal: "SIGKILL",
     env: { PATH: process.env["PATH"] ?? "", HOME: join(world, "home"), XDG_CONFIG_HOME: join(world, "home", ".config"), TOOLROLL_RELAY_URL: "off", ...env },
   });
@@ -57,5 +59,35 @@ describe("the UI journeys' seeded Mac refuses any destination but a fresh one in
     const out = run(join(world, "mac"), { PATH: "/usr/bin:/bin" });
     expect(out.status).toBe(2);
     expect(existsSync(join(world, "mac"))).toBe(false);
+  });
+
+  test("a temp folder outside the world is refused before tsx loads (nothing in it, no tsx cache)", () => {
+    const elsewhere = realpathSync(mkdtempSync(join(tmpdir(), "so-e2e-tmp-")));
+    try {
+      const out = run(join(world, "mac"), { TMPDIR: elsewhere });
+      expect(out.status).toBe(2);
+      expect(readdirSync(elsewhere)).toEqual([]);
+      expect(existsSync(join(world, "mac"))).toBe(false);
+    } finally { rmSync(elsewhere, { recursive: true, force: true }); }
+  });
+
+  test("the fixture itself refuses to run unless the plain-JS entry checked the world first", () => {
+    const out = spawnSync(process.execPath, ["--import", "tsx", join(repo, "scripts/companion-e2e-mac.mts"), "--port", "0"], {
+      cwd: repo, encoding: "utf8", timeout: 20_000, killSignal: "SIGKILL", env: { PATH: process.env["PATH"] ?? "", HOME: join(world, "home") },
+    });
+    expect(out.status).toBe(2);
+    expect(out.stderr).toMatch(/refused: start it with node scripts\/companion-e2e-mac\.mjs/);
+  });
+
+  test("the launcher refuses a TMPDIR inside the home before it writes anything", () => {
+    const home = join(world, "home");
+    const temp = join(home, "tmp");
+    mkdirSync(temp);
+    const out = spawnSync(process.execPath, [launcher, "--out", join(world, "out")], {
+      cwd: repo, encoding: "utf8", timeout: 20_000, killSignal: "SIGKILL", env: { PATH: process.env["PATH"] ?? "", HOME: home, TMPDIR: temp },
+    });
+    expect(out.status).toBe(2);
+    expect(out.stderr).toMatch(/refused: the temp folder/);
+    expect(readdirSync(temp)).toEqual([]);
   });
 });
