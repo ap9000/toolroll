@@ -457,6 +457,17 @@ describe("chat.attachment.read", () => {
     expect(await codeOf(() => h.att.attachmentRead(phone, { id: kept.id }))).toBe("not_found");
   });
 
+  test("a sent file (a log, a PDF) reads back whole", async () => {
+    const h = harness();
+    const phone = pairPhone("dev-a");
+    const log = Buffer.from("step 3 failed\n");
+    const doc = pdf();
+    const kept = [upload(h, phone, log, { key: 1, kind: "file", mime: "text/plain", filename: "build.log" }), upload(h, phone, doc, { key: 2, kind: "file", mime: "application/pdf", filename: "plan.pdf" })];
+    send(h, phone, "files", 10, kept.map(one => one.id));
+    expect(await readAll(h, phone, kept[0]!.id)).toEqual(log);
+    expect(await readAll(h, phone, kept[1]!.id)).toEqual(doc);
+  });
+
   test("another iPhone's unsent upload and another account's attachment read as not found", async () => {
     const h = harness();
     const a = pairPhone("dev-a"), b = pairPhone("dev-b");
