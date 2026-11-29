@@ -26,8 +26,9 @@
  *
  * Checks: each copy passes SQLite's quick_check; the first copy of each day (and the first after the full check is a
  * day old) passes the full integrity_check instead, which also checks UNIQUE constraints and that every index matches
- * its table. A quick-checked copy is named `*.quick.db`, so the folder, the latest-copy record and a deploy all say
- * which check it passed; a deploy runs the full check itself before reusing one (scripts/deploy-phases.mjs).
+ * its table. A quick-checked copy is named `*.quick.db`, so its name says which check it passed, and it is never the
+ * recorded latest copy (live_backup.latest_*), which builds before change-only copies trust as fully checked for a
+ * deploy; only a fully checked copy is recorded (live-backup.ts noteQuickCopy).
  */
 import { Worker } from "node:worker_threads";
 

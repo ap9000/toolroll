@@ -1039,7 +1039,8 @@ export function liveCopyBackup(database, r, verify, now = Date.now()) {
     let before;
     try {
       // A copy named *.quick.db passed only SQLite's quick_check (src/live-backup-change.ts), which skips UNIQUE and
-      // index-to-table checks: the deploy's backup gets the full integrity check here, as a fresh copy would.
+      // index-to-table checks. The plane never records one as the latest copy (only fully checked copies), so this is
+      // defense in depth: should a record ever name one, the deploy's backup gets the full integrity check here.
       if (String(latest.latest_file).endsWith(".quick.db") && copy.prepare("PRAGMA integrity_check").get()?.integrity_check !== "ok") throw Error("the copy failed SQLite's integrity check");
       original.exec("BEGIN");
       try {

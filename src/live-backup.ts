@@ -2,10 +2,10 @@
  * The continuous copy (docs/plans/actors-lessons.md): every few minutes (default 5) the worker looks for a change since
  * the copy that covers the database, and only when something changed (live-backup-change.ts: the marker) takes an
  * online SQLite backup of the database into a folder (default `backups/live` beside it), checks it, hashes it and
- * renames it into place, then records it as the latest verified copy (path, sha256, time, schema). Each copy passes
- * SQLite's quick_check (named `*.quick.db`); at least once a day a copy is made whatever the marker says and passes the
- * full `PRAGMA integrity_check` (named plain `.db`). The first due pass after a start always copies. It keeps the
- * newest 24 and the newest of each of the last 7 days.
+ * renames it into place. Each copy passes SQLite's quick_check (named `*.quick.db`); at least once a day a copy is made
+ * whatever the marker says and passes the full `PRAGMA integrity_check` (named plain `.db`), and only such a copy is
+ * recorded as the latest verified copy (path, sha256, time, schema), the record older builds trust. The first due
+ * pass after a start always copies. It keeps the newest 24, the newest of each of the last 7 days and the recorded copy.
  *
  * Off the hot path: the change check, the copy, the check and the hash run on worker threads, so neither the console
  * nor the worker's loops wait for them. A pass that finds nothing changed writes nothing. One process copies at a time
@@ -86,13 +86,13 @@ export function lastFullCheckAt(folder: string, tag: string): string | null {
 
 /** Keep the newest `keep`, the newest of each of the last LIVE_DAILY_DAYS days, and `protect`; remove the rest (and
  * this database's partial files older than an hour). Never anything not named for this database. */
-export function pruneLiveCopies(folder: string, tag: string, keep: number, now: Date, protect: string | null): number {
+export function pruneLiveCopies(folder: string, tag: string, keep: number, now: Date, protect: string | null | readonly (string | null)[]): number {
   const copies = liveCopies(folder, tag);
   const kept = new Set(copies.slice(0, Math.max(1, keep)).map(one => one.path));
   const oldest = new Date(now.getTime() - (LIVE_DAILY_DAYS - 1) * 86_400_000).toISOString().slice(0, 10);
   const days = new Set<string>();
   for (const one of copies) if (one.day >= oldest && !days.has(one.day)) { days.add(one.day); kept.add(one.path); }
-  if (protect !== null) kept.add(resolve(protect));
+  for (const one of typeof protect === "string" || protect === null ? [protect] : protect) if (one !== null) kept.add(resolve(one));
   let removed = 0;
   for (const one of copies) if (!kept.has(one.path)) { try { rmSync(one.path); removed++; } catch { /* the next pass tries again */ } }
   try {
@@ -176,15 +176,23 @@ export function liveCopyDue(store: Store, now: Date, memory?: LiveCopyMemory): b
   return !Number.isFinite(last) || now.getTime() - last >= every;
 }
 
-/** A pass's outcome: a new copy (and the check it passed), nothing changed since the copy that covers the database,
- * a problem, or null (not due, or another process holds the lease). */
-export type LivePass = { ok: true; copy: LiveBackupCopy; check: LiveCheck; unchanged?: undefined } | { ok: true; unchanged: true; copy: LiveBackupCopy }
+/** A pass's outcome: a new copy (and the check it passed), nothing changed since the copy (`file`) that covers the
+ * database, a problem, or null (not due, or another process holds the lease). */
+export type LivePass = { ok: true; copy: LiveBackupCopy; check: LiveCheck; unchanged?: undefined } | { ok: true; unchanged: true; file: string }
   | { ok: false; problem: string } | null;
 
-/** Whether this loop's own copy is still the latest record, in place at its size (cheap: no hash). */
-function stillCovers(covered: LiveCopyMemory["covered"], latest: LiveBackupCopy | null): covered is NonNullable<LiveCopyMemory["covered"]> {
-  if (covered === null || latest === null || latest.file !== covered.file || latest.bytes !== covered.bytes) return false;
+/** Whether this loop's own copy is still the newest copy in the folder, in place at its size (cheap: no hash). A newer
+ * one (another process's) means this loop no longer knows what covers the database. */
+function stillCovers(covered: LiveCopyMemory["covered"], folder: string, tag: string): covered is NonNullable<LiveCopyMemory["covered"]> {
+  if (covered === null || liveCopies(folder, tag)[0]?.path !== covered.file) return false;
   try { const stat = lstatSync(covered.file); return stat.isFile() && stat.size === covered.bytes; } catch { return false; }
+}
+
+/** A quick-checked copy is never the recorded latest copy (live_backup.latest_*): builds before change-only copies read
+ * that record as a copy that passed the full integrity check and may reuse it for a deploy. It is found in the folder
+ * instead (liveCopies: its name says its check); the record only says a copy was made, so the schedule waits. */
+function noteQuickCopy(store: Store, now: Date): void {
+  store.handle.prepare("UPDATE live_backup SET tried_at = ?, problem = NULL WHERE id = 1").run(now.toISOString());
 }
 
 /**
@@ -205,12 +213,12 @@ export async function liveBackupPass(store: Store, databaseFile: string, holder:
   // A full check stamped in the future (the clock moved back) is no proof of a recent one.
   const fullAge = lastFull === null ? NaN : now.getTime() - Date.parse(lastFull);
   const fullDue = !(fullAge >= 0 && fullAge < LIVE_FULL_CHECK_EVERY_MS);
-  if (usable && !fullDue && stillCovers(memory.covered, before.latest)) {
+  if (usable && !fullDue && stillCovers(memory.covered, folder, tag)) {
     const covered = memory.covered;
     memory.lookedAt = now.getTime();
     const seen = await markerOffThread(databaseFile);
     // Unreadable is not unchanged: it copies.
-    if (seen.ok && seen.marker === covered.marker) return { ok: true, unchanged: true, copy: before.latest! };
+    if (seen.ok && seen.marker === covered.marker) return { ok: true, unchanged: true, file: covered.file };
   }
   if (!holdLiveBackup(store, holder, now, new Date(now.getTime() + LEASE_MS))) return null;
   try {
@@ -227,10 +235,13 @@ export async function liveBackupPass(store: Store, databaseFile: string, holder:
     const made = await copyOffThread(databaseFile, at, tag, now, full ? "integrity" : "quick");
     if (!made.ok) return fail(made.problem);
     const copy: LiveBackupCopy = { ...made.copy, madeAt: now.toISOString() };
-    recordLiveBackup(store, { ok: true, copy }, clock());
+    // Only a fully checked copy becomes the recorded latest copy (noteQuickCopy says why).
+    if (made.check === "integrity") recordLiveBackup(store, { ok: true, copy }, clock());
+    else noteQuickCopy(store, clock());
     memory.covered = made.marker === null ? null : { file: copy.file, bytes: copy.bytes, marker: made.marker };
     memory.lookedAt = now.getTime();
-    pruneLiveCopies(at, tag, state.settings.keep, clock(), copy.file);
+    // The recorded (fully checked) copy is kept too, however many quick copies follow it.
+    pruneLiveCopies(at, tag, state.settings.keep, clock(), [copy.file, liveBackupState(store).latest?.file ?? null]);
     return { ok: true, copy, check: made.check };
   } finally { releaseLiveBackup(store, holder); }
 }

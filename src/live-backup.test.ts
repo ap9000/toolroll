@@ -160,7 +160,7 @@ test("a loop copies only when something changed: heartbeats and its own record a
 
   // Nothing changed: no copy, and nothing written (the lease included).
   const recorded = row();
-  expect(await pass()).toMatchObject({ ok: true, unchanged: true, copy: { file: first.copy.file } });
+  expect(await pass()).toMatchObject({ ok: true, unchanged: true, file: first.copy.file });
   expect(row()).toBe(recorded);
   expect(liveCopies(folder, tag)).toHaveLength(1);
   // Not due again until the schedule: the look for a change counts.
@@ -184,7 +184,9 @@ test("a loop copies only when something changed: heartbeats and its own record a
   expect(quick).toMatchObject({ ok: true, check: "quick" });
   if (quick === null || !quick.ok || quick.unchanged) throw new Error("no copy");
   expect(quick.copy.file.endsWith(".quick.db")).toBe(true);
-  expect(liveBackupState(store).latest?.file).toBe(quick.copy.file);
+  // The record older builds trust still names the fully checked copy; the quick one is found in the folder.
+  expect(liveBackupState(store).latest?.file).toBe(first.copy.file);
+  expect(liveCopies(folder, tag)[0]).toMatchObject({ path: quick.copy.file, check: "quick" });
   // Same length, in a quiet table: a poll cursor moving 41 → 42 is still a change.
   store.handle.prepare("INSERT INTO service_cursor (key, value, updated_at) VALUES ('test-cursor', 41, ?)").run(new Date(at).toISOString());
   expect(await pass()).toMatchObject({ ok: true, check: "quick" });
@@ -201,6 +203,7 @@ test("a loop copies only when something changed: heartbeats and its own record a
   try { ddl.exec("PRAGMA busy_timeout = 5000; CREATE TABLE so_test_extra (id INTEGER PRIMARY KEY)"); } finally { ddl.close(); }
   expect(await pass()).toMatchObject({ ok: true, check: "quick" });
   expect(await pass()).toMatchObject({ ok: true, unchanged: true });
+
   // Codex review: raw writes the b-tree shape alone missed. A length-shifting rewrite (one value a byte longer, another
   // a byte shorter, same row) and a delete + insert under a new rowid are now seen through each column's total length
   // and the highest rowid.
@@ -215,6 +218,28 @@ test("a loop copies only when something changed: heartbeats and its own record a
   // daily copy (the next test shows that copy is made whatever the marker says).
   rawly("UPDATE so_test_raw SET title = 'zz' WHERE id = 3");
   expect(await pass()).toMatchObject({ ok: true, unchanged: true });
+});
+
+test("the record older builds trust only ever names a fully checked copy", async () => {
+  const file = join(fresh(), "orders.db");
+  store = openStore(file);
+  const memory = newLiveCopyMemory();
+  const start = Date.parse("2026-11-29T00:00:00.000Z");
+  const recorded = () => store!.handle.prepare("SELECT latest_file, tried_at FROM live_backup WHERE id = 1").get()!;
+  const full = await liveBackupPass(store, file, "test-holder", () => [], () => new Date(start), memory);
+  if (full === null || !full.ok || full.unchanged) throw new Error("no copy");
+  for (let n = 1; n <= 30; n++) {
+    store.createTask({ id: `t-${n}`, title: "a change" }, new Date(start));
+    const made = await liveBackupPass(store, file, "test-holder", () => [], () => new Date(start + n * 5 * 60_000), memory);
+    expect(made).toMatchObject({ ok: true, check: "quick" });
+    // Never a quick copy in the record pre-1B deploys read (scripts/deploy-phases.mjs liveCopyBackup), but the schedule
+    // still sees the try.
+    expect(String(recorded()["latest_file"])).toBe(full.copy.file);
+    expect(String(recorded()["latest_file"]).endsWith(".quick.db")).toBe(false);
+    expect(recorded()["tried_at"]).toBe(new Date(start + n * 5 * 60_000).toISOString());
+  }
+  // Thirty quick copies later (more than the 24 kept), the recorded copy is still in the folder.
+  expect(existsSync(full.copy.file)).toBe(true);
 });
 
 test("a restart starts conservative, the full check runs at least daily whatever the marker, and a missing copy is never taken as covering", async () => {
@@ -259,6 +284,10 @@ test("a deploy runs the full integrity check on a quick-checked copy before reus
     const r: Record<string, unknown> = { backup: join(dir, `${name}.db`), schema: SCHEMA_VERSION };
     return { r, before: liveCopyBackup(file, r, () => {}, t0 + 6 * 60_000) };
   };
+  // No record names a quick copy now; should one (defense in depth), the deploy checks it fully first.
+  const point = (copy: string) => store!.handle.prepare("UPDATE live_backup SET latest_file = ?, latest_sha256 = ?, latest_at = ?, latest_bytes = ? WHERE id = 1")
+    .run(copy, createHash("sha256").update(readFileSync(copy)).digest("hex"), new Date(t0 + 5 * 60_000).toISOString(), readFileSync(copy).length);
+  point(quick.copy.file);
   // A sound quick-checked copy is reused.
   expect(attempt("sound").before).not.toBeNull();
 
@@ -282,7 +311,7 @@ test("a deploy runs the full integrity check on a quick-checked copy before reus
     expect(damaged.prepare("PRAGMA quick_check").get()?.["quick_check"]).toBe("ok");
     expect(damaged.prepare("PRAGMA integrity_check").get()?.["integrity_check"]).not.toBe("ok");
   } finally { damaged.close(); }
-  store.handle.prepare("UPDATE live_backup SET latest_sha256 = ?, latest_bytes = ?").run(createHash("sha256").update(readFileSync(quick.copy.file)).digest("hex"), readFileSync(quick.copy.file).length);
+  point(quick.copy.file);
   const refused = attempt("damaged");
   expect(refused.before).toBeNull();
   expect(existsSync(String(refused.r["backup"]))).toBe(false);

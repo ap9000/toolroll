@@ -112,14 +112,13 @@ continuously", with its own folder; blank means `backups/live` beside the databa
 last copy, and only when something changed copies the database online and checks the copy with SQLite's quick check
 (those copies end in `.quick.db`). At least once a day, and on the first look after the service starts, it copies
 whatever it finds; the daily copy gets SQLite's full integrity check (it also checks unique constraints and that
-every index matches its table) and a plain `.db` name. Heartbeats and the copy's own record don't count as changes.
-A change made outside Toolroll (a script, or the database edited by hand) is usually seen, but may wait for the
-daily copy.
+every index matches its table) and a plain `.db` name; only those are recorded as the latest verified copy.
+Heartbeats and the copy's own record don't count as changes. A change made outside Toolroll (a script, or the
+database edited by hand) is usually seen, but may wait for the daily copy.
 It keeps the newest 24 plus the newest of each of the last seven days. The
 folder must be a plain folder you own that only you can write to, reached through no link, outside every project and
 build checkout. A deploy uses the latest copy instead of making a new one only when it is no older than the schedule,
-its schema matches and its contents equal the paused database, and runs the full integrity check itself on a
-quick-checked one. Restoring one is the same manual
+its schema matches and its contents equal the paused database; that copy is always a fully checked one. Restoring one is the same manual
 `toolroll restore <file>` as above, with the service stopped; nothing restores automatically.
 
 ## 6. Add repositories from GitHub
