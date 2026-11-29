@@ -98,8 +98,9 @@ const NO_GROUPS: WorkIndexGroupCounts = { decide: 0, review: 0, unblock: 0, buil
 const NO_ASKS: Record<WorkAskGroup, number> = { release: 0, approve: 0, answer: 0, wrong: 0, review: 0, other: 0 };
 const FAMILY_PROBLEM = 'Task history is unavailable or incomplete. This task is shown separately.';
 const VIEWS: readonly WorkView[] = ['all', 'needs-you', 'ready', 'running', 'queued', 'completed', 'archived'];
-/** The family's current version is put away (v145): it waits on nobody and only the Archived view lists it. */
-const ARCHIVED = `EXISTS(SELECT 1 FROM task_archive ta WHERE ta.task_ref=c.ref_id)`;
+/** The family's current version is put away (v145): it waits on nobody and only the Archived view lists it. Read once per
+ * version in `members` (member_archived); a ranked row is its family's current version, so it reads that. */
+const ARCHIVED = `c.member_archived`;
 type Row = Record<string, unknown>;
 const n = (row: Row, key: string) => Number(row[key] ?? 0);
 const s = (row: Row, key: string) => row[key] == null ? null : String(row[key]);
@@ -286,7 +287,6 @@ const PROJECTION = `WITH RECURSIVE admitted AS MATERIALIZED (
           AND cap.name=substr(req.value,instr(req.value,':')+1) AND cap.status='verified' AND (cap.expires_at IS NULL OR cap.expires_at>$now))) END capability_gap,
     (SELECT run FROM run_stop WHERE task_ref=c.ref_id AND resumed_at IS NULL ORDER BY requested_at DESC LIMIT 1) stop_run,
     (SELECT settled_at FROM run_stop WHERE task_ref=c.ref_id AND resumed_at IS NULL ORDER BY requested_at DESC LIMIT 1) stop_settled,
-    COALESCE((SELECT substr(actor,13) FROM action_ledger WHERE task_id=root.id AND action='assignment claimed' AND source='work' ORDER BY id DESC LIMIT 1),root.coordinator_cid) owner_id,
     ${HELD_FINDINGS} held_findings,
     pub.pr_url publication_url
   FROM ordered c JOIN admitted root ON root.ref_id=c.root_ref JOIN versions fam ON fam.root_ref=c.root_ref
