@@ -87,7 +87,7 @@ export function chatSettingsHtml(
     // The code shows once, on this page only: selectable text, never in a link or an address.
     sections.push(settingsSection({ id: "pair", title: "Pair your account", state: " · Code ready",
       lead: `Send this ${page.pairWhere}. It expires in 10 minutes.`,
-      body: joinHtml([codeLine(`pair ${options.code}`), note("Once you've sent it, this page says your account is paired."),
+      body: joinHtml([html`<div data-one-time-secret>${codeLine(`pair ${options.code}`)}</div>`, note("Once you've sent it, this page says your account is paired."),
         acts(btn("Check connection", { sm: true, href: `/settings/${provider}` }))]) }));
   } else if (binding && state.live(binding)) {
     const { pending, dropped: failed } = state.partCounts(binding.id);

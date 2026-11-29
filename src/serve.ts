@@ -212,7 +212,7 @@ import { inPlaceRoute, prefetchRoute } from "./server/in-place.js";
 import { advancedShownFor } from "./advanced.js";
 import { LOCAL_OWNER_ELSEWHERE,asLocalOwner,localModeOn,localOwnerRefusal,localOwnerStandsNow,type LocalPrincipal } from "./local-owner.js";
 import { defaultAgentOf,fillDefaultRouting,fillRoutingOnSignIn } from "./model-choices.js";
-import { chromeScript,DEMO_BANNER,DEMO_BANNER_SHORT,focusDocument,KBD_HELP,pinnedTheme,QUEUE_VIEW,refuse,screen,SENSITIVE_INPUT,shell,sidebarScript,type Chrome,type Screen } from "./server/chrome.js";
+import { authoredSensitive,chromeScript,DEMO_BANNER,DEMO_BANNER_SHORT,focusDocument,KBD_HELP,pinnedTheme,QUEUE_VIEW,refuse,screen,SENSITIVE_INPUT,shell,sidebarScript,type Chrome,type Screen } from "./server/chrome.js";
 import { BODY_CAP,form,loginHref,passwordSetNext,refusalNext,matchTaskPath,page,projectChatHref,redactedPath,redirect,respond,safeReturn,SHUTDOWN_WAIT_MS,taskChatHref,type ServeOptions } from "./server/http.js";
 import { type Compression } from "./server/compress.js";
 import { decisionsFor,LEAD_BY_DEFAULT_FACT,leadBrowserMessages,leadChatVersion,NOT_STARTED_SESSION,TASK_COMPOSER_MODES,teamProposalCardParts,type ChatEnablement,type LiveTurn,type ReplacedThread,type TaskChatFocus } from "./server/render-chat.js";
@@ -1732,11 +1732,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     requestContext.getStore()?.timeline?.mark("handler done; rendering");
     // Sensitivity is the page as authored (cockpit §2, R14): its own explicit word, else a password field it was written
     // with — judged before an identity-provider sign-in replaces that field, so an SSO step-up page stays sensitive.
-    const authored = s.sensitive ?? (
-      s.forceSensitive === true ||
-      SENSITIVE_INPUT.test(htmlString(s.body)) ||
-      (s.workspace?.pageHtml != null && SENSITIVE_INPUT.test(htmlString(s.workspace.pageHtml))) ||
-      (s.chrome?.listPane !== undefined && SENSITIVE_INPUT.test(htmlString(s.chrome.listPane))));
+    const authored = authoredSensitive(s);
     // v100: signed in with the identity provider, a step-up's password field is that sign-in instead.
     const ssoFacts = requestContext.getStore()?.sso;
     if (ssoFacts !== undefined) {

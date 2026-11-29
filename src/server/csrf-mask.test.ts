@@ -118,3 +118,12 @@ test("a compressed page reflecting a guess carries only fresh masks of the token
   expect(new Set(tokensIn(plain.text))).toEqual(new Set([raw]));
   expect((await post(raw)).status).toBe(303);
 });
+
+test("a sensitive page (a password field, a one-time value: chrome.ts authoredSensitive) is never compressed, in either coding", async () => {
+  for (const coding of ["br", "gzip"]) {
+    const page = await get("/settings/sessions?echo=guess", coding);
+    expect(page.status).toBe(200);
+    expect(page.text).toMatch(/type="password"/);
+    expect(page.encoding, coding).toBeUndefined();
+  }
+});

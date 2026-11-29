@@ -212,7 +212,8 @@ export function createPhoneSettingsHandlers(runtime: Pick<ServerRuntime, "store"
     // Without JavaScript the waiting views reload on their own (a meta refresh only a browser without scripts reads).
     const reload = html`<noscript><meta http-equiv="refresh" content="5"></noscript>`;
     const code = view.confirmCode ?? "";
-    return html`<div id="phone-pairing" class="k-phone-pairing" data-pairing="${id}" data-left-ms="${left}" data-shown="${shown}">\
+    // A one-time value is on this panel (the QR, the code to compare): the page is sensitive however it is drawn.
+    return html`<div id="phone-pairing" class="k-phone-pairing" data-one-time-secret data-pairing="${id}" data-left-ms="${left}" data-shown="${shown}">\
 ${qr === undefined ? "" : html`<div data-view="scan"${hidden("scan")}>\
 <ol class="k-phone-steps"><li>Open the Toolroll app on your iPhone and tap <strong>Pair with your Mac</strong>.</li><li>Scan this code. ${ThisMac} then shows a short code to compare.</li></ol>\
 ${qrFigure(qr.payload, "Pairing code for the Toolroll iPhone app")}\
