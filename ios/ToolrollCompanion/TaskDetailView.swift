@@ -11,7 +11,6 @@ struct TaskDetailView: View {
     @State private var refreshed = 0
     @State private var actionSuccessCount = 0
     @State private var showOpenOnMac = false
-    @State private var showPasskeySetup = false
     @State private var exceptionTarget: ExceptionTarget?
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
@@ -144,9 +143,6 @@ struct TaskDetailView: View {
         }
         .sheet(item: $liveSheet) { sheet in
             LiveWatchView(appState: appState, run: sheet.run, title: title)
-        }
-        .sheet(isPresented: $showPasskeySetup) {
-            SettingsView(appState: appState)
         }
         .sheet(item: $exceptionTarget) { target in
             ExceptionAcceptSheet(
@@ -876,8 +872,7 @@ struct TaskDetailView: View {
             if appState.isOffline {
                 pausedBar
             } else if needsPasskeySetup {
-                setupPasskeyButton
-                caption("Your Mac needs a passkey from this iPhone before you can approve here.")
+                ApprovalsNeedPasskeyCard(appState: appState)
             } else {
                 if let until { UnlockedLine(until: until, appState: appState) }
                 Button {
@@ -919,6 +914,9 @@ struct TaskDetailView: View {
         if !isDemoDone, steps.value?.review != nil, !appState.isOffline, !needsPasskeySetup, let until {
             UnlockedLine(until: until, appState: appState)
         }
+        // No passkey yet: say how to finish instead of an Accept that would fail.
+        let setupFirst = !isDemoDone && steps.value?.review != nil && !appState.isOffline && needsPasskeySetup
+        if setupFirst { ApprovalsNeedPasskeyCard(appState: appState) }
         HStack(spacing: 10) {
             Group {
                 if let first = firstFileRoute {
@@ -930,14 +928,12 @@ struct TaskDetailView: View {
                         .disabled(diff.value?.files.isEmpty ?? true)
                 }
             }
-            .frame(maxWidth: isDemoDone || steps.value?.review == nil ? .infinity : 150)
-            if isDemoDone {
+            .frame(maxWidth: isDemoDone || steps.value?.review == nil || setupFirst ? .infinity : 150)
+            if isDemoDone || setupFirst {
                 EmptyView()
             } else if let review = steps.value?.review {
                 if appState.isOffline {
                     pausedBar
-                } else if needsPasskeySetup {
-                    setupPasskeyButton
                 } else {
                     Button {
                         if alwaysAsks == .exception {
@@ -957,22 +953,13 @@ struct TaskDetailView: View {
             }
         }
         .fixedSize(horizontal: false, vertical: true)
-        if !isDemoDone, steps.value?.review != nil, !appState.isOffline {
+        if !isDemoDone, steps.value?.review != nil, !appState.isOffline, !setupFirst {
             caption(alwaysAsks?.caption ?? "Marks the task Complete. Landing and shipping stay on your Mac.")
         }
     }
 
     private var needsPasskeySetup: Bool {
         !appState.isDemoMode && appState.passkeyStatus?.registered == false
-    }
-
-    private var setupPasskeyButton: some View {
-        Button {
-            showPasskeySetup = true
-        } label: {
-            Label("Set up passkey to approve", systemImage: "person.badge.key")
-        }
-        .buttonStyle(SignalButtonStyle())
     }
 
     @ViewBuilder

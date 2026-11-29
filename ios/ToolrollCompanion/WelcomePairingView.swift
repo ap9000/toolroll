@@ -526,6 +526,74 @@ struct PairingProgressView: View {
     }
 }
 
+/// The pairing flow's last step, shown when the Mac's confirm opened passkey setup for this iPhone: one passkey turns on
+/// approvals. "Not now" finishes pairing for viewing only; Work then says how to set it up later.
+struct TurnOnApprovalsView: View {
+    let appState: CompanionAppState
+
+    private var running: Bool { appState.approvalsSetup == .running }
+    private var failure: String? {
+        if case .failed(let message) = appState.approvalsSetup { return message }
+        return nil
+    }
+
+    var body: some View {
+        GeometryReader { geometry in
+            ScrollView {
+                VStack(spacing: 16) {
+                    Image(systemName: "person.badge.key")
+                        .font(.system(size: 40))
+                        .foregroundStyle(ToolrollTheme.ink)
+                        .accessibilityHidden(true)
+                    Text("Turn on approvals")
+                        .font(.title2.weight(.bold))
+                        .foregroundStyle(ToolrollTheme.ink)
+                        .multilineTextAlignment(.center)
+                        .accessibilityAddTraits(.isHeader)
+                    Text("Paired with \(appState.workspaceLabel). Save a passkey on this iPhone to approve plans and accept results here. Your Mac checks it every time.")
+                        .font(.body)
+                        .foregroundStyle(ToolrollTheme.muted)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if let failure {
+                        Text(failure)
+                            .font(.callout)
+                            .foregroundStyle(ToolrollTheme.danger)
+                            .multilineTextAlignment(.center)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .padding(24)
+                // Centred when it fits; scrolls at the largest text sizes.
+                .frame(maxWidth: .infinity, minHeight: geometry.size.height)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+        }
+        .background(ToolrollTheme.paper.ignoresSafeArea())
+        .safeAreaInset(edge: .bottom) {
+            VStack(spacing: 12) {
+                Button {
+                    Task { await appState.turnOnApprovals() }
+                } label: {
+                    if running {
+                        ProgressView().tint(ToolrollTheme.onInk)
+                    } else {
+                        Label(failure == nil ? "Turn on approvals" : "Try again", systemImage: "faceid")
+                    }
+                }
+                .buttonStyle(SignalButtonStyle())
+                .disabled(running)
+                Button("Not now") { appState.skipApprovalsSetup() }
+                    .buttonStyle(OutlineButtonStyle())
+                    .disabled(running)
+            }
+            .padding(.horizontal, 24)
+            .padding(.vertical, 12)
+            .background(ToolrollTheme.paper)
+        }
+    }
+}
+
 #if !targetEnvironment(simulator)
 private struct CameraScanner: UIViewControllerRepresentable {
     let onScanned: (String) -> Void

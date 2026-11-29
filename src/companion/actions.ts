@@ -377,7 +377,7 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
       if (!isEnrollmentOpen(accountName, principal.deviceId)) {
         throw new CompanionActionError(
           "enrollment_closed",
-          "Open Settings → Phone on your Mac and click Enable passkey on iPhone first.",
+          "On your Mac, open Settings → Phone → Passkey approvals → Set up first.",
         );
       }
       const identity = store.workspaceIdentity();

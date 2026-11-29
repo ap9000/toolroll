@@ -26,7 +26,8 @@ import { verifyApproverByPassword } from "../principal.js";
 import { LAND_PROVED_ACTION } from "../local-landing.js";
 import { MERGE_PROVED_ACTION } from "../pull-request-flow.js";
 import { APPROVAL_PROOF, addApprover, approvalOf, approve, personApprovalOf, proofDetailOf, propose } from "../scope.js";
-import { createCompanionActions, CompanionActionError, type CompanionActionHandlers } from "./actions.js";
+import { createCompanionActions, CompanionActionError, PASSKEY_ENROLLMENT_WINDOW_MS, type CompanionActionHandlers } from "./actions.js";
+import { closePasskeySetup, openPasskeySetupForPairedPhone, type PhoneService } from "../server/phone-engine-api.js";
 import type { CompanionReadRuntime } from "./reads.js";
 import type { PairedDevicePrincipal } from "./daemon.js";
 import { setPasskeyApprovalWindowMinutes, setPasskeyRequiredForApprovals } from "./passkey-gate.js";
@@ -1337,6 +1338,85 @@ describe("Gate 2: WebAuthn verifier, Passkey enrollment, per-verb transactions, 
         expect(longer).toMatchObject({ minutes: 15, freshUntil: new Date(T0.getTime() + 15 * 60_000).toISOString() });
         await expect(actions.approvalChallenge(principal, { verb: "unlock", minutes: 0 })).rejects.toMatchObject({ code: "invalid_params" });
       });
+    });
+  });
+
+  // Pairing and passkey setup in one motion: the approver's "Codes match" on the Mac opens setup for the phone just paired
+  // (settings-phone.ts confirm → phone-engine-api.ts openPasskeySetupForPairedPhone), under the same ADR 0005 rules.
+  describe("pairing confirmation opens passkey setup", () => {
+    const service = () => ({ engine: { actions } }) as unknown as PhoneService;
+    const generation = (name: string) => store.accountOf(name)!.generation;
+    const status = async (dev: PairedDevicePrincipal) => (await actions.passkeyStatus(dev)) as { registered: boolean; enrollmentOpen: boolean };
+    async function register(key: SimulatedPasskey, dev: PairedDevicePrincipal): Promise<void> {
+      const begin = (await actions.passkeyRegisterBegin(dev, {})) as { challenge: string };
+      await actions.passkeyRegisterFinish(dev, { challenge: begin.challenge, ...buildRegistrationPayload(key, begin.challenge) });
+    }
+
+    test("a paired phone alone can't open setup; the confirm opens it for that phone only, and registration still runs every check", async () => {
+      const other = pairDevice(DEVICE_2, "alex");
+      // Paired, no Mac act: the phone sees setup closed and can't begin.
+      expect(await status(principal)).toMatchObject({ registered: false, enrollmentOpen: false });
+      await expect(actions.passkeyRegisterBegin(principal, {})).rejects.toMatchObject({ code: "enrollment_closed" });
+
+      expect(openPasskeySetupForPairedPhone(service(), store, "alex", generation("alex"), DEVICE_1)).toEqual({ expiresAtMs: T0.getTime() + PASSKEY_ENROLLMENT_WINDOW_MS });
+      expect(await status(principal)).toMatchObject({ registered: false, enrollmentOpen: true });
+      // Bound to the phone just paired: another phone of the same account can't register through it.
+      expect(await status(other)).toMatchObject({ enrollmentOpen: false });
+      await expect(actions.passkeyRegisterBegin(other, {})).rejects.toMatchObject({ code: "enrollment_closed" });
+
+      // The challenge keeps its 120 s TTL and single use under this window.
+      const key = createSimulatedPasskey("cred-pair");
+      const stale = (await actions.passkeyRegisterBegin(principal, {})) as { challenge: string };
+      now = new Date(T0.getTime() + 125_000);
+      await expect(actions.passkeyRegisterFinish(principal, { challenge: stale.challenge, ...buildRegistrationPayload(key, stale.challenge) }))
+        .rejects.toMatchObject({ code: "passkey_failed" });
+      // A forged origin is still refused.
+      const forged = (await actions.passkeyRegisterBegin(principal, {})) as { challenge: string };
+      await expect(actions.passkeyRegisterFinish(principal, { challenge: forged.challenge, ...buildRegistrationPayload(key, forged.challenge, { origin: "https://evil.example" }) }))
+        .rejects.toMatchObject({ code: "passkey_failed" });
+
+      await register(key, principal);
+      expect(await status(principal)).toMatchObject({ registered: true, enrollmentOpen: false });
+      // One passkey active now: confirming another pairing opens nothing.
+      expect(openPasskeySetupForPairedPhone(service(), store, "alex", generation("alex"), DEVICE_2)).toBeNull();
+      expect(await status(other)).toMatchObject({ registered: true, enrollmentOpen: false });
+    });
+
+    test("nothing opens for an account that can't have passkeys, a stale session, or a phone that isn't this account's", () => {
+      expect(addApprover(store, "sam", now, { name: "alex", token: alexToken }).ok).toBe(true);
+      const sam = pairDevice(DEVICE_2, "sam");
+      const opens = (account: string, dev: string, gen = generation(account)) => openPasskeySetupForPairedPhone(service(), store, account, gen, dev);
+      // Another account's phone, and a stale session generation.
+      expect(opens("alex", sam.deviceId)).toBeNull();
+      expect(opens("alex", DEVICE_1, generation("alex") + 1)).toBeNull();
+      // No password: the Passkey approvals section offers no Set up either.
+      store.raw().prepare("UPDATE approver SET password_set = 0 WHERE name = 'sam'").run();
+      expect(opens("sam", sam.deviceId)).toBeNull();
+      // A viewer can't approve, so it can't have a passkey.
+      store.raw().prepare("UPDATE approver SET password_set = 1, role = 'viewer' WHERE name = 'sam'").run();
+      expect(opens("sam", sam.deviceId)).toBeNull();
+      // A removed phone.
+      revokePairedDeviceRecord(store.handle, DEVICE_1, now, "removed");
+      expect(opens("alex", DEVICE_1)).toBeNull();
+      // No passkey actions on this engine (phone access without Gate 2).
+      expect(openPasskeySetupForPairedPhone({ engine: { actions: null } } as unknown as PhoneService, store, "alex", generation("alex"), DEVICE_1)).toBeNull();
+      expect(actions.isEnrollmentOpen("alex")).toBe(false);
+      expect(actions.isEnrollmentOpen("sam")).toBe(false);
+    });
+
+    test("an eligible confirm narrows an open account-wide Set up window to the phone just paired; closing ends it", async () => {
+      const other = pairDevice(DEVICE_2, "alex");
+      actions.openEnrollmentWindow("alex", null);
+      expect(await status(other)).toMatchObject({ enrollmentOpen: true });
+      openPasskeySetupForPairedPhone(service(), store, "alex", generation("alex"), DEVICE_1);
+      expect(await status(other)).toMatchObject({ enrollmentOpen: false });
+      expect(await status(principal)).toMatchObject({ enrollmentOpen: true });
+      closePasskeySetup(service(), "alex");
+      expect(await status(principal)).toMatchObject({ enrollmentOpen: false });
+      // The window's own span: it ends after 5 minutes.
+      openPasskeySetupForPairedPhone(service(), store, "alex", generation("alex"), DEVICE_1);
+      now = new Date(T0.getTime() + PASSKEY_ENROLLMENT_WINDOW_MS + 1);
+      expect(await status(principal)).toMatchObject({ enrollmentOpen: false });
     });
   });
 });

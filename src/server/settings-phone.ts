@@ -7,8 +7,10 @@
  * one and offered nothing it couldn't finish. The pairing QR carries one-time secrets, so it is drawn only on that
  * POST's answer (sensitive, never cached), never on a GET. That answer and this page follow the pairing on their own:
  * the page script reads GET /settings/phone/pairings/:id (the same session's own pairing, as JSON, no secrets) every
- * second, swaps the QR for the six-character code to compare, counts down, and reloads on the outcome. Without
- * JavaScript the page still works by reload. A pairing answers only to the session that started it.
+ * second, swaps the QR for the six-character code to compare, counts down, and reloads on the outcome. Confirming the
+ * code also opens passkey setup for that phone when the account has none yet (ADR 0005), and the page then shows the
+ * last step and reloads once the passkey arrives. Without JavaScript the page still works by reload. A pairing answers
+ * only to the session that started it.
  *
  * Everything this page asks of the companion engine goes through phone-engine-api.ts (the frozen §7 interfaces).
  */
@@ -29,6 +31,7 @@ import { redirect, respond } from "./http.js";
 import { acts, btn, codeLine, infoLine, note, notice, settingsRecord, settingsSection } from "./kit.js";
 import {
   cancelPairing, confirmPairing, isPasskeyEnrollmentOpen, listPasskeys, listPhones, openPasskeyEnrollment, pairingView, parsePasskeyWindowMinutes, passkeyWindowMinutes, pathStates, removePhone, renamePhone, revokePasskey, savePasskeyWindow, endPasskeyWindows, startPairing,
+  openPasskeySetupForPairedPhone, closePasskeySetup,
   type AccountPasskeyRow, type DirectPathState, type HostedPathState, type PairingView, type PasskeyWindowMinutes, type PhoneRow, type PhoneService, type RetiredReason,
 } from "./phone-engine-api.js";
 import type { ServerRuntime } from "./runtime.js";
@@ -115,7 +118,16 @@ export const PHONE_PAIRING_SCRIPT =
   `.then(function(r){if(r.status===404||r.type==="opaqueredirect"){leave();return null;}if(!r.ok)throw 0;return r.json();})` +
   `.then(function(v){if(v===null)return;misses=0;apply(v);if(!done)setTimeout(poll,1000);})` +
   `.catch(function(){misses++;if(misses>20)return leave();setTimeout(poll,Math.min(10000,1000*misses));});}` +
-  `clock();setTimeout(poll,1000);})();`;
+  `clock();setTimeout(poll,1000);})();` +
+  // The last step: while passkey setup waits on the iPhone (and no pairing is in progress), read this page every few
+  // seconds and reload it once the wait is over — the passkey arrived, or the setup window closed.
+  `(function(){if(!document.getElementById("phone-passkey-wait")||document.getElementById("phone-pairing"))return;var done=false,misses=0;` +
+  `function check(){if(done)return;if(document.hidden){setTimeout(check,3000);return;}` +
+  `fetch("/settings/phone",{credentials:"same-origin",cache:"no-store",redirect:"manual",headers:{accept:"text/html"}})` +
+  `.then(function(r){if(r.type==="opaqueredirect"||!r.ok)throw 0;return r.text();})` +
+  `.then(function(t){misses=0;if(t.indexOf('id="phone-passkey-wait"')<0){done=true;location.reload();return;}setTimeout(check,3000);})` +
+  `.catch(function(){misses++;if(misses>20)return;setTimeout(check,Math.min(15000,3000*misses));});}` +
+  `setTimeout(check,3000);})();`;
 
 export interface PhoneSettingsDeps {
   access: PhoneAccess;
@@ -132,7 +144,7 @@ export function createPhoneSettingsHandlers(runtime: Pick<ServerRuntime, "store"
   const thisMac = mac ? "this Mac" : "this computer", ThisMac = mac ? "This Mac" : "This computer";
   /** The pairing each session has open (its id, and the service it started on — a restart of phone access ends it);
    * the engine holds the pairing itself. Entries the engine no longer knows are pruned when read (L10). */
-  const openPairings = new Map<string, { id: string; service: PhoneService }>();
+  const openPairings = new Map<string, { id: string; service: PhoneService; passkeyFor?: string }>();
 
   const show = (response: ServerResponse, status: number, body: Html, options: { sensitive?: boolean; script?: boolean } = {}) =>
     runtime.sendScreen(response, status, screen("Phone", body, {
@@ -190,7 +202,7 @@ export function createPhoneSettingsHandlers(runtime: Pick<ServerRuntime, "store"
   }
 
   /** The pairing panel: every view drawn, the current one shown; the page script switches between them. */
-  function pairingPanel(view: PairingView, qr: PageOptions["qr"] | undefined): Html {
+  function pairingPanel(view: PairingView, qr: PageOptions["qr"] | undefined, setsUpApprovals: boolean): Html {
     const id = view.pairSessionId;
     const left = Math.max(0, view.expiresAtMs - runtime.clock().getTime());
     const shown = view.status === "awaiting_confirm" ? "code" : view.status === "confirming" ? "confirming" : view.status === "finishing" ? "finishing" : qr !== undefined ? "scan" : "waiting";
@@ -215,7 +227,8 @@ ${note("The QR code is shown only once. If you closed it before scanning, cancel
 <p class="k-note" data-phone-device>${codeLead(view.deviceName)}</p>\
 <p class="k-phone-code"><span aria-hidden="true" data-phone-code>${code}</span><span class="k-sr" data-phone-code-spoken>${spokenCode(code)}</span></p>\
 ${note("Only confirm if your iPhone shows exactly this code. If it doesn't, cancel: someone else may have scanned your QR code.")}${expires}\
-<div class="k-acts">${postForm("/settings/phone/confirm", html`<button type="submit" class="k-btn k-btn-primary k-btn-sm"><span class="k-face">Codes match — pair</span></button>`, { hidden: { pairing: id } })}${cancel()}</div></div>\
+<div class="k-acts">${postForm("/settings/phone/confirm", html`<button type="submit" class="k-btn k-btn-primary k-btn-sm"><span class="k-face">Codes match — pair</span></button>`, { hidden: { pairing: id } })}${cancel()}</div>\
+${setsUpApprovals ? note("Confirming also lets this iPhone set up its passkey for approvals in the next 5 minutes.") : ""}</div>\
 <div data-view="confirming"${hidden("confirming")}>${shown === "confirming" ? reload : ""}<p class="k-phone-wait" role="status">Saving the pairing…</p></div>\
 <div data-view="finishing"${hidden("finishing")}>${shown === "finishing" ? reload : ""}<p class="k-phone-wait" role="status">Finishing on the iPhone…</p>\
 ${note("Keep the Toolroll app open until it says it's paired.")}</div>\
@@ -305,6 +318,15 @@ ${note("Keep the Toolroll app open until it says it's paired.")}</div>\
       body: accessBody,
     });
 
+    // This person's passkeys (ADR 0005), read before Pair: confirming a pairing also opens passkey setup while none is active.
+    const passkeys = passworded ? listPasskeys(store, who.name) : [];
+    const activePasskeys = passkeys.filter(k => k.revokedAt === null);
+    // The last step after pairing (or Set up): setup is open and no passkey yet. Said once — under the pairing's outcome
+    // when it just finished, otherwise in Passkey approvals — and the page script reloads when it changes.
+    let lastStepSaid = false;
+    const lastStepOpen = (): boolean => passworded && activePasskeys.length === 0 && isPasskeyEnrollmentOpen(service, who.name);
+    const lastStepLine = (): Html => { lastStepSaid = true; return html`<div id="phone-passkey-wait">${infoLine("Last step: on your iPhone, confirm with Face ID or your passcode to turn on approvals.")}</div>`; };
+
     // 2. Pair: the QR (only on the pair POST's answer), the pairing in progress, or the button.
     const binding = bindingOf(who);
     let script = false;
@@ -320,11 +342,16 @@ ${note("Keep the Toolroll app open until it says it's paired.")}</div>\
       const live = open !== null && ["awaiting_scan", "awaiting_ready", "awaiting_confirm", "confirming", "finishing"].includes(open.status);
       if (open !== null && live) {
         script = true;
-        pairBody = pairingPanel(open, options.qr?.pairSessionId === open.pairSessionId ? options.qr : undefined);
+        pairBody = pairingPanel(open, options.qr?.pairSessionId === open.pairSessionId ? options.qr : undefined, activePasskeys.length === 0);
       } else {
         // A finished pairing's outcome is shown once, then forgotten. A problem said above replaces it (M10.3).
         if (open !== null) openPairings.delete(binding);
-        const last = options.problem !== undefined ? "" : open !== null ? outcomeLine(open) : restarted ? notice("Pairing stopped because phone access restarted. Pair again.") : "";
+        // A pairing that didn't finish closes the passkey setup its confirm opened (that phone can never use it).
+        if (open !== null && open.status !== "paired" && opened?.passkeyFor !== undefined) closePasskeySetup(service, who.name);
+        const paired = options.problem === undefined && open !== null && open.status === "paired";
+        const last = options.problem !== undefined ? ""
+          : paired && lastStepOpen() ? joinHtml([infoLine("Your iPhone is paired."), lastStepLine()])
+            : open !== null ? outcomeLine(open) : restarted ? notice("Pairing stopped because phone access restarted. Pair again.") : "";
         const why = !on ? note(operator ? "Turn on phone access first." : "Ask whoever runs this Toolroll to turn on phone access.")
           : hosted.state === "starting" && !directWorks ? note(`Connecting to ${new URL(hosted.relay).host}… Reload this page in a moment.`)
           : direct !== null && direct.state === "failed" && !hostedWorks
@@ -358,8 +385,6 @@ ${note("Keep the Toolroll app open until it says it's paired.")}</div>\
     });
 
     // 4. Passkey approvals (ADR 0005): explicit signed-in Mac consent window, approval window cadence, & per-credential revocation.
-    const passkeys = passworded ? listPasskeys(store, who.name) : [];
-    const activePasskeys = passkeys.filter(k => k.revokedAt === null);
     const enrollmentOpen = isPasskeyEnrollmentOpen(service, who.name);
     const windowMins = passkeyWindowMinutes(store);
     const passkeyRecord = (k: AccountPasskeyRow): Html => settingsRecord({
@@ -391,7 +416,8 @@ ${note("Keep the Toolroll app open until it says it's paired.")}</div>\
       lead: "Approve plans, accept results, land and ship from your paired iPhone. Each one is confirmed with a passkey and checked on this Mac.",
       body: joinHtml([
         enrollmentOpen
-          ? infoLine("Set up is open for 5 minutes. On your paired iPhone, open Settings → Passkey approvals and tap Set up passkey.")
+          ? activePasskeys.length === 0 ? (lastStepSaid ? "" : lastStepLine())
+            : infoLine("Set up is open for 5 minutes. On your paired iPhone, open Settings → Passkey approvals and tap Add another passkey.")
           : on && current.length > 0
             ? kitSectionForm({ proof: "phone-passkey-enable", action: "/settings/phone/passkey/enable", id: "phone-passkey-enable-form", native: true,
               save: { label: activePasskeys.length === 0 ? "Set up a passkey on iPhone" : "Add another passkey", variant: "outline" },
@@ -405,6 +431,8 @@ ${note("Keep the Toolroll app open until it says it's paired.")}</div>\
       ]),
     });
 
+    // The page script also waits for the last step (it follows a pairing first; the line is drawn once that one ended).
+    if (lastStepSaid) script = true;
     return { body: settingsSubPage("access", "Phone", joinHtml([problem, accessSection, pairSection, devices, passkeySection]), { lead: "The Toolroll iPhone app: what needs you, in your pocket." }), script };
   }
 
@@ -479,6 +507,11 @@ ${note("Keep the Toolroll app open until it says it's paired.")}</div>\
     }
     const confirmed = await confirmPairing(service, pairing, binding);
     if (!confirmed.ok) return render(ctx.response, 409, who, { problem: confirmed.error });
+    // The same act opens passkey setup for this phone when the account has no passkey yet (ADR 0005; the line under
+    // the confirm button says so). Nothing else is granted: the phone still registers through every passkey check.
+    if (openPasskeySetupForPairedPhone(service, store, who.name, who.session.generation, confirmed.deviceId) !== null) {
+      openPairings.set(binding, { ...opened, passkeyFor: confirmed.deviceId });
+    }
     // Back to the pairing itself: "Finishing on the iPhone…", then the success line (U18).
     return redirect(ctx.response, "/settings/phone#phone-pair");
   };

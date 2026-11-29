@@ -108,3 +108,25 @@ export function savePasskeyWindow(store: Store, minutes: PasskeyWindowMinutes): 
 export function endPasskeyWindows(service: PhoneService | null): void {
   service?.engine.actions?.clearFreshLeases();
 }
+
+/**
+ * The pairing confirmation's passkey step (ADR 0005): the approver's "Codes match" on the Mac — a signed-in act in the
+ * session that typed the password to start this pairing — also opens passkey setup, bound to the phone just paired,
+ * when the account can have passkeys and has none active yet (the same conditions as Passkey approvals → Set up). The
+ * window is the existing 5-minute one; the phone's registration still runs every ADR 0005 check. Null: nothing opened.
+ */
+export function openPasskeySetupForPairedPhone(service: PhoneService, store: Store, accountName: string, accountGeneration: number, deviceId: string): { expiresAtMs: number } | null {
+  const actions = service.engine.actions;
+  const account = store.accountOf(accountName);
+  if (actions === null || actions === undefined || account === null) return null;
+  if (account.role !== "approver" || account.revokedAt !== null || account.passwordSet !== true || account.generation !== accountGeneration) return null;
+  const device = getPairedDevice(store.handle, deviceId);
+  if (device === null || device.accountName !== accountName || device.revokedAt !== null) return null;
+  if (listPasskeys(store, accountName).some(one => one.revokedAt === null)) return null;
+  return actions.openEnrollmentWindow(accountName, deviceId);
+}
+
+/** Closes this account's passkey setup window (the pairing that opened it didn't finish). */
+export function closePasskeySetup(service: PhoneService | null, accountName: string): void {
+  service?.engine.actions?.closeEnrollmentWindow(accountName);
+}
