@@ -66,6 +66,8 @@ toolroll release <branch> — the earlier way: release from a pushed branch with
   and does the one thing that's next: finishes a deployment forward, puts one back, lifts a pause left before a swap,
   follows another run of the release (naming its computer and process), or waits for your approval. It says what it
   did. A branch behind main is brought up to date for you; that new commit needs its own approval, CI and check.
+  --new starts over for a new commit and sets the earlier release's task aside (stopped, put away, its approval
+  withdrawn), refused once it began merging.
 
   A branch whose name is one of this command's own words (approve, status, nightly, carry…) is named with --branch <name>
   or after --: \`toolroll release --branch status\`.

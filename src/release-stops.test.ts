@@ -38,7 +38,7 @@ describe("every stop has a policy", () => {
   });
 
   test("the transient and clears-with-time stops run again, each with a budget of its own", () => {
-    for (const reason of ["network", "checkout-busy", "github-unreadable", "operation-in-flight", "ci-missing", "deploy-busy"]) {
+    for (const reason of ["network", "checkout-busy", "github-unreadable", "operation-in-flight", "ci-missing", "deploy-busy", "superseding"]) {
       expect(stopPolicy(reason)).not.toBe("person");
       expect(HEAL_MAX[reason]).toBeGreaterThan(0);
     }

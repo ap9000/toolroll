@@ -48,6 +48,8 @@ export const STOP_POLICY = {
   "ci-missing": "auto-wait",
   /** The deployment refused before changing anything because work (a chat answering, say) was still running. */
   "deploy-busy": "auto-wait",
+  /** The old task of a release started over (`--new`) hasn't stopped yet. */
+  "superseding": "auto-wait",
   /** A waiting limit ran out: TIMEOUT_POLICY decides by which. */
   "timeout": "by-limit",
   // ---- a person decides -----------------------------------------------------------------------------------------------

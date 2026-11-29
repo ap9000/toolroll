@@ -3,7 +3,7 @@
  * lock during the check, GitHub's 504 at a step boundary, a CI runner failing before the tests — end with the release
  * done and no person act beyond the one approval; and the stops that must stay a person's never run again by
  * themselves: a revoked approval, a changed scope or head, a merge or tag whose answer was lost, a publication hold, a
- * budget that a restart doesn't reset.
+ * crash between the steps of `--new`, a budget that a restart doesn't reset.
  */
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
@@ -206,6 +206,50 @@ describe("what stays a person's never runs again by itself", () => {
     expect(runs).toBe(1 + HEAL_MAX["network"]! - 4);
     expect(readJournal(journalFile(dir, BRANCH))?.heal).toMatchObject({ counts: { network: HEAL_MAX["network"] } });
     expect(said(s)).toContain("Toolroll stopped running it again by itself");
+  });
+});
+
+describe("--new sets the earlier release aside, resumably", () => {
+  test("a crash between its steps is finished by the next run, with nothing filed, deployed, merged or tagged twice", async () => {
+    const dir = stateDir();
+    const w = releaseWorld();
+    const { s, adapters } = w;
+    // The first release's check fails on this commit.
+    s.onSleep.unshift(state => { if (state.gateId === "release-0.9.52-aaaaaaa" && state.gate.approval !== null && state.gate.result === null) state.gate.result = { run: 2700, head: SHA, check: "failed", level: "full", receipt: "r-failed", worktree: "/w" }; });
+    expect(await runRelease(options(dir), adapters)).toMatchObject({ ok: false, reason: "check-failed" });
+    const asked: string[] = [];
+    let call = 0;
+    adapters.release!.supersede = async input => {
+      asked.push(input.taskId);
+      call++;
+      if (call === 1) return { state: "stopping", steps: ["held", "stop-requested"], why: "build #2700 is stopping" };
+      if (call === 2) throw new Error("the coordinator was killed");
+      // The plane revoked the earlier release; a person's yes to the new task opens a release of its own.
+      Object.assign(w.rel, { state: "open", tipTask: "", id: 2 }); w.rel.tasks.clear();
+      return { state: "done", steps: ["cancelled", "approval-withdrawn", "authority-revoked", "archived"] };
+    };
+    expect(await runRelease({ ...options(dir), fresh: true }, adapters)).toMatchObject({ ok: false, reason: "error" });
+    expect(readJournal(journalFile(dir, BRANCH))?.superseding).toMatchObject({ task: "release-0.9.52-aaaaaaa", steps: ["held", "stop-requested"], done: null });
+    // The next run, without --new, finishes setting it aside first, then starts over as the person asked.
+    const { outcome } = await released(dir, adapters);
+    expect(outcome).toMatchObject({ ok: true, journal: { step: "done", task: { id: "release-0.9.52-aaaaaaa-2" } } });
+    expect(asked).toEqual(["release-0.9.52-aaaaaaa", "release-0.9.52-aaaaaaa", "release-0.9.52-aaaaaaa"]);
+    const aside = readdirSync(join(dir, "releases")).filter(name => name.includes(".superseded-"));
+    expect(aside).toHaveLength(1);
+    expect(readJournal(join(dir, "releases", aside[0]!))?.superseding).toMatchObject({ steps: ["held", "stop-requested", "cancelled", "approval-withdrawn", "authority-revoked", "archived"], done: expect.any(String) });
+    expect([once(s, "fileGate"), once(s, "deploy"), once(s, "merge"), once(s, "createTag")]).toEqual([2, 1, 1, 1]);
+  });
+
+  test("refused once the earlier release began merging: nothing new starts", async () => {
+    const dir = stateDir();
+    const w = releaseWorld();
+    w.s.onSleep.unshift(state => { if (state.gate.approval !== null && state.gate.result === null) state.gate.result = { run: 2700, head: SHA, check: "failed", level: "full", receipt: "r-failed", worktree: "/w" }; });
+    expect(await runRelease(options(dir), w.adapters)).toMatchObject({ ok: false, reason: "check-failed" });
+    w.adapters.release!.supersede = async () => ({ state: "refused", why: "release 1 already began merging", merging: true });
+    expect(await runRelease({ ...options(dir), fresh: true }, w.adapters)).toMatchObject({ ok: false, reason: "merging" });
+    // The intent is dropped, so the earlier release can still be finished as it is.
+    expect(readJournal(journalFile(dir, BRANCH))).toMatchObject({ task: { id: "release-0.9.52-aaaaaaa" }, superseding: null });
+    expect(once(w.s, "fileGate")).toBe(1);
   });
 });
 

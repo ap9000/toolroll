@@ -285,6 +285,9 @@ export type ReleaseAuthorityAdapter = {
   proved?(input: { taskId: string; version: string; proof: MainProof }): Promise<void>;
   /** A re-proof failed: the plane keeps that, and no earlier proof of the task deploys anything any more. */
   proofFailed?(input: { taskId: string; version: string; why: string }): Promise<void>;
+  /** `--new`: the next steps of setting the earlier release task aside (release-supersede.ts), as far as is safe now.
+   * Absent on an older plane: the earlier task is left as it is. */
+  supersede?(input: { taskId: string; authority: number | null; by: string }): Promise<{ state: "done"; steps: string[] } | { state: "stopping"; steps: string[]; why: string } | { state: "refused"; why: string; merging: boolean }>;
 };
 
 /** What the coordinator tells the plane for a person's release (release-approval.ts). Ids and its own readings only. */
@@ -504,6 +507,11 @@ export type ReleaseJournal = {
   /** The one automatic rerun of a workflow whose required job GitHub showed failing before its steps ran (self-healing
    * item 14): which commit, which workflow runs, when. Never a second for the same commit. */
   ciRerun?: { sha: string; runs: number[]; at: string } | null;
+  /** `--new` is setting this release aside (release-supersede.ts): recorded before its first step, so a crash between
+   * steps finishes it on the next run. Kept in the set-aside journal as the record of what was done. */
+  superseding?: { at: string; task: string; authority: number | null;
+    /** Whether its task is set aside (the new release won't use it again); null until its branch's head was read. */
+    apart: boolean | null; steps: string[]; done: string | null } | null;
   createdAt: string;
   updatedAt: string;
 };
@@ -710,22 +718,71 @@ export async function runRelease(options: ReleaseOptions, adapters: ReleaseAdapt
     try { return await waitFor("ci", `GitHub's record of ${what}`, async () => { const seen = await read(); return seen !== null ? { seen } : ++looks >= 2 ? { seen: null } : null; }).then(found => found.seen); }
     catch (error) { if (error instanceof Stop && error.reason === "timeout") return null; throw error; }
   };
+  /**
+   * `--new` sets the earlier release aside (release-supersede.ts) before starting over, when the new release won't use
+   * its task again: its check failed, CI failed after its deploy (both get a task of their own for the same commit), or
+   * its branch moved (a new commit). The intent is written to the earlier journal first; each step is then the plane's,
+   * re-read and safe to repeat, until the task is stopped, cancelled, put away and holds no approval or release.
+   */
+  const supersede = async (old: ReleaseJournal): Promise<void> => {
+    const plane = adapters.release;
+    if (plane?.supersede === undefined) return;
+    const keep = () => { old.updatedAt = adapters.now().toISOString(); writeJournal(file, old); };
+    // The intent first, with what is already known (a failed check, a CI failure after the deploy): a stop or crash from
+    // here on finishes it on the next run, --new or not.
+    if (old.superseding == null) {
+      old.superseding = { at: adapters.now().toISOString(), task: old.task.id, authority: old.authority?.id ?? null,
+        apart: old.needsApproval === true || old.stopped?.reason === "check-failed" ? true : null, steps: [], done: null };
+      keep();
+    }
+    const record = old.superseding;
+    if (record.done !== null) return;
+    if (record.apart === null) {
+      // A moved branch is a new commit, so a new task: the earlier one is set aside. The same commit keeps its task.
+      const head = old.mode === "main" ? old.candidate.sha : (await waitFor("quiet", `${old.branch}'s head on GitHub`, async () => ({ head: await adapters.repo.remoteHead(old.branch) }))).head;
+      record.apart = head !== old.candidate.sha;
+      keep();
+    }
+    if (!record.apart) { record.done = adapters.now().toISOString(); keep(); return; }
+    let why = "";
+    const answer = await waitFor("quiet", `the earlier release task ${record.task} to stop`, async () => {
+      const step = await plane.supersede!({ taskId: record.task, authority: record.authority, by: "toolroll release --new" });
+      if (step.state !== "refused" && step.steps.length > 0) { record.steps = [...new Set([...record.steps, ...step.steps])]; keep(); }
+      if (step.state === "stopping") { why = step.why; return null; }
+      return step;
+    }, () => new Stop("superseding", `The earlier release task ${record.task} hasn't stopped after ${limits.quiet} minutes (${why}). Nothing new was started.`));
+    if (answer.state === "refused") {
+      // Refused (it began merging, say): the intent is dropped, so the earlier release can be finished as it is.
+      old.superseding = null;
+      keep();
+      const words = `The earlier release (task ${record.task}) can't be set aside: ${answer.why}. Nothing new was started; finish it with \`${resume}\`.`;
+      throw answer.merging ? new Stop("merging", words) : new Stop("release", words);
+    }
+    record.done = adapters.now().toISOString();
+    keep();
+    say(`Set aside the earlier release task ${record.task}${record.steps.length === 0 ? "" : ` (${record.steps.join(", ")})`}.`);
+  };
   /** A write GitHub's record didn't prove: never asked again by itself (release-stops.ts `write-unknown`). */
   const writeUnknown = (what: string, error: unknown) => new Stop("write-unknown", `GitHub didn't answer ${what} (${networkWords(error)}), and GitHub's record doesn't show it happened. It wasn't asked again: check it on GitHub, then run \`${resume}\`.`);
 
   try {
     journal = readJournal(file);
-    if (journal !== null && options.fresh === true && journal.step !== "done") {
+    // A start over the journal recorded but didn't finish (a crash between its steps) is finished first, whatever this
+    // command asked: the person asked for it when it was recorded.
+    if (journal !== null && (options.fresh === true || journal.superseding != null) && journal.step !== "done") {
       // A release from main is past its point of no return once it began tagging: it finishes, never starts over.
       if (journal.mode === "main" && (journal.intents.tag !== undefined || journal.tagged !== null)) throw new Stop("tagging", `The release of ${journal.candidate.sha.slice(0, 7)} already began tagging ${journal.tag}; finish it with \`${resume}\` instead of starting over.`);
       if (journal.intents.merge !== undefined) throw new Stop("merging", `The release of ${journal.candidate.sha.slice(0, 7)} already began merging; finish it with \`${resume}\` instead of starting over.`);
       await recoverDeploy();
+      await supersede(journal);
       const aside = file.replace(/\.json$/, `.superseded-${adapters.now().toISOString().replace(/[:.]/g, "-")}.json`);
       renameSync(file, aside);
       say(`Kept the earlier release journal at ${aside}.`);
       freshApproval = journal.needsApproval === true;
       supersededTask = journal.task.id;
-      if (journal.stopped?.reason === "check-failed") stoppedCheck = journal.candidate.sha;
+      // Set aside (its task stopped, put away, holding no approval): the same commit gets a task of its own, never that one,
+      // whatever the journal stopped at since (a crash between the steps of setting it aside, say).
+      if (journal.stopped?.reason === "check-failed" || journal.superseding?.apart === true) stoppedCheck = journal.candidate.sha;
       journal = null;
     }
     if (journal?.step === "done") {

@@ -51,6 +51,7 @@ import { extractCommit } from "./commit-extract.js";
 import { checkoutBusy, teardownGit, refusal as gitRefusal } from "./teardown-git.js";
 import { CheckoutBusy } from "./git-views.js";
 import { NotYetPublished } from "./release-stops.js";
+import { supersedeReleaseTask } from "./release-supersede.js";
 import { RELEASE_REMOTE, releaseConfigProblem, releaseGitArgs, releaseGitEnv, releaseRemote, releaseTools, type ReleaseRepo, type ReleaseTools } from "./release-git.js";
 import { ciEnv, exec, githubReads, type Exec } from "./github-read.js";
 export { exec, githubReads, type Exec } from "./github-read.js";
@@ -962,6 +963,7 @@ export function storeReleaseAdapter(open: () => Store, done: (store: Store) => v
     async start(operation, epoch) { return withStore(store => runReleaseOperation(store, operation, epoch, now())); },
     async finish(operation, outcome, facts, epoch) { return withStore(store => finishReleaseOperation(store, operation, outcome, facts, now(), epoch)); },
     async needsApproval(authority, reason, epoch) { return withStore(store => requireFreshReleaseApproval(store, authority, reason, epoch, now())); },
+    async supersede(input) { return withStore(store => supersedeReleaseTask(store, input, now())); },
     async operations(authority) {
       return withStore(store => releaseOperations(store, authority).map(op => ({ id: op.id, kind: op.kind, state: op.state, candidate: op.candidate, externalRef: op.externalRef, reservedAt: op.reservedAt,
         direct: op.direct, issuerGone: releaseIssuerGone(op), issuedHere: op.issuer !== null && op.issuer.pid === process.pid && !releaseIssuerGone(op), stage: op.stage })));

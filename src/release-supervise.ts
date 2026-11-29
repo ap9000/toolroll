@@ -24,7 +24,7 @@ export const HEAL_MAX_TOTAL = 30;
 /** At most this many for each reason. */
 export const HEAL_MAX: Readonly<Record<string, number>> = {
   "network": 10, "checkout-busy": 12, "github-unreadable": 5,
-  "operation-in-flight": 6, "ci-missing": 4, "deploy-busy": 8, "timeout": 4,
+  "operation-in-flight": 6, "ci-missing": 4, "deploy-busy": 8, "superseding": 6, "timeout": 4,
   // Published, the tap's change still waiting for its checks or for npm's tarball.
   "homebrew-pending": 6,
 };
