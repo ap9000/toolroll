@@ -8,7 +8,6 @@ import { DatabaseSync } from 'node:sqlite';
 import { openStore, openStoreNoMigrate, openStoreReadOnly, Store, type Database } from './store.js';
 import { CONNECTION_PROFILE } from './db-tuning.js';
 import { openReadWorkerStore } from './read-worker-connection.js';
-import { shapeCheckedFile } from './shape-check-cache.js';
 
 const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
@@ -28,12 +27,11 @@ function expectProfile(db: Database): void {
 }
 
 describe('connection settings profile', () => {
-  test('a new file, a current file (checked and remembered), read-only, non-migrating, read worker and a bare Store', () => {
+  test('a new file, a current file, read-only, non-migrating, read worker and a bare Store', () => {
     const file = databaseFile();
     const kinds: [string, () => { store: Store; also?: (db: Database) => void }][] = [
       ['openStore on a new file (the upgrade path)', () => ({ store: openStore(file) })],
-      ['openStore on a current file (structural checks run)', () => { rmSync(shapeCheckedFile(file), { force: true }); return { store: openStore(file) }; }],
-      ['openStore on a current file (structural checks remembered)', () => ({ store: openStore(file) })],
+      ['openStore on a current file', () => ({ store: openStore(file) })],
       ['openStoreReadOnly (reports)', () => ({ store: openStoreReadOnly(file)! })],
       ['openStoreNoMigrate (MCP gateway)', () => { const opened = openStoreNoMigrate(file); if (!opened.ok) throw new Error(opened.message); return { store: opened.store }; }],
       ['a read worker', () => ({ store: openReadWorkerStore(file), also: db => expect(pragma(db, 'query_only')).toBe(1) })],

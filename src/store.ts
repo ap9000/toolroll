@@ -58,7 +58,6 @@ import { chatTablesShared, convertChatTables, legacyAppTables, legacyChatProblem
 import { ServerTelemetry } from "./server-telemetry.js";
 import { instrumentDatabase, measureWriteWait } from "./sqlite-telemetry.js";
 import { tuneConnection } from "./db-tuning.js";
-import { recordShapeChecked, shapeAlreadyChecked, shapeKey } from "./shape-check-cache.js";
 import { trackWorkspaceWrites } from "./workspace-revision.js";
 import type { DecisionOption } from "./contracts/decision.js";
 import { parseStoreColumn, readStoreColumn, readStoreStringifiedList, readStoreTextList, type StoreColumn, type SavedToolAction, type SavedToolRule } from "./contracts/store-json.js";
@@ -6053,15 +6052,6 @@ function initializeStore(db: Database, file: string, options: OpenOptions = {}):
   // (or an upgrade to one that stopped partway): no release on npm ever
   // wrote one, and this build keeps no steps for it.
   const read = schemaVersionPreflight(db, file);
-  // A current file whose exact schema this exact build already checked (shape-check-cache.ts) skips the structural
-  // checks below; the checks that read rows (the version above, the workspace identity) still run on every open.
-  const shapeNow = read === SCHEMA_VERSION ? shapeKey(db, file, SCHEMA_VERSION) : null;
-  if (shapeNow !== null && shapeAlreadyChecked(file, shapeNow)) {
-    const identityProblem = workspaceIdentityShapeProblem(db);
-    if (identityProblem !== null) throw new Error(`${file}: refusing to open — ${identityProblem}, though the schema says v${read}`);
-    db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
-    return new Store(db);
-  }
   if (read !== null && Math.abs(read) < BASELINE_SCHEMA_VERSION) throw new Error(olderThanBaseline(file, read));
   // An already identity-bearing source (including interrupted -177) must retain
   // its exact identity BEFORE any epoch or compatibility-replay DDL can run.
@@ -6146,7 +6136,6 @@ function initializeStore(db: Database, file: string, options: OpenOptions = {}):
     const missing = codeMapShapeProblem(db) ?? viewPreferenceShapeProblem(db) ?? flexibleTermsShapeProblem(db) ?? flexibleThreadShapeProblem(db) ?? typedByPersonShapeProblem(db) ?? flexibleTurnsShapeProblem(db) ?? flexibleLaunchShapeProblem(db) ?? flexibleRelayShapeProblem(db) ?? flexibleAnswersShapeProblem(db) ?? flexibleShipShapeProblem(db) ?? taskSizingShapeProblem(db) ?? agentSaidShapeProblem(db) ?? flexibleSettingShapeProblem(db) ?? flexibleSignInShapeProblem(db) ?? planProblemsShapeProblem(db) ?? flexibleEverydayShapeProblem(db) ?? flexibleInteractiveShapeProblem(db) ?? subagentBackupShapeProblem(db) ?? workspaceIdentityShapeProblem(db) ?? pendingAgentChangeShapeProblem(db) ?? directChatShapeProblem(db) ?? directChatPhase1bShapeProblem(db) ?? directChatHardeningShapeProblem(db) ?? flexibleConversationShapeProblem(db) ?? skillLibraryShapeProblem(db) ?? companionShapeProblem(db) ?? companionPasskeyShapeProblem(db) ?? companionChatShapeProblem(db) ?? queryIndexShapeProblem(db);
     if (missing !== null) throw new Error(`${file}: refusing to open — ${missing}, though the schema says v${SCHEMA_VERSION}`);
     db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
-    if (shapeNow !== null) recordShapeChecked(file, shapeNow);
     return new Store(db);
   }
   // THE EPOCH, BEFORE ANY DDL (implementation review, finding 3): even the
