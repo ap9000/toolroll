@@ -188,12 +188,8 @@ export function settingsHub(facts: SettingsFacts): Html {
   });
 }
 
-/** The hub's old anchors, forwarded to their group (fragments never reach the server). */
-export const HUB_ANCHORS: Readonly<Record<string, string>> = {
-  providers: "/settings/agents#providers", workers: "/settings/computers#workers", email: "/settings/alerts#email", "settings-chat-apps": "/settings/alerts#chat-apps",
-  "telegram-token": "/settings/alerts#telegram-token", phone: "/settings/alerts#phone", notifications: "/settings/alerts#notifications",
-  updates: "/settings/system#updates", accent: "/settings/general#appearance", appearance: "/settings/general#appearance",
-};
+import { HUB_ANCHORS } from "./settings-anchors.js";
+export { HUB_ANCHORS };
 export const HUB_ANCHOR_SCRIPT = `(function(){var m=${JSON.stringify(HUB_ANCHORS)};var h=decodeURIComponent(location.hash.slice(1));if(Object.prototype.hasOwnProperty.call(m,h))location.replace(m[h]);})();`;
 
 // ---- General: server/settings-sections.ts draws it from the section table (settings plan F0). ----------------------

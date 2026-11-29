@@ -29,6 +29,7 @@ import type { Who } from "./server/session.js";
 import type { Store, TaskFamily } from "./store.js";
 import { teardownGit } from "./teardown-git.js";
 import { admitRemoteTerminalRequest, isRemoteTerminalRequest } from "./terminal-connection.js";
+import { csrfMatches } from "./server/csrf-mask.js";
 
 const ASSIGN_PATH = /^\/api\/handoff\/task\/([^/]+)\/assign-person$/;
 const CANDIDATES_PATH = /^\/api\/handoff\/task\/([^/]+)\/candidates$/;
@@ -167,7 +168,7 @@ function authenticateCaller(
       sendJson(response, 403, { ok: false, error: "origin", message: "Same-origin request required." });
       return null;
     }
-    if (request.headers["x-csrf-token"] !== who.session.csrf) {
+    if (!csrfMatches(typeof request.headers["x-csrf-token"] === "string" ? request.headers["x-csrf-token"] : null, who.session.csrf)) {
       sendJson(response, 403, { ok: false, error: "csrf", message: "Invalid form token." });
       return null;
     }

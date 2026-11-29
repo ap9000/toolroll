@@ -15,7 +15,6 @@ import { PostForm } from "./ui/index.js";
 import { chimeOn, setChime } from "./chime.js";
 import { ASK_LABEL } from "../needs-you.js";
 import { useLiveConnection } from "./live.js";
-import "./shell.css";
 
 /** The one Needs-you count, its words and the list it opens. */
 export type Needs = { count: number; saturated: boolean; label: string; href: string; scope: string | null };

@@ -64,7 +64,7 @@ afterEach(async () => {
 
 /** The session cookie (a sign-in also clears its hand-off cookie), or the one cookie set. */
 const cookieOf = (answer: Response) => { const all = answer.headers.getSetCookie().map(one => one.split(";")[0]!); return all.find(one => one.startsWith("standing-orders_session=")) ?? all[0]!; };
-const csrfOf = (html: string) => /name="csrf" value="([0-9a-f]{64})"/.exec(html)![1]!;
+const csrfOf = (html: string) => /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(html)![1]!;
 async function passwordSignIn(name: string, secret: string) {
   return fetch(`${base}/login`, { method: "POST", body: new URLSearchParams({ name, token: secret }), redirect: "manual" });
 }

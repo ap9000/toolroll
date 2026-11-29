@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { gzipSync } from "node:zlib";
+import { brotliCompress, constants as zlib, gzipSync } from "node:zlib";
 import type { IncomingMessage, ServerResponse } from "node:http";
 
 /** Only application-owned CSS belongs here. Never pass rendered HTML or
@@ -9,12 +9,18 @@ export function styleAsset(css: string) {
   const digest = createHash("sha256").update(body).digest("hex");
   const path = `/assets/workspace-${digest}.css`;
   const zipped = gzipSync(body);
+  // Brotli at its best quality is about 20% smaller than gzip here, but takes a few hundred milliseconds: it is made on
+  // the thread pool after start, and the sheet goes out gzipped until it is ready.
+  let brotli: Buffer | null = null;
+  brotliCompress(body, { params: { [zlib.BROTLI_PARAM_MODE]: zlib.BROTLI_MODE_TEXT, [zlib.BROTLI_PARAM_QUALITY]: 11, [zlib.BROTLI_PARAM_SIZE_HINT]: body.length } },
+    (error, made) => { if (error === null) brotli = made; });
   return {
     path,
     serve(request: IncomingMessage, response: ServerResponse): void {
-      const compressed = acceptedEncodings(request.headers["accept-encoding"], ["gzip"]).length > 0;
-      const bytes = compressed ? zipped : body;
-      const etag = `"${digest}${compressed ? "-gzip" : ""}"`;
+      const offered = brotli === null ? ["gzip"] as const : ["br", "gzip"] as const;
+      const [encoding] = acceptedEncodings(request.headers["accept-encoding"], offered);
+      const bytes = encoding === "br" ? brotli! : encoding === "gzip" ? zipped : body;
+      const etag = `"${digest}${encoding === undefined ? "" : `-${encoding}`}"`;
       const headers = {
         "Content-Type": "text/css; charset=utf-8",
         "Cache-Control": "public, max-age=31536000, immutable",
@@ -22,7 +28,7 @@ export function styleAsset(css: string) {
         "X-Content-Type-Options": "nosniff",
         "Vary": "Accept-Encoding",
         "ETag": etag,
-        ...(compressed ? { "Content-Encoding": "gzip" } : {}),
+        ...(encoding === undefined ? {} : { "Content-Encoding": encoding }),
       };
       const matches = (request.headers["if-none-match"] ?? "").split(",").some(value => value.trim().replace(/^W\//, "") === etag || value.trim() === "*");
       if (matches) {

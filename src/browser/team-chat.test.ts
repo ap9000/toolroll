@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { TeamChat } from './team-chat.js';
 import type { TeamSnapshot } from '../team-contract.js';
 import type { BrowserActionCard } from '../browser-workspace.js';
-import { toast } from './components/ui/index.js';
+import { toast } from './toast.js';
 import { FormToken } from './ui/index.js';
 const fixture = (): TeamSnapshot => ({ leads: [{ id: 'lead', name: 'Team lead', instructions: '', projects: ['/project'], revision: 1, status: 'active', createdBy: 'alex' }], conversations: [], selected: { id: 'room', leadId: 'lead', title: 'Settings page', visibility: 'team', projects: ['/project'], revision: 1, threadId: 1, createdBy: 'alex', follow: false }, participants: [{ account: 'alex', role: 'manager', active: true }], messages: [], canManage: true, canSend: true, canCreateLead: true, cursor: 1, truncated: false, projects: ['/project'], accounts: ['alex', 'sam'], chatAuthorization: { enabled: true, provider: 'codex-app', model: 'configured-model', dailyTurns: 20, weeklyCeilingUsd: null, conversationCeilingUsd: null, termsDigest: 'terms' } });
 class Events extends EventTarget { static latest: Events; static CLOSED = 2; readyState = 1; close = vi.fn(() => { this.readyState = 2; }); constructor(readonly url: string) { super(); Events.latest = this; } }

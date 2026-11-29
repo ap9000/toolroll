@@ -128,7 +128,7 @@ describe("the console and the CLI", () => {
   test("an approval page left open while the task is cancelled elsewhere: its form, sent whole and unchanged, approves nothing", async () => {
     const login = await fetch(`${base}/login`, { method: "POST", body: new URLSearchParams({ name: "alex", token: password }), redirect: "manual" });
     const cookie = login.headers.getSetCookie().map(one => one.split(";")[0]!).find(one => one.startsWith("standing-orders_session="))!;
-    const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(await (await fetch(`${base}/tasks`, { headers: { cookie } })).text())![1]!;
+    const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(await (await fetch(`${base}/tasks`, { headers: { cookie } })).text())![1]!;
     const post = (path: string, fields: Record<string, string>) =>
       fetch(`${base}${path}`, { method: "POST", headers: { cookie, origin: base }, redirect: "manual", body: new URLSearchParams({ csrf, ...fields }) });
     store.createTask({ id: "t-stale", title: "t-stale" }, new Date());

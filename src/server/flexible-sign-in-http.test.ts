@@ -58,7 +58,7 @@ beforeAll(async () => {
   for (const [name, password] of [["alex", alex.token], ["pat", pat.token]] as const) {
     const login = await fetch(`${base}/login`, { method: "POST", body: new URLSearchParams({ name, token: password }), redirect: "manual" });
     const cookie = login.headers.getSetCookie().map(one => one.split(";")[0]!).find(one => one.startsWith("standing-orders_session="))!;
-    const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(await (await fetch(`${base}/settings/general`, { headers: { cookie } })).text())![1]!;
+    const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(await (await fetch(`${base}/settings/general`, { headers: { cookie } })).text())![1]!;
     people[name] = { password, cookie, csrf };
     // No remembered password: each step-up below stands on the password typed for it.
     await post(name, "/session/forget-password", { return: "/settings/general" });

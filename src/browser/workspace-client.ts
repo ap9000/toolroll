@@ -192,6 +192,30 @@ const APP_WORK = { [PAGE_WORK_HEADER]: String(PAGE_WORK_VERSION) };
 export type WorkspaceRead = { kind: "changed"; workspace: BrowserWorkspace; etag: string | null }
   | { kind: "unchanged"; etag: string };
 
+/** The page's own form token where an answer came compressed (server/csrf-mask.ts): `m`, a mask and the masked token. */
+const OWN_TOKEN = /"csrf":"(m[0-9a-f]{128})"/;
+const MASKED_TOKEN = /(?<![0-9A-Za-z])m([0-9a-f]{64})([0-9a-f]{64})(?![0-9A-Za-z])/g;
+function unmaskHex(mask: string, masked: string): string {
+  let out = "";
+  for (let i = 0; i < 64; i += 2) out += (parseInt(mask.slice(i, i + 2), 16) ^ parseInt(masked.slice(i, i + 2), 16)).toString(16).padStart(2, "0");
+  return out;
+}
+/**
+ * A workspace answer's text with the session's form token restored wherever the server masked it: the page keys its
+ * drafts by the token and compares markup to decide what to redraw, and a mask is fresh in every answer. Only masks of
+ * the answer's own token (its top-level `csrf`, the first one in the text) are restored; anything else is left as sent.
+ */
+export function unmaskTokens(text: string): string {
+  const own = OWN_TOKEN.exec(text)?.[1];
+  if (own === undefined) return text;
+  const token = unmaskHex(own.slice(1, 65), own.slice(65));
+  return text.replace(MASKED_TOKEN, (found, mask: string, masked: string) => unmaskHex(mask, masked) === token ? token : found);
+}
+/** A workspace answer's JSON, its form token restored (unmaskTokens). */
+export function parseWorkspaceText(text: string): unknown {
+  return JSON.parse(unmaskTokens(text));
+}
+
 export async function readWorkspace(workspace: BrowserWorkspace, request: string | null, fetcher: typeof fetch = fetch,
   options: { etag?: string | null; force?: boolean } = {}): Promise<WorkspaceRead> {
   const url = new URL(localUrl(workspace.refreshUrl), window.location.origin);
@@ -206,7 +230,7 @@ export async function readWorkspace(workspace: BrowserWorkspace, request: string
     return { kind: "unchanged", etag: response.headers.get("etag") ?? etag };
   }
   if (!response.ok) throw new Error("Updates are unavailable. Your work is still saved.");
-  const data: unknown = await response.json();
+  const data: unknown = parseWorkspaceText(await response.text());
   if (!isWorkspace(data)) throw new Error("The update was incomplete. Your current view is preserved.");
   return { kind: "changed", workspace: data, etag: response.headers.get("etag") };
 }
@@ -279,7 +303,7 @@ export async function readPage(href: string, purpose: "navigate" | "prefetch", f
       headers: { accept: "application/json", "x-toolroll-read": purpose, ...APP_WORK } });
     if (response.status !== 200 || response.redirected || response.type === "opaqueredirect") return null;
     if (!(response.headers.get("content-type") ?? "").includes("application/json")) return null;
-    const data: unknown = await response.json();
+    const data: unknown = parseWorkspaceText(await response.text());
     return isWorkspace(data) ? data : null;
   } catch { return null; }
   finally { clearTimeout(timer); signal?.removeEventListener("abort", abort); }

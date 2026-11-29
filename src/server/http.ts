@@ -23,6 +23,7 @@ import { timingSafeEqual } from "node:crypto";
 import { type IncomingMessage,type ServerResponse } from "node:http";
 import { SIGN_IN_LINK_PATH } from "./session.js";
 import { requestContext } from "./request-context.js";
+import { encodeBody, encodedHeaders, type Compression } from "./compress.js";
 import { matchRoute } from "./route-table.js";
 import { type FolderLookRunner } from "../folder-look.js";
 import { type ProjectIdentities } from "../project-identity.js";
@@ -285,7 +286,8 @@ export const SAFETY = {
 /** A text/html answer carries markup (Html); every other type, its own text. */
 export type ResponseBody<T extends string> = T extends `text/html${string}` ? Html : string;
 
-export function respond<T extends string>(response: ServerResponse, status: number, type: T, body: ResponseBody<T>): void {
+/** `compress`: a page answer the browser may take compressed (compress.ts): only sendScreen passes it. */
+export function respond<T extends string>(response: ServerResponse, status: number, type: T, body: ResponseBody<T>, compress?: Compression): void {
   // A route that set its OWN policy (the service worker's default-src
   // 'none') or its own caching (the pre-auth assets) keeps it —
   // writeHead's headers would otherwise win.
@@ -293,14 +295,17 @@ export function respond<T extends string>(response: ServerResponse, status: numb
   const cache = response.getHeader("cache-control");
   // The first-account form's page sends `same-origin` so its own post names this console (signup-gate.ts).
   const referrer = response.getHeader("referrer-policy");
+  const text: string = isHtml(body) ? htmlString(body) : body as string;
+  const encoded = compress === undefined || status === 304 ? null : encodeBody(text, compress);
   response.writeHead(status, {
     ...SAFETY,
     ...(own === undefined ? {} : { "content-security-policy": own as string }),
     ...(cache === undefined ? {} : { "Cache-Control": cache as string }),
     ...(referrer === "same-origin" ? { "Referrer-Policy": "same-origin" } : {}),
     "Content-Type": type,
+    ...(encoded === null ? {} : encodedHeaders(encoded)),
   });
-  response.end(isHtml(body) ? htmlString(body) : body);
+  response.end(encoded === null ? text : encoded.bytes);
 }
 
 /**
@@ -309,8 +314,9 @@ export function respond<T extends string>(response: ServerResponse, status: numb
  * response, never shared, never 'unsafe-inline' (Codex board review,
  * finding 9). Everything else keeps the constant script-free policy.
  */
-export function page(response: ServerResponse, status: number, document: Html, nonce?: string, fetches?: boolean): void {
-  if (nonce === undefined) return respond(response, status, "text/html; charset=utf-8", document);
+export function page(response: ServerResponse, status: number, document: Html, nonce?: string, fetches?: boolean, compress?: Compression): void {
+  if (nonce === undefined) return respond(response, status, "text/html; charset=utf-8", document, compress);
+  const encoded = compress === undefined ? null : encodeBody(htmlString(document), compress);
   response.writeHead(status, {
     ...SAFETY,
     "Content-Security-Policy":
@@ -319,8 +325,9 @@ export function page(response: ServerResponse, status: number, document: Html, n
       // poller, the full chrome beat, or the minimal sensitive-page beat).
       `${fetches === true ? "connect-src 'self'; " : ""}form-action 'self'; base-uri 'none'; frame-ancestors 'none'`,
     "Content-Type": "text/html; charset=utf-8",
+    ...(encoded === null ? {} : encodedHeaders(encoded)),
   });
-  response.end(htmlString(document));
+  response.end(encoded === null ? htmlString(document) : encoded.bytes);
 }
 
 /**

@@ -150,7 +150,7 @@ describe("the review switch (c5)", () => {
       const cookie = login.headers.getSetCookie().map(one => one.split(";")[0]!).find(one => one.startsWith("standing-orders_session="))!;
       const page = await (await fetch(`${base}/settings/checks?repo=${encodeURIComponent(REPO)}`, { headers: { cookie } })).text();
       expect(page).toContain('data-review-switch="off"');
-      const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(page)![1]!;
+      const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(page)![1]!;
       const post = (password: string) => fetch(`${base}/settings/checks`, { method: "POST", headers: { cookie, origin: base }, body: new URLSearchParams({ csrf, repo: REPO, act: "review", on: "1", password }), redirect: "manual" });
       expect((await post("wrong")).status).toBe(303);
       expect(store.reviewSwitch(REPO, now())).toMatchObject({ on: false, source: "default" });

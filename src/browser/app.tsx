@@ -9,21 +9,19 @@ import {
   Alert, Artifact, ArtifactContent, Disclosure, MessageContent, FormToken, Passwordless, PostForm } from "./ui/index.js";
 import {
   awaitReceipt, carryDraft, editDraft, emptyDraft, isWorkspace, queuedDraft, readWorkspace, receiveDraft, rejectDraft,
-  restoreDraft, sameConversation, saveDraft, sendMessage, submitDraft, WorkspaceAuthError,
+  parseWorkspaceText, restoreDraft, sameConversation, saveDraft, sendMessage, submitDraft, WorkspaceAuthError,
 } from "./workspace-client.js";
 import type { ChatDraft, DraftScope, DraftStorage } from "./workspace-client.js";
-import { TeamChat } from "./team-chat.js";
 import { LiveReplyBubble, useLiveReply } from "./live-reply.js";
 import { browserCrewFromIndex } from "../browser-crew.js";
 import type { TeamSnapshot } from "../team-contract.js";
 import { GuardedHtml, notifyWorkspaceRendered, regionIsEditing } from "./guarded-html.js";
 import { ActionCards } from "./chat-cards.js";
 import { LineSteer } from "./line-steer.js";
-import { FirstRun } from "./first-run.js";
 import { TaskDetails, ViewHost, type ThreadChat } from "./views/index.js";
-import { threadWhen, whenTitle } from "./views/task-view.js";
+import { threadWhen, whenTitle } from "./views/when.js";
 import { HeadlineBadge, headlineGlyph } from "./views/status-summary.js";
-import { Toaster, Button as ViewButton, cn } from "./components/ui/index.js";
+import { Button as ViewButton, cn } from "./components/ui/index.js";
 import { updateNoticeWords } from "../update-notice.js";
 import { shortAge } from "../when-html.js";
 import { setLiveQuiet, useLiveRoom } from "./live.js";
@@ -37,8 +35,15 @@ import { LeadChat, returnSends } from "./lead-chat.js";
 import { LiveState, NeedsDock, PhoneHeader, publishNeeds, Rail, useNeeds } from "./shell.js";
 import { SearchMenu } from "./search.js";
 import "./workspace.css";
+// Styles of modules a split chunk may share land in the one stylesheet only when the entry imports them itself.
+import "./shell.css";
+import "./search.css";
+import "./lead-chat.css";
 import { keyed, markAgentSeen } from "./mutation-key.js";
 import { documentLeaving, installNavigation, loadDocument, pageHeld, whenStayed } from "./navigate.js";
+import { lazyPartsReady, TeamChat, Toaster } from "./lazy-views.js";
+import { installLazyDiffs } from "./lazy-diff.js";
+import { FirstRun } from "./first-run.js";
 
 export { GuardedHtml, regionIsEditing };
 export { REPLACED_THREAD_DIVIDER, replyTook } from "./lead-chat.js";
@@ -831,6 +836,7 @@ export function WorkspaceApp({ initial }: { initial: BrowserWorkspace }) {
   useEffect(() => installNavigation({
     current: () => shown.current,
     accept: (next, href, replace, how) => acceptWorkspace(next, how, href, replace),
+    ready: lazyPartsReady,
     show: (next, ahead) => flushSync(() => {
       closeAll();
       adopt(next, ahead);
@@ -963,16 +969,20 @@ window.addEventListener("pagereveal", settleFade);
 // The revamp kit's behaviour (composer, keyboard, overlays, switches) for kit markup from React views and from
 // the server pages the workspace places (src/design/KIT.md).
 installKitBehavior();
+// A result's other changed files are read when opened (lazy-diff.ts).
+installLazyDiffs();
 
 const mount = document.getElementById("standing-orders-workspace");
 const data = document.getElementById("standing-orders-workspace-data");
 if (mount && data) {
   try {
-    const initial: unknown = JSON.parse(data.textContent ?? "null");
+    const initial: unknown = parseWorkspaceText(data.textContent ?? "null");
     if (!isWorkspace(initial)) throw new Error("Workspace data is incomplete");
     // A sensitive page holds no live connection, from its first render (the rooms its parts ask for stay closed).
     setLiveQuiet(initial.sensitive);
-    createRoot(mount).render(<WorkspaceApp initial={initial} />);
+    // A split view this page shows (lazy-views.tsx) is drawn in the first render: its chunks were preloaded with the page.
+    const workspace = initial;
+    void lazyPartsReady(workspace).then(() => createRoot(mount).render(<WorkspaceApp initial={workspace} />));
   } catch {
     // The server-rendered fallback remains usable if mounting cannot start.
     mount.setAttribute("data-workspace-unavailable", "true");

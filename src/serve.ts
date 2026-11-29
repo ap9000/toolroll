@@ -214,8 +214,10 @@ import { inPlaceRoute, prefetchRoute } from "./server/in-place.js";
 import { advancedShownFor } from "./advanced.js";
 import { LOCAL_OWNER_ELSEWHERE,asLocalOwner,localModeOn,localOwnerRefusal,localOwnerStandsNow,type LocalPrincipal } from "./local-owner.js";
 import { defaultAgentOf,fillDefaultRouting,fillRoutingOnSignIn } from "./model-choices.js";
-import { chromeScript,DEMO_BANNER,DEMO_BANNER_SHORT,focusDocument,KBD_HELP,pinnedTheme,QUEUE_VIEW,refuse,screen,SENSITIVE_INPUT,shell,sidebarScript,type Chrome,type Screen } from "./server/chrome.js";
+import { authoredSensitive,chromeScript,DEMO_BANNER,DEMO_BANNER_SHORT,focusDocument,KBD_HELP,pinnedTheme,QUEUE_VIEW,refuse,screen,SENSITIVE_INPUT,shell,sidebarScript,type Chrome,type Screen } from "./server/chrome.js";
 import { BODY_CAP,form,loginHref,passwordSetNext,refusalNext,matchTaskPath,page,projectChatHref,redactedPath,redirect,respond,safeReturn,SHUTDOWN_WAIT_MS,taskChatHref,type ServeOptions } from "./server/http.js";
+import { type Compression } from "./server/compress.js";
+import { validatorMatches, weakValidator } from "./server/validators.js";
 import { decisionsFor,LEAD_BY_DEFAULT_FACT,leadBrowserMessages,leadChatVersion,NOT_STARTED_SESSION,TASK_COMPOSER_MODES,teamProposalCardParts,type ChatEnablement,type LiveTurn,type ReplacedThread,type TaskChatFocus } from "./server/render-chat.js";
 import { type ProjectPeek } from "./server/render-pages.js";
 import { localOwnerStepUps,serverErrorPage,ssoStepUps,wrongHostPage } from "./server/render-people.js";
@@ -1011,6 +1013,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
       updateSeen: /(?:^|;\s*)so-update-seen=([0-9A-Za-z.-]{1,60})(?:;|$)/.exec(request.headers.cookie ?? "")?.[1] ?? null,
       actor: who.name,
       csrf: who.via === "cookie" ? who.session.csrf : "",
+      ...(typeof request.headers["accept-encoding"] === "string" ? { acceptEncoding: request.headers["accept-encoding"] } : {}),
       returnTo: safeReturn(url.pathname + url.search),
       // This console's own addresses: a lead reply's links there read as "the task", "the result", "Settings → Lead".
       appOrigins: [consoleOrigin(request.headers.host), publicOrigin?.origin ?? null, options.configDir === undefined ? null : loadConsoleUrl(process.env, options.configDir)],
@@ -1094,15 +1097,16 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
               admissionList(), url.pathname + url.search, localSignIn?.signedIn ?? null])).digest('hex');
             const revision = workspaceRevision.current(), now = clock();
             const prior = workspaceValidators.get(key);
-            if (prior && prior.revision === revision && prior.expiresAt > now.getTime() && request.headers['if-none-match'] === prior.etag) {
+            if (prior && prior.revision === revision && prior.expiresAt > now.getTime() && validatorMatches(request.headers['if-none-match'], prior.etag)) {
               response.setHeader('ETag', prior.etag);
+              response.setHeader('Vary', 'Accept-Encoding');
               return respond(response, 304, 'application/json; charset=utf-8', '');
             }
             const expiresAt = workspaceRevision.expiresAt(now);
             // A clock-bound refresh receives a different validator even when
             // no database row changed (for example an expired worker lease).
             facts.workspaceValidator = { key, revision, expiresAt,
-              etag: '"' + createHash('sha256').update(`${key}:${revision}:${expiresAt}`).digest('hex') + '"' };
+              etag: weakValidator(createHash('sha256').update(`${key}:${revision}:${expiresAt}`).digest('hex')) };
           } else if (facts?.workspaceRead && who.via === 'cookie' && EARLY_PAGES.has(route.id) && facts.freshWork !== true) {
             // Home's and Projects' re-reads: the body this exact session, address and form last received at this
             // revision (its content validator) is still the body while the revision and the clock boundary stand, so
@@ -1115,8 +1119,9 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
               facts.updateSeen ?? null, facts.readPurpose ?? null, facts.appWork === true, facts.advanced ?? null, facts.passwordless ?? null])).digest('hex');
             const revision = workspaceRevision.current(), now = clock();
             const prior = workspaceValidators.get(key);
-            if (prior && prior.revision === revision && prior.expiresAt > now.getTime() && request.headers['if-none-match'] === prior.etag) {
+            if (prior && prior.revision === revision && prior.expiresAt > now.getTime() && validatorMatches(request.headers['if-none-match'], prior.etag)) {
               response.setHeader('ETag', prior.etag);
+              response.setHeader('Vary', 'Accept-Encoding');
               return respond(response, 304, 'application/json; charset=utf-8', '');
             }
             facts.earlyValidator = { key, revision, expiresAt: Math.min(workspaceRevision.expiresAt(now), now.getTime() + EARLY_MAX_AGE_MS) };
@@ -1133,7 +1138,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
             if (chat !== undefined) {
               const revision = older(chat.revision), expiresAt = Math.min(chat.expiresAt, taken.expiresAt);
               facts.workspaceValidator = { key: chat.key, revision, expiresAt,
-                etag: '"' + createHash('sha256').update(`${chat.key}:${revision}:${expiresAt}`).digest('hex') + '"' };
+                etag: weakValidator(createHash('sha256').update(`${chat.key}:${revision}:${expiresAt}`).digest('hex')) };
             }
           }
           timeline.mark("chrome and worker reads");
@@ -1735,11 +1740,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     requestContext.getStore()?.timeline?.mark("handler done; rendering");
     // Sensitivity is the page as authored (cockpit §2, R14): its own explicit word, else a password field it was written
     // with — judged before an identity-provider sign-in replaces that field, so an SSO step-up page stays sensitive.
-    const authored = s.sensitive ?? (
-      s.forceSensitive === true ||
-      SENSITIVE_INPUT.test(htmlString(s.body)) ||
-      (s.workspace?.pageHtml != null && SENSITIVE_INPUT.test(htmlString(s.workspace.pageHtml))) ||
-      (s.chrome?.listPane !== undefined && SENSITIVE_INPUT.test(htmlString(s.chrome.listPane))));
+    const authored = authoredSensitive(s);
     // v100: signed in with the identity provider, a step-up's password field is that sign-in instead.
     const ssoFacts = requestContext.getStore()?.sso;
     if (ssoFacts !== undefined) {
@@ -1756,6 +1757,9 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     // D5: team chat (the central team service) is deprecated; /chat?team=1 still opens this release, but nothing links to it.
     const sensitive = authored || s.forceSensitive === true;
     const requestFacts = requestContext.getStore();
+    // A page answer goes compressed when the browser takes it, its form token masked in it (compress.ts); never a page
+    // with a password field or a one-time secret, which stay as they were.
+    const compression: Compression | undefined = sensitive || requestFacts === undefined ? undefined : { accept: requestFacts.acceptEncoding, csrf: requestFacts.csrf };
     // Easy-start C2: while the browser mutation key is required, every page's one nonce'd script also fills the key.
     const keyFill = requestFacts?.keyFill === true ? KEY_FILL_SCRIPT : "";
     // The settings frame (settings-kit.ts): its breadcrumb, for the shell and the workspace alike.
@@ -1907,20 +1911,20 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
         // result reads none): when what it renders now is exactly what the page holds, it hears 304 and keeps its view
         // (no transfer, no re-render).
         if (status === 200 && validator === undefined && path.pathname !== '/chat') {
-          const etag = '"w' + createHash('sha256').update(body).digest('base64url') + '"';
+          const etag = weakValidator('w' + createHash('sha256').update(body).digest('base64url'));
           response.setHeader('ETag', etag);
           const early = requestFacts.earlyValidator;
           if (early !== undefined) workspaceValidators.set(early.key, { etag, revision: early.revision, expiresAt: early.expiresAt });
-          if (requestFacts.workspaceIfNoneMatch === etag) return respond(response, 304, 'application/json; charset=utf-8', '');
+          if (validatorMatches(requestFacts.workspaceIfNoneMatch, etag)) { response.setHeader('Vary', 'Accept-Encoding'); return respond(response, 304, 'application/json; charset=utf-8', ''); }
         }
-        return respond(response, status, 'application/json; charset=utf-8', body);
+        return respond(response, status, 'application/json; charset=utf-8', body, compression);
       }
       const nonce = randomBytes(16).toString('base64');
       const document = shell(s.title, s.body, { chrome: s.chrome, sensitive });
       // The keys and their list (keymap.ts) work here as on every chromed page; the list sits beside the app React owns.
       // A sensitive page keeps to its own script.
       return page(response, status, browserWorkspaceDocument(document, workspace, nonce,
-        functional + MOBILE_VIEWPORT_SCRIPT + keyFill + (sensitive ? '' : chromeScript()), sensitive ? html`` : KBD_HELP), nonce, true);
+        functional + MOBILE_VIEWPORT_SCRIPT + keyFill + (sensitive ? '' : chromeScript()), sensitive ? html`` : KBD_HELP), nonce, true, compression);
     }
     // A one-time secret on screen (a token, an invite link, a pairing code): the
     // page carries no chrome script, so it leaves the workspace for a
@@ -1957,7 +1961,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     // Pages that ship the chrome layer keep connect-src (v28 granted it for
     // the since-removed watched-session beat), beside pages whose own
     // functional script polls.
-    return page(response, status, document, nonce, s.functional?.fetches === true || chromeLayer || sensitiveChrome !== "");
+    return page(response, status, document, nonce, s.functional?.fetches === true || chromeLayer || sensitiveChrome !== "", compression);
   }
   /** The needs-you count every surface wears, read from this request's own
    * Work counts (one read per request, kept only while the workspace revision

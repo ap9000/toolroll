@@ -44,7 +44,7 @@ describe("the web decision view", () => {
 
   const csrfOf = async (cookie: string): Promise<string> => {
     const html = await (await fetch(url(`/d/${decisionId}`), { headers: { cookie } })).text();
-    const match = /name="csrf" value="([0-9a-f]{64})"/.exec(html);
+    const match = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(html);
     if (match === null) throw new Error("no csrf in the page");
     return match[1] as string;
   };
@@ -484,7 +484,7 @@ describe("the settings card", () => {
     // Before: not set, and the card says so.
     let page = await (await fetch(`${base}/settings/alerts`, { headers: { cookie } })).text();
     expect(page).toContain("not set");
-    const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(page)?.[1] as string;
+    const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(page)?.[1] as string;
 
     // A wrong shape is refused.
     const bad = await fetch(`${base}/settings/telegram-token`, {
@@ -546,7 +546,7 @@ describe("provider keys & auth mode, over HTTP", () => {
   };
   const csrfOf = async (cookie: string): Promise<string> => {
     const page = await (await fetch(`${base}/settings`, { headers: { cookie } })).text();
-    return /name="csrf" value="([0-9a-f]{64})"/.exec(page)?.[1] as string;
+    return /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(page)?.[1] as string;
   };
 
   beforeEach(async () => {
@@ -637,7 +637,7 @@ describe("mutations from browsers that omit Origin", () => {
       });
       const cookie = (login.headers.get("set-cookie") ?? "").split(";")[0] as string;
       const page = await (await fetch(`${base}/t/t-o`, { headers: { cookie } })).text();
-      const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(page)?.[1] as string;
+      const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(page)?.[1] as string;
 
       // iOS Safari's shape: same-origin POST, no Origin header at all.
       const noOrigin = await fetch(`${base}/t/t-o/hold`, {
@@ -851,7 +851,7 @@ describe("the onboarding ceremony over real HTTP, and root-mode placement proofs
   };
   const csrfFrom = async (cookie: string): Promise<string> => {
     const html = await (await fetch(url("/projects"), { headers: { cookie } })).text();
-    return /name="csrf" value="([0-9a-f]{64})"/.exec(html)?.[1] as string;
+    return /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(html)?.[1] as string;
   };
   // Listing asks GitHub, so it is a POST (docs/plans/get-side-effects.md): opening the page alone lists nothing.
   const githubPage = async (cookie: string): Promise<string> => {
@@ -1289,7 +1289,7 @@ describe("the viewer role (v29, L2): reads everything, acts on nothing", () => {
     expect(board.status).toBe(200);
 
     const csrfPage = await (await fetch(url("/t/t-v"), { headers: { cookie } })).text();
-    const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(csrfPage)?.[1] ?? "";
+    const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(csrfPage)?.[1] ?? "";
     for (const [path, extra] of [
       ["/t/t-v/scope", { goal: "sneak a scope in" }],
       ["/t/t-v/steer", { note: "sneak a note in" }],
@@ -1312,7 +1312,7 @@ describe("the viewer role (v29, L2): reads everything, acts on nothing", () => {
     const viewerToken = (globalThis as { __viewerToken?: string }).__viewerToken as string;
     const cookie = await loginAs("vera", viewerToken);
     const csrfPage = await (await fetch(url("/t/t-v"), { headers: { cookie } })).text();
-    const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(csrfPage)?.[1] ?? "";
+    const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(csrfPage)?.[1] ?? "";
     const select = await fetch(url("/projects/select"), {
       method: "POST",
       headers: { cookie },

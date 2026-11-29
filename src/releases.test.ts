@@ -238,7 +238,7 @@ describe("c4 (behaviour): Settings → Updates and the console notice", () => {
     expect(data.update).toEqual({ version: newer, security: true, href: "/settings/system#updates", dismissHref: "/settings/updates/dismiss" });
 
     const page = await (await fetch(`${base}/settings`, { headers: { cookie } })).text();
-    const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(page)?.[1] ?? "";
+    const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(page)?.[1] ?? "";
     // Dismissed for this version: a cookie, and the notice is gone while the version is the same.
     const dismissed = await fetch(`${base}/settings/updates/dismiss`, { method: "POST", headers: { cookie, origin: base }, body: new URLSearchParams({ csrf, version: newer, quiet: "1" }), redirect: "manual" });
     expect(dismissed.status).toBe(204);

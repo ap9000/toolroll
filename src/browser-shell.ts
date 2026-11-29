@@ -9,6 +9,7 @@ import { brotliDecompressSync, gunzipSync } from 'node:zlib';
 import { type BrowserWorkspace } from './browser-workspace.js';
 import { html, jsonScript, replaceMarkup, scriptElement, type Html } from './html.js';
 import { acceptedEncodings, identityAccepted } from './style-asset.js';
+import { LAZY_PARTS, lazyPartsOf, type LazyPart } from './browser-lazy-parts.js';
 
 /** The bundles a build makes (scripts/browser-build.mjs): the workspace, and Live mode's own small one. */
 export type BrowserAssetName = 'workspace.js' | 'workspace.css' | 'terminal.js' | 'terminal.css';
@@ -17,6 +18,8 @@ const TYPES = { js: 'text/javascript; charset=utf-8', css: 'text/css; charset=ut
 /** A build's file for one bundle: its name, the full SHA-256 of its exact bytes, its kind. The name is the proof: a
  * file is served under it only when its bytes (decoded, for a compressed copy) hash to it. */
 const HASHED = /^(workspace|terminal)\.([0-9a-f]{64})\.(js|css)$/;
+/** A chunk of the split workspace (scripts/browser-build.mjs): a view's or shared code, named by its digest the same way. */
+const CHUNK = /^chunk-([a-z0-9-]{1,40})\.([0-9a-f]{64})\.js$/;
 const NOTICES = 'THIRD_PARTY_NOTICES.txt';
 /** Builds whose assets stay readable after an upgrade, this one included, so a tab opened before it still loads. */
 export const RETAINED_BUILDS = 4;
@@ -31,7 +34,9 @@ type Encoding = 'br' | 'gzip';
 /** One bundle of one build: where its file is, the digest its name carries, and the compressed copies beside it.
  * `kept`: a retained build's, whose folder and files must be plain and this user's own at every read. */
 type Entry = { dir: string; file: string; digest: string; type: string; encodings: readonly Encoding[]; kept: boolean };
-type Manifest = { raw: Buffer; entries: Map<BrowserAssetName, Entry> };
+/** `chunks`: the split workspace's chunks by file; `imports`: those the workspace bundle imports at once; `lazy`: each
+ * split view's chunks. A build from before the split has none. */
+type Manifest = { raw: Buffer; entries: Map<BrowserAssetName, Entry>; chunks: Map<string, Entry>; imports: readonly string[]; lazy: ReadonlyMap<LazyPart, readonly string[]> };
 /** The earlier builds one server still serves, by address (retainBrowserAssets). */
 export type RetainedBrowserAssets = ReadonlyMap<string, Entry>;
 
@@ -61,7 +66,7 @@ function readManifest(dir: string, kept: boolean): Manifest | null {
   try {
     const raw = readPlain(join(dir, 'manifest.json'), MAX_MANIFEST_BYTES, kept);
     if (raw === null) return null;
-    const parsed = JSON.parse(raw.toString('utf8')) as { schemaVersion?: unknown; assets?: unknown };
+    const parsed = JSON.parse(raw.toString('utf8')) as { schemaVersion?: unknown; assets?: unknown; chunks?: unknown; imports?: unknown; lazy?: unknown };
     if (parsed.schemaVersion !== 1 || parsed.assets === null || typeof parsed.assets !== 'object') return null;
     const entries = new Map<BrowserAssetName, Entry>();
     for (const name of ASSET_NAMES) {
@@ -73,7 +78,21 @@ function readManifest(dir: string, kept: boolean): Manifest | null {
       const encodings = (['br', 'gzip'] as const).filter(encoding => ({ br, gzip })[encoding] !== null && typeof ({ br, gzip })[encoding] === 'object');
       entries.set(name, { dir, file: file as string, digest: match[2]!, type: TYPES[match[3] as keyof typeof TYPES], encodings, kept });
     }
-    return { raw, entries };
+    const chunks = new Map<string, Entry>();
+    if (parsed.chunks !== null && typeof parsed.chunks === 'object') {
+      for (const [file, one] of Object.entries(parsed.chunks as Record<string, unknown>)) {
+        const match = CHUNK.exec(file);
+        if (match === null || one === null || typeof one !== 'object') continue;
+        const { br, gzip } = one as Record<string, unknown>;
+        const encodings = (['br', 'gzip'] as const).filter(encoding => ({ br, gzip })[encoding] !== null && typeof ({ br, gzip })[encoding] === 'object');
+        chunks.set(file, { dir, file, digest: match[2]!, type: TYPES.js, encodings, kept });
+      }
+    }
+    // Only chunks this manifest lists: a name it doesn't list is nothing to preload.
+    const listed = (value: unknown): string[] => Array.isArray(value) ? value.filter((one): one is string => typeof one === 'string' && chunks.has(one)) : [];
+    const lazy = new Map<LazyPart, readonly string[]>();
+    if (parsed.lazy !== null && typeof parsed.lazy === 'object') for (const part of LAZY_PARTS) lazy.set(part, listed((parsed.lazy as Record<string, unknown>)[part]));
+    return { raw, entries, chunks, imports: listed(parsed.imports), lazy };
   } catch { return null; }
 }
 
@@ -111,7 +130,7 @@ function currentBuild(): Manifest | null {
   for (const dir of [join(here, 'browser'), join(here, '..', 'dist', 'browser')]) {
     const manifest = readManifest(dir, false);
     if (manifest === null || manifest.entries.size !== ASSET_NAMES.length) continue;
-    if (![...manifest.entries.values()].every(entry => proven(entry, 'identity') !== null)) continue;
+    if (![...manifest.entries.values(), ...manifest.chunks.values()].every(entry => proven(entry, 'identity') !== null)) continue;
     try { notices = readFileSync(join(dir, NOTICES)); } catch { continue; }
     current = manifest;
     return current;
@@ -127,6 +146,13 @@ export function browserAssetsAvailable(): boolean {
 export function browserAssetPath(name: BrowserAssetName): string {
   const entry = currentBuild()?.entries.get(name);
   return entry === undefined ? `/assets/${name}` : `/assets/${entry.file}`;
+}
+/** The chunks a page fetches beside the workspace bundle: those it imports at once, and the chunks of the split views the
+ * page shows (browser-lazy-parts.ts), each once. */
+export function browserPreloadPaths(parts: readonly LazyPart[]): string[] {
+  const build = currentBuild();
+  if (build === null) return [];
+  return [...new Set([...build.imports, ...parts.flatMap(part => build.lazy.get(part) ?? [])])].map(file => `/assets/${file}`);
 }
 
 /**
@@ -162,7 +188,7 @@ export function retainBrowserAssets(cacheDir: string): RetainedBrowserAssets {
       const incoming = mkdtempSync(join(cacheDir, '.incoming-'));
       if (privateFolder(incoming) === null) throw new Error('The incoming folder is not private.');
       try {
-        for (const entry of build.entries.values()) {
+        for (const entry of [...build.entries.values(), ...build.chunks.values()]) {
           for (const file of [entry.file, ...entry.encodings.map(encoding => `${entry.file}.${encoding === 'br' ? 'br' : 'gz'}`)]) {
             steady();
             copyFileSync(join(entry.dir, file), join(incoming, file), constants.COPYFILE_EXCL);
@@ -209,7 +235,7 @@ export function retainBrowserAssets(cacheDir: string): RetainedBrowserAssets {
       const kept = privateFolder(join(cacheDir, name)) === null ? null : readManifest(join(cacheDir, name), true);
       // A kept build's folder is named by its manifest's hash: one that no longer matches is not that build.
       if (kept === null || sha256(kept.raw).slice(0, 16) !== name) continue;
-      for (const entry of kept.entries.values()) {
+      for (const entry of [...kept.entries.values(), ...kept.chunks.values()]) {
         const path = `/assets/${entry.file}`;
         if (!retained.has(path)) retained.set(path, entry);
       }
@@ -255,14 +281,14 @@ function sendHashed(request: IncomingMessage, response: ServerResponse, entry: E
 export function serveBrowserAsset(request: IncomingMessage, response: ServerResponse, path: string, retained: RetainedBrowserAssets | null = null): boolean {
   const name = path.startsWith('/assets/') ? path.slice('/assets/'.length) : '';
   const fixed = name === NOTICES || (ASSET_NAMES as readonly string[]).includes(name);
-  if (!fixed && !HASHED.test(name)) return false;
+  if (!fixed && !HASHED.test(name) && !CHUNK.test(name)) return false;
   if (request.method !== 'GET' && request.method !== 'HEAD') {
     response.writeHead(405, { allow: 'GET, HEAD', 'cache-control': 'no-store' }); response.end(); return true;
   }
   const build = currentBuild();
   const refusal = { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'content-security-policy': "default-src 'none'" };
   if (!fixed) {
-    const entry = [...build?.entries.values() ?? []].find(one => one.file === name) ?? retained?.get(path);
+    const entry = [...build?.entries.values() ?? []].find(one => one.file === name) ?? build?.chunks.get(name) ?? retained?.get(path);
     const outcome = entry === undefined ? 'missing' : sendHashed(request, response, entry);
     if (outcome === 'sent') return true;
     if (outcome === 'unacceptable') {
@@ -302,5 +328,9 @@ export function browserWorkspaceDocument(document: Html, workspace: BrowserWorks
   // The workspace reads its live stream with fetch (browser/live-supervisor.ts): this server sends the frames it needs
   // (`hello`, named `tick`). Without the mark the page keeps its EventSource.
   out = replaceMarkup(out, /<body>/, () => html`<body><div id="standing-orders-workspace" data-live-reader="stream">`);
+  // The chunks the bundle imports, and those of a split view this page shows, fetched beside it rather than after it (a
+  // password page takes only what its bundle imports at once, as it would anyway).
+  const preloads = browserPreloadPaths(workspace.sensitive ? [] : lazyPartsOf(workspace));
+  out = replaceMarkup(out, /<\/head>/, () => html`${preloads.map(path => html`<link rel="modulepreload" href="${path}" nonce="${nonce}">`)}</head>`);
   return replaceMarkup(out, /<\/body>/, () => html`</div>${beside}${jsonScript(workspace, { id: "standing-orders-workspace-data", nonce })}${scriptElement(initialize, { nonce })}<script type="module" src="${browserAssetPath('workspace.js')}" nonce="${nonce}"></script></body>`);
 }

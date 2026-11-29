@@ -275,7 +275,7 @@ describe("over HTTP: the stronger variants are what their handlers need", () => 
     base = `http://127.0.0.1:${address.port}`;
     const login = await fetch(`${base}/login`, { method: "POST", body: new URLSearchParams({ name: "alex", token: password }), redirect: "manual" });
     cookie = login.headers.getSetCookie().map(one => one.split(";")[0]!).find(one => one.startsWith("standing-orders_session="))!;
-    csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(await (await fetch(`${base}/settings/passwordless`, { headers: { cookie } })).text())![1]!;
+    csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(await (await fetch(`${base}/settings/passwordless`, { headers: { cookie } })).text())![1]!;
     const on = await fetch(`${base}/settings/passwordless`, { method: "POST", headers: { cookie, origin: base }, body: new URLSearchParams({ csrf, action: "on", password }), redirect: "manual" });
     expect(on.status).toBe(303);
     expect(passwordlessOn(store)).toBe(true);

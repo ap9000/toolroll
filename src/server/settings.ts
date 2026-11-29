@@ -342,7 +342,7 @@ ${connectionHtml(asked, connection, task)}${command === null ? "" : html`<p>On t
     // Only an instance operator changes models (docs/plans/spend-dashboard.md D4); a preset or a switch is previewed
     // here, read-only, and applied by its own password-checked POST.
     const view = modelsView(who.via === "cookie" && store.isInstanceOperator(who.name), who.via === "cookie" ? who.session.csrf : "", now, url.searchParams.get("said"), url.searchParams.get("problem"), url.searchParams);
-    return sendScreen(response, 200, screen("Models", modelsHtml({ ...view, facts: approvalFactsNow() }), { chrome: chromeFor(project, "settings"), functional: { script: modelsScript() } }));
+    return sendScreen(response, 200, screen("Models", modelsHtml({ ...view, facts: approvalFactsNow() }), { chrome: chromeFor(project, "settings"), functional: { script: modelsScript(), app: [{ kind: "model-filter" }] } }));
   }
   async function skillsPage(ctx: HandlerContext): Promise<void> {
     const { url, who, response, project } = ctx;
@@ -825,7 +825,8 @@ ${restoreHtml(chosen, retired, undoableMerges(store, chosen), disabledLessons(st
     const script = group === "hub" ? HUB_ANCHOR_SCRIPT : group === "alerts" && pushScript !== null ? pushScript : null;
     return sendScreen(response, 200, screen(groupTitle(group), settingsGroupPage(group, facts), {
       chrome: chromeFor(project, "settings"),
-      ...(script === null ? {} : { functional: { script, ...(group === "alerts" ? { fetches: true } : {}) } }),
+      // The overview's script has the app's own version (browser/work/settings.ts), so it changes pages in place.
+      ...(script === null ? {} : { functional: { script, ...(group === "alerts" ? { fetches: true } : {}), ...(group === "hub" ? { app: [{ kind: "hub-anchor" as const }] } : {}) } }),
     }));
   }
   // A person says a provider's sign-in works again: its sign-in pause

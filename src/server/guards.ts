@@ -29,6 +29,7 @@ import { refuse } from "./chrome.js";
 import { matchTaskPath } from "./http.js";
 import { PersistentSessions,SESSION_COOKIE,sessionWithinLifetime,type Session,type Who } from "./session.js";
 import { requestFromThisComputer } from "../public-access.js";
+import { csrfMatches } from "./csrf-mask.js";
 /** Shared browser, credential and project guards. Runtime access is lazy to preserve server initialization order. */
 export interface GuardsRuntime {
   store: Store;
@@ -153,7 +154,7 @@ export function createSharedGuards(runtime: GuardsRuntime) {
       if (named !== null && !runtime.allowedHost(named.replace(/^https?:\/\//, "").split("/")[0])) {
         return { status: 403, message: "origin not allowed" };
       }
-      if (body.get("csrf") !== who.session.csrf) {
+      if (!csrfMatches(body.get("csrf"), who.session.csrf)) {
         return { status: 403, message: "stale form — reload and try again" };
       }
       // Easy-start C2: on a protected loopback install the CSRF token is rendered into pages any cookie holder can read,

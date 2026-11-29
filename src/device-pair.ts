@@ -23,6 +23,7 @@ import { KEY_FILL_SCRIPT, type BrowserKeys } from "./server/mutation-key.js";
 import { withFormToken } from "./server/request-context.js";
 import type { Who } from "./server/session.js";
 import type { Store } from "./store.js";
+import { csrfMatches } from "./server/csrf-mask.js";
 
 const PAIR_TTL_MS = 5 * 60_000;
 const MAX_PENDING_PAIRS = 64;
@@ -262,7 +263,7 @@ export function createDevicePairHandlers(options: DevicePairOptions) {
     const raw = await readRawBody(request, MAX_BODY_BYTES);
     if (raw === null) return sendHtml(response, 413, html`<p>Request too large.</p>`);
     const form = new URLSearchParams(raw);
-    if (form.get("csrf") !== who.session.csrf) return sendHtml(response, 403, renderPage(code, who, "Invalid form token. Reload and try again.", false), browserKeys.required());
+    if (!csrfMatches(form.get("csrf"), who.session.csrf)) return sendHtml(response, 403, renderPage(code, who, "Invalid form token. Reload and try again.", false), browserKeys.required());
     const keyErr = browserKeys.check(who, request, form);
     if (keyErr !== null) return sendHtml(response, keyErr.status, renderPage(code, who, keyErr.message, false), browserKeys.required());
 

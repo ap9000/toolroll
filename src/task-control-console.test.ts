@@ -41,7 +41,7 @@ describe("the exact-run control on the console (v52)", () => {
     return (response.headers.get("set-cookie") ?? "").split(";")[0] as string;
   };
   const csrfOf = (html: string): string => {
-    const match = /name="csrf" value="([0-9a-f]{64})"/.exec(html);
+    const match = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(html);
     if (match === null) throw new Error("no csrf on the page");
     return match[1] as string;
   };

@@ -8,7 +8,7 @@ import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, 
 import { Badge, cn } from "../components/ui/index.js";
 import { useLiveRoom } from "../live.js";
 import { useNow } from "../live-task.js";
-import { elapsedWords } from "./agents-view.js";
+import { elapsedWords } from "./elapsed-words.js";
 import { applyWindow as applyWorkWindow, emptyConversation, KButton, KWorkRecords, type Conversation, type ConversationNote, type WindowAnswer } from "../kit/index.js";
 import { Excerpt } from "./result-view.js";
 import { FormToken } from "../ui/post-form.js";

@@ -355,7 +355,7 @@ describe("the join road and the People screen, over HTTP", () => {
 
   const csrfOf = async (cookie: string): Promise<string> => {
     const html = await (await fetch(url("/people"), { headers: { cookie } })).text();
-    const match = /name="csrf" value="([0-9a-f]{64})"/.exec(html);
+    const match = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(html);
     if (match === null) throw new Error("no csrf on the people page");
     return match[1] as string;
   };

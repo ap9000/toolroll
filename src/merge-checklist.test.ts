@@ -231,7 +231,7 @@ describe("one checklist on every surface", () => {
     // The result's own Send back form binds the same note batch and source terms.
     const result = await http(`/t/refuted?tab=result&run=${runs["refuted"]}`);
     expect({ batch: fix.batch, source: fix.source }).toEqual(revisionFormOf(result.body));
-    const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(result.body)![1]!;
+    const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(result.body)![1]!;
     const sent = await http(fix.action!, { method: "POST", body: new URLSearchParams({ csrf, intent: "revise", batch: fix.batch!, source: fix.source!, request: fix.request!, return: "/t/refuted", note: fix.note! }).toString() });
     expect(sent.status).toBe(303);
     // The revision it filed carries the blocker's note as its feedback, exactly as Send back's would.
@@ -331,7 +331,7 @@ describe("accepted work reads as accepted (stranger 17)", () => {
     // The person's own Accept on it (offered on the result, review round 2) records their yes to this exact receipt.
     const page = await http(`/t/machine-done?tab=result&run=${runs["machine-done"]}`);
     expect(page.body).toContain('"action":"/t/machine-done/complete"');
-    const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(page.body)![1]!;
+    const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(page.body)![1]!;
     const posted = await http("/t/machine-done/complete", { method: "POST", body: new URLSearchParams({ csrf, run: String(runs["machine-done"]), receipt: read.receipt!.digest, accept: "1" }).toString() });
     expect(posted.status).toBe(303);
     const confirmed = assignmentOf(store, "machine-done", NOW, { principal: "operator", repos: [REPO] }, ev)!;

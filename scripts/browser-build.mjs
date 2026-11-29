@@ -13,9 +13,8 @@ const outdir = join(root, "dist", "browser");
 // Remove stale bundles produced by an earlier entry point or compiler config.
 await rm(outdir, { recursive: true, force: true });
 await mkdir(outdir, { recursive: true });
-const result = await build({
+const browserOptions = {
   absWorkingDir: root,
-  entryPoints: { workspace: "src/browser/app.tsx", terminal: "src/browser/terminal-app.tsx" },
   outdir,
   bundle: true,
   // A checkout that links the plane's shared dependencies resolves through its own node_modules links, never by
@@ -36,7 +35,67 @@ const result = await build({
   define: { "process.env.NODE_ENV": '"production"' },
   banner: { js: "/*! Third-party notices: /assets/THIRD_PARTY_NOTICES.txt */" },
   logLevel: "info",
-});
+};
+// The workspace splits (src/browser/lazy-views.tsx): the rebuilt views (one chunk), the Flows canvas, a result, the Live grid and
+// team chat are chunks of their own, imported by the page's own module script. Live mode's terminal stays one
+// file of its own.
+const result = await build({ ...browserOptions, entryPoints: { workspace: "src/browser/app.tsx" }, splitting: true, chunkNames: "chunk-[name]-[hash]", write: false });
+const terminalBuild = await build({ ...browserOptions, entryPoints: { terminal: "src/browser/terminal-app.tsx" } });
+
+// Each chunk is named by the full SHA-256 of its exact bytes (`chunk-<view>.<digest>.js`), as the bundles are below:
+// the server serves a file only under the name its bytes prove. A file's bytes name the chunks it imports, so a chunk is
+// named after every chunk it imports has its final name (the import graph has no cycles: esbuild's chunks never import
+// an entry point). The workspace entry keeps its plain name here and is hashed with the other bundles below.
+const LAZY_VIEWS = { "src/browser/views/bundle.ts": "views", "src/browser/views/flow-view.tsx": "flow", "src/browser/views/result-view.tsx": "result", "src/browser/views/agents-live-view.tsx": "agents-live", "src/browser/team-chat.tsx": "team-chat" };
+const chunks = {};
+const lazy = {};
+let workspaceImports = [];
+{
+  const digest = bytes => createHash("sha256").update(bytes).digest("hex");
+  const base = path => path.slice(path.lastIndexOf("/") + 1);
+  const files = new Map(result.outputFiles.map(file => [base(file.path), file]));
+  const meta = new Map(Object.entries(result.metafile.outputs).map(([path, info]) => [base(path), info]));
+  const outputsOf = name => (meta.get(name)?.imports ?? []).filter(one => !one.external).map(one => base(one.path)).filter(one => one.startsWith("chunk-"));
+  const staticOf = name => (meta.get(name)?.imports ?? []).filter(one => !one.external && one.kind === "import-statement").map(one => base(one.path)).filter(one => one.startsWith("chunk-"));
+  const finalName = new Map();
+  const naming = new Set();
+  const rewrite = name => {
+    let text = Buffer.from(files.get(name).contents).toString("utf8");
+    for (const target of outputsOf(name)) text = text.split(`./${target}`).join(`./${nameOf(target)}`);
+    return text;
+  };
+  const nameOf = name => {
+    if (finalName.has(name)) return finalName.get(name);
+    if (naming.has(name)) throw new Error(`browser build: chunk import cycle at ${name}`);
+    naming.add(name);
+    const text = rewrite(name);
+    const view = /^chunk-(.+)-[A-Z0-9]{8}\.js$/.exec(name)?.[1];
+    if (view === undefined || !/^[a-z0-9-]{1,40}$/.test(view)) throw new Error(`browser build: unexpected chunk ${name}`);
+    const bytes = Buffer.from(text);
+    const sha256 = digest(bytes);
+    const file = `chunk-${view === "chunk" ? "shared" : view}.${sha256}.js`;
+    finalName.set(name, file);
+    chunks[file] = { name, bytes, sha256 };
+    return file;
+  };
+  for (const name of files.keys()) {
+    if (name.startsWith("chunk-") && name.endsWith(".css")) throw new Error(`browser build: a split chunk has its own stylesheet (${name}); import its CSS from a module the workspace loads at once`);
+    if (name.startsWith("chunk-") && name.endsWith(".js")) nameOf(name);
+  }
+  // The workspace entry, its chunk names final.
+  await writeFile(join(outdir, "workspace.js"), rewrite("workspace.js"));
+  await writeFile(join(outdir, "workspace.css"), Buffer.from(files.get("workspace.css").contents));
+  // What a page fetches beside the bundle: the chunks the entry imports at once, and each lazy view's chunk with the
+  // chunks it imports at once.
+  const closure = (start, seen = new Set()) => { for (const one of staticOf(start)) if (!seen.has(one)) { seen.add(one); closure(one, seen); } return seen; };
+  workspaceImports = [...closure("workspace.js")].map(one => finalName.get(one)).sort();
+  for (const [name, info] of meta) {
+    const view = info.entryPoint === undefined ? undefined : LAZY_VIEWS[info.entryPoint];
+    if (view === undefined || !name.startsWith("chunk-")) continue;
+    lazy[view] = [name, ...closure(name)].map(one => finalName.get(one)).filter(one => !workspaceImports.includes(one)).sort();
+  }
+  for (const view of Object.values(LAZY_VIEWS)) if (lazy[view] === undefined) throw new Error(`browser build: the ${view} view is not a chunk of its own`);
+}
 
 // The terminal UI (src/tui) is one self-contained Node bundle: Ink, React and yoga-layout (its wasm ships inlined as
 // base64 in yoga-layout's own ESM build) go in, so the package gains no runtime dependency. The CLI loads it only
@@ -103,14 +162,25 @@ const tui = await build({
     await rm(join(outdir, name));
     assets[name] = { file, sha256, bytes: bytes.length, br: { sha256: digest(br), bytes: br.length }, gzip: { sha256: digest(gzip), bytes: gzip.length } };
   }
-  await writeFile(join(outdir, "manifest.json"), `${JSON.stringify({ schemaVersion: 1, assets }, null, 2)}\n`);
+  // The chunks, each pre-compressed the same way; `imports`: what the workspace bundle imports at once (a page preloads
+  // these with it); `lazy`: each split view's chunks (a page that shows it preloads them too).
+  const chunkEntries = {};
+  for (const [file, chunk] of Object.entries(chunks).sort(([a], [b]) => a.localeCompare(b))) {
+    const br = brotliCompressSync(chunk.bytes, { params: { [zlib.BROTLI_PARAM_MODE]: zlib.BROTLI_MODE_TEXT, [zlib.BROTLI_PARAM_QUALITY]: 11, [zlib.BROTLI_PARAM_SIZE_HINT]: chunk.bytes.length } });
+    const gzip = gzipSync(chunk.bytes, { level: 9 });
+    await writeFile(join(outdir, file), chunk.bytes);
+    await writeFile(join(outdir, `${file}.br`), br);
+    await writeFile(join(outdir, `${file}.gz`), gzip);
+    chunkEntries[file] = { sha256: chunk.sha256, bytes: chunk.bytes.length, br: { sha256: digest(br), bytes: br.length }, gzip: { sha256: digest(gzip), bytes: gzip.length } };
+  }
+  await writeFile(join(outdir, "manifest.json"), `${JSON.stringify({ schemaVersion: 1, assets, chunks: chunkEntries, imports: workspaceImports, lazy }, null, 2)}\n`);
 }
 
 // Browser dependencies are bundled, so their package LICENSE files would
 // otherwise be absent from the deployed dist. Include only packages actually
 // present in the bundle, in a stable order without machine-specific paths.
 const packageRoots = new Set();
-for (const input of [...Object.keys(result.metafile.inputs), ...Object.keys(tui.metafile.inputs)]) {
+for (const input of [...Object.keys(result.metafile.inputs), ...Object.keys(terminalBuild.metafile.inputs), ...Object.keys(tui.metafile.inputs)]) {
   const match = input.match(/^(.*node_modules\/(?:@[^/]+\/)?[^/]+)\//);
   if (match) packageRoots.add(match[1]);
 }

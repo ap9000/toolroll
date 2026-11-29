@@ -62,7 +62,7 @@ describe("the review cockpit (Priority 5): a ranked, verified projection of comp
   };
 
   const csrfOf = (html: string): string => {
-    const match = /name="csrf" value="([0-9a-f]{64})"/.exec(html);
+    const match = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(html);
     if (match === null) throw new Error("no csrf on the page");
     return match[1] as string;
   };
@@ -278,6 +278,34 @@ describe("the review cockpit (Priority 5): a ranked, verified projection of comp
       file("package.json"),
     ], true).map(one => one.path);
     expect(ordered).toEqual(["drift.ts", "big.ts", "package.json", "a.ts", "z.ts"]);
+  });
+
+  test("a result draws only its first changed file's lines; each other file is read from its run when opened, inside the run's visibility", async () => {
+    await boot();
+    const cookie = await login();
+    const patch = ["a", "b", "c"].map(name => `diff --git a/${name}.ts b/${name}.ts\n--- a/${name}.ts\n+++ b/${name}.ts\n@@ -1 +1 @@\n-old ${name}\n+new ${name} <i>x</i>\n`).join("");
+    seed("t-many", "three files");
+    const run = build("t-many", store.refFor("built-in", "t-many").id, { verdict: { verdict: "attested" }, patch, stat: ["a.ts", "b.ts", "c.ts"].map(path => ({ path, additions: 1, deletions: 1 })) });
+    seed("t-other", "elsewhere", "/repo/other");
+    const otherRun = build("t-other", store.refFor("built-in", "t-other").id, { verdict: { verdict: "attested" }, patch });
+    const page = await (await fetch(url("/t/t-many?tab=result"), { headers: { cookie, "accept-encoding": "identity" } })).text();
+    expect(page).toContain('data-diff-file="a.ts"');
+    for (const name of ["b.ts", "c.ts"]) {
+      expect(page).not.toContain(`data-diff-file="${name}"`);
+      expect(page).toContain(`data-diff-lazy="/r/${run}?fragment=diff-file&amp;path=${name}"`);
+    }
+    // Opening b.ts reads exactly its lines, with the same pins and escaping as the page draws.
+    const read = await fetch(url(`/r/${run}?fragment=diff-file&path=b.ts`), { headers: { cookie } });
+    expect([read.status, read.headers.get("cache-control")]).toEqual([200, "no-store"]);
+    const lines = await read.text();
+    expect(lines).toContain('data-diff-file="b.ts"');
+    expect(lines).toContain('class="diff-annotate pick-line" data-path="b.ts" data-line="1"');
+    expect(lines).toContain("new b &lt;i&gt;x&lt;/i&gt;");
+    expect(lines).not.toContain("a.ts");
+    // Only a file of that run's patch, and only a run this reader may see.
+    expect((await fetch(url(`/r/${run}?fragment=diff-file&path=../../etc/passwd`), { headers: { cookie } })).status).toBe(404);
+    expect((await fetch(url(`/r/${otherRun}?fragment=diff-file&path=b.ts`), { headers: { cookie } })).status).toBe(404);
+    expect((await fetch(url(`/r/${run}?fragment=diff-file&path=b.ts`), { redirect: "manual" })).status).not.toBe(200);
   });
 
   test("the queue is authenticated, visibility-safe, bounded to done tasks, deep-linkable, and honest when empty or when the link misses", async () => {

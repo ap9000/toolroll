@@ -58,7 +58,7 @@ test("from the gallery to a task waiting for a person, over HTTP; and no refusal
   const cookie = (login.headers.get("set-cookie") ?? "").split(";")[0]!;
   const page = async (path: string) => (await fetch(`${consoleUrl}${path}`, { headers: { cookie } })).text();
   const post = async (path: string, fields: Record<string, string>) => {
-    const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(await page("/flows"))?.[1] ?? /"csrf":"([0-9a-f]{64})"/.exec(await page("/flows?format=workspace"))?.[1];
+    const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(await page("/flows"))?.[1] ?? /"csrf":"((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(await page("/flows?format=workspace"))?.[1];
     if (!csrf) throw new Error("no CSRF token");
     return fetch(`${consoleUrl}${path}`, { method: "POST", headers: { cookie, origin: consoleUrl, accept: "application/json" }, body: new URLSearchParams({ ...fields, csrf }) });
   };
@@ -131,8 +131,8 @@ test("Vercel over HTTP, set up and scoped through the console's routes: only the
   const login = await fetch(`${consoleUrl}/login`, { method: "POST", body: new URLSearchParams({ name: "alex", token: alex.token }), redirect: "manual" });
   const cookie = (login.headers.get("set-cookie") ?? "").split(";")[0]!;
   const post = async (path: string, fields: Record<string, string>) => {
-    const csrf = /"csrf":"([0-9a-f]{64})"/.exec(await (await fetch(`${consoleUrl}/flows?format=workspace`, { headers: { cookie } })).text())?.[1]
-      ?? /name="csrf" value="([0-9a-f]{64})"/.exec(await (await fetch(`${consoleUrl}/flows`, { headers: { cookie } })).text())?.[1];
+    const csrf = /"csrf":"((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(await (await fetch(`${consoleUrl}/flows?format=workspace`, { headers: { cookie } })).text())?.[1]
+      ?? /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(await (await fetch(`${consoleUrl}/flows`, { headers: { cookie } })).text())?.[1];
     return fetch(`${consoleUrl}${path}`, { method: "POST", headers: { cookie, origin: consoleUrl, accept: "application/json" }, body: new URLSearchParams({ ...fields, csrf: csrf! }) });
   };
   const at = (verb: string) => `/flows/${used.flow}/triggers/${trigger.id}/${verb}`;

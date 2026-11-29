@@ -10,7 +10,6 @@ import { KButton, KChip, KIcon, KInput } from "./kit/index.js";
 import { isPhone } from "./kit/behavior.js";
 import type { ChipTone } from "../design/kit.js";
 import { OPEN_SEARCH_EVENT, ShellOverlay } from "./shell.js";
-import "./search.css";
 
 export type SearchEntry = { kind: "task" | "project" | "chat" | "setting" | "page" | "action"; title: string; sub: string; href: string; chip?: { word: string; tone: ChipTone } | null; also?: string; legacy?: boolean; needs?: boolean };
 

@@ -268,7 +268,7 @@ test("the Spend page, its CSV and budgets are an instance operator's; the task p
     expect((await fetch(`${base}/settings/spend`, { headers: { cookie }, redirect: "manual" })).headers.get("location")).toBe("/spend");
     const settings = await (await fetch(`${base}/spend?edit=${encodeURIComponent(`project:${REPO}`)}`, { headers: { cookie } })).text();
     expect(settings).toContain('action="/spend/budget"');
-    const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(settings)![1]!;
+    const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(settings)![1]!;
     const post = (fields: Record<string, string>) => fetch(`${base}/spend/budget`, { method: "POST", headers: { cookie, origin: base }, body: new URLSearchParams({ csrf, ...fields }), redirect: "manual" });
     expect((await post({ target: `project:${REPO}`, usd: "2", stop: "1", action: "save", password: "wrong" })).headers.get("location")).toContain("problem=");
     expect(store.budgets()).toEqual([]);

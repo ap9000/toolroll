@@ -43,7 +43,7 @@ export function telegramSettingsHtml(
     // The code shows once, on this page only: selectable text, never in a link or an address.
     pair = settingsSection({ id: "telegram-pair", title: "2. Pair your phone", state: " · Code ready",
       lead: "Send this to the bot in a private Telegram chat within 10 minutes:",
-      body: joinHtml([codeLine(`/pair ${options.code}`), note("The code works once. That chat then answers as you, so treat it like your sign-in.")]) });
+      body: joinHtml([html`<div data-one-time-secret>${codeLine(`/pair ${options.code}`)}</div>`, note("The code works once. That chat then answers as you, so treat it like your sign-in.")]) });
     check = settingsSection({ id: "telegram-check", title: "3. Check it works",
       lead: "Once you've sent it, this page says your phone is paired.",
       body: acts(btn("Check connection", { sm: true, href: "/settings/telegram" })) });

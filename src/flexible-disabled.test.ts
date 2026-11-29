@@ -197,7 +197,7 @@ describe("off by default", () => {
       expect(html).not.toContain('id="flexible"');
       expect(html).not.toContain("How work starts");
       expect(html).not.toContain("/settings/project/flexible");
-      const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(html)![1]!;
+      const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(html)![1]!;
       const digest = plant();
       const post = (fields: Record<string, string>) => fetch(`${base}/settings/project/flexible`, { method: "POST", headers: { cookie, origin: base }, body: new URLSearchParams({ csrf, repo, ...fields }), redirect: "manual" });
       const said = (answer: Response) => decodeURIComponent(answer.headers.get("location") ?? "").replace(/\+/g, " ");

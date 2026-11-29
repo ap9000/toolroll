@@ -121,7 +121,7 @@ describe("Settings → Project → How work starts", () => {
     .headers.getSetCookie().map(one => one.split(";")[0]!).find(one => one.startsWith("standing-orders_session="))!;
   const page = async (cookie: string) => (await fetch(`${base}/settings/project?repo=${encodeURIComponent(repo)}`, { headers: { cookie } })).text();
   const post = async (cookie: string, fields: Record<string, string>) => {
-    const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(await page(cookie))![1]!;
+    const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(await page(cookie))![1]!;
     const answer = await fetch(`${base}/settings/project/flexible`, { method: "POST", headers: { cookie, origin: base }, body: new URLSearchParams({ csrf, repo, ...fields }), redirect: "manual" });
     return { status: answer.status, said: decodeURIComponent(answer.headers.get("location") ?? "") };
   };

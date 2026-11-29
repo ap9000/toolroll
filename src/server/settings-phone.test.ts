@@ -12,7 +12,7 @@ import type { PhoneAccess } from "../companion/access.js";
 import { htmlString } from "../html.js";
 import { addApprover } from "../scope.js";
 import { openStore, type Store } from "../store.js";
-import type { Screen } from "./chrome.js";
+import { authoredSensitive, SENSITIVE_INPUT, type Screen } from "./chrome.js";
 import type { HandlerContext } from "./handler-context.js";
 import type { DirectPathState, HostedPathState, PairingView, PhoneRow } from "./phone-engine-api.js";
 import { requestContext } from "./request-context.js";
@@ -263,7 +263,7 @@ describe("pairing", () => {
     expect(shown.status).toBe(200);
     expect(shown.screen?.forceSensitive).toBe(true);
     expect(shown.screen?.functional).toEqual({ script: PHONE_PAIRING_SCRIPT, fetches: true });
-    expect(shown.body).toContain('id="phone-pairing" class="k-phone-pairing" data-pairing="pair_aaaaaaaaaaaaaaaa" data-left-ms="300000"');
+    expect(shown.body).toContain('id="phone-pairing" class="k-phone-pairing" data-one-time-secret data-pairing="pair_aaaaaaaaaaaaaaaa" data-left-ms="300000"');
     expect(visible(shown.body, "scan")).toBe(true);
     expect(shown.body).toContain('data-view="code" hidden');
     expect(shown.body).toContain('<figure class="k-phone-qr"><svg');
@@ -304,6 +304,17 @@ describe("pairing", () => {
     // A phone named only "iPhone" isn't quoted.
     engine.views.set("pair_aaaaaaaaaaaaaaaa", { ...engine.views.get("pair_aaaaaaaaaaaaaaaa")!, deviceName: "iPhone" });
     expect((await call("settings.phone", "/settings/phone")).body).toContain("Your iPhone should be showing this code:");
+  });
+
+  test("a page showing the confirmation code is sensitive (never compressed beside reflected input), on a reload too, for an approver who isn't the operator and has no phone yet", async () => {
+    const call = handlers();
+    await call("settings.phone-pair", "/settings/phone/pair", { as: "kim", form: { password: kimPassword } });
+    engine.views.set("pair_aaaaaaaaaaaaaaaa", { pairSessionId: "pair_aaaaaaaaaaaaaaaa", status: "awaiting_confirm", expiresAtMs: NOW.getTime() + 120_000, confirmCode: "HFX-2B0", deviceName: null, deviceId: null, error: null });
+    const reload = await call("settings.phone", "/settings/phone?echo=HFX", { as: "kim" });
+    expect(reload.body).toContain("HFX-2B0");
+    // No password field: before this page was marked, it was compressed (a stable code next to the reflected address).
+    expect(SENSITIVE_INPUT.test(reload.body)).toBe(false);
+    expect(authoredSensitive(reload.screen!)).toBe(true);
   });
 
   test("waiting and finishing views reload on their own without JavaScript; the code view doesn't", async () => {

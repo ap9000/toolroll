@@ -57,7 +57,7 @@ import { requestContext } from "./request-context.js";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { type ServerResponse } from "node:http";
-import { attributes, html, joinHtml, postForm, scriptElement, styleElement, type Html } from "../html.js";
+import { attributes, html, htmlString, joinHtml, postForm, scriptElement, styleElement, type Html } from "../html.js";
 import { page,refusedInPlace,respond } from "./http.js";
 import { type ProjectPeek } from "./render-pages.js";
 import { type Who } from "./session.js";
@@ -549,6 +549,24 @@ export function screen(
  * cannot judge.
  */
 export const SENSITIVE_INPUT = /<input\b[^>]*[\s"']type\s*=\s*["']?password/i;
+/** The mark on markup that shows a one-time value (a pairing or confirmation code, a pairing QR): `data-one-time-secret`
+ * on the element that holds it. A page carrying it is sensitive (authoredSensitive): never compressed, no live rooms. */
+export const ONE_TIME_SECRET = /\sdata-one-time-secret(?=[\s>=])/;
+/**
+ * Whether a page is sensitive as authored (cockpit §2, R14): a one-time value on it, else its own explicit word, else a
+ * password field it was written with. serve.ts sendScreen reads this one decision: a sensitive page keeps to its one script, holds no live
+ * connection, and is never compressed.
+ */
+export function authoredSensitive(s: Pick<Screen, "body" | "sensitive" | "forceSensitive" | "workspace" | "chrome">): boolean {
+  // A one-time value on screen (a pairing or confirmation code, a QR to scan) makes the page sensitive whatever it says
+  // of itself: every renderer of one marks it (ONE_TIME_SECRET), so a reload or a redisplay can't forget to.
+  if (ONE_TIME_SECRET.test(htmlString(s.body)) || (s.workspace?.pageHtml != null && ONE_TIME_SECRET.test(htmlString(s.workspace.pageHtml)))) return true;
+  return s.sensitive ?? (
+    s.forceSensitive === true ||
+    SENSITIVE_INPUT.test(htmlString(s.body)) ||
+    (s.workspace?.pageHtml != null && SENSITIVE_INPUT.test(htmlString(s.workspace.pageHtml))) ||
+    (s.chrome?.listPane !== undefined && SENSITIVE_INPUT.test(htmlString(s.chrome.listPane))));
+}
 
 /** The design contract every page carries (impeccable direction, 2026-09-27). */
 export const DESIGN_CONTRACT = html`<!-- THESIS: a control plane that stays quiet until a person is needed; it refuses the dashboard default of coloured status everywhere and an accent on every button.

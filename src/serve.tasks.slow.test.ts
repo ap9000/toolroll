@@ -640,7 +640,7 @@ describe("the portfolio and the scope bar (portfolio arc, slice 1a)", () => {
     expect(page).not.toContain('name="confirm"');
     expect(page).not.toContain('value="drop"');
 
-    const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(page)?.[1];
+    const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(page)?.[1];
     if (csrf === undefined) throw new Error("no csrf on the task page");
     const posted = await fetch(url(`/d/${decisionId}/answer`), {
       method: "POST",
@@ -729,7 +729,7 @@ describe("the queue (portfolio arc, slice 1b): move-to-front resolved server-sid
   };
 
   const csrf = (html: string): string => {
-    const match = /name="csrf" value="([0-9a-f]+)"/.exec(html);
+    const match = /name="csrf" value="(m?[0-9a-f]+)"/.exec(html);
     if (match === null) throw new Error("no csrf token on the page");
     return match[1] as string;
   };
@@ -1025,7 +1025,7 @@ describe("the task detail (portfolio arc, slice 1c): the attempt panel, the rail
     expect(queue).toContain('data-task="t-dependent"');
     expect(queue).toContain('data-dispatch-status="terminal-dependency"');
 
-    const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(task)?.[1];
+    const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(task)?.[1];
     if (csrf === undefined) throw new Error("no csrf on task");
     const replaced = await fetch(url("/t/t-dependent/repair-dependency"), {
       method: "POST",
@@ -1041,7 +1041,7 @@ describe("the task detail (portfolio arc, slice 1c): the attempt panel, the rail
 
     expect(store.cancelTask("t-replacement", T0, "also obsolete")).toMatchObject({ ok: true });
     const afterReplace = await (await fetch(url("/t/t-dependent"), { headers: { cookie } })).text();
-    const csrfAgain = /name="csrf" value="([0-9a-f]{64})"/.exec(afterReplace)?.[1];
+    const csrfAgain = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(afterReplace)?.[1];
     if (csrfAgain === undefined) throw new Error("no csrf after replacement");
     const unlinked = await fetch(url("/t/t-dependent/repair-dependency"), {
       method: "POST",
@@ -1062,7 +1062,7 @@ describe("the task detail (portfolio arc, slice 1c): the attempt panel, the rail
     const cookie = await login();
     const task = await (await fetch(url("/t/t-after"), { headers: { cookie } })).text();
     expect(task).toContain('name="operation" value="retry"');
-    const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(task)?.[1];
+    const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(task)?.[1];
     if (csrf === undefined) throw new Error("no csrf on task");
 
     const retried = await fetch(url("/t/t-after/repair-dependency"), {
@@ -1826,7 +1826,7 @@ describe("the task detail (portfolio arc, slice 1c): the attempt panel, the rail
 
     // Retry with the suggestion as the page filled it in, unchanged: it reaches the next attempt as steering, and none of
     // it is ever quoted as the person's words (one-workspace S5).
-    const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(html)?.[1] ?? "";
+    const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(html)?.[1] ?? "";
     const retry = (fields: Record<string, string>) => fetch(url("/t/t-broke/requeue"), { method: "POST", headers: { cookie, "content-type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams({ csrf, ...fields }), redirect: "manual" });
     // The build and plan the page showed are proved at the press for a full session too: stale ones refuse, unchanged.
@@ -1915,7 +1915,7 @@ describe("the task detail (portfolio arc, slice 1c): the attempt panel, the rail
     const cookie = await login();
     const html = await (await fetch(url("/t/t-silent"), { headers: { cookie } })).text();
     expect((workspaceOf(html).view as import("./browser-workspace.js").BrowserTaskView).failure?.line).toBe("No reason was recorded for this attempt.");
-    const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(html)?.[1] ?? "";
+    const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(html)?.[1] ?? "";
     const retried = await fetch(url("/t/t-silent/requeue"), { method: "POST", headers: { cookie, "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ csrf }), redirect: "manual" });
     expect(retried.status).toBe(303);
     expect(store.getTask("t-silent")?.state).toBe("queued");
@@ -1940,7 +1940,7 @@ describe("the phase route on the console (v47): one projection on the task page,
     return (response.headers.get("set-cookie") ?? "").split(";")[0] as string;
   };
   const csrfOf = (html: string): string => {
-    const match = /name="csrf" value="([0-9a-f]{64})"/.exec(html);
+    const match = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(html);
     if (match === null) throw new Error("no csrf on the page");
     return match[1] as string;
   };

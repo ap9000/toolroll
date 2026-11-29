@@ -76,7 +76,7 @@ describe('the server', () => {
     expect(answer.status).toBe(303);
     const cookie = (answer.headers['set-cookie'] as string[]).map(one => one.split(';')[0]!).find(one => one.startsWith('standing-orders_session='))!;
     const page = await send('/tasks/new', 'GET', { cookie });
-    return { cookie, csrf: /name="csrf" value="([0-9a-f]{64})"/.exec(page.body)![1]! };
+    return { cookie, csrf: /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(page.body)![1]! };
   }
 
   test('starts with every factory registration, and every row reaches its own handler', async () => {

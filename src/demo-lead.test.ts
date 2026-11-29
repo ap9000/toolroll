@@ -75,7 +75,7 @@ describe("the scripted demo lead", () => {
     return (answer.headers.get("set-cookie") ?? "").split(";")[0]!;
   };
   const page = async (cookie: string, path = "/chat"): Promise<string> => (await fetch(`${base}${path}`, { headers: { cookie } })).text();
-  const csrfIn = (html: string): string => /name="csrf" value="([0-9a-f]{64})"/.exec(html)![1]!;
+  const csrfIn = (html: string): string => /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(html)![1]!;
   const post = async (cookie: string, path: string, fields: Record<string, string>): Promise<Response> =>
     fetch(`${base}${path}`, { method: "POST", headers: { cookie, "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams(fields), redirect: "manual" });
   const lastId = (html: string): string => [...html.matchAll(/action="\/chat\/demo\/([0-9]+)\/approve"/g)].at(-1)![1]!;

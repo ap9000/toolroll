@@ -1572,12 +1572,42 @@ export function parseReviewDiff(text: string): ReviewDiff {
   return { files, linesTruncated };
 }
 
+/** The address one changed file's lines are read from when it is opened (the run page's `diff-file` fragment). */
+export const diffFileHref = (runId: number, path: string): string => `/r/${Math.trunc(runId)}?fragment=diff-file&path=${encodeURIComponent(path)}`;
+
+/** One changed file's lines: its rename note and its hunks, each line naming its file and line (and, where the result
+ * takes notes, the pin that comments on it). The page draws the first file this way; each other file draws it when
+ * opened, from the same patch (reviewDiffHtml `lazy`, the run page's `diff-file` fragment). */
+export function diffFileBodyHtml(one: ReviewDiffFile, commentable: boolean, fileAnchor: string | undefined): Html {
+  const annotateIcon = strokeIcon(html`<path d="M21 15a2 2 0 0 1-2 2H8l-5 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M8 10h8"/>`);
+  // Each change is a link target of its own (#<file anchor>-L<first new line>): a result names the exact lines.
+  const hunks = one.hunks.map(hunk => {
+    const first = hunk.lines.find(line => line.newLine !== null && line.kind !== "meta")?.newLine ?? null;
+    return html`<section class="diff-hunk"${fileAnchor === undefined || first === null ? "" : html` id="${fileAnchor}-L${first}"`}><div class="diff-hunk-head">${hunk.header}</div><div class="diff-lines">${hunk.lines.map(line => {
+      const lineNumber = line.newLine ?? line.oldLine;
+      const side = line.newLine === null && line.oldLine !== null ? "old" : "new";
+      const annotate = !commentable || lineNumber === null || line.kind === "meta"
+        ? html`<span class="diff-annotate-space"></span>`
+        : html`<button type="button" class="diff-annotate pick-line" data-path="${one.path}" data-line="${lineNumber}" data-side="${side}" aria-label="Annotate ${one.path}, ${side} line ${lineNumber}" title="Annotate this line">${annotateIcon}</button>`;
+      const marker = line.kind === "addition" ? "+" : line.kind === "deletion" ? "−" : line.kind === "context" ? " " : "·";
+      // Each real line names its file and line, so a comment (or a test) can find the exact row.
+      const named = lineNumber === null || line.kind === "meta" ? "" : html` data-diff-file="${one.path}" data-diff-line="${lineNumber}"`;
+      return html`<div class="diff-line diff-${line.kind}"${named}>${annotate}<span class="diff-gutter">${line.oldLine ?? ""}</span><span class="diff-gutter">${line.newLine ?? ""}</span><code><b aria-hidden="true">${marker}</b>${line.text}</code></div>`;
+    })}</div></section>`;
+  });
+  return html`${one.oldPath !== null && one.oldPath !== "/dev/null" && one.oldPath !== one.path ? html`<p class="diff-rename meta">from ${one.oldPath}</p>` : ""}${hunks}`;
+}
+
+/** `lazy`: the result's own page or tab: only the first file's lines come with it; every other file is its name and
+ * counts until it is opened, and then its lines are read from the run (diffFileHref), so a long change no longer makes
+ * the page megabytes long. Without it (the run page) every file comes whole. */
 export function reviewDiffHtml(
   patch: { text: string; truncated: boolean; artifactId: number },
   stat: TerminalDiffView["stat"],
   runId: number,
   commentable: boolean,
   anchors: ReadonlyMap<string, string> = new Map(),
+  lazy = false,
 ): Html {
   const parsed = parseReviewDiff(patch.text);
   const structured = parsed.files.some(file => file.hunks.length > 0);
@@ -1585,7 +1615,6 @@ export function reviewDiffHtml(
     return html`<details><summary>The patch${patch.truncated ? " (TRUNCATED — the raw record says how much was cut)" : ""}</summary><pre class="mono" style="overflow-x:auto">${patch.text}</pre></details>${storedDownloadLink(runId, patch.artifactId, "diff", patch.truncated)}`;
   }
   const stats = stat !== null && !("problem" in stat) ? new Map(stat.files.map(one => [one.path, one] as const)) : new Map();
-  const annotateIcon = strokeIcon(html`<path d="M21 15a2 2 0 0 1-2 2H8l-5 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M8 10h8"/>`);
   const files = parsed.files.map((one, fileIndex) => {
     const counts = stats.get(one.path);
     const countWords = counts === undefined
@@ -1593,25 +1622,14 @@ export function reviewDiffHtml(
       : counts.additions === null || counts.deletions === null
         ? html`<span class="diff-file-counts">binary</span>`
         : html`<span class="diff-file-counts"><b>+${counts.additions}</b><i>−${counts.deletions}</i></span>`;
-    const fileAnchor = anchors.get(one.path);
-    // Each change is a link target of its own (#<file anchor>-L<first new line>): a result names the exact lines.
-    const hunks = one.hunks.map(hunk => {
-      const first = hunk.lines.find(line => line.newLine !== null && line.kind !== "meta")?.newLine ?? null;
-      return html`<section class="diff-hunk"${fileAnchor === undefined || first === null ? "" : html` id="${fileAnchor}-L${first}"`}><div class="diff-hunk-head">${hunk.header}</div><div class="diff-lines">${hunk.lines.map(line => {
-        const lineNumber = line.newLine ?? line.oldLine;
-        const side = line.newLine === null && line.oldLine !== null ? "old" : "new";
-        const annotate = !commentable || lineNumber === null || line.kind === "meta"
-          ? html`<span class="diff-annotate-space"></span>`
-          : html`<button type="button" class="diff-annotate pick-line" data-path="${one.path}" data-line="${lineNumber}" data-side="${side}" aria-label="Annotate ${one.path}, ${side} line ${lineNumber}" title="Annotate this line">${annotateIcon}</button>`;
-        const marker = line.kind === "addition" ? "+" : line.kind === "deletion" ? "−" : line.kind === "context" ? " " : "·";
-        // Each real line names its file and line, so a comment (or a test) can find the exact row.
-        const named = lineNumber === null || line.kind === "meta" ? "" : html` data-diff-file="${one.path}" data-diff-line="${lineNumber}"`;
-        return html`<div class="diff-line diff-${line.kind}"${named}>${annotate}<span class="diff-gutter">${line.oldLine ?? ""}</span><span class="diff-gutter">${line.newLine ?? ""}</span><code><b aria-hidden="true">${marker}</b>${line.text}</code></div>`;
-      })}</div></section>`;
-    });
     const anchor = anchors.get(one.path);
-    return html`<details class="diff-file"${fileIndex === 0 ? " open" : ""}${anchor === undefined ? "" : html` id="${anchor}"`}><summary><span class="diff-file-name">${one.path}</span>${countWords}</summary>${
-      one.oldPath !== null && one.oldPath !== "/dev/null" && one.oldPath !== one.path ? html`<p class="diff-rename meta">from ${one.oldPath}</p>` : ""}${hunks}</details>`;
+    const summary = html`<summary><span class="diff-file-name">${one.path}</span>${countWords}</summary>`;
+    if (lazy && fileIndex > 0 && one.hunks.length > 0) {
+      const href = diffFileHref(runId, one.path);
+      // Read when opened (browser/lazy-diff.ts, and result-review.ts for the page script); without scripts, the link.
+      return html`<details class="diff-file" data-diff-lazy="${href}"${anchor === undefined ? "" : html` id="${anchor}"`}>${summary}<div data-diff-body><p class="meta diff-lazy"><a href="${href}" data-full-load>Show this file's changes</a></p></div></details>`;
+    }
+    return html`<details class="diff-file"${fileIndex === 0 ? " open" : ""}${anchor === undefined ? "" : html` id="${anchor}"`}>${summary}${diffFileBodyHtml(one, commentable, anchor)}</details>`;
   });
   return html`<div class="diff-review" data-review-diff>${
     commentable
@@ -2271,7 +2289,7 @@ export function resultPanelParts(detail: ResultDetail, o: ResultPanelOptions): {
     if (patch === null) changeParts.push(html`<p class="meta">The final diff was not captured for this build.</p>`);
     else if (!patchOk) changeParts.push(html`<p class="problem">Diff unavailable: ${patch.problem}.</p>`);
     else if (patch.text.trim() === "") changeParts.push(html`<p class="meta">Empty diff — captured successfully, nothing changed.</p>`);
-    else changeParts.push(reviewDiffHtml(patch, stat, runId, detail.canAnnotate, detail.fileAnchors));
+    else changeParts.push(reviewDiffHtml(patch, stat, runId, detail.canAnnotate, detail.fileAnchors, true));
   }
 
   // ---- checks --------------------------------------------------------------

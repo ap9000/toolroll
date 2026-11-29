@@ -58,7 +58,7 @@
      and a long press never selects a control's label. Text stays selectable. */
   html { -webkit-tap-highlight-color: transparent; }
   a, button, summary, [role=button], [role=tab] { touch-action: manipulation; }
-  button, [role=button], [role=tab], .task-context-chip, .verdict-chip { -webkit-user-select: none; user-select: none; }
+  button, [role=button], [role=tab], .task-context-chip { -webkit-user-select: none; user-select: none; }
   ::selection { background: var(--so-selection); color: var(--so-ink); }
   ::placeholder { color: var(--muted-foreground); }
   body {
@@ -188,8 +188,6 @@
   .chip-live .chip-dot { background: var(--so-info); }
   .chip-done { background: var(--so-success-soft); }
   .chip-done .chip-dot { background: var(--so-success); }
-  .chip-failed { background: var(--so-danger-soft); }
-  .chip-failed .chip-dot { background: var(--so-danger); }
   /* The frame (components/ui/frame.tsx, after ReUI's Frame): a raised well with a hairline, its heading on the
      well's fill, and paper panels whose corners sit concentric inside it. No shadow on a panel. */
   .frame { display: flex; flex-direction: column; gap: .25rem; padding: .25rem; border: 1px solid var(--so-line); border-radius: var(--so-radius-card); background: var(--so-raised); }
@@ -259,9 +257,6 @@
   }
   @media (hover: hover) and (pointer: fine) { button.danger:hover, .approve-form button[type=submit].danger:hover { background: var(--destructive-soft); } }
   /* Removing a credential takes a second, deliberate tap. */
-  details.confirm-remove { display: inline-block; margin: 0 0 0 .5rem; vertical-align: top; }
-  details.confirm-remove > summary { cursor: pointer; color: var(--destructive); font-size: .8125rem; min-height: 2.5rem; display: inline-flex; align-items: center; }
-  details.confirm-remove[open] { display: block; margin: .75rem 0 0; }
   .project-card .project-name:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; border-radius: .375rem; }
 
   label { display: block; font-size: 0.8125rem; font-weight: 500; margin: .75rem 0 0; color: var(--foreground); }
@@ -1045,7 +1040,6 @@
   .task-control[data-task-control="stopping"] { border-color: color-mix(in srgb, var(--destructive) 45%, var(--glass-border)); }
   .task-control[data-task-control="stopping"] .live-dot { background: var(--destructive); }
   .task-control[data-task-control="paused"] .eyebrow { color: var(--destructive); }
-  .resume-ceremony .row { margin: .3rem 0; }
   @media (max-width: 480px) { .task-control { align-items: stretch; } .task-control-form, .task-control-button { width: 100%; } .task-control-form .task-control-button { width: 100%; } }
   .proof-review-actions { display: flex; align-items: center; flex-wrap: wrap; gap: .55rem; margin: .65rem 0; }
   .proof-review-actions > .button-link { flex: none; }
@@ -1095,11 +1089,8 @@
   .dependency-repair-actions select { width: auto; max-width: 16rem; min-height: 2rem; margin: 0; font-size: .75rem; }
   .dependency-repair-actions button { min-height: 2rem; padding: .3rem .65rem; font-size: .75rem; }
   .approve-form { margin: .75rem 0; }
-  .approve-form .ceremony-head { display: flex; align-items: baseline; justify-content: space-between; gap: .75rem; margin: 0 0 .5rem; }
-  .approve-form .ceremony-head a { font-size: .8125rem; color: var(--muted-foreground); white-space: nowrap; }
   .approve-form .recap { margin: .125rem 0 .5rem; }
   .approval-card { padding: 1.2rem 1.3rem; border-radius: calc(var(--radius) + 3px); }
-  .approval-card .ceremony-head { align-items: flex-start; padding-bottom: .85rem; border-bottom: 1px solid var(--glass-border); }
   .approval-label { display: block; margin: .9rem 0 .2rem; color: var(--muted-foreground); font: 500 12px/1.4 var(--font-sans); }
   .approval-label::first-letter, .planner-plan .eyebrow::first-letter { text-transform: uppercase; }
   .planner-plan .eyebrow { font: 500 12px/1.4 var(--font-sans); letter-spacing: 0; text-transform: none; }
@@ -1956,13 +1947,6 @@
 
   /* The attended control room: one cross-workspace pulse, then a dense
      master rail. */
-  .control-room-head {
-    display: flex; align-items: flex-start; justify-content: space-between;
-    gap: 1rem; margin-bottom: 1.1rem;
-  }
-  .control-room-head h1 { font-size: 1.375rem; margin-top: .08rem; }
-  .control-room-head .actions { display: flex; gap: .45rem; flex-wrap: wrap; justify-content: flex-end; }
-  .control-room-head .actions a { text-decoration: none; }
   .workspace-pulse { margin: .4rem 0 1.5rem; display: grid; grid-template-columns: repeat(auto-fill, minmax(19rem, 1fr)); gap: .625rem; }
   /* The workspace card: name and status word, four counts, the same counts
      as a bar, and the one tap to its board. Neutral border always; the
@@ -2469,45 +2453,14 @@
   .workspace-head form { margin: 0 0 0 auto; }
   .workspace-head form button { min-height: 2rem; padding: 0 .625rem; font-size: .75rem; width: auto; }
   .workspace-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .375rem; margin-top: .625rem; }
-  .workspace-stats .pulse-stat {
-    color: var(--muted-foreground); font-size: .6875rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-    background: var(--muted); border-radius: calc(var(--radius) - 4px); padding: .375rem .5rem; text-align: center;
-  }
-  .workspace-stats .pulse-stat b { display: block; color: var(--foreground); font-weight: 600; font-family: var(--font-mono); font-size: 1.125rem; line-height: 1.2; font-variant-numeric: tabular-nums; }
-  .workspace-stats .pulse-stat.hot b { color: var(--brand); }
   .workspace-bar { display: flex; gap: 2px; height: .375rem; margin-top: .625rem; border-radius: var(--so-radius-full); overflow: hidden; background: var(--muted); }
   .workspace-bar .seg { flex: 1 1 0; }
   .workspace-bar .seg.attention { background: var(--brand); }
   .workspace-bar .seg.building { background: var(--running); }
   .workspace-bar .seg.waiting { background: var(--muted-foreground); }
   .workspace-bar .seg.queued { background: color-mix(in srgb, var(--muted-foreground) 45%, transparent); }
-  .wb-rail-head {
-    display: flex; align-items: flex-end; justify-content: space-between; gap: .75rem;
-    padding: 0 .15rem .6rem; border-bottom: 1px solid var(--border);
-  }
-  .wb-rail-head h2 { margin: .1rem 0 0; color: var(--foreground); font-size: .875rem; letter-spacing: -.01em; text-transform: none; font-family: var(--font-sans); }
-  .wb-rail-head a { font-size: .75rem; color: var(--muted-foreground); }
-  .wb-group { margin-top: 1.05rem; }
-  .wb-group > h2 {
-    display: flex; align-items: center; justify-content: space-between; margin: 0 .2rem .35rem;
-    font-size: .65rem;
-  }
-  .wb-group > h2 .lane-count { border: 1px solid var(--border); border-radius: 999px; padding: .04rem .42rem; }
-  .wb-row {
-    display: block; padding: .58rem .65rem; margin: .16rem 0; border: 1px solid transparent;
-    border-radius: calc(var(--radius) - 4px); color: inherit; text-decoration: none;
-  }
-  @media (hover: hover) and (pointer: fine) { .wb-row:hover { background: var(--card); border-color: var(--border); } }
-  .wb-row.wb-selected { background: var(--muted); border-color: var(--border); }
-  .wb-row .wb-title { display: block; font-size: .8125rem; font-weight: 500; line-height: 1.35; }
-  .wb-row .wb-meta { display: flex; align-items: center; gap: .3rem; flex-wrap: wrap; margin-top: .22rem; }
-  .wb-row .badge { padding: .04rem .42rem; font-size: .65rem; }
-  .wb-row .wb-reason { display: block; color: var(--muted-foreground); font-size: .72rem; margin-top: .22rem; line-height: 1.35; }
   @media (max-width: 720px) {
-    .control-room-head { display: block; }
-    .control-room-head .actions { justify-content: flex-start; margin-top: .75rem; }
     .workspace-pulse { grid-template-columns: 1fr; }
-    .workspace-stats .pulse-stat { padding: .375rem .125rem; font-size: .625rem; letter-spacing: -.01em; }
     .permission-toggle { grid-template-columns: 1fr; }
     .task-intake { margin-top: .25rem; }
     .task-intake-hero { text-align: left; margin-bottom: .9rem; }
@@ -2674,13 +2627,6 @@ button { min-height: 44px; }
   .acts-bar .act-hold { grid-template-columns: minmax(0, 1fr); }
   .acts-bar .act-hold > button[type=submit] { width: 100%; }
 }
-.next-pager { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem .75rem; margin: 0 0 .75rem; }
-.next-pager .skip {
-  margin-left: auto; display: inline-flex; align-items: center; justify-content: center; min-height: 2.75rem;
-  padding: 0 .875rem; border: 1px solid var(--border); border-radius: 999px;
-  text-decoration: none; color: var(--foreground); background: var(--card);
-}
-@media (hover: hover) and (pointer: fine) { .next-pager .skip:hover { border-color: color-mix(in srgb, var(--border) 60%, var(--muted-foreground)); } }
 
 /* Motion: only where a human caused the change — navigation, presses,
    overlays — and one exception, the live board: a card that changes lane
@@ -2728,8 +2674,7 @@ html.so-nav-shallower::view-transition-new(so-page) { animation: so-page-shallow
   button:active { transform: scale(.985); }
   /* Anchor buttons press like buttons; nav links fill instead. The palette
      and shortcuts overlay are keyboard-summoned, so they appear at once. */
-  .button-link, .side .new-task, .content .new-task, .result-feedback-link, .next-pager .skip { transition: transform 160ms var(--so-ease-out); }
-  :is(.button-link, .side .new-task, .content .new-task, .result-feedback-link, .next-pager .skip):active { transform: scale(.985); }
+  .button-link, .side .new-task, .content .new-task, .result-feedback-link { transition: transform 160ms var(--so-ease-out); }
   .chat-workspace.projects-open .chat-projects { animation: rise 200ms ease-out; }
   .chat-workspace.projects-open::before { animation: fade 180ms ease-out; }
   .switcher[open] .switcher-menu { animation: rise 160ms ease-out; }
@@ -2747,7 +2692,7 @@ html.so-nav-shallower::view-transition-new(so-page) { animation: so-page-shallow
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
   ::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation: none !important; }
-  button:active, :is(.button-link, .side .new-task, .content .new-task, .result-feedback-link, .next-pager .skip):active { transform: none; }
+  button:active { transform: none; }
   @media (hover: hover) and (pointer: fine) { button:hover, .side nav a:hover, .chat-project-card:hover, .lane-card:hover, .decide-card:hover, .menu-row:hover { transform: none; } }
 }
 
@@ -2851,8 +2796,6 @@ html.so-swap::view-transition-old(*):only-child { animation: so-card-out 160ms e
 .put-away-title { font-size: 13.5px; font-weight: 500; overflow-wrap: anywhere; }
 .put-away-why { grid-column: 2; font-size: 12.5px; color: var(--so-muted); }
 .put-away-id { grid-column: 2; font-family: var(--so-mono, ui-monospace, monospace); font-size: 11.5px; color: var(--so-muted); overflow-wrap: anywhere; }
-.put-away-cli { margin: 12px 0 0; font-size: 13px; color: var(--so-muted); overflow-wrap: anywhere; }
-.put-away-cli code { font-size: 12px; }
 .task-archived { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; margin: 0 0 12px; padding: 10px 12px; border-radius: 8px; background: var(--so-raised); }
 .task-archived p { margin: 0; font-size: 13.5px; }
 .task-archived form { margin: 0; }

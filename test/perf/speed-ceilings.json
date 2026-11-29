@@ -1,0 +1,94 @@
+{
+  "schemaVersion": 2,
+  "about": [
+    "The phone speed budget (scripts/speed-budget.mjs, npm run test:perf:speed): every console page at owner size on a phone profile.",
+    "resources: the gate. Per page, on a first visit (cold cache): the bytes on the critical path as sent (document, stylesheets, scripts fetched before the app draws the page) and how many requests. Over a ceiling fails the run. Rewrite from a run with --write-resource-ceilings (measured + 3%); lower one when a page gets lighter, raise one only on purpose (a Gate-change trailer discloses it).",
+    "timings: reported, never gated in CI (wall-clock time on a shared runner moves with the machine). The bar every page is held to (repeat-visit phone load, first-visit phone load, server time, in ms), a page's own ceiling with its reason, and the noise allowance that --strict-timings judges against on a quiet computer.",
+    "calibrationTolerance: the most the calibration workload may move between the start and the end of a run; past it the timings are marked unstable and never judged.",
+    "reference: the calibration workload's timings on the computer the timing ceilings were set on (an Apple-silicon laptop): another computer's CPU slowdown and server wall times are scaled to it."
+  ],
+  "resources": {
+    "Work": {
+      "criticalBytes": 343862,
+      "criticalRequests": 15
+    },
+    "Work (board)": {
+      "criticalBytes": 345168,
+      "criticalRequests": 15
+    },
+    "Task page": {
+      "criticalBytes": 359955,
+      "criticalRequests": 17
+    },
+    "Result tab": {
+      "criticalBytes": 379805,
+      "criticalRequests": 17
+    },
+    "Chat": {
+      "criticalBytes": 303974,
+      "criticalRequests": 10
+    },
+    "Agents": {
+      "criticalBytes": 342147,
+      "criticalRequests": 15
+    },
+    "Agents Live": {
+      "criticalBytes": 359062,
+      "criticalRequests": 17
+    },
+    "Settings": {
+      "criticalBytes": 293678,
+      "criticalRequests": 10
+    },
+    "Settings: models": {
+      "criticalBytes": 356194,
+      "criticalRequests": 10
+    },
+    "Settings: general": {
+      "criticalBytes": 296312,
+      "criticalRequests": 10
+    },
+    "Settings: sessions": {
+      "criticalBytes": 331116,
+      "criticalRequests": 10
+    },
+    "Spend": {
+      "criticalBytes": 295050,
+      "criticalRequests": 10
+    },
+    "Flows": {
+      "criticalBytes": 295141,
+      "criticalRequests": 10
+    },
+    "Projects": {
+      "criticalBytes": 334056,
+      "criticalRequests": 14
+    },
+    "Search": {
+      "criticalBytes": 340045,
+      "criticalRequests": 15
+    }
+  },
+  "timings": {
+    "budget": {
+      "phoneLoadMs": 500,
+      "firstVisitMs": 500,
+      "serverMs": 100
+    },
+    "noiseAllowance": 0.15,
+    "pages": {
+      "Result tab": {
+        "phoneLoadMs": 650,
+        "firstVisitMs": 900,
+        "serverMs": 150,
+        "why": "Lighter since 2026-11-29: only the first changed file's lines come with the page, the others are read when opened (perf plan S5); measured 564 ms repeat, 807 ms first visit. Still over the bar: about 100 ms of server time, mostly SQL (some 1,800 statements: perf plan Q3/S1), and the result view's own render. Lower these when that lands."
+      }
+    }
+  },
+  "calibrationTolerance": 0.2,
+  "reference": {
+    "cpuSlowdown": 4,
+    "browserBenchMs": 81.6,
+    "nodeBenchMs": 103.9
+  }
+}

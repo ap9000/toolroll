@@ -263,7 +263,7 @@ test("Settings → Lead: one line, the full form under Advanced, and a lead turn
   expect(page).toContain('action="/chat/config"');
   expect(page).toContain('name="weekly-usd"');
   expect(page).toContain('name="key"');
-  const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(page)![1]!;
+  const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(page)![1]!;
   const off = await fetch(`${base}/chat/config`, { method: "POST", headers: { cookie, origin: base }, redirect: "manual",
     body: new URLSearchParams({ csrf, return: "/settings/lead", off: "1", token: password }) });
   expect(off.headers.get("location")).toMatch(/^\/settings\/lead\?said=/);
@@ -292,7 +292,7 @@ test("the welcome: Use this one turns on exactly the agent named, only when it i
   await fetch(`${base}/lead/check`, { method: "POST", headers: { cookie, origin: base, accept: "application/json" }, body: new URLSearchParams({ csrf: (await workspace(cookie)).csrf }) });
   const page = await (await fetch(`${base}/welcome`, { headers: { cookie } })).text();
   expect([...page.matchAll(/data-step="([a-z]+)"/g)].map(one => one[1])).toEqual(["agent", "project", "task"]);
-  const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(page)![1]!;
+  const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(page)![1]!;
   store.setChatConfig({ provider: "claude-subscription", model: "default", dailyTurns: 50, weeklyCeilingMicrousd: 0, priceInMicrousd: 0, priceOutMicrousd: 0 }, "alex", new Date());
   const use = (agent: string) => fetch(`${base}/settings/lead/on`, { method: "POST", headers: { cookie, origin: base }, redirect: "manual", body: new URLSearchParams({ csrf, agent, return: "/welcome" }) });
   // Claude isn't signed in here: nothing changes, back to the welcome.

@@ -14,6 +14,8 @@ export type RequestFacts = {
   updateSeen?: string | null;
   /** The signed-in browser session's form token ("" for an API token): every POST form carries it (postForm). */
   csrf: string;
+  /** The request's Accept-Encoding: a page answer may go compressed in a coding it names (compress.ts). */
+  acceptEncoding?: string;
   returnTo: string;
   actor?: string;
   createdTask?: string;

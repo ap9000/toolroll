@@ -140,7 +140,7 @@ async function openDirectChatWorld(): Promise<TestWorld> {
   if (login.status !== 303) throw new Error(`login failed: ${login.status}`);
   const cookie = login.headers["set-cookie"]!.map(one => one.split(";")[0]!).find(one => one.startsWith("standing-orders_session="))!;
   const projectsPage = await send("/projects", "GET", { cookie });
-  const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(projectsPage.body)![1]!;
+  const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(projectsPage.body)![1]!;
 
   const post = (path: string, form: Record<string, string>, extraHeaders: Record<string, string> = {}) =>
     send(

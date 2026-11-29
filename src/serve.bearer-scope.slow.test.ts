@@ -336,7 +336,7 @@ describe("bearer step-up and in-flight revocation", () => {
     const cookie = login.headers.getSetCookie().map(one => one.split(';')[0]!).find(one => one.startsWith('standing-orders_session='))!;
     const page = await fetch(`${base}/tasks`, { headers: { cookie } });
     expect(page.status).toBe(200);
-    const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(await page.text())![1]!;
+    const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(await page.text())![1]!;
     const control = await fetch(`${base}/people/invite`, { method: 'POST', redirect: 'manual', headers: { cookie, origin: base },
       body: new URLSearchParams({ csrf, token: 'incorrect-control-password', role: 'approver', access: 'all' }) });
     expect(control.status).toBe(403);

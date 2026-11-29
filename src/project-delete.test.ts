@@ -272,7 +272,7 @@ test("the console asks for the project's name, then the password, and only an in
     const page = await (await fetch(`${base}/settings/project?repo=${encodeURIComponent(repo)}`, { headers: { cookie } })).text();
     expect(page).toContain("<summary>Delete project</summary>");
     expect(page).toContain('<span class="k-frow-t">Type shop to continue</span>');
-    const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(page)![1]!;
+    const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(page)![1]!;
     const post = (fields: Record<string, string>, who = cookie) => fetch(`${base}/settings/project/delete`, { method: "POST", headers: { cookie: who, origin: base }, body: new URLSearchParams({ csrf, repo, ...fields }), redirect: "manual" });
     // The wrong name goes back with nothing deleted.
     expect(decodeURIComponent((await post({ name: "shoe" })).headers.get("location")!)).toContain("Type shop exactly to delete it.");
@@ -285,7 +285,7 @@ test("the console asks for the project's name, then the password, and only an in
     expect(await (await post({ name: "shop", step: "delete", password: "wrong" })).text()).toContain("That password didn&#39;t match. Nothing was deleted.");
     expect(projectHoldings(store, repo).tasks).toBe(1);
     // Someone who isn't an instance operator can't, even with the right password.
-    const samCsrf = /name="csrf" value="([0-9a-f]{64})"/.exec(await (await fetch(`${base}/settings/project?repo=${encodeURIComponent(repo)}`, { headers: { cookie: await signIn("sam", sam.token) } })).text())![1]!;
+    const samCsrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(await (await fetch(`${base}/settings/project?repo=${encodeURIComponent(repo)}`, { headers: { cookie: await signIn("sam", sam.token) } })).text())![1]!;
     const samCookie = await signIn("sam", sam.token);
     expect((await fetch(`${base}/settings/project/delete`, { method: "POST", headers: { cookie: samCookie, origin: base }, body: new URLSearchParams({ csrf: samCsrf, repo, name: "shop", step: "delete", password: sam.token }), redirect: "manual" })).status).toBe(403);
     const deleted = await post({ name: "shop", step: "delete", password: alex.token });

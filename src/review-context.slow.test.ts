@@ -386,7 +386,7 @@ describe("inherited review context (v51)", () => {
       for (const html of [pages.task.html, pages.cockpit.html]) {
         expect(html).toContain('data-work-status="assignment-ready-to-check"');
       }
-      const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(pages.task.html)?.[1] ?? "";
+      const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(pages.task.html)?.[1] ?? "";
       expect(csrf).not.toBe("");
       const post = (path: string, fields: Record<string, string>) => fetch(base + path, { method: "POST", headers: { cookie, origin: base }, body: new URLSearchParams({ csrf, ...fields }), redirect: "manual" });
       expect((await post("/t/feat/refresh-review", { run: String(f.sourceRun) })).status).toBe(404);

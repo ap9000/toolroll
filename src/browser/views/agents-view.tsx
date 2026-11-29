@@ -4,7 +4,7 @@
  * where it stands with Pause and Stop, its conversation and changes, and one composer — Reply while it asks,
  * otherwise a note that steers it. The page follows the workspace and the opened agent's own room, so it updates in
  * place; forms keep what is being typed. Every act posts to the handler it always had; the server proves it again. */
-import { useContext, useEffect, useRef, useState } from "react";
+import { Suspense, useContext, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import type { AgentLaneWindow, BrowserAgentDetail, BrowserAgentRow, BrowserAgentsView, BrowserComputer, BrowserComputers } from "../../browser-workspace.js";
 import { RESOURCE, type ChipTone } from "../../design/kit.js";
@@ -16,22 +16,13 @@ import {
 import { useLiveRoom } from "../live.js";
 import { useNow, WORKSPACE_NUDGE } from "../live-task.js";
 import { FormToken, PostForm } from "../ui/index.js";
-import { LiveGrid } from "./agents-live-view.js";
+import type { ComponentType } from "react";
 import { freshDraft, loadDraft, saveDraft, type SteerDraft } from "./steer-composer.js";
-import "./agents.css";
 import { keyed, markAgentSeen, watchAgent } from "../mutation-key.js";
 import { pageHeld } from "../navigate.js";
 
-/** "38 s", "4 min", "1 h 12 min". */
-export function elapsedWords(fromIso: string, to: number): string {
-  const seconds = Math.max(0, Math.floor((to - Date.parse(fromIso)) / 1000));
-  if (!Number.isFinite(seconds)) return "";
-  if (seconds < 60) return `${seconds} s`;
-  const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return `${minutes} min`;
-  const hours = Math.floor(minutes / 60);
-  return minutes % 60 === 0 ? `${hours} h` : `${hours} h ${minutes % 60} min`;
-}
+export { elapsedWords } from "./elapsed-words.js";
+import { elapsedWords } from "./elapsed-words.js";
 
 /** "Running 4 min", or "Ran 25 min · finished 45 min ago": how long it ran, and when it ended, each labelled. */
 export function timeWords(row: Pick<BrowserAgentRow, "startedAt" | "endedAt">, now: number): string {
@@ -425,15 +416,17 @@ function AgentPage({ detail }: { detail: BrowserAgentDetail }) {
 
 // ---- the Live grid -------------------------------------------------------------------------------------------------
 
-function LivePage() {
+/** `LiveGrid`: the Live grid, handed in by the view host (views/index.tsx), which loads it as its own chunk: this view
+ * never imports the loader (lazy-views.tsx), so no chunk imports back into the one that loads it. */
+function LivePage({ LiveGrid }: { LiveGrid: ComponentType }) {
   return <div className="agents-page" id="agents-view" data-agents-board>
     <KPageHeader title="Live" back="/agents" ctx="Every running agent's output, watching only" right={<KLinkButton sm variant="ghost" href="/agents" label="Back to Agents" />} />
-    <div className="agents-live"><LiveGrid /></div>
+    <div className="agents-live"><Suspense fallback={null}><LiveGrid /></Suspense></div>
   </div>;
 }
 
-export function AgentsView({ view }: { view: BrowserAgentsView }) {
-  if (view.live === true) return <LivePage />;
+export function AgentsView({ view, LiveGrid }: { view: BrowserAgentsView; LiveGrid: ComponentType }) {
+  if (view.live === true) return <LivePage LiveGrid={LiveGrid} />;
   if (view.selected !== null) return <AgentPage key={view.selected.runId} detail={view.selected} />;
   return <AgentsList view={view} />;
 }

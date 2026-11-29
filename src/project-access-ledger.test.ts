@@ -155,7 +155,7 @@ describe("project access and the action ledger", () => {
   test("the People forms grant selected projects and changing access records the actor", async () => {
     const cookie = await login("owner");
     const page = await (await fetch(base + "/people", { headers: { cookie } })).text();
-    const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(page)![1]!;
+    const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(page)![1]!;
     const response = await fetch(base + "/people/invite", { method: "POST", headers: { cookie }, body: new URLSearchParams({ csrf, token: ownerToken, role: "viewer", access: "selected", projects: beta }), redirect: "manual" });
     expect(response.status).toBe(200);
     const invitePage = await response.text();
