@@ -70,7 +70,7 @@ final class CompanionAppState {
     private(set) var connection: CompanionConnectionState = .unpaired
     /// The Lead tab's conversation (LeadChatModel); AppState only routes its lifecycle to it.
     @ObservationIgnored let leadChat = LeadChatModel()
-    /// What the Mac's last hello said it serves (`chat.v1`); nil until a hello arrives.
+    /// What the Mac's last hello said it serves (`chat.v1`, `canvas.v1`); nil until a hello arrives.
     private(set) var macFeatures: [String]?
     /// Which scan owns the pairing UI (a late callback from an older scan never overwrites a newer one).
     private var pairingGate = CompanionPairingGate()
@@ -81,8 +81,6 @@ final class CompanionAppState {
     private(set) var lastUpdated: Date?
     /// Bumped after a quiet reconnect so visible screens reload.
     private(set) var refreshTick = 0
-    /// device.hello's `features` from the last connect (nil: not connected yet, or an older Mac).
-    private(set) var macFeatures: [String]?
     var pairingError: String?
     /// The title over `pairingError`: each way a pairing can end reads differently.
     private(set) var pairingErrorTitle = "Pairing didn't finish"
