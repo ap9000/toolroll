@@ -24,6 +24,7 @@ import { run } from "./exec.js";
 import { checkoutGit } from "./teardown-git.js";
 import { auditOf } from "./provider.js";
 import type { Store } from "./store.js";
+import { isDatabaseBusy } from "./store.js";
 import { currentClaim, heartbeat } from "./claim.js";
 import { heartbeat as runnerHeartbeat, RUNNER_HEARTBEAT_MS } from "./runner.js";
 import { parseDecision, type ParsedDecision, type Problem } from "./decision.js";
@@ -403,7 +404,10 @@ async function scoutWith(store: Store, request: ScoutRequest, outputDir: string)
           store.touchRunner(runner, clock());
         }
         if (!answer.ok) fencedMidScout = true;
-      } catch {
+      } catch (error) {
+        // A busy database proves nothing either way (self-healing): this beat is skipped and the next one proves the
+        // lease. Nothing is ingested on it: the final heartbeat re-proves the lease synchronously after the agent, before anything is read.
+        if (isDatabaseBusy(error)) return;
         fencedMidScout = true;
       }
       if (fencedMidScout && pulseTimer !== undefined) clearInterval(pulseTimer);
