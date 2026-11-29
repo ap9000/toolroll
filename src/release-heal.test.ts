@@ -23,7 +23,7 @@ async function released(dir: string, adapters: ReleaseAdapters, extra: Partial<P
   const base = { ...options(dir), leaseOwner: "this-command" };
   let runs = 1;
   const first = await runRelease({ ...base, ...extra }, adapters);
-  const outcome = await superviseRelease(first, { again: () => { runs++; return runRelease(base, adapters); }, now: () => adapters.now(), sleep: ms => adapters.sleep(ms), say: line => adapters.say(line), read: readJournal, write: writeJournal });
+  const outcome = await superviseRelease(first, { again: () => { runs++; return runRelease(base, adapters); }, now: () => adapters.now(), sleep: adapters.sleep, say: adapters.say, read: readJournal, write: writeJournal });
   return { outcome, runs };
 }
 
@@ -197,7 +197,7 @@ describe("what stays a person's never runs again by itself", () => {
     let again = 0;
     const base = { ...options(dir), leaseOwner: "first" };
     const killed = superviseRelease(await runRelease(base, adapters), { again: async () => { if (++again === 4) throw new Error("killed"); return runRelease(base, adapters); },
-      now: () => adapters.now(), sleep: ms => adapters.sleep(ms), say: line => adapters.say(line), read: readJournal, write: writeJournal });
+      now: () => adapters.now(), sleep: adapters.sleep, say: adapters.say, read: readJournal, write: writeJournal });
     await expect(killed).rejects.toThrow("killed");
     expect(readJournal(journalFile(dir, BRANCH))?.heal).toMatchObject({ counts: { network: 4 }, total: 4 });
     // A person runs it again: one run of theirs, then only what the journal's budget has left.
