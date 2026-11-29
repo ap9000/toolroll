@@ -14,6 +14,7 @@ import { randomBytes } from "node:crypto";
 import { ChatCore } from "./chat-core.js";
 import { retireCompanionOnRestore } from "./companion/store.js";
 import { cancelPhoneWork, PHONE_RESTORED } from "./companion/chat-origin.js";
+import { retireUnsentAttachments } from "./companion/attachments.js";
 import { CHAT_PROVIDERS } from "./contracts/chat-tables.js";
 import { revokeCoordinator } from "./coordinator.js";
 import { autoPublishHeld, holdAutoPublish, PUBLISH_ALLOWED_ACTION, PUBLISH_HELD_ACTION } from "./release-auto.js";
@@ -179,9 +180,11 @@ export function retireRestoredAuthority(
   // 9a. ADR 0006: phone lead messages end BEFORE their provenance is wiped (a phone row without its origin fails closed,
   //     but nothing waits on that): waiting ones are cancelled, running turns fail.
   cancelPhoneWork(store, { all: true }, PHONE_RESTORED, now);
+  //     Nothing unsent survives either: finished but unsent attachments are retired (their uploads go in 9b).
+  retireUnsentAttachments(store);
 
   // 9b. ADR 0001: Unconditionally retire all companion paired devices (including device_psk),
-  //     push tokens, passkey registrations, pending challenges, idempotency rows and phone chat origins.
+  //     push tokens, passkey registrations, pending challenges, idempotency rows, phone chat origins and uploads.
   retireCompanionOnRestore(store.handle);
 
   // 10. Strict postcondition verification before commit.
@@ -211,6 +214,8 @@ export function retireRestoredAuthority(
     || count(store, "SELECT count(*) AS n FROM chat_pair WHERE consumed IS NULL") !== 0
     || openChatActions(store) !== 0
     || count(store, "SELECT count(*) AS n FROM lead_queue WHERE origin = 'phone' AND status IN ('queued', 'running')") !== 0
+    || count(store, "SELECT count(*) AS n FROM chat_attachment WHERE state = 'ready'") !== 0
+    || count(store, "SELECT count(*) AS n FROM companion_upload") !== 0
   ) {
     throw new Error("Restored credential retirement postcondition failed");
   }

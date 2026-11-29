@@ -71,6 +71,34 @@ the Mac.
    Until Slice 3, `PHONE_CARDS_LIVE` is off and every phone confirmation waits for the Mac.
 9. **Drafts need a tap.** Offline, the app keeps what was typed as a draft and never sends it without the person
    tapping Send (threat model invariant 8, unchanged).
+10. **Attachments both ways (Slice 2, schema v191).** `device.hello` adds `chat.attach.v1` when this Mac keeps
+    attachments (a file database).
+    - *Upload first, send second.* The phone uploads each file with `chat.upload.begin|part|finish`
+      (`src/companion/attachments.ts`): resumable and idempotent per device and key, quotas reserved at begin against
+      the declared size, each part appended and fsynced only at the committed offset. Finish hashes the file, sniffs its
+      type and checks it: photos (JPEG, PNG; ≤ 4 MiB, ≤ 8,192 px a side) must carry no Exif, XMP, IPTC, comments or
+      PNG text chunks (the phone re-encodes and strips them; the Mac refuses any that remain); text, Markdown, JSON and
+      logs (≤ 1 MiB) must be UTF-8 with no NUL and no secret; PDFs (≤ 10 MiB) must not be encrypted and their literal and
+      Flate-compressed text must hold no secret. That scan is a safeguard, not a proof: it can't read text drawn as
+      pixels or hidden by font encoding. A refused file is deleted with its upload.
+    - *Then the send names them.* `chat.send` takes `attachments: [id…]`. The request hash includes the ids in order, so
+      the receipt is looked up **before** their readiness: a replay after the first send consumed them is still the same
+      message. A new send's attachments must be this device's own, finished and unsent (`ready`, under 24 hours), at
+      most 4 photos and 3 files, and a PDF's pages (rendered on the phone, `kind = 'page'`, bound to the PDF by its
+      hash) only beside that PDF. They become the message's in the queue transaction; a race for one loses the whole send.
+      Words are optional beside an attachment.
+    - *Into the turn.* The queue runtime gives the turn its images (photos, then PDF pages, at most 4) and puts its
+      files' contents in DATA, framed as untrusted file contents (text files' first 32 KB; for a PDF, how many pages are
+      shown and that they are an unverified preview rendered on the iPhone), never in the operator's words. Later turns
+      see a one-line note per attachment. A console message that had to wait in the queue now keeps its images the same
+      way (`origin = 'console'`): the queue used to drop them.
+    - *Reading back.* `chat.read` lists each message's attachments and the lead's result images. `chat.attachment.read`
+      returns one in pieces only through its row: this account's, attached in a live thread it may see now, or this very
+      device's unsent upload. Result images are re-verified from their saved record on every read.
+    - *Storage and retention.* Bytes live at `<dataDir>/chat-attachments/blobs/<aa>/<sha256>` (0600 files, 0700
+      folders, no links followed, hashed before use). Unsent uploads go after 24 hours or when their device stops
+      standing; a message that never ran keeps no attachments; attached ones go 30 days after their thread closed. A
+      restore retires every unsent attachment and wipes the uploads (ADR 0001).
 
 ## Considered Options
 
@@ -89,6 +117,6 @@ the Mac.
   card waits for the Mac, and the lead's turn runs as the lead.
 - Removing a phone, changing a password or restoring a backup ends its waiting and running messages before their next
   step.
-- Slice 2 (attachments) and Slice 3 (cards) build on these rules. Slice 3 needs a migration that lets the stop and
+- Slice 2 (attachments, §10) is built on these rules; Slice 3 (cards) will be. Slice 3 needs a migration that lets the stop and
   decision records name the phone, the paired-device seat check for solo installs (in the shared door and in
   `applyChatTaskAction`), and typed card bindings for any passkey-backed card.

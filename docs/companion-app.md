@@ -13,8 +13,13 @@ being written. Messages you send from the phone wait in the same queue as the on
 nothing gets ahead of anything else.
 
 - **Approvers only.** A viewer sees that the lead talks with approvers.
-- **Text only for now.** You can't attach photos or files yet. Cards the lead suggests show what they would do, with
-  **Open task** and **Open on your Mac**. Confirm them on your Mac.
+- **Photos and files.** Tap **+** in the message box to attach photos (from your library or the camera), screenshots,
+  pasted images, PDFs, or text, Markdown, JSON and log files: up to 4 photos and 3 files a message. Photos are resized
+  and their details (such as where they were taken) removed before they leave the phone; a PDF also sends its first
+  4 pages as pictures, since the lead reads images. Your Mac checks every file again and refuses one that carries a
+  password or key. Images the lead shows you (result screenshots) open full screen; files open in Quick Look.
+- **Cards** the lead suggests show what they would do, with **Open task** and **Open on your Mac**. Confirm them on
+  your Mac.
 - **Nothing sends by itself.** If your Mac can't be reached, what you type stays as a draft until you tap Send. A send
   that may not have arrived is retried safely: your Mac never takes the same message twice.
 - **Limits.** Up to 2,000 characters a message. Anything that looks like a password or key is refused and not saved.

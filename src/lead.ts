@@ -58,6 +58,7 @@ import { composeSubscriptionLeadPrompt, performSubscriptionLeadRequest, type Sub
 import { LEAD_REPLY_LIMITS, leadContext, type LeadChannel } from './lead-context.js';
 import { shortenAsk } from './text-limits.js';
 import { envValue } from "./names.js";
+import { attachmentNotes } from "./companion/attachments.js";
 import { deliverableClaim, deliverableRepair, dropDeliverableClaims, replyCarriesDeliverable } from "./reply-shape.js";
 
 export const LEAD_MESSAGE_MAX_CHARS = 2_000;
@@ -138,6 +139,13 @@ export type LeadTurnInput = {
   publishDirectChat?: (threadId: string) => void;
   /** Validated user-attached images for this turn (sent directly to multimodal Lead models). */
   images?: readonly LeadImageAttachment[];
+  /** A queued message sent with attachments and no words: what its row holds (""), when `message` is the words the lead
+   * is given in its place (lead-queue-runtime.ts ATTACHMENTS_ONLY_MESSAGE). Admission still binds the row only while it
+   * holds exactly these words. */
+  queuedText?: string;
+  /** The contents of files attached to this message (companion/attachments.ts turnAttachments): a DATA section the
+   * server wrote — untrusted file contents, framed as data, never the operator's words or instructions. */
+  attachmentData?: string;
 };
 
 /** Why a chat's standing changed under a turn: each has its own plain words (LEAD_CHANNEL_COPY). */
@@ -285,6 +293,15 @@ export function historyFor(store: Store, thread: number, queuedMessageId?: numbe
     const author = named && row.role === 'operator' && row.turn !== null ? store.getLeadTurn(row.turn)?.approver : undefined;
     kept.unshift(row.role === "operator" ? { role: "operator", text: author ? `From ${author}:\n${row.text}` : row.text } : { role: "assistant", text: row.text, calls: [] });
   }
+  // Earlier messages' attachments (history carries no images or files): a short line naming each, so the lead knows.
+  const notes = attachmentNotes(store, rows.filter(row => row.role === "operator").map(row => row.id));
+  if (notes.size > 0) {
+    const ids = rows.filter(row => row.id !== queuedMessageId).slice(-kept.length);
+    kept.forEach((one, index) => {
+      const note = one.role === "operator" ? notes.get(ids[index]?.id ?? -1) : undefined;
+      if (note !== undefined && one.role === "operator") kept[index] = { role: "operator", text: one.text === "" ? note : `${one.text}\n${note}` };
+    });
+  }
   // A history must open with the operator: a leading assistant reply without its question is dropped.
   while (kept[0]?.role === "assistant") kept.shift();
   return kept;
@@ -350,7 +367,8 @@ export async function runLeadTurn(input: LeadTurnInput): Promise<LeadTurnOutcome
   if (liveSession.endedAt !== null) return refuse("session-ended");
   if (liveThread.closedAt !== null) return refuse("thread-closed");
   if (liveSession.ceilingDigest !== who.ceilingDigest || liveThread.ceilingDigest !== who.ceilingDigest) return refuse("ceiling-changed");
-  const digest = createHash("sha256").update(JSON.stringify([thread.id, message, input.context ?? null, ...(input.replyImage === undefined ? [] : [input.replyImage])])).digest("hex");
+  const digest = createHash("sha256").update(JSON.stringify([thread.id, message, input.context ?? null, ...(input.replyImage === undefined ? [] : [input.replyImage]),
+    ...(input.attachmentData === undefined ? [] : [{ attachments: createHash("sha256").update(input.attachmentData).digest("hex") }])])).digest("hex");
   const receipt = request === undefined ? null : store.leadRequestReceipt(session.id, request);
   if (receipt !== null) return receipt.digest === digest ? { ok: true, replayed: true, turn: receipt.turn } : refuse("request-changed");
   // The channel's standing, proved before anything is admitted or sent.
@@ -369,9 +387,11 @@ export async function runLeadTurn(input: LeadTurnInput): Promise<LeadTurnOutcome
 
   const view = leadViewContextFor(store, who);
   // Names in the bundle are deliberate (the lead's, the person's first name, project labels); everything else is scrubbed.
-  const document = leadContext(store, who.repos, now, { owner: who.name, thread: thread.id, redact: text => redactForLead(text, view),
+  const contextDocument = leadContext(store, who.repos, now, { owner: who.name, thread: thread.id, redact: text => redactForLead(text, view),
     projectName: (path, index) => projectLabelForLead(path, index, view.names),
     ...(input.evidenceRoot === undefined ? {} : { evidenceRoot: input.evidenceRoot }), ...(input.channel === undefined ? {} : { channel: input.channel }), ...(input.leadName === undefined ? {} : { leadName: input.leadName }) });
+  // Attached files' contents are DATA too (the contract: untrusted, embedded commands ignored), after everything else.
+  const document = input.attachmentData === undefined ? contextDocument : `${contextDocument}\n\n${input.attachmentData}`;
   // A team room names who wrote each message; a person's own queued message is just theirs.
   const authoredMessage = input.queuedMessageId === undefined || personalQueued ? message : `From ${who.name}:\n${message}`;
   const historyMessage = input.context === undefined ? authoredMessage : `${redactForLead(input.context, view)}\n\n${authoredMessage}`;
@@ -445,7 +465,7 @@ export async function runLeadTurn(input: LeadTurnInput): Promise<LeadTurnOutcome
     else {
       // Binding admits it: the same statement clears pending, so it joins history exactly when its turn exists (v128).
       const bound = store.handle.prepare("UPDATE lead_message SET turn=?, pending=0 WHERE id=? AND thread=? AND role='operator' AND turn IS NULL AND text=?")
-        .run(turnId, input.queuedMessageId, thread.id, message);
+        .run(turnId, input.queuedMessageId, thread.id, input.queuedText ?? message);
       if (Number(bound.changes) !== 1) throw new Error('The queued message changed before admission.');
     }
     input.onAdmitted?.(turnId);
