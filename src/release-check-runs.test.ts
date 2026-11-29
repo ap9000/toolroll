@@ -6,7 +6,7 @@ import { readCheckRuns } from "./release-adapters.js";
 const REPO = "o/r", SHA = "a".repeat(40), BRANCH = "release-9.9.9";
 const API = `https://api.github.com/repos/${REPO}`;
 
-type Pull = { number: number; base: string; baseRepo: string; head: string; headRepo: string };
+type Pull = { number: number; state: string; merged: boolean; base: string; baseRepo: string; head: string; headRepo: string; headSha: string };
 function world(options: { prs?: { number: number; repo: string }[]; bases?: string[]; timeline?: string[]; events?: string[]; eventsFail?: true;
   /** The branch's pull requests ever (GitHub's pulls?state=all&head=), and the run's repository and head repository. */
   pulls?: Pull[] | "unreadable"; runRepo?: string; headRepo?: string } = {}) {
@@ -58,10 +58,10 @@ describe("readCheckRuns: a pull request run counts only into main, never retarge
 });
 
 describe("readCheckRuns: a run whose binding GitHub emptied after the merge (scripts/release-proof.mjs onlyPullFrom)", () => {
-  const only: Pull = { number: 7, base: "main", baseRepo: REPO, head: BRANCH, headRepo: REPO };
+  const only: Pull = { number: 7, state: "closed", merged: true, base: "main", baseRepo: REPO, head: BRANCH, headRepo: REPO, headSha: SHA };
   const emptied = (extra: Parameters<typeof world>[0]) => world({ prs: [], bases: [], pulls: [only], ...extra });
 
-  it("binds it when its branch had exactly one pull request ever, into main, from this repository, never retargeted", async () => {
+  it("binds it when its branch's one pull request ever, from this repository, merged into main at exactly this head, never retargeted", async () => {
     expect(await pathOf(emptied({}))).toBe(".github/workflows/ci.yml");
     expect((await readCheckRuns(emptied({}).run, "gh", REPO, SHA))[0]).toMatchObject({ workflowRun: 99 });
   });
@@ -74,5 +74,16 @@ describe("readCheckRuns: a run whose binding GitHub emptied after the merge (scr
     expect(await pathOf(emptied({ headRepo: "fork/r" }))).toBeNull();
     expect(await pathOf(emptied({ runRepo: "other/r" }))).toBeNull();
     expect(await pathOf(emptied({ pulls: "unreadable" }))).toBeNull();
+  });
+
+  it("binds nothing unless GitHub's own record of that pull request ties it to this run: merged, at this head", async () => {
+    // The branch reused (or moved) since: its one pull request's head is another commit.
+    expect(await pathOf(emptied({ pulls: [{ ...only, headSha: "b".repeat(40) }] }))).toBeNull();
+    // Closed without merging, or still open: not the merged pull request whose binding GitHub emptied.
+    expect(await pathOf(emptied({ pulls: [{ ...only, merged: false }] }))).toBeNull();
+    expect(await pathOf(emptied({ pulls: [{ ...only, state: "open", merged: false }] }))).toBeNull();
+    // A record missing its head or merge state is no proof.
+    const { headSha: _sha, merged: _merged, ...partial } = only;
+    expect(await pathOf(emptied({ pulls: [partial as Pull] }))).toBeNull();
   });
 });

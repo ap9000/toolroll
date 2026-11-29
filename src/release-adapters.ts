@@ -1091,8 +1091,10 @@ export async function readCheckRuns(run: Exec, gh: string, repo: string, sha: st
   };
   /**
    * GitHub empties a run's pull_requests once its pull request merged (scripts/release-proof.mjs onlyPullFrom): such a
-   * run is bound only when its branch, in this repository, has had exactly one pull request ever, into main, from this
-   * repository, never retargeted. Several, a fork's, another base, a retarget or a read that fails: not bound.
+   * run is bound only when its branch, in this repository, has had exactly one pull request ever, from this repository,
+   * and that pull request is merged into main, never retargeted, with its head at exactly the commit the run tested
+   * (GitHub's own record of the pull request, not the branch name alone: a branch reused or moved since binds nothing).
+   * Several, a fork's, another base, closed without merging, another head, a retarget or a read that fails: not bound.
    */
   const onlyPull = new Map<string, boolean>();
   const onlyPullFrom = async (branch: string): Promise<boolean> => {
@@ -1103,10 +1105,11 @@ export async function readCheckRuns(run: Exec, gh: string, repo: string, sha: st
       if (/^[A-Za-z0-9._/-]+$/.test(branch) && !branch.includes("..")) {
         const owner = repo.split("/")[0]!;
         const listed = await run(gh, ["api", "--hostname", "github.com", "--paginate", `repos/${repo}/pulls?state=all&head=${encodeURIComponent(`${owner}:${branch}`)}&per_page=100`,
-          "--jq", ".[] | {number, base: .base.ref, baseRepo: .base.repo.full_name, head: .head.ref, headRepo: .head.repo.full_name}"], { cwd: "/", env: ciEnv() });
+          "--jq", ".[] | {number, state, merged: (.merged_at != null), base: .base.ref, baseRepo: .base.repo.full_name, head: .head.ref, headRepo: .head.repo.full_name, headSha: .head.sha}"], { cwd: "/", env: ciEnv() });
         const pulls = listed.code !== 0 ? null : listed.stdout.split("\n").filter(Boolean).map(line => object(JSON.parse(line)));
         const only = pulls !== null && pulls.length === 1 ? pulls[0]! : null;
-        bound = only !== null && Number.isSafeInteger(only["number"]) && only["base"] === "main" && only["baseRepo"] === repo && only["head"] === branch && only["headRepo"] === repo
+        bound = only !== null && Number.isSafeInteger(only["number"]) && only["state"] === "closed" && only["merged"] === true
+          && only["base"] === "main" && only["baseRepo"] === repo && only["head"] === branch && only["headRepo"] === repo && only["headSha"] === sha
           && !await everRetargeted(Number(only["number"]));
       }
     } catch { bound = false; }
