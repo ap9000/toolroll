@@ -180,6 +180,20 @@ describe("what stays a person's never runs again by itself", () => {
     expect(s.tags.size).toBe(0);
   });
 
+  test("a tag whose answer was lost stays unknown while a publication hold arrives meanwhile, and the hold then stops it", async () => {
+    const { s, adapters } = releaseWorld();
+    let held: string | null = null, asked = 0;
+    adapters.release!.auto = { setting: async () => false, publishHeld: async () => held } as never;
+    adapters.github.createTag = async () => { asked++; throw new Error("creating v0.9.52: HTTP 502 Bad Gateway"); };
+    // While GitHub's record is read back, a person's hold lands.
+    s.onSleep.push(state => { if (state.step === "tag") held = "Pull request checks stopped passing after the merge"; });
+    const dir = stateDir();
+    expect((await released(dir, adapters)).outcome).toMatchObject({ ok: false, step: "tag", reason: "write-unknown" });
+    expect(await runRelease(options(dir), adapters)).toMatchObject({ ok: false, step: "tag", reason: "approval", message: expect.stringContaining("until a person lets it go on") });
+    expect(asked).toBe(1);
+    expect(s.tags.size).toBe(0);
+  });
+
   test("a publication held for a person stays held", async () => {
     const { s, adapters } = releaseWorld();
     adapters.release!.auto = { setting: async () => false, publishHeld: async () => "Pull request checks stopped passing after the merge" } as never;

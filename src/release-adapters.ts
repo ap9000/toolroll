@@ -609,7 +609,9 @@ export function releaseAdapters(options: AdapterOptions): ReleaseAdapters {
       },
       async tag(repo, tag) { return readTag(repo, tag); },
       async createTag(repo, tag, sha) {
-        await writeWithRecheck(`creating ${tag}`, net, {
+        // Asked once (Codex final review, finding 1): a lost answer is read back from GitHub, never pushed again here; the
+        // release decides on GitHub's record (release.ts writeTruth) and stops as write-unknown when it doesn't prove it.
+        await writeWithRecheck(`creating ${tag}`, { ...net, maxAttempts: 1 }, {
           write: remaining => ghWrite(remaining, "api", "-X", "POST", `repos/${repo}/git/refs`, "-f", `ref=refs/tags/${tag}`, "-f", `sha=${sha}`),
           accept: () => undefined,
           refuse: result => { throw failed(result, `creating ${tag}`); },
