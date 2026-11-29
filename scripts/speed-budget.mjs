@@ -23,16 +23,23 @@
  * marked unstable in the report and never judged, and the run says so. Every wait is for a fact (a ready line, the
  * page's own rendered event); nothing is retried.
  *
+ * Two ways in, both timed: HTTP/1.1 straight to the console, and HTTP/2 over TLS through a local proxy in front of it,
+ * as the owner reaches it (Tailscale's HTTPS front speaks h2 to the browser). The resource gate reads the HTTP/1.1 pass
+ * (the bytes and requests are the same either way); the h2 timings are reported beside it.
+ *
  *   node scripts/speed-budget.mjs [--tasks 1000] [--samples 5] [--output folder] [--playwright <index.mjs>]
- *     [--strict-timings] [--write-reference] [--write-resource-ceilings]
+ *     [--protocols h1,h2] [--strict-timings] [--write-reference] [--write-resource-ceilings]
  *
  * --write-reference prints this computer's calibration timings; --write-resource-ceilings rewrites the resource
  * ceilings from this run (measured plus RESOURCE_MARGIN). Both are deliberate re-basings: the file is a gate.
  */
+import { execFileSync } from "node:child_process";
+import { createHash, createPublicKey } from "node:crypto";
 import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
-import { request } from "node:http";
+import { Agent, request } from "node:http";
+import { createSecureServer } from "node:http2";
 import { dirname, join } from "node:path";
-import { freePort, here, flag, loadPlaywright, option, ownRoot, spawnOwned, stopOwned } from "./e2e-kit.mjs";
+import { checkedEnv, freePort, here, flag, loadPlaywright, option, ownRoot, spawnOwned, stopOwned } from "./e2e-kit.mjs";
 import { isolatedEnvironment } from "./isolated-env.mjs";
 import { makeTempRoot } from "./suite-lifecycle.mjs";
 
@@ -49,6 +56,39 @@ const OUT = join(option("--output", join(here, "evidence", "speed-budget")), "sp
 const PHONE = { viewport: { width: 390, height: 844 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true };
 const NETWORK = { offline: false, latency: 60, downloadThroughput: 10e6 / 8, uploadThroughput: 5e6 / 8 };
 const CRITICAL = new Set(["document", "stylesheet", "script"]);
+const PROTOCOLS = option("--protocols", "h1,h2").split(",").filter(one => one === "h1" || one === "h2");
+
+/** HTTP/2 over TLS in front of the console (the shape of Tailscale's HTTPS front): each h2 stream is one HTTP/1.1
+ * request to the console, its answer streamed back. A throwaway certificate for 127.0.0.1, made with openssl. */
+function h2Front(root, consolePort, env) {
+  const key = join(root, "h2-key.pem"), cert = join(root, "h2-cert.pem");
+  execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", cert, "-days", "1", "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1"],
+    { env: checkedEnv(env), stdio: "ignore" });
+  const agent = new Agent({ keepAlive: true });
+  const HOP = new Set(["connection", "keep-alive", "transfer-encoding", "upgrade", "proxy-connection", "http2-settings", "te", "host"]);
+  const server = createSecureServer({ key: readFileSync(key), cert: readFileSync(cert), allowHTTP1: false });
+  server.on("stream", (stream, headers) => {
+    const forward = {};
+    for (const [name, value] of Object.entries(headers)) if (!name.startsWith(":") && !HOP.has(name)) forward[name] = value;
+    forward.host = headers[":authority"];
+    const upstream = request({ host: "127.0.0.1", port: consolePort, method: headers[":method"], path: headers[":path"], headers: forward, agent }, answer => {
+      const back = { ":status": answer.statusCode };
+      for (const [name, value] of Object.entries(answer.headers)) if (!HOP.has(name)) back[name] = value;
+      if (stream.destroyed) { answer.resume(); return; }
+      stream.respond(back);
+      answer.pipe(stream);
+    });
+    upstream.on("error", () => { if (!stream.destroyed) { if (!stream.headersSent) stream.respond({ ":status": 502 }); stream.end(); } });
+    // A stream the browser ends (a closed page's live stream) ends its request too, or its socket would be held for good.
+    stream.on("close", () => upstream.destroy());
+    stream.on("error", () => upstream.destroy());
+    stream.pipe(upstream);
+  });
+  // The browser trusts exactly this certificate (by its key), so the front is an ordinary valid HTTPS origin to it: a
+  // certificate error would also turn off the HTTP cache, and a repeat visit would download everything again.
+  const spki = createHash("sha256").update(createPublicKey(readFileSync(cert)).export({ type: "spki", format: "der" })).digest("base64");
+  return new Promise(resolve => server.listen(0, "127.0.0.1", () => resolve({ port: server.address().port, spki, close: () => new Promise(done => { agent.destroy(); server.close(() => done()); }) })));
+}
 
 const median = values => { const sorted = [...values].sort((a, b) => a - b); return sorted[Math.floor((sorted.length - 1) / 2)]; };
 /** A fixed CPU workload (objects, strings, a sort), timed 7 times, the median: the same function runs in Node and, sent
@@ -87,7 +127,11 @@ function worldLines(child) {
   child.on("exit", code => { failed = new Error(`the speed world stopped (${code}):\n${errors.slice(-2000)}`); readyWaiter?.reject(failed); });
   return {
     ready: () => ready !== null ? Promise.resolve(ready) : failed !== null ? Promise.reject(failed) : new Promise((resolve, reject) => { readyWaiter = { resolve, reject }; }),
-    cpu: probe => seen.has(probe) ? Promise.resolve(seen.get(probe)) : new Promise(resolve => waiting.set(probe, resolve)),
+    // guard: bound a read's CPU line arrives as its answer ends; one that never comes is a broken world, said, not waited on
+    cpu: probe => seen.has(probe) ? Promise.resolve(seen.get(probe)) : new Promise((resolve, reject) => {
+      const timer = setTimeout(() => { waiting.delete(probe); reject(new Error(`the speed world never reported the CPU of read ${probe}`)); }, 30_000);
+      waiting.set(probe, value => { clearTimeout(timer); resolve(value); });
+    }),
   };
 }
 let probes = 0;
@@ -109,15 +153,18 @@ ownRoot(root);
 const iso = isolatedEnvironment({ root });
 const port = await freePort();
 const base = `http://127.0.0.1:${port}`;
-const report = { at: new Date().toISOString(), tasks: TASKS, samples: SAMPLES, calibration: null, pages: [], violations: [], timingNotes: [] };
+const report = { at: new Date().toISOString(), tasks: TASKS, samples: SAMPLES, protocols: PROTOCOLS, calibration: null, pages: [], violations: [], timingNotes: [] };
+let front = null;
 const strictTimings = flag("--strict-timings");
 try {
-  const world = spawnOwned("speed world", process.execPath, [join(here, "node_modules", "tsx", "dist", "cli.mjs"), join(here, "test", "perf", "speed-world.ts"), root, String(port), String(TASKS)],
+  // The HTTP/2 front first: the console is told the address it answers on there.
+  if (PROTOCOLS.includes("h2")) front = await h2Front(root, port, iso.env);
+  const world = spawnOwned("speed world", process.execPath, [join(here, "node_modules", "tsx", "dist", "cli.mjs"), join(here, "test", "perf", "speed-world.ts"), root, String(port), String(TASKS), front === null ? "" : `127.0.0.1:${front.port}`],
     { cwd: here, env: iso.env, stdio: ["ignore", "pipe", "pipe"] });
   const lines = worldLines(world);
   const facts = await lines.ready();
   const { chromium } = await loadPlaywright();
-  const browser = await chromium.launch({ headless: true });
+  const browser = await chromium.launch({ headless: true }), mainBrowser = browser;
   try {
     const calibrate = async () => {
       const probe = await browser.newPage();
@@ -132,76 +179,89 @@ try {
     const serverScale = reference.nodeBenchMs / before.nodeBenchMs;
     console.log(`calibration: browser workload ${before.browserBenchMs.toFixed(1)} ms (reference ${reference.browserBenchMs}) -> CPU slowdown ${cpuRate.toFixed(2)}x; node ${before.nodeBenchMs.toFixed(1)} ms (reference ${reference.nodeBenchMs}) -> server wall times x${serverScale.toFixed(2)}`);
 
-    // Sign in once; every visit reuses the session.
-    const login = await browser.newContext(PHONE);
-    const page0 = await login.newPage();
-    await page0.goto(`${base}/login`);
-    await page0.fill("#login-name", "alex");
-    await page0.fill("#login-password", facts.people.alex);
-    await Promise.all([page0.waitForURL(url => !url.pathname.startsWith("/login")), page0.press("#login-password", "Enter")]);
-    const storageState = await login.storageState();
-    await login.close();
-    const cookie = storageState.cookies.map(one => `${one.name}=${one.value}`).join("; ");
-
-    /** One visit on the phone profile: the time to the page drawn by the app, and the critical path it took. */
-    const visit = async (context, label, path) => {
-      const page = await context.newPage();
-      await page.addInitScript(() => { window.__rendered = 0; addEventListener("standing-orders:workspace-rendered", () => { if (!window.__rendered) window.__rendered = performance.now(); }); });
-      const cdp = await context.newCDPSession(page);
-      await cdp.send("Network.enable");
-      await cdp.send("Network.emulateNetworkConditions", NETWORK);
-      await cdp.send("Emulation.setCPUThrottlingRate", { rate: cpuRate });
-      const fetched = [];
-      page.on("requestfinished", one => { if (CRITICAL.has(one.resourceType())) fetched.push(one); });
-      const answer = await page.goto(base + path, { waitUntil: "load" });
-      if (answer === null || answer.status() !== 200) throw new Error(`${label} (${path}) answered ${answer?.status()}`);
-      // The fact waited on: the app has drawn the page.
-      await page.waitForFunction(() => window.__rendered > 0, null, { timeout: 30_000 });
-      // From navigation to the page drawn by the app (its first render): not the load event, which also waits for the
-      // typefaces (they swap in, text shows at once in the fallback face).
-      const ms = await page.evaluate(() => window.__rendered);
-      // What was on the way before the page was drawn: the document, its stylesheets and scripts, as sent.
-      let bytes = 0;
-      for (const one of fetched) bytes += (await one.sizes()).responseBodySize;
-      const requests = fetched.length;
-      await page.close();
-      return { ms, bytes, requests };
-    };
-
     const pages = [["Work", "/"], ["Work (board)", "/?view=board"], ["Task page", `/t/${encodeURIComponent(facts.probeTask)}`], ["Result tab", `/t/${encodeURIComponent(facts.resultTask)}?tab=result`],
       ["Chat", "/chat"], ["Agents", "/agents"], ["Agents Live", "/agents?view=live"], ["Settings", "/settings"], ["Settings: models", "/settings/models"],
       ["Settings: general", "/settings/general"], ["Settings: sessions", "/settings/sessions"], ["Spend", "/spend"], ["Flows", "/flows"], ["Projects", "/projects"],
       ["Search", "/search?q=checkout"]];
-    for (const [label, path] of pages) {
-      await serverRead(base, path, cookie);
-      const wall = [], cpu = [];
-      for (let i = 0; i < SERVER_SAMPLES; i++) {
-        const read = await serverRead(base, path, cookie);
-        if (read.status !== 200) throw new Error(`${label} (${path}) answered ${read.status}`);
-        wall.push(read.ms);
-        cpu.push(await lines.cpu(read.probe));
-      }
-      const first = [];
-      for (let i = 0; i < FIRST_SAMPLES; i++) {
-        const cold = await browser.newContext({ ...PHONE, storageState });
-        first.push(await visit(cold, label, path));
-        await cold.close();
-      }
-      const warm = await browser.newContext({ ...PHONE, storageState });
-      await visit(warm, label, path);
-      const repeat = [];
-      for (let i = 0; i < SAMPLES; i++) repeat.push((await visit(warm, label, path)).ms);
-      await warm.close();
-      const row = {
-        label, path,
-        criticalBytes: median(first.map(one => one.bytes)), criticalRequests: Math.max(...first.map(one => one.requests)),
-        firstMs: Math.round(median(first.map(one => one.ms))), repeatMs: Math.round(median(repeat)),
-        serverMs: Math.round(median(wall) * serverScale), serverCpuMs: Math.round(median(cpu) * 10) / 10,
-        samples: { first: first.map(one => Math.round(one.ms)), repeat: repeat.map(Math.round), serverWall: wall.map(Math.round), serverCpu: cpu.map(one => Math.round(one * 10) / 10), bytes: first.map(one => one.bytes) },
+    const rows = new Map();
+    for (const protocol of PROTOCOLS) {
+      const at = protocol === "h2" ? `https://127.0.0.1:${front.port}` : base;
+      const contextOptions = PHONE;
+      // The h2 pass has a browser of its own that trusts the front's certificate.
+      const browser = protocol === "h2" ? await chromium.launch({ headless: true, args: [`--ignore-certificate-errors-spki-list=${front.spki}`] }) : mainBrowser;
+      // Sign in once per way in; every visit reuses the session.
+      const login = await browser.newContext(contextOptions);
+      const page0 = await login.newPage();
+      await page0.goto(`${at}/login`);
+      await page0.fill("#login-name", "alex");
+      await page0.fill("#login-password", facts.people.alex);
+      await Promise.all([page0.waitForURL(url => !url.pathname.startsWith("/login")), page0.press("#login-password", "Enter")]);
+      const storageState = await login.storageState();
+      await login.close();
+      const cookie = storageState.cookies.map(one => `${one.name}=${one.value}`).join("; ");
+
+      /** One visit on the phone profile: the time to the page drawn by the app, and the critical path it took. */
+      const visit = async (context, label, path) => {
+        const page = await context.newPage();
+        await page.addInitScript(() => { window.__rendered = 0; addEventListener("standing-orders:workspace-rendered", () => { if (!window.__rendered) window.__rendered = performance.now(); }); });
+        const cdp = await context.newCDPSession(page);
+        await cdp.send("Network.enable");
+        await cdp.send("Network.emulateNetworkConditions", NETWORK);
+        await cdp.send("Emulation.setCPUThrottlingRate", { rate: cpuRate });
+        const fetched = [];
+        page.on("requestfinished", one => { if (CRITICAL.has(one.resourceType())) fetched.push(one); });
+        const answer = await page.goto(at + path, { waitUntil: "load" });
+        if (answer === null || answer.status() !== 200) throw new Error(`${label} (${path}, ${protocol}) answered ${answer?.status()}`);
+        // The fact waited on: the app has drawn the page.
+        await page.waitForFunction(() => window.__rendered > 0, null, { timeout: 30_000 });
+        // From navigation to the page drawn by the app (its first render): not the load event, which also waits for the
+        // typefaces (they swap in, text shows at once in the fallback face).
+        const ms = await page.evaluate(() => window.__rendered);
+        const http = await page.evaluate(() => performance.getEntriesByType("navigation")[0].nextHopProtocol);
+        // What was on the way before the page was drawn: the document, its stylesheets and scripts, as sent.
+        let bytes = 0;
+        for (const one of fetched) bytes += (await one.sizes()).responseBodySize;
+        const requests = fetched.length;
+        await page.close();
+        return { ms, bytes, requests, http };
       };
-      report.pages.push(row);
-      console.log(`${label.padEnd(20)} critical ${String(Math.round(row.criticalBytes / 1024)).padStart(4)} KB in ${String(row.criticalRequests).padStart(2)} requests   first ${String(row.firstMs).padStart(5)} ms   repeat ${String(row.repeatMs).padStart(4)} ms   server ${String(row.serverMs).padStart(4)} ms (cpu ${row.serverCpuMs})`);
+
+      for (const [label, path] of pages) {
+        const wall = [], cpu = [];
+        if (protocol === PROTOCOLS[0]) {
+          await serverRead(base, path, cookie);
+          for (let i = 0; i < SERVER_SAMPLES; i++) {
+            const read = await serverRead(base, path, cookie);
+            if (read.status !== 200) throw new Error(`${label} (${path}) answered ${read.status}`);
+            wall.push(read.ms);
+            cpu.push(await lines.cpu(read.probe));
+          }
+        }
+        const first = [];
+        for (let i = 0; i < FIRST_SAMPLES; i++) {
+          const cold = await browser.newContext({ ...contextOptions, storageState });
+          first.push(await visit(cold, label, path));
+          await cold.close();
+        }
+        if (first.some(one => one.http !== (protocol === "h2" ? "h2" : "http/1.1"))) throw new Error(`${label}: the ${protocol} pass was served over ${first.map(one => one.http).join(", ")}`);
+        const warm = await browser.newContext({ ...contextOptions, storageState });
+        await visit(warm, label, path);
+        const repeat = [];
+        for (let i = 0; i < SAMPLES; i++) repeat.push((await visit(warm, label, path)).ms);
+        await warm.close();
+        const row = rows.get(label) ?? { label, path };
+        if (protocol === PROTOCOLS[0]) Object.assign(row, {
+          criticalBytes: median(first.map(one => one.bytes)), criticalRequests: Math.max(...first.map(one => one.requests)),
+          serverMs: Math.round(median(wall) * serverScale), serverCpuMs: Math.round(median(cpu) * 10) / 10,
+        });
+        row[protocol] = { firstMs: Math.round(median(first.map(one => one.ms))), repeatMs: Math.round(median(repeat)), samples: { first: first.map(one => Math.round(one.ms)), repeat: repeat.map(Math.round), bytes: first.map(one => one.bytes) } };
+        if (protocol === PROTOCOLS[0]) Object.assign(row, { firstMs: row[protocol].firstMs, repeatMs: row[protocol].repeatMs, samples: { ...row[protocol].samples, serverWall: wall.map(Math.round), serverCpu: cpu.map(one => Math.round(one * 10) / 10) } });
+        rows.set(label, row);
+        console.log(`${protocol} ${label.padEnd(20)} critical ${String(Math.round(median(first.map(one => one.bytes)) / 1024)).padStart(4)} KB in ${String(Math.max(...first.map(one => one.requests))).padStart(2)} requests   first ${String(row[protocol].firstMs).padStart(5)} ms   repeat ${String(row[protocol].repeatMs).padStart(4)} ms${protocol === PROTOCOLS[0] ? `   server ${String(row.serverMs).padStart(4)} ms (cpu ${row.serverCpuMs})` : ""}`);
+      }
+      if (browser !== mainBrowser) await browser.close();
     }
+    report.pages = [...rows.values()];
     const after = await calibrate();
     const drift = Math.max(Math.abs(after.browserBenchMs - before.browserBenchMs) / Math.min(after.browserBenchMs, before.browserBenchMs),
       Math.abs(after.nodeBenchMs - before.nodeBenchMs) / Math.min(after.nodeBenchMs, before.nodeBenchMs));
@@ -225,7 +285,9 @@ try {
     const timings = CEILINGS.timings;
     for (const row of report.pages) {
       const own = timings.pages[row.label] ?? {};
-      for (const [what, value, ceiling] of [["repeat visit", row.repeatMs, own.phoneLoadMs ?? timings.budget.phoneLoadMs], ["first visit", row.firstMs, own.firstVisitMs ?? timings.budget.firstVisitMs], ["server time", row.serverMs, own.serverMs ?? timings.budget.serverMs]]) {
+      const checks = [["server time", row.serverMs, own.serverMs ?? timings.budget.serverMs]];
+      for (const protocol of PROTOCOLS) checks.push([`${protocol} repeat visit`, row[protocol].repeatMs, own.phoneLoadMs ?? timings.budget.phoneLoadMs], [`${protocol} first visit`, row[protocol].firstMs, own.firstVisitMs ?? timings.budget.firstVisitMs]);
+      for (const [what, value, ceiling] of checks) {
         if (value <= ceiling) continue;
         const allowed = Math.round(ceiling * (1 + timings.noiseAllowance));
         const line = `${row.label}: ${what} ${value} ms, over its ${ceiling} ms${value > allowed ? ` and the noise allowance (${allowed} ms)` : ""}`;
@@ -237,6 +299,7 @@ try {
     await browser.close();
   }
 } finally {
+  await front?.close();
   await stopOwned();
   mkdirSync(dirname(OUT), { recursive: true });
   writeFileSync(OUT, `${JSON.stringify(report, null, 2)}\n`);

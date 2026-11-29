@@ -4,7 +4,9 @@
  * budget as a child in its own throwaway environment; prints one JSON line when it listens and one per probed read
  * (its server CPU time), and stops on SIGTERM.
  *
- *   tsx test/perf/speed-world.ts <root> <port> <tasks>
+ *   tsx test/perf/speed-world.ts <root> <port> <tasks> [hosts]
+ *
+ * `hosts`: other addresses the console answers on (the budget's local HTTP/2 front, as a Tailscale front would be).
  */
 import { mkdirSync, realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -12,8 +14,8 @@ import { pathToFileURL } from "node:url";
 import { openStore as openSourceStore } from "../../src/store.js";
 import { seedWireWorld, WIRE_NOW } from "../wire-world.js";
 
-const [rootArg, portArg, tasksArg] = process.argv.slice(2);
-if (rootArg === undefined || portArg === undefined) throw new Error("usage: speed-world.ts <root> <port> [tasks]");
+const [rootArg, portArg, tasksArg, hostsArg] = process.argv.slice(2);
+if (rootArg === undefined || portArg === undefined) throw new Error("usage: speed-world.ts <root> <port> [tasks] [allowed hosts, comma-separated]");
 const root = realpathSync(rootArg);
 const database = join(root, "world", "orders.db");
 mkdirSync(join(root, "world"), { recursive: true });
@@ -31,6 +33,7 @@ const offset = WIRE_NOW.getTime() - Date.now();
 const refuse = async (): Promise<never> => { throw new Error("the speed budget never calls a model or the network"); };
 const server = createDecisionServer({
   store, evidenceRoot: world.evidenceRoot, repos: world.repos, clock: () => new Date(Date.now() + offset), connectionHome: root, toolHome: root, fenceAvailable: false,
+  ...(hostsArg === undefined || hostsArg === "" ? {} : { allowedHosts: hostsArg.split(",") }),
   connectionProbe: async () => ({ code: 1, stdout: JSON.stringify({ loggedIn: false }), stderr: "", timedOut: false, notFound: false }),
   modelCatalogFetcher: refuse as typeof fetch, chatFetcher: refuse as typeof fetch, subscriptionChatRunner: refuse,
   modelRunner: async () => ({ code: 1, stdout: "", stderr: "" }),

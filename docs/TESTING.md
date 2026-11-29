@@ -271,7 +271,9 @@ What it gates is deterministic: for each page's first visit (a cold cache), the 
 a few bytes; the ceilings carry 3%). Rewrite them from a run with `--write-resource-ceilings`; the file is a gate, so a
 raise carries a `Gate-change:` trailer.
 
-Timings are reported, not gated in CI: the phone load on a first and a repeat visit (navigation to the page drawn by the
+Every page is timed two ways: HTTP/1.1 straight to the console, and HTTP/2 over TLS through a local front (the shape
+of Tailscale's HTTPS front, which is how the owner reaches the console); the browser trusts the front's throwaway
+certificate by its key, so its cache works as on a real HTTPS origin. Timings are reported, not gated in CI: the phone load on a first and a repeat visit (navigation to the page drawn by the
 app), the server's wall time and its CPU time per read (the world reports the CPU each probed read cost). Each is a
 median, with every sample in the report. Wall-clock time on a shared runner moves with whatever else the machine does,
 so these numbers say how fast a page is, not whether a change may land. A fixed workload calibrates the CPU slowdown

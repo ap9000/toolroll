@@ -46,8 +46,9 @@ jobs:
   wire:
     name: wire budgets
     runs-on: ubuntu-24.04
-    # The wire budgets (up to 15 minutes), then the phone speed budget (Playwright's Chromium, then about 5 minutes).
-    timeout-minutes: 40
+    # The wire budgets (up to 15 minutes), then the phone speed budget (Playwright's Chromium, then about 10 minutes:
+    # HTTP/1.1 and HTTP/2).
+    timeout-minutes: 50
     env:
       TESTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
     steps:
@@ -96,7 +97,7 @@ jobs:
           exit 1
       - name: Phone speed budget
         if: ${{ !cancelled() }}
-        timeout-minutes: 12
+        timeout-minutes: 20
         run: npm run test:perf:speed -- --output "$RUNNER_TEMP/wire/speed"
       # main's newest report (main-push.yml's run of this file), to name what changed and every raised ceiling.
       - name: main's report
