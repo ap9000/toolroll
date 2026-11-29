@@ -36,11 +36,13 @@ struct ToolrollCompanionApp: App {
                     }
                 }
         }
+        .commands { ToolrollCommands() }
     }
 }
 
 private struct RootView: View {
     @Bindable var appState: CompanionAppState
+    @Environment(\.horizontalSizeClass) private var sizeClass
 
     var body: some View {
         Group {
@@ -55,8 +57,17 @@ private struct RootView: View {
                 // The pairing flow's last step: turn on approvals with a passkey.
                 TurnOnApprovalsView(appState: appState)
             } else {
-                RootTabs(appState: appState)
-                    .systemRoutes(chat: appState.leadChat)
+                // Keyed by the Mac on screen: switching Macs rebuilds the screens, so nothing of the previous Mac (an
+                // open task, a sheet, a diff, a half-typed comment) stays up to act on the new one.
+                Group {
+                    if sizeClass == .regular {
+                        IPadRootView(appState: appState)
+                    } else {
+                        RootTabs(appState: appState)
+                    }
+                }
+                .id(appState.activeMacID ?? "none")
+                .systemRoutes(app: appState)
             }
         }
         // Widgets, the Live Activity and the control open `toolroll://` links; they only navigate (SystemRoutes.swift).

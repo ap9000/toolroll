@@ -1,0 +1,230 @@
+import CryptoKit
+import Foundation
+import Testing
+@testable import ToolrollCompanionCore
+
+// Every async operation takes its Mac's session (a ticket) when it starts. These races hold an operation at a
+// suspension point the test controls, change which Mac is on screen (or remove one), then let it finish.
+
+/// A suspension point the test opens.
+actor Gate {
+    private var open = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    func wait() async {
+        if open { return }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+
+    func release() {
+        open = true
+        waiters.forEach { $0.resume() }
+        waiters = []
+    }
+}
+
+private func mac(_ id: String, machine: String, pub: UInt8) -> PairedMac {
+    PairedMac(
+        id: id,
+        record: PairedWorkspaceRecord(
+            workspaceId: "ws-\(machine)", workspaceLabel: machine, machineId: machine,
+            paths: [CompanionPath(kind: .direct, url: "ws://192.168.1.20:4199/v1/direct")],
+            macStaticPubBase64Url: CompanionRelayAuth.base64UrlEncode(Data(repeating: pub, count: 32)), deviceId: "d-\(machine)",
+            recoveryGeneration: String(repeating: "0", count: 32), pairedAt: Date()
+        ),
+        label: machine, keyPrefix: "mac.\(id).", lastUsedAt: Date()
+    )
+}
+
+@MainActor
+private func sessions() -> MacSessions {
+    MacSessions { pin in
+        CompanionRelayClient(pinnedTo: pin, healthProbe: { _, _ in nil }, sleep: { try await Task.sleep(for: $0) })
+    }
+}
+
+@Test("A completion that started on Mac A finds no session once B is on screen, nor after switching back to A")
+@MainActor
+func ticketsGoStaleAcrossSwitches() async {
+    let all = sessions()
+    let a = mac("aaaa", machine: "m-a", pub: 1), b = mac("bbbb", machine: "m-b", pub: 2)
+    all.activate(a)
+    let ticket = all.ticket()
+    let gate = Gate()
+    let applied = Task { @MainActor in
+        await gate.wait()
+        return all.current(ticket)?.id
+    }
+    all.activate(b)
+    all.activate(a)
+    await gate.release()
+    #expect(await applied.value == nil)
+    // A ticket taken now is current.
+    #expect(all.current(all.ticket())?.id == "aaaa")
+}
+
+@Test("Removing Mac A while B is on screen retires A only: B stays on screen and current")
+@MainActor
+func removingAWhileBIsOnScreen() async throws {
+    let all = sessions()
+    let a = mac("aaaa", machine: "m-a", pub: 1), b = mac("bbbb", machine: "m-b", pub: 2)
+    let sessionA = all.activate(a)
+    // The removal names A when it starts, then waits for A's answer…
+    let removing = sessionA.id
+    let gate = Gate()
+    let done = Task { @MainActor in
+        await gate.wait()
+        return all.retire(removing)
+    }
+    // …while the person switches to B.
+    let sessionB = all.activate(b)
+    let bTicket = all.ticket()
+    await gate.release()
+    #expect(await done.value === sessionA)
+    #expect(sessionA.retired && !sessionB.retired)
+    #expect(all.active === sessionB)
+    #expect(all.current(bTicket) === sessionB)
+    #expect(all.existing("aaaa") == nil)
+}
+
+@Test("A lock owed to Mac A is sent over A's own session, even while B is on screen")
+@MainActor
+func owedLocksGoToTheirOwnMac() async {
+    let all = sessions()
+    let a = mac("aaaa", machine: "m-a", pub: 1), b = mac("bbbb", machine: "m-b", pub: 2)
+    let sessionA = all.activate(a)
+    sessionA.lockOwed = true
+    let sessionB = all.activate(b)
+    var sentTo: [String] = []
+    await all.payOwedLock(sessionA) { sentTo.append($0.id) }
+    #expect(sentTo == ["aaaa"])
+    #expect(!sessionA.lockOwed && !sessionB.lockOwed)
+    // An unknown outcome keeps it owed; a retired Mac is never sent anything.
+    sessionA.lockOwed = true
+    await all.payOwedLock(sessionA) { _ in throw CompanionConnectionError.closed }
+    #expect(sessionA.lockOwed)
+    all.retire("aaaa")
+    await all.payOwedLock(sessionA) { sentTo.append($0.id) }
+    #expect(sentTo == ["aaaa"])
+}
+
+@Test("A session's client is pinned to its own Mac")
+@MainActor
+func sessionClientsArePinned() {
+    let all = sessions()
+    let a = mac("aaaa", machine: "m-a", pub: 1)
+    let session = all.session(for: a)
+    #expect(session.client.pin == CompanionMacPin(record: a.record))
+    #expect(session.scope == a.scope)
+}
+
+// MARK: - Deleted data stays deleted
+
+private func tempDir() -> URL {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("sessions-\(UUID().uuidString)", isDirectory: true)
+    try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+    return url
+}
+
+@Test("A snapshot save still under way when its Mac is removed never recreates the deleted snapshot")
+func lateSnapshotSaveIsDropped() async throws {
+    let store = CompanionSnapshotStore(directory: tempDir(), tombstones: CompanionPairingTombstones())
+    let snapshot = CompanionSnapshot(machineId: "m-a", deviceId: "d-a", savedAt: Date(), workspaceLabel: "A")
+    try store.save(snapshot)
+    let gate = Gate()
+    let late = Task.detached {
+        await gate.wait()
+        try? store.save(snapshot)
+    }
+    store.delete(machineId: "m-a", deviceId: "d-a")
+    await gate.release()
+    await late.value
+    #expect(store.load(machineId: "m-a", deviceId: "d-a") == nil)
+    // Another Mac's saves still land.
+    try store.save(CompanionSnapshot(machineId: "m-b", deviceId: "d-b", savedAt: Date(), workspaceLabel: "B"))
+    #expect(store.load(machineId: "m-b", deviceId: "d-b") != nil)
+}
+
+@Test("A chat book flushed after its Mac was removed (drafts) never comes back")
+func lateChatBookSaveIsDropped() throws {
+    let store = CompanionChatBookStore(directory: tempDir(), tombstones: CompanionPairingTombstones())
+    var book = CompanionChatBook(machineId: "m-a", deviceId: "d-a")
+    book.setDraft("a draft for A", for: "lead")
+    try store.save(book)
+    store.delete(machineId: "m-a", deviceId: "d-a")
+    try store.save(book)
+    #expect(store.load(machineId: "m-a", deviceId: "d-a").drafts.isEmpty)
+}
+
+@Test("Canvas images an older build kept at the top of the cache are deleted before any pairing's folder is used")
+func legacyCanvasImagesArePurged() throws {
+    let dir = tempDir()
+    try Data([1, 2, 3]).write(to: dir.appendingPathComponent("img-0123456789abcdef"))
+    let first = CanvasImageCache(directory: dir)
+    let png = CanvasImageData(key: "k1", data: Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A] + Array(repeating: 0, count: 32)))
+    #expect(first.save(png, scope: "m-b\u{0}d-b", project: "p", kind: .thumb, ticket: first.ticket()))
+    #expect(!FileManager.default.fileExists(atPath: dir.appendingPathComponent("img-0123456789abcdef").path))
+    // A relaunch keeps the scoped image.
+    let second = CanvasImageCache(directory: dir)
+    #expect(second.load(scope: "m-b\u{0}d-b", project: "p", key: "k1", kind: .thumb) != nil)
+}
+
+// MARK: - Promoting a background connection
+
+@Test("A connection made for a background read keeps its verified hello, so the Mac can come on screen without dialing again")
+func liveSessionCarriesTheVerifiedHello() async throws {
+    let h = try Harness()
+    h.box.answer("192.168.1.20", machineId: "m-1")
+    let result = try await h.connectResult(paths: [directLAN])
+    #expect(await h.client.liveSession == result)
+    #expect(await h.client.liveSession?.hello.deviceId == "dev-1")
+    await h.client.disconnect()
+    #expect(await h.client.liveSession == nil)
+}
+
+// MARK: - Dropped files
+
+@Test("Dropped files: room is reserved before reading; only bounded regular files are read; legacy copies are swept")
+func droppedFilesAreBoundedAndLeaveNothing() throws {
+    #expect(ChatDrops.plan(photos: 6, files: 5, photoRoom: 4, fileRoom: 3) == .init(photos: 4, files: 3, refused: 4))
+    #expect(ChatDrops.plan(photos: 1, files: 1, photoRoom: 0, fileRoom: 0) == .init(photos: 0, files: 0, refused: 2))
+
+    let dir = tempDir()
+    let file = dir.appendingPathComponent("notes.md")
+    try Data("# hi".utf8).write(to: file)
+    #expect(try ChatDrops.read(file, limit: 1024) == Data("# hi".utf8))
+    // A link to a file is refused, even to a readable one.
+    let link = dir.appendingPathComponent("link.md")
+    try FileManager.default.createSymbolicLink(at: link, withDestinationURL: file)
+    #expect(throws: ChatPrepError.unreadable) { _ = try ChatDrops.read(link, limit: 1024) }
+    // A folder, and a file past the bound (refused before reading).
+    #expect(throws: ChatPrepError.unreadable) { _ = try ChatDrops.read(dir, limit: 1024) }
+    let big = dir.appendingPathComponent("big.log")
+    try Data(count: 4096).write(to: big)
+    #expect(throws: (any Error).self) { _ = try ChatDrops.read(big, limit: 1024) }
+
+    let tmp = tempDir()
+    let legacy = tmp.appendingPathComponent("ComposerDrops/abc", isDirectory: true)
+    try FileManager.default.createDirectory(at: legacy, withIntermediateDirectories: true)
+    try Data("x".utf8).write(to: legacy.appendingPathComponent("f.txt"))
+    ChatDrops.sweepLegacyCopies(in: tmp)
+    #expect(!FileManager.default.fileExists(atPath: tmp.appendingPathComponent("ComposerDrops").path))
+}
+
+@Test("A drop accepted on one conversation is refused if the book changed before its bytes arrived")
+func staleDropIsRefused() async {
+    var fence = CompanionSessionFence()
+    fence.enter("m-a\u{0}d-a")
+    let ticket = fence.ticket()
+    let gate = Gate()
+    let arrived = Task {
+        await gate.wait()
+        return ticket
+    }
+    fence.enter("m-b\u{0}d-b")
+    await gate.release()
+    #expect(!fence.admits(await arrived.value))
+    fence.enter("m-a\u{0}d-a")
+    #expect(!fence.admits(ticket))
+    #expect(fence.admits(fence.ticket()))
+}

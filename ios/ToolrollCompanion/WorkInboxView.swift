@@ -51,6 +51,7 @@ struct WorkInboxView: View {
     @State private var refreshed = 0
     @State private var confirmRemove = false
     @State private var pairedFromHere = false
+    @State private var showAllMacs = false
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -62,6 +63,9 @@ struct WorkInboxView: View {
                 LazyVStack(alignment: .leading, spacing: 10) {
                     topHeader
                         .padding(.bottom, 6)
+                    if let notice = appState.notice, appState.isPaired {
+                        MacNoticeCard(text: notice) { appState.notice = nil }
+                    }
                     if case .unreachable(let hint) = appState.connection {
                         if appState.localNetworkDenied {
                             LocalNetworkCard()
@@ -137,6 +141,14 @@ struct WorkInboxView: View {
                     appState.startPairing(payload: payload)
                 }
             }
+            .sheet(isPresented: $showAllMacs) {
+                NavigationStack {
+                    AllMacsView(appState: appState) { showAllMacs = false }
+                        .toolbar {
+                            ToolbarItem(placement: .confirmationAction) { Button("Done") { showAllMacs = false } }
+                        }
+                }
+            }
             .onChange(of: showScanner) { _, shown in appState.presentingSystemUI = shown }
             .confirmationDialog("Remove from this iPhone?", isPresented: $confirmRemove, titleVisibility: .visible) {
                 Button("Remove", role: .destructive) { Task { await appState.unpairThisPhone() } }
@@ -147,11 +159,14 @@ struct WorkInboxView: View {
                 appState.pairingErrorTitle,
                 isPresented: Binding(
                     // Only while a new scan from this screen is the context (not over an unrelated inbox later).
-                    get: { appState.pairingError != nil && appState.isPaired && (showScanner || appState.isTerminal || pairedFromHere) },
-                    set: { if !$0 { appState.pairingError = nil } }
+                    get: {
+                        appState.pairingError != nil && appState.isPaired
+                            && (showScanner || appState.isTerminal || pairedFromHere || appState.pairingFromPairedApp)
+                    },
+                    set: { if !$0 { appState.pairingError = nil; appState.pairingFromPairedApp = false } }
                 )
             ) {
-                Button("OK", role: .cancel) { appState.pairingError = nil }
+                Button("OK", role: .cancel) { appState.pairingError = nil; appState.pairingFromPairedApp = false }
             } message: {
                 Text(appState.pairingError ?? "")
             }
@@ -185,24 +200,35 @@ struct WorkInboxView: View {
     private var topHeader: some View {
         HStack(spacing: 12) {
             BrandMark(size: 40)
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Toolroll")
-                    .font(.system(size: 20, weight: .semibold))
-                    .tracking(-0.3)
-                    .foregroundStyle(ToolrollTheme.ink)
-                HStack(spacing: 6) {
-                    if appState.isReconnecting {
-                        ProgressView().controlSize(.mini).accessibilityHidden(true)
-                    } else {
-                        Circle().fill(statusDot).frame(width: 7, height: 7).accessibilityHidden(true)
+            // With several Macs, the status line is the switcher (switch, All Macs, pair another).
+            MacSwitcherMenu(appState: appState, showAllMacs: { showAllMacs = true }, pairAnother: { showScanner = true }) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Toolroll")
+                        .font(.system(size: 20, weight: .semibold))
+                        .tracking(-0.3)
+                        .foregroundStyle(ToolrollTheme.ink)
+                    HStack(spacing: 6) {
+                        if appState.isReconnecting {
+                            ProgressView().controlSize(.mini).accessibilityHidden(true)
+                        } else {
+                            Circle().fill(statusDot).frame(width: 7, height: 7).accessibilityHidden(true)
+                        }
+                        Text(statusText)
+                            .font(.footnote)
+                            .foregroundStyle(statusTextColor)
+                            .lineLimit(1)
+                        if appState.hasSeveralMacs {
+                            Image(systemName: "chevron.up.chevron.down")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(ToolrollTheme.muted)
+                                .accessibilityHidden(true)
+                        }
                     }
-                    Text(statusText)
-                        .font(.footnote)
-                        .foregroundStyle(statusTextColor)
-                        .lineLimit(1)
+                    .accessibilityElement(children: .combine)
                 }
-                .accessibilityElement(children: .combine)
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
             Spacer(minLength: 8)
             if canStartWork {
                 Button {
@@ -612,6 +638,35 @@ struct WorkInboxView: View {
     }
 }
 
+/// One line about what just happened to a Mac (removed, pairing outcome), with a close button.
+struct MacNoticeCard: View {
+    let text: String
+    let dismiss: () -> Void
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Text(text)
+                .font(.footnote)
+                .foregroundStyle(ToolrollTheme.ink)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 8)
+            Button(action: dismiss) {
+                Image(systemName: "xmark")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(ToolrollTheme.muted)
+                    .frame(width: 28, height: 28)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Dismiss")
+        }
+        .padding(.leading, 14)
+        .padding(.trailing, 6)
+        .padding(.vertical, 8)
+        .card()
+    }
+}
+
 struct LocalNetworkCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -812,7 +867,7 @@ struct WorkRowCard: View {
 }
 
 /// Mac unreachable: what's shown is saved, approvals are paused, nothing is queued — and the one useful act.
-private struct OfflineCard: View {
+struct OfflineCard: View {
     let appState: CompanionAppState
     let hint: CompanionUnreachableHint
     let pairAgain: () -> Void

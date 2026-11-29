@@ -6,9 +6,9 @@ import ToolrollCompanionCore
 import UIKit
 import WidgetKit
 
-/// Feeds the iPhone's system surfaces from the app's last-seen snapshot: the App Group glance (widgets, Siri,
-/// Shortcuts) and the Live Activity. AppState calls `publish` wherever it saves the offline snapshot and `clear`
-/// wherever it drops it, so the surfaces never outlive the pairing or show another pairing's work.
+/// Feeds the iPhone's system surfaces from the app's last-seen snapshots, one per paired Mac: the App Group glance
+/// (widgets, Siri, Shortcuts) and the Live Activity. AppState calls `publish(sources:)` with every Mac's snapshot
+/// wherever it saves or drops one, so the surfaces never outlive a pairing or show a removed Mac's work.
 @MainActor
 @Observable
 final class SystemSurfaces {
@@ -30,8 +30,8 @@ final class SystemSurfaces {
     var liveActivityEnabled: Bool {
         didSet {
             UserDefaults.standard.set(liveActivityEnabled, forKey: Self.liveActivityKey)
-            if let lastSnapshot {
-                publish(lastSnapshot)
+            if let lastSources {
+                publish(sources: lastSources)
             } else {
                 activities.apply(readable(), enabled: liveActivityEnabled)
             }
@@ -45,7 +45,8 @@ final class SystemSurfaces {
     @ObservationIgnored private let store = ToolrollAppGroup.glanceStore
     @ObservationIgnored private let flag = ToolrollAppGroup.scrubFlag
     @ObservationIgnored private let activities = LiveActivityController()
-    @ObservationIgnored private var lastSnapshot: CompanionSnapshot?
+    /// Every Mac's snapshot as last published (the Mac on screen first).
+    @ObservationIgnored private var lastSources: [(mac: String, snapshot: CompanionSnapshot)]?
     @ObservationIgnored private var lastReloaded: CompanionGlance?
 
     @ObservationIgnored private var activeObserver: (any NSObjectProtocol)?
@@ -78,15 +79,19 @@ final class SystemSurfaces {
         return CompanionGlanceWriter.read(files: store, flag: flag)
     }
 
-    /// The snapshot AppState just saved.
-    func publish(_ snapshot: CompanionSnapshot) {
-        lastSnapshot = snapshot
-        write(CompanionGlance(snapshot: snapshot, showTitles: showsTitles))
+    /// Every paired Mac's last snapshot (the one on screen first). With none left, the surfaces are cleared.
+    func publish(sources: [(mac: String, snapshot: CompanionSnapshot)]) {
+        guard let glance = CompanionGlance(sources: sources, showTitles: showsTitles) else {
+            if lastSources != nil || readable() != nil { clear() }
+            return
+        }
+        lastSources = sources
+        write(glance)
     }
 
-    /// The pairing is gone (removed, refused, damaged, paired again): nothing of it stays on a system surface.
+    /// Every pairing is gone (removed, refused, damaged): nothing of them stays on a system surface.
     func clear() {
-        lastSnapshot = nil
+        lastSources = nil
         lastReloaded = nil
         if let store, let flag { note(CompanionGlanceWriter.remove(files: store, flag: flag)) }
         WidgetCenter.shared.reloadAllTimelines()
@@ -97,7 +102,7 @@ final class SystemSurfaces {
     /// old file is never read back and rewritten, so a removed pairing's glance can't come back.
     func retryScrub() {
         guard let store, let flag else { return }
-        let fresh = lastSnapshot.map { CompanionGlance(snapshot: $0, showTitles: showsTitles) }
+        let fresh = lastSources.flatMap { CompanionGlance(sources: $0, showTitles: showsTitles) }
         note(CompanionGlanceWriter.refresh(fresh: fresh, files: store, flag: flag))
         lastReloaded = nil
         WidgetCenter.shared.reloadAllTimelines()
@@ -107,8 +112,8 @@ final class SystemSurfaces {
     /// Titles on or off. With a fresh snapshot, rewrite from it. Without one, turning titles off removes the glance
     /// (and ends the Live Activity, whose content may hold a title) until the next read; turning them on waits for it.
     private func titlesChanged() {
-        if let lastSnapshot {
-            publish(lastSnapshot)
+        if let lastSources {
+            publish(sources: lastSources)
         } else if !showsTitles, let store, let flag {
             note(CompanionGlanceWriter.refresh(fresh: nil, files: store, flag: flag))
             lastReloaded = nil
@@ -160,7 +165,16 @@ final class SystemSurfaces {
             inbox: ["needs-you": page(0), "running": page(1), "completed": page(3)]
         )
         showsTitles = !ProcessInfo.processInfo.arguments.contains("--surfaces-counts-only")
-        publish(snapshot)
+        var sources: [(mac: String, snapshot: CompanionSnapshot)] = [("demo0000demo0000", snapshot)]
+        // `--surfaces-two-macs`: a second Mac's work beside it ("2 Macs").
+        if ProcessInfo.processInfo.arguments.contains("--surfaces-two-macs") {
+            let other = CompanionSnapshot(
+                machineId: "demo-2", deviceId: "demo", savedAt: Date(), workspaceLabel: "Build Mac",
+                needsCount: 1, inbox: ["needs-you": page(0), "running": page(1)]
+            )
+            sources.append(("demo1111demo1111", other))
+        }
+        publish(sources: sources)
     }
     #endif
 }

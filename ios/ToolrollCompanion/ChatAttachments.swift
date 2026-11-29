@@ -49,6 +49,8 @@ final class ChatAttachmentLoader {
     @ObservationIgnored private weak var app: CompanionAppState?
     @ObservationIgnored private var data: [String: Data] = [:]
     @ObservationIgnored private var inFlight: [String: Task<Data?, Never>] = [:]
+    /// Bumped by `forget` (the Mac on screen changed or was removed): a read that began before never lands.
+    @ObservationIgnored private var generation = 0
     /// Bumped when something new can be shown (views re-read).
     private(set) var tick = 0
     /// Bumped when the Mac can be reached again: images that couldn't load try again.
@@ -58,16 +60,17 @@ final class ChatAttachmentLoader {
 
     func attach(_ app: CompanionAppState) { self.app = app }
 
-    private static func key(_ id: String, _ variant: ChatAttachmentVariant) -> String { "\(variant.rawValue):\(id)" }
+    /// Keyed by the Mac's pairing too: two Macs may use the same attachment id for different bytes.
+    private func key(_ id: String, _ variant: ChatAttachmentVariant) -> String { "\(app?.chatScope ?? "-")|\(variant.rawValue):\(id)" }
 
     /// The bytes of one of this phone's own sends (shown before the Mac's copy comes back).
     func remember(_ id: String, data bytes: Data) {
-        data[Self.key(id, .full)] = bytes
+        data[key(id, .full)] = bytes
         tick += 1
     }
 
     func cached(_ id: String, variant: ChatAttachmentVariant) -> Data? {
-        data[Self.key(id, variant)] ?? (variant == .thumb ? data[Self.key(id, .full)] : nil)
+        data[key(id, variant)] ?? (variant == .thumb ? data[key(id, .full)] : nil)
     }
 
     func image(_ attachment: PhoneChatAttachment, variant: ChatAttachmentVariant) -> UIImage? {
@@ -78,12 +81,18 @@ final class ChatAttachmentLoader {
     func load(_ attachment: PhoneChatAttachment, variant: ChatAttachmentVariant) async -> Data? {
         if let have = cached(attachment.id, variant: variant) { return have }
         guard let app, !attachment.unavailable else { return nil }
-        let key = Self.key(attachment.id, variant)
-        if let running = inFlight[key] { return await running.value }
+        let slot = key(attachment.id, variant)
+        let started = generation
+        if let running = inFlight[slot] {
+            let shared = await running.value
+            // Forgotten while waiting on the shared read: nothing of it is returned.
+            return started == generation ? shared : nil
+        }
         let id = attachment.id
+        let scope = app.chatScope
         let task = Task<Data?, Never> {
             do {
-                return try await app.chatFetch { source in
+                return try await app.chatFetch(scope: scope) { source in
                     try await ChatAttachmentDownload.read(id: id, variant: variant) { offset in
                         try await source.chatAttachmentRead(id: id, offset: offset, variant: variant)
                     }.data
@@ -92,11 +101,13 @@ final class ChatAttachmentLoader {
                 return nil
             }
         }
-        inFlight[key] = task
+        inFlight[slot] = task
         let read = await task.value
-        inFlight[key] = nil
+        // Forgotten meanwhile (another Mac, or this one removed): nothing is kept or shown.
+        guard started == generation else { return nil }
+        inFlight[slot] = nil
         if let read {
-            data[key] = read
+            data[slot] = read
             tick += 1
         }
         return read
@@ -105,13 +116,17 @@ final class ChatAttachmentLoader {
     /// A file on disk for Quick Look or Share, written only inside the private ChatFiles folder (ChatAttachmentFiles:
     /// the Mac's hash and name are never trusted as a path, and the bytes must match the attachment's hash).
     func fileURL(_ attachment: PhoneChatAttachment) async -> URL? {
+        let started = generation
         guard let bytes = await load(attachment, variant: .full) else { return nil }
+        // Forgotten meanwhile: ChatFiles was deleted and must not come back (checked with no await before the write).
+        guard started == generation else { return nil }
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("ChatFiles", isDirectory: true)
         return try? ChatAttachmentFiles.write(bytes, sha256: attachment.sha256, filename: attachment.filename, mime: attachment.mime, root: root)
     }
 
     /// The pairing went: nothing stays.
     func forget() {
+        generation += 1
         for task in inFlight.values { task.cancel() }
         inFlight = [:]
         data = [:]

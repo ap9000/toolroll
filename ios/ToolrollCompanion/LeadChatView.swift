@@ -44,6 +44,8 @@ struct LeadChatView: View {
     @State private var showFiles = false
     @State private var viewing: ViewerTarget?
     @State private var quickLookURL: URL?
+    /// The book and thread the photo picker, camera or Files was opened for: what they return is added only there.
+    @State private var attachOwner: LeadChatModel.AttachOwner?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
@@ -85,20 +87,23 @@ struct LeadChatView: View {
         .onChange(of: photoItems) { _, items in
             guard !items.isEmpty else { return }
             photoItems = []
+            let owner = attachOwner
             Task {
                 var photos: [(data: Data, name: String)] = []
                 for item in items {
                     if let data = try? await item.loadTransferable(type: Data.self) { photos.append((data, "photo.\(item.supportedContentTypes.first?.preferredFilenameExtension ?? "jpg")")) }
                 }
+                // Another Mac or thread on screen now: nothing picked for this one is added (or uploaded) there.
+                guard chat.owns(owner) else { return }
                 chat.addPhotos(photos)
             }
         }
         .fullScreenCover(isPresented: $showCamera) {
-            CameraPicker { data in chat.addPhotos([(data, "photo.jpg")]) }
+            CameraPicker { data in if chat.owns(attachOwner) { chat.addPhotos([(data, "photo.jpg")]) } }
                 .ignoresSafeArea()
         }
         .fileImporter(isPresented: $showFiles, allowedContentTypes: Self.fileTypes, allowsMultipleSelection: true) { result in
-            if case .success(let urls) = result { chat.addFiles(urls) }
+            if case .success(let urls) = result, chat.owns(attachOwner) { chat.addFiles(urls) }
         }
         .fullScreenCover(item: $viewing) { target in
             AttachmentViewer(images: target.images, loader: chat.attachmentLoader, selection: target.id)
@@ -319,14 +324,19 @@ struct LeadChatView: View {
         if attachment.isImage {
             viewing = ViewerTarget(id: attachment.id, images: conversationImages)
         } else {
+            let owner = chat.attachOwner()
             Task {
-                if let url = await chat.attachmentLoader.fileURL(attachment) { quickLookURL = url }
+                let url = await chat.attachmentLoader.fileURL(attachment)
+                // Another Mac or thread on screen now: nothing of this file is shown or said there.
+                guard chat.owns(owner) else { return }
+                if let url { quickLookURL = url }
                 else { chat.notice = "\(attachment.filename) couldn't be opened. Try again when your Mac is reachable." }
             }
         }
     }
 
     private func attach(_ source: ChatAttachSource) {
+        attachOwner = chat.attachOwner()
         switch source {
         case .library: showPhotos = true
         case .camera: showCamera = true

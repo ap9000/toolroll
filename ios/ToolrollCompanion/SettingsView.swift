@@ -8,6 +8,7 @@ struct SettingsView: View {
     @Environment(\.toolrollAppearance) private var appearance
     @State private var confirmUnpair = false
     @State private var removing = false
+    @State private var showScanner = false
 
     var body: some View {
         NavigationStack {
@@ -38,18 +39,12 @@ struct SettingsView: View {
                             }
                         }
                     } else if appState.pairedRecord != nil {
-                        section("Paired Mac") {
-                            HStack(spacing: 12) {
-                                Image(systemName: "laptopcomputer").font(.title3).foregroundStyle(ToolrollTheme.ink).accessibilityHidden(true)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(appState.workspaceLabel).font(.system(size: 16, weight: .medium)).foregroundStyle(ToolrollTheme.ink)
-                                    Text(statusText).font(.footnote).foregroundStyle(statusColor)
-                                }
-                                Spacer(minLength: 0)
-                            }
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 14)
-                            .accessibilityElement(children: .combine)
+                        // Every paired Mac: tap one to show it, remove one, or pair another.
+                        section(appState.macs.count > 1 ? "Macs" : "Paired Mac") {
+                            MacsSettingsRows(
+                                appState: appState, activeStatus: statusText, activeStatusColor: statusColor,
+                                onSwitched: { dismiss() }, onPairAnother: { showScanner = true }
+                            )
                         }
                     }
 
@@ -122,7 +117,7 @@ struct SettingsView: View {
                             confirmUnpair = true
                         } label: {
                             HStack(spacing: 8) {
-                                Text(appState.isTerminal ? "Remove from this iPhone…" : "Remove this iPhone…")
+                                Text(removeTitle)
                                     .font(.system(size: 15, weight: .medium))
                                     .foregroundStyle(ToolrollTheme.danger)
                                 if removing { ProgressView().accessibilityLabel("Removing") }
@@ -136,7 +131,9 @@ struct SettingsView: View {
                         .padding(.top, 26)
                         Text(appState.isTerminal
                             ? "Removes the pairing and its keys from this iPhone. Your Mac already removed it."
-                            : "Removes the keys from this iPhone and asks your Mac to forget it.")
+                            : appState.macs.count > 1
+                                ? "Removes \(appState.workspaceLabel)'s keys from this iPhone and asks it to forget this iPhone. Your other Macs stay paired."
+                                : "Removes the keys from this iPhone and asks your Mac to forget it.")
                             .font(.footnote)
                             .foregroundStyle(ToolrollTheme.muted)
                             .padding(.horizontal, 6)
@@ -161,7 +158,14 @@ struct SettingsView: View {
             .task {
                 await appState.refreshPasskeyStatus()
             }
-            .confirmationDialog("Remove this iPhone?", isPresented: $confirmUnpair, titleVisibility: .visible) {
+            .sheet(isPresented: $showScanner) {
+                PairingScannerSheet(deviceName: $appState.deviceName) { payload in
+                    showScanner = false
+                    appState.startPairing(payload: payload)
+                }
+            }
+            .onChange(of: showScanner) { _, shown in appState.presentingSystemUI = shown }
+            .confirmationDialog(appState.macs.count > 1 ? "Remove \(appState.workspaceLabel)?" : "Remove this iPhone?", isPresented: $confirmUnpair, titleVisibility: .visible) {
                 Button("Remove", role: .destructive) {
                     removing = true
                     Task {
@@ -171,9 +175,16 @@ struct SettingsView: View {
                     }
                 }
             } message: {
-                Text("You'll need to pair again to see your work on this iPhone.")
+                Text(appState.macs.count > 1
+                    ? "You'll need to pair again to see that Mac's work on this iPhone. Your other Macs stay paired."
+                    : "You'll need to pair again to see your work on this iPhone.")
             }
         }
+    }
+
+    private var removeTitle: String {
+        if appState.isTerminal { return "Remove from this iPhone…" }
+        return appState.macs.count > 1 ? "Remove \(appState.workspaceLabel)…" : "Remove this iPhone…"
     }
 
     // MARK: Passkey approvals

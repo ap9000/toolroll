@@ -95,6 +95,8 @@ public struct CompanionActivityContent: Codable, Hashable, Sendable {
     public var runningMore: Bool
     /// The task a tap opens (what needs you first, else what runs).
     public var topTaskId: String?
+    /// The paired Mac that task is on (this iPhone's slot id), when the glance spans several.
+    public var topMac: String?
     /// Nil when titles are hidden.
     public var topTitle: String?
     public var topStatus: String?
@@ -126,8 +128,9 @@ public struct CompanionActivityContent: Codable, Hashable, Sendable {
             needsCount: glance.needsCount, runningCount: glance.runningCount, runningMore: glance.runningMore,
             topTaskId: top?.taskId, topTitle: glance.showsTitles ? top?.title : nil, topStatus: top?.status,
             topNeedsYou: needsYou, updatedAt: glance.savedAt,
-            workspaceLabel: glance.showsTitles ? glance.workspaceLabel : CompanionGlance.genericLabel
+            workspaceLabel: glance.showsTitles ? glance.workspaceLabel : CompanionGlance.genericLabel(macs: glance.macCount)
         )
+        topMac = top?.mac
     }
 
     /// Worth a Live Activity: something runs or waits on a person.
@@ -135,7 +138,10 @@ public struct CompanionActivityContent: Codable, Hashable, Sendable {
 
     /// The deep link a tap follows.
     public var route: CompanionSystemRoute {
-        if let topTaskId { return .task(topTaskId) }
+        if let topTaskId {
+            if let mac = CompanionTaskId.valid(topMac) { return .macTask(mac: mac, task: topTaskId) }
+            return .task(topTaskId)
+        }
         return needsCount > 0 ? .needsYou : .running
     }
 }

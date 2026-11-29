@@ -82,7 +82,7 @@ struct OpenTaskIntent: OpenIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult {
-        if let id = CompanionTaskId.valid(target.id) { SystemRouter.shared.route(.task(id)) }
+        if let route = target.route { SystemRouter.shared.route(route) }
         return .result()
     }
 }
@@ -100,15 +100,29 @@ struct ToolrollTaskEntity: AppEntity {
         DisplayRepresentation(title: "\(name)", subtitle: "\(status)")
     }
 
+    /// `<task>`, or `<mac>/<task>` when the glance spans several Macs (the task opens on the Mac it belongs to).
     init(item: CompanionGlance.Item) {
-        id = item.taskId ?? item.id
+        let task = item.taskId ?? item.id
+        id = CompanionTaskId.valid(item.mac).map { "\($0)/\(task)" } ?? task
         name = CompanionGlanceWords.entityName(item)
         status = item.status
     }
 
+    /// Where opening it goes: its task, on its own Mac when it names one. Anything malformed opens nothing.
+    var route: CompanionSystemRoute? {
+        let parts = id.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        switch parts.count {
+        case 1: return CompanionTaskId.valid(parts[0]).map(CompanionSystemRoute.task)
+        case 2:
+            guard let mac = CompanionTaskId.valid(parts[0]), let task = CompanionTaskId.valid(parts[1]) else { return nil }
+            return .macTask(mac: mac, task: task)
+        default: return nil
+        }
+    }
+
     init(id: String) {
         self.id = id
-        name = "Task \(id.suffix(6))"
+        name = "Task \(id.split(separator: "/").last.map { String($0.suffix(6)) } ?? "")"
         status = "Open in Toolroll"
     }
 }
@@ -122,7 +136,9 @@ struct ToolrollTaskQuery: EntityStringQuery {
 
     func entities(for identifiers: [String]) async throws -> [ToolrollTaskEntity] {
         let known = Dictionary(await listed().map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        return identifiers.compactMap { id in known[id] ?? CompanionTaskId.valid(id).map(ToolrollTaskEntity.init(id:)) }
+        return identifiers.compactMap { id in
+            known[id] ?? (ToolrollTaskEntity(id: id).route != nil ? ToolrollTaskEntity(id: id) : nil)
+        }
     }
 
     func entities(matching string: String) async throws -> [ToolrollTaskEntity] {

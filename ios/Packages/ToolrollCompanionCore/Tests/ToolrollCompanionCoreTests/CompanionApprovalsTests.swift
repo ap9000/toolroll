@@ -439,3 +439,39 @@ func unlockParamsEncoding() throws {
     let decoded = try JSONDecoder().decode(ApprovalsUnlockResponse.self, from: body)
     #expect(decoded.unlocked == true && decoded.minutes == 15 && decoded.windowMinutes == 60)
 }
+
+// MARK: - Several Macs
+
+@Test("An approval kept for a retry on Mac A is never re-sent to Mac B, even for a task with the same id there")
+@MainActor
+func approvalsNeverCrossMacs() async {
+    var n = 0
+    func session(_ id: String, pub: UInt8) -> MacSession {
+        let mac = PairedMac(
+            id: id,
+            record: PairedWorkspaceRecord(
+                workspaceId: "ws-\(id)", workspaceLabel: id, machineId: "m-\(id)", paths: [],
+                macStaticPubBase64Url: CompanionRelayAuth.base64UrlEncode(Data(repeating: pub, count: 32)), deviceId: "d",
+                recoveryGeneration: String(repeating: "0", count: 32), pairedAt: Date()
+            ),
+            label: nil, keyPrefix: "mac.\(id).", lastUsedAt: Date()
+        )
+        let client = CompanionRelayClient(pinnedTo: CompanionMacPin(record: mac.record), healthProbe: { _, _ in nil }, sleep: { try await Task.sleep(for: $0) })
+        return MacSession(mac: mac, client: client, approvals: ApprovalKeyLedger { n += 1; return "key-\(n)" })
+    }
+    let a = session("aaaa", pub: 1), b = session("bbbb", pub: 2)
+    // Mac A's send times out: its challenge and assertion are kept for a retry under its key, in A's session.
+    let macA = ScriptedApprovals(submits: [.failure(CompanionConnectionError.closed)])
+    #expect(await attempt(macA, a.approvals) is CompanionConnectionError)
+    #expect(a.approvals.pendingKey(for: intent) == "key-1")
+
+    // The same intent (same task id) on Mac B starts from B's own challenge, under B's own key.
+    let macB = ScriptedApprovals(submits: [.success(())])
+    #expect(await attempt(macB, b.approvals) == nil)
+    #expect(macB.sent.map(\.method) == ["approval.challenge", "task.approve"])
+    #expect(macB.submittedChallenges == ["challenge-1"])
+    #expect(macB.sent.last?.key == "key-2")
+    // A's kept submission is untouched by B.
+    #expect(a.approvals.pendingSubmission(for: intent)?.key == "key-1")
+    #expect(macA.submittedChallenges == ["challenge-1"])
+}

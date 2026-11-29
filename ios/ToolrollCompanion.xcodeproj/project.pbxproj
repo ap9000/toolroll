@@ -24,6 +24,8 @@
 		AA0000330000000000000001 /* ChatComposer.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000330000000000000001 /* ChatComposer.swift */; };
 		AA0000360000000000000001 /* ChatAttachments.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000360000000000000001 /* ChatAttachments.swift */; };
 		AA0000370000000000000001 /* AttachmentViewer.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000370000000000000001 /* AttachmentViewer.swift */; };
+		AA0000D30000000000000001 /* IPadRootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000D30000000000000001 /* IPadRootView.swift */; };
+		AA0000D20000000000000001 /* MacSwitcher.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000D20000000000000001 /* MacSwitcher.swift */; };
 		AA0000700000000000000001 /* DiffReviewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000700000000000000001 /* DiffReviewModel.swift */; };
 		AA0000710000000000000001 /* DiffCommentViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000710000000000000001 /* DiffCommentViews.swift */; };
 		AA0000720000000000000001 /* NewTaskView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000720000000000000001 /* NewTaskView.swift */; };
@@ -90,6 +92,8 @@
 		BB0000330000000000000001 /* ChatComposer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatComposer.swift; sourceTree = "<group>"; };
 		BB0000360000000000000001 /* ChatAttachments.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatAttachments.swift; sourceTree = "<group>"; };
 		BB0000370000000000000001 /* AttachmentViewer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AttachmentViewer.swift; sourceTree = "<group>"; };
+		BB0000D30000000000000001 /* IPadRootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IPadRootView.swift; sourceTree = "<group>"; };
+		BB0000D20000000000000001 /* MacSwitcher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacSwitcher.swift; sourceTree = "<group>"; };
 		BB0000700000000000000001 /* DiffReviewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiffReviewModel.swift; sourceTree = "<group>"; };
 		BB0000710000000000000001 /* DiffCommentViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiffCommentViews.swift; sourceTree = "<group>"; };
 		BB0000720000000000000001 /* NewTaskView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NewTaskView.swift; sourceTree = "<group>"; };
@@ -166,6 +170,8 @@
 				BB0000330000000000000001 /* ChatComposer.swift */,
 				BB0000360000000000000001 /* ChatAttachments.swift */,
 				BB0000370000000000000001 /* AttachmentViewer.swift */,
+				BB0000D30000000000000001 /* IPadRootView.swift */,
+				BB0000D20000000000000001 /* MacSwitcher.swift */,
 				BB0000700000000000000001 /* DiffReviewModel.swift */,
 				BB0000710000000000000001 /* DiffCommentViews.swift */,
 				BB0000720000000000000001 /* NewTaskView.swift */,
@@ -341,6 +347,8 @@
 				AA0000330000000000000001 /* ChatComposer.swift in Sources */,
 				AA0000360000000000000001 /* ChatAttachments.swift in Sources */,
 				AA0000370000000000000001 /* AttachmentViewer.swift in Sources */,
+				AA0000D30000000000000001 /* IPadRootView.swift in Sources */,
+				AA0000D20000000000000001 /* MacSwitcher.swift in Sources */,
 				AA0000700000000000000001 /* DiffReviewModel.swift in Sources */,
 				AA0000710000000000000001 /* DiffCommentViews.swift in Sources */,
 				AA0000720000000000000001 /* NewTaskView.swift in Sources */,
@@ -437,7 +445,7 @@
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				SUPPORTS_MACCATALYST = NO;
-				TARGETED_DEVICE_FAMILY = 1;
+				TARGETED_DEVICE_FAMILY = "1,2";
 			};
 			name = Debug;
 		};
@@ -457,7 +465,7 @@
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				SUPPORTS_MACCATALYST = NO;
-				TARGETED_DEVICE_FAMILY = 1;
+				TARGETED_DEVICE_FAMILY = "1,2";
 			};
 			name = Release;
 		};
@@ -478,7 +486,7 @@
 				SKIP_INSTALL = YES;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				SUPPORTS_MACCATALYST = NO;
-				TARGETED_DEVICE_FAMILY = 1;
+				TARGETED_DEVICE_FAMILY = "1,2";
 			};
 			name = Debug;
 		};
@@ -499,7 +507,7 @@
 				SKIP_INSTALL = YES;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				SUPPORTS_MACCATALYST = NO;
-				TARGETED_DEVICE_FAMILY = 1;
+				TARGETED_DEVICE_FAMILY = "1,2";
 			};
 			name = Release;
 		};

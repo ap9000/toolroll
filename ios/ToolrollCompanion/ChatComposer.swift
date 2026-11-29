@@ -70,6 +70,10 @@ struct ChatComposer: View {
                     }
                     .buttonStyle(.plain)
                     .disabled(!sendable)
+                    // ⌘↵ sends from a hardware keyboard (iPad, or an iPhone with one): a deliberate keypress, like a tap,
+                    // and only while typing in this composer (never from another screen, never on an approval).
+                    .keyboardShortcut(focused ? KeyboardShortcut(.return, modifiers: .command) : nil)
+                    .hoverEffect(.highlight)
                     .padding(.trailing, 2)
                     .accessibilityLabel(uploading ? "Send, waiting for attachments to upload" : "Send")
                 }

@@ -19,6 +19,12 @@ public struct CompanionGlance: Codable, Equatable, Sendable {
     /// The workspace name shown while titles are off: the Mac's own name can be a person's or a client's.
     public static let genericLabel = "Your Mac"
 
+    /// "Your Mac" for one Mac, "2 Macs" for several: never a Mac's own name.
+    public static func genericLabel(macs count: Int?) -> String {
+        guard let count, count > 1 else { return genericLabel }
+        return "\(count) Macs"
+    }
+
     public struct Item: Codable, Equatable, Sendable, Identifiable {
         /// The row's id (a task id, or a waiting ask's id), safe characters only.
         public var id: String
@@ -32,14 +38,25 @@ public struct CompanionGlance: Codable, Equatable, Sendable {
         public var status: String
         /// How long ago, in the Mac's words ("4m").
         public var age: String?
+        /// Which paired Mac the row is on (this iPhone's own slot id, never the Mac's ids); nil in a one-Mac glance
+        /// written by an older build.
+        public var mac: String?
 
-        public init(id: String, taskId: String?, title: String?, project: String?, status: String, age: String?) {
+        public init(id: String, taskId: String?, title: String?, project: String?, status: String, age: String?, mac: String? = nil) {
             self.id = id
             self.taskId = taskId
             self.title = title
             self.project = project
             self.status = status
             self.age = age
+            self.mac = mac
+        }
+
+        /// Where a tap on this row goes: its task on its own Mac, else nil.
+        public var route: CompanionSystemRoute? {
+            guard let taskId else { return nil }
+            if let mac = CompanionTaskId.valid(mac) { return .macTask(mac: mac, task: taskId) }
+            return .task(taskId)
         }
     }
 
@@ -57,6 +74,8 @@ public struct CompanionGlance: Codable, Equatable, Sendable {
     public var runningMore: Bool
     public var running: [Item]
     public var lastResult: Item?
+    /// How many Macs this summarizes (nil or 1: one).
+    public var macCount: Int?
 
     public init(
         savedAt: Date, workspaceLabel: String, showsTitles: Bool, needsCount: Int, needs: [Item], runningCount: Int,
@@ -90,7 +109,7 @@ public struct CompanionGlance: Codable, Equatable, Sendable {
         }
         var out = self
         out.showsTitles = false
-        out.workspaceLabel = Self.genericLabel
+        out.workspaceLabel = Self.genericLabel(macs: macCount)
         out.needs = needs.map(strip)
         out.running = running.map(strip)
         out.lastResult = lastResult.map(strip)
@@ -103,12 +122,13 @@ public struct CompanionGlance: Codable, Equatable, Sendable {
         locked && showsTitles ? hidingTitles() : self
     }
 
-    /// Every row that opens a task, once each (for the Shortcuts task picker).
+    /// Every row that opens a task, once each (for the Shortcuts task picker). Two Macs may use the same task id: a
+    /// row is one per Mac and task.
     public var openableTasks: [Item] {
         var seen = Set<String>()
         return (needs + running + [lastResult].compactMap { $0 }).filter { item in
             guard let task = item.taskId else { return false }
-            return seen.insert(task).inserted
+            return seen.insert("\(item.mac ?? "")\u{0}\(task)").inserted
         }
     }
 }
@@ -149,6 +169,38 @@ extension CompanionGlance {
             running: Array(running.prefix(Self.maxItems)),
             lastResult: finished.map { Self.item($0, showTitles: showTitles) }
         )
+    }
+
+    /// The digest of several Macs' snapshots, `sources` in the order the rows should come (the Mac on screen first).
+    /// Counts add up; rows keep their Mac (a tap opens the task on the Mac it belongs to); the label is the one Mac's
+    /// name with titles on, else "Your Mac" / "2 Macs"; `savedAt` is the oldest of them, so nothing reads fresher than it is.
+    public init?(sources: [(mac: String, snapshot: CompanionSnapshot)], showTitles: Bool) {
+        guard !sources.isEmpty else { return nil }
+        let parts = sources.map { source -> CompanionGlance in
+            var one = CompanionGlance(snapshot: source.snapshot, showTitles: showTitles)
+            let tag: (Item) -> Item = { var item = $0; item.mac = source.mac; return item }
+            one.needs = one.needs.map(tag)
+            one.running = one.running.map(tag)
+            one.lastResult = one.lastResult.map(tag)
+            return one
+        }
+        if parts.count == 1, var only = parts.first {
+            only.macCount = 1
+            self = only
+            return
+        }
+        self.init(
+            savedAt: parts.map(\.savedAt).min() ?? Date(),
+            workspaceLabel: Self.genericLabel(macs: parts.count),
+            showsTitles: showTitles,
+            needsCount: parts.reduce(0) { $0 + $1.needsCount },
+            needs: Array(parts.flatMap(\.needs).prefix(Self.maxItems)),
+            runningCount: parts.reduce(0) { $0 + $1.runningCount },
+            runningMore: parts.contains { $0.runningMore },
+            running: Array(parts.flatMap(\.running).prefix(Self.maxItems)),
+            lastResult: parts.lazy.compactMap(\.lastResult).first
+        )
+        macCount = parts.count
     }
 
     static func item(_ row: WorkRow, showTitles: Bool) -> Item {

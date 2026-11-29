@@ -7,6 +7,8 @@ public enum CompanionSystemRoute: Equatable, Sendable {
     case needsYou
     case running
     case task(String)
+    /// A task on one paired Mac (this iPhone's slot id for it): the app switches to that Mac first.
+    case macTask(mac: String, task: String)
     /// The Lead tab. A draft only ever comes from an App Intent running in the app (never from a URL), and it still
     /// waits for a tap on Send.
     case lead(draft: String?)
@@ -23,6 +25,9 @@ public enum CompanionSystemRoute: Equatable, Sendable {
         case .task(let id):
             c.host = "task"
             c.path = "/" + (CompanionTaskId.valid(id) ?? "")
+        case .macTask(let mac, let task):
+            c.host = "mac"
+            c.path = "/" + (CompanionTaskId.valid(mac) ?? "") + "/task/" + (CompanionTaskId.valid(task) ?? "")
         case .lead: c.host = "lead"
         }
         return c.url!
@@ -44,6 +49,12 @@ public enum CompanionSystemRoute: Equatable, Sendable {
         case "task":
             guard path.hasPrefix("/"), let id = CompanionTaskId.valid(String(path.dropFirst())) else { return nil }
             self = .task(id)
+        case "mac":
+            // `/<mac>/task/<task>`: exactly that, every id one safe word.
+            let parts = path.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+            guard parts.count == 4, parts[0].isEmpty, parts[2] == "task",
+                  let mac = CompanionTaskId.valid(parts[1]), let id = CompanionTaskId.valid(parts[3]) else { return nil }
+            self = .macTask(mac: mac, task: id)
         default: return nil
         }
     }

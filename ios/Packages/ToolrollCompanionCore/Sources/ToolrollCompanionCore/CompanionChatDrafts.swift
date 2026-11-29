@@ -82,9 +82,12 @@ public struct CompanionChatBook: Codable, Equatable, Sendable {
 /// backups. `deleteAll()` runs when the pairing is forgotten.
 public struct CompanionChatBookStore: Sendable {
     public let directory: URL
+    /// Deleted pairings: a save for one is dropped, atomically with the deletion (it can't come back).
+    public let tombstones: CompanionPairingTombstones
 
-    public init(directory: URL) {
+    public init(directory: URL, tombstones: CompanionPairingTombstones = .shared) {
         self.directory = directory
+        self.tombstones = tombstones
     }
 
     public static func standard() -> CompanionChatBookStore {
@@ -103,19 +106,22 @@ public struct CompanionChatBookStore: Sendable {
     }
 
     public func save(_ book: CompanionChatBook) throws {
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .millisecondsSince1970
-        let data = try encoder.encode(book)
-        var target = url(machineId: book.machineId, deviceId: book.deviceId)
-        #if os(iOS)
-        try data.write(to: target, options: [.atomic, .completeFileProtection])
-        #else
-        try data.write(to: target, options: [.atomic])
-        #endif
-        var values = URLResourceValues()
-        values.isExcludedFromBackup = true
-        try? target.setResourceValues(values)
+        let key = CompanionPairingTombstones.key(machineId: book.machineId, deviceId: book.deviceId)
+        try tombstones.ifLive(key) {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let encoder = JSONEncoder()
+            encoder.dateEncodingStrategy = .millisecondsSince1970
+            let data = try encoder.encode(book)
+            var target = url(machineId: book.machineId, deviceId: book.deviceId)
+            #if os(iOS)
+            try data.write(to: target, options: [.atomic, .completeFileProtection])
+            #else
+            try data.write(to: target, options: [.atomic])
+            #endif
+            var values = URLResourceValues()
+            values.isExcludedFromBackup = true
+            try? target.setResourceValues(values)
+        }
     }
 
     /// The pairing's book, or an empty one (none, unreadable, another pairing's, another version).
@@ -128,6 +134,13 @@ public struct CompanionChatBookStore: Sendable {
               book.v == CompanionChatBook.version, book.machineId == machineId, book.deviceId == deviceId
         else { return empty }
         return book
+    }
+
+    /// Removes one pairing's book: its drafts, sends and cached conversations (the other Macs' stay).
+    public func delete(machineId: String, deviceId: String) {
+        tombstones.bury(CompanionPairingTombstones.key(machineId: machineId, deviceId: deviceId)) {
+            try? FileManager.default.removeItem(at: url(machineId: machineId, deviceId: deviceId))
+        }
     }
 
     /// Removes every book (any pairing).

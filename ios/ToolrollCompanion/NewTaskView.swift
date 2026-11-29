@@ -36,13 +36,18 @@ final class NewTaskModel {
         return titleCount > 0 && titleCount <= WorkLimits.titleChars && details.count <= WorkLimits.descriptionChars
     }
 
+    /// The Mac (pairing) this form was opened for: its projects, link reads and the filing go there only.
+    @ObservationIgnored private var scope: String?
+
     func load(app: CompanionAppState) async {
+        if scope == nil { scope = app.chatScope }
+        let scope = scope
         if let features = app.macFeatures, !app.isDemoMode, !features.contains(WorkFeature.flag) {
             phase = .unavailable("Update Toolroll on your Mac to start tasks from your iPhone.")
             return
         }
         do {
-            let answer = try await app.chatFetch { try await $0.workProjects() }
+            let answer = try await app.chatFetch(scope: scope) { try await $0.workProjects() }
             projects = answer.projects
             if project == nil || !answer.projects.contains(where: { $0.id == project }) { project = answer.projects.first?.id }
             phase = answer.canCreate ? .ready : .unavailable(answer.problem ?? "You can't start tasks here.")
@@ -58,7 +63,8 @@ final class NewTaskModel {
         linkProblem = nil
         defer { readingLink = false }
         do {
-            link = try await app.chatFetch { try await $0.readLink(project: project, url: url) }
+            let scope = scope
+            link = try await app.chatFetch(scope: scope) { try await $0.readLink(project: project, url: url) }
         } catch {
             linkProblem = (error as? CompanionRPCError)?.message ?? loadFailureMessage(error)
         }
@@ -89,7 +95,8 @@ final class NewTaskModel {
         defer { filing = false }
         do {
             let sent = request
-            let made = try await app.chatFetch { try await $0.createTask(sent) }
+            let scope = scope
+            let made = try await app.chatFetch(scope: scope) { try await $0.createTask(sent) }
             pending = nil
             return made
         } catch {
