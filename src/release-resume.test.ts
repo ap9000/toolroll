@@ -9,6 +9,7 @@ import { mainJournalFile } from "./release-main.js";
 import { liveReleaseHolder, RESUME_AFTER_MS, resumeArgs, resumeOrphanedReleases, serviceCli, type ResumeWorld } from "./release-resume.js";
 import { HEAL_DEADLINE_MS, HEAL_MAX } from "./release-supervise.js";
 import { openStore } from "./store.js";
+import { fakePid } from "../test/fake-pid.js";
 
 const NOW = new Date("2026-11-29T12:00:00.000Z");
 const ago = (ms: number) => new Date(NOW.getTime() - ms).toISOString();
@@ -29,7 +30,7 @@ afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
 const world = (overrides: Partial<ResumeWorld> = {}): ResumeWorld => ({
   stateDir: dir, now: () => NOW, leaseHolder: () => holder, projectOf: () => checkout, start: plan => { started.push(plan); },
-  runLock: { host: HOST, pid: 4242, alive: pid => alive.has(pid) }, ...overrides,
+  runLock: { host: HOST, pid: fakePid(0), alive: pid => alive.has(pid) }, ...overrides,
 });
 
 /** A branch release journal that stopped `stopped` (an allowed network stop six minutes ago, by default). */
@@ -73,7 +74,7 @@ describe("an allowed stop whose coordinator is gone is continued, once, by the c
   test("a release from main resumes by its version, with --full when it was filed so; a dead holder of its lock is proved gone", async () => {
     const { file } = journal({ mode: "main", full: true, branch: "", stopped: { step: "ci", reason: "timeout", waited: "ci", message: "CI still runs.", at: ago(10 * 60_000) } });
     alive.add(1111);
-    writeFileSync(lockOf(journalFile(dir, "from-main:1.2.3")), JSON.stringify({ host: HOST, pid: 2222 }));
+    writeFileSync(lockOf(journalFile(dir, "from-main:1.2.3")), JSON.stringify({ host: HOST, pid: fakePid(1) }));
     const out = await resumeOrphanedReleases(world());
     expect(out).toEqual([expect.objectContaining({ file, resumed: true })]);
     expect(started[0]?.args).toEqual(["release", "1.2.3", "--repo", checkout, "--full"]);
@@ -104,8 +105,8 @@ describe("nothing is continued past a person's stop, beside a live coordinator, 
   test("a live coordinator's run lock, or one held on another computer, keeps it", async () => {
     const { file } = journal();
     const before = readFileSync(file, "utf8");
-    alive.add(3333);
-    writeFileSync(lockOf(file), JSON.stringify({ host: HOST, pid: 3333 }));
+    alive.add(fakePid(2));
+    writeFileSync(lockOf(file), JSON.stringify({ host: HOST, pid: fakePid(2) }));
     expect((await resumeOrphanedReleases(world()))[0]).toMatchObject({ resumed: false, why: expect.stringContaining("is still running") });
     writeFileSync(lockOf(file), JSON.stringify({ host: "another-computer", pid: 1 }));
     expect((await resumeOrphanedReleases(world()))[0]).toMatchObject({ resumed: false, why: expect.stringContaining("another-computer") });

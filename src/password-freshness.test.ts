@@ -571,7 +571,7 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/pull-request-flow.ts#mergeAsPerson@22": 1,
     "src/release-cli.ts#<module>": 2,
     // Auto-approve green: `release publish-ok`, a person's step-up (reviewed new site).
-    "src/release-cli.ts#runAuthorityCommand@9": 3,
+    "src/release-cli.ts#runAuthorityCommand@10": 3,
     "src/scope.ts#approve@46>store.transact(_)@1": 1,
     "src/scope.ts#authenticateApprover@42": 1,
     "src/serve.ts#buildDecisionServer@2": 3,
@@ -804,7 +804,7 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/provider-connection.ts#createConnectionChecker@2><anonymous>@3": 2,
     "src/provider-connection.ts#createConnectionChecker@2><anonymous>@3>check@1": 1,
     "src/push.ts#loadOrCreateVapidKeys@5": 4,
-    "src/release-cli.ts#runReleaseCommand@3": 1,
+    "src/release-cli.ts#runReleaseCommand@4": 1,
     "src/release-gate.ts#releaseGate@5": 11,
     "src/release.ts#<module>": 1,
     "src/release.ts#runRelease@14": 2,
@@ -1142,7 +1142,7 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/flows-cli.ts#runFlowsCommand@3": 2,
     // Auto-approve green: `release auto-approve on`, a password typed now (reviewed new site).
     "src/release-cli.ts#<module>": 2,
-    "src/release-cli.ts#runAuthorityCommand@9": 1,
+    "src/release-cli.ts#runAuthorityCommand@10": 1,
   },
   passwordlessSessionFor: {
     "src/chat-actions.ts#<module>": 2,
