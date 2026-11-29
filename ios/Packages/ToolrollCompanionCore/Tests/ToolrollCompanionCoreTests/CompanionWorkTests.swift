@@ -272,3 +272,13 @@ func deviceKindWords() {
     #expect(CompanionDeviceName.kind(identifier: nil) == "iPhone")
     #expect(CompanionDeviceName.kind(identifier: "arm64") == "iPhone")
 }
+
+@Test("the acts that could ride an approvals window are the ones the lock barrier holds")
+func actsThatRideTheWindow() {
+    #expect(WorkAction.unhold(task: "t", hold: 1).ridesApprovalsWindow)
+    #expect(WorkAction.answer(decision: 1, choice: "drop", note: nil, confirm: true).ridesApprovalsWindow)
+    #expect(!WorkAction.answer(decision: 1, choice: "keep", note: nil, confirm: false).ridesApprovalsWindow)
+    #expect(!WorkAction.requeue(task: "t", run: 1, digest: "d", note: nil).ridesApprovalsWindow)
+    #expect(!WorkAction.stop(task: "t", run: 1).ridesApprovalsWindow)
+    #expect(!WorkAction.steer(task: "t", run: 1, note: "n").ridesApprovalsWindow)
+}

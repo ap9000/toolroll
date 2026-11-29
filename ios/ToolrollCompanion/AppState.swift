@@ -215,6 +215,9 @@ final class CompanionAppState {
     /// Bumped each time the app leaves the foreground: an unlock or approval started before never opens the app or
     /// leaves an approvals window behind.
     @ObservationIgnored private var lifecycle = 0
+    /// For acts in other files: the app lifecycle (bumped on leaving) and whether it is in front.
+    var currentLifecycle: Int { lifecycle }
+    var appIsActive: Bool { isActive }
     /// The next automatic reconnect while the Mac can't be reached (2, 5, 15, then every 30 seconds).
     @ObservationIgnored private var retryTask: Task<Void, Never>?
     @ObservationIgnored private var retryAttempt = 0
@@ -1096,7 +1099,7 @@ final class CompanionAppState {
         let started = epoch, demo = isDemoMode
         if demo || isDebugFrozen { return }
         guard connection == .connected, let ticket = sessions.ticket(), let session = sessions.current(ticket) else { return }
-        await sessions.payOwedLock(session) { _ = try await $0.source.passkeyLock() }
+        await sessions.payOwedLock(session) { try await $0.source.passkeyLock().confirmsLocked }
         guard isCurrent(ticket, session) else { return }
         if let status = try? await session.source.passkeyStatus(), started == epoch, demo == isDemoMode, isCurrent(ticket, session) {
             passkeyStatus = status
@@ -1200,20 +1203,27 @@ final class CompanionAppState {
         guard let ticket = sessions.ticket(), let session = sessions.current(ticket) else { return false }
         actionInFlight = true
         defer { actionInFlight = false }
-        do {
-            _ = try await session.source.passkeyLock()
-            session.lockOwed = false
-            // Another Mac on screen now: its own approvals state isn't this answer's to change.
-            guard isCurrent(ticket, session) else { return true }
-            passkeyStatus = passkeyStatus?.with(freshUntil: nil)
-            if case .unlocked = approvalsAccess { approvalsAccess = nil }
-            await refreshPasskeyStatus()
-            return true
-        } catch {
-            guard isCurrent(ticket, session) else { return false }
-            passkeyMessage = .init(isError: true, text: ApprovalCopy.failure(error, verb: .approve)?.message ?? "Couldn't lock approvals.")
+        // Through the same coordinator as every other lock: owed until the Mac confirms it (ok and locked).
+        session.lockOwed = true
+        let locked = await sessions.payOwedLock(session) { try await $0.source.passkeyLock().confirmsLocked }
+        // Another Mac on screen now: its own approvals state isn't this answer's to change.
+        guard isCurrent(ticket, session) else { return locked }
+        passkeyStatus = passkeyStatus?.with(freshUntil: nil)
+        if case .unlocked = approvalsAccess { approvalsAccess = nil }
+        guard locked else {
+            passkeyMessage = .init(isError: true, text: "Couldn't confirm approvals are locked on your Mac. They'll be locked when it answers; approvals ask for your passkey until then.")
             return false
         }
+        await refreshPasskeyStatus()
+        return true
+    }
+
+    /// The lock barrier for `session`'s Mac: true once any lock owed there is confirmed (bounded tries). False: an old
+    /// approvals window might still be open, so the act must not ride one; it asks for a live passkey instead. The demo
+    /// has no window.
+    func windowSafe(_ session: MacSession?) async -> Bool {
+        guard let session, !isDemoMode, !isDebugFrozen else { return true }
+        return await sessions.settleLock(session) { try await $0.source.passkeyLock().confirmsLocked }
     }
 
     /// Paired and connected, but no passkey on the account: approvals can't work until one is set up.
@@ -1287,7 +1297,10 @@ final class CompanionAppState {
         do {
             let result: ApprovalResult
             do {
-                result = try await ApprovalRunner.run(intent, source: source, keys: approvalKeys, alwaysAsk: alwaysAsk) { challenge in
+                // An unconfirmed lock on this Mac: never ride its window; the passkey is asked for now.
+                let safe = await windowSafe(session)
+                let live = alwaysAsk || !safe
+                result = try await ApprovalRunner.run(intent, source: source, keys: approvalKeys, alwaysAsk: live) { challenge in
                     try await self.confirmWithPasskey(challenge, demo: demo)
                 }
             } catch {
@@ -1420,6 +1433,13 @@ final class CompanionAppState {
         let source = owner.source, keys = owner.workKeys
         let key = keys.key(for: action)
         do {
+            // An act that could ride this Mac's approvals window (an unhold, an answer that can't be undone) waits for
+            // any lock owed there to be confirmed; if it can't be, it doesn't ride the window: one live passkey first.
+            if let session = owner.session, action.ridesApprovalsWindow, !(await windowSafe(session)) {
+                guard owns(owner.ticket, session) else { return false }
+                try await unlockApprovalsNow(ticket: owner.ticket, session: session)
+                guard owns(owner.ticket, session) else { throw CompanionMacRoutingError.notActive }
+            }
             try await ActionRetry.run(action, keys: keys) { key in try await work(source, key) }
             if demo { demoDoneTasks.insert(task) }
             guard owns(owner.ticket, owner.session) else { return true }
@@ -1724,7 +1744,7 @@ final class CompanionAppState {
     /// Sends the Mac on screen's owed lock, over its own session.
     private func payOwedLock() async {
         guard pairedRecord != nil, !isDemoMode, !isDebugFrozen, let session = sessions.active else { return }
-        await sessions.payOwedLock(session) { _ = try await $0.source.passkeyLock() }
+        await sessions.payOwedLock(session) { try await $0.source.passkeyLock().confirmsLocked }
     }
 
     /// An unlock or approval on `session`'s Mac finished after the app left or another Mac came on screen: it may have
@@ -1737,7 +1757,7 @@ final class CompanionAppState {
             passkeyStatus = passkeyStatus?.with(freshUntil: nil)
             if case .unlocked = approvalsAccess { approvalsAccess = nil }
         }
-        await sessions.payOwedLock(session) { _ = try await $0.source.passkeyLock() }
+        await sessions.payOwedLock(session) { try await $0.source.passkeyLock().confirmsLocked }
     }
 
     // MARK: Unpair
@@ -1910,7 +1930,7 @@ final class CompanionAppState {
         oweLock()
         Task { [weak self] in
             guard let self else { return }
-            await self.sessions.payOwedLock(session) { _ = try await $0.source.passkeyLock() }
+            await self.sessions.payOwedLock(session) { try await $0.source.passkeyLock().confirmsLocked }
             guard self.sessions.active !== session else { return }
             await session.client.disconnect()
         }
@@ -2010,7 +2030,7 @@ final class CompanionAppState {
     private func readGlance(_ mac: PairedMac, session: MacSession) async {
         guard await connectQuietly(session, mac: mac) else { return }
         // A lock owed since this Mac was left goes first, over its own session.
-        await sessions.payOwedLock(session) { _ = try await $0.source.passkeyLock() }
+        await sessions.payOwedLock(session) { try await $0.source.passkeyLock().confirmsLocked }
         do {
             async let needs = session.source.workRows(view: .needsYou, cursor: nil)
             async let running = session.source.workRows(view: .running, cursor: nil)
@@ -2383,15 +2403,18 @@ extension CompanionAppState {
         guard isCurrent(ticket, session) else { throw CompanionMacRoutingError.notActive }
         let minutes = passkeyStatus?.windowMinutes ?? 0
         guard minutes > 0 else { throw ApprovalLocalRefusal("This \(CompanionDeviceName.current) asks for your passkey every time, so approvals can't stay unlocked. Change it in Settings, or do this on your Mac.") }
-        let challenge = try await session.source.approvalsUnlockChallenge(minutes: minutes)
-        guard isCurrent(ticket, session) else { throw CompanionMacRoutingError.notActive }
-        let assertion = try await confirmWithPasskey(challenge, demo: false)
-        guard isCurrent(ticket, session) else { throw CompanionMacRoutingError.notActive }
-        let response = try await session.source.approvalsUnlock(minutes: minutes, challenge: challenge.challenge, assertion: assertion)
-        guard isCurrent(ticket, session) else {
-            await relockAfterLeaving(session, ticket: ticket)
-            throw CompanionMacRoutingError.notActive
-        }
+        // Owned by this Mac on screen, this lifecycle and the app in front, through every suspension: leaving the app
+        // (background) counts as leaving. An unlock that may have reached the Mac after the person left — answered or
+        // not — is locked again on this same Mac.
+        let life = currentLifecycle
+        let response = try await ApprovalsUnlockFlow.run(
+            stillOwns: { [unowned self] in life == currentLifecycle && appIsActive && isCurrent(ticket, session) },
+            notOwned: CompanionMacRoutingError.notActive,
+            challenge: { try await session.source.approvalsUnlockChallenge(minutes: minutes) },
+            assert: { challenge in try await self.confirmWithPasskey(challenge, demo: false) },
+            unlock: { challenge, assertion in try await session.source.approvalsUnlock(minutes: minutes, challenge: challenge.challenge, assertion: assertion) },
+            relock: { await self.relockAfterLeaving(session, ticket: ticket) }
+        )
         if let until = RelativeTime.date(response.freshUntil) {
             passkeyStatus = passkeyStatus?.with(freshUntil: response.freshUntil)
             approvalsAccess = .unlocked(until: until)
@@ -2407,7 +2430,9 @@ extension CompanionAppState {
         let session = demo ? nil : sessions.current(ticket)
         guard demo || session != nil else { throw ApprovalLocalRefusal("Your Mac is offline. Nothing is queued.") }
         let source: any CompanionDataSource = session?.source ?? demoSource
-        let prepared = try await ApprovalRunner.prepareCard(card: card, act: act, source: source, alwaysAsk: alwaysAsk)
+        let safe = await windowSafe(session)
+        let live = alwaysAsk || !safe
+        let prepared = try await ApprovalRunner.prepareCard(card: card, act: act, source: source, alwaysAsk: live)
         guard demo || isCurrent(ticket, session!) else { throw ApprovalLocalRefusal(CompanionMacRoutingError.notActive.message) }
         preparedCards.append(MacAddressed(prepared, mac: session?.id ?? "demo"))
         if preparedCards.count > 4 { preparedCards.removeFirst(preparedCards.count - 4) }
@@ -2434,13 +2459,18 @@ extension CompanionAppState {
         let approvalKeys = session?.approvals ?? demoApprovals
         let life = lifecycle
         do {
-            let result = try await ApprovalRunner.runPreparedCard(prepared, source: source, keys: approvalKeys, alwaysAsk: alwaysAsk) { challenge in
-                try await self.confirmWithPasskey(challenge, demo: demo)
-            }
+            let safe = await windowSafe(session)
+            let live = alwaysAsk || !safe
+            // Left the app or the Mac meanwhile: a window this approval may have opened on its Mac is locked again there,
+            // whether it answered or threw (its answer may be lost), before any stale-session return.
+            let result = try await LeaveRelock.run({
+                try await ApprovalRunner.runPreparedCard(prepared, source: source, keys: approvalKeys, alwaysAsk: live) { challenge in
+                    try await self.confirmWithPasskey(challenge, demo: demo)
+                }
+            }, left: { [unowned self] in session != nil && (life != lifecycle || !isCurrent(ticket, session!)) },
+               relock: { if let session { await self.relockAfterLeaving(session, ticket: ticket) } })
             approvalKeys.settle(intent, error: nil)
             preparedCards.removeAll { (try? $0.value(for: $0.mac)) == prepared }
-            // Left the app or the Mac meanwhile: a window this approval opened on its Mac is locked again there.
-            if let session, life != lifecycle || !isCurrent(ticket, session) { await relockAfterLeaving(session, ticket: ticket) }
             if demo { demoDoneTasks.insert(intent.task) }
             guard demo || isCurrent(ticket, session!) else { return nil }
             setNotice(.init(kind: .confirmed, text: ApprovalCopy.confirmation(result), at: Date()), for: intent.task, clearAfter: .seconds(8))

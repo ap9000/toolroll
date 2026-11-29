@@ -249,7 +249,7 @@ final class LeadChatModel {
         Task { [weak self] in
             defer { self?.actingCards.remove(cardId) }
             do {
-                let res = try await self?.confirmOnce(cardId: cardId, app: app, owner: owner)
+                let res = try await self?.confirmOnce(cardId: cardId, app: app, owner: owner, ridesWindow: card?.needsUnlock == true)
                 guard let self, self.fence.admits(owner.book) else { return }
                 self.sentCount += 1
                 self.finish(cardId, label: card?.label, outcome: .done(res?.said ?? "Done."))
@@ -284,11 +284,20 @@ final class LeadChatModel {
     /// A confirm under this card's own key (one per act: an unclear answer is tried again with it, and the Mac replays
     /// what happened). If the Mac says this card needs approvals unlocked (a steer Resume), one passkey unlocks them, then
     /// the same tap, under the same key, goes once more.
-    private func confirmOnce(cardId: Int, app: CompanionAppState, owner: CardOwner) async throws -> ChatCardConfirmResult {
+    private func confirmOnce(cardId: Int, app: CompanionAppState, owner: CardOwner, ridesWindow: Bool) async throws -> ChatCardConfirmResult {
         let action = WorkAction.cardConfirm(card: cardId), keys = owner.keys, scope = owner.scope
         let key = keys.key(for: action)
         let send: (String) async throws -> ChatCardConfirmResult = { key in
             try await app.chatFetch(scope: scope) { try await $0.confirmChatCard(ChatCardActRequest(card: cardId, idempotencyKey: key)) }
+        }
+        // A card that rides the approvals window (a steer Resume) waits for any lock owed to its Mac to be confirmed; if
+        // it can't be, it doesn't ride the window: one live passkey first, for that Mac only.
+        if ridesWindow, !app.isDemoMode {
+            guard let session = app.currentSession(owner.session) else { throw CompanionMacRoutingError.notActive }
+            if !(await app.windowSafe(session)) {
+                guard app.currentSession(owner.session) === session else { throw CompanionMacRoutingError.notActive }
+                try await app.unlockApprovalsNow(ticket: owner.session, session: session)
+            }
         }
         do {
             return try await ActionRetry.run(action, keys: keys, work: send)

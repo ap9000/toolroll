@@ -20,7 +20,7 @@
 
 import { randomUUID, timingSafeEqual } from "node:crypto";
 import type { Store } from "../store.js";
-import { setPhoneApprovalPolicy } from "./passkey-gate.js";
+import { clearPasskeyLeases, setPhoneApprovalPolicy } from "./passkey-gate.js";
 import { DEFAULT_PHONE_APPROVAL_WINDOW } from "../phone-approvals-schema.js";
 import { pathsAllowed, type CompanionPath } from "./paths.js";
 import type { CompanionCanvasHandlers } from "./canvas.js";
@@ -455,7 +455,14 @@ export interface CompanionDaemonOptions {
   consoleUrl?: () => string | null;
   /** Test seam: the per-connection pacing budget on hosted links. */
   pacingPerConnection?: { ratePerMin: number; burst: number };
+  /** How long a phone may be gone (no authenticated session) before its approvals window is ended (default 2 minutes). */
+  leaveLockGraceMs?: number;
+  /** Test seam: schedules `fn` after `ms`; returns a cancel. Default: an unref'd setTimeout. */
+  schedule?: (fn: () => void, ms: number) => () => void;
 }
+
+/** A phone gone this long (killed, crashed, out of reach) has its approvals window ended on this Mac (ADR 0005). */
+export const LEAVE_LOCK_GRACE_MS = 2 * 60_000;
 
 export class CompanionDaemonEngine {
   readonly hostKeys: CompanionHostKeys;
@@ -480,6 +487,10 @@ export class CompanionDaemonEngine {
   /** The ways a phone can reach this Mac right now (the QR's and every hello's `paths`), set by the service. */
   private pathsOf: () => CompanionPath[] = () => [];
   private sweepTimer: ReturnType<typeof setInterval> | null = null;
+  private readonly leaveLockGraceMs: number;
+  private readonly schedule: (fn: () => void, ms: number) => () => void;
+  /** Phones whose last session closed, by device: the cancel of the timer that ends their approvals window. */
+  private readonly leaveLocks = new Map<string, () => void>();
 
   constructor(opts: CompanionDaemonOptions) {
     this.store = opts.store;
@@ -496,6 +507,8 @@ export class CompanionDaemonEngine {
     this.nowMs = opts.nowMs ?? (() => Date.now());
     this.consoleUrl = opts.consoleUrl ?? (() => null);
     this.pacingPerConnection = opts.pacingPerConnection ?? PACING_PER_CONNECTION;
+    this.leaveLockGraceMs = opts.leaveLockGraceMs ?? LEAVE_LOCK_GRACE_MS;
+    this.schedule = opts.schedule ?? ((fn, ms) => { const timer = setTimeout(fn, ms); timer.unref?.(); return () => clearTimeout(timer); });
     if (opts.paths !== undefined) this.pathsOf = opts.paths;
     this.hostKeys = loadOrCreateCompanionHostKeys(this.store.handle, new Date(this.nowMs()));
   }
@@ -1303,6 +1316,9 @@ export class CompanionDaemonEngine {
       }
       this.clearTimer(peer);
       peer.state = "authenticated";
+      // Back within the grace: its approvals window stands (a network blip, the app switching paths).
+      this.leaveLocks.get(principal.deviceId)?.();
+      this.leaveLocks.delete(principal.deviceId);
       // One live session per phone: an older one (another path, a socket the phone gave up on) is closed.
       for (const other of [...this.peers.values()]) {
         if (other !== peer && other.state === "authenticated" && other.principal?.deviceId === principal.deviceId) this.dropPeer(other, "superseded");
@@ -1721,8 +1737,27 @@ export class CompanionDaemonEngine {
     peer.link.close(peer.connId, reason, code);
   }
 
+  /**
+   * A phone's last authenticated session closed. The app locks its approvals when it leaves, but an app that was killed
+   * or crashed never sends that lock: if the phone isn't back (authenticated again) within the grace, its approvals
+   * window on this Mac ends (ADR 0005). A reconnect within the grace keeps it.
+   */
+  private armLeaveLock(deviceId: string): void {
+    const stillHere = [...this.peers.values()].some(other => other.state === "authenticated" && other.principal?.deviceId === deviceId);
+    if (stillHere) return;
+    this.leaveLocks.get(deviceId)?.();
+    const cancel = this.schedule(() => {
+      if (this.leaveLocks.get(deviceId) !== cancel) return;
+      this.leaveLocks.delete(deviceId);
+      if ([...this.peers.values()].some(other => other.state === "authenticated" && other.principal?.deviceId === deviceId)) return;
+      try { clearPasskeyLeases(this.store, undefined, deviceId); } catch { /* the store closed: its windows went with it */ }
+    }, this.leaveLockGraceMs);
+    this.leaveLocks.set(deviceId, cancel);
+  }
+
   private cleanupPeerLocal(peer: ActivePeerConn): void {
     if (this.peers.get(peer.key) !== peer) return;
+    const leaving = peer.state === "authenticated" ? peer.principal?.deviceId ?? null : null;
     this.clearTimer(peer);
     if (peer.pacingTimer !== null) clearTimeout(peer.pacingTimer);
     peer.pacingTimer = null;
@@ -1735,6 +1770,7 @@ export class CompanionDaemonEngine {
     peer.session = null;
     peer.pairProof = null;
     this.peers.delete(peer.key);
+    if (leaving !== null) this.armLeaveLock(leaving);
     // The attached phone left before it was given its keys: the pairing can't be confirmed any more.
     for (const p of this.pairings.values()) {
       if (p.attachedKey !== peer.key) continue;

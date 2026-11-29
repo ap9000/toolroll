@@ -205,6 +205,15 @@ public enum ApprovalRunner {
             do { return try await submit(intent, source: source, key: kept.key, challenge: kept.challenge, assertion: kept.assertion) }
             catch let rpc as CompanionRPCError where startsOver(rpc, verb: intent.verb) { _ = keys.rotate(for: intent) }
         }
+        // Prepared inside the window, but this act must ask now (Always ask, or the lock barrier failed): never the
+        // window. A fresh challenge, checked against the card again, and a live passkey, under a new key.
+        if !prepared.asksPasskey, alwaysAsk {
+            let key = keys.rotate(for: intent)
+            let live = try await requestChallenge(intent, source: source, forceFresh: true)
+            let checked = try PreparedCardApproval.make(card: prepared.card, act: prepared.act, challenge: live, alwaysAsk: true)
+            let assertion = try await confirm(checked.challenge)
+            return try await send(intent, source: source, keys: keys, key: key, challenge: checked.challenge.challenge, assertion: assertion)
+        }
         if !prepared.asksPasskey {
             do {
                 return try await send(intent, source: source, keys: keys, key: keys.key(for: intent), challenge: "", assertion: nil)

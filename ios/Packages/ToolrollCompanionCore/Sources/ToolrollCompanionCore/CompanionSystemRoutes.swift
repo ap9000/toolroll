@@ -154,24 +154,46 @@ extension CompanionSystemRoute {
 /// refused, never silently dropped.
 public struct CompanionHeldDrafts: Equatable, Sendable {
     public static let limit = 8
-    private(set) var items: [String] = []
+
+    /// A held draft and the pairing it was chosen for (always one, even with a single Mac paired).
+    public struct Entry: Equatable, Sendable {
+        public let text: String
+        public let mac: String
+        public init(text: String, mac: String) { self.text = text; self.mac = mac }
+    }
+
+    /// Where Replace puts a held draft: the composer on screen, or its own Mac's (switch to it first), or nowhere when
+    /// that pairing is gone. Never another Mac's.
+    public enum ReplaceTarget: Equatable, Sendable {
+        case here
+        case switchTo(String)
+        case gone
+    }
+
+    private(set) var items: [Entry] = []
 
     public init() {}
 
     public var count: Int { items.count }
-    public var first: String? { items.first }
+    public var first: String? { items.first?.text }
+    public var firstEntry: Entry? { items.first }
     public var isEmpty: Bool { items.isEmpty }
 
     /// False when full (the caller says the text wasn't kept).
-    public mutating func add(_ text: String) -> Bool {
+    public mutating func add(_ text: String, mac: String) -> Bool {
         guard items.count < Self.limit else { return false }
-        items.append(text)
+        items.append(Entry(text: text, mac: mac))
         return true
     }
 
     @discardableResult
     public mutating func removeFirst() -> String? {
-        items.isEmpty ? nil : items.removeFirst()
+        items.isEmpty ? nil : items.removeFirst().text
+    }
+
+    public static func replaceTarget(_ entry: Entry, onScreen: String?, paired: Set<String>) -> ReplaceTarget {
+        guard paired.contains(entry.mac) else { return .gone }
+        return entry.mac == onScreen ? .here : .switchTo(entry.mac)
     }
 
     /// Whether one more draft can be taken now: room in the queue and in the held list (every waiting draft could end

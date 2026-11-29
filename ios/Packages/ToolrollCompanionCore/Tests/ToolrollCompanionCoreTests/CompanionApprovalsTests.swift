@@ -539,6 +539,49 @@ func cardApprovalInsideWindow() async throws {
     #expect(source.sent.last?.method == "task.approve" && source.sent.last?.fresh == true && source.sent.last?.assertion == false)
 }
 
+@Test("a card prepared inside the window, confirmed after the lock barrier failed: a fresh challenge, checked, and a live passkey; never the window")
+@MainActor
+func preparedCardHonorsAFailedBarrier() async throws {
+    // Codex final #1: runPreparedCard looked only at prepared.asksPasskey, so a card prepared inside the window went with
+    // useFreshSession after the barrier (alwaysAsk) had failed.
+    let source = CardSource(window: true)
+    let prepared = try await ApprovalRunner.prepareCard(card: 7, act: .approve(task: "t-1", digest: "7a4e"), source: source, alwaysAsk: false)
+    #expect(!prepared.asksPasskey)
+    var prompted = 0
+    let result = try await ApprovalRunner.runPreparedCard(prepared, source: source, keys: counterLedger(), alwaysAsk: true) { _ in prompted += 1; return assertion }
+    #expect(prompted == 1 && result.usedPasskey)
+    #expect(source.sent.map(\.method) == ["approval.challenge", "approval.challenge", "task.approve"])
+    #expect(source.sent[1].forceFresh == true)
+    #expect(!source.sent.contains { $0.method == "task.approve" && $0.fresh == true })
+    // A fresh challenge bound to other terms is refused before the passkey.
+    let other = CardSource(window: true)
+    let preparedOther = try await ApprovalRunner.prepareCard(card: 7, act: .approve(task: "t-1", digest: "7a4e"), source: other, alwaysAsk: false)
+    other.bindDigest = "ffff"
+    var promptedOther = 0
+    await #expect(throws: (any Error).self) {
+        _ = try await ApprovalRunner.runPreparedCard(preparedOther, source: other, keys: counterLedger(), alwaysAsk: true) { _ in promptedOther += 1; return assertion }
+    }
+    #expect(promptedOther == 0 && !other.sent.contains { $0.method == "task.approve" })
+}
+
+@Test("an approval that ran while the person left (app or Mac) relocks its own Mac, whether it answered or threw")
+@MainActor
+func approvalLeftMidwayRelocks() async throws {
+    // Codex final #2: the card approval's error path returned without the leave-time relock.
+    struct Lost: Error {}
+    var relocks = 0
+    var left = false
+    _ = try? await LeaveRelock.run({ left = true; throw Lost() }, left: { left }, relock: { relocks += 1 })
+    #expect(relocks == 1)
+    left = false
+    _ = try await LeaveRelock.run({ left = true; return 1 }, left: { left }, relock: { relocks += 1 })
+    #expect(relocks == 2)
+    left = false
+    _ = try? await LeaveRelock.run({ throw Lost() }, left: { left }, relock: { relocks += 1 })
+    _ = try await LeaveRelock.run({ 1 }, left: { left }, relock: { relocks += 1 })
+    #expect(relocks == 2)
+}
+
 @Test("a lapsed window on the Mac steps up once: a live challenge, checked against the card again, and the passkey")
 @MainActor
 func cardApprovalStepsUp() async throws {

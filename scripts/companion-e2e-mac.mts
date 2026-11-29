@@ -1,46 +1,59 @@
 /**
  * A seeded Mac for the iPhone/iPad app's UI journeys (ios/ToolrollCompanionUITests). Unlike `toolroll demo`, whose
- * database refuses every act ("The demo authorizes nothing."), this is an ordinary (non-demo) workspace in a folder of
- * its own, so the phone's Wave 2 acts, live cards and passkey verbs run their real Mac paths. Nothing here calls a
- * model, starts an agent or reaches outside: the lead is a scripted stub, no builder is registered that could pick up
- * work, and the database, evidence and fixture project live under --dir.
+ * database refuses every act ("The demo authorizes nothing."), this is an ordinary (non-demo) workspace, so the phone's
+ * Wave 2 acts, live cards and passkey verbs run their real Mac paths. Nothing here calls a model, starts an agent or
+ * reaches outside: the lead is a scripted stub, no builder is registered that could pick up work.
  *
- * Usage: npx tsx scripts/companion-e2e-mac.ts --dir <empty folder> --port <console port> [--label <Mac name>]
- *   (start it with HOME / XDG_CONFIG_HOME inside --dir, TOOLROLL_PHONE_PORT and TOOLROLL_RELAY_URL=off)
- * Prints one JSON line: { url, name, password, tasks } once it listens; SIGTERM / SIGINT stop it.
+ * Never run directly: scripts/companion-e2e-mac.mjs (plain JavaScript) checks the world and makes --dir before it loads
+ * tsx and this file, and marks this process as checked; without that mark this file refuses (exit 2).
+ * Prints one JSON line: { url, name, password, tasks } once it listens (also <dir>/mac.json); SIGTERM / SIGINT stop it.
  */
-import { execFileSync } from "node:child_process";
-import { randomBytes } from "node:crypto";
-import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdirSync, realpathSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import { join } from "node:path";
-import { acquire, finalize, release } from "../src/claim.js";
-import { prepareSharedAction, type ChatAction } from "../src/chat-actions.js";
-import { chatTaskStamp } from "../src/chat-task-actions.js";
-import { verifyApproverStanding, type VerifiedApprover } from "../src/principal.js";
-import { fileTaskProposal } from "../src/proposal.js";
-import { register } from "../src/runner.js";
-import { addApprover, approve, propose } from "../src/scope.js";
-import { createDecisionServer } from "../src/serve.js";
-import { openStore, type LeadProposal, type Store } from "../src/store.js";
-import { requestTaskStop } from "../src/task-control.js";
 
+function refuse(why: string): never {
+  process.stderr.write(`refused: ${why}\n`);
+  process.exit(2);
+}
+const checked = (globalThis as { __toolrollE2EMacChecked?: { dir: string } }).__toolrollE2EMacChecked;
+if (checked === undefined) refuse("start it with node scripts/companion-e2e-mac.mjs, which checks the world first");
+const dir = checked.dir;
 const arg = (name: string): string => {
   const at = process.argv.indexOf(name);
   const value = at === -1 ? undefined : process.argv[at + 1];
-  if (value === undefined || value.startsWith("--")) throw new Error(`usage: companion-e2e-mac.ts --dir <folder> --port <port> (missing ${name})`);
+  if (value === undefined || value.startsWith("--")) refuse(`missing ${name}`);
   return value;
 };
-const dir = arg("--dir");
+const port = Number(arg("--port"));
+
 // The name the phone shows for this Mac (normally the host name): a fixed one, so screenshots never carry a real
 // machine's name and two fixture Macs can be told apart.
 const label = process.argv.includes("--label") ? arg("--label") : "E2E Mac";
 os.hostname = () => label;
 syncBuiltinESMExports();
-const port = Number(arg("--port"));
-mkdirSync(join(dir, "app"), { recursive: true });
-mkdirSync(join(dir, "evidence"), { recursive: true });
+
+const { execFileSync } = await import("node:child_process");
+const { randomBytes } = await import("node:crypto");
+const { writeFileSync } = await import("node:fs");
+const { acquire, finalize, release } = await import("../src/claim.js");
+const { prepareSharedAction } = await import("../src/chat-actions.js");
+type ChatAction = import("../src/chat-actions.js").ChatAction;
+const { chatTaskStamp } = await import("../src/chat-task-actions.js");
+const { verifyApproverStanding } = await import("../src/principal.js");
+type VerifiedApprover = import("../src/principal.js").VerifiedApprover;
+const { fileTaskProposal } = await import("../src/proposal.js");
+const { register } = await import("../src/runner.js");
+const { addApprover, approve, propose } = await import("../src/scope.js");
+const { createDecisionServer } = await import("../src/serve.js");
+const { openStore } = await import("../src/store.js");
+type Store = import("../src/store.js").Store;
+type LeadProposal = import("../src/store.js").LeadProposal;
+const { requestTaskStop } = await import("../src/task-control.js");
+
+mkdirSync(join(dir, "app"));
+mkdirSync(join(dir, "evidence"));
 const repo = realpathSync(join(dir, "app"));
 execFileSync("git", ["init", "-q", repo]);
 const evidenceRoot = join(dir, "evidence");

@@ -148,34 +148,83 @@ public final class MacSessions {
         return session
     }
 
-    /// Sends `session`'s owed lock over that session (never another's). It stays owed only while the answer is unknown.
-    public func payOwedLock(_ session: MacSession, send: @escaping (MacSession) async throws -> Void) async {
+    /// Sends `session`'s owed lock over that session (never another's). `send` answers whether the Mac confirmed the
+    /// lock (`PasskeyLockResponse.confirmsLocked`). The debt clears only on that confirmation, and only for the obligation
+    /// the lock was sent for: any error (a refusal such as too_many_streams, a closed connection, an unknown outcome)
+    /// or an answer that isn't ok+locked keeps it owed for the next chance. Returns true when nothing is owed now.
+    @discardableResult
+    public func payOwedLock(_ session: MacSession, send: @escaping (MacSession) async throws -> Bool) async -> Bool {
         // Bounded: each round either waits for the lock already on its way or sends one; a lock owed again meanwhile
         // takes another round. Only this session is ever sent anything.
         for _ in 0..<4 {
             if let running = session.lockPayment {
                 let waitedFor = session.lockGeneration
                 await running.value
-                // That lock answered for this obligation (sent, or its outcome unknown and kept owed for next time);
-                // only one owed since it started takes another round.
-                if session.lockGeneration == waitedFor { return }
+                // That lock answered for this obligation (confirmed, or kept owed for next time); only one owed since it
+                // started takes another round.
+                if session.lockGeneration == waitedFor { break }
                 continue
             }
-            guard session.lockOwed, !session.retired else { return }
+            guard session.lockOwed, !session.retired else { break }
             let generation = session.lockGeneration
             let payment = Task { @MainActor in
-                do {
-                    try await send(session)
-                    if session.lockGeneration == generation { session.lockOwed = false }
-                } catch {
-                    if !ApprovalKeyLedger.outcomeUnknownToPhone(error), session.lockGeneration == generation { session.lockOwed = false }
-                }
+                let confirmed = (try? await send(session)) ?? false
+                if confirmed, session.lockGeneration == generation { session.lockOwed = false }
             }
             session.lockPayment = payment
             await payment.value
             if session.lockPayment == payment { session.lockPayment = nil }
-            if session.lockGeneration == generation { return }
+            if session.lockGeneration == generation { break }
         }
+        return !session.lockOwed && !session.retired
+    }
+
+    /// How many times the lock barrier tries before it fails closed.
+    public static let lockBarrierAttempts = 2
+
+    /// The barrier in front of anything that could ride an approvals window (approve, accept, resume, unhold, an
+    /// irreversible answer): `session`'s owed lock, confirmed, within a bounded number of tries. False: it couldn't be
+    /// confirmed, and the caller must not ride a window (it asks for a live passkey instead).
+    public func settleLock(_ session: MacSession, send: @escaping (MacSession) async throws -> Bool) async -> Bool {
+        for _ in 0..<Self.lockBarrierAttempts {
+            if await payOwedLock(session, send: send) { return true }
+            if session.retired { return false }
+        }
+        return false
+    }
+}
+
+/// One unlock ceremony for one Mac (ADR 0005 unlock; Wave 2 step-up): its challenge, the passkey, then the unlock. The
+/// caller's `stillOwns` (that Mac on screen, the same app lifecycle, the app in front) is checked after every suspension.
+/// Before the unlock is sent, leaving just stops (nothing reached the Mac). Once it was sent, the Mac may have opened a
+/// window: if the person left meanwhile, `relock` locks that same Mac again, whether the unlock answered or threw.
+public enum ApprovalsUnlockFlow {
+    @MainActor
+    public static func run<Challenge: Sendable, Assertion: Sendable, Answer: Sendable>(
+        stillOwns: () -> Bool,
+        notOwned: Error,
+        challenge: () async throws -> Challenge,
+        assert: (Challenge) async throws -> Assertion,
+        unlock: (Challenge, Assertion) async throws -> Answer,
+        relock: () async -> Void
+    ) async throws -> Answer {
+        guard stillOwns() else { throw notOwned }
+        let asked = try await challenge()
+        guard stillOwns() else { throw notOwned }
+        let assertion = try await assert(asked)
+        guard stillOwns() else { throw notOwned }
+        let answer: Answer
+        do {
+            answer = try await unlock(asked, assertion)
+        } catch {
+            if !stillOwns() { await relock() }
+            throw error
+        }
+        guard stillOwns() else {
+            await relock()
+            throw notOwned
+        }
+        return answer
     }
 }
 
@@ -212,4 +261,22 @@ public final class CompanionPairingTombstones: @unchecked Sendable {
     }
 
     public func isBuried(_ key: String) -> Bool { lock.withLock { buried.contains(key) } }
+}
+
+/// An approval (or any act that may open an approvals window) run on one Mac: if the person left the app or that Mac
+/// while it ran, `relock` locks that same Mac again, whether the act answered or threw (the Mac may have opened a window
+/// even when its answer was lost). Run before any stale-session return.
+public enum LeaveRelock {
+    @MainActor
+    public static func run<T>(_ work: () async throws -> T, left: () -> Bool, relock: () async -> Void) async throws -> T {
+        let value: T
+        do {
+            value = try await work()
+        } catch {
+            if left() { await relock() }
+            throw error
+        }
+        if left() { await relock() }
+        return value
+    }
 }

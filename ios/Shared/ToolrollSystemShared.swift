@@ -63,6 +63,9 @@ final class SystemRouter {
     /// The Mac the person picked for "Ask the lead" drafts now on their way to it (several Macs paired): those drafts
     /// fill that Mac's composer once it is on screen, and no other's.
     var draftMac: String?
+    /// "Ask the lead" drafts waiting for the person to say which Mac they're for (several Macs paired). Kept here, not
+    /// in a view: the root views are rebuilt per Mac and when the unlock cover lifts, and a view's state would drop them.
+    var choosingMac: [String] = []
 
     /// Room for one more "Ask the lead" draft (queued or held).
     var acceptsDraft: Bool { CompanionHeldDrafts.acceptsDraft(queue: pending, held: held) }

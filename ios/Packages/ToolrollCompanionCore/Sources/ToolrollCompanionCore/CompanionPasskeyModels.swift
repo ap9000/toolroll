@@ -599,3 +599,8 @@ public struct TaskShipResponse: Codable, Equatable, Sendable {
         commit = try c.decodeIfPresent(String.self, forKey: .commit)
     }
 }
+
+public extension PasskeyLockResponse {
+    /// The Mac says approvals are locked now: the only answer that settles an owed lock.
+    var confirmsLocked: Bool { ok && locked }
+}

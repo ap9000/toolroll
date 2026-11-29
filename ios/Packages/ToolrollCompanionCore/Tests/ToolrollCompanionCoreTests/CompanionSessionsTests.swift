@@ -96,7 +96,7 @@ func owedLocksGoToTheirOwnMac() async {
     sessionA.lockOwed = true
     let sessionB = all.activate(b)
     var sentTo: [String] = []
-    await all.payOwedLock(sessionA) { sentTo.append($0.id) }
+    await all.payOwedLock(sessionA) { sentTo.append($0.id); return true }
     #expect(sentTo == ["aaaa"])
     // B's own first-contact lock (a new session owes one) is untouched by A's.
     #expect(!sessionA.lockOwed && sessionB.lockOwed)
@@ -107,7 +107,7 @@ func owedLocksGoToTheirOwnMac() async {
     #expect(sessionA.lockOwed)
     #expect(tries == 1) // kept owed for the next chance, not retried in a loop
     all.retire("aaaa")
-    await all.payOwedLock(sessionA) { sentTo.append($0.id) }
+    await all.payOwedLock(sessionA) { sentTo.append($0.id); return true }
     #expect(sentTo == ["aaaa"])
 }
 
@@ -122,9 +122,9 @@ func newSessionsOweALockPaidOnce() async {
     #expect(session.lockOwed)
     let gate = Gate()
     var sent = 0
-    let first = Task { @MainActor in await all.payOwedLock(session) { _ in sent += 1; await gate.wait() } }
+    let first = Task { @MainActor in await all.payOwedLock(session) { _ in sent += 1; await gate.wait(); return true } }
     await Task.yield()
-    let second = Task { @MainActor in await all.payOwedLock(session) { _ in sent += 1 } }
+    let second = Task { @MainActor in await all.payOwedLock(session) { _ in sent += 1; return true } }
     await Task.yield()
     await gate.release()
     await first.value
@@ -144,10 +144,10 @@ func lockOwedAgainMidFlightIsSentAgain() async {
     let session = all.activate(mac("aaaa", machine: "m-a", pub: 1))
     let gate = Gate()
     var sent = 0
-    let first = Task { @MainActor in await all.payOwedLock(session) { _ in sent += 1; if sent == 1 { await gate.wait() } } }
+    let first = Task { @MainActor in await all.payOwedLock(session) { _ in sent += 1; if sent == 1 { await gate.wait() }; return true } }
     await Task.yield()
     session.lockOwed = true // owed again while the first lock is on its way
-    let second = Task { @MainActor in await all.payOwedLock(session) { _ in sent += 1 } }
+    let second = Task { @MainActor in await all.payOwedLock(session) { _ in sent += 1; return true } }
     await Task.yield()
     #expect(session.lockOwed)
     await gate.release()
@@ -155,6 +155,77 @@ func lockOwedAgainMidFlightIsSentAgain() async {
     await second.value
     #expect(sent == 2)
     #expect(!session.lockOwed)
+}
+
+@Test("Lock debt clears only on the Mac's confirmed lock: a refusal (too_many_streams), an unknown outcome or an answer that isn't ok+locked keeps it")
+@MainActor
+func lockDebtClearsOnlyOnConfirmedLock() async {
+    // Codex NO-GO #1: every RPC error but three cleared the debt, and the answer's ok/locked was never read.
+    let all = sessions()
+    let session = all.activate(mac("aaaa", machine: "m-a", pub: 1))
+    var settled = await all.payOwedLock(session) { _ in throw CompanionRPCError(code: CompanionRPCError.tooManyStreams, message: "busy") }
+    #expect(!settled && session.lockOwed)
+    settled = await all.payOwedLock(session) { _ in throw CompanionRPCError(code: "refused", message: "no") }
+    #expect(!settled && session.lockOwed)
+    settled = await all.payOwedLock(session) { _ in throw CompanionConnectionError.closed }
+    #expect(!settled && session.lockOwed)
+    settled = await all.payOwedLock(session) { _ in false } // answered, but not ok && locked
+    #expect(!settled && session.lockOwed)
+    #expect(!PasskeyLockResponse(ok: true, locked: false).confirmsLocked && !PasskeyLockResponse(ok: false, locked: true).confirmsLocked)
+    #expect(PasskeyLockResponse(ok: true, locked: true).confirmsLocked)
+    settled = await all.payOwedLock(session) { _ in true }
+    #expect(settled && !session.lockOwed)
+    // Nothing owed: settled without sending.
+    var sent = 0
+    #expect(await all.payOwedLock(session) { _ in sent += 1; return true })
+    #expect(sent == 0)
+}
+
+@Test("The lock barrier retries a bounded number of times, then fails closed (window-backed acts ask for a live passkey)")
+@MainActor
+func lockBarrierFailsClosed() async {
+    // Codex NO-GO #2: acts could ride an old window while its lock was still owed.
+    let all = sessions()
+    let session = all.activate(mac("aaaa", machine: "m-a", pub: 1))
+    var tries = 0
+    let ok = await all.settleLock(session) { _ in tries += 1; throw CompanionConnectionError.closed }
+    #expect(!ok && session.lockOwed)
+    #expect(tries == MacSessions.lockBarrierAttempts)
+    tries = 0
+    #expect(await all.settleLock(session) { _ in tries += 1; return tries == 2 })
+    #expect(tries == 2 && !session.lockOwed)
+}
+
+@Test("An unlock that may have reached its Mac after the person left (background or another Mac) is locked again there, on success or error")
+@MainActor
+func unlockLeftMidwayRelocksTheOriginalMac() async throws {
+    // Codex NO-GO #3. `owns` turns false at a chosen step; `relocked` counts relocks of the original session.
+    struct Left: Error {}
+    func run(leaveAfter step: String, unlockThrows: Bool = false) async -> (relocked: Int, sent: Bool, error: Error?) {
+        var owns = true, relocked = 0, sent = false
+        do {
+            _ = try await ApprovalsUnlockFlow.run(
+                stillOwns: { owns }, notOwned: Left(),
+                challenge: { if step == "challenge" { owns = false }; return "c" },
+                assert: { _ in if step == "assert" { owns = false }; return "a" },
+                unlock: { _, _ in sent = true; if step == "unlock" { owns = false }; if unlockThrows { throw CompanionConnectionError.closed }; return "ok" },
+                relock: { relocked += 1 })
+            return (relocked, sent, nil)
+        } catch { return (relocked, sent, error) }
+    }
+    var r = await run(leaveAfter: "challenge")
+    #expect(!r.sent && r.relocked == 0 && r.error is Left)
+    r = await run(leaveAfter: "assert")
+    #expect(!r.sent && r.relocked == 0 && r.error is Left)
+    r = await run(leaveAfter: "unlock")
+    #expect(r.sent && r.relocked == 1 && r.error is Left)
+    r = await run(leaveAfter: "unlock", unlockThrows: true)
+    #expect(r.sent && r.relocked == 1)
+    // Still here: the person's own unlock, nothing to relock (an error is just reported).
+    r = await run(leaveAfter: "never")
+    #expect(r.sent && r.relocked == 0 && r.error == nil)
+    r = await run(leaveAfter: "never", unlockThrows: true)
+    #expect(r.sent && r.relocked == 0 && r.error != nil)
 }
 
 @Test("A session's client is pinned to its own Mac")

@@ -1,13 +1,15 @@
-#if DEBUG
+#if DEBUG && targetEnvironment(simulator)
 import CryptoKit
 import Foundation
 import ToolrollCompanionCore
 
-/// DEBUG only (`--soft-passkey`): a software WebAuthn authenticator for the Simulator and UI tests, which have no
-/// passkey sheet the app can use for `toolroll.dev`. It makes real ES256 registrations and assertions (origin
-/// `https://toolroll.dev`, the rpId hash, UP and UV set, `attestation: "none"`), so the Mac verifies them exactly as it
-/// verifies an iPhone's: only the authenticator is simulated, never the Mac's checks. Its keys live in this build's
-/// UserDefaults and never leave the Simulator. check-release-hooks.sh proves none of it reaches a Release binary.
+/// DEBUG Simulator builds only (`--soft-passkey`): a software WebAuthn authenticator for UI tests, since the Simulator
+/// has no passkey sheet the app can use for `toolroll.dev`. A device build (Debug or Release) never contains it, so it
+/// can never stand in for a person's passkey against a real paired Mac. It makes real ES256 registrations and
+/// assertions (origin `https://toolroll.dev`, the rpId hash, UP and UV set, `attestation: "none"`), so the Mac verifies
+/// them exactly as it verifies an iPhone's: only the authenticator is simulated, never the Mac's checks. Its keys live in
+/// this build's UserDefaults and never leave the Simulator. check-release-hooks.sh proves it's only behind this guard,
+/// and absent from a Release binary and from a Debug device binary.
 @MainActor
 enum DebugSoftPasskey {
     static var isOn: Bool { ProcessInfo.processInfo.arguments.contains("--soft-passkey") }
