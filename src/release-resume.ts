@@ -27,13 +27,14 @@
  * terminal; its output goes to a log beside the journal.
  */
 import { spawn } from "node:child_process";
-import { closeSync, existsSync, openSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { closeSync, lstatSync, openSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ENV_PREFIX } from "./names.js";
 import { outstandingReleaseOperations, releaseAuthority } from "./release-authority.js";
 import { readJournal, writeJournal, type ReleaseJournal } from "./release.js";
 import { mainRunKey } from "./release-main.js";
+import { releaseBranchName, STRICT_RELEASE_VERSION } from "./release-cli.js";
 import { takeReleaseRun } from "./release-next.js";
 import { stopPolicy } from "./release-stops.js";
 import { budgetFor, exhausted } from "./release-supervise.js";
@@ -47,6 +48,8 @@ export type ResumeWorld = {
   now: () => Date;
   /** Who holds the release's lease or a deploy of it still running, in words; null when nobody live does. */
   leaseHolder: (authority: number, now: Date) => string | null;
+  /** The project the plane recorded for the release's task (task_ref.repo), or null when it has none. */
+  projectOf: (taskId: string) => string | null;
   /** Start `toolroll release <args>` detached from this plane's installed build, in `cwd`, output to `log`. */
   start: (plan: { args: string[]; cwd: string; log: string }) => void;
   /** The run lock's seams (tests). */
@@ -87,9 +90,34 @@ export function notResumable(journal: ReleaseJournal, file: string, now: Date): 
   return null;
 }
 
+const realpath = (path: string): string | null => { try { return realpathSync(path); } catch { return null; } };
+
+/**
+ * Why the journal's fields can't be handed to the command as they are, or null. The argv is built from them, so each is
+ * checked first and nothing is ever guessed: the branch by the release command's own rule (never an option, within git's
+ * ref-name rules), the version strict, and the checkout an absolute folder whose real path is exactly the path recorded
+ * (no link swapped in on the way) and is the project the plane itself recorded for the release's task.
+ */
+export function argvProblem(journal: ReleaseJournal, projectOf: (taskId: string) => string | null): string | null {
+  if (typeof journal.packageVersion !== "string" || !STRICT_RELEASE_VERSION.test(journal.packageVersion)) return "its version isn't a plain release version";
+  if (journal.mode !== "main" && (typeof journal.branch !== "string" || !releaseBranchName(journal.branch))) return "its branch isn't a branch name the release command takes";
+  const checkout = journal.checkout;
+  if (typeof checkout !== "string" || !isAbsolute(checkout) || resolve(checkout) !== checkout) return "its checkout isn't an absolute path";
+  let folder = false;
+  try { folder = statSync(checkout).isDirectory(); } catch { /* gone */ }
+  if (!folder) return "its checkout is gone";
+  if (realpath(checkout) !== checkout) return "its checkout's real path isn't the one recorded";
+  const project = projectOf(journal.task.id);
+  if (project === null || realpath(project) !== checkout) return "its checkout isn't the project Toolroll recorded for its task";
+  return null;
+}
+
 /** The command a person would type to continue this journal: never --new. */
 export function resumeArgs(journal: ReleaseJournal): string[] {
-  return ["release", ...(journal.mode === "main" ? [journal.packageVersion] : ["--branch", journal.branch]), "--repo", journal.checkout, ...(journal.full === true ? ["--full"] : [])];
+  const args = ["release", ...(journal.mode === "main" ? [journal.packageVersion] : ["--branch", journal.branch]), "--repo", journal.checkout, ...(journal.full === true ? ["--full"] : [])];
+  // Belt to argvProblem: no value may be read as one of the command's own options.
+  if (args.slice(1).some((arg, at, all) => arg.startsWith("-") && !["--branch", "--repo", "--full"].includes(arg) && all[at - 1] !== "--branch" && all[at - 1] !== "--repo")) throw new Error("A resumed release's arguments include an option of their own.");
+  return args;
 }
 
 /** One sweep: resume each journal whose coordinator is proven gone and whose last stop allows it. */
@@ -113,7 +141,8 @@ export async function resumeOrphanedReleases(world: ResumeWorld): Promise<Resume
       if (why !== null || journal === null) { outcomes.push({ file, resumed: false, why: why ?? "its journal can't be read" }); continue; }
       const holder = journal.authority ? world.leaseHolder(journal.authority.id, now) : null;
       if (holder !== null) { outcomes.push({ file, resumed: false, why: `its lease is held (${holder})` }); continue; }
-      if (!existsSync(journal.checkout)) { outcomes.push({ file, resumed: false, why: "its checkout is gone" }); continue; }
+      const unsafe = argvProblem(journal, world.projectOf);
+      if (unsafe !== null) { outcomes.push({ file, resumed: false, why: unsafe }); continue; }
       const stop = journal.stopped!;
       const budget = budgetFor(journal, now);
       const spent = exhausted(budget, stop.reason, now);
@@ -153,7 +182,19 @@ export function liveReleaseHolder(store: Store, authority: number, now: Date): s
  * signals it), no terminal, output appended to the log beside the journal. The database is this plane's own, named
  * explicitly so the command can't pick another.
  */
-export function startDetached(plan: { args: string[]; cwd: string; log: string }, database: string, cli: string = fileURLToPath(new URL("./cli.js", import.meta.url))): void {
+/**
+ * The toolroll entry this very process runs from: cli.js beside this module in the running build (never a `toolroll`
+ * found on PATH), a regular file whose real path stays in the same folder. Null when it isn't there.
+ */
+export function serviceCli(moduleFile: string = fileURLToPath(import.meta.url)): string | null {
+  const folder = realpath(dirname(moduleFile));
+  if (folder === null) return null;
+  const cli = realpath(join(folder, "cli.js"));
+  try { return cli !== null && dirname(cli) === folder && lstatSync(cli).isFile() ? cli : null; } catch { return null; }
+}
+
+export function startDetached(plan: { args: string[]; cwd: string; log: string }, database: string, cli: string | null = serviceCli()): void {
+  if (cli === null) throw new Error("This build's own toolroll entry (cli.js) isn't beside it; nothing was started.");
   const out = openSync(plan.log, "a", 0o600);
   try {
     const child = spawn(process.execPath, [cli, ...plan.args], { cwd: plan.cwd, env: { ...process.env, [`${ENV_PREFIX}DB`]: database }, detached: true, stdio: ["ignore", out, out] });
@@ -170,10 +211,14 @@ export const RESUME_SWEEP_MS = 60_000;
 /** The worker's sweep: at most one at a time, at most every RESUME_SWEEP_MS. Answers the journals it resumed. */
 export async function sweepOrphanedReleases(store: Store, database: string, stateDir: string, now: Date): Promise<ResumeOutcome[]> {
   if (sweeping || now.getTime() - lastSweep < RESUME_SWEEP_MS) return [];
+  // Nothing is counted or marked unless this build's own entry is there to start.
+  const cli = serviceCli();
+  if (cli === null) return [];
   sweeping = true;
   lastSweep = now.getTime();
   try {
-    return (await resumeOrphanedReleases({ stateDir, now: () => new Date(), leaseHolder: (authority, at) => liveReleaseHolder(store, authority, at), start: plan => startDetached(plan, database) }))
+    return (await resumeOrphanedReleases({ stateDir, now: () => new Date(), leaseHolder: (authority, at) => liveReleaseHolder(store, authority, at),
+      projectOf: taskId => store.lookupRef(taskId)?.repo ?? null, start: plan => startDetached(plan, database, cli) }))
       .filter(one => one.resumed);
   } catch { return []; } finally { sweeping = false; }
 }

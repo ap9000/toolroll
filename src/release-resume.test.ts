@@ -1,12 +1,12 @@
 // The plane continues a release whose coordinator died (src/release-resume.ts): real journal files, the real run lock
 // and the journal's own budget in a scratch state folder. Nothing is spawned: `start` records what would run.
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { journalFile, readJournal, writeJournal, type ReleaseJournal } from "./release.js";
 import { mainJournalFile } from "./release-main.js";
-import { liveReleaseHolder, RESUME_AFTER_MS, resumeOrphanedReleases, type ResumeWorld } from "./release-resume.js";
+import { liveReleaseHolder, RESUME_AFTER_MS, resumeArgs, resumeOrphanedReleases, serviceCli, type ResumeWorld } from "./release-resume.js";
 import { HEAL_DEADLINE_MS, HEAL_MAX } from "./release-supervise.js";
 import { openStore } from "./store.js";
 
@@ -20,7 +20,7 @@ let alive = new Set<number>();
 let holder: string | null = null;
 
 beforeEach(() => {
-  dir = mkdtempSync(join(tmpdir(), "toolroll-release-resume-"));
+  dir = realpathSync(mkdtempSync(join(tmpdir(), "toolroll-release-resume-")));
   checkout = join(dir, "checkout");
   mkdirSync(checkout);
   started = []; alive = new Set(); holder = null;
@@ -28,7 +28,7 @@ beforeEach(() => {
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
 const world = (overrides: Partial<ResumeWorld> = {}): ResumeWorld => ({
-  stateDir: dir, now: () => NOW, leaseHolder: () => holder, start: plan => { started.push(plan); },
+  stateDir: dir, now: () => NOW, leaseHolder: () => holder, projectOf: () => checkout, start: plan => { started.push(plan); },
   runLock: { host: HOST, pid: 4242, alive: pid => alive.has(pid) }, ...overrides,
 });
 
@@ -152,4 +152,60 @@ test("the plane's lease reading: a live coordinator's lease holds; an expired on
     expect(liveReleaseHolder(store, 9, new Date(NOW.getTime() + 61_000))).toBeNull();
     expect(liveReleaseHolder(store, 10, NOW)).toBeNull();
   } finally { store.close(); }
+});
+
+// Adversarial: the argv is built from journal fields; none may become an option, another version or another folder.
+describe("journal fields that could change what the command does start nothing", () => {
+  test.each([
+    ["a branch that is an option", { branch: "--new" }, "its branch isn't a branch name the release command takes"],
+    ["a branch led by a dash", { branch: "-x" }, "its branch isn't a branch name the release command takes"],
+    ["a branch outside git's ref-name rules", { branch: "release/.hidden" }, "its branch isn't a branch name the release command takes"],
+    ["a version carrying an option", { mode: "main", branch: "", packageVersion: "1.2.3 --new" }, "its version isn't a plain release version"],
+    ["a version that isn't strict", { packageVersion: "01.2.3" }, "its version isn't a plain release version"],
+    ["a relative checkout", { checkout: "checkout" }, "its checkout isn't an absolute path"],
+  ])("%s", async (_name, fields, why) => {
+    const { file } = journal(fields as Partial<ReleaseJournal>);
+    const before = readFileSync(file, "utf8");
+    expect(await resumeOrphanedReleases(world())).toEqual([expect.objectContaining({ resumed: false, why })]);
+    expect(started).toEqual([]);
+    expect(readFileSync(file, "utf8")).toBe(before);
+  });
+
+  test("a checkout swapped for a link to elsewhere, or not the project Toolroll recorded, starts nothing", async () => {
+    const elsewhere = join(dir, "elsewhere");
+    mkdirSync(elsewhere);
+    const linked = join(dir, "linked");
+    symlinkSync(elsewhere, linked);
+    journal({ checkout: linked });
+    expect((await resumeOrphanedReleases(world()))[0]).toMatchObject({ resumed: false, why: "its checkout's real path isn't the one recorded" });
+    rmSync(join(dir, "releases"), { recursive: true });
+    journal();
+    expect((await resumeOrphanedReleases(world({ projectOf: () => elsewhere })))[0]).toMatchObject({ resumed: false, why: "its checkout isn't the project Toolroll recorded for its task" });
+    expect((await resumeOrphanedReleases(world({ projectOf: () => null })))[0]).toMatchObject({ resumed: false, why: "its checkout isn't the project Toolroll recorded for its task" });
+    expect(started).toEqual([]);
+  });
+
+  test("the command is never --new or --release-gate, and a value shaped like an option is refused even past the checks", () => {
+    for (const fields of [{}, { mode: "main" as const, full: true }, { full: true }]) {
+      const args = resumeArgs({ ...journal(fields).j });
+      expect(args).not.toContain("--new");
+      expect(args).not.toContain("--release-gate");
+      expect(args.filter(arg => arg.startsWith("--"))).toEqual(expect.arrayContaining(["--repo"]));
+    }
+    expect(() => resumeArgs({ ...journal().j, mode: "main", packageVersion: "--new" } as ReleaseJournal)).toThrow(/option of their own/);
+  });
+
+  test("the entry started is this build's own cli.js beside the running module, never one on PATH", () => {
+    const build = join(dir, "dist");
+    mkdirSync(build);
+    writeFileSync(join(build, "release-resume.js"), "");
+    expect(serviceCli(join(build, "release-resume.js"))).toBeNull();
+    writeFileSync(join(build, "cli.js"), "");
+    expect(serviceCli(join(build, "release-resume.js"))).toBe(join(build, "cli.js"));
+    // A cli.js that is a link out of the build doesn't count.
+    rmSync(join(build, "cli.js"));
+    writeFileSync(join(dir, "other-cli.js"), "");
+    symlinkSync(join(dir, "other-cli.js"), join(build, "cli.js"));
+    expect(serviceCli(join(build, "release-resume.js"))).toBeNull();
+  });
 });
