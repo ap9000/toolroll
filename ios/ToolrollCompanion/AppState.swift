@@ -2461,13 +2461,16 @@ extension CompanionAppState {
         do {
             let safe = await windowSafe(session)
             let live = alwaysAsk || !safe
-            let result = try await ApprovalRunner.runPreparedCard(prepared, source: source, keys: approvalKeys, alwaysAsk: live) { challenge in
-                try await self.confirmWithPasskey(challenge, demo: demo)
-            }
+            // Left the app or the Mac meanwhile: a window this approval may have opened on its Mac is locked again there,
+            // whether it answered or threw (its answer may be lost), before any stale-session return.
+            let result = try await LeaveRelock.run({
+                try await ApprovalRunner.runPreparedCard(prepared, source: source, keys: approvalKeys, alwaysAsk: live) { challenge in
+                    try await self.confirmWithPasskey(challenge, demo: demo)
+                }
+            }, left: { [unowned self] in session != nil && (life != lifecycle || !isCurrent(ticket, session!)) },
+               relock: { if let session { await self.relockAfterLeaving(session, ticket: ticket) } })
             approvalKeys.settle(intent, error: nil)
             preparedCards.removeAll { (try? $0.value(for: $0.mac)) == prepared }
-            // Left the app or the Mac meanwhile: a window this approval opened on its Mac is locked again there.
-            if let session, life != lifecycle || !isCurrent(ticket, session) { await relockAfterLeaving(session, ticket: ticket) }
             if demo { demoDoneTasks.insert(intent.task) }
             guard demo || isCurrent(ticket, session!) else { return nil }
             setNotice(.init(kind: .confirmed, text: ApprovalCopy.confirmation(result), at: Date()), for: intent.task, clearAfter: .seconds(8))

@@ -262,3 +262,21 @@ public final class CompanionPairingTombstones: @unchecked Sendable {
 
     public func isBuried(_ key: String) -> Bool { lock.withLock { buried.contains(key) } }
 }
+
+/// An approval (or any act that may open an approvals window) run on one Mac: if the person left the app or that Mac
+/// while it ran, `relock` locks that same Mac again, whether the act answered or threw (the Mac may have opened a window
+/// even when its answer was lost). Run before any stale-session return.
+public enum LeaveRelock {
+    @MainActor
+    public static func run<T>(_ work: () async throws -> T, left: () -> Bool, relock: () async -> Void) async throws -> T {
+        let value: T
+        do {
+            value = try await work()
+        } catch {
+            if left() { await relock() }
+            throw error
+        }
+        if left() { await relock() }
+        return value
+    }
+}
