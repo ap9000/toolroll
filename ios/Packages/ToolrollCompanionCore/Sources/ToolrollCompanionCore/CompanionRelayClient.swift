@@ -243,13 +243,19 @@ public actor CompanionRelayClient {
     static let maxClockOffset: TimeInterval = 86_400
     /// Seconds to add to this iPhone's clock for relay tokens, learned once from a relay's `Date` header.
     public private(set) var clockOffset: TimeInterval = 0
+    private var lastConnect: CompanionConnectResult?
+    private var lastConnectGeneration: UInt64?
 
+    /// Every async function is passed explicitly, never as a default argument: on Swift 6.3.3 a default-argument async
+    /// function value here was miscompiled (AddressSanitizer: a WRITE into the binary's code from the task allocator,
+    /// "freed pointer was not the last allocation" without it), while the same function passed explicitly is clean.
+    /// The app uses `live(pinnedTo:discover:)`.
     public init(
         pinnedTo pin: CompanionMacPin? = nil,
         timing: Timing = Timing(),
-        healthProbe: @escaping CompanionHealthProbe = URLSessionHealthProbe.probe,
+        healthProbe: @escaping CompanionHealthProbe,
         discover: CompanionDirectDiscovery? = nil,
-        sleep: @escaping CompanionSleep = CompanionRelayClient.defaultSleep,
+        sleep: @escaping CompanionSleep,
         now: @escaping CompanionNow = { Date() },
         socketFactory: @escaping CompanionSocketFactory = { URLSessionCompanionSocket(request: $0) }
     ) {
@@ -262,11 +268,20 @@ public actor CompanionRelayClient {
         self.socketFactory = socketFactory
     }
 
-    /// `Task.sleep`, as a named function. Callers pass their own timer (the app passes `Task.sleep` explicitly): debug
-    /// test builds were seen aborting in the task allocator inside the probe race with the default one, depending on
-    /// what else was linked.
-    @Sendable public static func defaultSleep(_ duration: Duration) async throws {
-        try await Task.sleep(for: duration)
+    /// The app's client: the real health probe and timer, passed explicitly (see `init`).
+    public static func live(pinnedTo pin: CompanionMacPin? = nil, discover: CompanionDirectDiscovery?) -> CompanionRelayClient {
+        CompanionRelayClient(
+            pinnedTo: pin, healthProbe: { url, timeout in await URLSessionHealthProbe.probe(url, timeout: timeout) }, discover: discover,
+            sleep: { try await Task.sleep(for: $0) }
+        )
+    }
+
+    /// The session's verified connect result (the hello that passed the identity checks, its path and refreshed record)
+    /// while that session is live; nil otherwise. Lets a connection made for a background read be promoted to the
+    /// Mac on screen without dialing again.
+    public var liveSession: CompanionConnectResult? {
+        guard isConnected, let lastConnect, lastConnectGeneration == generation else { return nil }
+        return lastConnect
     }
 
     /// Called once per confirmed session when it ends on its own (not for `disconnect()`): lost, rekey or refused.
@@ -530,6 +545,18 @@ public actor CompanionRelayClient {
     ) async throws -> CompanionConnectResult {
         // Checked before anything else: another Mac's record never disturbs this client's session or opens a socket.
         if let pin, pin != CompanionMacPin(record: record) { throw CompanionMacRoutingError.otherMac }
+        let result = try await dial(record: record, devicePsk: devicePsk, phoneNoisePriv: phoneNoisePriv, deviceRelayPriv: deviceRelayPriv)
+        lastConnect = result
+        lastConnectGeneration = generation
+        return result
+    }
+
+    private func dial(
+        record: PairedWorkspaceRecord,
+        devicePsk: Data,
+        phoneNoisePriv: Data,
+        deviceRelayPriv: Data
+    ) async throws -> CompanionConnectResult {
         teardown(CompanionConnectionError.closed)
         dialEpoch &+= 1
         let epoch = dialEpoch
@@ -1260,6 +1287,8 @@ public actor CompanionRelayClient {
 
     private func teardown(_ error: Error) {
         generation &+= 1
+        lastConnect = nil
+        lastConnectGeneration = nil
         confirmedGeneration = nil
         readerTask?.cancel()
         writerTask?.cancel()

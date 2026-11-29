@@ -26,7 +26,6 @@
 		AA0000370000000000000001 /* AttachmentViewer.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000370000000000000001 /* AttachmentViewer.swift */; };
 		AA0000D30000000000000001 /* IPadRootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000D30000000000000001 /* IPadRootView.swift */; };
 		AA0000D20000000000000001 /* MacSwitcher.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000D20000000000000001 /* MacSwitcher.swift */; };
-		AA0000D10000000000000001 /* MacLink.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000D10000000000000001 /* MacLink.swift */; };
 		AA0000700000000000000001 /* DiffReviewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000700000000000000001 /* DiffReviewModel.swift */; };
 		AA0000710000000000000001 /* DiffCommentViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000710000000000000001 /* DiffCommentViews.swift */; };
 		AA0000720000000000000001 /* NewTaskView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000720000000000000001 /* NewTaskView.swift */; };
@@ -95,7 +94,6 @@
 		BB0000370000000000000001 /* AttachmentViewer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AttachmentViewer.swift; sourceTree = "<group>"; };
 		BB0000D30000000000000001 /* IPadRootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IPadRootView.swift; sourceTree = "<group>"; };
 		BB0000D20000000000000001 /* MacSwitcher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacSwitcher.swift; sourceTree = "<group>"; };
-		BB0000D10000000000000001 /* MacLink.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacLink.swift; sourceTree = "<group>"; };
 		BB0000700000000000000001 /* DiffReviewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiffReviewModel.swift; sourceTree = "<group>"; };
 		BB0000710000000000000001 /* DiffCommentViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiffCommentViews.swift; sourceTree = "<group>"; };
 		BB0000720000000000000001 /* NewTaskView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NewTaskView.swift; sourceTree = "<group>"; };
@@ -174,7 +172,6 @@
 				BB0000370000000000000001 /* AttachmentViewer.swift */,
 				BB0000D30000000000000001 /* IPadRootView.swift */,
 				BB0000D20000000000000001 /* MacSwitcher.swift */,
-				BB0000D10000000000000001 /* MacLink.swift */,
 				BB0000700000000000000001 /* DiffReviewModel.swift */,
 				BB0000710000000000000001 /* DiffCommentViews.swift */,
 				BB0000720000000000000001 /* NewTaskView.swift */,
@@ -352,7 +349,6 @@
 				AA0000370000000000000001 /* AttachmentViewer.swift in Sources */,
 				AA0000D30000000000000001 /* IPadRootView.swift in Sources */,
 				AA0000D20000000000000001 /* MacSwitcher.swift in Sources */,
-				AA0000D10000000000000001 /* MacLink.swift in Sources */,
 				AA0000700000000000000001 /* DiffReviewModel.swift in Sources */,
 				AA0000710000000000000001 /* DiffCommentViews.swift in Sources */,
 				AA0000720000000000000001 /* NewTaskView.swift in Sources */,

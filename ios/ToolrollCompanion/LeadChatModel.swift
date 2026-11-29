@@ -76,9 +76,26 @@ final class LeadChatModel {
     /// Files waiting in the composer, by thread.
     private(set) var composerFiles: [String: [ComposerAttachment]] = [:]
     @ObservationIgnored private var uploadTasks: [UUID: Task<Void, Never>] = [:]
-    /// The Mac's upload ids each composer file began, and cancellations the Mac hasn't confirmed yet.
-    @ObservationIgnored private let canceller = ChatUploadCanceller()
+    /// Per Mac (book scope): the upload ids each composer file began, and cancellations that Mac hasn't confirmed yet.
+    /// An upload is only ever cancelled on the Mac it was begun on.
+    @ObservationIgnored private var cancellers: [String: ChatUploadCanceller] = [:]
+    /// Which book is current, and since when: every send, upload and drop takes a ticket and checks it after each await.
+    @ObservationIgnored private var fence = CompanionSessionFence()
     @ObservationIgnored private let uploadGate = ChatUploadGate(limit: ChatAttachmentLimits.concurrentUploads)
+
+    private func canceller(_ scope: String?) -> ChatUploadCanceller? {
+        guard let scope else { return nil }
+        if let existing = cancellers[scope] { return existing }
+        let made = ChatUploadCanceller()
+        cancellers[scope] = made
+        return made
+    }
+
+    /// A ticket for the book on screen now (a drop, a send, an upload).
+    func ticket() -> CompanionSessionFence.Ticket? { fence.ticket() }
+
+    /// Whether `ticket` is for the book on screen now, in the same generation.
+    func admits(_ ticket: CompanionSessionFence.Ticket?) -> Bool { fence.admits(ticket) }
 
     func attach(_ app: CompanionAppState) {
         self.app = app
@@ -220,6 +237,29 @@ final class LeadChatModel {
         if urls.count > room { notice = "A message takes up to \(ChatLimits.maxFiles) files." }
     }
 
+    /// Files dropped on the conversation (iPad), already read with the same bound as Files: prepared and uploaded the
+    /// same way. Returns how many were taken (the composer's room decides; the rest are refused, said once).
+    @discardableResult
+    func addFileData(_ files: [(data: Data, name: String)]) -> Int {
+        let room = filesLeft
+        for file in files.prefix(room) {
+            let name = file.name
+            let item = ComposerAttachment(id: UUID(), kind: "file", filename: name, mime: (name as NSString).pathExtension.lowercased() == "pdf" ? "application/pdf" : "text/plain",
+                                          prepared: nil, state: .preparing, uploadKey: UUID().uuidString.lowercased(),
+                                          pageKeys: (0..<ChatFilePrep.pdfPages).map { _ in UUID().uuidString.lowercased() })
+            appendComposer(item)
+            let data = file.data
+            Task { [weak self] in
+                let prepared = await Task.detached(priority: .userInitiated) { () -> Result<PreparedAttachment, ChatPrepError> in
+                    do { return .success(try ChatFilePrep.prepare(data, filename: name)) } catch let error as ChatPrepError { return .failure(error) } catch { return .failure(.unreadable) }
+                }.value
+                self?.prepared(item.id, prepared)
+            }
+        }
+        if files.count > room { notice = "A message takes up to \(ChatLimits.maxFiles) files." }
+        return min(room, files.count)
+    }
+
     /// Takes a file out of the composer (and off the Mac, when it was already uploaded and not sent).
     func removeAttachment(_ id: UUID) {
         uploadTasks.removeValue(forKey: id)?.cancel()
@@ -227,28 +267,29 @@ final class LeadChatModel {
         composerFiles[key]?.removeAll { $0.id == id }
         // Every upload it began (the file's and its pages', finished, under way or interrupted) is cancelled on the Mac by
         // its upload id; one the Mac doesn't confirm is kept and tried again when the Mac is back.
+        let scope = bookIdentity, owner = canceller(scope)
         Task { [weak self] in
-            await self?.canceller.remove(id)
-            self?.cancelUnconfirmed()
+            await owner?.remove(id)
+            self?.cancelUnconfirmed(scope)
         }
     }
 
-    /// The Mac named an upload for a composer file. A file removed meanwhile has it cancelled at once.
-    private func noteBegun(_ uploadId: String, for item: UUID) async {
-        await canceller.began(uploadId, for: item)
-        if find(item) == nil {
-            await canceller.remove(item)
-            cancelUnconfirmed()
+    /// The Mac named an upload for a composer file. It's recorded with the Mac it was begun on (`scope`), never the one on
+    /// screen now. A file removed meanwhile, or whose book was left, has it cancelled (on that Mac, when it can be).
+    private func noteBegun(_ uploadId: String, for item: UUID, scope: String?) async {
+        guard let owner = canceller(scope) else { return }
+        await owner.began(uploadId, for: item)
+        if scope != bookIdentity || find(item) == nil {
+            await owner.remove(item)
+            cancelUnconfirmed(scope)
         }
     }
 
     /// Cancels, on the Mac, every upload of a removed file it hasn't confirmed yet, through the one worker (it also takes
     /// ids removed while it runs). A refusal that means it's gone there counts as done; anything else stays to try again
     /// when the Mac is back, and says so once.
-    private func cancelUnconfirmed() {
-        guard let app, app.canRunActions else { return }
-        let canceller = canceller
-        let scope = bookIdentity
+    private func cancelUnconfirmed(_ scope: String?) {
+        guard let app, app.canRunActions, let canceller = canceller(scope) else { return }
         Task { [weak self] in
             let failed = await canceller.drain { uploadId in
                 do {
@@ -260,7 +301,7 @@ final class LeadChatModel {
                     return false
                 }
             }
-            if !failed.isEmpty { self?.notice = "A removed file couldn't be removed from your Mac yet. It will be when your Mac is reachable." }
+            if !failed.isEmpty, self?.bookIdentity == scope { self?.notice = "A removed file couldn't be removed from your Mac yet. It will be when your Mac is reachable." }
         }
     }
 
@@ -309,7 +350,7 @@ final class LeadChatModel {
 
     /// Uploads waiting for the Mac start now (the connection came back), and removed files' cancellations go out.
     private func resumeUploads() {
-        cancelUnconfirmed()
+        cancelUnconfirmed(bookIdentity)
         for item in composerFiles.values.flatMap({ $0 }) where item.state == .waiting { startUpload(item.id) }
     }
 
@@ -320,7 +361,7 @@ final class LeadChatModel {
         guard !Task.isCancelled, find(id) != nil else { return }
         update(id) { $0.state = .uploading(0) }
         // Every part of this file goes to the Mac whose book it was added to, or nowhere.
-        let scope = bookIdentity
+        let scope = bookIdentity, ticket = fence.ticket()
         let uploader = ChatUploader(
             begin: { promise in try await app.chatFetch(scope: scope) { try await $0.chatUploadBegin(promise) } },
             part: { uploadId, offset, data in try await app.chatFetch(scope: scope) { try await $0.chatUploadPart(uploadId: uploadId, offset: offset, data: data) } },
@@ -332,7 +373,7 @@ final class LeadChatModel {
         }
         do {
             let size = Double(prepared.data.count)
-            let begun: @Sendable (String) -> Void = { [weak self] uploadId in Task { @MainActor in await self?.noteBegun(uploadId, for: id) } }
+            let begun: @Sendable (String) -> Void = { [weak self] uploadId in Task { @MainActor in await self?.noteBegun(uploadId, for: id, scope: scope) } }
             let main = try await uploader.upload(prepared.data, promise: ChatUploadPromise(idempotencyKey: item.uploadKey, kind: prepared.kind, mime: prepared.mime,
                 filename: prepared.filename, sha256: prepared.sha256, bytes: prepared.data.count), begun: begun, progress: { report(0, size, $0) })
             done += size
@@ -345,20 +386,25 @@ final class LeadChatModel {
                 done += pageSize
                 pages.append(uploadedPage.id)
             }
+            // Another book on screen now: nothing of this upload touches it (the file's uploads are cancelled on its Mac).
+            guard fence.admits(ticket) else { return }
             attachmentLoader.remember(main.id, data: prepared.data)
             await Task.yield()
-            let uploadIds = await canceller.uploads(of: id)
+            let uploadIds = await canceller(scope)?.uploads(of: id) ?? []
+            guard fence.admits(ticket) else { return }
             update(id) { $0.state = .uploaded(ChatOutboxAttachment(id: main.id, kind: main.kind, mime: main.mime, bytes: main.bytes, sha256: main.sha256,
                                                                    filename: main.filename, pages: pages, uploadIds: uploadIds)) }
             #if DEBUG
             applyDebugActions()
             #endif
         } catch ChatUploadError.refused(_, let message) {
+            guard fence.admits(ticket) else { return }
             update(id) { $0.state = .failed(message, retry: false) }
             errorCount += 1
         } catch is CancellationError {
             return
         } catch {
+            guard fence.admits(ticket) else { return }
             update(id) { $0.state = .failed(app.canRunActions ? "It didn't finish uploading." : "Your Mac can't be reached.", retry: true) }
         }
     }
@@ -458,13 +504,22 @@ final class LeadChatModel {
         scheduleRetries()
     }
 
+    /// A Mac was removed from this iPhone: when the book on screen is its book, it's discarded now (so nothing can flush it
+    /// back after its file was deleted); its upload ledger goes either way.
+    func retire(scope: String) {
+        if bookIdentity == scope { forget() }
+        cancellers[scope] = nil
+    }
+
     /// The pairing went (removed, refused, damaged): drafts, sends and cached conversations are wiped.
     func forget() {
         stopWatch()
         for task in uploadTasks.values { task.cancel() }
         uploadTasks = [:]
         composerFiles = [:]
-        Task { [canceller] in await canceller.forgetAll() }
+        // This Mac is gone: its upload ledger goes with it (its Mac drops unsent uploads of a removed iPhone).
+        if let scope = bookIdentity { cancellers[scope] = nil }
+        fence.retire()
         attachmentLoader.forget()
         retryTask?.cancel()
         retryTask = nil
@@ -685,7 +740,8 @@ final class LeadChatModel {
         book.outbox.append(entry)
         book.setDraft("", for: thread.key)
         let sentIds = files.map(\.id)
-        Task { [canceller] in for one in sentIds { await canceller.sent(one) } }
+        let owner = canceller(bookIdentity)
+        Task { for one in sentIds { await owner?.sent(one) } }
         composerFiles[thread.key] = []
         notice = nil
         sentCount += 1
@@ -717,7 +773,8 @@ final class LeadChatModel {
                                               uploadKey: "", pageKeys: [])
             appendComposer(restored)
             let ids = file.uploadIds, item = restored.id
-            Task { [canceller] in for uploadId in ids { await canceller.began(uploadId, for: item) } }
+            let owner = canceller(bookIdentity)
+            Task { for uploadId in ids { await owner?.began(uploadId, for: item) } }
         }
         flushSave()
     }
@@ -735,14 +792,18 @@ final class LeadChatModel {
         defer { inFlight.remove(key) }
         book.outbox[index].attempts += 1
         let target = ChatThread(key: entry.threadKey) ?? thread
-        // This send belongs to this book's Mac: it goes out only while that Mac is on screen.
-        let scope = bookIdentity
+        // This send belongs to this book's Mac: it goes out only while that Mac is on screen, and its answer lands only in
+        // this book. An answer that comes after a switch is dropped; the send stays in its own book (saved on the
+        // switch) and its retry, with the same key, gets the same message back when that Mac is on screen again.
+        let scope = bookIdentity, ticket = fence.ticket()
         do {
             let ids = entry.attachmentIds
             let result = try await app.chatFetch(scope: scope) { try await $0.chatSend(thread: target, text: entry.text, attachments: ids, idempotencyKey: entry.key) }
+            guard fence.admits(ticket) else { return }
             update(key) { $0.state = .saved(message: result.message, delivery: result.delivery) }
             if visible { await refresh() }
         } catch {
+            guard fence.admits(ticket) else { return }
             // An authorization refusal on a send is a refusal of its thread (or of every thread, for a viewer): the same
             // cleanup as a read's, keyed by the thread this send was made in, never by whatever is on screen now.
             if let rpc = error as? CompanionRPCError, let refusal = ChatAccessRefusal.of(code: rpc.code) {
@@ -816,14 +877,19 @@ final class LeadChatModel {
         let identity: String? = app.isDemoMode ? "demo" : app.pairedRecord.map { "\($0.machineId)\u{0}\($0.deviceId)" }
         guard identity != bookIdentity else { return }
         let switching = bookIdentity != nil
+        let left = bookIdentity
         bookIdentity = identity
+        // A new generation: every send, upload and drop ticket of the previous book is stale from here on.
+        if let identity { fence.enter(identity) } else { fence.retire() }
         if switching {
             // Another pairing (or the demo) took over: nothing of the old one stays on screen.
             readGate.invalidate()
             for task in uploadTasks.values { task.cancel() }
             uploadTasks = [:]
+            // The left book's composer files are dropped: their uploads are cancelled on their own Mac when it's back.
+            let dropped = composerFiles.values.flatMap { $0 }.map(\.id)
+            if let owner = canceller(left) { Task { for item in dropped { await owner.remove(item) } } }
             composerFiles = [:]
-            Task { [canceller] in await canceller.forgetAll() }
             attachmentLoader.forget()
             chat = nil
             live = nil

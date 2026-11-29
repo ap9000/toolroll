@@ -20,7 +20,8 @@ nothing gets ahead of anything else.
   password or key. Images the lead shows you (result screenshots) open full screen; files open in Quick Look.
 - **Cards** the lead suggests show what they would do, with **Open task** and **Open on your Mac**. Confirm them on
   your Mac.
-- **Nothing sends by itself.** If your Mac can't be reached, what you type stays as a draft until you tap Send. A send
+- **Nothing sends by itself.** A message goes only when you send it: tap Send, or press ⌘↵ while typing with a
+  keyboard. If your Mac can't be reached, what you type stays as a draft until you send it. A send
   that may not have arrived is retried safely: your Mac never takes the same message twice.
 - **Limits.** Up to 2,000 characters a message. Anything that looks like a password or key is refused and not saved.
   A phone can send 6 messages a minute and 60 an hour.
@@ -60,7 +61,7 @@ Over or a narrow split it looks like the iPhone. Everything works as on the iPho
 With a keyboard: **⌘N** new task, **⌘K** jump to a task, conversation or Mac, **⌘1**–**⌘4** Needs you, Running, Done,
 All, **⇧⌘L** the Lead, **⇧⌘M** All Macs, **⌘R** refresh, **⌘,** Settings, and **⌘↵** sends a message. Drag photos or
 files onto the conversation to attach them; they go through the same checks as **+**, and nothing is sent until you
-tap Send.
+send it (tap Send, or ⌘↵). No shortcut approves anything: approvals always take the passkey sheet.
 
 ## Several Macs
 

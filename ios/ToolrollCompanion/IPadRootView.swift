@@ -789,40 +789,42 @@ struct ComposerDropTarget: ViewModifier {
             .animation(.easeOut(duration: 0.15), value: targeted)
     }
 
+    /// Room is reserved first (the composer's photos and files left); each item's bytes are read in place, bounded, and
+    /// added only if the conversation they were dropped on is still the one on screen (same Mac, same thread, same
+    /// generation). Nothing is copied to disk.
     private func accept(_ providers: [NSItemProvider]) {
-        for provider in providers {
-            let name = provider.suggestedName ?? "file"
-            if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
-                _ = provider.loadDataRepresentation(for: .image) { data, _ in
-                    guard let data else { return }
-                    Task { @MainActor in chat.addPhotos([(data, name)]) }
+        let ticket = chat.ticket()
+        let thread = chat.thread
+        let images = providers.filter { $0.hasItemConformingToTypeIdentifier(UTType.image.identifier) }
+        let files = providers.filter { !$0.hasItemConformingToTypeIdentifier(UTType.image.identifier) }
+        let plan = ChatDrops.plan(photos: images.count, files: files.count, photoRoom: chat.photosLeft, fileRoom: chat.filesLeft)
+        if plan.refused > 0 { chat.notice = "A message takes up to \(ChatLimits.maxImages) photos and \(ChatLimits.maxFiles) files." }
+        let chat = self.chat
+        let admit: @MainActor () -> Bool = { chat.admits(ticket) && chat.thread == thread }
+        for provider in images.prefix(plan.photos) {
+            let name = provider.suggestedName ?? "photo"
+            _ = provider.loadDataRepresentation(for: .image) { data, _ in
+                guard let data, data.count <= ChatDrops.maxPhotoBytes else { return }
+                Task { @MainActor in
+                    guard admit() else { return }
+                    chat.addPhotos([(data, name)])
                 }
-                continue
             }
+        }
+        for provider in files.prefix(plan.files) {
             let type = [UTType.pdf, .json, .plainText, .text].first { provider.hasItemConformingToTypeIdentifier($0.identifier) }
                 ?? Self.types.first { provider.hasItemConformingToTypeIdentifier($0.identifier) }
             guard let type else { continue }
+            let suggested = provider.suggestedName
             _ = provider.loadFileRepresentation(for: type, openInPlace: false) { url, _, _ in
-                // The system deletes its copy when this returns: keep one of our own for the composer to read.
-                guard let url, let copy = Self.keepCopy(of: url, name: name) else { return }
-                Task { @MainActor in chat.addFiles([copy]) }
+                // The system's copy lives only for this callback: read it here, bounded; nothing is kept on disk.
+                guard let url, let data = try? ChatDrops.read(url, limit: ChatAttachmentLimits.pdfBytes) else { return }
+                let name = url.lastPathComponent.isEmpty ? (suggested ?? "file") : url.lastPathComponent
+                Task { @MainActor in
+                    guard admit() else { return }
+                    chat.addFileData([(data, name)])
+                }
             }
-        }
-    }
-
-    /// A private copy under the app's temporary folder (named as dropped, never following links).
-    nonisolated static func keepCopy(of url: URL, name: String) -> URL? {
-        let folder = FileManager.default.temporaryDirectory
-            .appendingPathComponent("ComposerDrops", isDirectory: true)
-            .appendingPathComponent(UUID().uuidString, isDirectory: true)
-        let safe = (url.lastPathComponent.isEmpty ? name : url.lastPathComponent).replacingOccurrences(of: "/", with: "-")
-        let target = folder.appendingPathComponent(safe)
-        do {
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            try FileManager.default.copyItem(at: url, to: target)
-            return target
-        } catch {
-            return nil
         }
     }
 }

@@ -334,6 +334,7 @@ func slowProbeTimesOut() async throws {
             try? await Task.sleep(for: .seconds(10))
             return "m-1"
         },
+        sleep: { try await Task.sleep(for: $0) },
         socketFactory: { box.open($0, mac: mac) }
     )
     let started = ContinuousClock.now
@@ -422,6 +423,7 @@ func disconnectDuringProbing() async throws {
             await release.wait()
             return "m-1"
         },
+        sleep: { try await Task.sleep(for: $0) },
         socketFactory: { box.open($0, mac: mac) }
     )
     let record = await mac.record()

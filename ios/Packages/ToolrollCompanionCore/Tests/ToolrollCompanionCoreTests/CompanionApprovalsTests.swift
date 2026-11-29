@@ -446,20 +446,32 @@ func unlockParamsEncoding() throws {
 @MainActor
 func approvalsNeverCrossMacs() async {
     var n = 0
-    let ledgers = ApprovalKeyLedgers { ApprovalKeyLedger { n += 1; return "key-\(n)" } }
-    // Mac A's send times out: its challenge and assertion are kept for a retry under its key.
+    func session(_ id: String, pub: UInt8) -> MacSession {
+        let mac = PairedMac(
+            id: id,
+            record: PairedWorkspaceRecord(
+                workspaceId: "ws-\(id)", workspaceLabel: id, machineId: "m-\(id)", paths: [],
+                macStaticPubBase64Url: CompanionRelayAuth.base64UrlEncode(Data(repeating: pub, count: 32)), deviceId: "d",
+                recoveryGeneration: String(repeating: "0", count: 32), pairedAt: Date()
+            ),
+            label: nil, keyPrefix: "mac.\(id).", lastUsedAt: Date()
+        )
+        let client = CompanionRelayClient(pinnedTo: CompanionMacPin(record: mac.record), healthProbe: { _, _ in nil }, sleep: { try await Task.sleep(for: $0) })
+        return MacSession(mac: mac, client: client, approvals: ApprovalKeyLedger { n += 1; return "key-\(n)" })
+    }
+    let a = session("aaaa", pub: 1), b = session("bbbb", pub: 2)
+    // Mac A's send times out: its challenge and assertion are kept for a retry under its key, in A's session.
     let macA = ScriptedApprovals(submits: [.failure(CompanionConnectionError.closed)])
-    #expect(await attempt(macA, ledgers.ledger(for: "aaaa")) is CompanionConnectionError)
-    #expect(ledgers.ledger(for: "aaaa").pendingKey(for: intent) == "key-1")
+    #expect(await attempt(macA, a.approvals) is CompanionConnectionError)
+    #expect(a.approvals.pendingKey(for: intent) == "key-1")
 
     // The same intent (same task id) on Mac B starts from B's own challenge, under B's own key.
     let macB = ScriptedApprovals(submits: [.success(())])
-    #expect(await attempt(macB, ledgers.ledger(for: "bbbb")) == nil)
+    #expect(await attempt(macB, b.approvals) == nil)
     #expect(macB.sent.map(\.method) == ["approval.challenge", "task.approve"])
     #expect(macB.submittedChallenges == ["challenge-1"])
     #expect(macB.sent.last?.key == "key-2")
-    // A's kept submission is untouched by B, and forgetting B (removed) leaves it for A's retry.
-    ledgers.remove("bbbb")
-    #expect(ledgers.ledger(for: "aaaa").pendingSubmission(for: intent)?.key == "key-1")
+    // A's kept submission is untouched by B.
+    #expect(a.approvals.pendingSubmission(for: intent)?.key == "key-1")
     #expect(macA.submittedChallenges == ["challenge-1"])
 }

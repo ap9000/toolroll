@@ -22,6 +22,16 @@ public final class CanvasImageCache: @unchecked Sendable {
     public init(directory: URL, limitBytes: Int = 96 * 1024 * 1024) {
         self.directory = directory
         self.limitBytes = limitBytes
+        purgeLegacyFiles()
+    }
+
+    /// Builds before several Macs kept every image at the top of the folder, keyed only by digest, so they can't be told
+    /// apart by pairing: they're deleted (a cache; they're read again), before any scope folder is used.
+    func purgeLegacyFiles() {
+        guard let names = try? FileManager.default.contentsOfDirectory(atPath: directory.path) else { return }
+        for name in names where name.hasPrefix("img-") {
+            try? FileManager.default.removeItem(at: directory.appendingPathComponent(name))
+        }
     }
 
     /// The app's one cache, `<Caches>/CanvasImages` (shared, so a deletion and every read agree on the generation).

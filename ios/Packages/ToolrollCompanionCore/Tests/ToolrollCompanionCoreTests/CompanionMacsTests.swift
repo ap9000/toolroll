@@ -10,10 +10,20 @@ import Testing
 
 final class MemorySettings: CompanionSettingsStore {
     var values: [String: Any] = [:]
+    /// Simulates the app dying: after this many writes, further writes are lost.
+    var writesLeft = Int.max
     func data(forKey key: String) -> Data? { values[key] as? Data }
     func string(forKey key: String) -> String? { values[key] as? String }
-    func set(_ value: Any?, forKey key: String) { values[key] = value }
-    func removeObject(forKey key: String) { values[key] = nil }
+    func set(_ value: Any?, forKey key: String) {
+        guard writesLeft > 0 else { return }
+        writesLeft -= 1
+        values[key] = value
+    }
+    func removeObject(forKey key: String) {
+        guard writesLeft > 0 else { return }
+        writesLeft -= 1
+        values[key] = nil
+    }
 }
 
 final class MemorySecrets: CompanionSecretStore, @unchecked Sendable {
@@ -93,20 +103,66 @@ func migratesOneMacLayout() throws {
     #expect(again.keys(for: mac.id) == store.keys(for: mac.id))
 }
 
-@Test("A migration that stopped after writing the new layout finishes next launch; the new layout wins")
+@Test("Migration survives the app dying after any step: the next launch ends with the same migrated pairing, nothing lost")
 @MainActor
-func migrationResumesCleanup() throws {
+func migrationIsCrashSafeAtEveryStep() throws {
+    let old = record()
+    // Writes during a migration: layout, receipt, remove record, remove label, remove receipt.
+    for crashAfter in 0...5 {
+        let settings = MemorySettings(), secrets = MemorySecrets()
+        try writeLegacy(settings, secrets, record: old, label: "Renamed Mac")
+        settings.writesLeft = crashAfter
+        _ = CompanionPairingStore(settings: settings, secrets: secrets, makeId: counterIds()).migrateIfNeeded()
+        settings.writesLeft = .max
+        // Whatever was written, the old record is still there or the new layout holds it.
+        #expect(settings.data(forKey: "paired.workspace.record.v1") != nil || settings.data(forKey: "paired.macs.v2") != nil, "after \(crashAfter)")
+        let relaunch = CompanionPairingStore(settings: settings, secrets: secrets, makeId: counterIds())
+        relaunch.migrateIfNeeded()
+        #expect(relaunch.macs.count == 1, "after \(crashAfter)")
+        let mac = try #require(relaunch.macs.first)
+        #expect(mac.record == old && mac.displayLabel == "Renamed Mac" && mac.keyPrefix.isEmpty && relaunch.activeId == mac.id, "after \(crashAfter)")
+        #expect(relaunch.keys(for: mac.id) == .present([Data(repeating: 1, count: 32), Data(repeating: 2, count: 32), Data(repeating: 3, count: 32)]))
+        for key in ["paired.workspace.record.v1", "paired.workspace.label.v1", "paired.macs.v2.migrated"] {
+            #expect(settings.values[key] == nil, "\(key) after \(crashAfter)")
+        }
+    }
+}
+
+@Test("An old record the new layout doesn't hold (never migrated) is never deleted, even after pairing another Mac")
+@MainActor
+func unmigratedLegacyRecordIsKept() throws {
     let settings = MemorySettings(), secrets = MemorySecrets()
-    try writeLegacy(settings, secrets, record: record(), label: nil)
-    let first = CompanionPairingStore(settings: settings, secrets: secrets, makeId: counterIds())
-    guard case .migrated(let mac) = first.migrateIfNeeded() else { Issue.record("not migrated"); return }
-    // Simulate a crash before the old settings were removed (they come back), with a different stale record in them.
-    settings.set(try JSONEncoder().encode(record(machine: "m-stale")), forKey: "paired.workspace.record.v1")
-    let second = CompanionPairingStore(settings: settings, secrets: secrets, makeId: counterIds())
-    #expect(second.migrateIfNeeded() == .finishedCleanup)
-    #expect(second.macs == [mac])
-    #expect(settings.data(forKey: "paired.workspace.record.v1") == nil)
-    #expect(second.keys(for: mac.id) == first.keys(for: mac.id))
+    settings.set(Data("{not a record".utf8), forKey: "paired.workspace.record.v1")
+    let store = CompanionPairingStore(settings: settings, secrets: secrets, makeId: counterIds())
+    #expect(store.migrateIfNeeded() == .none)
+    try store.add(keys(record(machine: "m-b", pub: Data(repeating: 0xB, count: 32)), 20))
+    // Next launch: a valid layout now exists beside the unreadable old record.
+    let relaunch = CompanionPairingStore(settings: settings, secrets: secrets, makeId: counterIds())
+    #expect(relaunch.migrateIfNeeded() == .none)
+    #expect(settings.data(forKey: "paired.workspace.record.v1") == Data("{not a record".utf8))
+    // A readable old record that isn't the migrated slot's is kept too.
+    settings.set(try JSONEncoder().encode(record(machine: "m-other")), forKey: "paired.workspace.record.v1")
+    #expect(CompanionPairingStore(settings: settings, secrets: secrets).migrateIfNeeded() == .none)
+    #expect(settings.data(forKey: "paired.workspace.record.v1") != nil)
+}
+
+@Test("Saved pairings that can't be read (damaged, or from a newer build) are never replaced: every write refuses")
+@MainActor
+func unreadableLayoutIsNeverOverwritten() throws {
+    for raw in [Data("{garbage".utf8), Data(#"{"v":3,"macs":[],"active":null}"#.utf8)] {
+        let settings = MemorySettings(), secrets = MemorySecrets()
+        settings.set(raw, forKey: "paired.macs.v2")
+        try writeLegacy(settings, secrets, record: record(), label: nil)
+        let store = CompanionPairingStore(settings: settings, secrets: secrets, makeId: counterIds())
+        #expect(store.unreadable && store.macs.isEmpty)
+        #expect(store.migrateIfNeeded() == .unreadableLayout)
+        #expect(throws: CompanionPairingStoreError.layoutUnreadable) { try store.add(keys(record(machine: "m-b"), 9)) }
+        store.setActive(nil)
+        #expect(store.remove("anything") == nil)
+        #expect(settings.data(forKey: "paired.macs.v2") == raw)
+        #expect(settings.data(forKey: "paired.workspace.record.v1") != nil)
+        #expect(secrets.accounts == ["device.psk", "phone.noise.priv", "device.relay.priv"])
+    }
 }
 
 @Test("Nothing paired, or an old record that no longer decodes: nothing migrates and nothing is deleted")
