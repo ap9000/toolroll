@@ -58,8 +58,12 @@ public final class MacSession {
     /// This Mac's keys for task controls and card acts (answer, unhold, retry, steer, stop, card confirm): a request
     /// kept for a retry here is only ever re-sent to this Mac.
     public let workKeys = ActionKeyLedger<WorkAction>()
-    /// This Mac's approvals window may be open: the lock is sent over this session at the next chance.
-    public var lockOwed = false
+    /// This Mac's approvals window may be open: the lock is sent over this session at the next chance. A new session
+    /// starts owing one: this process can't know whether the last one left a window open (killed or crashed before its
+    /// leave-time lock), so its first contact with the Mac closes it. An unlock asks after that lock, never before.
+    public var lockOwed = true
+    /// The lock being sent now, so a second payer waits for it instead of sending another (or racing an unlock).
+    var lockPayment: Task<Void, Never>?
     /// Removed from this iPhone: nothing may use it any more.
     public internal(set) var retired = false
     /// A background read of this Mac (All Macs, widgets) while it isn't the one on screen.
@@ -140,14 +144,20 @@ public final class MacSessions {
     }
 
     /// Sends `session`'s owed lock over that session (never another's). It stays owed only while the answer is unknown.
-    public func payOwedLock(_ session: MacSession, send: (MacSession) async throws -> Void) async {
+    public func payOwedLock(_ session: MacSession, send: @escaping (MacSession) async throws -> Void) async {
+        if let running = session.lockPayment { await running.value; return }
         guard session.lockOwed, !session.retired else { return }
-        do {
-            try await send(session)
-            session.lockOwed = false
-        } catch {
-            if !ApprovalKeyLedger.outcomeUnknownToPhone(error) { session.lockOwed = false }
+        let payment = Task { @MainActor in
+            do {
+                try await send(session)
+                session.lockOwed = false
+            } catch {
+                if !ApprovalKeyLedger.outcomeUnknownToPhone(error) { session.lockOwed = false }
+            }
         }
+        session.lockPayment = payment
+        await payment.value
+        session.lockPayment = nil
     }
 }
 
