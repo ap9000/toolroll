@@ -57,6 +57,7 @@ import { isLifecycleNotification, isTelegramProgressNotification, LIFECYCLE_KEY_
 import { chatTablesShared, convertChatTables, legacyAppTables, legacyChatProblem, legacyChatTablesPresent } from "./chat-migration.js";
 import { ServerTelemetry } from "./server-telemetry.js";
 import { instrumentDatabase, measureWriteWait } from "./sqlite-telemetry.js";
+import { tuneConnection } from "./db-tuning.js";
 import { recordShapeChecked, shapeAlreadyChecked, shapeKey } from "./shape-check-cache.js";
 import { trackWorkspaceWrites } from "./workspace-revision.js";
 import type { DecisionOption } from "./contracts/decision.js";
@@ -7993,6 +7994,8 @@ export class Store {
   private readonly db: Database;
   constructor(db: Database) {
     this.telemetry = new ServerTelemetry();
+    // Every connection's settings (db-tuning.ts), before anything runs on it.
+    tuneConnection(db);
     // Outside in: telemetry, then the workspace revision (one bump per committed meaningful write), then SQLite.
     this.db = instrumentDatabase(trackWorkspaceWrites(db), this.telemetry);
     // And on each instance: the sealed methods as its own locked properties, so nothing shadows one later.
