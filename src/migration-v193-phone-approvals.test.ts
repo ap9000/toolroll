@@ -1,5 +1,5 @@
 /** v193 (ADR 0005 Gate 2, ADR 0006 Slice 3): the iPhone's approvals, per phone — CHECKs widened in the stored DDL
- * (passkey challenges 'resume' and 'policy'; pause and resume requests 'phone') and companion_approval_policy added, every
+ * (passkey challenges 'resume' and 'policy'; pause and resume requests 'phone') and phone_approval_policy added, every
  * saved row, rowid and index kept, an interruption rolled back whole, and an unknown shape refused by name. */
 import { afterEach, describe, expect, test } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -36,7 +36,7 @@ function v192File(): string {
   openStore(file).close();
   const raw = new DatabaseSync(file);
   for (const [table, before, after] of V193_WIDENED) rewrite(raw, after, before, table);
-  raw.exec("DROP TABLE companion_approval_policy");
+  raw.exec("DROP TABLE phone_approval_policy");
   insert(raw, "c-approve", "approve");
   raw.exec("UPDATE schema_version SET version = 192");
   raw.close();
@@ -67,7 +67,7 @@ describe("v193: the iPhone's approvals, per phone", () => {
     const half = new DatabaseSync(file, { readOnly: true });
     try {
       expect(String(half.prepare("SELECT sql FROM sqlite_master WHERE name = ?").get(TABLE)?.["sql"])).toContain(BEFORE);
-      expect(half.prepare("SELECT name FROM sqlite_master WHERE name = 'companion_approval_policy'").get()).toBeUndefined();
+      expect(half.prepare("SELECT name FROM sqlite_master WHERE name = 'phone_approval_policy'").get()).toBeUndefined();
     } finally { half.close(); }
     openStore(file).close();
     const after = new DatabaseSync(file);
@@ -78,7 +78,7 @@ describe("v193: the iPhone's approvals, per phone", () => {
       expect(() => insert(after, "c-resume", "resume")).not.toThrow();
       expect(() => insert(after, "c-policy", "policy")).not.toThrow();
       // No pairing was given a setting by the upgrade: every one keeps the workspace's window.
-      expect(after.prepare("SELECT count(*) AS n FROM companion_approval_policy").get()).toEqual({ n: 0 });
+      expect(after.prepare("SELECT count(*) AS n FROM phone_approval_policy").get()).toEqual({ n: 0 });
       for (const [table, , widened] of V193_WIDENED) expect(String(after.prepare("SELECT sql FROM sqlite_master WHERE name = ?").get(table)?.["sql"])).toContain(widened);
       expect(after.prepare("PRAGMA integrity_check").all()).toEqual([{ integrity_check: "ok" }]);
     } finally { after.close(); }
@@ -94,8 +94,8 @@ describe("v193: the iPhone's approvals, per phone", () => {
     const loose = fileIn("loose.db");
     openStore(loose).close();
     const raw2 = new DatabaseSync(loose);
-    raw2.exec("DROP TABLE companion_approval_policy; CREATE TABLE companion_approval_policy (device_id TEXT PRIMARY KEY, window_minutes INTEGER NOT NULL, updated_at TEXT NOT NULL, updated_by TEXT NOT NULL, updated_via TEXT NOT NULL)");
+    raw2.exec("DROP TABLE phone_approval_policy; CREATE TABLE phone_approval_policy (device_id TEXT PRIMARY KEY, window_minutes INTEGER NOT NULL, updated_at TEXT NOT NULL, updated_by TEXT NOT NULL, updated_via TEXT NOT NULL)");
     raw2.close();
-    expect(() => openStore(loose)).toThrow(/refusing to open — the phone approvals table companion_approval_policy has an unknown shape/);
+    expect(() => openStore(loose)).toThrow(/refusing to open — the phone approvals table phone_approval_policy has an unknown shape/);
   });
 });

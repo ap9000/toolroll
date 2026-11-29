@@ -464,7 +464,7 @@ export function setPasskeyApprovalWindowMinutes(store: Store, minutes: PasskeyWi
 /** A phone's approvals setting: its own (chosen at setup, changed on the phone or the Mac), or the workspace's window
  * for a pairing from before v193 (never loosened by the upgrade). `minutes` 0: a live passkey every time. */
 export function phoneApprovalPolicyOf(store: Store, deviceId: string): { minutes: number; source: "phone" | "workspace" } {
-  const row = store.handle.prepare("SELECT window_minutes FROM companion_approval_policy WHERE device_id = ?").get(deviceId);
+  const row = store.handle.prepare("SELECT window_minutes FROM phone_approval_policy WHERE device_id = ?").get(deviceId);
   if (row !== undefined) {
     const minutes = Number(row["window_minutes"]);
     if (isPhoneApprovalWindow(minutes)) return { minutes, source: "phone" };
@@ -486,7 +486,7 @@ export function deviceApprovalWindowMinutes(store: Store, deviceId: string): num
  */
 export function setPhoneApprovalPolicy(store: Store, input: { deviceId: string; minutes: PhoneApprovalWindow; by: string; via: "pairing" | "phone" | "mac"; now: Date }): { from: number; to: number } {
   const before = phoneApprovalPolicyOf(store, input.deviceId);
-  store.handle.prepare(`INSERT INTO companion_approval_policy (device_id, window_minutes, updated_at, updated_by, updated_via) VALUES (?, ?, ?, ?, ?)
+  store.handle.prepare(`INSERT INTO phone_approval_policy (device_id, window_minutes, updated_at, updated_by, updated_via) VALUES (?, ?, ?, ?, ?)
     ON CONFLICT(device_id) DO UPDATE SET window_minutes = excluded.window_minutes, updated_at = excluded.updated_at, updated_by = excluded.updated_by, updated_via = excluded.updated_via`)
     .run(input.deviceId, input.minutes, input.now.toISOString(), input.by, input.via);
   store.recordAction({ at: input.now.toISOString(), actor: input.by, repo: null, taskId: null, runId: null, action: PHONE_APPROVALS_CHANGED, outcome: `${before.minutes}→${input.minutes}`,

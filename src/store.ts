@@ -1315,7 +1315,7 @@ export type SealedLedgerEntry = LedgerEntry & { seal: { prev: string; hash: stri
 // No saved row changes.
 // v193 (ADR 0005 Gate 2, ADR 0006 Slice 3): the iPhone's approvals, per phone (phone-approvals-schema.ts). CHECKs widen in
 // the stored DDL (passkey_challenges.kind 'resume' and 'policy'; run_pause and run_resume via 'phone'), and
-// companion_approval_policy is added (a phone with no row keeps the workspace window). No saved row changes. V193_SCHEMA.
+// phone_approval_policy is added (a phone with no row keeps the workspace window). No saved row changes. V193_SCHEMA.
 export const SCHEMA_VERSION = 193;
 export const V179_STEPS = Object.freeze(["antigravity-provider"] as const);
 
@@ -1469,7 +1469,7 @@ const V115_DROPPED_REFERENCES = /\s+REFERENCES (?:contestant|contest|tournament_
 // index; saved rows, IDs, identity and authority are unchanged.
 // v190 only adds two indexes and drops two duplicate ones; no table, column or saved row changes.
 // v191 only adds chat_attachment and companion_upload with their indexes; no saved row changes.
-// v193 only widens CHECKs in the stored DDL and adds companion_approval_policy; no saved row, rowid or index changes.
+// v193 only widens CHECKs in the stored DDL and adds phone_approval_policy; no saved row, rowid or index changes.
 export const UPDATE_SAFE_MIGRATIONS: readonly number[] = Object.freeze([108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180, 181, 182, 183, 184, 185, 186, 187, 188, 189, 190, 191, 192, 193]);
 
 /** v119: the columns it adds, by table, with the value every row saved before it reads (toolroll-update's HISTORY_RULES). */
@@ -3344,7 +3344,7 @@ export type SteerNote = {
 };
 
 /** Who asked for a pause, and through which door. */
-export type PauseVia = "cli" | "web" | "chat";
+export type PauseVia = "cli" | "web" | "chat" | "phone";
 
 /** One Pause (or Pause and steer) asked of an exact running build (LIVE_STEER_SCHEMA). */
 export type RunPause = {

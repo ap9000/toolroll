@@ -32,7 +32,7 @@ import { isDirectChatProvider } from "../converse.js";
 import { leadChatOf } from "../engine-chat.js";
 import { scanForSecrets } from "../evidence.js";
 import { leadNameOf } from "../lead-identity.js";
-import { confirmLeadProposal, dismissLeadProposal, phoneConfirmable } from "../lead-doors.js";
+import { confirmLeadProposal, dismissLeadProposal, phoneCardActOf, phoneConfirmable, provedCardOf, settleProvedCard, type PhoneCardAct } from "../lead-doors.js";
 import { LEAD_MESSAGE_MAX_CHARS } from "../lead.js";
 import type { LeadQueueContext, LeadQueueRow, PersonalQueue } from "../lead-queue.js";
 import { verifyApproverStanding, type VerifiedApprover } from "../principal.js";
@@ -45,7 +45,7 @@ import { LEAD_THREAD, type LeadThreadScope, type Store, type TaskFamily } from "
 import { chatKeysOf, chatReceiptOf } from "./chat-origin.js";
 import type { PairedDevicePrincipal } from "./daemon.js";
 import { TokenBucket } from "./framing.js";
-import { claimDeviceIdempotency, deviceAccountStands, getDeviceIdempotency, getPairedDevice, settleDeviceIdempotency } from "./store.js";
+import { claimDeviceIdempotency, deviceAccountStands, DURABLE_RECEIPTS_PER_DEVICE, durableReceiptsOf, getDeviceIdempotency, getPairedDevice, settleDeviceIdempotency } from "./store.js";
 import { ATTACHMENT_CHUNK_BYTES, ATTACHMENT_LIMITS, AttachmentError, AttachmentFiles, attachmentRow, attachmentsOfMessages, createChatAttachments, isAttachmentId,
   phoneAttachmentOf, sanitizeAttachmentName, sweepChatAttachments, uploadPromiseOf, type ChatAttachments, type PhoneAttachment } from "./attachments.js";
 
@@ -217,7 +217,14 @@ export function chatTurnRecord(key: string, seq: number, turn: number, snapshot:
   return bytesOf(record) <= CHAT_WATCH_RECORD_BYTES ? record : { k: "changed", thread: key, seq };
 }
 
-type PhoneCard = { id: number; kind: string; label: string; state: string; lines: string[]; said: string | null; note: string | null; task: string | null; truncated?: true; canConfirm?: boolean; actionLabel?: string };
+/** An approval card's road on the phone (lead-doors.ts phoneCardActOf): the passkey verb, bound to the card's own terms. */
+type PhoneApprovalAct = Extract<PhoneCardAct, { kind: "approve" | "accept" | "resume" }>;
+type PhoneCard = { id: number; kind: string; label: string; state: string; lines: string[]; said: string | null; note: string | null; task: string | null; truncated?: true; canConfirm?: boolean; actionLabel?: string;
+  /** An approval card: which passkey verb and exactly what it binds (task and plan digest; task, run and receipt; task and
+   * stopped attempt). The card settles on the Mac once a proof for exactly that exists. */
+  act?: PhoneApprovalAct;
+  /** A tap card that also needs this phone's approvals unlocked (a steer Resume). */
+  unlock?: true };
 /** An attachment as a read lists it: one of the person's files (`id` its attachment id) or one of the lead's result
  * images (`id` = `evidence:<turn>:<ordinal>`). */
 type PhoneFile = PhoneAttachment & { caption?: string };
@@ -252,7 +259,11 @@ function boundedCard(card: PhoneCard): PhoneCard {
       note: card.note === null ? null : clip(card.note, CARD_WORDS_CHARS), truncated: true }
     : { ...head, lines: card.lines, said: card.said, note: card.note,
       ...(card.canConfirm === true ? { canConfirm: true } : {}),
-      ...(actionLabel === undefined ? {} : { actionLabel }) };
+      ...(actionLabel === undefined ? {} : { actionLabel }),
+      // An approval act carries ids and digests only: one too long to be what the Mac makes is left off (never cut).
+      ...(card.act !== undefined && card.act.task.length <= READ_LIMITS.task && (card.act.kind !== "approve" || card.act.digest.length <= 128)
+        && (card.act.kind !== "accept" || card.act.receiptDigest.length <= 128) ? { act: card.act } : {}),
+      ...(card.unlock === true && card.canConfirm === true ? { unlock: true as const } : {}) };
   return bytesOf(bounded) <= READ_LIMITS.cardBytes ? bounded : unavailable;
 }
 
@@ -449,13 +460,21 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
         ...(attached === undefined ? {} : { attachments: attached }),
         cards: message.cards.map(card => {
           const proposal = proposalById.get(card.id);
+          const task = card.links.find(link => link.task !== null)?.task ?? (card.primary?.kind === "link" ? card.primary.task : null) ?? null;
+          const act = proposal === undefined || card.data ? null : phoneCardActOf(proposal);
+          // An approval card whose exact act a passkey verb already did reads as done, before its settle reaches the Mac.
+          if (act !== null && (act.kind === "approve" || act.kind === "accept" || act.kind === "resume")) {
+            const done = provedCardOf(store, act);
+            if (done !== null) return { id: card.id, kind: card.kind, label: card.label, state: "confirmed", lines: card.lines, said: done, note: null, task };
+            return { id: card.id, kind: card.kind, label: card.label, state: card.state, lines: card.lines, said: card.said, note: card.note, task, ...(pending === null ? { act } : {}) };
+          }
           const canConfirm = card.state === "pending" && proposal !== undefined && phoneConfirmable(proposal.kind, proposal.payload);
           const actionLabel = card.primary?.kind === "confirm" ? card.primary.label : undefined;
           return {
-            id: card.id, kind: card.kind, label: card.label, state: card.state, lines: card.lines, said: card.said, note: card.note,
-            task: card.links.find(link => link.task !== null)?.task ?? (card.primary?.kind === "link" ? card.primary.task : null) ?? null,
+            id: card.id, kind: card.kind, label: card.label, state: card.state, lines: card.lines, said: card.said, note: card.note, task,
             ...(canConfirm ? { canConfirm: true } : {}),
             ...(actionLabel === undefined ? {} : { actionLabel }),
+            ...(canConfirm && proposal!.kind === "steer" && proposal!.payload["mode"] === "resume" ? { unlock: true as const } : {}),
           };
         }),
       };
@@ -906,6 +925,29 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
     return { ...stored.value, replayed: true };
   }
 
+  /** A receipt claimed, the act done and its answer settled in ONE transaction (Codex Wave 2 #5): a crash leaves all of
+   * them or none, and a refusal (thrown) rolls the claim back with everything else, so the same tap may be tried again. The
+   * paired-device principal is re-proved inside it, on every install (Codex Wave 2 #6). */
+  function oneCardAct(principal: PairedDevicePrincipal, key: string, method: string, hash: string, act: (defer: (signal: () => void) => void) => Record<string, unknown>): Record<string, unknown> {
+    const signals: (() => void)[] = [];
+    const out = store.transact(() => {
+      admit(principal);
+      const now = runtime.clock();
+      if (getDeviceIdempotency(store.handle, principal.deviceId, key) === null && durableReceiptsOf(store.handle, principal.deviceId) >= DURABLE_RECEIPTS_PER_DEVICE) {
+        throw new CompanionChatError("receipts_full", "This iPhone has acted as many times as Toolroll keeps for one phone. Remove it in Settings → Phone on your Mac and pair it again.");
+      }
+      const claim = claimDeviceIdempotency(store.handle, { deviceId: principal.deviceId, idempotencyKey: key, method, requestHash: hash, now });
+      if (claim.status === "completed") return { ...(JSON.parse(claim.outcomeJson) as { value: Record<string, unknown> }).value, replayed: true };
+      if (claim.status !== "claimed") throw new CompanionChatError(claim.status === "conflict" ? "idempotency_key_conflict" : "outcome_unknown", "This action was already sent with different details.");
+      const value = act(signal => signals.push(signal));
+      settleDeviceIdempotency(store.handle, principal.deviceId, key, "completed", JSON.stringify({ kind: "ok", value }), now);
+      return { ...value, replayed: false };
+    });
+    for (const signal of signals) signal();
+    if (out["replayed"] !== true) { deps.onMutated?.(); for (const watcher of watchers) watcher(); }
+    return out;
+  }
+
   function cardConfirm(principal: PairedDevicePrincipal, params: Record<string, unknown>): Record<string, unknown> {
     const { cardId, key } = parseCardAct(params);
     admit(principal);
@@ -917,35 +959,30 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
     const limited = limits.take(principal.deviceId, principal.accountName, nowMs());
     if (limited !== "ok") throw new CompanionChatError("rate_limited", "You're acting quickly. Wait a moment, then try again.");
 
-    const now = runtime.clock();
-    const outcome = confirmLeadProposal(store, who, cardId, now, {
-      authority: "full",
-      via: "phone",
-      deviceId: principal.deviceId,
-      ...(deps.evidenceRoot === undefined ? {} : { evidenceRoot: deps.evidenceRoot }),
+    return oneCardAct(principal, key, "chat.card.confirm", hash, defer => {
+      const now = runtime.clock();
+      const proposal = store.getLeadProposal(cardId);
+      const act = proposal === null ? null : phoneCardActOf(proposal);
+      // An approval card is never confirmed by a tap: its passkey verb did it (bound to the card's own terms), and this
+      // only settles a card whose exact proof exists.
+      const outcome = act !== null && (act.kind === "approve" || act.kind === "accept" || act.kind === "resume")
+        ? settleProvedCard(store, who, cardId, now)
+        : confirmLeadProposal(store, who, cardId, now, {
+          authority: "full", via: "phone", deviceId: principal.deviceId, deferSignal: defer,
+          ...(deps.evidenceRoot === undefined ? {} : { evidenceRoot: deps.evidenceRoot }),
+        });
+      if (!outcome.ok) {
+        const code = outcome.reason === "not-yours" ? "not_found"
+          : outcome.reason === "standing" ? "standing_revoked"
+          : outcome.reason === "needs-unlock" ? "passkey_step_up_required"
+          : outcome.reason === "needs-confirm" && act !== null && act.kind !== "tap" && act.kind !== "mac" ? "needs_passkey"
+          : outcome.reason === "not-confirmable" || outcome.reason === "needs-confirm" ? "not_confirmable"
+          : outcome.reason === "not-pending" ? "already_acted"
+          : "refused";
+        throw new CompanionChatError(code, outcome.said);
+      }
+      return { card: cardId, ok: true, state: outcome.awaiting === true ? "pending" : "confirmed", said: outcome.said, task: outcome.taskId ?? null };
     });
-    if (!outcome.ok) {
-      const code = outcome.reason === "not-yours" ? "not_found"
-        : outcome.reason === "standing" ? "standing_revoked"
-        : outcome.reason === "not-confirmable" || outcome.reason === "needs-confirm" ? "not_confirmable"
-        : outcome.reason === "not-pending" ? "already_acted"
-        : "refused";
-      throw new CompanionChatError(code, outcome.said);
-    }
-    const value: Record<string, unknown> = {
-      card: cardId,
-      ok: true,
-      state: outcome.awaiting === true ? "pending" : "confirmed",
-      said: outcome.said,
-      task: outcome.taskId ?? null,
-    };
-    const claim = claimDeviceIdempotency(store.handle, { deviceId: principal.deviceId, idempotencyKey: key, method: "chat.card.confirm", requestHash: hash, now });
-    if (claim.status === "claimed") {
-      settleDeviceIdempotency(store.handle, principal.deviceId, key, "completed", JSON.stringify({ kind: "ok", value }), now);
-    }
-    deps.onMutated?.();
-    for (const watcher of watchers) watcher();
-    return { ...value, replayed: false };
   }
 
   function cardDismiss(principal: PairedDevicePrincipal, params: Record<string, unknown>): Record<string, unknown> {
@@ -956,25 +993,20 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
     const hash = createHash("sha256").update(JSON.stringify({ v: 1, method: "chat.card.dismiss", card: cardId })).digest("hex");
     const replay = cardReceipt(principal, key, "chat.card.dismiss", hash);
     if (replay !== null) return replay;
+    // Rate-limited like any other act from this iPhone (Codex Wave 2 #6).
+    const limited = limits.take(principal.deviceId, principal.accountName, nowMs());
+    if (limited !== "ok") throw new CompanionChatError("rate_limited", "You're acting quickly. Wait a moment, then try again.");
 
-    const now = runtime.clock();
-    const dismissed = dismissLeadProposal(store, who, cardId, now);
-    if (!dismissed) {
-      const proposal = store.getLeadProposal(cardId);
-      const thread = proposal === null ? null : store.getLeadThread(proposal.thread);
-      if (proposal === null || thread === null || thread.approver !== who.name) {
-        throw new CompanionChatError("not_found", "No such card.");
+    return oneCardAct(principal, key, "chat.card.dismiss", hash, () => {
+      const dismissed = dismissLeadProposal(store, who, cardId, runtime.clock());
+      if (!dismissed) {
+        const proposal = store.getLeadProposal(cardId);
+        const thread = proposal === null ? null : store.getLeadThread(proposal.thread);
+        if (proposal === null || thread === null || thread.approver !== who.name) throw new CompanionChatError("not_found", "No such card.");
+        throw new CompanionChatError("already_acted", "That card was already acted on.");
       }
-      throw new CompanionChatError("already_acted", "That card was already acted on.");
-    }
-    const value: Record<string, unknown> = { card: cardId, dismissed: true };
-    const claim = claimDeviceIdempotency(store.handle, { deviceId: principal.deviceId, idempotencyKey: key, method: "chat.card.dismiss", requestHash: hash, now });
-    if (claim.status === "claimed") {
-      settleDeviceIdempotency(store.handle, principal.deviceId, key, "completed", JSON.stringify({ kind: "ok", value }), now);
-    }
-    deps.onMutated?.();
-    for (const watcher of watchers) watcher();
-    return { ...value, replayed: false };
+      return { card: cardId, dismissed: true };
+    });
   }
 
   return {

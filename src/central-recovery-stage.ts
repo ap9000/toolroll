@@ -19,7 +19,7 @@ import { revokeCoordinator } from "./coordinator.js";
 export const MAX_STAGE_BYTES = 128 * 1024 * 1024;
 const SUPPORTED_SCHEMA = 193;
 const SCHEMA_OBJECT_COUNT = 751;
-const SCHEMA_DIGEST = "701b91af631a62ea53befdde7ff6eb3062bebbb293e59c8b2bcca1c19c118874";
+const SCHEMA_DIGEST = "bec2ca867200b4edb6fcf4a9cbba2fe483d92e545d0adc923f01faf1ec0b1c17";
 const INVENTORY = [
   ["person-credentials", "store.ts:revokeApiToken", "credential", true],
   ["lead-credentials", "store.ts:revokeLeadCredentials", "credential", true],

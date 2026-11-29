@@ -547,11 +547,13 @@ describe("the new chat actions", () => {
     });
   });
 
-  test("from the iPhone app, allowlisted reversible cards confirm cleanly while approvals and non-allowlisted cards never run (ADR 0006, Slice 3)", () => {
+  test("from the iPhone app, an allowlisted card needs a live paired iPhone of this account (every install), and approvals and non-allowlisted cards never run (ADR 0006, Slice 3)", () => {
+    // The allowlisted, live-phone path: lead-doors-phone.test.ts.
     for (const operation of ["task_archive", "lead_identity"] as const) {
       const id = draft(operation, operation === "task_archive" ? { task: "t-1" } : { name: "Maya", persona: "Brief." });
-      expect(confirmLeadProposal(store, who, id, now, { authority: "full", via: "phone", evidenceRoot: root })).toMatchObject({ ok: true });
-      expect(store.getLeadProposal(id)?.state).toBe("confirmed");
+      expect(confirmLeadProposal(store, who, id, now, { authority: "full", via: "phone", evidenceRoot: root })).toMatchObject({ ok: false, reason: "standing" });
+      expect(confirmLeadProposal(store, who, id, now, { authority: "full", via: "phone", evidenceRoot: root, deviceId: "dev_unpaired" })).toMatchObject({ ok: false, reason: "standing" });
+      expect(store.getLeadProposal(id)?.state).toBe("pending");
     }
     // A card the phone may never confirm: the reason says so, whatever the gate.
     const unhold = store.draftLeadProposal({ thread, turn: store.listLeadProposals(thread)[0]!.turn, kind: "unhold", payload: { task: "t-1", holdId: 1 }, ceilingDigest: who.ceilingDigest }, now)!;

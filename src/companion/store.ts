@@ -304,7 +304,7 @@ const COMPANION_RESTORE_TABLES = [
   "passkey_challenges",
   "device_idempotency",
   // v193: each phone's approvals setting (a restore retires every phone it names).
-  "companion_approval_policy",
+  "phone_approval_policy",
   // ADR 0006: phone message provenance and receipts. restore-retirement.ts ends the phone work they name first.
   "companion_chat_origin",
   // ADR 0006, Slice 2: unfinished iPhone uploads (restore-retirement.ts retires their unsent attachments first).

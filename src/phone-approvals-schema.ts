@@ -5,7 +5,7 @@
  *   (loosen this phone's approvals setting, which always takes a live passkey);
  * - `run_pause.requested_via` and `run_resume.requested_via` name `'phone'`: a card's Pause or Resume tapped in the
  *   iPhone app is recorded as the phone's, not as a chat's;
- * - `companion_approval_policy` (new): each paired phone's approvals setting, chosen at setup and changed later on the
+ * - `phone_approval_policy` (new): each paired phone's approvals setting, chosen at setup and changed later on the
  *   phone or the Mac — every time (0), or ask once, then stay unlocked for 15 minutes, 1 hour or 8 hours, renewed by use.
  *   Kept on the Mac so the phone can't extend it. A phone with no row (every pairing from before v193) keeps the
  *   workspace's own window, as before: nothing about an existing pairing loosens.
@@ -39,7 +39,7 @@ export function isPhoneApprovalWindow(value: unknown): value is PhoneApprovalWin
 }
 
 export const V193_SCHEMA = `
-CREATE TABLE IF NOT EXISTS companion_approval_policy (
+CREATE TABLE IF NOT EXISTS phone_approval_policy (
   device_id TEXT PRIMARY KEY,
   window_minutes INTEGER NOT NULL CHECK (window_minutes IN (0, 15, 60, 480)),
   updated_at TEXT NOT NULL,
@@ -47,7 +47,7 @@ CREATE TABLE IF NOT EXISTS companion_approval_policy (
   updated_via TEXT NOT NULL CHECK (updated_via IN ('pairing', 'phone', 'mac'))
 );
 `;
-export const V193_TABLES = Object.freeze(["companion_approval_policy"] as const);
+export const V193_TABLES = Object.freeze(["phone_approval_policy"] as const);
 
 /** The v193 migration's steps, in order (a test seam may stop after each). */
 export const V193_STEPS = Object.freeze(["phone-approvals"] as const);
@@ -97,8 +97,8 @@ export function phoneApprovalsShapeProblem(db: Database): string | null {
     if (sql === null) return `the ${table} table is missing`;
     if (occurrences(sql, after) !== 1 || occurrences(sql, before) !== 0) return `the ${table} table has an unknown shape (it can't record the iPhone app)`;
   }
-  const policy = tableSql(db, "companion_approval_policy");
-  if (policy === null) return "the phone approvals table companion_approval_policy is missing";
-  if (canonical(policy) !== canonical(V193_SCHEMA)) return "the phone approvals table companion_approval_policy has an unknown shape";
+  const policy = tableSql(db, "phone_approval_policy");
+  if (policy === null) return "the phone approvals table phone_approval_policy is missing";
+  if (canonical(policy) !== canonical(V193_SCHEMA)) return "the phone approvals table phone_approval_policy has an unknown shape";
   return null;
 }
