@@ -955,9 +955,16 @@ export async function runRelease(options: ReleaseOptions, adapters: ReleaseAdapt
       const attempts = verdict.attempts ?? [];
       const runner = attempts.length > 0 && attempts.every(one => one.beforeTests === true && one.app === "github-actions" && typeof one.workflowRun === "number" && Number.isSafeInteger(one.workflowRun) && one.workflowRun > 0);
       const suites = new Set(attempts.map(one => one.suite));
-      const finished = runner && runs.filter(one => suites.has(one.suite)).every(one => one.status === "completed");
+      // A rerun runs every job of the workflow again (Codex final review, finding 4): every job in it, required or not,
+      // every attempt, must have finished, and every one that didn't pass must be GitHub's own record of the runner
+      // failing before its steps ran. A test failure beside the runner's, or a record that can't be read, reruns nothing.
+      const inRerun = runs.filter(one => suites.has(one.suite));
+      const finished = runner && inRerun.length > 0 && inRerun.every(one => one.status === "completed");
+      const onlyRunner = finished && inRerun.every(one => one.conclusion === "success" || one.conclusion === "skipped" || one.conclusion === "neutral"
+        || (one.beforeTests === true && one.app === "github-actions" && one.workflowRun === attempts.find(a => a.suite === one.suite)!.workflowRun));
+      const whole = onlyRunner && adapters.github.complete !== undefined && await adapters.github.complete(j.github, j.candidate.sha);
       const already = j.ciRerun?.sha === j.candidate.sha;
-      if (runner && finished && !already && adapters.github.rerun !== undefined) {
+      if (runner && whole && !already && adapters.github.rerun !== undefined) {
         const ids = [...new Set(attempts.map(one => one.workflowRun!))];
         // Recorded before it is asked: a crash or a lost answer never asks a second time for this commit.
         j.ciRerun = { sha: j.candidate.sha, runs: ids, at: adapters.now().toISOString() }; save();

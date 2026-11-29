@@ -102,6 +102,20 @@ describe("red CI waits, and is rerun at most once", () => {
     expect(s.calls).toEqual([]);
   });
 
+  test("a runner failure beside a test failure in the same workflow is never rerun: a rerun would run the test again too", async () => {
+    const { s, adapters, reruns } = red(true);
+    // A job the release doesn't require, in the same workflow run, failed in its tests.
+    s.checks.set(SHA, [...s.checks.get(SHA)!, { name: "node 24 · shard 3/8", status: "completed", conclusion: "failure", beforeTests: false, workflowRun: 91 }]);
+    const { outcome } = await released(stateDir(), adapters);
+    expect(outcome).toMatchObject({ ok: false, step: "gate", reason: "ci-failed" });
+    expect(reruns).toEqual([]);
+    // Nor when that job's record can't be read.
+    const unread = red(true);
+    unread.s.checks.set(SHA, [...unread.s.checks.get(SHA)!, { name: "node 24 · shard 3/8", status: "completed", conclusion: "failure", beforeTests: null, workflowRun: 91 }]);
+    expect((await released(stateDir(), unread.adapters)).outcome).toMatchObject({ ok: false, reason: "ci-failed" });
+    expect(unread.reruns).toEqual([]);
+  });
+
   test("a runner failure that comes back after its one rerun is never rerun again", async () => {
     const { adapters, reruns } = red(true);
     const { outcome } = await released(stateDir(), adapters);
