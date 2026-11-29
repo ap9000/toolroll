@@ -3,7 +3,7 @@
  * Refreshes quietly on mount and whenever `WORKSPACE_NUDGE` fires; fails
  * silently in SSR, demo mode, or offline snapshots without disturbing the page.
  */
-import { useEffect, useState } from "react";
+import { createContext, useContext, useEffect, useState } from "react";
 import { WORKSPACE_NUDGE } from "./live-task.js";
 
 export type TaskPresence = {
@@ -18,7 +18,13 @@ export type WorkspacePresence = {
   tasks: Record<string, TaskPresence>;
   owners: Record<string, string | null>;
   accounts: string[];
+  /** From the page itself (BrowserWorkspace.presence) until the presence read answers: its owners are only the page's own. */
+  seeded?: true;
 };
+
+/** The page's own word on who works here (BrowserWorkspace.presence), so the first render already shows what depends on
+ * it (WorkspaceApp provides it). */
+export const PresenceSeed = createContext<{ me: string; accounts: string[]; owners: Record<string, string | null> } | null>(null);
 
 export type TeamFilter = "everyone" | "mine" | "team" | "unassigned";
 
@@ -49,7 +55,8 @@ export function matchesTeamFilter(
   filter: TeamFilter,
   presence: WorkspacePresence | null,
 ): boolean {
-  if (filter === "everyone" || presence === null) return true;
+  // Before the presence read answers, nothing is filtered out (the page knows only its own owners).
+  if (filter === "everyone" || presence === null || presence.seeded === true) return true;
   const owner = presence.owners[taskId] ?? null;
   if (filter === "mine") return owner === presence.me;
   if (filter === "unassigned") return owner === null;
@@ -58,7 +65,8 @@ export function matchesTeamFilter(
 }
 
 export function useWorkspacePresence(): WorkspacePresence | null {
-  const [presence, setPresence] = useState<WorkspacePresence | null>(null);
+  const seed = useContext(PresenceSeed);
+  const [presence, setPresence] = useState<WorkspacePresence | null>(() => seed === null ? null : { ...seed, tasks: {}, seeded: true });
   useEffect(() => {
     if (typeof window === "undefined" || typeof document === "undefined" || typeof fetch !== "function") return;
     if (!document.querySelector("[data-workspace-shell]")) return;

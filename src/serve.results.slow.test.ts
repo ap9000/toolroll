@@ -30,6 +30,7 @@ import { validateTaskText, TASK_TEXT_LIMITS } from "./task-text.js";
 import { presented, T0, renderedHtmlOf, workspaceOf, workListOf, revisionIdOf, plannerKeptTerms, revisionFormOf } from "../test/serve-kit.js";
 import { handoffBytes } from "../test/handoff-fixture.js";
 import type { HandoffArtifact } from "./contracts/handoff.js";
+import { nativePage } from "../test/native-page.js";
 
 describe("the review cockpit (Priority 5): a ranked, verified projection of completed work", () => {
   let store: Store;
@@ -1207,7 +1208,7 @@ describe("the review cockpit (Priority 5): a ranked, verified projection of comp
     const read = (id: string) => assignmentOf(store, id, new Date(), { principal: "operator", repos: null }, evidenceRoot)!;
     const acceptances = (id: string) => store.handle.prepare("SELECT COUNT(*) AS n FROM action_ledger WHERE task_id = ? AND action = 'task accept-proof'").get(id);
     // A report that doesn't match its changes: the page's Accept asks for the reason, required, in the same form.
-    const html = await (await fetch(url(`/review?result=t-silent&run=${silent}`), { headers: { cookie } })).text();
+    const html = nativePage(await (await fetch(url(`/review?result=t-silent&run=${silent}`), { headers: { cookie } })).text());
     const form = /<form[^>]*action="\/t\/t-silent\/complete"[^>]*>[\s\S]*?<\/form>/.exec(html)?.[0] ?? "";
     expect(form).toContain('name="accept" value="1"');
     expect(form).toMatch(/<input type="text"[^>]*name="note"[^>]*required/);
@@ -2107,7 +2108,7 @@ describe("the review cockpit (Priority 5): a ranked, verified projection of comp
     store.stampRun(run, { scopeDigest: store.getScope("t-loop")!.digest });
     await boot();
     const cookie = await login();
-    const read = async (path: string) => (await fetch(url(path), { headers: { cookie } })).text();
+    const read = async (path: string) => nativePage(await (await fetch(url(path), { headers: { cookie } })).text());
     const detail = await read(`/chat?task=t-loop&result=${run}`);
     const csrf = csrfOf(detail);
     const request = /name="request" value="([a-f0-9]{32})"/.exec(detail.slice(detail.indexOf('id="comment-form"')))?.[1] ?? "";

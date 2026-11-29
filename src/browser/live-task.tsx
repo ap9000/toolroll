@@ -5,13 +5,14 @@ import { useEffect, useRef, useState } from "react";
 import { useLiveRoom } from "./live.js";
 import { activityLine, type RunActivity } from "../activity-line.js";
 import { cn } from "./components/ui/index.js";
+import { renderNowMs } from "./render-env.js";
 
 /** The event the workspace listens for: read again now. */
 export const WORKSPACE_NUDGE = "so:workspace-nudge";
 
 /** A clock that moves on its own, so "40 s ago" keeps counting between reads. */
 export function useNow(everyMs = 5_000): number {
-  const [now, setNow] = useState(() => Date.now());
+  const [now, setNow] = useState(renderNowMs);
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), everyMs);
     return () => window.clearInterval(timer);

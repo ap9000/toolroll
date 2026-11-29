@@ -20,6 +20,7 @@ import { presented, workListOf, workspaceOf, sealScopeFixture } from "../test/se
 import { handoffBytes } from "../test/handoff-fixture.js";
 import type { BrowserWorkspace } from "./browser-workspace.js";
 import { workIndexPage } from "./work-index.js";
+import { nativePage } from "../test/native-page.js";
 
 describe("workspace package 1: one navigation shell, Work views, and one truthful status projection", () => {
   let store: Store;
@@ -37,7 +38,8 @@ describe("workspace package 1: one navigation shell, Work views, and one truthfu
     expect(response.status).toBe(303);
     return (response.headers.get("set-cookie") ?? "").split(";")[0] as string;
   };
-  const page = async (cookie: string, path: string): Promise<string> => (await fetch(url(path), { headers: { cookie } })).text();
+  // The native page: what a browser without script reads.
+  const page = async (cookie: string, path: string): Promise<string> => nativePage(await (await fetch(url(path), { headers: { cookie } })).text());
   const csrfOf = (html: string): string => /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(html)?.[1] ?? "";
   const openProject = async (cookie: string, path: string): Promise<void> => {
     const csrf = csrfOf(await page(cookie, "/projects"));

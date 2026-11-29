@@ -3,9 +3,12 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Alert } from "./ui/index.js";
 import { localizeTimes } from "../when-html.js";
+import { renderPinned, whenHydrated } from "./render-env.js";
 
 let renderNoticeQueued = false;
 export function notifyWorkspaceRendered() {
+  // Over a page the server drew, said once all of it has hydrated: what listens rewrites its markup (render-env.ts).
+  if (renderPinned()) { whenHydrated(notifyWorkspaceRendered); return; }
   if (renderNoticeQueued) return;
   renderNoticeQueued = true;
   // Native controls initialize only after the entire React commit has placed
@@ -27,6 +30,14 @@ export function regionIsEditing(region: HTMLElement): boolean {
     || region.querySelector(`${APPROVAL_FORM}, details[open] form`) !== null;
 }
 
+/** The first markup is in place: focus what asks for it (markup set at mount never autofocuses, and a parsed
+ * document's autofocus may have run before the page was ready; a failed Connect's alert), then say the page is drawn. */
+function placed(node: HTMLElement): void {
+  const asked = node.querySelector<HTMLElement>("[autofocus]");
+  if (asked !== null && (document.activeElement === null || document.activeElement === document.body)) asked.focus();
+  notifyWorkspaceRendered();
+}
+
 /** Native forms own their exact nonces and feedback. React never recreates a
  * result for the same run, nor overwrites a form being edited during a read. */
 export function GuardedHtml({ html, immutable = false, className = "" }: { html: string; immutable?: boolean; className?: string }) {
@@ -36,6 +47,9 @@ export function GuardedHtml({ html, immutable = false, className = "" }: { html:
   const [revision, setRevision] = useState(0);
   const [staleApproval, setStaleApproval] = useState(false);
   const [deferred, setDeferred] = useState(false);
+  // The first markup is React's to place (the server draws it into the document, a fresh render sets it at mount);
+  // every later one is placed below by hand, so React never replaces a region over a form being edited.
+  const [first] = useState(html);
 
   useEffect(() => {
     const node = region.current;
@@ -46,7 +60,12 @@ export function GuardedHtml({ html, immutable = false, className = "" }: { html:
 
   useLayoutEffect(() => {
     const node = region.current;
-    if (!node || installed.current === html || (immutable && installed.current !== null)) return;
+    if (!node) return;
+    if (installed.current === null) {
+      installed.current = first;
+      if (first === html) { placed(node); return; }
+    }
+    if (installed.current === html || immutable) return;
     if (installed.current !== null && (dirty.current || regionIsEditing(node))) {
       const approval = node.querySelector<HTMLElement>("[data-approval]");
       const next = new DOMParser().parseFromString(html, "text/html").querySelector<HTMLElement>("[data-approval]");
@@ -57,12 +76,8 @@ export function GuardedHtml({ html, immutable = false, className = "" }: { html:
       } else if (!node.querySelector(APPROVAL_FORM)) setDeferred(true);
       return;
     }
-    const first = installed.current === null;
     node.innerHTML = html;
     installed.current = html;
-    // Markup placed by innerHTML never autofocuses: on first placement, focus what asks for it (a failed Connect's alert).
-    const asked = first ? node.querySelector<HTMLElement>("[autofocus]") : null;
-    if (asked !== null && (document.activeElement === null || document.activeElement === document.body)) asked.focus();
     setDeferred(false);
     notifyWorkspaceRendered();
   }, [html, immutable, revision]);
@@ -71,7 +86,7 @@ export function GuardedHtml({ html, immutable = false, className = "" }: { html:
     {staleApproval && <Alert tone="error">The plan changed. <a href={window.location.href}>Review the current plan</a> before approving.</Alert>}
     {deferred && <p className="so-deferred" role="status">Updates are available. Your form is preserved. <a href={window.location.href}>Reload</a></p>}
     <div ref={region} onInput={() => { dirty.current = true; }} onChange={() => { dirty.current = true; }}
-      onBlur={() => setRevision(value => value + 1)} />
+      onBlur={() => setRevision(value => value + 1)} dangerouslySetInnerHTML={{ __html: first }} />
   </div>;
 }
 

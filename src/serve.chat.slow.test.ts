@@ -24,6 +24,7 @@ import { presented, T0, workspaceOf, sealScopeFixture } from "../test/serve-kit.
 import { TeamLeads } from './team-leads.js';
 import { installFilingSizer } from "./task-sizing.js";
 import type { TeamOperation, TeamResponse } from './team-contract.js';
+import { nativePage } from "../test/native-page.js";
 
 describe("fleet chat — the LLM drafts, the ceremony approves (v13)", () => {
   let store: Store;
@@ -758,7 +759,9 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     const cookie = await login(); const csrf = await mint(cookie);
     const initial = await fetch(url('/chat'), { headers: { cookie } });
     const initialHtml = await initial.text();
-    const module = /<script type="module" src="(\/assets\/workspace\.[0-9a-f]{64}\.js)" nonce="([^"]+)"><\/script>/.exec(initialHtml);
+    // The page the server drew asks for its bundle from its one inline script, under the same nonce as every script.
+    const loader = /<script nonce="([^"]+)">(?:(?!<\/script>)[\s\S])*?document\.currentScript\.nonce(?:(?!<\/script>)[\s\S])*?s\.src="(\/assets\/workspace\.[0-9a-f]{64}\.js)"/.exec(initialHtml);
+    const module = loader === null ? null : [loader[0], loader[2]!, loader[1]!];
     expect(module).not.toBeNull();
     expect(initial.headers.get('content-security-policy')).toContain(`script-src 'nonce-${module![2]}'`);
     expect(initial.headers.get('content-security-policy')).not.toContain("script-src 'self'");
@@ -1377,7 +1380,7 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
   test("a task's Ask view stays in the unified thread and confirms guidance without losing context", async () => {
     const cookie = await login();
 
-    let html = await (await fetch(url("/chat?task=a"), { headers: { cookie } })).text();
+    let html = nativePage(await (await fetch(url("/chat?task=a"), { headers: { cookie } })).text());
     expect(html).toContain('<div class="approval-row"><dt>Goal</dt><dd><p class="approval-goal">do a</p></dd></div>');
     expect(html).toContain('<div class="approval-row"><dt>Done when</dt>');
     expect(html).toContain("Type your password to approve.");
@@ -1397,7 +1400,7 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     expect(approved.status).toBe(303);
     expect(approved.headers.get("location")).toBe("/chat?task=a");
     expect(approvalOf(store.getScope("a"))).toMatchObject({ approved: true, by: "alex" });
-    html = await (await fetch(url("/chat?task=a"), { headers: { cookie } })).text();
+    html = nativePage(await (await fetch(url("/chat?task=a"), { headers: { cookie } })).text());
     expect(html).toContain('data-poll="1"');
     expect(html).not.toContain('action="/t/a/approve"');
     const fragment = await (await fetch(url("/chat/task-status?task=a"), { headers: { cookie } })).text();
@@ -1424,7 +1427,7 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     expect(sent.headers.get("location")).toBe("/chat?task=a#latest");
     await settle();
 
-    html = await (await fetch(url("/chat?task=a"), { headers: { cookie } })).text();
+    html = nativePage(await (await fetch(url("/chat?task=a"), { headers: { cookie } })).text());
     expect(html).toContain('data-card-kind="steer"');
     expect(html).toContain("Guidance for the agent");
     expect(html).toContain("The task’s scope doesn’t change.");
@@ -1444,7 +1447,7 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
   test("chat-steer: the lead reads the current agents, proposes a confirmation-gated agent change, the card says exactly what changes, and confirming goes through the authenticated route edit", async () => {
     store.setPhaseTierConfig("installation", "plan", "strong", "codex", "gpt-5-codex", "test", T0);
     const cookie = await login();
-    let html = await (await fetch(url("/chat?task=a"), { headers: { cookie } })).text();
+    let html = nativePage(await (await fetch(url("/chat?task=a"), { headers: { cookie } })).text());
     const csrf = csrfFrom(html);
     const minted = await post(cookie, "/chat/mate/mint", { csrf, "ceiling-usd": "5", token: approverToken, return: "/chat?task=a" });
     expect(minted.status).toBe(303);
@@ -1465,7 +1468,7 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     expect(store.recentLeadTurns("alex", 1)[0]).toMatchObject({ state: "answered" });
     expect(store.getLeadProposal(1)).toMatchObject({ kind: "agents", state: "pending", payload: expect.objectContaining({ task: "a", phase: "plan", provider: "codex", model: "gpt-5-codex", approval: "approved", before: "claude · sonnet plans, builds, and repairs" }) });
     // The card: the role, the exact agent, the approval consequence.
-    html = await (await fetch(url("/chat?task=a"), { headers: { cookie } })).text();
+    html = nativePage(await (await fetch(url("/chat?task=a"), { headers: { cookie } })).text());
     expect(html).toContain('data-card-kind="agents"');
     expect(html).toContain("Agents change");
     expect(html).toContain("planner on <span class=\"mono\">codex · gpt-5-codex</span>");
@@ -1479,7 +1482,7 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     const ref = store.refFor("built-in", "a");
     expect(ref.routeOverrides).toEqual([expect.objectContaining({ phase: "plan", provider: "codex", model: "gpt-5-codex", by: "alex" })]);
     expect(approvalOf(store.getScope("a"))).toMatchObject({ approved: false, reason: "changed" });
-    html = await (await fetch(url("/chat?task=a"), { headers: { cookie } })).text();
+    html = nativePage(await (await fetch(url("/chat?task=a"), { headers: { cookie } })).text());
     expect(html).toContain("the planner is now codex · gpt-5-codex — the earlier approval no longer covers this task; approve it again");
   });
 
@@ -2183,7 +2186,7 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     let csrf = csrfFrom(html);
     await post(cookie, "/chat/config", { csrf, provider: "codex-subscription", model: "default", "weekly-usd": "100", "daily-turns": "25", token: approverToken });
     expect((await post(cookie, "/chat/mate/mint", { csrf, token: approverToken })).status).toBe(303);
-    html = await (await fetch(url("/chat?task=a"), { headers: { cookie } })).text();
+    html = nativePage(await (await fetch(url("/chat?task=a"), { headers: { cookie } })).text());
     csrf = csrfFrom(html);
     expect(html).toContain('data-chat-task="a"');
     const requestA = /name="request" value="([a-f0-9]{32})"/.exec(html)![1]!;

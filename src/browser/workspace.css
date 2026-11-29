@@ -24,6 +24,10 @@
   #standing-orders-workspace[data-workspace-unavailable] > * { animation: none !important; }
 }
 body:has(.so-workspace) { margin: 0; padding: 0; background: var(--so-ground); overflow: hidden; }
+/* A page the server drew (browser-shell.ts) carries the native page too, in a <noscript>. Without script (html.k-js is
+   set by the page's own first script, before it paints) that native page is the one shown, and it scrolls as before. */
+html:not(.k-js) #standing-orders-workspace[data-render] { display: none; }
+html:not(.k-js) body:has(#standing-orders-workspace[data-render]) { overflow: visible; }
 /* The home indicator's strip, which a phone's keyboard covers while it is up (mobile-viewport.ts says when). */
 :root { --safe-bottom: env(safe-area-inset-bottom, 0px); }
 html[data-mobile-keyboard] { --safe-bottom: 0px; }

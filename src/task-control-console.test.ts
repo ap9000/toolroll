@@ -18,6 +18,7 @@ import { acquire, finalize } from "./claim.js";
 import { register } from "./runner.js";
 import { addApprover, approve, propose } from "./scope.js";
 import { createDecisionServer } from "./serve.js";
+import { nativePage } from "../test/native-page.js";
 
 const T0 = new Date("2026-09-12T10:00:00.000Z");
 
@@ -45,7 +46,8 @@ describe("the exact-run control on the console (v52)", () => {
     if (match === null) throw new Error("no csrf on the page");
     return match[1] as string;
   };
-  const page = async (cookie: string, path: string): Promise<string> => (await fetch(url(path), { headers: { cookie } })).text();
+  // The native page (what a browser without script reads), where the task control is drawn as a server form.
+  const page = async (cookie: string, path: string): Promise<string> => nativePage(await (await fetch(url(path), { headers: { cookie } })).text());
   const post = (cookie: string, path: string, fields: Record<string, string>) =>
     fetch(url(path), { method: "POST", headers: { cookie, "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams(fields), redirect: "manual" });
   const controlOf = (html: string): string => /<section class="card task-control" id="task-control"(.*?)<\/section>/s.exec(html)?.[0] ?? "";
@@ -257,7 +259,7 @@ describe("the exact-run control on the console (v52)", () => {
     // Arm: the ceremony page restates the exact run and carries a fresh nonce.
     const armed = await post(alex, "/t/payouts/resume-arm", { csrf, run: String(runId) });
     expect(armed.status).toBe(200);
-    const ceremony = await armed.text();
+    const ceremony = nativePage(await armed.text());
     // One card, one button (docs/plans/plain-toolroll.md P1.3), over the same post and nonce.
     expect(ceremony).toContain(`Resume build #${runId}?`);
     expect(ceremony).toContain('<label>Your password<input type="password" name="token" autocomplete="current-password"></label>');

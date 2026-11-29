@@ -18,6 +18,7 @@ import { auditOutcome, OWNER_READER, readDetail, remoteAudit, sinceOf, type Audi
 import { personAuditHtml } from "./people-audit-ui.js";
 import { htmlString } from "./html.js";
 import { createDecisionServer } from "./serve.js";
+import { nativePage } from "../test/native-page.js";
 
 const NOW = new Date("2026-10-06T12:00:00.000Z");
 const NONE: AuditFilters = { person: null, token: null, source: null, since: null };
@@ -334,7 +335,7 @@ describe("People → a person", () => {
       expect(hidden.status).toBe(404);
       expect(hidden.html).toContain("No such person.");
       expect(missing.status).toBe(404);
-      const stable = (html: string) => html.replace(/name="csrf" value="[0-9a-f]+"/g, "").replace(/nonce="[^"]+"/g, "");
+      const stable = (html: string) => nativePage(html).replace(/name="csrf" value="m?[0-9a-f]+"/g, "").replace(/"csrf":"m?[0-9a-f]+"/g, "").replace(/nonce="[^"]+"/g, "");
       expect(stable(hidden.html).replaceAll("person=sam", "person=nobody")).toBe(stable(missing.html));
       expect((await get(viewer, "/people?person=vic&before=nope")).status).toBe(400);
     });

@@ -15,6 +15,7 @@ import { approvalFormDigest } from "./server/render-tasks.js";
 import { storeEvidence } from "./evidence.js";
 import { createDecisionServer, SENSITIVE_INPUT } from "./serve.js";
 import { presented, T0, workspaceOf } from "../test/serve-kit.js";
+import { nativePage } from "../test/native-page.js";
 
 describe("arc 4 — the chrome layer, sensitivity, and motion contracts", () => {
   let store: Store;
@@ -65,6 +66,22 @@ describe("arc 4 — the chrome layer, sensitivity, and motion contracts", () => 
     rmSync(dir, { recursive: true, force: true });
   });
 
+  test("a page's nonce is only ever an attribute of its own script tags, never text a page could read back", async () => {
+    const cookie = await login();
+    // A page the server drew, a password page, and a page the server drew with no-script fallback text in it.
+    for (const path of ["/settings/general", "/settings/alerts", "/settings/retention"]) {
+      const answer = await fetch(url(path), { headers: { cookie } });
+      const nonce = /script-src 'nonce-([^']+)'/.exec(answer.headers.get("content-security-policy") ?? "")?.[1];
+      expect(nonce, path).toBeDefined();
+      const body = await answer.text();
+      expect(body, path).toContain("data-render=");
+      const quoted = nonce!.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const asAttribute = body.match(new RegExp(`<script\\b[^>]*\\bnonce="${quoted}"`, "g"))?.length ?? 0;
+      expect(asAttribute, path).toBeGreaterThan(0);
+      expect(body.split(nonce!).length - 1, path).toBe(asAttribute);
+    }
+  });
+
   test("a password on screen strips the chrome additions but keeps the page's own behavior", async () => {
     const cookie = await login();
     // /fleet is Settings → Computers now (settings plan F2): a plain 302; register and retire are their own change
@@ -85,7 +102,7 @@ describe("arc 4 — the chrome layer, sensitivity, and motion contracts", () => 
     const cookie = await login();
     const page = await (await fetch(url("/settings/retention"), { headers: { cookie } })).text();
     // The server-rendered document (what a browser without JavaScript shows) beside the workspace's data.
-    const shell = page.replace(/<script[\s\S]*?<\/script>/g, "");
+    const shell = nativePage(page).replace(/<script[\s\S]*?<\/script>/g, "");
     expect(shell).toMatch(/<nav class="kit-crumbs" aria-label="Breadcrumb"><ol><li><a href="\/settings">Settings<\/a><\/li><li><a href="\/settings\/system">System<\/a><\/li><li aria-current="page">Retention<\/li><\/ol><\/nav>/);
     expect(shell.match(/<h1\b/g)).toHaveLength(1);
     // The hub itself is the top of the trail: no breadcrumb there.
@@ -99,7 +116,7 @@ describe("arc 4 — the chrome layer, sensitivity, and motion contracts", () => 
     expect(await get()).not.toContain("Legacy webhooks are deprecated");
     for (const service of ["slack", "discord"]) writeFileSync(join(dir, `${service}-webhook`), `https://fixture.example/${service}-secret`);
     const html = await get();
-    const words = html.replace(/<script[\s\S]*?<\/script>/g, "");
+    const words = nativePage(html).replace(/<script[\s\S]*?<\/script>/g, "");
     expect(words.match(/Legacy webhooks are deprecated/g)).toHaveLength(1);
     expect(words).toContain('<a class="k-link" href="/settings/slack">Slack</a>');
     expect(words).toContain('<a class="k-link" href="/settings/discord">Discord</a>');

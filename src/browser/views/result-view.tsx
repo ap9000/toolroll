@@ -76,7 +76,7 @@ function StatusCard({ selected, acts, answers, bare = false }: { selected: Selec
   // A fact row's action that only reopens this same page is dropped; links to its Checks tab or a section stay.
   const same = (href: string | null): boolean => {
     if (href === null) return false;
-    const to = new URL(href, window.location.origin);
+    const to = new URL(href, "http://console.invalid");
     return to.pathname === "/review" && to.searchParams.get("result") === selected.taskId && !to.searchParams.has("tab") && to.hash === "";
   };
   // Requirements count each Looks right as met the moment it is pressed.

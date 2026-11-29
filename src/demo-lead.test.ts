@@ -27,6 +27,7 @@ import { createDecisionServer } from "./serve.js";
 import { assignmentOf } from "./assignment.js";
 import { verificationEvidence } from "./verification-evidence.js";
 import type { Store } from "./store.js";
+import { nativePage } from "../test/native-page.js";
 
 describe("the scripted demo lead", () => {
   let sandbox: string;
@@ -74,7 +75,7 @@ describe("the scripted demo lead", () => {
     expect(answer.status).toBe(303);
     return (answer.headers.get("set-cookie") ?? "").split(";")[0]!;
   };
-  const page = async (cookie: string, path = "/chat"): Promise<string> => (await fetch(`${base}${path}`, { headers: { cookie } })).text();
+  const page = async (cookie: string, path = "/chat"): Promise<string> => nativePage(await (await fetch(`${base}${path}`, { headers: { cookie } })).text());
   const csrfIn = (html: string): string => /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(html)![1]!;
   const post = async (cookie: string, path: string, fields: Record<string, string>): Promise<Response> =>
     fetch(`${base}${path}`, { method: "POST", headers: { cookie, "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams(fields), redirect: "manual" });

@@ -265,16 +265,24 @@ a second to load on a phone. It seeds the wire world at owner size (`test/perf/s
 serves it with the built console in its own throwaway environment (no model, no network), and drives Chromium on a
 phone profile: 390x844, a 4x slower CPU, 10 Mbps down and a 60 ms round trip.
 
+Every page is drawn by the server (`src/workspace-ssr.ts` renders the same React workspace the browser bundle does,
+`src/browser/ssr.tsx`), so a first visit paints from the document and its stylesheets alone; the scripts are asked for
+once the stylesheets have arrived, and the app then hydrates the markup rather than drawing it again.
+
 What it gates is deterministic: for each page's first visit (a cold cache), the bytes on its critical path as sent
-(the document, stylesheets and scripts fetched before the app draws the page) and how many requests that takes, held to
-`resources` in `test/perf/speed-ceilings.json`. Those move only when the code or the world does (masks and nonces move
+(the document, stylesheets and scripts fetched before the app has taken the page over) and how many requests that
+takes, and the bytes before its first paint (the document and its stylesheets), held to `resources` in
+`test/perf/speed-ceilings.json`; and on every visit, that the server drew the page and that the app hydrated it as
+drawn (React reports a mismatch through `onRecoverableError`, which the app counts on the page). Those move only when the code or the world does (masks and nonces move
 a few bytes; the ceilings carry 3%). Rewrite them from a run with `--write-resource-ceilings`; the file is a gate, so a
 raise carries a `Gate-change:` trailer.
 
 Every page is timed two ways: HTTP/1.1 straight to the console, and HTTP/2 over TLS through a local front (the shape
 of Tailscale's HTTPS front, which is how the owner reaches the console); the browser trusts the front's throwaway
-certificate by its key, so its cache works as on a real HTTPS origin. Timings are reported, not gated in CI: the phone load on a first and a repeat visit (navigation to the page drawn by the
-app), the server's wall time and its CPU time per read (the world reports the CPU each probed read cost). Each is a
+certificate by its key, so its cache works as on a real HTTPS origin. Timings are reported, not gated in CI: on a first and a repeat visit, the first paint (navigation to the first
+contentful paint, the bar is 500 ms) and the time the app has taken the page over (hydrated: navigation to the
+workspace's rendered event, which a page the server drew says once every part of it has hydrated), the layout shift
+over the load, and the server's wall time and its CPU time per read (the world reports the CPU each probed read cost). Each is a
 median, with every sample in the report. Wall-clock time on a shared runner moves with whatever else the machine does,
 so these numbers say how fast a page is, not whether a change may land. A fixed workload calibrates the CPU slowdown
 and server times against the computer the timing ceilings were set on, before the pages and again after them; when the
@@ -282,6 +290,11 @@ two differ by more than `calibrationTolerance` (20%), the run says its timings a
 `--strict-timings`, for a quiet computer of your own, makes a timing over its ceiling and the 15% noise allowance fail
 too. `wire-budgets.yml` runs it after the wire budgets, with Playwright's Chromium installed as the journeys install it,
 and uploads `speed-budget.json` with the `wire-budgets` artifact. Advisory, like the wire budgets.
+
+A hydration mismatch in production React only shows as a counted error (attributes that differ are kept as the server
+drew them, silently). To see every difference, build React's development bundle (`node scripts/browser-build.mjs
+--development`, never shipped) and open the pages with `accept-encoding: identity`: a compressed page masks each CSRF
+token afresh (`src/server/compress.ts`), so its tokens differ from the page data by design.
 
 ## Destinations and click paths
 

@@ -23,6 +23,7 @@ import { pageHeld } from "../navigate.js";
 
 export { elapsedWords } from "./elapsed-words.js";
 import { elapsedWords } from "./elapsed-words.js";
+import { clockWords, HydrationMark, sameDay, useBrowserState, weekdayClockWords } from "../render-env.js";
 
 /** "Running 4 min", or "Ran 25 min · finished 45 min ago": how long it ran, and when it ended, each labelled. */
 export function timeWords(row: Pick<BrowserAgentRow, "startedAt" | "endedAt">, now: number): string {
@@ -33,13 +34,13 @@ export function timeWords(row: Pick<BrowserAgentRow, "startedAt" | "endedAt">, n
 
 const clock = (iso: string): string => {
   const at = Date.parse(iso);
-  return Number.isNaN(at) ? "" : new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  return Number.isNaN(at) ? "" : clockWords(at);
 };
 /** A time today as its clock, an older one with its day. */
 const when = (iso: string, now: number): string => {
   const at = Date.parse(iso);
   if (Number.isNaN(at)) return "";
-  return new Date(at).toDateString() === new Date(now).toDateString() ? clock(iso) : new Date(at).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" });
+  return sameDay(at, now) ? clock(iso) : weekdayClockWords(at);
 };
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
@@ -137,7 +138,7 @@ const PHASE_WORDS: Record<string, readonly [string, string]> = {
 };
 
 function Models({ view }: { view: BrowserAgentsView }) {
-  const [open] = useState(() => typeof location !== "undefined" && location.hash === "#models");
+  const [open] = useBrowserState(() => false, () => location.hash === "#models");
   const system = view.system ?? null;
   const more = system !== null && (system.workspaces.length > 0 || system.service !== null || system.outbox > 0 || system.external.length > 0);
   return <section id="models" className="agents-sec agents-models" data-agent-phases>
@@ -324,7 +325,7 @@ function Composer({ detail }: { detail: BrowserAgentDetail }) {
   // A steering note's draft survives a refused send (live-conversation.md §6): kept for this run in this tab with its
   // own key, so a double submit files it once. Only that draft's own successful send clears it; editing after a send
   // makes it a new draft with a new key.
-  const [draft, setDraft] = useState<SteerDraft>(() => question !== null ? freshDraft() : loadDraft(detail.runId));
+  const [draft, setDraft] = useBrowserState<SteerDraft>(() => ({ text: "", key: "", submitted: false }), () => question !== null ? freshDraft() : loadDraft(detail.runId));
   const text = draft.text;
   const setText = (value: string) => setDraft(previous => {
     const next = previous.submitted ? { ...freshDraft(), text: value } : { ...previous, text: value };
@@ -421,7 +422,7 @@ function AgentPage({ detail }: { detail: BrowserAgentDetail }) {
 function LivePage({ LiveGrid }: { LiveGrid: ComponentType }) {
   return <div className="agents-page" id="agents-view" data-agents-board>
     <KPageHeader title="Live" back="/agents" ctx="Every running agent's output, watching only" right={<KLinkButton sm variant="ghost" href="/agents" label="Back to Agents" />} />
-    <div className="agents-live"><Suspense fallback={null}><LiveGrid /></Suspense></div>
+    <div className="agents-live"><Suspense fallback={null}><HydrationMark /><LiveGrid /></Suspense></div>
   </div>;
 }
 

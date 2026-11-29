@@ -21,6 +21,8 @@ import { LIVE_VIEW_CONSENT, liveCommandsShown, liveViewConsentDigest } from "./l
 import { html, htmlString, jsonScript, textHtml, type Html } from "./html.js";
 import type { RunActivity } from "./activity-line.js";
 import { browserAssetsAvailable,browserWorkspaceDocument } from './browser-shell.js';
+import { drawWorkspace, viewerOf } from './workspace-ssr.js';
+import { presenceSeedOf } from './multiplayer-presence.js';
 import { accessKey, countsKey, indexKey, projectSummaryOf, RevisionCache, summaryKey } from './console-chrome.js';
 import { usageChipOf } from './limits-ui.js';
 /** How often the background checks look at what is due (docs/plans/get-side-effects.md), and how often this
@@ -1014,6 +1016,8 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
       actor: who.name,
       csrf: who.via === "cookie" ? who.session.csrf : "",
       ...(typeof request.headers["accept-encoding"] === "string" ? { acceptEncoding: request.headers["accept-encoding"] } : {}),
+      // How the page's server render writes times: the zone this browser remembered, its locale (workspace-ssr.ts).
+      viewer: viewerOf(request.headers),
       returnTo: safeReturn(url.pathname + url.search),
       // This console's own addresses: a lead reply's links there read as "the task", "the result", "Settings → Lead".
       appOrigins: [consoleOrigin(request.headers.host), publicOrigin?.origin ?? null, options.configDir === undefined ? null : loadConsoleUrl(process.env, options.configDir)],
@@ -1889,6 +1893,12 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
           // Work's Needs you view: with no project named it is every project, so a session's open project never narrows it.
           href: tasksProject === null ? '/?view=needs-you' : `/?project=${encodeURIComponent(tasksProject)}&view=needs-you` },
         chats,
+        // Who else works here, for a page that shows it, in its first render (multiplayer-presence.ts presenceSeedOf).
+        ...(() => {
+          const kind = extras.view?.kind;
+          if (sensitive || !requestFacts.actor || (kind !== 'work' && kind !== 'task')) return {};
+          try { const seed = presenceSeedOf(store, requestFacts.actor, extras.view?.kind === 'task' ? extras.view.id : null); return seed === null ? {} : { presence: seed }; } catch { return {}; }
+        })(),
         // The same count per project (the rail's project rows), read from the same work index totals.
         ...(() => { if (sensitive) return {}; try { return { needsYouByProject: projectCounts(clock()).map(one => ({ path: one.repo, count: one.totals['needs-you'] })) }; } catch { return {}; } })(),
         ...(s.refreshSeconds === undefined ? {} : { refreshSeconds: Math.max(5, Math.floor(s.refreshSeconds)) }),
@@ -1923,8 +1933,10 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
       const document = shell(s.title, s.body, { chrome: s.chrome, sensitive });
       // The keys and their list (keymap.ts) work here as on every chromed page; the list sits beside the app React owns.
       // A sensitive page keeps to its own script.
+      // The workspace's first render, drawn here so the page paints before its script arrives (workspace-ssr.ts).
+      const drawn = requestFacts.viewer === undefined ? null : drawWorkspace(workspace, requestFacts.viewer);
       return page(response, status, browserWorkspaceDocument(document, workspace, nonce,
-        functional + MOBILE_VIEWPORT_SCRIPT + keyFill + (sensitive ? '' : chromeScript()), sensitive ? html`` : KBD_HELP), nonce, true, compression);
+        functional + MOBILE_VIEWPORT_SCRIPT + keyFill + (sensitive ? '' : chromeScript()), sensitive ? html`` : KBD_HELP, drawn), nonce, true, compression);
     }
     // A one-time secret on screen (a token, an invite link, a pairing code): the
     // page carries no chrome script, so it leaves the workspace for a

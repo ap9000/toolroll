@@ -15,6 +15,7 @@ import { advanceFlows, flowDefinitionOf } from "./flow-engine.js";
 import { flowFromSteps, validateFlowDefinition, withinHours } from "./flows.js";
 import { addFlowTriggerTo, runFlowTriggers, type TriggerIo } from "./flow-triggers.js";
 import { starterForWork, starterOf, startersFor, switchOnStarter, STARTER_FLOWS } from "./flow-starters.js";
+import { nativePage } from "../test/native-page.js";
 
 const T0 = new Date("2026-09-30T09:00:00.000Z");
 
@@ -130,7 +131,7 @@ describe("starter flows", () => {
     try {
       const cookie = (await fetch(`${base}/login`, { method: "POST", body: new URLSearchParams({ name: "alex", token: alex.token }), redirect: "manual" }))
         .headers.getSetCookie().map(one => one.split(";")[0]!).find(one => one.startsWith("standing-orders_session="))!;
-      const page = await (await fetch(`${base}/settings/flows?repo=${encodeURIComponent(repo)}&starter=overnight`, { headers: { cookie } })).text();
+      const page = nativePage(await (await fetch(`${base}/settings/flows?repo=${encodeURIComponent(repo)}&starter=overnight`, { headers: { cookie } })).text());
       expect(page.match(/data-starter="[a-z-]+"/g)).toEqual(['data-starter="overnight"', 'data-starter="ci-fix"', 'data-starter="issue-task"', 'data-starter="plane-review"']);
       expect(page).toContain('data-starter="overnight" data-suggested="true"');
       expect(page).toContain("Never merges or pushes to your branch. You decide what ships.");

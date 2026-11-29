@@ -826,6 +826,10 @@ export type BrowserWorkspace = {
   needsYou?: { count: number; saturated: boolean; scope: string | null; label: string; href: string };
   /** The same Needs-you count for each project (`path` null: work with no project), from the same work index totals. */
   needsYouByProject?: { path: string | null; count: number }[];
+  /** Who else works here, on a page that shows it (Work's team filter, a task's hand-off), so its first render already
+   * has them (the presence read keeps it current): this person, the active accounts, and the owners known now (a task
+   * page: its own). Only where more than one account is active. Display only. */
+  presence?: { me: string; accounts: string[]; owners: Record<string, string | null> };
   version: 1; path: string; title: string; user: string; csrf: string; sensitive: boolean;
   /** True when this page may replace another without a document load (docs/plans/live-pages-and-home.md A1.1): the server
    * sets it on every workspace it sends; absent (an older server, a fixture) is false. */

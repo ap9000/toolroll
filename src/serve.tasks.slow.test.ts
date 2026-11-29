@@ -26,6 +26,7 @@ import { decisionAnswerScript } from "./server/render-tasks.js";
 import { PAGE_WORK_HEADER, PAGE_WORK_VERSION } from "./page-work-contract.js";
 import { RESULT_REVIEW_SCRIPT } from "./result-review.js";
 import { createDemoSandbox } from "./demo.js";
+import { nativePage } from "../test/native-page.js";
 
 describe("A2 — the live peek over real HTTP: guards, fence, and the names-only fragment", () => {
   let store: Store;
@@ -1212,7 +1213,7 @@ describe("the task detail (portfolio arc, slice 1c): the attempt panel, the rail
     expect(html).toContain("Automatic recovery");
     expect(html).toContain(trigger.draftTaskId);
 
-    const draftHtml = await (await fetch(url(`/t/${trigger.draftTaskId}`), { headers: { cookie } })).text();
+    const draftHtml = nativePage(await (await fetch(url(`/t/${trigger.draftTaskId}`), { headers: { cookie } })).text());
     expect(draftHtml).toContain("Automatic recovery");
     // The repair's approval says what it fixes in one plain lead sentence, the criterion as words; the signed goal
     // below it is whole, the machine brief ("Unmet: c1") included: a yes never sees less than it signs.
@@ -1305,7 +1306,7 @@ describe("the task detail (portfolio arc, slice 1c): the attempt panel, the rail
     };
     // The current assignment is Ready on its exact passing receipt. The old
     // strict coverage shortfall remains history, not a completion blocker.
-    const task = await (await fetch(url("/t/t-ctx"), { headers: { cookie } })).text();
+    const task = nativePage(await (await fetch(url("/t/t-ctx"), { headers: { cookie } })).text());
     expect(task).toContain('data-work-status="assignment-ready-to-check"');
     expect(task).toContain('data-semantic-coverage="unsatisfied"');
     expect(task).toContain('data-coverage-policy="strict"');

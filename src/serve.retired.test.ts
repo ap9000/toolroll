@@ -18,6 +18,7 @@ import { safePushLink } from "./push.js";
 import { PWA_WORKER } from "./server/pages-assets.js";
 import { ROUTES } from "./server/route-table.js";
 import { T0 } from "../test/serve-kit.js";
+import { nativePage } from "../test/native-page.js";
 
 let store: Store, server: Server, base: string, evidenceRoot: string, repoA: string, repoB: string;
 const tokens: Record<string, string> = {};
@@ -104,7 +105,7 @@ describe("retired pages redirect for good", () => {
     expect(outside.status).toBe(404);
     expect(unknown.status).toBe(404);
     // The form token is masked afresh in every compressed answer (csrf-mask.ts): its masks are left out too.
-    const strip = (html: string) => html.replace(/<input type="hidden" name="csrf"[^>]*>/g, "").replace(/\bm[0-9a-f]{128}\b/g, "").replace(/nonce="[^"]*"/g, "").replace(/\/n\/[0-9]+/g, "/n/N");
+    const strip = (html: string) => nativePage(html).replace(/<input type="hidden" name="csrf"[^>]*>/g, "").replace(/\bm[0-9a-f]{128}\b/g, "").replace(/nonce="[^"]*"/g, "").replace(/\/n\/[0-9]+/g, "/n/N");
     expect(strip(await outside.text())).toBe(strip(await unknown.text()));
   });
 

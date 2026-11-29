@@ -52,8 +52,9 @@ test("every rendered POST form carries the session's CSRF field once, first", as
     for (const [form, open] of page.matchAll(/(<form\b[^>]*>)[\s\S]*?<\/form>/gi).map(match => [match[0], match[1]!] as const)) {
       if (!/\bmethod="post"/i.test(open)) continue;
       forms += 1;
+      // The page as the server drew it too (React writes a void element's end as "/>").
       const fields = [...form.matchAll(/<input\b[^>]*\bname="csrf"[^>]*>/g)].map(match => match[0]);
-      expect(fields.map(field => field.replace(/value="([^"]*)"/, (_, value: string) => `value="${csrfMatches(value, csrf) ? "the session's" : value}"`)), `${route.id}: ${open}`)
+      expect(fields.map(field => field.replace(/\/>$/, ">")).map(field => field.replace(/value="([^"]*)"/, (_, value: string) => `value="${csrfMatches(value, csrf) ? "the session's" : value}"`)), `${route.id}: ${open}`)
         .toEqual([`<input type="hidden" name="csrf" value="the session's">`]);
       expect(form.slice(open.length).startsWith(fields[0]!), `${route.id}: ${open}`).toBe(true);
     }

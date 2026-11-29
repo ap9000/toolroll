@@ -4,11 +4,11 @@
  * Stop for the exact run each names, and a note box with its draft kept per attempt in this tab (a refused send loses
  * nothing; only that draft's own successful send — the page coming back with its key — clears it).
  */
-import { useState } from "react";
 import type { BrowserAgentControls } from "../../browser-workspace.js";
 import { Button } from "../components/ui/index.js";
 import { PostForm } from "../ui/index.js";
 import { KButton, KComposer } from "../kit/index.js";
+import { useBrowserState } from "../render-env.js";
 
 export type SteerDraft = { text: string; key: string; submitted: boolean };
 const draftStore = (run: number) => `toolroll:steer-draft:${run}`;
@@ -64,7 +64,9 @@ export function SteerNote({ steer, controls, back, label = "A note for the agent
   label?: string;
   /** One line under the box: how the note travels. */
   note?: string }) {
-  const [draft, setDraft] = useState<SteerDraft>(() => loadDraft(steer.run));
+  // The server has no tab to read: its box (and the hydrating render's) is empty, with no key; the saved draft and a fresh
+  // key arrive once the page has hydrated (render-env.ts).
+  const [draft, setDraft] = useBrowserState<SteerDraft>(unsavedDraft, () => loadDraft(steer.run));
   const setText = (value: string) => setDraft(previous => {
     const next = previous.submitted ? { ...freshDraft(), text: value } : { ...previous, text: value };
     saveDraft(steer.run, next);
@@ -86,7 +88,7 @@ export function SteerNote({ steer, controls, back, label = "A note for the agent
 /** A note this tab wrote for one of these attempts, which ended before it went: shown with Send to the next attempt
  * (filed for the task's next attempt, named by the attempt it was written for) or Discard. Nothing when there is none. */
 export function UnsentNote({ runs, action, back }: { runs: readonly number[]; action: string; back: SteerBack }) {
-  const [found, setFound] = useState<{ run: number; draft: SteerDraft } | null>(() => {
+  const [found, setFound] = useBrowserState<{ run: number; draft: SteerDraft } | null>(nothingUnsent, () => {
     for (const run of runs) { const draft = loadDraft(run); if (draft.text.trim() !== "") return { run, draft }; }
     return null;
   });
@@ -103,3 +105,7 @@ export function UnsentNote({ runs, action, back }: { runs: readonly number[]; ac
     </div>
   </PostForm>;
 }
+
+/** What a server or hydrating render shows before this tab's own drafts are read: an empty box, no unsent note. */
+function unsavedDraft(): SteerDraft { return { text: "", key: "", submitted: false }; }
+function nothingUnsent(): null { return null; }
