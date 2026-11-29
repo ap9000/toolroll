@@ -86,14 +86,21 @@ extension RootSystemRoutes {
 
     /// " for Studio B" when several Macs are paired: the held draft keeps the Mac it was chosen for.
     private func heldFor(_ entry: CompanionHeldDrafts.Entry) -> String {
-        guard let mac = entry.mac, let paired = app.macs.first(where: { $0.id == mac }) else { return "" }
+        guard app.macs.count > 1, let paired = app.macs.first(where: { $0.id == entry.mac }) else { return "" }
         return " for \(paired.displayLabel)"
     }
+
+    /// The pairing a draft lands in now: the Mac on screen (the demo's own in the demo).
+    private var draftPairing: String? { app.isDemoMode ? "demo" : app.activeMacID }
 
     /// Replace only ever writes into the composer of the Mac the draft was chosen for: switching to it first, or saying
     /// it couldn't.
     private func replace(_ entry: CompanionHeldDrafts.Entry) {
-        switch CompanionHeldDrafts.replaceTarget(entry, onScreen: app.activeMacID) {
+        let paired = Set(app.macs.map(\.id) + (app.isDemoMode ? ["demo"] : []))
+        switch CompanionHeldDrafts.replaceTarget(entry, onScreen: draftPairing, paired: paired) {
+        case .gone:
+            UIPasteboard.general.string = entry.text
+            chat.notice = "The Mac this message from Siri or Shortcuts was for isn't paired any more, so it wasn't added. It's on the clipboard."
         case .here:
             chat.draft = entry.text
         case .switchTo(let mac):
@@ -108,12 +115,14 @@ extension RootSystemRoutes {
 
     /// Fills the composer of the Mac on screen (the one these drafts are for).
     private func fill(_ texts: [String]) {
-        // With several Macs, what doesn't fit is held for this Mac (the one chosen), never for whichever is on screen later.
-        let mac = app.macs.count > 1 ? app.activeMacID : nil
+        // What doesn't fit is held for this pairing (the one chosen, or the only one), never for whichever is on screen
+        // later; with no pairing on screen there is nothing to hold it for.
+        let mac = draftPairing
         for draft in texts {
             switch CompanionLeadDraft.apply(existing: chat.draft, incoming: draft) {
             case .filled(let text): chat.draft = text
             case .held(let text):
+                guard let mac else { chat.notice = "A message from Siri or Shortcuts couldn't be kept: no Mac is on screen."; continue }
                 if !router.held.add(text, mac: mac) {
                     chat.notice = "A message from Siri or Shortcuts didn't fit with your draft and couldn't be kept: too many are waiting."
                 }

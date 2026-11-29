@@ -308,15 +308,15 @@ func draftsBounded() {
 @Test("Held drafts are bounded, and a draft is accepted only while there's room for it")
 func heldBounded() {
     var held = CompanionHeldDrafts()
-    for i in 0..<CompanionHeldDrafts.limit { let ok = held.add("h\(i)"); #expect(ok) }
-    let ok = held.add("overflow"); #expect(!ok)
+    for i in 0..<CompanionHeldDrafts.limit { let ok = held.add("h\(i)", mac: "m"); #expect(ok) }
+    let ok = held.add("overflow", mac: "m"); #expect(!ok)
     #expect(held.count == CompanionHeldDrafts.limit)
     let first = held.removeFirst()
     #expect(first == "h0")
     var queue = CompanionRouteQueue()
     #expect(CompanionHeldDrafts.acceptsDraft(queue: queue, held: held))
     var full = CompanionHeldDrafts()
-    for i in 0..<CompanionHeldDrafts.limit { _ = full.add("x\(i)") }
+    for i in 0..<CompanionHeldDrafts.limit { _ = full.add("x\(i)", mac: "m") }
     #expect(!CompanionHeldDrafts.acceptsDraft(queue: queue, held: full))
     for i in 0..<CompanionRouteQueue.limit { _ = queue.push(.lead(draft: "q\(i)")) }
     #expect(!CompanionHeldDrafts.acceptsDraft(queue: queue, held: CompanionHeldDrafts()))
@@ -333,17 +333,18 @@ func lockedSpeech() throws {
     #expect(!CompanionGlanceWords.needsAnswer(locked, now: on.savedAt).contains("Rotate keys"))
 }
 
-@Test("a held Siri draft keeps the Mac it was chosen for: Replace goes only into that Mac's composer")
+@Test("a held Siri draft keeps the Mac it was chosen for, with one Mac paired too: Replace goes only into that pairing, or nowhere")
 func heldDraftsKeepTheirMac() {
-    // Codex NO-GO #5: held text had no Mac, so after another route switched Macs, Replace wrote into the wrong one.
+    // Codex NO-GO #5 and final #4: held text had no Mac (or none with one Mac paired), so after a switch, a new pairing
+    // or a removal, Replace wrote into whichever Mac was on screen.
     var held = CompanionHeldDrafts()
     let addedB = held.add("for B", mac: "mac-b")
     #expect(addedB)
-    #expect(held.firstEntry == CompanionHeldDrafts.Entry(text: "for B", mac: "mac-b"))
-    #expect(CompanionHeldDrafts.replaceTarget(held.firstEntry!, onScreen: "mac-b") == .here)
-    #expect(CompanionHeldDrafts.replaceTarget(held.firstEntry!, onScreen: "mac-a") == .switchTo("mac-b"))
-    // No Mac recorded (one Mac paired): the one on screen.
-    let addedOne = held.add("one Mac", mac: nil)
-    #expect(addedOne)
-    #expect(CompanionHeldDrafts.replaceTarget(CompanionHeldDrafts.Entry(text: "one Mac", mac: nil), onScreen: "mac-a") == .here)
+    let entry = held.firstEntry!
+    #expect(entry == CompanionHeldDrafts.Entry(text: "for B", mac: "mac-b"))
+    #expect(CompanionHeldDrafts.replaceTarget(entry, onScreen: "mac-b", paired: ["mac-b"]) == .here)
+    #expect(CompanionHeldDrafts.replaceTarget(entry, onScreen: "mac-a", paired: ["mac-a", "mac-b"]) == .switchTo("mac-b"))
+    // Its Mac removed (or replaced by a new pairing): nowhere.
+    #expect(CompanionHeldDrafts.replaceTarget(entry, onScreen: "mac-a", paired: ["mac-a"]) == .gone)
+    #expect(CompanionHeldDrafts.replaceTarget(entry, onScreen: nil, paired: []) == .gone)
 }
