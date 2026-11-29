@@ -4,6 +4,26 @@ Each release opens with one line on its theme, then **New**, **Changed**, **Fixe
 the ones it has). Each item is at most two lines and says where to find it. Notes for maintainers (CI, the release
 tooling) go on the GitHub release, not here. Entries before 0.9.104 use the older format.
 
+## 0.9.131 — 2026-11-29
+
+Toolroll keeps itself running: builders and releases recover on their own, and every console page answers in tens of
+milliseconds while builds run.
+
+### Changed
+- Pages answer fast under load: Home, Work, Agents, Settings and Projects about 10 ms on the server, Chat about 30 ms,
+  even while builds write to the database (they were ~0.5 s).
+- Builders recover by themselves after the database was busy or a worker stalled; status says "This project's builder
+  stopped; Toolroll is restarting it" instead of showing a free builder that isn't there. `toolroll doctor` lists them.
+- A release now sees itself through: it waits out its own Git lock, GitHub outages and npm/Homebrew catching up, and
+  picks up where it stopped (within a 6-hour budget). `--new` puts the earlier attempt away instead of leaving it queued.
+- A CI failure caused by GitHub's own runner before any test ran is rerun once, automatically; test failures never are.
+- Faster database reads: a larger cache, temporary data in memory, reused queries and better indexes (schema v190).
+
+### Fixed
+- A builder renewing its hold a few seconds late is no longer treated as having lost the project.
+- A worker that couldn't finish shutting down no longer sits idle forever; it exits once its builds are proved stopped.
+- A release on the main road no longer fails after merge because GitHub forgot the pull request.
+
 ## 0.9.130 — 2026-11-29
 
 Talk to the lead from your iPhone, see your Canvas there, pair and turn on approvals in one go, and a faster console.
