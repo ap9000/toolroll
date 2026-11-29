@@ -191,7 +191,7 @@ struct SmallGlanceView: View {
                 Spacer(minLength: 4)
                 UpdatedLine(date: glance.savedAt)
             }
-            .widgetURL((glance.needs.first?.taskId.map(CompanionSystemRoute.task) ?? .needsYou).url)
+            .widgetURL((glance.needs.first?.route ?? .needsYou).url)
         } else {
             EmptyGlanceView()
         }
@@ -317,7 +317,8 @@ struct LargeGlanceView: View {
 }
 
 private func route(_ item: CompanionGlance.Item, kind: RowKind) -> CompanionSystemRoute {
-    if let task = item.taskId { return .task(task) }
+    // Its task on the Mac it belongs to (the app switches there first).
+    if let route = item.route { return route }
     switch kind {
     case .needs: return .needsYou
     case .running: return .running

@@ -7,9 +7,10 @@ import ToolrollCompanionCore
 // and sending still takes a tap.
 
 extension View {
-    /// On the root tabs: picks the tab and fills the Lead composer.
-    func systemRoutes(chat: LeadChatModel) -> some View {
-        modifier(RootSystemRoutes(chat: chat))
+    /// On the root tabs (or the iPad's split view): switches to the Mac a route names, picks the tab and fills the
+    /// Lead composer.
+    func systemRoutes(app: CompanionAppState) -> some View {
+        modifier(RootSystemRoutes(app: app, chat: app.leadChat))
     }
 
     /// On the Work tab: picks the filter and opens the task.
@@ -19,6 +20,7 @@ extension View {
 }
 
 private struct RootSystemRoutes: ViewModifier {
+    let app: CompanionAppState
     let chat: LeadChatModel
     @Bindable private var router = SystemRouter.shared
 
@@ -40,6 +42,9 @@ private struct RootSystemRoutes: ViewModifier {
 
     private func handle() {
         guard !router.pending.isEmpty, let latest = router.latest else { return }
+        // A task on a named Mac: that Mac comes on screen first (an unknown Mac is ignored), then the task opens there.
+        let onMac = router.take { if case .macTask = $0 { return true } else { return false } }
+        if let last = onMac.last { app.open(last) }
         let drafts = router.take { if case .lead = $0 { return true } else { return false } }
         if !drafts.isEmpty {
             chat.open(.lead)
@@ -56,7 +61,7 @@ private struct RootSystemRoutes: ViewModifier {
         }
         switch latest {
         case .lead: chat.tab = .lead
-        case .needsYou, .running, .task: chat.tab = .work
+        case .needsYou, .running, .task, .macTask: chat.tab = .work
         }
     }
 }
@@ -77,7 +82,7 @@ private struct InboxSystemRoutes: ViewModifier {
         let route = router.take {
             switch $0 {
             case .needsYou, .running, .task: return true
-            case .lead: return false
+            case .lead, .macTask: return false
             }
         }.last
         switch route {
@@ -89,7 +94,7 @@ private struct InboxSystemRoutes: ViewModifier {
             path = []
         case .task(let id):
             path = [.task(id)]
-        case .lead, .none:
+        case .lead, .macTask, .none:
             break
         }
     }

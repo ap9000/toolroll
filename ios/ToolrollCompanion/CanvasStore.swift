@@ -30,13 +30,8 @@ extension CompanionAppState {
     /// One Canvas read: the demo's, or the Mac's over the live session (reconnecting once if it closed).
     func canvasFetch<T: Sendable>(_ read: @escaping @Sendable (any CanvasDataSource) async throws -> T) async throws -> T {
         if usesDemoData { return try await read(DemoCanvasSource.shared) }
-        guard await reconnect(quiet: true) else { throw OfflineError() }
-        do {
-            return try await read(canvasLiveSource)
-        } catch CompanionConnectionError.closed {
-            guard isActive, await reconnect(quiet: true) else { throw OfflineError() }
-            return try await read(canvasLiveSource)
-        }
+        // Over the Mac on screen's own link, only while it stays on screen.
+        return try await canvasRead(read)
     }
 }
 

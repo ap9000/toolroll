@@ -248,10 +248,11 @@ final class LeadChatModel {
     private func cancelUnconfirmed() {
         guard let app, app.canRunActions else { return }
         let canceller = canceller
+        let scope = bookIdentity
         Task { [weak self] in
             let failed = await canceller.drain { uploadId in
                 do {
-                    try await app.chatFetch { try await $0.chatUploadCancel(uploadId: uploadId) }
+                    try await app.chatFetch(scope: scope) { try await $0.chatUploadCancel(uploadId: uploadId) }
                     return true
                 } catch let error as CompanionRPCError where error.code == CompanionRPCError.notFound {
                     return true
@@ -318,10 +319,12 @@ final class LeadChatModel {
         defer { Task { await uploadGate.release() } }
         guard !Task.isCancelled, find(id) != nil else { return }
         update(id) { $0.state = .uploading(0) }
+        // Every part of this file goes to the Mac whose book it was added to, or nowhere.
+        let scope = bookIdentity
         let uploader = ChatUploader(
-            begin: { promise in try await app.chatFetch { try await $0.chatUploadBegin(promise) } },
-            part: { uploadId, offset, data in try await app.chatFetch { try await $0.chatUploadPart(uploadId: uploadId, offset: offset, data: data) } },
-            finish: { uploadId in try await app.chatFetch { try await $0.chatUploadFinish(uploadId: uploadId) } })
+            begin: { promise in try await app.chatFetch(scope: scope) { try await $0.chatUploadBegin(promise) } },
+            part: { uploadId, offset, data in try await app.chatFetch(scope: scope) { try await $0.chatUploadPart(uploadId: uploadId, offset: offset, data: data) } },
+            finish: { uploadId in try await app.chatFetch(scope: scope) { try await $0.chatUploadFinish(uploadId: uploadId) } })
         let total = Double(prepared.data.count + prepared.pages.reduce(0) { $0 + $1.count })
         var done = 0.0
         let report: @Sendable (Double, Double, Double) -> Void = { [weak self] base, size, fraction in
@@ -446,6 +449,15 @@ final class LeadChatModel {
         }
     }
 
+    /// Another Mac came on screen: the book switches to that Mac's (nothing of the previous one stays on screen, and its
+    /// uploads and sends stop: each was addressed to its own Mac).
+    func macChanged() {
+        flushSave()
+        ensureBook()
+        if visible { restart() }
+        scheduleRetries()
+    }
+
     /// The pairing went (removed, refused, damaged): drafts, sends and cached conversations are wiped.
     func forget() {
         stopWatch()
@@ -458,7 +470,7 @@ final class LeadChatModel {
         retryTask = nil
         saveTask?.cancel()
         saveTask = nil
-        store.deleteAll()
+        // The forgotten Mac's own book file is deleted by AppState (dropData); other Macs' books stay.
         readGate.invalidate()
         bookIdentity = nil
         book = CompanionChatBook(machineId: "", deviceId: "")
@@ -723,9 +735,11 @@ final class LeadChatModel {
         defer { inFlight.remove(key) }
         book.outbox[index].attempts += 1
         let target = ChatThread(key: entry.threadKey) ?? thread
+        // This send belongs to this book's Mac: it goes out only while that Mac is on screen.
+        let scope = bookIdentity
         do {
             let ids = entry.attachmentIds
-            let result = try await app.chatFetch { try await $0.chatSend(thread: target, text: entry.text, attachments: ids, idempotencyKey: entry.key) }
+            let result = try await app.chatFetch(scope: scope) { try await $0.chatSend(thread: target, text: entry.text, attachments: ids, idempotencyKey: entry.key) }
             update(key) { $0.state = .saved(message: result.message, delivery: result.delivery) }
             if visible { await refresh() }
         } catch {
