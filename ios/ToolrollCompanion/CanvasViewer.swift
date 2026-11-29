@@ -1,0 +1,379 @@
+import SwiftUI
+import ToolrollCompanionCore
+
+/// One screen full size: pinch to zoom, double-tap to zoom in or out, drag to pan, swipe down to close. Light/Dark (or
+/// Desktop/Mobile) when both were captured, the share sheet, and the pins left on it.
+struct CanvasScreenViewer: View {
+    let store: CanvasStore
+    let project: CanvasProject
+    let screen: CanvasScreen
+    let openTask: (String) -> Void
+    @State private var variant: CanvasScreenVariant
+    @State private var image: UIImage?
+    @State private var failure: String?
+    @State private var loading = false
+    @State private var scale: CGFloat = 1
+    @State private var lastScale: CGFloat = 1
+    @State private var offset: CGSize = .zero
+    @State private var lastOffset: CGSize = .zero
+    @State private var dismissDrag: CGFloat = 0
+    @State private var showPins = true
+    @State private var selectedPin: CanvasPin?
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    /// DEBUG launch route only: the first pin's sheet opens with the screen.
+    private let openFirstPin: Bool
+
+    init(store: CanvasStore, project: CanvasProject, screen: CanvasScreen, startVariant: CanvasScreenVariant, openFirstPin: Bool = false,
+         openTask: @escaping (String) -> Void) {
+        self.openFirstPin = openFirstPin
+        self.store = store
+        self.project = project
+        self.screen = screen
+        self.openTask = openTask
+        _variant = State(initialValue: startVariant)
+    }
+
+    private var pins: [CanvasPin] {
+        store.pins(project: project.id, screen: screen.id).filter { $0.shows(on: variant.variant) }
+    }
+
+    private var shown: UIImage? {
+        image ?? store.cachedImage(key: variant.key, kind: .full) ?? store.cachedImage(key: variant.key, kind: .thumb)
+    }
+
+    var body: some View {
+        ZStack {
+            ToolrollTheme.paper
+                .opacity(1 - min(0.6, Double(dismissDrag / 400)))
+                .ignoresSafeArea()
+            GeometryReader { proxy in
+                let fitted = fittedSize(in: proxy.size)
+                ZStack {
+                    if let shown {
+                        Image(uiImage: shown)
+                            .resizable()
+                            .interpolation(.high)
+                            .frame(width: fitted.width, height: fitted.height)
+                            .accessibilityLabel("\(screen.title), \(variant.variant.label.lowercased()) screenshot")
+                            .accessibilityAddTraits(.isImage)
+                    } else {
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(ToolrollTheme.raised)
+                            .frame(width: fitted.width, height: fitted.height)
+                    }
+                    if showPins, shown != nil {
+                        ForEach(Array(pins.enumerated()), id: \.element.id) { index, pin in
+                            CanvasPinMarker(number: index + 1, pin: pin)
+                                .scaleEffect(1 / scale)
+                                .position(x: fitted.width * pin.clampedX, y: fitted.height * pin.clampedY)
+                                .onTapGesture { selectedPin = pin }
+                                .accessibilityElement(children: .ignore)
+                                .accessibilityLabel("Pin \(index + 1), \(pin.status.label): \(pin.body)")
+                                .accessibilityAddTraits(.isButton)
+                                .accessibilityAction { selectedPin = pin }
+                        }
+                    }
+                }
+                .frame(width: fitted.width, height: fitted.height)
+                .overlay(RoundedRectangle(cornerRadius: 2).strokeBorder(ToolrollTheme.border, lineWidth: shown == nil ? 0 : 1))
+                .scaleEffect(scale)
+                .offset(x: offset.width, y: offset.height + dismissDrag)
+                .position(x: proxy.size.width / 2, y: proxy.size.height / 2)
+                .gesture(magnify.simultaneously(with: drag))
+                .onTapGesture(count: 2) { toggleZoom() }
+            }
+            .padding(.top, 64)
+            .padding(.bottom, 76)
+            if loading && image == nil {
+                ProgressView()
+                    .padding(14)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .accessibilityLabel("Loading the full screenshot")
+            }
+        }
+        .overlay(alignment: .top) { topBar }
+        .overlay(alignment: .bottom) { bottomBar }
+        .task(id: variant.key) {
+            await load()
+            if openFirstPin, selectedPin == nil { selectedPin = pins.first }
+        }
+        .sheet(item: $selectedPin) { pin in
+            CanvasPinSheet(pin: pin, number: (pins.firstIndex(of: pin) ?? 0) + 1) { task in
+                selectedPin = nil
+                openTask(task)
+            }
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+        }
+        .statusBarHidden(scale > 1)
+    }
+
+    // MARK: Bars
+
+    private var topBar: some View {
+        HStack(spacing: 10) {
+            Button { dismiss() } label: { Image(systemName: "xmark") }
+                .buttonStyle(RoundIconButtonStyle())
+                .accessibilityLabel("Close")
+            VStack(alignment: .leading, spacing: 1) {
+                Text(screen.title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(ToolrollTheme.ink)
+                    .lineLimit(1)
+                Text(subtitle)
+                    .font(.caption)
+                    .foregroundStyle(ToolrollTheme.muted)
+                    .lineLimit(1)
+            }
+            .accessibilityElement(children: .combine)
+            Spacer(minLength: 4)
+            if let shown {
+                ShareLink(item: Image(uiImage: shown), preview: SharePreview(screen.title, image: Image(uiImage: shown))) {
+                    Image(systemName: "square.and.arrow.up")
+                }
+                .buttonStyle(RoundIconButtonStyle())
+                .accessibilityLabel("Share screenshot")
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 8)
+    }
+
+    private var subtitle: String {
+        var parts: [String] = []
+        if let captured = CanvasWords.captured(variant.capturedAt) { parts.append(captured) }
+        if let commit = CanvasWords.shortCommit(variant.commit) { parts.append(commit) }
+        if screen.stale == true { parts.append("out of date") }
+        return parts.joined(separator: " · ")
+    }
+
+    private var bottomBar: some View {
+        VStack(spacing: 8) {
+            if let failure {
+                HStack(spacing: 8) {
+                    Text(failure)
+                        .font(.footnote)
+                        .foregroundStyle(ToolrollTheme.ink)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Button("Retry") { Task { await load() } }
+                        .font(.footnote.weight(.semibold))
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
+                .card(radius: 10)
+            }
+            HStack(spacing: 10) {
+                if let other = screen.counterpart(of: variant.variant) {
+                    Picker("Version", selection: Binding(get: { variant.key }, set: { key in
+                        if let next = [variant, other].first(where: { $0.key == key }) { switchTo(next) }
+                    })) {
+                        ForEach([variant, other].sorted { $0.variant.rawValue > $1.variant.rawValue }, id: \.key) { one in
+                            Text(one.variant.label).tag(one.key)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(maxWidth: 200)
+                }
+                Spacer(minLength: 0)
+                if !pins.isEmpty {
+                    Button {
+                        showPins.toggle()
+                    } label: {
+                        Label(showPins ? "Hide pins" : "Show pins (\(pins.count))", systemImage: showPins ? "mappin.slash" : "mappin")
+                    }
+                    .buttonStyle(PillButtonStyle())
+                }
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.bottom, 12)
+    }
+
+    // MARK: Loading
+
+    private func load() async {
+        guard store.cachedImage(key: variant.key, kind: .full) == nil else {
+            image = store.cachedImage(key: variant.key, kind: .full)
+            return
+        }
+        loading = true
+        failure = nil
+        defer { loading = false }
+        do {
+            image = try await store.fullImage(project: project.id, screen: screen.id, variant: variant)
+        } catch is CancellationError {
+            return
+        } catch let error as CanvasImageError {
+            failure = error == .changed ? "This screen was recaptured. Close it and open it again." : "The screenshot didn't arrive whole. Try again."
+        } catch {
+            failure = loadFailureMessage(error)
+        }
+    }
+
+    private func switchTo(_ next: CanvasScreenVariant) {
+        image = nil
+        variant = next
+    }
+
+    // MARK: Gestures
+
+    private func fittedSize(in size: CGSize) -> CGSize {
+        let aspect = shown.map { $0.size.width / max(1, $0.size.height) } ?? (variant.aspect.map { CGFloat($0) } ?? 0.46)
+        let width = min(size.width - 24, (size.height) * aspect)
+        return CGSize(width: max(1, width), height: max(1, width / max(0.01, aspect)))
+    }
+
+    private var magnify: some Gesture {
+        MagnifyGesture()
+            .onChanged { value in scale = min(6, max(1, lastScale * value.magnification)) }
+            .onEnded { _ in
+                lastScale = scale
+                if scale <= 1.01 { resetZoom() }
+            }
+    }
+
+    private var drag: some Gesture {
+        DragGesture(minimumDistance: 8)
+            .onChanged { value in
+                if scale > 1 {
+                    offset = CGSize(width: lastOffset.width + value.translation.width, height: lastOffset.height + value.translation.height)
+                } else {
+                    dismissDrag = max(0, value.translation.height)
+                }
+            }
+            .onEnded { value in
+                if scale > 1 {
+                    lastOffset = offset
+                } else if value.translation.height > 120 || value.predictedEndTranslation.height > 260 {
+                    dismiss()
+                } else {
+                    withAnimation(reduceMotion ? nil : .spring(duration: 0.3)) { dismissDrag = 0 }
+                }
+            }
+    }
+
+    private func toggleZoom() {
+        withAnimation(reduceMotion ? nil : .spring(duration: 0.3)) {
+            if scale > 1 { resetZoom() } else { scale = 2.5; lastScale = 2.5 }
+        }
+    }
+
+    private func resetZoom() {
+        scale = 1
+        lastScale = 1
+        offset = .zero
+        lastOffset = .zero
+    }
+}
+
+/// A numbered pin on the screenshot, coloured by where it stands: open (ink), task filed (blue), done (green).
+struct CanvasPinMarker: View {
+    let number: Int
+    let pin: CanvasPin
+
+    var body: some View {
+        Text("\(number)")
+            .font(.caption.weight(.bold))
+            .monospacedDigit()
+            .foregroundStyle(pin.status == .open || pin.status == .other ? ToolrollTheme.onInk : Color.white)
+            .frame(minWidth: 26, minHeight: 26)
+            .background(Circle().fill(CanvasPinStyle.tone(pin.status)))
+            .overlay(Circle().strokeBorder(ToolrollTheme.surface, lineWidth: 2))
+            .shadow(color: .black.opacity(0.18), radius: 3, y: 1)
+            .frame(width: 44, height: 44)
+            .contentShape(Rectangle())
+    }
+}
+
+enum CanvasPinStyle {
+    static func tone(_ status: CanvasPinStatus) -> Color {
+        switch status {
+        case .open, .other: return ToolrollTheme.ink
+        case .filed: return ToolrollTheme.info
+        case .done: return ToolrollTheme.success
+        }
+    }
+}
+
+/// A pin's text (repo content, shown as plain text) and the task it became.
+struct CanvasPinSheet: View {
+    let pin: CanvasPin
+    let number: Int
+    let openTask: (String) -> Void
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(spacing: 8) {
+                    Text("Pin \(number)")
+                        .font(.headline)
+                        .foregroundStyle(ToolrollTheme.ink)
+                    Text(pin.status.label)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(CanvasPinStyle.tone(pin.status))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .overlay(Capsule().strokeBorder(CanvasPinStyle.tone(pin.status), lineWidth: 1))
+                    Spacer(minLength: 0)
+                    Text(pin.kind.label)
+                        .font(.caption)
+                        .foregroundStyle(ToolrollTheme.muted)
+                }
+                Text(verbatim: pin.body)
+                    .font(.body)
+                    .foregroundStyle(ToolrollTheme.ink)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                VStack(alignment: .leading, spacing: 4) {
+                    if let element = pin.element {
+                        Text(verbatim: "On: \(element)").font(.footnote).foregroundStyle(ToolrollTheme.muted)
+                    }
+                    Text(verbatim: byline).font(.footnote).foregroundStyle(ToolrollTheme.muted)
+                }
+                if let task = pin.task {
+                    Button { openTask(task.id) } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "checklist")
+                                .foregroundStyle(ToolrollTheme.ink)
+                                .accessibilityHidden(true)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(verbatim: task.title ?? task.id)
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(ToolrollTheme.ink)
+                                    .multilineTextAlignment(.leading)
+                                Text(CanvasWords.taskStatus(task.status).map { "Task · \($0)" } ?? "Task")
+                                    .font(.footnote)
+                                    .foregroundStyle(ToolrollTheme.muted)
+                            }
+                            Spacer(minLength: 8)
+                            Image(systemName: "chevron.right")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(ToolrollTheme.subtle)
+                                .accessibilityHidden(true)
+                        }
+                        .padding(14)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .card(radius: 12)
+                    .accessibilityHint("Opens the task")
+                } else if pin.status == .open {
+                    Text("No task yet. Create one from the Canvas on your Mac.")
+                        .font(.footnote)
+                        .foregroundStyle(ToolrollTheme.muted)
+                }
+            }
+            .padding(20)
+        }
+        .background(ToolrollTheme.paper.ignoresSafeArea())
+        .discardingLinks()
+    }
+
+    private var byline: String {
+        var text = "By \(pin.author)"
+        if let date = RelativeTime.date(pin.createdAt) { text += " · \(RelativeTime.ago(date))" }
+        return text
+    }
+}

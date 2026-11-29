@@ -1,0 +1,139 @@
+import CryptoKit
+import Foundation
+import Testing
+@testable import ToolrollCompanionCore
+
+private let pngHead: [UInt8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
+
+private func fakePNG(_ count: Int) -> Data {
+    var data = Data(pngHead)
+    data.append(Data((0..<max(0, count - pngHead.count)).map { UInt8(truncatingIfNeeded: $0 &* 31) }))
+    return data
+}
+
+private func hex(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }
+
+private func pieces(of data: Data, key: String = "k1", size: Int = 1000) -> [CanvasImagePiece] {
+    stride(from: 0, to: data.count, by: size).map { offset in
+        let slice = data.subdata(in: offset..<min(data.count, offset + size))
+        return CanvasImagePiece(key: key, digest: hex(data), mime: "image/png", offset: offset, length: slice.count, total: data.count, data: slice.base64EncodedString())
+    }
+}
+
+@Test("canvas.list as the Mac sends it decodes: sections, variants, stale unknown, open enums")
+func decodesListing() throws {
+    let json = """
+    {"project":{"id":"p0123456789abcdef","name":"toolroll","hasCanvas":true},"sections":[
+      {"id":"web","kind":"web","title":"Web","device":null,"capturedAt":"2026-11-28T09:00:00.000Z","commit":null,"stale":false,
+       "screens":[{"id":"web:work","title":"/work","path":"/work","stale":false,"pins":2,
+         "variants":[{"variant":"desktop","key":"aaaaaaaaaaaaaaaaaaaaaaaa","capturedAt":"2026-11-28T09:00:00.000Z","commit":null,"bytes":1200,"width":1440,"height":900,"mime":"image/png"}]}]},
+      {"id":"ios","kind":"app","title":"App · iPhone","device":"iPhone 17 Pro","capturedAt":"2026-11-28T09:00:00Z","commit":"0123456789","stale":null,
+       "screens":[{"id":"app:ios/inbox","title":"Work","path":"ios/App.swift","stale":null,"pins":0,
+         "variants":[{"variant":"light","key":"bbbbbbbbbbbbbbbbbbbbbbbb","capturedAt":"2026-11-28T09:00:00Z","commit":"0123456789","bytes":10,"width":1206,"height":2622,"mime":"image/png"},
+                     {"variant":"sepia","key":"cccccccccccccccccccccccc","capturedAt":"2026-11-28T09:00:00Z","commit":null,"bytes":10,"width":null,"height":null,"mime":"image/png"}]}]},
+      {"id":"x","kind":"watch","title":"Later","device":null,"capturedAt":null,"commit":null,"stale":true,"screens":[]}
+    ]}
+    """
+    let listing = try JSONDecoder().decode(CanvasListing.self, from: Data(json.utf8))
+    #expect(listing.sections.map(\.kind) == [.web, .app, .other])
+    let inbox = try #require(listing.screen("app:ios/inbox"))
+    #expect(inbox.stale == nil)
+    #expect(inbox.variants.map(\.variant) == [.light, .other])
+    #expect(inbox.preferred(dark: true)?.variant == .light)
+    #expect(inbox.counterpart(of: .light) == nil)
+    #expect(abs((inbox.variants[0].aspect ?? 0) - 1206.0 / 2622.0) < 0.0001)
+    #expect(listing.sections[0].capturedCount == 1)
+}
+
+@Test("pins decode as data; a pin without an appearance shows on every variant; markers stay inside the image")
+func decodesPins() throws {
+    let json = """
+    {"project":{"id":"p0123456789abcdef","name":"toolroll","hasCanvas":true},"more":false,"pins":[
+      {"id":"r-0000000001","screen":"app:ios/inbox","variant":"dark","kind":"change","status":"filed","body":"**not markdown** [link](https://x.invalid)","author":"alex",
+       "element":null,"x":7,"y":-1,"createdAt":"2026-11-28T09:30:00Z","task":{"id":"t-1","title":"Bigger","status":"building"}},
+      {"id":"r-0000000002","screen":null,"variant":null,"kind":"poll","status":"later","body":"b","author":"you","element":"Button","x":0.5,"y":0.5,"createdAt":null,"task":null}
+    ]}
+    """
+    let pins = try JSONDecoder().decode(CanvasPins.self, from: Data(json.utf8)).pins
+    #expect(pins[0].status == .filed)
+    #expect(pins[0].task?.id == "t-1")
+    #expect(pins[0].shows(on: .dark) && !pins[0].shows(on: .light))
+    #expect(pins[0].clampedX == 0.98 && pins[0].clampedY == 0.02)
+    #expect(pins[1].kind == .other && pins[1].status == .other)
+    #expect(pins[1].shows(on: .light) && pins[1].shows(on: .dark))
+}
+
+@Test("device.hello: features decode; an older Mac's hello has none and the Canvas says to update")
+func helloFeatures() throws {
+    let newer = try JSONDecoder().decode(DeviceHello.self, from: Data(#"{"workspaceId":"w","deviceId":"d","features":["canvas.v1","chat.v1"]}"#.utf8))
+    #expect(CanvasFeature.supported(newer.features))
+    let older = try JSONDecoder().decode(DeviceHello.self, from: Data(#"{"workspaceId":"w","deviceId":"d"}"#.utf8))
+    #expect(older.features == nil)
+    #expect(!CanvasFeature.supported(older.features))
+    let odd = try JSONDecoder().decode(DeviceHello.self, from: Data(#"{"workspaceId":"w","deviceId":"d","features":"canvas.v1"}"#.utf8))
+    #expect(odd.features == nil)
+}
+
+@Test("a capture read in pieces joins back to the Mac's digest")
+func assemblesPieces() async throws {
+    let image = fakePNG(4_321)
+    let all = pieces(of: image)
+    var asked: [(Int, String?)] = []
+    let joined = try await LiveCanvasSource.assemble(key: nil) { offset, key in
+        asked.append((offset, key))
+        return try #require(all.first { $0.offset == offset })
+    }
+    #expect(joined.data == image)
+    #expect(joined.key == "k1")
+    #expect(asked.map(\.0) == [0, 1000, 2000, 3000, 4000])
+    // Every piece after the first names the capture the first one started.
+    #expect(asked.map(\.1) == [nil, "k1", "k1", "k1", "k1"])
+}
+
+@Test("a wrong digest, a piece out of order, a capture that changed, an oversize total and a non-image are refused")
+func refusesBadPieces() throws {
+    let image = fakePNG(3_000)
+    var tampered = pieces(of: image)
+    tampered[1] = CanvasImagePiece(key: "k1", digest: tampered[1].digest, mime: "image/png", offset: 1000, length: 1000, total: 3000,
+                                   data: Data(repeating: 0, count: 1000).base64EncodedString())
+    var a = CanvasImageAssembler()
+    for piece in tampered { try a.add(piece) }
+    #expect(throws: CanvasImageError.digestMismatch) { try a.finish() }
+
+    var b = CanvasImageAssembler()
+    #expect(throws: CanvasImageError.malformed) { try b.add(pieces(of: image)[1]) }
+
+    var c = CanvasImageAssembler()
+    try c.add(pieces(of: image)[0])
+    #expect(throws: CanvasImageError.changed) { try c.add(pieces(of: image, key: "k2")[1]) }
+
+    var d = CanvasImageAssembler()
+    let huge = CanvasImagePiece(key: "k", digest: "x", mime: "image/png", offset: 0, length: 1, total: CanvasImageAssembler.maxBytes + 1, data: "AA==")
+    #expect(throws: CanvasImageError.tooLarge) { try d.add(huge) }
+
+    let text = Data("not an image at all".utf8)
+    var e = CanvasImageAssembler()
+    try e.add(CanvasImagePiece(key: "k", digest: hex(text), mime: "image/png", offset: 0, length: text.count, total: text.count, data: text.base64EncodedString()))
+    #expect(throws: CanvasImageError.malformed) { try e.finish() }
+}
+
+@Test("the image cache keeps images by capture key, refuses non-images, trims the least recently used, and deletes all")
+func imageCache() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("canvas-cache-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let cache = CanvasImageCache(directory: dir, limitBytes: 40_000)
+    let first = CanvasImageData(key: "k1", data: fakePNG(9_000))
+    cache.save(first, scope: "pair", project: "p1", kind: .full)
+    #expect(cache.load(scope: "pair", project: "p1", key: "k1", kind: .full) == first)
+    #expect(cache.load(scope: "pair", project: "p1", key: "k1", kind: .thumb) == nil)
+    #expect(cache.load(scope: "other", project: "p1", key: "k1", kind: .full) == nil)
+    cache.save(CanvasImageData(key: "k2", data: Data("plain".utf8)), scope: "pair", project: "p1", kind: .full)
+    #expect(cache.load(scope: "pair", project: "p1", key: "k2", kind: .full) == nil)
+    let old = cache.url(scope: "pair", project: "p1", key: "k1", kind: .full)
+    try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -3600)], ofItemAtPath: old.path)
+    for n in 3...7 { cache.save(CanvasImageData(key: "k\(n)", data: fakePNG(9_000)), scope: "pair", project: "p1", kind: .full) }
+    #expect(!FileManager.default.fileExists(atPath: old.path))
+    #expect(cache.load(scope: "pair", project: "p1", key: "k7", kind: .full) != nil)
+    cache.deleteAll()
+    #expect(cache.load(scope: "pair", project: "p1", key: "k7", kind: .full) == nil)
+}

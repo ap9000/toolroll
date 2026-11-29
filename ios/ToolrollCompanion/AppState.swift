@@ -77,6 +77,8 @@ final class CompanionAppState {
     private(set) var lastUpdated: Date?
     /// Bumped after a quiet reconnect so visible screens reload.
     private(set) var refreshTick = 0
+    /// device.hello's `features` from the last connect (nil: not connected yet, or an older Mac).
+    private(set) var macFeatures: [String]?
     var pairingError: String?
     /// The title over `pairingError`: each way a pairing can end reads differently.
     private(set) var pairingErrorTitle = "Pairing didn't finish"
@@ -166,6 +168,8 @@ final class CompanionAppState {
     @ObservationIgnored private let client: CompanionRelayClient
     @ObservationIgnored private let demoSource = DemoCompanionSource()
     @ObservationIgnored private let liveSource: LiveCompanionSource
+    /// The Canvas reads (CanvasStore.swift).
+    @ObservationIgnored let canvasLiveSource: LiveCanvasSource
     @ObservationIgnored private let passkeyManager = PasskeyManager()
     @ObservationIgnored private let approvalKeys = ApprovalKeyLedger()
     @ObservationIgnored private var noticeClear: [String: Task<Void, Never>] = [:]
@@ -223,6 +227,7 @@ final class CompanionAppState {
             return await CompanionBonjour.discover(machineId: machineId)
         })
         liveSource = LiveCompanionSource(client: client)
+        canvasLiveSource = LiveCanvasSource(client: client)
         deviceName = UserDefaults.standard.string(forKey: Self.deviceNameKey)
             ?? CompanionDeviceName.defaultName(identifier: CompanionDeviceName.currentIdentifier(), fallback: UIDevice.current.model)
         alwaysAsk = UserDefaults.standard.bool(forKey: Self.alwaysAskKey)
@@ -269,6 +274,8 @@ final class CompanionAppState {
     }
 
     var isDemoMode: Bool { connection == .demo }
+    /// Reads come from the demo fixtures (the demo, or a DEBUG `--debug-state`).
+    var usesDemoData: Bool { isDemoMode || isDebugFrozen }
     var isPaired: Bool { pairedRecord != nil }
 
     /// Cached data is shown under a "Last updated" banner while the Mac can't be reached.
@@ -413,6 +420,7 @@ final class CompanionAppState {
         snapshotTask?.cancel()
         snapshotTask = nil
         snapshots.deleteAll()
+        CanvasImageCache.standard().deleteAll()
     }
 
     // MARK: Pairing
@@ -626,6 +634,7 @@ final class CompanionAppState {
                 UserDefaults.standard.set(label, forKey: Self.labelStorageKey)
             }
             consoleUrl = hello.consoleUrl
+            macFeatures = hello.features ?? []
             connection = .connected
             Task { await self.refreshPasskeyStatus() }
             return true

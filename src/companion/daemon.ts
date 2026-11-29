@@ -21,6 +21,7 @@
 import { randomUUID, timingSafeEqual } from "node:crypto";
 import type { Store } from "../store.js";
 import { pathsAllowed, type CompanionPath } from "./paths.js";
+import type { CompanionCanvasHandlers } from "./canvas.js";
 import {
   buildPairingPrologue,
   buildSessionPrologue,
@@ -144,7 +145,20 @@ export const PAIRED_DEVICE_GATE2_ROUTES = new Set<string>([
   "task.ship",
 ]);
 
+/** Explicit static Canvas read allowlist (mobile Canvas, step 1; companion/canvas.ts): answered only while the read
+ * handlers carry `canvas`, and device.hello then lists CANVAS_FEATURE. Read only: no pin, request or capture is written. */
+export const CANVAS_FEATURE = "canvas.v1";
+export const PAIRED_DEVICE_CANVAS_ROUTES = new Set<string>([
+  "canvas.projects",
+  "canvas.list",
+  "canvas.screen.thumb",
+  "canvas.screen.image",
+  "canvas.pins",
+]);
+
 export interface CompanionReadHandlers {
+  /** The Canvas reads (companion/canvas.ts); absent: PAIRED_DEVICE_CANVAS_ROUTES are refused. */
+  canvas?: CompanionCanvasHandlers;
   deviceHello: (principal: PairedDevicePrincipal) => Promise<unknown> | unknown;
   workRows: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => Promise<unknown> | unknown;
   taskSteps: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => Promise<unknown> | unknown;
@@ -1234,7 +1248,8 @@ export class CompanionDaemonEngine {
 
     const isGate1 = PAIRED_DEVICE_GATE1_ROUTES.has(method);
     const isGate2 = this.actions !== null && PAIRED_DEVICE_GATE2_ROUTES.has(method);
-    if (!isGate1 && !isGate2) {
+    const isCanvas = this.handlers.canvas !== undefined && PAIRED_DEVICE_CANVAS_ROUTES.has(method);
+    if (!isGate1 && !isGate2 && !isCanvas) {
       this.sendRpcError(peer, frame.streamId, "route_not_allowed", `Method '${method}' is not on the paired-device allowlist`);
       return;
     }
@@ -1297,7 +1312,7 @@ export class CompanionDaemonEngine {
           // console's address for Handoff.
           const paths = this.pathsOf();
           result = hello !== null && typeof hello === "object"
-            ? { ...hello, consoleUrl: this.consoleUrl(), ...(pathsAllowed(paths) ? { paths } : {}) }
+            ? { ...hello, consoleUrl: this.consoleUrl(), ...(pathsAllowed(paths) ? { paths } : {}), ...this.helloFeatures(hello) }
             : hello;
           break;
         }
@@ -1347,6 +1362,10 @@ export class CompanionDaemonEngine {
           result = await this.actions!.taskShip(principal, params);
           break;
         default:
+          if (this.handlers.canvas !== undefined && PAIRED_DEVICE_CANVAS_ROUTES.has(method)) {
+            result = await this.handlers.canvas.call(principal, method, params);
+            break;
+          }
           this.sendRpcError(peer, streamId, "route_not_allowed", "Not allowed");
           return;
       }
@@ -1360,6 +1379,14 @@ export class CompanionDaemonEngine {
       this.sendRpcError(peer, streamId, code, msg);
       if (code === "standing_revoked" && this.peers.get(peer.key) === peer) this.refuseLive(peer, this.standingOf(peer, true) ?? "account_revoked");
     }
+  }
+
+  /** device.hello's `features`: what this Mac answers beyond Gate 1 (an older Mac sends none). */
+  private helloFeatures(hello: object): { features?: string[] } {
+    const given = (hello as { features?: unknown }).features;
+    const features = Array.isArray(given) ? given.filter((one): one is string => typeof one === "string") : [];
+    if (this.handlers.canvas !== undefined && !features.includes(CANVAS_FEATURE)) features.push(CANVAS_FEATURE);
+    return features.length === 0 ? {} : { features };
   }
 
   private sendRpcResult(peer: ActivePeerConn, streamId: number, result: unknown): void {

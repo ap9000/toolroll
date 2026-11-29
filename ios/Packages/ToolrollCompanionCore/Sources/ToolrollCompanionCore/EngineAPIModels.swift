@@ -43,14 +43,16 @@ public struct DeviceHello: Codable, Equatable, Sendable {
     public let paths: [CompanionPath]?
     /// The Mac's console origin (for Handoff to `/t/<task>`), or nil when unknown.
     public let consoleUrl: String?
+    /// What the Mac answers beyond the first reads (`canvas.v1`, …); nil from an older Mac.
+    public let features: [String]?
 
     private enum CodingKeys: String, CodingKey {
-        case version, workspaceId, workspaceLabel, account, deviceId, paths, consoleUrl
+        case version, workspaceId, workspaceLabel, account, deviceId, paths, consoleUrl, features
     }
 
     public init(
         version: Int? = 1, workspaceId: String, workspaceLabel: String? = nil, account: String? = nil,
-        deviceId: String, paths: [CompanionPath]? = nil, consoleUrl: String? = nil
+        deviceId: String, paths: [CompanionPath]? = nil, consoleUrl: String? = nil, features: [String]? = nil
     ) {
         self.version = version
         self.workspaceId = workspaceId
@@ -59,6 +61,7 @@ public struct DeviceHello: Codable, Equatable, Sendable {
         self.deviceId = deviceId
         self.paths = paths
         self.consoleUrl = consoleUrl
+        self.features = features
     }
 
     public init(from decoder: Decoder) throws {
@@ -70,6 +73,7 @@ public struct DeviceHello: Codable, Equatable, Sendable {
         deviceId = try c.decode(String.self, forKey: .deviceId)
         paths = (try? c.decodeIfPresent([CompanionPath].self, forKey: .paths)) ?? nil
         consoleUrl = (try? c.decodeIfPresent(String.self, forKey: .consoleUrl)) ?? nil
+        features = ((try? c.decodeIfPresent([String].self, forKey: .features)) ?? nil).map { Array($0.prefix(32)) }
     }
 
     /// `paths` if present and valid under the pairing rules; otherwise nil.

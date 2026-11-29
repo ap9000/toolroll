@@ -1,0 +1,494 @@
+import SwiftUI
+import ToolrollCompanionCore
+
+/// Where the Canvas sheet navigates: a project's screens, or a task a pin became.
+enum CanvasRoute: Hashable {
+    case project(CanvasProject)
+    case task(String)
+}
+
+/// The Canvas, read-only, per project: opened from Work's header. Projects first; a project's Web and App · iPhone screens;
+/// a screen full size with its pins.
+struct CanvasHomeView: View {
+    let appState: CompanionAppState
+    @State private var store: CanvasStore
+    @State private var path: [CanvasRoute]
+    /// DEBUG launch route only: a screen to open in the project opened first (`<id>[@dark][@pin]`).
+    private let openScreen: String?
+    @Environment(\.dismiss) private var dismiss
+
+    init(appState: CompanionAppState, openProject: CanvasProject? = nil, openScreen: String? = nil) {
+        self.appState = appState
+        self.openScreen = openScreen
+        _store = State(initialValue: CanvasStore(appState: appState))
+        _path = State(initialValue: openProject.map { [.project($0)] } ?? [])
+    }
+
+    var body: some View {
+        NavigationStack(path: $path) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("Screens your Mac captured for each project, with the pins left on them. Read only.")
+                        .font(.subheadline)
+                        .foregroundStyle(ToolrollTheme.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.bottom, 4)
+                    content
+                }
+                .padding(.horizontal, 20)
+                .padding(.top, 8)
+                .padding(.bottom, 28)
+            }
+            .background(ToolrollTheme.paper.ignoresSafeArea())
+            .navigationTitle("Canvas")
+            .navigationBarTitleDisplayMode(.large)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+            .refreshable { await store.loadProjects(quiet: true) }
+            .navigationDestination(for: CanvasRoute.self) { route in
+                switch route {
+                case .project(let project):
+                    CanvasProjectView(store: store, project: project, openScreen: openScreen) { task in path.append(.task(task)) }
+                case .task(let id):
+                    TaskDetailView(appState: appState, taskId: id)
+                }
+            }
+            .navigationDestination(for: Route.self) { route in
+                switch route {
+                case .task(let id):
+                    TaskDetailView(appState: appState, taskId: id)
+                case .diff(let diff):
+                    DiffFileView(appState: appState, route: diff)
+                }
+            }
+            .task {
+                if appState.canvasSupport == .unknown { await appState.reconnect(quiet: true) }
+                if appState.canvasSupport == .yes { await store.loadProjects() }
+            }
+        }
+        .discardingLinks()
+    }
+
+    @ViewBuilder private var content: some View {
+        switch appState.canvasSupport {
+        case .macTooOld:
+            CanvasNotice(symbol: "arrow.down.circle", title: "Update Toolroll on your Mac",
+                         message: "The Canvas needs a newer Toolroll on your Mac. Update it there, then open the Canvas again.")
+        case .unknown:
+            CanvasNotice(symbol: "wifi.exclamationmark", title: "Can't reach your Mac",
+                         message: "The Canvas is read from your Mac. Connect to it, then try again.") {
+                Task {
+                    await appState.reconnect(quiet: false)
+                    if appState.canvasSupport == .yes { await store.loadProjects() }
+                }
+            }
+        case .yes:
+            projectList
+        }
+    }
+
+    @ViewBuilder private var projectList: some View {
+        let projects = store.projects
+        if let list = projects.value {
+            if let failure = projects.failure { CanvasInlineError(message: failure) { Task { await store.loadProjects() } } }
+            if list.isEmpty {
+                CanvasNotice(symbol: "square.grid.2x2", title: "No projects",
+                             message: "Projects you can see on your Mac appear here.")
+            } else {
+                let withCanvas = list.filter(\.hasCanvas)
+                let without = list.filter { !$0.hasCanvas }
+                if !withCanvas.isEmpty { projectGroup(withCanvas, title: "Projects") }
+                if !without.isEmpty { projectGroup(without, title: "No captures yet") }
+            }
+        } else if let failure = projects.failure {
+            CanvasNotice(symbol: "exclamationmark.triangle", title: "Couldn't load projects", message: failure) {
+                Task { await store.loadProjects() }
+            }
+        } else {
+            CanvasLoading(label: "Loading projects…")
+        }
+    }
+
+    private func projectGroup(_ projects: [CanvasProject], title: String) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title)
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(ToolrollTheme.muted)
+                .accessibilityAddTraits(.isHeader)
+            VStack(spacing: 0) {
+                ForEach(Array(projects.enumerated()), id: \.element.id) { index, project in
+                    if index > 0 { Divider().overlay(ToolrollTheme.hairline).padding(.leading, 52) }
+                    NavigationLink(value: CanvasRoute.project(project)) {
+                        HStack(spacing: 12) {
+                            Image(systemName: project.hasCanvas ? "square.grid.2x2" : "square.dashed")
+                                .font(.body)
+                                .foregroundStyle(project.hasCanvas ? ToolrollTheme.ink : ToolrollTheme.subtle)
+                                .frame(width: 24)
+                                .accessibilityHidden(true)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(project.name)
+                                    .font(.body.weight(.medium))
+                                    .foregroundStyle(ToolrollTheme.ink)
+                                    .lineLimit(1)
+                                Text(project.hasCanvas ? "Has captures" : "Nothing captured on the Mac yet")
+                                    .font(.footnote)
+                                    .foregroundStyle(ToolrollTheme.muted)
+                            }
+                            Spacer(minLength: 8)
+                            Image(systemName: "chevron.right")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(ToolrollTheme.subtle)
+                                .accessibilityHidden(true)
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 13)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityHint("Opens its screens")
+                }
+            }
+            .card()
+        }
+        .padding(.top, 4)
+    }
+}
+
+// MARK: - One project's screens
+
+struct CanvasProjectView: View {
+    let store: CanvasStore
+    let project: CanvasProject
+    var openScreen: String?
+    let openTask: (String) -> Void
+    @State private var viewing: CanvasViewing?
+    @State private var refreshed = 0
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        let listing = store.listing(project.id)
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 22) {
+                if let value = listing.value {
+                    if let failure = listing.failure { CanvasInlineError(message: failure) { Task { await store.loadProject(project.id) } } }
+                    if value.sections.allSatisfy({ $0.capturedCount == 0 }) {
+                        CanvasNotice(symbol: "camera.viewfinder", title: "No captures yet",
+                                     message: "Open the Canvas on your Mac to capture this project's screens. They show here after that.")
+                    }
+                    ForEach(value.sections) { section in
+                        sectionView(section)
+                    }
+                    if store.pinList(project.id).value?.more == true {
+                        Text("Some pins aren't shown here. Open the Canvas on your Mac to see them all.")
+                            .font(.footnote)
+                            .foregroundStyle(ToolrollTheme.muted)
+                    }
+                } else if let failure = listing.failure {
+                    CanvasNotice(symbol: "exclamationmark.triangle", title: "Couldn't load the Canvas", message: failure) {
+                        Task { await store.loadProject(project.id) }
+                    }
+                } else {
+                    CanvasLoading(label: "Loading screens…")
+                }
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 8)
+            .padding(.bottom, 28)
+        }
+        .background(ToolrollTheme.paper.ignoresSafeArea())
+        .navigationTitle(project.name)
+        .navigationBarTitleDisplayMode(.inline)
+        .refreshable {
+            await store.loadProject(project.id, quiet: true)
+            if store.listing(project.id).phase == .loaded { refreshed += 1 }
+        }
+        .sensoryFeedback(.success, trigger: refreshed)
+        .task {
+            await store.loadProject(project.id, quiet: store.listing(project.id).value != nil)
+            #if DEBUG
+            openDebugScreen()
+            #endif
+        }
+        .fullScreenCover(item: $viewing) { item in
+            CanvasScreenViewer(store: store, project: project, screen: item.screen, startVariant: item.variant, openFirstPin: item.openPin) { task in
+                viewing = nil
+                openTask(task)
+            }
+        }
+    }
+
+    private func sectionView(_ section: CanvasSection) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(section.title)
+                    .font(.title3.weight(.semibold))
+                    .foregroundStyle(ToolrollTheme.ink)
+                    .accessibilityAddTraits(.isHeader)
+                if section.stale == true { CanvasStaleBadge() }
+                Spacer(minLength: 0)
+            }
+            if let meta = meta(section) {
+                Text(meta)
+                    .font(.footnote)
+                    .foregroundStyle(ToolrollTheme.muted)
+            }
+            if section.stale == true {
+                Text("The code changed since these were captured. Recapture on your Mac to update them.")
+                    .font(.footnote)
+                    .foregroundStyle(ToolrollTheme.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            LazyVGrid(columns: columns(section.kind), alignment: .leading, spacing: 16) {
+                ForEach(section.screens) { screen in
+                    CanvasTile(store: store, project: project, screen: screen, wide: section.kind == .web) { variant in
+                        viewing = CanvasViewing(screen: screen, variant: variant)
+                    }
+                }
+            }
+        }
+    }
+
+    #if DEBUG
+    private func openDebugScreen() {
+        guard let openScreen, viewing == nil else { return }
+        let parts = openScreen.split(separator: "@").map(String.init)
+        guard let id = parts.first, let screen = store.listing(project.id).value?.screen(id) else { return }
+        let variant = parts.contains("dark") ? screen.variant(.dark) : screen.preferred(dark: colorScheme == .dark)
+        if let variant { viewing = CanvasViewing(screen: screen, variant: variant, openPin: parts.contains("pin")) }
+    }
+    #endif
+
+    private func columns(_ kind: CanvasSectionKind) -> [GridItem] {
+        kind == .web
+            ? [GridItem(.adaptive(minimum: 150, maximum: 320), spacing: 12, alignment: .top)]
+            : [GridItem(.adaptive(minimum: 96, maximum: 180), spacing: 12, alignment: .top)]
+    }
+
+    private func meta(_ section: CanvasSection) -> String? {
+        let parts = [section.device, CanvasWords.captured(section.capturedAt), CanvasWords.shortCommit(section.commit)].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+}
+
+/// The screen and variant the viewer opens on.
+struct CanvasViewing: Identifiable {
+    let screen: CanvasScreen
+    let variant: CanvasScreenVariant
+    var openPin = false
+    var id: String { "\(screen.id)#\(variant.key)" }
+}
+
+/// One screen in the grid: its thumbnail (the variant matching this phone's appearance), title, pin count and staleness.
+struct CanvasTile: View {
+    let store: CanvasStore
+    let project: CanvasProject
+    let screen: CanvasScreen
+    let wide: Bool
+    let open: (CanvasScreenVariant) -> Void
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        let variant = screen.preferred(dark: colorScheme == .dark)
+        VStack(alignment: .leading, spacing: 6) {
+            if let variant {
+                Button { open(variant) } label: {
+                    CanvasThumb(store: store, project: project.id, screen: screen.id, variant: variant, fallbackAspect: wide ? 1.6 : 0.46)
+                        .overlay(alignment: .topTrailing) {
+                            if screen.pins > 0 { CanvasPinCount(count: screen.pins).padding(6) }
+                        }
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(accessibilityText)
+                .accessibilityHint("Opens it full size")
+            } else {
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(ToolrollTheme.controlLine, style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                    .aspectRatio(wide ? 1.6 : 0.46, contentMode: .fit)
+                    .overlay {
+                        Text("Not captured yet")
+                            .font(.caption)
+                            .foregroundStyle(ToolrollTheme.subtle)
+                            .multilineTextAlignment(.center)
+                            .padding(6)
+                    }
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("\(screen.title), not captured yet")
+            }
+            Text(screen.title)
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(ToolrollTheme.ink)
+                .lineLimit(2)
+                .accessibilityHidden(true)
+            if screen.stale == true, variant != nil {
+                CanvasStaleBadge()
+                    .accessibilityHidden(true)
+            }
+        }
+    }
+
+    private var accessibilityText: String {
+        var parts = [screen.title]
+        if screen.pins > 0 { parts.append(screen.pins == 1 ? "1 pin" : "\(screen.pins) pins") }
+        if screen.stale == true { parts.append("out of date") }
+        return parts.joined(separator: ", ")
+    }
+}
+
+/// A capture's thumbnail, loaded once (memory, disk, then the Mac).
+struct CanvasThumb: View {
+    let store: CanvasStore
+    let project: String
+    let screen: String
+    let variant: CanvasScreenVariant
+    let fallbackAspect: Double
+    @State private var image: UIImage?
+    @State private var failed = false
+
+    var body: some View {
+        let shown = image ?? store.cachedImage(key: variant.key, kind: .thumb)
+        ZStack {
+            ToolrollTheme.raised
+            if let shown {
+                Image(uiImage: shown)
+                    .resizable()
+                    .scaledToFit()
+                    .accessibilityHidden(true)
+            } else if failed {
+                Image(systemName: "photo")
+                    .foregroundStyle(ToolrollTheme.subtle)
+                    .accessibilityHidden(true)
+            } else {
+                ProgressView().controlSize(.small)
+            }
+        }
+        .aspectRatio(variant.aspect ?? fallbackAspect, contentMode: .fit)
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(ToolrollTheme.border, lineWidth: 1))
+        .task(id: variant.key) {
+            guard image == nil, store.cachedImage(key: variant.key, kind: .thumb) == nil else { return }
+            do {
+                image = try await store.thumbnail(project: project, screen: screen, variant: variant)
+                failed = false
+            } catch {
+                failed = !(error is CancellationError)
+            }
+        }
+    }
+}
+
+// MARK: - Small parts
+
+struct CanvasStaleBadge: View {
+    var body: some View {
+        Text("Out of date")
+            .font(.caption2.weight(.semibold))
+            .foregroundStyle(ToolrollTheme.muted)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3)
+            .overlay(Capsule().strokeBorder(ToolrollTheme.controlLine, lineWidth: 1))
+            .accessibilityLabel("Out of date: the code changed since this capture")
+    }
+}
+
+struct CanvasPinCount: View {
+    let count: Int
+
+    var body: some View {
+        HStack(spacing: 3) {
+            Image(systemName: "mappin")
+                .font(.system(size: 9, weight: .bold))
+            Text("\(count)")
+                .font(.caption2.weight(.bold))
+                .monospacedDigit()
+        }
+        .foregroundStyle(ToolrollTheme.onInk)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 3)
+        .background(ToolrollTheme.ink, in: Capsule())
+        .accessibilityHidden(true)
+    }
+}
+
+struct CanvasLoading: View {
+    let label: String
+
+    var body: some View {
+        HStack(spacing: 10) {
+            ProgressView()
+            Text(label)
+                .font(.subheadline)
+                .foregroundStyle(ToolrollTheme.muted)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 40)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+struct CanvasNotice: View {
+    let symbol: String
+    let title: String
+    let message: String
+    var retry: (() -> Void)?
+
+    init(symbol: String, title: String, message: String, retry: (() -> Void)? = nil) {
+        self.symbol = symbol
+        self.title = title
+        self.message = message
+        self.retry = retry
+    }
+
+    var body: some View {
+        VStack(spacing: 10) {
+            Image(systemName: symbol)
+                .font(.title2)
+                .foregroundStyle(ToolrollTheme.muted)
+                .accessibilityHidden(true)
+            Text(title)
+                .font(.headline)
+                .foregroundStyle(ToolrollTheme.ink)
+                .multilineTextAlignment(.center)
+            Text(message)
+                .font(.subheadline)
+                .foregroundStyle(ToolrollTheme.muted)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+            if let retry {
+                Button("Try again", action: retry)
+                    .buttonStyle(OutlineButtonStyle())
+                    .padding(.top, 4)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 28)
+        .padding(.horizontal, 20)
+        .card()
+    }
+}
+
+struct CanvasInlineError: View {
+    let message: String
+    let retry: () -> Void
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.triangle")
+                .font(.footnote)
+                .foregroundStyle(ToolrollTheme.danger)
+                .accessibilityHidden(true)
+            Text(message)
+                .font(.footnote)
+                .foregroundStyle(ToolrollTheme.ink)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button("Retry", action: retry)
+                .font(.footnote.weight(.semibold))
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .card(radius: 10)
+    }
+}
