@@ -26,11 +26,13 @@ describe("the workspace document", () => {
     const page = htmlString(browserWorkspaceDocument(document, { sensitive: false, view: { kind: "work" } } as unknown as BrowserWorkspace, "n0nce", "",
       html``, { markup: reactMarkup('<div class="so-workspace">drawn</div>'), env }));
     expect(page).toContain(`<div id="standing-orders-workspace" data-live-reader="stream" data-render="${JSON.stringify(env).replace(/"/g, "&quot;")}"><div class="so-workspace">drawn</div></div>`);
-    // The native page stays whole, inside one <noscript> that hides the drawn page where script doesn't run; its own
-    // <noscript> parts become spans, so nothing of it escapes the outer one where script does.
-    const native = /<noscript>([\s\S]*)<\/noscript>/.exec(page)![1]!;
-    expect(native).toBe('<style nonce="n0nce">#standing-orders-workspace{display:none}body:has(.so-workspace){overflow:visible}</style><main>old $& layout<span class="so-noscript"><p>Show</p></span></main>');
-    expect(page.match(/<noscript>/g)).toHaveLength(1);
+    // The native page stays whole, inside one <noscript> (the stylesheet hides the drawn page where script doesn't run);
+    // its own <noscript> parts become spans, so nothing of it escapes the outer one where script does.
+    const native = /<noscript data-so-native>([\s\S]*)<\/noscript>/.exec(page)![1]!;
+    expect(native).toBe('<main>old $& layout<span class="so-noscript"><p>Show</p></span></main>');
+    expect(page.match(/<noscript\b/g)).toHaveLength(1);
+    // The nonce is only ever the attribute of the shell's own scripts: never text inside the no-script page.
+    expect(page.split("n0nce").length - 1).toBe(page.match(/<script\b[^>]*\bnonce="n0nce"/g)!.length);
     // Its scripts never take the line from what the first paint waits on: the page's one inline script, after the
     // stylesheets (an inline script waits for them), asks for them with its own nonce; every script is the shell's own.
     expect(page).not.toMatch(/<link rel="modulepreload"|<script type="module"/);

@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { brotliDecompressSync, gunzipSync } from 'node:zlib';
 import { type BrowserWorkspace } from './browser-workspace.js';
-import { html, jsonScript, replaceMarkup, scriptElement, styleElement, type Html } from './html.js';
+import { html, jsonScript, replaceMarkup, scriptElement, type Html } from './html.js';
 import { acceptedEncodings, identityAccepted } from './style-asset.js';
 import { LAZY_PARTS, lazyPartsOf, type LazyPart } from './browser-lazy-parts.js';
 
@@ -313,10 +313,6 @@ export function serveBrowserAsset(request: IncomingMessage, response: ServerResp
   return true;
 }
 
-/** Without script, the native document shows and the drawn page doesn't; the shell's rule that lets only the drawn
- * page scroll (workspace.css) lets go too. */
-const NO_SCRIPT_STYLE = "#standing-orders-workspace{display:none}body:has(.so-workspace){overflow:visible}";
-
 /** The workspace document. With `drawn` (workspace-ssr.ts), its body leads with the server's render of the workspace,
  * which the bundle hydrates: the page paints before any script arrives (and stays usable if the bundle never does), and
  * the complete native document follows inside a <noscript> for a browser without script. Without it, the native
@@ -354,12 +350,12 @@ export function browserWorkspaceDocument(document: Html, workspace: BrowserWorks
   if (drawn !== null) {
     // The server's render is the page, as React's own first render would draw it; `data-render` is the env it was drawn
     // with, which the hydrating render reads (browser/render-env.ts). The native document stays whole for a browser
-    // without script: inside one <noscript> (raw text, never parsed, wherever script runs), which hides the drawn page
-    // there. The native page's own <noscript> parts are what that browser shows anyway, so they become plain spans
+    // without script: inside one <noscript> (raw text, never parsed, wherever script runs); the stylesheet hides the drawn
+    // page there (workspace.css, html:not(.k-js)). The native page's own <noscript> parts are what that browser shows anyway, so they become plain spans
     // (a nested one would end the outer early).
     out = replaceMarkup(out, /<noscript>(?<=<body>[\s\S]*<noscript>)/g, () => html`<span class="so-noscript">`);
     out = replaceMarkup(out, /<\/noscript>(?<=<body>[\s\S]*<\/noscript>)/g, () => html`</span>`);
-    out = replaceMarkup(out, /<body>/, () => html`<body><div id="standing-orders-workspace" data-live-reader="stream" data-render="${JSON.stringify(drawn.env)}">${drawn.markup}</div><noscript>${styleElement(NO_SCRIPT_STYLE, { nonce })}`);
+    out = replaceMarkup(out, /<body>/, () => html`<body><div id="standing-orders-workspace" data-live-reader="stream" data-render="${JSON.stringify(drawn.env)}">${drawn.markup}</div><noscript data-so-native>`);
     return replaceMarkup(out, /<\/body>/, () => html`</noscript>${scripts}</body>`);
   }
   out = replaceMarkup(out, /<body>/, () => html`<body><div id="standing-orders-workspace" data-live-reader="stream">`);

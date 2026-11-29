@@ -66,6 +66,22 @@ describe("arc 4 — the chrome layer, sensitivity, and motion contracts", () => 
     rmSync(dir, { recursive: true, force: true });
   });
 
+  test("a page's nonce is only ever an attribute of its own script tags, never text a page could read back", async () => {
+    const cookie = await login();
+    // A page the server drew, a password page, and a page the server drew with no-script fallback text in it.
+    for (const path of ["/settings/general", "/settings/alerts", "/settings/retention"]) {
+      const answer = await fetch(url(path), { headers: { cookie } });
+      const nonce = /script-src 'nonce-([^']+)'/.exec(answer.headers.get("content-security-policy") ?? "")?.[1];
+      expect(nonce, path).toBeDefined();
+      const body = await answer.text();
+      expect(body, path).toContain("data-render=");
+      const quoted = nonce!.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const asAttribute = body.match(new RegExp(`<script\\b[^>]*\\bnonce="${quoted}"`, "g"))?.length ?? 0;
+      expect(asAttribute, path).toBeGreaterThan(0);
+      expect(body.split(nonce!).length - 1, path).toBe(asAttribute);
+    }
+  });
+
   test("a password on screen strips the chrome additions but keeps the page's own behavior", async () => {
     const cookie = await login();
     // /fleet is Settings → Computers now (settings plan F2): a plain 302; register and retire are their own change

@@ -4,7 +4,7 @@
  * the document as it was before the server drew anything: the native page in the workspace's mount, beside its data
  * and scripts. A document the server did not draw comes back as it is.
  */
-const DRAWN = /<div id="standing-orders-workspace" data-live-reader="stream" data-render="[^"]*">[\s\S]*?<noscript><style[^>]*>#standing-orders-workspace\{display:none\}[^<]*<\/style>/;
+const DRAWN = /<div id="standing-orders-workspace" data-live-reader="stream" data-render="[^"]*">[\s\S]*?<noscript data-so-native>/;
 
 export function nativePage(html: string): string {
   if (!DRAWN.test(html)) return html;
