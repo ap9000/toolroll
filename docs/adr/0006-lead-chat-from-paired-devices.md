@@ -90,7 +90,8 @@ the Mac.
     - *Into the turn.* The queue runtime gives the turn its images (photos, then PDF pages, at most 4) and puts its
       files' contents in DATA, framed as untrusted file contents (text files' first 32 KB; for a PDF, how many pages are
       shown and that they are an unverified preview rendered on the iPhone), never in the operator's words. Later turns
-      see a one-line note per attachment. A console message that had to wait in the queue now keeps its images the same
+      see only counts in the operator's words (`[attached: 2 images, 1 file]`): a filename is text anyone can shape,
+      so names and contents reach the lead only inside the DATA framing. A console message that had to wait in the queue now keeps its images the same
       way (`origin = 'console'`): the queue used to drop them.
     - *Reading back.* `chat.read` lists each message's attachments and the lead's result images. `chat.attachment.read`
       returns one in pieces only through its row: this account's, attached in a live thread it may see now, or this very

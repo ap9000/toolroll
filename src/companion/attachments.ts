@@ -679,7 +679,8 @@ export function turnAttachments(store: Pick<Store, "handle">, files: AttachmentF
     if (images.length >= LEAD_MAX_IMAGES_PER_MESSAGE) { if (row.kind === "image") entries.push({ name: row.filename, type: row.mime, note: "not shown: a message gives the lead at most 4 images" }); continue; }
     const bytes = files?.readBlob(row.sha256, row.bytes) ?? null;
     if (bytes === null) { entries.push({ name: row.filename, type: row.mime, unavailable: true }); continue; }
-    images.push({ mediaType: row.mime as LeadImageMediaType, dataBase64: bytes.toString("base64"), filename: row.filename });
+    // No filename: names reach the lead only inside the DATA framing.
+    images.push({ mediaType: row.mime as LeadImageMediaType, dataBase64: bytes.toString("base64") });
     if (row.kind === "page" && row.source !== null) pagesShown.set(row.source, (pagesShown.get(row.source) ?? 0) + 1);
   }
   for (const row of rows.filter(one => one.kind === "file")) {
@@ -700,13 +701,17 @@ export function turnAttachments(store: Pick<Store, "handle">, files: AttachmentF
   return { images, data };
 }
 
-/** A short line for each earlier operator message that had attachments (history strips images): `[attached: …]`. */
+/** A short line for each earlier operator message that had attachments (history strips images): `[attached: 2 images,
+ * 1 file]`. Counts and kinds from the server's own rows only — never a filename or a byte of the file: these lines
+ * ride in the operator's words, and a name is text anyone can shape. Names and contents reach the lead only inside
+ * the DATA framing (turnAttachments). */
 export function attachmentNotes(store: Pick<Store, "handle">, messages: readonly number[]): Map<number, string> {
   const out = new Map<number, string>();
   for (const [message, rows] of attachmentsOfMessages(store, messages)) {
-    const shown = rows.filter(one => one.kind !== "page");
-    if (shown.length === 0) continue;
-    out.set(message, `[attached: ${shown.map(one => `${one.kind === "image" ? "image" : "file"} ${JSON.stringify(one.filename)}`).join(", ")}]`);
+    const images = rows.filter(one => one.kind === "image").length, filesHere = rows.filter(one => one.kind === "file").length;
+    if (images + filesHere === 0) continue;
+    const parts = [...(images === 0 ? [] : [`${images} image${images === 1 ? "" : "s"}`]), ...(filesHere === 0 ? [] : [`${filesHere} file${filesHere === 1 ? "" : "s"}`])];
+    out.set(message, `[attached: ${parts.join(", ")}]`);
   }
   return out;
 }
