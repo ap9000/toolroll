@@ -70,7 +70,7 @@ export function createPersonalQueueRuntime(options: PersonalQueueRuntimeOptions)
   let files: AttachmentFiles | null = null;
   const attachmentFiles = (): AttachmentFiles | null => {
     if (options.attachmentsRoot == null) return null;
-    try { files ??= new AttachmentFiles(options.attachmentsRoot); } catch { return null; }
+    try { files ??= new AttachmentFiles(options.attachmentsRoot, line => console.error(line)); } catch { return null; }
     return files;
   };
   const queue = new PersonalQueue(store, attachmentFiles);

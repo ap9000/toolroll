@@ -5,7 +5,7 @@
  */
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { addApprover, approve, propose } from "../scope.js";
@@ -14,7 +14,8 @@ import { fileTaskProposal } from "../proposal.js";
 import { PersonalQueue } from "../lead-queue.js";
 import { ATTACHMENTS_ONLY_MESSAGE, createPersonalQueueRuntime } from "../lead-queue-runtime.js";
 import { verifyApproverStanding } from "../principal.js";
-import { subscriptionCredentialKey } from "../converse.js";
+import { LEAD_TOOL_RESULT_CAP_BYTES, subscriptionCredentialKey } from "../converse.js";
+import { executeLeadTool, toolResultBytes } from "../lead-tools.js";
 import { retireRestoredAuthority } from "../restore-retirement.js";
 import type { ChatEnablement, LiveTurn } from "../server/render-chat.js";
 import { createCompanionChat, CompanionChatError } from "./chat.js";
@@ -750,5 +751,115 @@ describe("review round 1: reading on in an attached file", () => {
     expect(results).toContain("Renew the session cookie before expiry");
     expect(results).toContain("No attached file by that name in this conversation");
     expect(results).not.toContain("secretless notes");
+  });
+});
+
+// ---- review round 2 (Codex, 2c2f5d5a) ----------------------------------------------------------------------------------
+
+describe("review round 2", () => {
+  const fixture = (name: string) => readFileSync(join(process.cwd(), "test", "fixtures", "chat-attachments", name));
+  const key = "aws_secret_access_key = wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY";
+
+  test("R1: an indirect or name-escaped /Filter is resolved or refused, never read as no filter; a font's text is read only with its own ToUnicode", async () => {
+    const { deflateSync } = await import("node:zlib");
+    const packed = deflateSync(Buffer.from(`BT /F1 12 Tf (${key}) Tj ET`));
+    const file = (dict: string, extra = "") => Buffer.concat([Buffer.from(`%PDF-1.4\n${extra}1 0 obj << ${dict} /Length ${packed.length} >>\nstream\n`, "latin1"), packed,
+      Buffer.from("\nendstream\nendobj\ntrailer << /Root 1 0 R >>\n%%EOF\n", "latin1")]);
+    // Indirect /Filter: resolved when it is a plain name (then the key is found), refused when it can't be read.
+    expect(pdfProblem(file("/Filter 2 0 R", "2 0 obj /FlateDecode endobj\n"))).toMatch(/password or key/);
+    expect(pdfProblem(file("/Filter 9 0 R"))).not.toBeNull();
+    // A name-escaped key is the same key.
+    expect(pdfProblem(file("/F#69lter /FlateDecode"))).toMatch(/password or key/);
+    // An escaped but legitimate filter name is read, and a clean file passes.
+    const clean = deflateSync(Buffer.from("BT /F1 12 Tf (Quarterly plan) Tj ET"));
+    expect(pdfProblem(Buffer.concat([Buffer.from(`%PDF-1.4\n1 0 obj << /Filter /Fl#61teDecode /Length ${clean.length} >>\nstream\n`, "latin1"), clean,
+      Buffer.from("\nendstream\nendobj\n%%EOF\n", "latin1")]))).toBeNull();
+    // Another font's ToUnicode map (a -> x) must not rewrite text drawn in a font without one.
+    const hex = Buffer.from(key).toString("hex");
+    const cmap = "/CIDInit /ProcSet findresource begin 12 dict begin begincmap 1 begincodespacerange <00> <FF> endcodespacerange 1 beginbfchar <61> <0078> endbfchar endcmap end end";
+    const crossFont = `%PDF-1.4
+1 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj
+2 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Courier /ToUnicode 3 0 R >> endobj
+3 0 obj << /Length ${cmap.length} >>
+stream
+${cmap}
+endstream
+endobj
+4 0 obj << /Font << /F1 1 0 R /F2 2 0 R >> >> endobj
+5 0 obj << /Length 999 >>
+stream
+BT /F1 12 Tf <${hex}> Tj ET
+endstream
+endobj
+%%EOF
+`;
+    expect(pdfProblem(Buffer.from(crossFont, "latin1"))).toMatch(/password or key/);
+    // A font with a ToUnicode map that doesn't cover a code it draws can't be read: refused.
+    const partial = crossFont.replace("BT /F1 12 Tf", "BT /F2 12 Tf");
+    expect(pdfProblem(Buffer.from(partial, "latin1"))).not.toBeNull();
+    // Real files still pass: macOS Quartz and CUPS output.
+    expect(pdfProblem(fixture("quartz-text.pdf"))).toBeNull();
+    expect(pdfProblem(fixture("cups-text.pdf"))).toBeNull();
+    expect(pdfProblem(fixture("quartz-key-with-ligature.pdf"))).toMatch(/password or key/);
+  });
+
+  test("R2: a file that can't be deleted stays counted and queued; the next sweep frees it", () => {
+    const h = harness();
+    const phone = pairPhone("dev-a");
+    const big = jpeg([], 7, 300_000);
+    const done = upload(h, phone, big, { key: 1 });
+    const uploadId = String(store.handle.prepare("SELECT upload_id FROM companion_upload WHERE attachment = ?").get(done.id)!["upload_id"]);
+    h.att.uploadCancel(phone, { uploadId });
+    let failing = true;
+    class Stubborn extends AttachmentFiles {
+      override unlinkFile(path: string): boolean { if (failing) return false; return super.unlinkFile(path); }
+    }
+    const files = new Stubborn(join(dir, "chat-attachments"));
+    const used = () => Number(store.handle.prepare("SELECT COALESCE(SUM(bytes), 0) AS n FROM chat_attachment WHERE account = 'alex'").get()!["n"]);
+    sweepChatAttachments(store, files, clock(), () => true);
+    expect(used()).toBeGreaterThanOrEqual(big.length);
+    expect(files.readBlob(done.sha256, done.bytes)).not.toBeNull();
+    failing = false;
+    sweepChatAttachments(store, files, clock(), () => true);
+    expect(used()).toBe(0);
+    expect(files.readBlob(done.sha256, done.bytes)).toBeNull();
+  });
+
+  test("R3: get_attachment pieces fit the cap as embedded, for newline- and quote-heavy text", () => {
+    for (const body of ["\n".repeat(200_000), "\"".repeat(200_000), "\\".repeat(200_000)]) {
+      const h = harness();
+      const phone = pairPhone(`dev-${body.charCodeAt(0)}`);
+      const file = upload(h, phone, Buffer.from(body), { key: body.charCodeAt(0), kind: "file", mime: "text/plain", filename: "heavy.txt" });
+      const sent = send(h, phone, "read it", 100 + body.charCodeAt(0), [file.id]);
+      const who = verifyApproverStanding(store, "alex", store.accountOf("alex")!.generation, admitted);
+      if (!who.ok) throw new Error("standing");
+      const thread = store.liveLeadThreadFor("alex")!;
+      const result = executeLeadTool({ store, who: who.who, now: clock(), draft: () => null, step: 1, readDecisions: new Map(), thread: thread.id,
+        attachments: new AttachmentFiles(join(dir, "chat-attachments")) }, "get_attachment", { file: `${sent.message}.1`, offset: 40_000 });
+      expect(result.ok).toBe(true);
+      if (!result.ok) continue;
+      expect(toolResultBytes(JSON.stringify(result.body))).toBeLessThanOrEqual(LEAD_TOOL_RESULT_CAP_BYTES);
+      expect((result.body as { text: string }).text.length).toBeGreaterThan(0);
+      expect((result.body as { nextOffset: number | null }).nextOffset).not.toBeNull();
+    }
+  });
+
+  test("R5: a sweep cursor that is a link, a FIFO or oversized is ignored (the walk starts over), never followed or waited on", async () => {
+    const { execFileSync } = await import("node:child_process");
+    const root = join(dir, "chat-attachments");
+    const files = new AttachmentFiles(root);
+    const cursor = join(root, "sweep-cursor");
+    const big = join(dir, "big.txt");
+    writeFileSync(big, "a".repeat(64) + "x".repeat(5_000_000));
+    symlinkSync(big, cursor);
+    expect(files.sweepCursor()).toBe("");
+    rmSync(cursor);
+    execFileSync("/usr/bin/mkfifo", [cursor]);
+    expect(files.sweepCursor()).toBe("");
+    rmSync(cursor);
+    writeFileSync(cursor, "f".repeat(64) + "\n".repeat(1_000));
+    expect(files.sweepCursor()).toBe("");
+    writeFileSync(cursor, "e".repeat(64));
+    expect(files.sweepCursor()).toBe("e".repeat(64));
   });
 });

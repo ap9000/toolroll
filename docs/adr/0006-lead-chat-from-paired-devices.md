@@ -80,9 +80,11 @@ the Mac.
       PNG text chunks anywhere in the file — every scan is walked to the end of the image, and nothing may follow it
       (the phone re-encodes and strips them; the Mac refuses any that remain); text, Markdown, JSON and logs (≤ 1 MiB)
       must be UTF-8 with no NUL and no secret; PDFs (≤ 10 MiB) must not be encrypted, every non-image stream must decode
-      within the limits through filters the Mac reads (Flate, ASCIIHex, ASCII85; anything else, or a stream past the
-      limit, refuses the file), CID fonts need a ToUnicode map, and the decoded text — literal and hex strings, UTF-16,
-      ToUnicode codes, pieces joined across kerning and ligature spans — must hold no secret. That scan is a safeguard,
+      within the limits through filters the Mac reads (Flate, ASCIIHex, ASCII85; names read with their #xx escapes; an
+      indirect /Filter only when it points at plain names; anything else, a predictor on a text stream, or a stream past
+      the limit, refuses the file), text is read with the font it is drawn in — only through that font's own ToUnicode
+      map, every code mapped, CID fonts with a map — and the decoded text (literal and hex strings, UTF-16, pieces joined
+      across kerning and ligature spans) must hold no secret. That scan is a safeguard,
       not a proof: it can't read text drawn as pixels. A refused file is deleted with its upload.
     - *Then the send names them.* `chat.send` takes `attachments: [id…]`. The request hash includes the ids in order, so
       the receipt is looked up **before** their readiness: a replay after the first send consumed them is still the same
@@ -106,7 +108,8 @@ the Mac.
     - *Storage and retention.* Bytes live at `<dataDir>/chat-attachments/blobs/<aa>/<sha256>` (0600 files, 0700
       folders, no links followed, hashed before use). Unsent uploads go after 24 hours or when their device stops
       standing; a message that never ran keeps no attachments; attached ones go 30 days after their thread closed.
-      Retired rows are a durable deletion queue and count against the quotas until their bytes are freed; files no row
+      Retired rows are a durable deletion queue and count against the quotas until their bytes are freed (a row goes only
+      once its file is deleted or already gone; any other failure keeps it for the next pass, and is logged); files no row
       names are found by a walk that carries on where the last one stopped. A console message's queued images count
       against the account's space too. A restore retires every unsent attachment and wipes the uploads (ADR 0001).
 

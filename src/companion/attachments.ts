@@ -187,14 +187,33 @@ export function textProblem(bytes: Buffer): string | null {
   return scanForSecrets(text).length > 0 ? SECRET_WORDS : null;
 }
 
-/** A PDF's text, decoded for checking and for the lead: `strings` is what its pages say (literal strings with their
- * escapes, hex strings, UTF-16 and ToUnicode-mapped codes; pieces of one text block or TJ array joined), `checked` is
- * everything the secret scan reads. Fails closed: a stream past the extraction limits, a stream that won't decode, a
- * filter it can't read, or CID fonts with no ToUnicode map (their text can't be read) refuse the file. */
+/** A PDF's text, decoded for checking and for the lead: `strings` is what its pages say, `checked` is everything the
+ * secret scan reads. The policy is narrow and fails closed — anything it can't read for certain refuses the file:
+ *  - names are read with their #xx escapes decoded (`/F#69lter` is /Filter);
+ *  - a stream's /Filter (or /DecodeParms) given indirectly is read only when it points at a plain name or array of names
+ *    (or a plain dictionary); a declaration it can't read, a filter other than Flate, ASCIIHex or ASCII85, a predictor
+ *    on a stream that may hold text, a stream past the extraction limits or one that won't decode refuses the file;
+ *    images and cross-reference streams hold no text and are skipped;
+ *  - objects inside object streams are read too (fonts often live there);
+ *  - text is read with the font it is drawn in (Tf): a font with a ToUnicode map is read only through its own map, and
+ *    a code that map doesn't cover refuses the file; a CID font with no map, a font name bound to fonts that read
+ *    differently, or a map that can't be found refuses it; a simple font's bytes are read as they are. Another font's
+ *    map never changes a run's text;
+ *  - literal strings (escapes, octal), hex strings and UTF-16 are decoded, and pieces are joined across TJ arrays,
+ *    text blocks and ActualText ligature spans before scanning. */
 export type PdfText = { ok: true; strings: string; checked: string[] } | { ok: false; problem: string };
 
 const PDF_UNCHECKABLE = "That PDF can't be checked here. Send it as a text file, or a smaller, unprotected PDF.";
 const PDF_IMAGE_FILTERS = new Set(["DCTDecode", "DCT", "JPXDecode", "JBIG2Decode", "CCITTFaxDecode", "CCF"]);
+const PDF_NAME = /\/[^\s/<>[\]()%{}]*/g;
+
+class PdfRefused extends Error {}
+const refusePdf = (): never => { throw new PdfRefused(); };
+
+/** A name with its #xx escapes decoded (PDF 1.2+). */
+const decodeName = (name: string): string => name.replace(/#([0-9A-Fa-f]{2})/g, (_whole, hex: string) => String.fromCharCode(parseInt(hex, 16)));
+/** Every name in a piece of PDF syntax, decoded. */
+const decodeNames = (text: string): string => text.replace(PDF_NAME, decodeName);
 
 function ascii85(data: Buffer): Buffer | null {
   const text = data.toString("latin1").replace(/\s+/g, "");
@@ -226,19 +245,37 @@ function ascii85(data: Buffer): Buffer | null {
 
 const hexBytes = (hex: string): Buffer => { const clean = hex.replace(/[^0-9a-fA-F]/g, ""); return Buffer.from(clean.length % 2 === 0 ? clean : `${clean}0`, "hex"); };
 
-/** A PDF string's bytes as text: UTF-16BE with its byte-order mark, else one character per byte. */
+/** A text string's bytes (outside a font: ActualText, metadata): UTF-16BE with its byte-order mark, else one per byte. */
 const pdfStringText = (bytes: Buffer): string => bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff
   ? Buffer.from(bytes.subarray(2)).swap16().toString("utf16le") : bytes.toString("latin1");
 
-/** Every string in a content body, in order, with the group it belongs to (one text block or array) and whether it is a
- * marked span's ActualText (the words a ligature or glyph run stands for) or hidden by one (the glyphs it replaces). */
-function pdfStrings(body: string): { bytes: Buffer; hex: string | null; group: number; actual: boolean; hidden: boolean }[] {
-  const out: { bytes: Buffer; hex: string | null; group: number; actual: boolean; hidden: boolean }[] = [];
-  let group = 0, depth = 0, actualNext = false, inActual = false;
+type PdfPiece = { bytes: Buffer; group: number; actual: boolean; hidden: boolean; font: string | null; shown: boolean };
+
+/** Every string in a body, in order, with its group (one text block or array), the font selected for it (Tf), whether it
+ * is drawn (inside a text object) and whether it is a span's ActualText or hidden by one. */
+function pdfStrings(body: string): PdfPiece[] {
+  const out: PdfPiece[] = [];
+  let group = 0, depth = 0, actualNext = false, inActual = false, inText = false;
+  let font: string | null = null, lastName: string | null = null;
+  const push = (bytes: Buffer): void => {
+    out.push({ bytes, group, actual: actualNext, hidden: inActual && !actualNext, font, shown: inText && !actualNext });
+    if (actualNext) { inActual = true; actualNext = false; }
+  };
+  const operator = (at: number, word: string): boolean => body.startsWith(word, at) && !/[A-Za-z0-9*'"]/.test(body[at - 1] ?? " ") && !/[A-Za-z0-9*]/.test(body[at + word.length] ?? " ");
   for (let at = 0; at < body.length; at++) {
     const char = body[at]!;
-    if (char === "/" && body.startsWith("/ActualText", at)) { actualNext = true; at += 10; continue; }
-    if (char === "E" && body.startsWith("EMC", at) && !/[A-Za-z]/.test(body[at + 3] ?? " ")) { inActual = false; at += 2; continue; }
+    if (char === "/") {
+      PDF_NAME.lastIndex = at;
+      const name = decodeName(PDF_NAME.exec(body)?.[0] ?? "/");
+      if (name === "/ActualText") actualNext = true;
+      lastName = name;
+      at += Math.max(0, (PDF_NAME.lastIndex || at + 1) - at - 1);
+      continue;
+    }
+    if (operator(at, "EMC")) { inActual = false; at += 2; continue; }
+    if (operator(at, "BT")) { inText = true; at += 1; continue; }
+    if (operator(at, "ET")) { inText = false; group++; at += 1; continue; }
+    if (operator(at, "Tf")) { font = lastName; at += 1; continue; }
     if (char === "(") {
       const bytes: number[] = [];
       let nest = 1;
@@ -259,128 +296,199 @@ function pdfStrings(body: string): { bytes: Buffer; hex: string | null; group: n
         bytes.push(c.charCodeAt(0) & 255);
         at++;
       }
-      out.push({ bytes: Buffer.from(bytes), hex: null, group, actual: actualNext, hidden: inActual && !actualNext });
-      if (actualNext) { inActual = true; actualNext = false; }
+      push(Buffer.from(bytes));
       continue;
     }
     if (char === "<" && body[at + 1] !== "<") {
       const close = body.indexOf(">", at);
       if (close < 0) break;
       const hex = body.slice(at + 1, close);
-      if (/^[0-9a-fA-F\s]*$/.test(hex)) {
-        out.push({ bytes: hexBytes(hex), hex: hex.replace(/\s+/g, "").toUpperCase(), group, actual: actualNext, hidden: inActual && !actualNext });
-        if (actualNext) { inActual = true; actualNext = false; }
-      }
+      if (/^[0-9a-fA-F\s]*$/.test(hex)) push(hexBytes(hex));
       at = close;
       continue;
     }
     if (char === "<" && body[at + 1] === "<") { at++; continue; }
     if (char === "[") { depth++; continue; }
     if (char === "]") { depth = Math.max(0, depth - 1); if (depth === 0) group++; continue; }
-    // A text block ends: pieces of one block or one array are read together (a key split across Tj pieces is still seen).
-    if (depth === 0 && char === "E" && body[at + 1] === "T" && /\s|$/.test(body[at + 2] ?? "")) group++;
   }
   return out;
 }
 
-/** Every ToUnicode map in the file, merged: code (hex) to text. */
-function toUnicodeMap(bodies: readonly string[]): Map<string, string> {
+/** One ToUnicode CMap: code (hex, upper case) to text, and the code widths (in hex digits) it uses. */
+type CMap = { map: Map<string, string>; widths: number[] };
+
+function parseToUnicode(body: string): CMap | null {
+  if (!body.includes("begincmap")) return null;
   const map = new Map<string, string>();
   const unicode = (hex: string): string => Buffer.from(hexBytes(hex)).swap16().toString("utf16le");
-  for (const body of bodies) {
-    if (!body.includes("begincmap")) continue;
-    for (const block of body.matchAll(/beginbfchar([\s\S]*?)endbfchar/g)) {
-      for (const pair of block[1]!.matchAll(/<([0-9a-fA-F]+)>\s*<([0-9a-fA-F]*)>/g)) map.set(pair[1]!.toUpperCase(), unicode(pair[2]!));
-    }
-    for (const block of body.matchAll(/beginbfrange([\s\S]*?)endbfrange/g)) {
-      for (const range of block[1]!.matchAll(/<([0-9a-fA-F]+)>\s*<([0-9a-fA-F]+)>\s*(<[0-9a-fA-F]*>|\[[^\]]*\])/g)) {
-        const lo = parseInt(range[1]!, 16), hi = parseInt(range[2]!, 16), width = range[1]!.length;
-        if (hi < lo || hi - lo > 65_536) continue;
-        const targets = range[3]!.startsWith("[") ? [...range[3]!.matchAll(/<([0-9a-fA-F]*)>/g)].map(one => one[1]!) : null;
-        const base = targets === null ? parseInt(range[3]!.slice(1, -1) || "0", 16) : 0;
-        for (let code = lo; code <= hi; code++) {
-          const key = code.toString(16).toUpperCase().padStart(width, "0");
-          if (targets !== null) { const one = targets[code - lo]; if (one !== undefined) map.set(key, unicode(one)); }
-          else map.set(key, String.fromCodePoint(Math.min(0x10ffff, base + code - lo)));
-        }
+  for (const block of body.matchAll(/beginbfchar([\s\S]*?)endbfchar/g)) {
+    for (const pair of block[1]!.matchAll(/<([0-9a-fA-F]+)>\s*<([0-9a-fA-F]*)>/g)) map.set(pair[1]!.toUpperCase(), unicode(pair[2]!));
+  }
+  for (const block of body.matchAll(/beginbfrange([\s\S]*?)endbfrange/g)) {
+    for (const range of block[1]!.matchAll(/<([0-9a-fA-F]+)>\s*<([0-9a-fA-F]+)>\s*(<[0-9a-fA-F]*>|\[[^\]]*\])/g)) {
+      const lo = parseInt(range[1]!, 16), hi = parseInt(range[2]!, 16), width = range[1]!.length;
+      if (hi < lo || hi - lo > 65_536) refusePdf();
+      const targets = range[3]!.startsWith("[") ? [...range[3]!.matchAll(/<([0-9a-fA-F]*)>/g)].map(one => one[1]!) : null;
+      const base = targets === null ? parseInt(range[3]!.slice(1, -1) || "0", 16) : 0;
+      for (let code = lo; code <= hi; code++) {
+        const key = code.toString(16).toUpperCase().padStart(width, "0");
+        if (targets !== null) { const one = targets[code - lo]; if (one !== undefined) map.set(key, unicode(one)); }
+        else map.set(key, String.fromCodePoint(Math.min(0x10ffff, base + code - lo)));
       }
     }
   }
-  return map;
+  const widths = [...new Set([...map.keys()].map(key => key.length))].sort((a, b) => b - a);
+  return { map, widths };
+}
+
+/** A run's bytes read through its own font's map: every code must be mapped (longest width first), or the file is refused. */
+function throughMap(bytes: Buffer, cmap: CMap): string {
+  const hex = bytes.toString("hex").toUpperCase();
+  let text = "", at = 0;
+  while (at < hex.length) {
+    const width = cmap.widths.find(one => at + one <= hex.length && cmap.map.has(hex.slice(at, at + one)));
+    if (width === undefined) return refusePdf();
+    text += cmap.map.get(hex.slice(at, at + width))!;
+    at += width;
+  }
+  return text;
 }
 
 export function pdfText(bytes: Buffer): PdfText {
+  try { return readPdfText(bytes); } catch (error) {
+    if (error instanceof PdfRefused) return { ok: false, problem: PDF_UNCHECKABLE };
+    throw error;
+  }
+}
+
+function readPdfText(bytes: Buffer): PdfText {
   if (sniffAttachment(bytes) !== "application/pdf") return { ok: false, problem: "That isn't a readable PDF." };
   const raw = bytes.toString("latin1");
-  if (/\/Encrypt\b/.test(raw)) return { ok: false, problem: "That PDF is password-protected. Send an unprotected copy." };
+  if (/\/Encrypt\b/.test(decodeNames(raw))) return { ok: false, problem: "That PDF is password-protected. Send an unprotected copy." };
   if (!raw.slice(-2048).includes("%%EOF")) return { ok: false, problem: "That isn't a readable PDF." };
-  const bodies: string[] = [];
+
+  // Objects by number (their syntax, names decoded), and each stream's decoded body by its object's number.
+  const objects = new Map<string, string>();
+  for (const found of raw.matchAll(/(\d+)\s+(\d+)\s+obj\b([\s\S]*?)(?:\bendobj\b|\bstream\r?\n)/g)) objects.set(found[1]!, decodeNames(found[3]!));
+  const resolve = (value: string): string => {
+    const ref = /^\s*(\d+)\s+\d+\s+R\s*$/.exec(value);
+    if (ref === null) return value;
+    const target = objects.get(ref[1]!);
+    return target === undefined ? refusePdf() : target.trim();
+  };
+  const bodies: { object: string | null; text: string }[] = [];
   const outside: string[] = [];
   let total = 0, last = 0, streams = 0;
   const stream = /stream\r?\n/g;
   let match: RegExpExecArray | null;
   while ((match = stream.exec(raw)) !== null) {
     if (raw.slice(Math.max(0, match.index - 3), match.index) === "end") continue;
-    if (++streams > 4_000) return { ok: false, problem: PDF_UNCHECKABLE };
+    if (++streams > 4_000) refusePdf();
     const start = match.index + match[0].length;
     const end = raw.indexOf("endstream", start);
-    if (end < 0) return { ok: false, problem: PDF_UNCHECKABLE };
-    const objectStart = raw.lastIndexOf("obj", match.index);
-    const dict = raw.slice(objectStart < 0 ? Math.max(0, match.index - 2048) : objectStart, match.index);
+    if (end < 0) refusePdf();
+    const header = /(\d+)\s+\d+\s+obj\b(?![\s\S]*\bobj\b)/.exec(raw.slice(Math.max(0, match.index - 4096), match.index));
+    const objectNumber = header?.[1] ?? null;
+    const dict = decodeNames(raw.slice(header === null ? Math.max(0, match.index - 2048) : Math.max(0, match.index - 4096) + header.index, match.index));
     outside.push(raw.slice(last, start));
     last = end;
     stream.lastIndex = end;
     let data: Buffer = bytes.subarray(start, end);
     if (data.length > 0 && data[data.length - 1] === 0x0a) data = data.subarray(0, data.length - (data[data.length - 2] === 0x0d ? 2 : 1));
-    // Pixels are not text: an image's stream is never read as text (the lead sees the pages as images).
-    if (/\/Subtype\s*\/Image\b/.test(dict)) continue;
-    const declared = /\/Filter\s*(\[[^\]]*\]|\/[A-Za-z0-9]+)/.exec(dict)?.[1] ?? "";
-    const filters = [...declared.matchAll(/\/([A-Za-z0-9]+)/g)].map(one => one[1]!);
+    // Pixels and cross-reference offsets are not text.
+    if (/\/Subtype\s*\/Image\b/.test(dict) || /\/Type\s*\/XRef\b/.test(dict)) continue;
+    // The filters, read exactly: a declaration that can't be read refuses the file.
+    let filters: string[] = [];
+    if (/\/Filter\b/.test(dict)) {
+      const declared = /\/Filter\s*(\[[^\]]*\]|\/[^\s/<>[\]()%{}]+|\d+\s+\d+\s+R)/.exec(dict)?.[1] ?? refusePdf();
+      const value = resolve(declared);
+      if (!/^(\/[A-Za-z0-9]+|\[\s*(\/[A-Za-z0-9]+\s*)*\])$/.test(value.trim())) refusePdf();
+      filters = [...value.matchAll(/\/([A-Za-z0-9]+)/g)].map(one => one[1]!);
+    }
+    if (/\/DecodeParms\b/.test(dict)) {
+      const declared = /\/DecodeParms\s*(<<[\s\S]*?>>|\[[\s\S]*?\]|\d+\s+\d+\s+R|null)/.exec(dict)?.[1] ?? refusePdf();
+      const parms = resolve(declared);
+      // A predictor reorders the bytes of anything that may hold text: not read here.
+      if (/\/Predictor\s+([2-9]|\d{2,})/.test(parms) || /\d+\s+\d+\s+R/.test(parms)) refusePdf();
+    }
     let image = false;
     for (const filter of filters) {
       if (PDF_IMAGE_FILTERS.has(filter)) { image = true; break; }
       if (filter === "FlateDecode" || filter === "Fl") {
         const room = ATTACHMENT_LIMITS.pdfTextBytes - total;
-        if (room <= 0) return { ok: false, problem: PDF_UNCHECKABLE };
-        try { data = inflateSync(data, { maxOutputLength: Math.min(8 * 1024 * 1024, room) }); } catch { return { ok: false, problem: PDF_UNCHECKABLE }; }
+        if (room <= 0) refusePdf();
+        try { data = inflateSync(data, { maxOutputLength: Math.min(8 * 1024 * 1024, room) }); } catch { refusePdf(); }
       } else if (filter === "ASCIIHexDecode" || filter === "AHx") {
         data = hexBytes(data.toString("latin1").split(">")[0]!);
       } else if (filter === "ASCII85Decode" || filter === "A85") {
-        const decoded = ascii85(data);
-        if (decoded === null) return { ok: false, problem: PDF_UNCHECKABLE };
-        data = decoded;
+        data = ascii85(data) ?? refusePdf();
       } else {
-        // LZW, run-length, crypt filters and anything unknown: not read here, so not accepted.
-        return { ok: false, problem: PDF_UNCHECKABLE };
+        refusePdf();
       }
     }
     if (image) continue;
     total += data.length;
-    if (total > ATTACHMENT_LIMITS.pdfTextBytes) return { ok: false, problem: PDF_UNCHECKABLE };
-    bodies.push(data.toString("latin1"));
+    if (total > ATTACHMENT_LIMITS.pdfTextBytes) refusePdf();
+    const text = data.toString("latin1");
+    bodies.push({ object: objectNumber, text });
+    // An object stream's objects join the index (fonts and resources often live there).
+    if (/\/Type\s*\/ObjStm\b/.test(dict)) {
+      const first = Number(/\/First\s+(\d+)/.exec(dict)?.[1] ?? NaN), count = Number(/\/N\s+(\d+)/.exec(dict)?.[1] ?? NaN);
+      if (!Number.isInteger(first) || !Number.isInteger(count) || count > 100_000) refusePdf();
+      const numbers = text.slice(0, first).trim().split(/\s+/).map(Number);
+      for (let index = 0; index < count; index++) {
+        const at = first + (numbers[index * 2 + 1] ?? NaN), next = index + 1 < count ? first + (numbers[index * 2 + 3] ?? NaN) : text.length;
+        if (!Number.isInteger(at) || !Number.isInteger(next)) refusePdf();
+        objects.set(String(numbers[index * 2]), decodeNames(text.slice(at, next)));
+      }
+    }
   }
   outside.push(raw.slice(last));
-  const all = [outside.join("\n"), ...bodies];
-  const cmap = toUnicodeMap(bodies);
-  if (/\/Identity-[HV]\b/.test(all.join("\n")) && cmap.size === 0) return { ok: false, problem: PDF_UNCHECKABLE };
-  const shown: string[] = [];
-  const mapped = (hex: string | null): string | null => {
-    if (hex === null || cmap.size === 0) return null;
-    for (const width of [4, 2]) {
-      if (hex.length % width !== 0) continue;
-      let text = "", known = 0;
-      for (let at = 0; at < hex.length; at += width) { const one = cmap.get(hex.slice(at, at + width)); if (one !== undefined) { text += one; known++; } }
-      if (known > 0) return text;
+
+  // Fonts: each font object's own ToUnicode map (if any), and which font object each resource name selects.
+  const decodedOf = new Map(bodies.filter(one => one.object !== null).map(one => [one.object!, one.text] as const));
+  const fontMaps = new Map<string, CMap | null>();
+  for (const [number, text] of objects) {
+    if (!/\/Type\s*\/Font\b/.test(text)) continue;
+    const toUnicode = /\/ToUnicode\s+(\d+)\s+\d+\s+R/.exec(text)?.[1];
+    if (toUnicode !== undefined) {
+      const body = decodedOf.get(toUnicode);
+      const cmap = body === undefined ? null : parseToUnicode(body);
+      if (cmap === null || cmap.map.size === 0) refusePdf();
+      fontMaps.set(number, cmap);
+    } else {
+      // A CID (Type0) font's codes mean nothing without its map.
+      if (/\/Subtype\s*\/Type0\b/.test(text)) refusePdf();
+      fontMaps.set(number, null);
     }
-    return null;
+  }
+  const selects = new Map<string, Set<string>>();
+  const fontDicts = [...objects.values(), ...outside.map(decodeNames)];
+  for (const text of fontDicts) {
+    for (const found of text.matchAll(/\/Font\s*(<<([\s\S]*?)>>|(\d+)\s+\d+\s+R)/g)) {
+      const entries = found[2] ?? (found[3] === undefined ? "" : objects.get(found[3]) ?? refusePdf());
+      for (const pair of entries.matchAll(/(\/[^\s/<>[\]()%{}]+)\s+(\d+)\s+\d+\s+R/g)) {
+        selects.set(pair[1]!, (selects.get(pair[1]!) ?? new Set()).add(pair[2]!));
+      }
+    }
+  }
+  const mapOf = (name: string | null): CMap | null => {
+    if (name === null) return null;
+    const chosen = [...(selects.get(name) ?? [])];
+    const maps = chosen.map(number => fontMaps.has(number) ? fontMaps.get(number)! : null);
+    // One name bound to fonts that read differently can't be told apart here.
+    if (new Set(chosen.map(number => fontMaps.has(number) ? (fontMaps.get(number) === null ? "simple" : `map:${number}`) : "simple")).size > 1) refusePdf();
+    return maps[0] ?? null;
   };
-  // Each body twice: by block (what a person reads, line by line) and as one flow (pieces of a key split across blocks,
-  // ligature spans and kerning are joined), the flow using a span's ActualText in place of the glyphs it stands for.
+
+  const shown: string[] = [];
   const flows: string[] = [];
+  const all = [outside.join("\n"), ...bodies.map(one => one.text)];
   for (const body of all) {
     let group = -1, line = "", flow = "";
     for (const piece of pdfStrings(body)) {
-      const text = mapped(piece.hex) ?? pdfStringText(piece.bytes);
+      const cmap = piece.shown ? mapOf(piece.font) : null;
+      const text = cmap !== null ? throughMap(piece.bytes, cmap) : pdfStringText(piece.bytes);
       if (!piece.hidden) flow += text;
       if (piece.actual) continue;
       if (piece.group !== group) { if (line !== "") shown.push(line); line = ""; group = piece.group; }
@@ -425,7 +533,11 @@ export class AttachmentFiles {
   /** Blobs whose hash was checked, by path, with the file identity it was checked at (a changed file is hashed again). */
   private readonly verified = new Map<string, string>();
 
-  constructor(root: string) {
+  /** Where a deletion that failed is said (the sweep tries it again). */
+  private readonly log: (line: string) => void;
+
+  constructor(root: string, log: (line: string) => void = () => undefined) {
+    this.log = log;
     mkdirSync(root, { recursive: true, mode: 0o700 });
     if (lstatSync(root).isSymbolicLink()) throw new AttachmentError("unavailable", "Attachments can't be stored on this Mac right now.");
     const real = realpathSync(root);
@@ -486,8 +598,18 @@ export class AttachmentFiles {
     return this.readExact(this.uploadPath(uploadId), bytes);
   }
 
-  removeUpload(uploadId: string): void {
-    try { unlinkSync(this.uploadPath(uploadId)); } catch { /* already gone */ }
+  /** Deletes one file: true when it is gone (deleted now, or already absent); false when it couldn't be (then nothing
+   * that accounts for it may be released: the caller keeps it queued and the next sweep tries again). */
+  unlinkFile(path: string): boolean {
+    try { unlinkSync(path); return true; } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return true;
+      this.log(`chat attachments: couldn't delete a file (${(error as NodeJS.ErrnoException).code ?? "error"}); it stays counted and is tried again`);
+      return false;
+    }
+  }
+
+  removeUpload(uploadId: string): boolean {
+    return this.unlinkFile(this.uploadPath(uploadId));
   }
 
   /** Keeps `bytes` (already hashed to `sha`) as its blob: written to a private temp name and renamed into place, or left
@@ -574,8 +696,21 @@ export class AttachmentFiles {
   }
 
   /** Where the orphan sweep got to (kept beside the blobs, so a restart carries on rather than starting over). */
+  /** Read by descriptor, never through a link, never waiting (a FIFO), only a regular file the size of a cursor; anything
+   * else starts the walk over (safe: it only costs a longer walk) and is said once in the log. */
   sweepCursor(): string {
-    try { const saved = readFileSync(join(this.root, "sweep-cursor"), "utf8").trim(); return HEX64.test(saved) ? saved : ""; } catch { return ""; }
+    let fd: number;
+    try { fd = openSync(join(this.root, "sweep-cursor"), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") this.log("chat attachments: the sweep cursor isn't a plain file; starting the walk over");
+      return "";
+    }
+    try {
+      const stats = fstatSync(fd);
+      if (!stats.isFile() || stats.size > 65) { this.log("chat attachments: the sweep cursor isn't a plain file; starting the walk over"); return ""; }
+      const buffer = Buffer.alloc(65);
+      const saved = buffer.subarray(0, readSync(fd, buffer, 0, 65, 0)).toString("latin1").trim();
+      return HEX64.test(saved) ? saved : "";
+    } catch { return ""; } finally { closeSync(fd); }
   }
 
   setSweepCursor(cursor: string): void {
@@ -587,8 +722,8 @@ export class AttachmentFiles {
     } catch { rmSync(temp, { force: true }); }
   }
 
-  removeBlob(sha: string): void {
-    try { unlinkSync(this.blobPath(sha)); } catch { /* already gone */ }
+  removeBlob(sha: string): boolean {
+    return this.unlinkFile(this.blobPath(sha));
   }
 
   /** Upload files no row names any more (for the sweep). */
@@ -596,9 +731,9 @@ export class AttachmentFiles {
     try { return readdirSync(join(this.root, "uploads")); } catch { return []; }
   }
 
-  removeUploadFile(name: string): void {
-    if (!/^(?:[0-9a-f]{32}|blob-[0-9a-f]{16})$/.test(name)) return;
-    rmSync(join(this.root, "uploads", name), { force: true });
+  removeUploadFile(name: string): boolean {
+    if (!/^(?:[0-9a-f]{32}|blob-[0-9a-f]{16})$/.test(name)) return false;
+    return this.unlinkFile(join(this.root, "uploads", name));
   }
 }
 
@@ -784,10 +919,11 @@ export function createChatAttachments(deps: ChatAttachmentsDeps) {
     });
   }
 
-  /** Drops an upload and its file (a refused or cancelled one). */
+  /** Drops an upload and its file (a refused or cancelled one). The row goes only once the file is gone; a file that
+   * can't be deleted keeps its row (still counted), expired so the next sweep tries again. */
   function drop(upload: UploadRow): void {
-    db.prepare("DELETE FROM companion_upload WHERE upload_id = ?").run(upload.uploadId);
-    files.removeUpload(upload.uploadId);
+    if (files.removeUpload(upload.uploadId)) db.prepare("DELETE FROM companion_upload WHERE upload_id = ?").run(upload.uploadId);
+    else db.prepare("UPDATE companion_upload SET expires_at = ? WHERE upload_id = ?").run(new Date(0).toISOString(), upload.uploadId);
   }
 
   /** `chat.upload.finish`: the whole file hashed and checked, then kept as a 'ready' attachment (24 hours to be sent). A
@@ -1030,7 +1166,6 @@ export function sweepChatAttachments(store: Store, files: AttachmentFiles, now: 
   const gone = store.transact(() => {
     const drop = db.prepare("SELECT upload_id, device_id, state, expires_at FROM companion_upload").all()
       .filter(row => String(row["expires_at"]) <= stamp || !deviceStands(String(row["device_id"])));
-    for (const row of drop) db.prepare("DELETE FROM companion_upload WHERE upload_id = ?").run(String(row["upload_id"]));
     const devices = new Set(db.prepare("SELECT DISTINCT device_id FROM chat_attachment WHERE state = 'ready'").all().map(row => String(row["device_id"])));
     let retired = Number(db.prepare("UPDATE chat_attachment SET state = 'retired', expires_at = NULL WHERE state = 'ready' AND expires_at <= ?").run(stamp).changes);
     for (const device of devices) if (!deviceStands(device)) retired += Number(db.prepare("UPDATE chat_attachment SET state = 'retired', expires_at = NULL WHERE state = 'ready' AND device_id = ?").run(device).changes);
@@ -1041,19 +1176,25 @@ export function sweepChatAttachments(store: Store, files: AttachmentFiles, now: 
       (SELECT id FROM lead_thread WHERE closed_at IS NOT NULL AND closed_at <= ?)`).run(closedBefore).changes);
     return { drop: drop.map(row => String(row["upload_id"])), retired };
   });
-  for (const id of gone.drop) { files.removeUpload(id); uploads++; }
+  // An upload's row goes only once its file is gone (a failure keeps it, still counted, for the next pass).
+  for (const id of gone.drop) {
+    if (!files.removeUpload(id)) continue;
+    db.prepare("DELETE FROM companion_upload WHERE upload_id = ?").run(id);
+    uploads++;
+  }
   let blobs = 0;
   // The deletion queue: retired rows, oldest first. A file still used by a live row stays (the row alone goes).
   for (const row of db.prepare("SELECT DISTINCT sha256 FROM chat_attachment WHERE state = 'retired' ORDER BY rowid LIMIT ?").all(options.retiredPerPass ?? 2_000)) {
     const sha = String(row["sha256"]);
     const live = db.prepare("SELECT 1 FROM chat_attachment WHERE sha256 = ? AND state != 'retired' LIMIT 1").get(sha) !== undefined;
-    if (!live && HEX64.test(sha)) { files.removeBlob(sha); blobs++; }
+    // The rows (and the space they account for) go only once the file is gone, or a live row still uses it.
+    if (!live) { if (!HEX64.test(sha) || !files.removeBlob(sha)) continue; blobs++; }
     db.prepare("DELETE FROM chat_attachment WHERE sha256 = ? AND state = 'retired'").run(sha);
   }
   // Orphans no row names, a bounded walk that carries on where the last one stopped.
   const walk = files.blobsAfter(files.sweepCursor(), options.blobsPerPass ?? 5_000);
   for (const sha of walk.names) {
-    if (db.prepare("SELECT 1 FROM chat_attachment WHERE sha256 = ? LIMIT 1").get(sha) === undefined) { files.removeBlob(sha); blobs++; }
+    if (db.prepare("SELECT 1 FROM chat_attachment WHERE sha256 = ? LIMIT 1").get(sha) === undefined && files.removeBlob(sha)) blobs++;
   }
   files.setSweepCursor(walk.next);
   const named = new Set(db.prepare("SELECT upload_id FROM companion_upload WHERE state = 'uploading'").all().map(row => String(row["upload_id"])));

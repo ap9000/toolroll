@@ -330,7 +330,7 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
   function attachmentEngine(): { files: AttachmentFiles; engine: ChatAttachments } {
     if (attachmentsRoot === null) throw new CompanionChatError("unsupported", "Attachments aren't kept on this Mac.");
     if (files === null || engine === null) {
-      files = new AttachmentFiles(attachmentsRoot);
+      files = new AttachmentFiles(attachmentsRoot, line => console.error(line));
       engine = createChatAttachments({ store, files, nowMs });
     }
     return { files, engine };
