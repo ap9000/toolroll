@@ -23,6 +23,7 @@ import type { EdgeContext } from './handler-context.js';
 import { flowHook,telegramHook,type RemoteHookContext } from "./remote-hooks.js";
 import { respond,type ServeOptions } from "./http.js";
 import { type Who } from "./session.js";
+import { csrfMatches } from "./csrf-mask.js";
 
 export interface RemoteRuntime {
   identify: (request: IncomingMessage, touch?: boolean, limited?: boolean, refusedToken?: { principal?: Principal; elsewhere?: boolean; }) => Who | null;
@@ -123,7 +124,7 @@ export function createRemoteHandlers(runtime: RemoteRuntime) {
       if (named !== null && !allowedHost(named.replace(/^https?:\/\//, '').split('/')[0])) return false;
       // Easy-start C2: and, on a protected loopback install, the session's key (its header), which a cookie holder on
       // another port can't read.
-      return request.headers['x-csrf-token'] === who.session.csrf && runtime.browserKeys.check(who, request, null) === null;
+      return csrfMatches(typeof request.headers['x-csrf-token'] === 'string' ? request.headers['x-csrf-token'] : null, who.session.csrf) && runtime.browserKeys.check(who, request, null) === null;
     },
     execute: async (actor, input) => {
       const reply = await team.execute(actor, input);

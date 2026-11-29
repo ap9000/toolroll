@@ -6,6 +6,7 @@
 import { expect } from "vitest";
 import type { Store } from "../src/store.js";
 import { approve, propose } from "../src/scope.js";
+import { parseWorkspaceText } from "../src/browser/workspace-client.js";
 
 export { presented } from "./route-fixture.js";
 
@@ -29,7 +30,8 @@ export function renderedHtmlOf(html: string): string {
 export function workspaceOf(html: string): import('../src/browser-workspace.js').BrowserWorkspace {
   const json = /<script type="application\/json" id="standing-orders-workspace-data"[^>]*>([\s\S]*?)<\/script>/.exec(html)?.[1];
   expect(json, 'authenticated browser workspace snapshot').toBeDefined();
-  return JSON.parse(json!);
+  // As the page reads it: its form token restored from the answer's masks (csrf-mask.ts).
+  return parseWorkspaceText(json!) as import('../src/browser-workspace.js').BrowserWorkspace;
 }
 
 /** The revision form's own binding (repair 2026-09-14): the exact note

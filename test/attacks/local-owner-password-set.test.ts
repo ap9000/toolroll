@@ -26,7 +26,7 @@ afterEach(async () => { await world.close(); });
 /** The local form: its CSRF token, as the page renders it. */
 async function formOf(cookie: string, path = "/password/set"): Promise<{ status: number; body: string; csrf: string | null }> {
   const page = await world.send(path, "GET", { cookie });
-  return { status: page.status, body: page.body, csrf: /name="csrf" value="([0-9a-f]{64})"/.exec(page.body)?.[1] ?? null };
+  return { status: page.status, body: page.body, csrf: /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(page.body)?.[1] ?? null };
 }
 const setPassword = (cookie: string, fields: Record<string, string>, key?: string) =>
   world.send("/password/set", "POST", { cookie, origin: world.origin, "content-type": "application/x-www-form-urlencoded", ...(key === undefined ? {} : { "x-toolroll-key": key }) },

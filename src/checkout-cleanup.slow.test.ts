@@ -275,12 +275,12 @@ test("Settings → Storage shows checkout space and what a clean-up frees; Clean
     // Opening the page measures nothing (docs/plans/get-side-effects.md); Check now measures, then the page shows it.
     const unmeasured = await (await fetch(`${base}/settings/storage`, { headers: { cookie } })).text();
     expect(unmeasured).toContain("Task folders not measured yet");
-    const measured = await fetch(`${base}/settings/storage/check`, { method: "POST", headers: { cookie, origin: base }, body: new URLSearchParams({ csrf: /name="csrf" value="([0-9a-f]{64})"/.exec(unmeasured)![1]! }), redirect: "manual" });
+    const measured = await fetch(`${base}/settings/storage/check`, { method: "POST", headers: { cookie, origin: base }, body: new URLSearchParams({ csrf: /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(unmeasured)![1]! }), redirect: "manual" });
     expect(measured.headers.get("location")).toBe("/settings/storage");
     const page = await (await fetch(`${base}/settings/storage`, { headers: { cookie } })).text();
     expect(page).toContain('<h2 class="k-same">Storage</h2>');
     expect(page).toContain(goes);
-    const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(page)![1]!;
+    const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(page)![1]!;
     const preview = /name="preview" value="([0-9a-f]+)"/.exec(page)![1]!;
     const post = (path: string, fields: Record<string, string>) => fetch(`${base}${path}`, { method: "POST", headers: { cookie, origin: base }, body: new URLSearchParams({ csrf, ...fields }), redirect: "manual" });
     expect((await post("/settings/storage/clean", { preview, password: "wrong" })).headers.get("location")).toContain("problem=");

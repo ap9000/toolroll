@@ -121,7 +121,7 @@ describe("arc 4 — the chrome layer, sensitivity, and motion contracts", () => 
     });
     const cookie = await login();
     // Without a remembered password the approval asks for it (a remembered one is one click: password-freshness.serve.test.ts).
-    const formCsrf = /name="csrf" value="([0-9a-f]{64})"/.exec(await (await fetch(url("/tasks/new"), { headers: { cookie } })).text())![1]!;
+    const formCsrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(await (await fetch(url("/tasks/new"), { headers: { cookie } })).text())![1]!;
     expect((await fetch(url("/session/forget-password"), { method: "POST", headers: { cookie, origin: base }, body: new URLSearchParams({ csrf: formCsrf, return: "/" }), redirect: "manual" })).status).toBe(303);
     // The old /next is Home now (docs/plans/plain-toolroll.md P1.4); the approval lives on the task's own page.
     const pending = await (await fetch(url("/t/t-a"), { headers: { cookie } })).text();
@@ -277,7 +277,7 @@ describe("arc 6 — editor links, the review flow, and their guards", () => {
     };
     const csrfOf = async (cookie: string): Promise<string> => {
       const html = await (await fetch(url(`/r/${runId}`), { headers: { cookie } })).text();
-      return /name="csrf" value="([0-9a-f]{64})"/.exec(html)?.[1] as string;
+      return /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(html)?.[1] as string;
     };
     const activate = async (cookie: string, on = true): Promise<void> => {
       const csrf = await csrfOf(cookie);
@@ -498,7 +498,7 @@ describe("the project switcher (board pass): one tap from any screen, forms with
     expect(response.status).toBe(303);
     return (response.headers.get("set-cookie") ?? "").split(";")[0] as string;
   };
-  const csrfOf = (html: string): string => /name="csrf" value="([0-9a-f]+)"/.exec(html)?.[1] ?? "";
+  const csrfOf = (html: string): string => /name="csrf" value="(m?[0-9a-f]+)"/.exec(html)?.[1] ?? "";
 
   beforeEach(async () => {
     store = openStore(":memory:");

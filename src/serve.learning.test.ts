@@ -48,7 +48,7 @@ const banned = (text: string): string[] => {
   const copy = text.split("«scope digest sealed lease»").join(" ").split("«receipt proof»").join(" ").replace(/^Surface \S+/m, "");
   return PLAIN_WORDS.flatMap(word => [...copy.matchAll(new RegExp(word.pattern.source, "gi"))].map(match => `${word.never}: …${copy.slice(Math.max(0, match.index - 40), match.index + match[0].length + 30)}…`));
 };
-const csrfOf = (html: string): string => /name="csrf" value="([0-9a-f]{64})"/.exec(html)![1]!;
+const csrfOf = (html: string): string => /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(html)![1]!;
 const post = async (path: string, fields: Record<string, string>, from = `/settings/knowledge?repo=${encodeURIComponent(f.repo)}`) =>
   http(path, { method: "POST", body: new URLSearchParams({ csrf: csrfOf((await http(from)).body), ...fields }).toString() });
 const cli = async (...argv: string[]): Promise<string> => {

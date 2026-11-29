@@ -31,7 +31,7 @@ describe("Put away old tasks on the console", () => {
     expect(response.status).toBe(303);
     return (response.headers.get("set-cookie") ?? "").split(";")[0]!;
   };
-  const csrfOf = (html: string): string => /name="csrf" value="([0-9a-f]{64})"/.exec(html)?.[1] ?? "";
+  const csrfOf = (html: string): string => /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(html)?.[1] ?? "";
   const digestOf = (html: string): string => /name="digest" value="([0-9a-f]{32})"/.exec(html)?.[1] ?? "";
   const page = async (cookie: string, path: string) => fetch(url(path), { headers: { cookie }, redirect: "manual" });
   const post = (cookie: string, path: string, fields: [string, string][], headers: Record<string, string> = {}) =>

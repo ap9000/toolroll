@@ -38,6 +38,7 @@ import type { Store } from "../store.js";
 import { FULL_SESSION,SESSION_COOKIE,SIGN_IN_LINK_PATH,type SsoIntent } from "./session.js";
 import { admitLink, saveLinkSession, spendLink } from "./link-redemption.js";
 import { setupCodeMatches,signupCookie,signupFromHere } from "./signup-gate.js";
+import { csrfMatches } from "./csrf-mask.js";
 
 /** Clock skew allowed between the provider and this server when reading auth_time — forward only (a provider clock
  * running ahead). auth_time is in whole seconds, so a check made in the visit's own second is floored below startedAt:
@@ -829,7 +830,7 @@ export function createPeopleHandlers(runtime: ServerRuntime) {
     const origin = request.headers.origin, referer = request.headers.referer;
     const named = typeof origin === "string" && origin !== "null" ? origin : typeof referer === "string" ? referer : null;
     if (named !== null && !runtime.allowedHost(named.replace(/^https?:\/\//, "").split("/")[0])) return again({ field: null, text: "Set your password from Toolroll's own page." }, 403);
-    if (body.get("csrf") !== who.session.csrf) return again({ field: null, text: "This form had expired, so it was reloaded. Enter the password again." }, 403);
+    if (!csrfMatches(body.get("csrf"), who.session.csrf)) return again({ field: null, text: "This form had expired, so it was reloaded. Enter the password again." }, 403);
     const keyed = browserKeys.check(who, request, body.sent);
     if (keyed !== null) return again({ field: null, text: keyed.message }, keyed.status);
     if (account.revokedAt !== null || account.generation !== who.session.generation || !sessions.savedNow(who.session) || who.session.localGeneration === null) {

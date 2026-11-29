@@ -206,7 +206,7 @@ async function context(viewport) {
 {
   const signedIn = await fetch(`${base}/login`, { method: 'POST', body: new URLSearchParams({ name: 'alex', token: login.token }), redirect: 'manual' });
   const cookie = (signedIn.headers.get('set-cookie') ?? '').split(';')[0];
-  const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(await (await fetch(`${base}/chat`, { headers: { cookie } })).text())?.[1] ?? '';
+  const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(await (await fetch(`${base}/chat`, { headers: { cookie } })).text())?.[1] ?? '';
   const minted = await fetch(`${base}/chat/mate/mint`, { method: 'POST', headers: { cookie, origin: base }, body: new URLSearchParams({ csrf, token: login.token }), redirect: 'manual' });
   check('the lead starts', minted.status === 303, `status ${minted.status}`);
   const asked = await fetch(`${base}/chat`, { method: 'POST', headers: { cookie, origin: base, accept: 'application/json' }, redirect: 'manual',

@@ -214,6 +214,7 @@ import { LOCAL_OWNER_ELSEWHERE,asLocalOwner,localModeOn,localOwnerRefusal,localO
 import { defaultAgentOf,fillDefaultRouting,fillRoutingOnSignIn } from "./model-choices.js";
 import { chromeScript,DEMO_BANNER,DEMO_BANNER_SHORT,focusDocument,KBD_HELP,pinnedTheme,QUEUE_VIEW,refuse,screen,SENSITIVE_INPUT,shell,sidebarScript,type Chrome,type Screen } from "./server/chrome.js";
 import { BODY_CAP,form,loginHref,passwordSetNext,refusalNext,matchTaskPath,page,projectChatHref,redactedPath,redirect,respond,safeReturn,SHUTDOWN_WAIT_MS,taskChatHref,type ServeOptions } from "./server/http.js";
+import { type Compression } from "./server/compress.js";
 import { decisionsFor,LEAD_BY_DEFAULT_FACT,leadBrowserMessages,leadChatVersion,NOT_STARTED_SESSION,TASK_COMPOSER_MODES,teamProposalCardParts,type ChatEnablement,type LiveTurn,type ReplacedThread,type TaskChatFocus } from "./server/render-chat.js";
 import { type ProjectPeek } from "./server/render-pages.js";
 import { localOwnerStepUps,serverErrorPage,ssoStepUps,wrongHostPage } from "./server/render-people.js";
@@ -1006,6 +1007,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
       updateSeen: /(?:^|;\s*)so-update-seen=([0-9A-Za-z.-]{1,60})(?:;|$)/.exec(request.headers.cookie ?? "")?.[1] ?? null,
       actor: who.name,
       csrf: who.via === "cookie" ? who.session.csrf : "",
+      ...(typeof request.headers["accept-encoding"] === "string" ? { acceptEncoding: request.headers["accept-encoding"] } : {}),
       returnTo: safeReturn(url.pathname + url.search),
       // This console's own addresses: a lead reply's links there read as "the task", "the result", "Settings → Lead".
       appOrigins: [consoleOrigin(request.headers.host), publicOrigin?.origin ?? null, options.configDir === undefined ? null : loadConsoleUrl(process.env, options.configDir)],
@@ -1751,6 +1753,9 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     // D5: team chat (the central team service) is deprecated; /chat?team=1 still opens this release, but nothing links to it.
     const sensitive = authored || s.forceSensitive === true;
     const requestFacts = requestContext.getStore();
+    // A page answer goes compressed when the browser takes it, its form token masked in it (compress.ts); never a page
+    // with a password field or a one-time secret, which stay as they were.
+    const compression: Compression | undefined = sensitive || requestFacts === undefined ? undefined : { accept: requestFacts.acceptEncoding, csrf: requestFacts.csrf };
     // Easy-start C2: while the browser mutation key is required, every page's one nonce'd script also fills the key.
     const keyFill = requestFacts?.keyFill === true ? KEY_FILL_SCRIPT : "";
     // The settings frame (settings-kit.ts): its breadcrumb, for the shell and the workspace alike.
@@ -1908,14 +1913,14 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
           if (early !== undefined) workspaceValidators.set(early.key, { etag, revision: early.revision, expiresAt: early.expiresAt });
           if (requestFacts.workspaceIfNoneMatch === etag) return respond(response, 304, 'application/json; charset=utf-8', '');
         }
-        return respond(response, status, 'application/json; charset=utf-8', body);
+        return respond(response, status, 'application/json; charset=utf-8', body, compression);
       }
       const nonce = randomBytes(16).toString('base64');
       const document = shell(s.title, s.body, { chrome: s.chrome, sensitive });
       // The keys and their list (keymap.ts) work here as on every chromed page; the list sits beside the app React owns.
       // A sensitive page keeps to its own script.
       return page(response, status, browserWorkspaceDocument(document, workspace, nonce,
-        functional + MOBILE_VIEWPORT_SCRIPT + keyFill + (sensitive ? '' : chromeScript()), sensitive ? html`` : KBD_HELP), nonce, true);
+        functional + MOBILE_VIEWPORT_SCRIPT + keyFill + (sensitive ? '' : chromeScript()), sensitive ? html`` : KBD_HELP), nonce, true, compression);
     }
     // A one-time secret on screen (a token, an invite link, a pairing code): the
     // page carries no chrome script, so it leaves the workspace for a
@@ -1952,7 +1957,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     // Pages that ship the chrome layer keep connect-src (v28 granted it for
     // the since-removed watched-session beat), beside pages whose own
     // functional script polls.
-    return page(response, status, document, nonce, s.functional?.fetches === true || chromeLayer || sensitiveChrome !== "");
+    return page(response, status, document, nonce, s.functional?.fetches === true || chromeLayer || sensitiveChrome !== "", compression);
   }
   /** The needs-you count every surface wears, read from this request's own
    * Work counts (one read per request, kept only while the workspace revision

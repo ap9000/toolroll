@@ -194,7 +194,7 @@ describe("the demo", () => {
       const at = `http://127.0.0.1:${(demo.address() as { port: number }).port}`;
       const signed = await fetch(at + demo.mintSignInLink(made.seed.login.name)!, { redirect: "manual" });
       const cookie = signed.headers.getSetCookie().map(one => one.split(";")[0]).join("; ");
-      const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(await (await fetch(`${at}/settings/general`, { headers: { cookie } })).text())![1]!;
+      const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(await (await fetch(`${at}/settings/general`, { headers: { cookie } })).text())![1]!;
       made.store.saveRunner({ name: "demo-box", host: "here", capacity: 1, repos: [], agents: [], registeredAt: T0.toISOString(), heartbeatAt: T0.toISOString(), retiredAt: null }, "hash-demo");
       const rows = () => JSON.stringify(made.store.raw().prepare("SELECT * FROM runner ORDER BY name").all());
       const before = rows();

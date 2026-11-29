@@ -103,7 +103,8 @@ describe("retired pages redirect for good", () => {
     const outside = await get(`/n/${theirs}`, sam), unknown = await get("/n/999999", sam);
     expect(outside.status).toBe(404);
     expect(unknown.status).toBe(404);
-    const strip = (html: string) => html.replace(/<input type="hidden" name="csrf"[^>]*>/g, "").replace(/nonce="[^"]*"/g, "").replace(/\/n\/[0-9]+/g, "/n/N");
+    // The form token is masked afresh in every compressed answer (csrf-mask.ts): its masks are left out too.
+    const strip = (html: string) => html.replace(/<input type="hidden" name="csrf"[^>]*>/g, "").replace(/\bm[0-9a-f]{128}\b/g, "").replace(/nonce="[^"]*"/g, "").replace(/\/n\/[0-9]+/g, "/n/N");
     expect(strip(await outside.text())).toBe(strip(await unknown.text()));
   });
 

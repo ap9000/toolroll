@@ -42,7 +42,7 @@ const provider = (async (input: string | URL | Request, init?: RequestInit) => {
 }) as typeof fetch;
 
 const cookieOf = (answer: Response) => { const all = answer.headers.getSetCookie().map(one => one.split(";")[0]!); return all.find(one => one.startsWith("standing-orders_session=")) ?? all[0]!; };
-const csrfOf = (page: string) => /name="csrf" value="([0-9a-f]{64})"/.exec(page)![1]!;
+const csrfOf = (page: string) => /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(page)![1]!;
 /** The provider's round trip: /login/sso, the provider (stood in for), the callback, then finish. */
 async function providerSignIn(query: string, signedIn = ""): Promise<Response> {
   const start = await fetch(`${base}/login/sso${query}`, { headers: signedIn ? { cookie: signedIn } : {}, redirect: "manual" });

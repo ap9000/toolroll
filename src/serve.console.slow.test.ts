@@ -57,7 +57,7 @@ describe("the operations console", () => {
 
   const csrfFrom = async (cookie: string, path = "/"): Promise<string> => {
     const html = await (await fetch(url(path), { headers: { cookie } })).text();
-    const match = /name="csrf" value="([0-9a-f]{64})"/.exec(html);
+    const match = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(html);
     if (match === null) throw new Error("no csrf on the page");
     return match[1] as string;
   };
@@ -145,7 +145,7 @@ describe("the operations console", () => {
 
     const cookie = await login();
     const taskHtml = await (await fetch(url("/t/t-note"), { headers: { cookie } })).text();
-    const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(taskHtml)?.[1] ?? "";
+    const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(taskHtml)?.[1] ?? "";
     const posted = await fetch(url(`/r/${run}/note`), {
       method: "POST",
       headers: { cookie, "content-type": "application/x-www-form-urlencoded" },
@@ -187,7 +187,7 @@ describe("the operations console", () => {
 
     const cookie = await login();
     const taskHtml = await (await fetch(url("/t/t-lim"), { headers: { cookie } })).text();
-    const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(taskHtml)?.[1] ?? "";
+    const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(taskHtml)?.[1] ?? "";
     await fetch(url(`/r/${run}/comment`), {
       method: "POST",
       headers: { cookie, "content-type": "application/x-www-form-urlencoded" },
@@ -262,7 +262,7 @@ describe("the operations console", () => {
 
     const cookie = await login();
     const taskHtml = await (await fetch(url("/t/t-strict"), { headers: { cookie } })).text();
-    const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(taskHtml)?.[1] ?? "";
+    const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(taskHtml)?.[1] ?? "";
     await fetch(url(`/r/${run}/comment`), {
       method: "POST",
       headers: { cookie, "content-type": "application/x-www-form-urlencoded" },
@@ -382,7 +382,7 @@ describe("the operations console", () => {
     const original = store.getScope("t-edit")!;
     const cookie = await login();
     const taskHtml = await (await fetch(url("/t/t-edit"), { headers: { cookie } })).text();
-    const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(taskHtml)?.[1] ?? "";
+    const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(taskHtml)?.[1] ?? "";
     for (const value of ["a".repeat(8001), "😀".repeat(4001), "界".repeat(8001), "bad\u202e", "bad\u0000", "ok\r"]) {
       const fields = { csrf, goal: "valid", not: "exclusion", touches: "src/y.ts", acceptance: "c1: Works | check", [field]: value };
       for (const path of ["/tasks/add", "/t/t-edit/scope"]) {
@@ -438,7 +438,7 @@ describe("the operations console", () => {
 
     const cookie = await login();
     const taskHtml = await (await fetch(url("/t/t-rev"), { headers: { cookie } })).text();
-    const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(taskHtml)?.[1] ?? "";
+    const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(taskHtml)?.[1] ?? "";
 
     const noteBody = { csrf, path: mode === "plain" ? "" : "src/y.ts", line: mode === "plain" ? "" : "12", note: "tighten the guard here — 日本語 😀 e\u0301", request: "a".repeat(32) };
     const commented = await fetch(url(`/r/${run}/comment`), {
@@ -607,7 +607,7 @@ describe("the operations console", () => {
     const quietRun = await (await fetch(url(`/r/${run1}`), { headers: { cookie } })).text();
     expect(quietRun).not.toContain("draft-repair");
 
-    const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(failingRun)?.[1] ?? "";
+    const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(failingRun)?.[1] ?? "";
     const drafted = await fetch(url(`/r/${run2}/draft-repair`), {
       method: "POST",
       headers: { cookie, "content-type": "application/x-www-form-urlencoded" },
@@ -1296,7 +1296,7 @@ describe("console v2: projects, the ceiling, and the workspace", () => {
 
   const csrfFrom = async (cookie: string): Promise<string> => {
     const html = await (await fetch(url("/"), { headers: { cookie } })).text();
-    const match = /name="csrf" value="([0-9a-f]{64})"/.exec(html);
+    const match = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(html);
     if (match === null) throw new Error("no csrf");
     return match[1] as string;
   };
@@ -1672,7 +1672,7 @@ describe("the board — the pipeline as lanes, live in place", () => {
   test("new implementation tasks recommend and request planning before approval", async () => {
     const cookie = await login();
     const form = await (await fetch(url("/tasks/new"), { headers: { cookie } })).text();
-    const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(form)?.[1] as string;
+    const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(form)?.[1] as string;
     const revision = /name="projectRevision" value="([0-9]+)"/.exec(form)?.[1] as string;
     const created = await fetch(url("/tasks/add"), {
       method: "POST",
@@ -1706,7 +1706,7 @@ describe("the board — the pipeline as lanes, live in place", () => {
 
     const cookie = await login();
     const page = await (await fetch(url("/t/stale-plan-approval"), { headers: { cookie } })).text();
-    const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(page)?.[1] ?? "";
+    const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(page)?.[1] ?? "";
     const digest = /name="digest" value="([0-9a-f]{32,64})"/.exec(page)?.[1] ?? "";
     const nonce = /name="nonce" value="([^"]+)"/.exec(page)?.[1] ?? "";
     expect(digest).not.toBe("");
@@ -1734,7 +1734,7 @@ describe("the board — the pipeline as lanes, live in place", () => {
     const cookie = await login();
     const before = await (await fetch(url("/t/t-plan"), { headers: { cookie } })).text();
     expect(before).toContain("plan first");
-    const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(before)?.[1] ?? "";
+    const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(before)?.[1] ?? "";
 
     const asked = await fetch(url("/t/t-plan/plan"), {
       method: "POST",
@@ -1947,7 +1947,7 @@ describe("the board — the pipeline as lanes, live in place", () => {
     expect(pendingPage).toContain("the touches list no longer covers");
     expect(pendingPage).toContain("Approve changes &amp; continue");
     expect(pendingPage).toContain("Keep current plan");
-    const pendingCsrf = /name="csrf" value="([0-9a-f]{64})"/.exec(pendingPage)?.[1] ?? "";
+    const pendingCsrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(pendingPage)?.[1] ?? "";
     // The same decision in the script page's data: it sits on the page (a lead block), never in the work panel's
     // thread, which only links to it. No thread card of this task carries a control of any kind.
     const pendingView = workspaceOf(pendingPage).view as BrowserTaskView;
@@ -2033,7 +2033,7 @@ describe("the board — the pipeline as lanes, live in place", () => {
 
     const cookie = await login();
     const page = await (await fetch(url("/t/t-reject"), { headers: { cookie } })).text();
-    const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(page)?.[1] ?? "";
+    const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(page)?.[1] ?? "";
 
     const rejected = await fetch(url("/t/t-reject/reject-revision"), {
       method: "POST", headers: { cookie, origin: base },
@@ -2370,7 +2370,7 @@ describe("Home — what waits on you, answered in place", () => {
     expect(second).toContain("not the other thing");
     expect(second).toContain('type="password"');
     const nonce = /name="nonce" value="([0-9a-f]{32})"/.exec(second)?.[1] as string;
-    const csrf2 = /name="csrf" value="([0-9a-f]{64})"/.exec(second)?.[1] as string;
+    const csrf2 = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(second)?.[1] as string;
 
     const approved = await fetch(url("/t/t-a/approve"), {
       method: "POST",
@@ -2597,7 +2597,7 @@ describe("the filesystem browser — confined to what opening allows", () => {
       expect((await fetch(url(path), { headers: { cookie }, redirect: "manual" })).status, path).toBeLessThan(500);
     }
     // A path a request names that no answer vouches for is refused, never resolved on the console's thread.
-    const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(await (await fetch(url("/projects"), { headers: { cookie } })).text())?.[1] ?? "";
+    const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(await (await fetch(url("/projects"), { headers: { cookie } })).text())?.[1] ?? "";
     const opened = await fetch(url("/projects/open"), { method: "POST", headers: { cookie, "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ csrf, path: join(root, "notes") }), redirect: "manual" });
     expect(opened.status).toBe(503);
     expect(await opened.text()).toContain("didn&#39;t answer");
@@ -2633,7 +2633,7 @@ describe("the filesystem browser — confined to what opening allows", () => {
       await vi.waitFor(() => expect(late.started()).toBeGreaterThan(0));
       expect((await fetch(url("/t/t-cfg"), { headers: { cookie }, redirect: "manual" })).status).toBe(404);
       // No default project to file into, and a scoped console never files unplaced work.
-      const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(await (await fetch(url("/projects"), { headers: { cookie } })).text())?.[1] ?? "";
+      const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(await (await fetch(url("/projects"), { headers: { cookie } })).text())?.[1] ?? "";
       const filed = await fetch(url("/tasks/add"), { method: "POST", headers: { cookie, origin: base, "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ csrf, id: "t-early", title: "filed before the folder answered" }), redirect: "manual" });
       expect(filed.status).toBe(400);
       expect(await filed.text()).toContain("name a repository");
@@ -2671,7 +2671,7 @@ describe("the filesystem browser — confined to what opening allows", () => {
       held = false;
       await boot({ projectRoots: [root], identities });
       const cookie = await login();
-      const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(await (await fetch(url("/projects"), { headers: { cookie } })).text())?.[1] ?? "";
+      const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(await (await fetch(url("/projects"), { headers: { cookie } })).text())?.[1] ?? "";
       const file = (id: string) => fetch(url("/tasks/add"), { method: "POST", headers: { cookie, origin: base, "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ csrf, id, title: `filed as ${id}`, repo }), redirect: "manual" });
       const waiting = file("t-moved");
       await vi.waitFor(() => expect(hold).not.toBeNull());
@@ -3180,7 +3180,7 @@ describe("round 4 — liveness is proved from the current lease, never guessed f
     store.createTask({ id: "t-api", title: "wire the api" }, T0);
     store.refFor("built-in", "t-api", "ours");
     const cookie = await login();
-    const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(
+    const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(
       await (await fetch(url("/t/t-api"), { headers: { cookie } })).text(),
     )?.[1] as string;
 
@@ -3222,7 +3222,7 @@ describe("round 4 — liveness is proved from the current lease, never guessed f
       if (!agreed.ok) throw new Error("approve failed in setup");
     }
     const cookie = await login();
-    const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(
+    const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(
       await (await fetch(url("/t/q-two"), { headers: { cookie } })).text(),
     )?.[1] as string;
     const post = (path: string, fields: Record<string, string> = {}) =>
@@ -3258,7 +3258,7 @@ describe("round 4 — liveness is proved from the current lease, never guessed f
     store.refFor("built-in", "t-before", "ours");
     const cookie = await login();
     const form = await (await fetch(url("/tasks/new"), { headers: { cookie } })).text();
-    const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(form)?.[1] as string;
+    const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(form)?.[1] as string;
 
     const created = await fetch(url("/tasks/add"), {
       method: "POST",

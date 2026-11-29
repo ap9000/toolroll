@@ -271,7 +271,7 @@ describe("the Agents board", () => {
 
 describe("what a running agent takes (cockpit §4)", () => {
   /** The composer's own form fields, as the page would post them. */
-  const csrfOf = async (cookie: string) => /name="csrf" value="([0-9a-f]{64})"/.exec(await (await fetch(url("/settings"), { headers: { cookie } })).text())?.[1] ?? "";
+  const csrfOf = async (cookie: string) => /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(await (await fetch(url("/settings"), { headers: { cookie } })).text())?.[1] ?? "";
   const post = async (cookie: string, path: string, fields: Record<string, string>) => {
     const answer = await fetch(url(path), { method: "POST", redirect: "manual", headers: { cookie, "content-type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams({ csrf: await csrfOf(cookie), ...fields }).toString() });
@@ -344,7 +344,7 @@ describe("the task page's note is for the exact attempt (cockpit §4)", () => {
     expect(view.steering).toMatchObject({ steer: { run, action: "/t/t-page-note/steer" }, controls: { send: "mailbox", words: "It reads notes at its next check." } });
     expect(form).toContain(`name="run" value="${run}"`);
     expect(form).toContain('name="return" value="task"');
-    const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(form)?.[1] ?? "";
+    const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(form)?.[1] ?? "";
     const key = /name="key" value="([^"]+)"/.exec(form)?.[1] ?? "";
     store.finishRun(run, { outcome: "failed", reason: "agent", now: new Date() });
     const before = store.handle.prepare("SELECT COUNT(*) AS n FROM task_steer").get()!["n"];
@@ -362,7 +362,7 @@ describe("the task page's note is for the exact attempt (cockpit §4)", () => {
     const html = await (await fetch(url("/t/t-page-plan"), { headers: { cookie } })).text();
     expect(html).toContain("Save for the next attempt");
     expect((workspaceOf(html).view as import("./browser-workspace.js").BrowserTaskView).steering).toMatchObject({ steer: null, controls: { send: null, words: "This planner can't take notes; stop it to change its course." } });
-    const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(html)?.[1] ?? "";
+    const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(html)?.[1] ?? "";
     store.recordInstallationFact("demo", "1", new Date());
     expect(store.isDemo()).toBe(true);
     const before = store.handle.prepare("SELECT COUNT(*) AS n FROM task_steer").get()!["n"];
@@ -375,7 +375,7 @@ describe("the task page's note is for the exact attempt (cockpit §4)", () => {
 
 describe("composer receipts and reach (cockpit §4, round 2)", () => {
   const form = async (cookie: string, path: string, fields: Record<string, string>) => {
-    const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(await (await fetch(url("/settings"), { headers: { cookie } })).text())?.[1] ?? "";
+    const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(await (await fetch(url("/settings"), { headers: { cookie } })).text())?.[1] ?? "";
     const answer = await fetch(url(path), { method: "POST", redirect: "manual", headers: { cookie, "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ csrf, ...fields }).toString() });
     return answer.headers.get("location") ?? "";
   };
@@ -411,7 +411,7 @@ describe("Settings → Project → Live view", () => {
   /** The Project page's own form, as the person sees it: its csrf, and the single-use nonce Show commands carries. */
   const form = async (cookie: string, repo: string) => {
     const html = await (await fetch(url(`/settings/project?repo=${encodeURIComponent(repo)}`), { headers: { cookie } })).text();
-    return { csrf: /name="csrf" value="([0-9a-f]{64})"/.exec(html)?.[1] ?? "", nonce: /name="nonce" value="([0-9a-f]+)"/.exec(html)?.[1] ?? "" };
+    return { csrf: /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(html)?.[1] ?? "", nonce: /name="nonce" value="([0-9a-f]+)"/.exec(html)?.[1] ?? "" };
   };
   const post = async (cookie: string, fields: Record<string, string>) => {
     const posted = await fetch(url("/settings/project/live-view"), { method: "POST", redirect: "manual", headers: { cookie, "content-type": "application/x-www-form-urlencoded" },

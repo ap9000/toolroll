@@ -62,7 +62,7 @@ describe("a team install: the card, a stale key, and a password typed now", () =
     const login = await fetch(`${base}/login`, { method: "POST", body: new URLSearchParams({ name: "pat", token: patToken }), redirect: "manual" });
     cookie = (login.headers.get("set-cookie") ?? "").split(";")[0]!;
     const page = await (await fetch(`${base}/settings/project?repo=${encodeURIComponent(world.project)}`, { headers: { cookie } })).text();
-    csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(page)![1]!;
+    csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(page)![1]!;
   }, 60_000);
   afterAll(async () => {
     server.closeAllConnections?.();

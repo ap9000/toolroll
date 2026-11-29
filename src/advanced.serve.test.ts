@@ -30,7 +30,7 @@ afterEach(async () => {
 });
 
 const cookieOf = (answer: Response) => answer.headers.getSetCookie().map(one => one.split(";")[0]!).find(one => one.startsWith("standing-orders_session="))!;
-const csrfOf = (html: string) => /name="csrf" value="([0-9a-f]{64})"/.exec(html)![1]!;
+const csrfOf = (html: string) => /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(html)![1]!;
 // The rail is Work · Chat · Settings either way (S2a); Advanced on puts Flows and Agents back in Search (the page's
 // `advanced` flag, absent when on).
 const rail = async (cookie: string) => { const read = (await (await fetch(`${base}/?view=all&format=workspace`, { headers: { cookie } })).json()) as BrowserWorkspace;

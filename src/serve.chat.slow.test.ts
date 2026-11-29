@@ -16,6 +16,7 @@ import { leadTimeoutNotice, openStore, type Store } from "./store.js";
 import { release } from "./claim.js";
 import { addApprover, approvalOf, approve, propose } from "./scope.js";
 import { createDecisionServer } from "./serve.js";
+import { parseWorkspaceText } from "./browser/workspace-client.js";
 import { PersistentSessions } from "./server/session.js";
 import { TURN_WALL_CLOCK_MS, type LeadProviderAnswer } from "./converse.js";
 import { leadFailureText } from "./lead.js";
@@ -49,7 +50,7 @@ describe("fleet chat — the LLM drafts, the ceremony approves (v13)", () => {
 
   const csrfFrom = async (cookie: string): Promise<string> => {
     const html = await (await fetch(url("/chat"), { headers: { cookie } })).text();
-    const match = /name="csrf" value="([0-9a-f]{64})"/.exec(html);
+    const match = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(html);
     if (match === null) throw new Error("no csrf on /chat");
     return match[1] as string;
   };
@@ -293,7 +294,7 @@ describe("fleet chat — the LLM drafts, the ceremony approves (v13)", () => {
     await boot();
     const cookie = await login();
     const html = await (await fetch(url("/settings/lead"), { headers: { cookie } })).text();
-    const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(html)?.[1] as string;
+    const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(html)?.[1] as string;
     const save = (fields: Record<string, string>) => fetch(url("/settings/lead/identity"), { method: "POST", headers: { cookie, origin: base }, redirect: "manual", body: new URLSearchParams({ csrf, ...fields }) });
     // A name that isn't plain words is refused and nothing is saved.
     const refused = await save({ name: "<b>Maya</b>", persona: "x" });
@@ -311,7 +312,7 @@ describe("fleet chat — the LLM drafts, the ceremony approves (v13)", () => {
     await boot();
     const cookie = await login();
     const html = await (await fetch(url("/settings/lead"), { headers: { cookie } })).text();
-    const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(html)?.[1] as string;
+    const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(html)?.[1] as string;
     const save = (about: string) => fetch(url("/settings/lead/about"), { method: "POST", headers: { cookie, origin: base }, redirect: "manual", body: new URLSearchParams({ csrf, about }) });
     const refused = await save(Array.from({ length: 21 }, (_, index) => `Line ${index}`).join("\n"));
     expect(decodeURIComponent(refused.headers.get("location") ?? "")).toContain("Keep it to 20 lines.");
@@ -330,7 +331,7 @@ describe("fleet chat — the LLM drafts, the ceremony approves (v13)", () => {
     const cookie = await login();
     const html = await (await fetch(url("/settings/lead"), { headers: { cookie } })).text();
     // The setup form is in Settings → Lead (Advanced), and it says where the key lives.
-    const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(html)?.[1] as string;
+    const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(html)?.[1] as string;
 
     // Wrong password: nothing written.
     const refused = await fetch(url("/chat/config"), {
@@ -387,7 +388,7 @@ describe("fleet chat — the LLM drafts, the ceremony approves (v13)", () => {
       await boot({ chatEnv: {}, configDir });
       const cookie = await login();
       let html = await (await fetch(url("/settings/lead"), { headers: { cookie } })).text();
-      const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(html)?.[1] as string;
+      const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(html)?.[1] as string;
 
       // A password pasted as a "key" is refused loudly, nothing stored.
       const badKey = await fetch(url("/chat/config"), {
@@ -446,7 +447,7 @@ describe("fleet chat — the LLM drafts, the ceremony approves (v13)", () => {
       condition: { kind: "time", at: new Date(T0.getTime() + 3_600_000).toISOString() } }, T0);
     let html = await (await fetch(url("/settings/lead"), { headers: { cookie } })).text();
     expect(html).toContain("Tell you when the release check passes");
-    const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(html)?.[1] as string;
+    const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(html)?.[1] as string;
     const cancelled = await fetch(url("/settings/lead/promise/cancel"), { method: "POST", headers: { cookie, origin: base },
       body: new URLSearchParams({ csrf, promise: String(made.id) }), redirect: "manual" });
     expect(cancelled.status).toBe(303);
@@ -495,7 +496,7 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
   };
   const page = async (cookie: string): Promise<string> => (await fetch(url("/chat"), { headers: { cookie } })).text();
   const csrfFrom = (html: string): string => {
-    const match = /name="csrf" value="([0-9a-f]{64})"/.exec(html);
+    const match = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(html);
     if (match === null) throw new Error("no csrf on /chat");
     return match[1] as string;
   };
@@ -769,7 +770,8 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     const read = async (query = '') => {
       const response = await fetch(url(`/chat?format=workspace${query}`), { headers: { cookie } });
       expect(response.headers.get('content-type')).toContain('application/json');
-      return response.json() as Promise<import('./browser-workspace.js').BrowserWorkspace>;
+      // As the page reads it: its form token restored from the answer's masks (csrf-mask.ts).
+      return parseWorkspaceText(await response.text()) as import('./browser-workspace.js').BrowserWorkspace;
     };
     const before = await read();
     expect(before).toMatchObject({ version: 1, user: 'alex', csrf, conversation: { messages: [], taskId: null } });
@@ -1979,7 +1981,7 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     expect(viewerPage).not.toContain('action="/chat/mate/mint"');
     expect(viewerPage).not.toContain('action="/chat/config"');
     expect(viewerPage).toContain("Read-only view");
-    const viewerCsrf = /name="csrf" value="([0-9a-f]{64})"/.exec(viewerPage)?.[1] ?? csrf;
+    const viewerCsrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(viewerPage)?.[1] ?? csrf;
     const viewerMint = await fetch(url("/chat/mate/mint"), { method: "POST", headers: { cookie: viewerCookie, origin: base }, body: new URLSearchParams({ csrf: viewerCsrf, "ceiling-usd": "5", token: "watching-only-1" }), redirect: "manual" });
     expect(viewerMint.status).toBe(403);
     expect(store.activeLeadSession("vic")).toBeNull();
@@ -2411,7 +2413,7 @@ describe("scout tasks and the digest card on the console (mate arc §10)", () =>
     const cookie = await login();
     const form = await (await fetch(`${base}/tasks/new`, { headers: { cookie } })).text();
     expect(form).toContain('name="scout"');
-    const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(form)?.[1] ?? "";
+    const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(form)?.[1] ?? "";
     const revision = /name="projectRevision" value="(\d+)"/.exec(form)?.[1] ?? "0";
     const filed = await fetch(`${base}/tasks/add`, {
       method: "POST",
@@ -2482,7 +2484,7 @@ describe("scout tasks and the digest card on the console (mate arc §10)", () =>
   test("the approval ceremony says the yes buys a report, not a branch (v4 review, finding 9)", async () => {
     const cookie = await login();
     const form = await (await fetch(`${base}/tasks/new`, { headers: { cookie } })).text();
-    const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(form)?.[1] ?? "";
+    const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(form)?.[1] ?? "";
     const revision = /name="projectRevision" value="(\d+)"/.exec(form)?.[1] ?? "0";
     const filed = await fetch(`${base}/tasks/add`, { method: "POST", headers: { cookie, origin: base }, body: new URLSearchParams({ acceptance: "c1: ok | manual-review", csrf, projectRevision: revision, title: "scout me", goal: "find out", repo: "/repo/main", scout: "1" }), redirect: "manual" });
     const taskPath = /^\/t\/[^/?#]+/.exec(filed.headers.get("location") ?? "")?.[0] ?? "";
@@ -2496,7 +2498,7 @@ describe("scout tasks and the digest card on the console (mate arc §10)", () =>
   test("Settings → Notifications saves each person's own choice: Only when I'm needed, Every step, an evening digest", async () => {
     const cookie = await login();
     let page = await (await fetch(`${base}/settings`, { headers: { cookie } })).text();
-    const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(page)?.[1] ?? "";
+    const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(page)?.[1] ?? "";
     const post = (fields: Record<string, string>) => fetch(`${base}/settings/notifications`, { method: "POST", headers: { cookie, origin: base }, body: new URLSearchParams({ csrf, ...fields }), redirect: "manual" });
     expect((await post({ mode: "loud" })).status).toBe(400);
     expect((await post({ mode: "quiet", digest: "25:00" })).status).toBe(400);
@@ -2520,7 +2522,7 @@ describe("scout tasks and the digest card on the console (mate arc §10)", () =>
     store.upsertProject("/repo/side", "side", T0);
     const cookie = await login();
     let page = await (await fetch(`${base}/settings`, { headers: { cookie } })).text();
-    const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(page)?.[1] ?? "";
+    const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(page)?.[1] ?? "";
     const post = (fields: Record<string, string>) => fetch(`${base}/settings/notifications/mute`, { method: "POST", headers: { cookie, origin: base }, body: new URLSearchParams({ csrf, ...fields }), redirect: "manual" });
     expect((await post({ repo: "/repo/nowhere" })).status).toBe(400);
     // A switch turned off sends no `pings`: the project is muted.
@@ -2547,7 +2549,7 @@ describe("scout tasks and the digest card on the console (mate arc §10)", () =>
     store.setNotificationPreference("alex", { mode: "all" }, "alex", T0);
     page = await (await fetch(`${base}/settings/alerts`, { headers: { cookie } })).text();
     expect(page).toContain("Telegram digest");
-    const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(page)?.[1] ?? "";
+    const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(page)?.[1] ?? "";
     const bad = await fetch(`${base}/settings/telegram-digest`, { method: "POST", headers: { cookie, origin: base }, body: new URLSearchParams({ csrf, every: "17" }), redirect: "manual" });
     expect(bad.status).toBe(400);
     const saved = await fetch(`${base}/settings/telegram-digest`, { method: "POST", headers: { cookie, origin: base }, body: new URLSearchParams({ csrf, every: "240" }), redirect: "manual" });
@@ -2603,7 +2605,7 @@ describe("scout tasks and the digest card on the console (mate arc §10)", () =>
     let settings = await (await fetch(`${base}/settings/approval`, { headers: { cookie } })).text();
     expect(settings).toContain('name="permission-mode" value="auto" checked');
     expect(settings).toContain('name="quality-mode" value="default" checked');
-    const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(settings)?.[1] ?? "";
+    const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(settings)?.[1] ?? "";
 
     // Widening to Full access takes the password (chat-management.md §0a.3): without it nothing changes.
     const unproved = await fetch(`${base}/settings/permission-default`, {
@@ -2697,7 +2699,7 @@ describe("scout tasks and the digest card on the console (mate arc §10)", () =>
     const cookie = await login();
     let settings = await (await fetch(`${base}/settings/approval`, { headers: { cookie } })).text();
     expect(settings).toContain('name="quality-mode" value="default" checked');
-    const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(settings)?.[1] ?? "";
+    const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(settings)?.[1] ?? "";
 
     const global = await fetch(`${base}/settings/quality-default`, {
       method: "POST",

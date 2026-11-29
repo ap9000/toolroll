@@ -128,7 +128,7 @@ test("a restart doesn't reset the budget of a client hammering the server", asyn
 });
 
 const sessionOf = (answer: Response) => answer.headers.getSetCookie().map(one => one.split(";")[0]!).find(one => one.startsWith("standing-orders_session="))!;
-const csrfOf = (html: string) => /name="csrf" value="([0-9a-f]{64})"/.exec(html)![1]!;
+const csrfOf = (html: string) => /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(html)![1]!;
 
 test("an instance operator overrides limits in the console with their password; others, and tokens, cannot", async () => {
   const agent = token("act", "agent");

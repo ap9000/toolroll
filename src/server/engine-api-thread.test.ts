@@ -74,7 +74,7 @@ async function secondSession(name: string, token: string): Promise<{ cookie: str
   const cookie = await login(name, token);
   const hash = world.store.handle.prepare("SELECT id_hash FROM web_session WHERE account = ?").all(name).map(row => String(row["id_hash"])).find(one => !before.has(one))!;
   const page = await (await fetch(`${base}/settings/project?repo=${encodeURIComponent(world.project)}`, { headers: { cookie } })).text();
-  return { cookie, csrf: /name="csrf" value="([0-9a-f]{64})"/.exec(page)![1]!, end: () => { world.store.handle.prepare("DELETE FROM web_session WHERE id_hash = ?").run(hash); } };
+  return { cookie, csrf: /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(page)![1]!, end: () => { world.store.handle.prepare("DELETE FROM web_session WHERE id_hash = ?").run(hash); } };
 }
 const tokenOf: Record<string, string> = {};
 async function answerAs(session: { cookie: string; csrf: string }, fields: Record<string, string>): Promise<{ status: number; body: unknown }> {
@@ -141,10 +141,10 @@ beforeAll(async () => {
   for (const [name, token] of [["pat", pat.token], ["ines", ines.token], ["alex", alex.token]] as const) {
     cookies[name] = await login(name, token);
     const page = await (await fetch(`${base}/settings/project?repo=${encodeURIComponent(world.project)}`, { headers: { cookie: cookies[name]! } })).text();
-    csrfOf[name] = /name="csrf" value="([0-9a-f]{64})"/.exec(page)?.[1] ?? "";
+    csrfOf[name] = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(page)?.[1] ?? "";
   }
   csrf = csrfOf["pat"]!;
-  expect(csrf).toMatch(/^[0-9a-f]{64}$/);
+  expect(csrf).toMatch(/^(?:m[0-9a-f]{64})?[0-9a-f]{64}$/);
 });
 afterAll(async () => {
   server.closeAllConnections?.();

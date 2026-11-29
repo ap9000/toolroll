@@ -99,7 +99,7 @@ export async function openQuietWorld(note: (what: string) => void, extra: Partia
       const login = await send("/login", "POST", { "content-type": "application/x-www-form-urlencoded" }, new URLSearchParams({ name: "alex", token: operator.token }).toString());
       if (login.status !== 303) throw Error(`sign-in ${login.status}`);
       const cookie = login.headers["set-cookie"]!.map(one => one.split(";")[0]!).find(one => one.startsWith("standing-orders_session="))!;
-      const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec((await send("/projects", "GET", { cookie })).body)![1]!;
+      const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec((await send("/projects", "GET", { cookie })).body)![1]!;
       if ((await post("/projects/select", cookie, { csrf, path: repo })).status !== 303) throw Error("open project");
       return { cookie, csrf };
     },

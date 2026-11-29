@@ -286,12 +286,12 @@ test("Settings → Updates: three buttons behind the password, --now refused whi
     // The page shows the last check (docs/plans/get-side-effects.md): none yet, so Check now asks npm.
     let page = await get();
     expect(page).toContain("Not checked for a newer release yet.");
-    const checkedNow = await fetch(`${base}/settings/updates/check`, { method: "POST", headers: { cookie, origin: base }, body: new URLSearchParams({ csrf: /name="csrf" value="([0-9a-f]{64})"/.exec(page)![1]! }), redirect: "manual" });
+    const checkedNow = await fetch(`${base}/settings/updates/check`, { method: "POST", headers: { cookie, origin: base }, body: new URLSearchParams({ csrf: /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(page)![1]! }), redirect: "manual" });
     expect(checkedNow.headers.get("location")).toBe("/settings/updates");
     page = await get();
     expect(page).toContain("Toolroll 0.7.0 is available");
     expect(page).toContain('type="password" name="password"');
-    const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(page)![1]!;
+    const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(page)![1]!;
     const post = async (fields: Record<string, string>, path = "/settings/updates") => decodeURIComponent((await fetch(`${base}${path}`, { method: "POST", headers: { cookie, origin: base }, body: new URLSearchParams({ csrf, version: "0.7.0", ...fields }), redirect: "manual" })).headers.get("location") ?? "");
     expect(await post({ when: "now", password: "wrong" })).toContain("problem=Enter your Toolroll password");
     const run = f.startRun();
@@ -706,7 +706,7 @@ test("c6: Settings → Updates asks npm nothing while update checks are off, unt
     // A query string checks nothing; Check now is a POST with the form token.
     await get("/settings/updates?check=now");
     expect(asked).toBe(0);
-    const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(off)![1]!;
+    const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(off)![1]!;
     expect((await fetch(`${base}/settings/updates/check`, { method: "POST", headers: { cookie, origin: base }, body: new URLSearchParams({ csrf }), redirect: "manual" })).status).toBe(303);
     const checked = await get("/settings/updates");
     expect(asked).toBe(1);

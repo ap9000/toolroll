@@ -31,6 +31,7 @@ import { PKCE_CHALLENGE, readOAuthRegistration, readOAuthTokenRequest } from "./
 import { html, htmlString, joinHtml, postForm, scriptElement, styleElement, type Html } from "./html.js";
 import { KEY_FILL_SCRIPT } from "./server/mutation-key.js";
 import { withFormToken } from "./server/request-context.js";
+import { csrfMatches } from "./server/csrf-mask.js";
 
 /** How long each piece lives. A code is spent at once; a grant ends after 30 days and the person consents again. */
 export const OAUTH_TIMES = { requestMs: 10 * 60_000, codeMs: 60_000, accessSeconds: 3600, grantDays: 30 } as const;
@@ -326,7 +327,7 @@ export function createOAuthHttp(options: OAuthHttpOptions): (request: IncomingMe
     const text = await readBody(request);
     const form = new URLSearchParams(text ?? "");
     // The person's own act: their session's CSRF value, posted from this console's own page.
-    if (text === null || !options.sameSite(request) || !same(form.get("csrf") ?? "", session.csrf)) return problemPage(response, 403, "This form expired", "Nothing was allowed. Start again from your MCP client.");
+    if (text === null || !options.sameSite(request) || !csrfMatches(form.get("csrf"), session.csrf)) return problemPage(response, 403, "This form expired", "Nothing was allowed. Start again from your MCP client.");
     // Easy-start C2: on a protected loopback install, the key only this console's own page holds.
     if (options.keyed !== undefined && !options.keyed(request, form)) return problemPage(response, 403, "Reconnect to Toolroll", "This tab isn't connected to Toolroll, so nothing was allowed. Open Toolroll, reconnect, then start again from your MCP client.");
     const id = form.get("request") ?? "";

@@ -110,7 +110,7 @@ function leadsTo(location: string, to: string): boolean {
 /** Opens a project for this session, as the project switcher does. */
 async function openProject(world: { base: string; cookie: string }, path: string): Promise<void> {
   const form = await (await fetch(world.base + "/tasks/new", { headers: { cookie: world.cookie } })).text();
-  const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(form)?.[1] ?? "";
+  const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(form)?.[1] ?? "";
   const opened = await fetch(world.base + "/projects/select", { method: "POST", redirect: "manual",
     headers: { cookie: world.cookie, origin: world.base, "sec-fetch-site": "same-origin", "content-type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({ csrf, path, return: "/" }).toString() });

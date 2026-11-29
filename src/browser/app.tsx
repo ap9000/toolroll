@@ -9,7 +9,7 @@ import {
   Alert, Artifact, ArtifactContent, Disclosure, MessageContent, FormToken, Passwordless, PostForm } from "./ui/index.js";
 import {
   awaitReceipt, carryDraft, editDraft, emptyDraft, isWorkspace, queuedDraft, readWorkspace, receiveDraft, rejectDraft,
-  restoreDraft, sameConversation, saveDraft, sendMessage, submitDraft, WorkspaceAuthError,
+  parseWorkspaceText, restoreDraft, sameConversation, saveDraft, sendMessage, submitDraft, WorkspaceAuthError,
 } from "./workspace-client.js";
 import type { ChatDraft, DraftScope, DraftStorage } from "./workspace-client.js";
 import { TeamChat } from "./team-chat.js";
@@ -968,7 +968,7 @@ const mount = document.getElementById("standing-orders-workspace");
 const data = document.getElementById("standing-orders-workspace-data");
 if (mount && data) {
   try {
-    const initial: unknown = JSON.parse(data.textContent ?? "null");
+    const initial: unknown = parseWorkspaceText(data.textContent ?? "null");
     if (!isWorkspace(initial)) throw new Error("Workspace data is incomplete");
     // A sensitive page holds no live connection, from its first render (the rooms its parts ask for stay closed).
     setLiveQuiet(initial.sensitive);

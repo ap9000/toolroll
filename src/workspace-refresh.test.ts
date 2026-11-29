@@ -9,6 +9,7 @@ import { addApprover } from './scope.js';
 import { createDecisionServer } from './serve.js';
 import * as workIndex from './work-index.js';
 import type { BrowserWorkspace } from './browser-workspace.js';
+import { parseWorkspaceText } from './browser/workspace-client.js';
 
 const NOW = new Date('2026-09-21T12:00:00.000Z');
 const CHAT = '/chat?format=workspace';
@@ -71,7 +72,7 @@ async function fresh(cookie: string, path = CHAT): Promise<{ etag: string; works
   const response = await read(cookie, undefined, path);
   expect(response.status).toBe(200);
   const etag = response.headers.get('etag'); expect(etag).toMatch(/^"[a-f0-9]{64}"$/);
-  return { etag: etag!, workspace: await response.json() as BrowserWorkspace };
+  return { etag: etag!, workspace: parseWorkspaceText(await response.text()) as BrowserWorkspace };
 }
 
 test('authenticated unchanged refresh returns an empty 304 before querying or projecting work', async () => {
@@ -139,7 +140,8 @@ test('a validator is private to its login session and changing admitted projects
   expect(first.workspace.csrf).not.toBe(second.workspace.csrf); expect(first.etag).not.toBe(second.etag);
   const [own, other] = await Promise.all([read(firstCookie, first.etag), read(secondCookie, first.etag)]);
   expect(own.status).toBe(304); expect(other.status).toBe(200);
-  expect((await other.json() as BrowserWorkspace).csrf).toBe(second.workspace.csrf);
+  // As the page reads it (its form token restored from the answer's masks, csrf-mask.ts).
+  expect((parseWorkspaceText(await other.text()) as BrowserWorkspace).csrf).toBe(second.workspace.csrf);
   const extra = join(directory, 'second-repo'); mkdirSync(extra); admitted = [repo, extra];
   const changedCeiling = await read(firstCookie, first.etag);
   expect(changedCeiling.status).toBe(200); expect(changedCeiling.headers.get('etag')).not.toBe(first.etag);

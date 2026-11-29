@@ -238,7 +238,7 @@ test("Settings → Data downloads the .zip behind the password, for an instance 
     const page = await (await fetch(`${base}/settings/data`, { headers: { cookie } })).text();
     expect(page).toContain('<h2 class="k-same">Data export</h2>');
     expect(page).toContain('name="password"');
-    const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(page)![1]!;
+    const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(page)![1]!;
     const post = (fields: Record<string, string>) => fetch(`${base}/settings/data`, { method: "POST", headers: { cookie, origin: base }, body: new URLSearchParams({ csrf, ...fields }), redirect: "manual" });
     const refused = await post({ password: "wrong" });
     expect(refused.status).toBe(303);

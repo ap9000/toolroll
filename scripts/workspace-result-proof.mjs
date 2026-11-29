@@ -367,7 +367,7 @@ async function sameTaskJourney() {
     const read = async path => (await ctx.request.get(`${fixture.url}${path}`)).text();
     const post = async (path, body) => ctx.request.post(`${fixture.url}${path}`, { form: body, maxRedirects: 0 });
     const fields = selector => page.locator(selector).evaluate(form => Object.fromEntries(new FormData(form)));
-    const projectCsrf = /name="csrf" value="([a-f0-9]+)"/.exec(await read('/projects'))?.[1];
+    const projectCsrf = /name="csrf" value="(m?[a-f0-9]+)"/.exec(await read('/projects'))?.[1];
     if (!projectCsrf) throw new Error('No project selection token');
     await post('/projects/select', { csrf: projectCsrf, path: fixture.repos.main, return: '/work' });
     const draft = `Keep this ${name} conversation draft through two revisions.`;

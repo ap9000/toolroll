@@ -96,7 +96,7 @@ describe("attack: a crafted GET starts the signed-in approver's conversation", (
     expect(forged.status).toBeGreaterThanOrEqual(400);
     expect(counts()).toEqual({ sessions: 0, threads: 0, messages: 0, turns: 0 });
     // Positive control: the person's own send starts exactly one conversation and one turn.
-    const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(await (await fetch(`${base}/chat`, { headers: { cookie } })).text())![1]!;
+    const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(await (await fetch(`${base}/chat`, { headers: { cookie } })).text())![1]!;
     answers.push({ text: "Hello.", calls: [], tokensIn: 1, tokensOut: 1, reportedCostMicrousd: null });
     const sent = await fetch(`${base}/chat`, { method: "POST", headers: { cookie, origin: base, accept: "application/json" },
       body: new URLSearchParams({ csrf, message: "Hi", request: "b".repeat(32), "request-session": "0" }), redirect: "manual" });

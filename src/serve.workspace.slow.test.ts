@@ -38,7 +38,7 @@ describe("workspace package 1: one navigation shell, Work views, and one truthfu
     return (response.headers.get("set-cookie") ?? "").split(";")[0] as string;
   };
   const page = async (cookie: string, path: string): Promise<string> => (await fetch(url(path), { headers: { cookie } })).text();
-  const csrfOf = (html: string): string => /name="csrf" value="([0-9a-f]{64})"/.exec(html)?.[1] ?? "";
+  const csrfOf = (html: string): string => /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(html)?.[1] ?? "";
   const openProject = async (cookie: string, path: string): Promise<void> => {
     const csrf = csrfOf(await page(cookie, "/projects"));
     const response = await fetch(url("/projects/open"), { method: "POST", headers: { cookie, origin: base }, body: new URLSearchParams({ csrf, path, return: "/tasks" }), redirect: "manual" });
@@ -177,7 +177,7 @@ describe("workspace package 1: one navigation shell, Work views, and one truthfu
       expect(html).not.toContain("requires manual-review evidence");
       expect(html).not.toContain("an operator must accept");
     }
-    const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(need)?.[1] ?? "";
+    const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(need)?.[1] ?? "";
     const back = /name="return" value="([^"]+)"/.exec(need)?.[1]?.replaceAll("&amp;", "&") ?? "";
     expect(back).toBe(`/chat?task=t-copy&result=${run}`);
     const accepted = await fetch(url("/t/t-copy/accept-proof"), { method: "POST", headers: { cookie, origin: base }, body: new URLSearchParams({ csrf, run: String(run), return: back }), redirect: "manual" });

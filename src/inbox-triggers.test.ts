@@ -217,7 +217,7 @@ describe("a Google account", () => {
     try {
       const cookie = (await fetch(`${base}/login`, { method: "POST", body: new URLSearchParams({ name: "alex", token: password }), redirect: "manual" })).headers.get("set-cookie")!.split(";")[0]!;
       const settings = await (await fetch(`${base}/settings`, { headers: { cookie } })).text();
-      const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(settings)![1]!;
+      const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(settings)![1]!;
       const alerts = async () => (await (await fetch(`${base}/settings/alerts`, { headers: { cookie } })).text()).replace(/<script[\s\S]*?<\/script>/g, "");
       // The address to register with Google is this page's own.
       const before = await alerts();

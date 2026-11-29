@@ -60,7 +60,7 @@ test('a project-limited approver is refused at every console deny route without 
   const cookie = login.headers['set-cookie']!.map(one => one.split(';')[0]!).find(one => one.startsWith('standing-orders_session='))!;
   const tasks = await send('/tasks/new', 'GET', undefined, undefined, { cookie });
   expect(tasks.status).toBe(200);
-  const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(tasks.body)![1]!;
+  const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(tasks.body)![1]!;
 
   // Refusals append audit records and advance their workspace cursor; browser reads may touch last_seen.
   // Hash every other table/field, including credentials, approvals, task/run/flow data, sessions and settings.

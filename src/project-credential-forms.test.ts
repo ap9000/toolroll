@@ -45,7 +45,7 @@ afterEach(async () => {
 const signIn = async () => (await fetch(`${base}/login`, { method: "POST", body: new URLSearchParams({ name: "alex", token: password }), redirect: "manual" }))
   .headers.getSetCookie().map(one => one.split(";")[0]!).find(one => one.startsWith("standing-orders_session="))!;
 const page = async (cookie: string, path = `/settings/project?repo=${encodeURIComponent(repo)}`) => (await fetch(`${base}${path}`, { headers: { cookie } })).text();
-const csrfOf = (html: string) => /name="csrf" value="([0-9a-f]{64})"/.exec(html)![1]!;
+const csrfOf = (html: string) => /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(html)![1]!;
 const post = async (cookie: string, path: string, fields: Record<string, string>) => {
   const answer = await fetch(`${base}${path}`, { method: "POST", headers: { cookie, origin: base }, body: new URLSearchParams(fields), redirect: "manual" });
   return decodeURIComponent(answer.headers.get("location") ?? "");

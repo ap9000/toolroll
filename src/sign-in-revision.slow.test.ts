@@ -143,7 +143,7 @@ describe("HTTP password admission", () => {
     const cookie = cookieOf(await signIn("alex", password, 30));
     await exhaust();
     const settings = await (await fetch(`${base}/settings/sessions`, { headers: { cookie } })).text();
-    const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(settings)?.[1];
+    const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(settings)?.[1];
     expect(csrf).toBeDefined();
     vi.mocked(scryptSync).mockClear();
     const changed = await fetch(`${base}/settings/request-limits`, {
