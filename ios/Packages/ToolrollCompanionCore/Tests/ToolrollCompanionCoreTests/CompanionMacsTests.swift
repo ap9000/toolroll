@@ -10,6 +10,8 @@ import Testing
 
 final class MemorySettings: CompanionSettingsStore {
     var values: [String: Any] = [:]
+    /// The layout file beside these settings (a relaunch reads the same one).
+    lazy var layout = MemoryLayout(self)
     /// Simulates the app dying: after this many writes, further writes are lost.
     var writesLeft = Int.max
     func data(forKey key: String) -> Data? { values[key] as? Data }
@@ -23,6 +25,19 @@ final class MemorySettings: CompanionSettingsStore {
         guard writesLeft > 0 else { return }
         writesLeft -= 1
         values[key] = nil
+    }
+}
+
+/// The layout file in memory; its writes count against the same simulated crash as the settings'.
+final class MemoryLayout: CompanionLayoutStorage {
+    let settings: MemorySettings
+    var stored: CompanionLayoutRead = .absent
+    init(_ settings: MemorySettings) { self.settings = settings }
+    func read() -> CompanionLayoutRead { stored }
+    func write(_ data: Data) throws {
+        guard settings.writesLeft > 0 else { return }
+        settings.writesLeft -= 1
+        stored = .data(data)
     }
 }
 
@@ -85,7 +100,7 @@ func migratesOneMacLayout() throws {
     let settings = MemorySettings(), secrets = MemorySecrets()
     let old = record()
     try writeLegacy(settings, secrets, record: old, label: "Renamed Mac")
-    let store = CompanionPairingStore(settings: settings, secrets: secrets, makeId: counterIds())
+    let store = CompanionPairingStore(settings: settings, layout: settings.layout, secrets: secrets, makeId: counterIds())
     guard case .migrated(let mac) = store.migrateIfNeeded() else { Issue.record("not migrated"); return }
     #expect(store.macs == [mac])
     #expect(store.activeId == mac.id)
@@ -97,7 +112,7 @@ func migratesOneMacLayout() throws {
     #expect(settings.data(forKey: "paired.workspace.record.v1") == nil)
     #expect(settings.string(forKey: "paired.workspace.label.v1") == nil)
     // A fresh launch reads the same thing back, and migrating again does nothing.
-    let again = CompanionPairingStore(settings: settings, secrets: secrets, makeId: counterIds())
+    let again = CompanionPairingStore(settings: settings, layout: settings.layout, secrets: secrets, makeId: counterIds())
     #expect(again.migrateIfNeeded() == .none)
     #expect(again.layout == store.layout)
     #expect(again.keys(for: mac.id) == store.keys(for: mac.id))
@@ -107,22 +122,22 @@ func migratesOneMacLayout() throws {
 @MainActor
 func migrationIsCrashSafeAtEveryStep() throws {
     let old = record()
-    // Writes during a migration: layout, receipt, remove record, remove label, remove receipt.
-    for crashAfter in 0...5 {
+    // Writes during a migration: the layout file (with its receipt), then removing the old record and label.
+    for crashAfter in 0...3 {
         let settings = MemorySettings(), secrets = MemorySecrets()
         try writeLegacy(settings, secrets, record: old, label: "Renamed Mac")
         settings.writesLeft = crashAfter
-        _ = CompanionPairingStore(settings: settings, secrets: secrets, makeId: counterIds()).migrateIfNeeded()
+        _ = CompanionPairingStore(settings: settings, layout: settings.layout, secrets: secrets, makeId: counterIds()).migrateIfNeeded()
         settings.writesLeft = .max
         // Whatever was written, the old record is still there or the new layout holds it.
-        #expect(settings.data(forKey: "paired.workspace.record.v1") != nil || settings.data(forKey: "paired.macs.v2") != nil, "after \(crashAfter)")
-        let relaunch = CompanionPairingStore(settings: settings, secrets: secrets, makeId: counterIds())
+        #expect(settings.data(forKey: "paired.workspace.record.v1") != nil || settings.layout.stored != .absent, "after \(crashAfter)")
+        let relaunch = CompanionPairingStore(settings: settings, layout: settings.layout, secrets: secrets, makeId: counterIds())
         relaunch.migrateIfNeeded()
         #expect(relaunch.macs.count == 1, "after \(crashAfter)")
         let mac = try #require(relaunch.macs.first)
         #expect(mac.record == old && mac.displayLabel == "Renamed Mac" && mac.keyPrefix.isEmpty && relaunch.activeId == mac.id, "after \(crashAfter)")
         #expect(relaunch.keys(for: mac.id) == .present([Data(repeating: 1, count: 32), Data(repeating: 2, count: 32), Data(repeating: 3, count: 32)]))
-        for key in ["paired.workspace.record.v1", "paired.workspace.label.v1", "paired.macs.v2.migrated"] {
+        for key in ["paired.workspace.record.v1", "paired.workspace.label.v1"] {
             #expect(settings.values[key] == nil, "\(key) after \(crashAfter)")
         }
     }
@@ -133,16 +148,16 @@ func migrationIsCrashSafeAtEveryStep() throws {
 func unmigratedLegacyRecordIsKept() throws {
     let settings = MemorySettings(), secrets = MemorySecrets()
     settings.set(Data("{not a record".utf8), forKey: "paired.workspace.record.v1")
-    let store = CompanionPairingStore(settings: settings, secrets: secrets, makeId: counterIds())
+    let store = CompanionPairingStore(settings: settings, layout: settings.layout, secrets: secrets, makeId: counterIds())
     #expect(store.migrateIfNeeded() == .none)
     try store.add(keys(record(machine: "m-b", pub: Data(repeating: 0xB, count: 32)), 20))
     // Next launch: a valid layout now exists beside the unreadable old record.
-    let relaunch = CompanionPairingStore(settings: settings, secrets: secrets, makeId: counterIds())
+    let relaunch = CompanionPairingStore(settings: settings, layout: settings.layout, secrets: secrets, makeId: counterIds())
     #expect(relaunch.migrateIfNeeded() == .none)
     #expect(settings.data(forKey: "paired.workspace.record.v1") == Data("{not a record".utf8))
     // A readable old record that isn't the migrated slot's is kept too.
     settings.set(try JSONEncoder().encode(record(machine: "m-other")), forKey: "paired.workspace.record.v1")
-    #expect(CompanionPairingStore(settings: settings, secrets: secrets).migrateIfNeeded() == .none)
+    #expect(CompanionPairingStore(settings: settings, layout: settings.layout, secrets: secrets).migrateIfNeeded() == .none)
     #expect(settings.data(forKey: "paired.workspace.record.v1") != nil)
 }
 
@@ -151,15 +166,15 @@ func unmigratedLegacyRecordIsKept() throws {
 func unreadableLayoutIsNeverOverwritten() throws {
     for raw in [Data("{garbage".utf8), Data(#"{"v":3,"macs":[],"active":null}"#.utf8)] {
         let settings = MemorySettings(), secrets = MemorySecrets()
-        settings.set(raw, forKey: "paired.macs.v2")
+        settings.layout.stored = .data(raw)
         try writeLegacy(settings, secrets, record: record(), label: nil)
-        let store = CompanionPairingStore(settings: settings, secrets: secrets, makeId: counterIds())
+        let store = CompanionPairingStore(settings: settings, layout: settings.layout, secrets: secrets, makeId: counterIds())
         #expect(store.unreadable && store.macs.isEmpty)
         #expect(store.migrateIfNeeded() == .unreadableLayout)
         #expect(throws: CompanionPairingStoreError.layoutUnreadable) { try store.add(keys(record(machine: "m-b"), 9)) }
         store.setActive(nil)
         #expect(store.remove("anything") == nil)
-        #expect(settings.data(forKey: "paired.macs.v2") == raw)
+        #expect(settings.layout.stored == .data(raw))
         #expect(settings.data(forKey: "paired.workspace.record.v1") != nil)
         #expect(secrets.accounts == ["device.psk", "phone.noise.priv", "device.relay.priv"])
     }
@@ -168,14 +183,15 @@ func unreadableLayoutIsNeverOverwritten() throws {
 @Test("Nothing paired, or an old record that no longer decodes: nothing migrates and nothing is deleted")
 @MainActor
 func migrationLeavesUnreadableAlone() throws {
-    let empty = CompanionPairingStore(settings: MemorySettings(), secrets: MemorySecrets())
+    let fresh = MemorySettings()
+    let empty = CompanionPairingStore(settings: fresh, layout: fresh.layout, secrets: MemorySecrets())
     #expect(empty.migrateIfNeeded() == .none)
     #expect(empty.macs.isEmpty)
 
     let settings = MemorySettings(), secrets = MemorySecrets()
     settings.set(Data("{not json".utf8), forKey: "paired.workspace.record.v1")
     try secrets.save(Data(repeating: 1, count: 32), account: "device.psk")
-    let store = CompanionPairingStore(settings: settings, secrets: secrets)
+    let store = CompanionPairingStore(settings: settings, layout: settings.layout, secrets: secrets)
     #expect(store.migrateIfNeeded() == .none)
     #expect(settings.data(forKey: "paired.workspace.record.v1") != nil)
     #expect(secrets.accounts == ["device.psk"])
@@ -186,7 +202,7 @@ func migrationLeavesUnreadableAlone() throws {
 func migrationWithMissingKeys() throws {
     let settings = MemorySettings(), secrets = MemorySecrets()
     settings.set(try JSONEncoder().encode(record()), forKey: "paired.workspace.record.v1")
-    let store = CompanionPairingStore(settings: settings, secrets: secrets)
+    let store = CompanionPairingStore(settings: settings, layout: settings.layout, secrets: secrets)
     guard case .migrated(let mac) = store.migrateIfNeeded() else { Issue.record("not migrated"); return }
     #expect(store.keys(for: mac.id) == .missing)
 }
@@ -197,7 +213,7 @@ func migrationWithMissingKeys() throws {
 @MainActor
 func keysIsolatedPerMac() throws {
     let settings = MemorySettings(), secrets = MemorySecrets()
-    let store = CompanionPairingStore(settings: settings, secrets: secrets, makeId: counterIds())
+    let store = CompanionPairingStore(settings: settings, layout: settings.layout, secrets: secrets, makeId: counterIds())
     let a = try store.add(keys(record(machine: "m-a", pub: Data(repeating: 0xA, count: 32)), 10)).mac
     let b = try store.add(keys(record(machine: "m-b", pub: Data(repeating: 0xB, count: 32)), 20)).mac
     #expect(Set(a.keyAccounts).isDisjoint(with: b.keyAccounts))
@@ -212,7 +228,7 @@ func keysIsolatedPerMac() throws {
 func removingOneMacKeepsTheOther() throws {
     let settings = MemorySettings(), secrets = MemorySecrets()
     try writeLegacy(settings, secrets, record: record(machine: "m-a"), label: nil)
-    let store = CompanionPairingStore(settings: settings, secrets: secrets, makeId: counterIds())
+    let store = CompanionPairingStore(settings: settings, layout: settings.layout, secrets: secrets, makeId: counterIds())
     guard case .migrated(let a) = store.migrateIfNeeded() else { Issue.record("not migrated"); return }
     let b = try store.add(keys(record(machine: "m-b", pub: Data(repeating: 0xB, count: 32)), 20)).mac
     let aKeys = store.keys(for: a.id)
@@ -237,7 +253,7 @@ func removingOneMacKeepsTheOther() throws {
 @MainActor
 func pairingAgainReplacesOnlyThatMac() throws {
     let settings = MemorySettings(), secrets = MemorySecrets()
-    let store = CompanionPairingStore(settings: settings, secrets: secrets, makeId: counterIds())
+    let store = CompanionPairingStore(settings: settings, layout: settings.layout, secrets: secrets, makeId: counterIds())
     let a1 = try store.add(keys(record(machine: "m-a", device: "dev-1"), 10)).mac
     let b = try store.add(keys(record(machine: "m-b", pub: Data(repeating: 0xB, count: 32)), 20)).mac
     let (a2, replaced) = try store.add(keys(record(machine: "m-a", device: "dev-2"), 40))
@@ -252,7 +268,7 @@ func pairingAgainReplacesOnlyThatMac() throws {
 @MainActor
 func addIsAllOrNone() throws {
     let settings = MemorySettings(), secrets = MemorySecrets()
-    let store = CompanionPairingStore(settings: settings, secrets: secrets, makeId: { "00000000000000aa" })
+    let store = CompanionPairingStore(settings: settings, layout: settings.layout, secrets: secrets, makeId: { "00000000000000aa" })
     secrets.failing = ["mac.00000000000000aa.device.relay.priv"]
     #expect(throws: CompanionPairingStoreError.keysNotSaved) { try store.add(keys(record(), 1)) }
     #expect(store.macs.isEmpty)
@@ -262,7 +278,8 @@ func addIsAllOrNone() throws {
 @Test("A hello's record may refresh a Mac's paths, never swap in another Mac's identity")
 @MainActor
 func updateRecordKeepsIdentity() throws {
-    let store = CompanionPairingStore(settings: MemorySettings(), secrets: MemorySecrets(), makeId: counterIds())
+    let fresh = MemorySettings()
+    let store = CompanionPairingStore(settings: fresh, layout: fresh.layout, secrets: MemorySecrets(), makeId: counterIds())
     let a = try store.add(keys(record(machine: "m-a"), 10)).mac
     let moved = a.record.with(paths: [CompanionPath(kind: .direct, url: "ws://192.168.1.44:4199/v1/direct")])
     store.updateRecord(a.id, moved)
@@ -469,4 +486,46 @@ func allMacsSummaries() throws {
     #expect(out[1].reach == .refused && out[1].needs.isEmpty)
     #expect(out[2].needs.isEmpty && out[2].savedAt == nil)
     #expect(out[1].label == "Studio Mac")
+}
+
+// MARK: - The layout file
+
+@Test("The layout file: absent until written; a write replaces it whole and leaves no temporary file; a folder in its place is unreadable")
+func layoutFileIsAtomic() throws {
+    let dir = tempDir()
+    let file = CompanionLayoutFile(url: dir.appendingPathComponent("p/macs.json"))
+    #expect(file.read() == .absent)
+    try file.write(Data("one".utf8))
+    try file.write(Data("two".utf8))
+    #expect(file.read() == .data(Data("two".utf8)))
+    let names = try FileManager.default.contentsOfDirectory(atPath: dir.appendingPathComponent("p").path)
+    #expect(names == ["macs.json"])
+    let blocked = CompanionLayoutFile(url: dir.appendingPathComponent("blocked"))
+    try FileManager.default.createDirectory(at: blocked.url, withIntermediateDirectories: true)
+    #expect(blocked.read() == .unreadable)
+    #expect(throws: (any Error).self) { try blocked.write(Data("x".utf8)) }
+    #expect(blocked.read() == .unreadable)
+}
+
+@Test("The receipt is in the same durable write as the migrated slot; a development build's settings layout moves to the file")
+@MainActor
+func receiptIsDurableWithTheLayout() throws {
+    let settings = MemorySettings(), secrets = MemorySecrets()
+    let old = record()
+    try writeLegacy(settings, secrets, record: old, label: nil)
+    let legacyBytes = try #require(settings.data(forKey: "paired.workspace.record.v1"))
+    let store = CompanionPairingStore(settings: settings, layout: settings.layout, secrets: secrets, makeId: counterIds())
+    guard case .migrated = store.migrateIfNeeded() else { Issue.record("not migrated"); return }
+    guard case .data(let raw) = settings.layout.stored else { Issue.record("no layout file"); return }
+    let onDisk = try JSONDecoder().decode(CompanionMacsLayout.self, from: raw)
+    #expect(onDisk.migrated == CompanionPairingStore.digest(legacyBytes))
+    #expect(onDisk.macs.first?.record == old)
+
+    let dev = MemorySettings()
+    let layout = CompanionMacsLayout(macs: [], active: nil)
+    dev.set(try JSONEncoder().encode(layout), forKey: "paired.macs.v2")
+    let moved = CompanionPairingStore(settings: dev, layout: dev.layout, secrets: MemorySecrets())
+    #expect(!moved.unreadable)
+    #expect(dev.data(forKey: "paired.macs.v2") == nil)
+    #expect(dev.layout.stored != .absent)
 }

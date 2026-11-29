@@ -50,11 +50,84 @@ public struct CompanionMacsLayout: Codable, Equatable, Sendable {
     public var v: Int
     public var macs: [PairedMac]
     public var active: String?
+    /// The migration receipt: the SHA-256 (hex) of the one-Mac record this layout took over. Written in the same durable
+    /// write as the migrated slot, so the old settings are removed only once the layout holding them is on disk.
+    public var migrated: String?
 
-    public init(macs: [PairedMac] = [], active: String? = nil) {
+    public init(macs: [PairedMac] = [], active: String? = nil, migrated: String? = nil) {
         v = Self.version
         self.macs = macs
         self.active = active
+        self.migrated = migrated
+    }
+}
+
+/// What reading the saved layout found.
+public enum CompanionLayoutRead: Equatable, Sendable {
+    case absent
+    case data(Data)
+    /// It exists but couldn't be read (damaged, protected, a folder in its place): never overwritten.
+    case unreadable
+}
+
+/// Where the layout lives. `write` returns only once the bytes are durable (UserDefaults persists asynchronously, so it
+/// can't be the migration boundary).
+public protocol CompanionLayoutStorage: AnyObject {
+    func read() -> CompanionLayoutRead
+    func write(_ data: Data) throws
+}
+
+/// The layout file: written to a temporary file, flushed with `fsync`, renamed over the old one, and the folder flushed,
+/// so after `write` returns either the whole new layout or the whole old one is on disk, never a part.
+public final class CompanionLayoutFile: CompanionLayoutStorage, @unchecked Sendable {
+    public let url: URL
+
+    public init(url: URL) {
+        self.url = url
+    }
+
+    /// `<Application Support>/CompanionPairings/macs.json`.
+    public static func standard() -> CompanionLayoutFile {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        return CompanionLayoutFile(url: base.appendingPathComponent("CompanionPairings", isDirectory: true).appendingPathComponent("macs.json"))
+    }
+
+    public func read() -> CompanionLayoutRead {
+        var info = stat()
+        if lstat(url.path, &info) != 0 { return errno == ENOENT ? .absent : .unreadable }
+        guard (info.st_mode & S_IFMT) == S_IFREG, let data = try? Data(contentsOf: url) else { return .unreadable }
+        return .data(data)
+    }
+
+    public func write(_ data: Data) throws {
+        let folder = url.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let temp = folder.appendingPathComponent(".macs-\(UUID().uuidString).tmp")
+        let fd = open(temp.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
+        guard fd >= 0 else { throw CompanionPairingStoreError.layoutNotSaved }
+        var ok = true
+        data.withUnsafeBytes { raw in
+            var offset = 0
+            while ok, offset < raw.count {
+                let wrote = Foundation.write(fd, raw.baseAddress! + offset, raw.count - offset)
+                if wrote <= 0 { ok = false } else { offset += wrote }
+            }
+        }
+        if ok, fsync(fd) != 0 { ok = false }
+        close(fd)
+        guard ok, rename(temp.path, url.path) == 0 else {
+            unlink(temp.path)
+            throw CompanionPairingStoreError.layoutNotSaved
+        }
+        let dir = open(folder.path, O_RDONLY)
+        if dir >= 0 {
+            fsync(dir)
+            close(dir)
+        }
+        #if os(iOS)
+        try? FileManager.default.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: url.path)
+        #endif
     }
 }
 
@@ -95,18 +168,19 @@ public enum CompanionPairingStoreError: Error, Equatable, Sendable {
 ///
 /// Migration from the one-Mac layout (`paired.workspace.record.v1` + three keychain items) is automatic and lossless:
 /// the record and label move into a slot whose keys are the very keychain items the old layout wrote (nothing in the
-/// keychain is copied, moved or deleted). The steps, each safe to stop after: (1) the new layout is written and read
-/// back; (2) a receipt naming the old record (its SHA-256) is written; (3) the old record and label are removed; (4) the
-/// receipt is removed. The old settings are removed only under a receipt for exactly those bytes, or when the layout
-/// provably holds that record in the migrated slot; an old record that was never migrated (unreadable) is never
-/// deleted. A saved layout that exists but can't be read is never replaced: every write refuses.
+/// keychain is copied, moved or deleted). The steps, each safe to stop after: (1) the layout file, holding the migrated
+/// slot and a receipt naming the old record (its SHA-256), is written durably (temporary file, fsync, rename, folder
+/// fsync); (2) the old record and label are removed from settings. The old settings are removed only under a durable
+/// receipt for exactly those bytes, or once one is written for a record the migrated slot provably holds; an old
+/// record that was never migrated (unreadable) is never deleted. A saved layout that exists but can't be read is never
+/// replaced: every write refuses.
 @MainActor
 public final class CompanionPairingStore {
+    /// Where development builds kept the layout in settings (moved to the file on first launch).
     public nonisolated static let layoutKey = "paired.macs.v2"
     public nonisolated static let legacyRecordKey = "paired.workspace.record.v1"
     public nonisolated static let legacyLabelKey = "paired.workspace.label.v1"
-    /// Written after the new layout is durable, naming the old record migrated (SHA-256, hex); removed last.
-    public nonisolated static let receiptKey = "paired.macs.v2.migrated"
+
     /// The three transport secrets, in the order `CompanionRelayClient.connect` takes them.
     public nonisolated static let keyNames = ["device.psk", "phone.noise.priv", "device.relay.priv"]
     /// Upper bound on Macs paired with one iPhone (each Mac holds at most 32 phones; this keeps the switcher sane).
@@ -124,28 +198,47 @@ public final class CompanionPairingStore {
     }
 
     private let settings: CompanionSettingsStore
+    private let storage: CompanionLayoutStorage
     private let secrets: CompanionSecretStore
     private let makeId: () -> String
     public private(set) var layout: CompanionMacsLayout
     /// Saved pairings exist and can't be read: shown as none, and nothing may overwrite them.
     public let unreadable: Bool
 
+    /// `settings` holds only the one-Mac layout's old keys; the layout itself is in `layout` (durable writes).
     public init(
         settings: CompanionSettingsStore,
+        layout storage: CompanionLayoutStorage,
         secrets: CompanionSecretStore,
         makeId: @escaping () -> String = CompanionPairingStore.randomId
     ) {
         self.settings = settings
+        self.storage = storage
         self.secrets = secrets
         self.makeId = makeId
-        let raw = settings.data(forKey: Self.layoutKey)
-        if let raw {
+        switch storage.read() {
+        case .data(let raw):
             let decoded = Self.decode(raw)
             layout = decoded ?? CompanionMacsLayout()
             unreadable = decoded == nil
-        } else {
+        case .unreadable:
             layout = CompanionMacsLayout()
-            unreadable = false
+            unreadable = true
+        case .absent:
+            // A development build kept the layout in settings: it moves to the file (and stays unreadable if damaged).
+            if let raw = settings.data(forKey: Self.layoutKey) {
+                if let decoded = Self.decode(raw), (try? storage.write(raw)) != nil {
+                    layout = decoded
+                    unreadable = false
+                    settings.removeObject(forKey: Self.layoutKey)
+                } else {
+                    layout = CompanionMacsLayout()
+                    unreadable = true
+                }
+            } else {
+                layout = CompanionMacsLayout()
+                unreadable = false
+            }
         }
     }
 
@@ -188,22 +281,24 @@ public final class CompanionPairingStore {
     public func migrateIfNeeded(now: Date = Date()) -> Migration {
         guard !unreadable else { return .unreadableLayout }
         let legacy = settings.data(forKey: Self.legacyRecordKey)
-        let receipt = settings.string(forKey: Self.receiptKey)
-        if settings.data(forKey: Self.layoutKey) != nil {
+        let hadLayout = !layout.macs.isEmpty || layout.migrated != nil || storage.read() != .absent
+        if hadLayout {
             guard let legacy else {
-                // Stopped after removing the old record: finish with its label and the receipt.
-                guard receipt != nil else { return .none }
+                // Stopped after removing the old record: its label goes too, under the receipt.
+                guard layout.migrated != nil, settings.string(forKey: Self.legacyLabelKey) != nil else { return .none }
                 settings.removeObject(forKey: Self.legacyLabelKey)
-                settings.removeObject(forKey: Self.receiptKey)
                 return .finishedCleanup
             }
             let digest = Self.digest(legacy)
-            if receipt != digest {
-                // No receipt for these bytes: only a record the migrated slot provably holds may go.
+            if layout.migrated != digest {
+                // No receipt for these bytes: only a record the migrated slot provably holds may go, and only once a
+                // receipt for it is durable.
                 guard let record = try? JSONDecoder().decode(PairedWorkspaceRecord.self, from: legacy),
                       layout.macs.contains(where: { $0.keyPrefix.isEmpty && $0.record == record })
                 else { return .none }
-                settings.set(digest, forKey: Self.receiptKey)
+                var next = layout
+                next.migrated = digest
+                guard write(next) else { return .none }
             }
             removeLegacy()
             return .finishedCleanup
@@ -211,11 +306,8 @@ public final class CompanionPairingStore {
         guard let legacy, let record = try? JSONDecoder().decode(PairedWorkspaceRecord.self, from: legacy) else { return .none }
         let label = settings.string(forKey: Self.legacyLabelKey)
         let mac = PairedMac(id: makeId(), record: record, label: label, keyPrefix: "", lastUsedAt: now)
-        let next = CompanionMacsLayout(macs: [mac], active: mac.id)
-        // (1) The new layout, read back before anything old goes.
-        guard write(next), Self.decode(settings.data(forKey: Self.layoutKey)) == next else { return .none }
-        // (2) The receipt for exactly these bytes, then (3) the old settings and (4) the receipt.
-        settings.set(Self.digest(legacy), forKey: Self.receiptKey)
+        // (1) The new layout with its receipt, durable before anything old goes; (2) the old settings.
+        guard write(CompanionMacsLayout(macs: [mac], active: mac.id, migrated: Self.digest(legacy))) else { return .none }
         removeLegacy()
         return .migrated(mac)
     }
@@ -223,7 +315,6 @@ public final class CompanionPairingStore {
     private func removeLegacy() {
         settings.removeObject(forKey: Self.legacyRecordKey)
         settings.removeObject(forKey: Self.legacyLabelKey)
-        settings.removeObject(forKey: Self.receiptKey)
     }
 
     // MARK: Writes
@@ -304,8 +395,7 @@ public final class CompanionPairingStore {
 
     @discardableResult
     private func write(_ next: CompanionMacsLayout) -> Bool {
-        guard !unreadable, let data = try? JSONEncoder().encode(next) else { return false }
-        settings.set(data, forKey: Self.layoutKey)
+        guard !unreadable, let data = try? JSONEncoder().encode(next), (try? storage.write(data)) != nil else { return false }
         layout = next
         return true
     }

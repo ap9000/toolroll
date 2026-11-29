@@ -803,8 +803,9 @@ struct ComposerDropTarget: ViewModifier {
         let admit: @MainActor () -> Bool = { chat.admits(ticket) && chat.thread == thread }
         for provider in images.prefix(plan.photos) {
             let name = provider.suggestedName ?? "photo"
-            _ = provider.loadDataRepresentation(for: .image) { data, _ in
-                guard let data, data.count <= ChatDrops.maxPhotoBytes else { return }
+            _ = provider.loadFileRepresentation(for: .image, openInPlace: false) { url, _, _ in
+                // Bounded before anything is loaded: the size is checked on the file, then read with the bound.
+                guard let url, let data = try? ChatDrops.read(url, limit: ChatDrops.maxPhotoBytes) else { return }
                 Task { @MainActor in
                     guard admit() else { return }
                     chat.addPhotos([(data, name)])

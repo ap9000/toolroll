@@ -97,6 +97,20 @@ final class LeadChatModel {
     /// Whether `ticket` is for the book on screen now, in the same generation.
     func admits(_ ticket: CompanionSessionFence.Ticket?) -> Bool { fence.admits(ticket) }
 
+    /// Who a picker, the camera or a Quick Look read was opened for: this book (Mac) and this thread.
+    struct AttachOwner: Equatable {
+        let ticket: CompanionSessionFence.Ticket?
+        let thread: ChatThread
+    }
+
+    func attachOwner() -> AttachOwner { AttachOwner(ticket: fence.ticket(), thread: thread) }
+
+    /// Still the same book, generation and thread as when `owner` was taken.
+    func owns(_ owner: AttachOwner?) -> Bool {
+        guard let owner else { return false }
+        return fence.admits(owner.ticket) && thread == owner.thread
+    }
+
     func attach(_ app: CompanionAppState) {
         self.app = app
         attachmentLoader.attach(app)
@@ -574,7 +588,7 @@ final class LeadChatModel {
         if chat == nil, phase != .loaded { phase = .loading }
         let target = thread
         do {
-            let read = try await app.chatFetch { try await $0.chatRead(thread: target) }
+            let read = try await app.chatFetch(scope: bookIdentity) { try await $0.chatRead(thread: target) }
             guard readGate.admits(gen) else { return }
             apply(read)
         } catch {
@@ -680,7 +694,7 @@ final class LeadChatModel {
             }
             let target = thread
             do {
-                let records = try await app.chatFetch { try await $0.watchChat(thread: target) }
+                let records = try await app.chatFetch(scope: bookIdentity) { try await $0.watchChat(thread: target) }
                 stream.newStream()
                 for try await record in records {
                     guard !Task.isCancelled, readGate.admits(gen) else { return }

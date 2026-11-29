@@ -74,6 +74,14 @@ final class DiffReview {
     @ObservationIgnored private var pending: TaskReviseRequest?
     @ObservationIgnored private var rowCache: [Int: (version: Int, rows: [DiffRow])] = [:]
 
+    /// The Mac (pairing) this review belongs to, taken on its first read: every read and the send back go there only.
+    @ObservationIgnored private var scope: String?
+
+    private func bound(_ app: CompanionAppState) -> String? {
+        if scope == nil { scope = app.chatScope }
+        return scope
+    }
+
     init(task: String, run: Int) {
         self.task = task
         self.run = run
@@ -104,10 +112,10 @@ final class DiffReview {
         guard !state(file).loading else { return }
         change(file) { $0.loading = true; $0.failure = nil }
         defer { change(file) { $0.loading = false } }
-        let task = task, run = run
+        let task = task, run = run, scope = bound(app)
         while let part = state(file).assembly.nextPart, !Task.isCancelled {
             do {
-                let next = try await app.chatFetch { try await $0.taskDiffFilePart(task: task, run: run, file: file, part: part) }
+                let next = try await app.chatFetch(scope: scope) { try await $0.taskDiffFilePart(task: task, run: run, file: file, part: part) }
                 change(file) { $0.assembly.add(next) }
             } catch {
                 if !(error is CancellationError) { change(file) { $0.failure = loadFailureMessage(error) } }
@@ -129,9 +137,9 @@ final class DiffReview {
     func expand(_ gap: DiffGap, file: Int, app: CompanionAppState) async {
         guard !state(file).gapLoading.contains(gap.id) else { return }
         change(file) { $0.gapLoading.insert(gap.id); $0.gapProblem = nil }
-        let task = task, run = run
+        let task = task, run = run, scope = bound(app)
         do {
-            let read = try await app.chatFetch { try await $0.taskDiffContext(task: task, run: run, file: file, from: gap.from, count: gap.count) }
+            let read = try await app.chatFetch(scope: scope) { try await $0.taskDiffContext(task: task, run: run, file: file, from: gap.from, count: gap.count) }
             change(file) { state in
                 state.gapLoading.remove(gap.id)
                 for line in read.lines { state.known[line.line] = line.text }
@@ -182,8 +190,8 @@ final class DiffReview {
         sendProblem = nil
         defer { sending = false }
         do {
-            let sent = request
-            let result = try await app.chatFetch { try await $0.reviseTask(sent) }
+            let sent = request, scope = bound(app)
+            let result = try await app.chatFetch(scope: scope) { try await $0.reviseTask(sent) }
             pending = nil
             drafts = []
             overallNote = ""

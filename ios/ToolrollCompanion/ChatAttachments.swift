@@ -82,9 +82,14 @@ final class ChatAttachmentLoader {
         if let have = cached(attachment.id, variant: variant) { return have }
         guard let app, !attachment.unavailable else { return nil }
         let slot = key(attachment.id, variant)
-        if let running = inFlight[slot] { return await running.value }
+        let started = generation
+        if let running = inFlight[slot] {
+            let shared = await running.value
+            // Forgotten while waiting on the shared read: nothing of it is returned.
+            return started == generation ? shared : nil
+        }
         let id = attachment.id
-        let scope = app.chatScope, started = generation
+        let scope = app.chatScope
         let task = Task<Data?, Never> {
             do {
                 return try await app.chatFetch(scope: scope) { source in
@@ -111,7 +116,10 @@ final class ChatAttachmentLoader {
     /// A file on disk for Quick Look or Share, written only inside the private ChatFiles folder (ChatAttachmentFiles:
     /// the Mac's hash and name are never trusted as a path, and the bytes must match the attachment's hash).
     func fileURL(_ attachment: PhoneChatAttachment) async -> URL? {
+        let started = generation
         guard let bytes = await load(attachment, variant: .full) else { return nil }
+        // Forgotten meanwhile: ChatFiles was deleted and must not come back (checked with no await before the write).
+        guard started == generation else { return nil }
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("ChatFiles", isDirectory: true)
         return try? ChatAttachmentFiles.write(bytes, sha256: attachment.sha256, filename: attachment.filename, mime: attachment.mime, root: root)
     }

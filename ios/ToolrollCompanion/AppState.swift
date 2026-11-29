@@ -183,7 +183,7 @@ final class CompanionAppState {
     private(set) var macReach: [String: CompanionMacSummary.Reach] = [:]
     /// Each Mac's last snapshot (the active one's kept current as it's saved), for All Macs and the system surfaces.
     private(set) var macSnapshots: [String: CompanionSnapshot] = [:]
-    @ObservationIgnored private let pairings = CompanionPairingStore(settings: UserDefaults.standard, secrets: CompanionKeychainSecrets.shared)
+    @ObservationIgnored private let pairings = CompanionPairingStore(settings: UserDefaults.standard, layout: CompanionLayoutFile.standard(), secrets: CompanionKeychainSecrets.shared)
     @ObservationIgnored private lazy var sessions = MacSessions(
         makeClient: { [discovery] pin in CompanionRelayClient.live(pinnedTo: pin, discover: discovery) },
         onCreate: { [weak self] session in self?.watchSessionEnds(session) }
@@ -1127,6 +1127,8 @@ final class CompanionAppState {
         defer { actionInFlight = false }
         do {
             let begin = try await session.source.passkeyRegisterBegin()
+            // Another Mac on screen now: no passkey sheet for this one's challenge.
+            guard isCurrent(ticket, session) else { return false }
             let reg: PasskeyManager.RegistrationOutput
             do {
                 presentingSystemUI = true
@@ -1152,9 +1154,12 @@ final class CompanionAppState {
             )
             guard isCurrent(ticket, session) else { return false }
             await refreshPasskeyStatus()
+            guard isCurrent(ticket, session) else { return false }
             passkeyMessage = .init(isError: false, text: "Passkey added. You can approve from this iPhone.")
             return true
         } catch let routing as CompanionMacRoutingError {
+            // Said only on the Mac it happened on (if it's still the one on screen).
+            guard isCurrent(ticket, session) else { return false }
             passkeyMessage = .init(isError: true, text: routing.message)
             return false
         } catch {
@@ -1281,6 +1286,8 @@ final class CompanionAppState {
             guard demo || isCurrent(ticket, session!) else { return false }
             // Whatever happened, show what the Mac says now (the action may have gone through).
             if !demo { await refreshAfterAction(task) }
+            // Said only on the Mac it happened on, if that Mac is still the one on screen.
+            guard demo || isCurrent(ticket, session!) else { return false }
             guard let failure = ApprovalCopy.failure(error, verb: intent.verb) else { return false }
             switch failure.kind {
             case .changed:
@@ -1352,6 +1359,7 @@ final class CompanionAppState {
             approvalKeys.settle(prepared.intent, error: error)
             guard demo || isCurrent(ticket, session!) else { return .cancelled }
             if !demo { await refreshAfterAction(task) }
+            guard demo || isCurrent(ticket, session!) else { return .cancelled }
             guard let failure = ApprovalCopy.failure(error, verb: prepared.intent.verb) else { return .cancelled }
             return .failed(failure)
         }
@@ -1426,6 +1434,11 @@ final class CompanionAppState {
         // Only in front: a passkey or Face ID prompt can't show from the background.
         guard lockState == .covered, !actionInFlight, isActive else { return }
         let life = lifecycle
+        // The Mac this unlock is for, taken now and carried to the end: if another Mac comes on screen meanwhile (a
+        // removal moving the screen on), this unlock stops and the cover runs one for that Mac.
+        let ticket = sessions.ticket()
+        let session = sessions.current(ticket)
+        let owner = UnlockOwner(life: life, ticket: ticket, session: session)
         lockState = .unlocking
         unlockProblem = nil
         // Stale (the app left): leaving covered it already, and a newer unlock may be running.
@@ -1433,19 +1446,19 @@ final class CompanionAppState {
         let reachable = await reconnect(quiet: true)
         // Sends a lock still owed from leaving before anything can open a new window.
         if reachable { await refreshPasskeyStatus() }
-        guard life == lifecycle else { return }
+        guard stillOwns(owner) else { return restartUnlock(owner) }
         let method = AppLockPolicy.method(
             enabled: unlockOnOpen, paired: pairedRecord != nil, demo: isDemoMode, reachable: reachable, alwaysAsk: alwaysAsk,
             passkeyRegistered: passkeyStatus?.registered, macWindow: passkeyStatus?.windowMinutes, chosenMinutes: unlockMinutes,
-            macSupportsUnlock: sessions.active?.source.supportsApprovalsUnlock ?? false
+            macSupportsUnlock: session?.source.supportsApprovalsUnlock ?? false
         )
         switch method {
         case .none:
             lockState = .open
         case .deviceOwner(let reason):
-            await unlockViewing(reason, life: life)
+            await unlockViewing(reason, owner: owner)
         case .passkey(let minutes):
-            guard let ticket = sessions.ticket(), let session = sessions.current(ticket) else { return }
+            guard let session else { return }
             actionInFlight = true
             var sentUnlock = false
             do {
@@ -1477,8 +1490,9 @@ final class CompanionAppState {
                 if sentUnlock, life != lifecycle || !isCurrent(ticket, session) { await relockAfterLeaving(session, ticket: ticket) }
                 actionInFlight = false
                 if error is CancellationError || life != lifecycle { return }
+                guard stillOwns(owner) else { return restartUnlock(owner) }
                 if let reason = AppLockPolicy.fallback(after: error) {
-                    await unlockViewing(reason, life: life)
+                    await unlockViewing(reason, owner: owner)
                 } else {
                     unlockProblem = ApprovalCopy.failure(error, verb: .approve)?.message
                 }
@@ -1486,8 +1500,30 @@ final class CompanionAppState {
         }
     }
 
+    /// Who an unlock is for: the app's time in front and the Mac on screen when it started.
+    private struct UnlockOwner {
+        let life: Int
+        let ticket: MacSessions.Ticket?
+        let session: MacSession?
+    }
+
+    /// Still in front, and still the same Mac on screen (in the same generation) as when the unlock started.
+    private func stillOwns(_ owner: UnlockOwner) -> Bool {
+        guard owner.life == lifecycle else { return false }
+        guard let session = owner.session else { return sessions.ticket() == nil || isDemoMode }
+        return isCurrent(owner.ticket, session)
+    }
+
+    /// The Mac changed under an unlock (the app is still in front): stay covered and run the unlock again for the Mac
+    /// on screen now.
+    private func restartUnlock(_ owner: UnlockOwner) {
+        guard owner.life == lifecycle, lockState != .open else { return }
+        lockState = .covered
+        lockGeneration += 1
+    }
+
     /// Face ID or the passcode unlocks viewing only. A device with neither can't be locked: it opens.
-    private func unlockViewing(_ reason: ViewingOnlyReason, life: Int) async {
+    private func unlockViewing(_ reason: ViewingOnlyReason, owner: UnlockOwner) async {
         let context = LAContext()
         var problem: NSError?
         guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &problem) else {
@@ -1499,8 +1535,8 @@ final class CompanionAppState {
         defer { presentingSystemUI = false }
         do {
             try await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "Unlock Toolroll to see your work.")
-            // Face ID that finishes after the app left doesn't open it.
-            guard life == lifecycle else { return }
+            // Face ID that finishes after the app left (or after another Mac came on screen) doesn't open it.
+            guard stillOwns(owner) else { return restartUnlock(owner) }
             approvalsAccess = .viewingOnly(reason)
             lockState = .open
         } catch {
