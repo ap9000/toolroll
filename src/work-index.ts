@@ -566,6 +566,9 @@ const PAGE_TOTAL_NAMES = namesOf(`${TOTALS},${GROUP_TOTALS},${ASK_TOTALS}`);
 const PROJECT_TOTALS = `${over(TOTALS, 'PARTITION BY repo', 'project_')},SUM(state='queued' AND family_running=0 AND archived=0) OVER (PARTITION BY repo) project_queued,
   SUM(state='done' AND family_running=0 AND archived=0 AND updated_at>=$recent) OVER (PARTITION BY repo) project_done_recently`;
 const PROJECT_TOTAL_NAMES = [...TOTAL_NAMES.map(name => `project_${name}`), 'project_queued', 'project_done_recently'];
+/** The same per-project totals as plain sums (a GROUP BY repo), for a read over a kept copy. */
+const PROJECT_SUMS = `${TOTALS.replace(/\),0\) (\w+)/g, '),0) project_$1')},SUM(state='queued' AND family_running=0 AND archived=0) project_queued,
+  SUM(state='done' AND family_running=0 AND archived=0 AND updated_at>=$recent) project_done_recently`;
 function askCounts(row: Row): Record<WorkAskGroup, number> {
   return Object.fromEntries(WORK_ASK_GROUPS.map(group => [group, n(row, `ask_${group}_count`)])) as Record<WorkAskGroup, number>;
 }
@@ -626,28 +629,12 @@ function readWorkIndexPage(store: Store, now: Date, access: WorkSummaryAccess, o
   const limit = Number.isFinite(options.limit) ? Math.max(1, Math.min(WORK_INDEX_MAX_LIMIT, Math.floor(options.limit!))) : WORK_INDEX_PAGE_LIMIT;
   const scope = cursorScope(access, options, view), cursor = readCursor(options.cursor, scope);
   const filter = view === 'archived' ? 'archived=1' : view === 'needs-you' ? 'needs=1' : view === 'ready' ? READY : view === 'running' ? 'family_running=1 AND archived=0' : view === 'queued' ? QUEUED : view === 'completed' ? "code='complete' AND archived=0 AND ($completedSince IS NULL OR sort_at>=$completedSince)" : 'archived=0';
-  // One read of ranked serves the page, its totals and each project's totals (window functions; see ONE_READ): the page's
-  // rows (`is_row`, in list order), and each project's first row (`is_project`) to carry that project's totals.
-  // Over this request's kept copy (work-reads.ts) the totals and the order are worked out on the few columns they read,
-  // and only the rows they pick are joined back to every column (a family's root_ref is its one row): sorting every
-  // column of every family four times was most of a page read. Over the projection itself, ranked is read once (ONE_READ).
-  const rows = projectionRows(store, now, access, options, custody, reads, (_, kept) => ({ cached: true, sql: `, page AS (
-    SELECT ${kept ? `r.*,p.in_page,p.page_order,p.repo_order,p.repo_rank,${[...PAGE_TOTAL_NAMES, ...PROJECT_TOTAL_NAMES].map(name => `p.${name}`).join(',')}` : 'p.*'},p.in_page AND p.page_order<=$limit is_row,p.repo_order=1 is_project,
-      CASE WHEN p.in_page AND p.page_order<=$limit THEN COALESCE(${kept ? 'r' : 'p'}.result_id,(SELECT id FROM run WHERE task_ref=${kept ? 'r' : 'p'}.ref_id AND finished_at IS NOT NULL AND role IN ('builder','scout') ORDER BY id DESC LIMIT 1)) END page_result_id
-    FROM (SELECT s.*,ROW_NUMBER() OVER (PARTITION BY s.in_page ORDER BY ${ORDER},sort_at DESC,root_ref DESC) page_order,
-        ROW_NUMBER() OVER (PARTITION BY repo ORDER BY root_ref) repo_order,DENSE_RANK() OVER (ORDER BY repo) repo_rank
-      FROM (SELECT ${kept ? 'r.root_ref,r.repo,r.rank,r.ask_rank,r.sort_at' : 'r.*'},($taskId IS NOT NULL OR ${filter}) AND ($taskId IS NULL OR EXISTS(SELECT 1 FROM json_each(r.fam_ids) WHERE value=$taskId)) AND ($roots IS NULL OR root_id IN (SELECT value FROM json_each($roots))) AND ($cursorRoot=0 OR
-          ${ORDER}>$cursorRank OR (${ORDER}=$cursorRank AND (sort_at<$cursorAt OR (sort_at=$cursorAt AND root_ref<$cursorRoot)))) in_page,
-          ${PAGE_TOTALS},${PROJECT_TOTALS}
-        FROM ranked r) s) p${kept ? ' JOIN ranked r ON r.root_ref=p.root_ref' : ''}
-    WHERE (p.in_page AND p.page_order<=$limit) OR p.repo_order=1
-  )${kept ? `, led AS MATERIALIZED (
-    -- The page's results' own check-level and check-request lines, read in one pass: each row's lookups below then
-    -- read this short list instead of scanning its project's ledger (their filters and order are unchanged).
-    SELECT id,repo,run_id,action,outcome,detail FROM action_ledger WHERE action IN ('checks used','checks requested')
-      AND run_id IN (SELECT page_result_id FROM page WHERE is_row AND page_result_id IS NOT NULL)
-  )` : ''}
-  SELECT is_row,is_project,repo_rank,repo,${PAGE_TOTAL_NAMES.join(',')},${PROJECT_TOTAL_NAMES.join(',')},CASE WHEN is_row THEN json_object('archived',archived,'archived_by',(SELECT by FROM task_archive WHERE task_ref=page.ref_id),
+  // One statement gives the page's rows (`is_row`, in list order), the page's totals (on every row) and each project's
+  // totals (on rows marked `is_project`), all from one read snapshot.
+  // Whether a row is in view: the view's filter (or the one task asked for), the sidebar's roots, and past the cursor.
+  const IN_PAGE = `($taskId IS NOT NULL OR ${filter}) AND ($taskId IS NULL OR EXISTS(SELECT 1 FROM json_each(r.fam_ids) WHERE value=$taskId)) AND ($roots IS NULL OR root_id IN (SELECT value FROM json_each($roots))) AND ($cursorRoot=0 OR
+          ${ORDER}>$cursorRank OR (${ORDER}=$cursorRank AND (sort_at<$cursorAt OR (sort_at=$cursorAt AND root_ref<$cursorRoot))))`;
+  const rowJson = (kept: boolean) => `json_object('archived',archived,'archived_by',(SELECT by FROM task_archive WHERE task_ref=page.ref_id),
     'archived_kind',(SELECT by_kind FROM task_archive WHERE task_ref=page.ref_id),'archived_reason',(SELECT reason FROM task_archive WHERE task_ref=page.ref_id),
     'archived_at',(SELECT at FROM task_archive WHERE task_ref=page.ref_id),'root_ref',root_ref,'root_id',root_id,'id',id,'root_title',root_title,'repo',repo,
     'state',state,'created_at',created_at,'family_updated',family_updated,'version_count',version_count,'earlier_active',earlier_active,
@@ -673,8 +660,45 @@ function readWorkIndexPage(store: Store, now: Date, access: WorkSummaryAccess, o
     'question_run',(SELECT run FROM decision WHERE id=page.question_id),'agent_ask',page.agent_ask,
     'agent_ask_run',(SELECT run FROM agent_question WHERE id=page.agent_ask),'agent_ask_text',(SELECT substr(question,1,300) FROM agent_question WHERE id=page.agent_ask),'replaced_by',(SELECT successor FROM task_replacement WHERE task_ref=page.ref_id),
     'completed_by_lead',(SELECT lead FROM task_act WHERE task_ref=page.root_ref AND act='completed' ORDER BY id DESC LIMIT 1),'machine_check',COALESCE(machine_check,0),
-    'question_task',(SELECT r.external_id FROM decision d JOIN run ON run.id=d.run JOIN task_ref r ON r.id=run.task_ref WHERE d.id=page.question_id)) END row_json
-  FROM page ORDER BY is_row DESC,page_order`, params: { $taskId: taskId, $roots: options.roots === undefined ? null : JSON.stringify(options.roots), $cursorRoot: cursor?.root ?? 0, $cursorRank: cursor?.rank ?? 0, $cursorAt: cursor?.at ?? '', $limit: limit + 1, $completedSince: options.completedSince ?? null, $recent: new Date(now.getTime()-86_400_000).toISOString() } }));
+    'question_task',(SELECT r.external_id FROM decision d JOIN run ON run.id=d.run JOIN task_ref r ON r.id=run.task_ref WHERE d.id=page.question_id))`;
+  // Over the projection itself, ranked is read once (ONE_READ): window functions carry the totals.
+  const plain = () => `, page AS (
+    SELECT p.*,p.in_page AND p.page_order<=$limit is_row,p.repo_order=1 is_project,
+      CASE WHEN p.in_page AND p.page_order<=$limit THEN COALESCE(p.result_id,(SELECT id FROM run WHERE task_ref=p.ref_id AND finished_at IS NOT NULL AND role IN ('builder','scout') ORDER BY id DESC LIMIT 1)) END page_result_id
+    FROM (SELECT s.*,ROW_NUMBER() OVER (PARTITION BY s.in_page ORDER BY ${ORDER},sort_at DESC,root_ref DESC) page_order,
+        ROW_NUMBER() OVER (PARTITION BY repo ORDER BY root_ref) repo_order,DENSE_RANK() OVER (ORDER BY repo) repo_rank
+      FROM (SELECT r.*,${IN_PAGE} in_page,
+          ${PAGE_TOTALS},${PROJECT_TOTALS}
+        FROM ranked r) s) p
+    WHERE (p.in_page AND p.page_order<=$limit) OR p.repo_order=1
+  )
+  SELECT is_row,is_project,repo_rank,repo,${PAGE_TOTAL_NAMES.join(',')},${PROJECT_TOTAL_NAMES.join(',')},CASE WHEN is_row THEN ${rowJson(false)} END row_json
+  FROM page ORDER BY is_row DESC,page_order`;
+  // Over this request's kept copy (work-reads.ts) the copy is read as often as helps: the totals are plain sums over it
+  // and each project's a GROUP BY (window functions over every family sorted it again for each total), the page's rows
+  // are numbered over the rows in view only, on the few columns the order reads, and only the rows picked are joined
+  // back to every column (a family's root_ref is its one row). Each project's totals ride on a row of their own.
+  const keptSql = () => `, picked AS MATERIALIZED (
+    SELECT r.root_ref,ROW_NUMBER() OVER (ORDER BY ${ORDER},sort_at DESC,root_ref DESC) page_order FROM ranked r
+    WHERE ${IN_PAGE}
+  ), page AS (
+    SELECT r.*,p.page_order,1 is_row,COALESCE(r.result_id,(SELECT id FROM run WHERE task_ref=r.ref_id AND finished_at IS NOT NULL AND role IN ('builder','scout') ORDER BY id DESC LIMIT 1)) page_result_id
+    FROM picked p JOIN ranked r ON r.root_ref=p.root_ref WHERE p.page_order<=$limit
+  ), totals AS MATERIALIZED (
+    SELECT ${TOTALS},${GROUP_TOTALS},${ASK_TOTALS} FROM ranked
+  ), projects AS MATERIALIZED (
+    SELECT repo,ROW_NUMBER() OVER (ORDER BY repo) repo_rank,${PROJECT_SUMS} FROM ranked GROUP BY repo
+  ), led AS MATERIALIZED (
+    -- The page's results' own check-level and check-request lines, read in one pass: each row's lookups below then
+    -- read this short list instead of scanning its project's ledger (their filters and order are unchanged).
+    SELECT id,repo,run_id,action,outcome,detail FROM action_ledger WHERE action IN ('checks used','checks requested')
+      AND run_id IN (SELECT page_result_id FROM page WHERE is_row AND page_result_id IS NOT NULL)
+  )
+  SELECT 1 is_row,0 is_project,NULL repo_rank,page.repo,${PAGE_TOTAL_NAMES.join(',')},${PROJECT_TOTAL_NAMES.map(name => `NULL ${name}`).join(',')},${rowJson(true)} row_json,page_order
+  FROM page,totals
+  UNION ALL SELECT 0,1,repo_rank,projects.repo,${PAGE_TOTAL_NAMES.join(',')},${PROJECT_TOTAL_NAMES.join(',')},NULL,NULL FROM projects,totals
+  ORDER BY is_row DESC,page_order`;
+  const rows = projectionRows(store, now, access, options, custody, reads, (_, kept) => ({ cached: true, sql: kept ? keptSql() : plain(), params: { $taskId: taskId, $roots: options.roots === undefined ? null : JSON.stringify(options.roots), $cursorRoot: cursor?.root ?? 0, $cursorRank: cursor?.rank ?? 0, $cursorAt: cursor?.at ?? '', $limit: limit + 1, $completedSince: options.completedSince ?? null, $recent: new Date(now.getTime()-86_400_000).toISOString() } }));
   const selected = rows.filter(row => n(row, 'is_row') === 1).map(row => JSON.parse(String(row['row_json'])) as Row);
   const page = selected.slice(0, limit), last = page.at(-1);
   const nextCursor = selected.length > limit && last !== undefined ? Buffer.from(JSON.stringify({ version: 2, scope,
