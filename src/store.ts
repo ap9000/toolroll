@@ -10520,6 +10520,8 @@ export class Store {
     // Its row stays 30 days as a tombstone saying why, so the phone is told it was signed out rather than left retrying.
     this.db.prepare("UPDATE companion_paired_device SET revoked_at = ?, revoked_reason = ? WHERE account_name = ? AND revoked_at IS NULL")
       .run(stamp, by === "credential-rotation" ? "password_changed" : "access_changed", approver);
+    // A retired phone can't send again: its receipts (the lasting New task and send-back ones included) go with it.
+    this.db.prepare("DELETE FROM device_idempotency WHERE device_id IN (SELECT device_id FROM companion_paired_device WHERE account_name = ? AND revoked_at IS NOT NULL)").run(approver);
     // Push enrollments are derived authority too (arc 3 finding 6): the
     // rotation retires every live subscription of the old credential and
     // terminally settles its delivery pairs — claimed ones included, so an

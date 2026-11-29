@@ -15,7 +15,7 @@ import { addApprover, approve, propose } from "../scope.js";
 import { openStore, type Artifact, type Store } from "../store.js";
 import { canvasIdKey } from "./canvas.js";
 import type { PairedDevicePrincipal } from "./daemon.js";
-import { activatePendingDevice, IDEMPOTENCY_MAX_PER_DEVICE, loadOrCreateCompanionHostKeys, pruneDeviceIdempotency, revokePairedDeviceRecord, savePendingDevice } from "./store.js";
+import { activatePendingDevice, DURABLE_RECEIPTS_PER_DEVICE, IDEMPOTENCY_MAX_PER_DEVICE, loadOrCreateCompanionHostKeys, pruneDeviceIdempotency, revokePairedDeviceRecord, savePendingDevice, sweepCompanionRecords } from "./store.js";
 import { CompanionWorkError, createCompanionWork, PHONE_ACCEPTANCE, WORK_NOT_APPROVER } from "./work.js";
 import type { GhExec } from "../github-import.js";
 
@@ -229,6 +229,42 @@ describe("task.create: review round 1", () => {
     pruneDeviceIdempotency(store.handle, new Date(clockAt));
     expect(await work.call(alex, "task.create", params)).toMatchObject({ task: made.task, replayed: true });
     expect(tasks()).toBe(before);
+  });
+
+  const receipts = (deviceId: string) => Number(store.handle.prepare("SELECT count(*) AS n FROM device_idempotency WHERE device_id = ?").get(deviceId)!["n"]);
+
+  test("a phone's receipts go with its pairing: removed, signed out with its account, or already gone at the sweep", async () => {
+    const work = harness();
+    const alex = pairPhone("dev-alex", "alex");
+    const bea = pairPhone("dev-bea", "bea");
+    await work.call(alex, "task.create", { project: idOf(repo), title: "Round totals", planFirst: true, idempotencyKey: KEY(40) });
+    await work.call(bea, "task.create", { project: idOf(repo), title: "Show tax", planFirst: true, idempotencyKey: KEY(41) });
+    expect([receipts("dev-alex"), receipts("dev-bea")]).toEqual([1, 1]);
+    // Removed from Settings → Phone.
+    expect(revokePairedDeviceRecord(store.handle, "dev-alex", clock())).toBe(true);
+    expect(receipts("dev-alex")).toBe(0);
+    // Signed out with its account (an access change retires the account's phones).
+    expect(store.setAccountProjects("bea", [repo, other], "alex", clock())).toEqual({ ok: true });
+    expect(receipts("dev-bea")).toBe(0);
+    // A phone whose row is already gone (a swept tombstone, a pairing from before this rule): the sweep clears them.
+    store.handle.prepare("INSERT INTO device_idempotency (device_id, idempotency_key, method, request_hash, state, outcome_json, updated_at) VALUES ('dev-gone', 'k', 'task.create', 'h', 'completed', '{}', ?)").run(clock().toISOString());
+    sweepCompanionRecords(store.handle, clock());
+    expect(receipts("dev-gone")).toBe(0);
+  });
+
+  test("a phone keeps at most DURABLE_RECEIPTS_PER_DEVICE lasting receipts: past it a new filing is refused, none is evicted", async () => {
+    const work = harness();
+    const alex = pairPhone("dev-alex", "alex");
+    const params = { project: idOf(repo), title: "Round totals", planFirst: true, idempotencyKey: KEY(42) };
+    const made = await work.call(alex, "task.create", params) as { task: string };
+    const insert = store.handle.prepare("INSERT INTO device_idempotency (device_id, idempotency_key, method, request_hash, state, outcome_json, updated_at) VALUES ('dev-alex', ?, 'task.revise', 'h', 'completed', '{}', ?)");
+    store.transact(() => { for (let n = 1; n < DURABLE_RECEIPTS_PER_DEVICE; n++) insert.run(`k-${n}`, clock().toISOString()); });
+    const before = tasks();
+    expect(await codeOf(() => work.call(alex, "task.create", { ...params, title: "One more", idempotencyKey: KEY(43) }))).toBe("receipts_full");
+    expect(tasks()).toBe(before);
+    expect(receipts("dev-alex")).toBe(DURABLE_RECEIPTS_PER_DEVICE);
+    // The receipts it holds still answer: a retry of a filing is that filing.
+    expect(await work.call(alex, "task.create", params)).toMatchObject({ task: made.task, replayed: true });
   });
 
   test("without reading code first, a title alone still becomes terms to approve; a link takes no planning choice", async () => {

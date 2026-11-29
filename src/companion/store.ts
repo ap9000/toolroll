@@ -214,6 +214,8 @@ export function activatePendingDevice(store: StoreView & { transact<T>(work: () 
 export function revokePairedDeviceRecord(db: CompanionDb, deviceId: string, now: Date, reason: RetiredReason = "removed"): boolean {
   const res = db.prepare("UPDATE companion_paired_device SET revoked_at = ?, revoked_reason = ? WHERE device_id = ? AND revoked_at IS NULL")
     .run(now.toISOString(), reason, deviceId);
+  // A retired phone can't send again: its receipts (the lasting ones included) go with its pairing.
+  if (Number(res.changes) > 0) db.prepare("DELETE FROM device_idempotency WHERE device_id = ?").run(deviceId);
   return Number(res.changes) > 0;
 }
 
@@ -229,6 +231,8 @@ export function sweepCompanionRecords(db: CompanionDb, now: Date): { tombstones:
   const pending = db.prepare("SELECT device_id FROM companion_paired_device WHERE activated_at IS NULL AND revoked_at IS NULL AND created_at <= ?")
     .all(pendingCutoff).map(row => String(row["device_id"]));
   for (const deviceId of pending) deletePendingDevice(db, deviceId);
+  // Receipts of phones that no longer stand (retired by any road, or whose row is gone) go too.
+  db.prepare("DELETE FROM device_idempotency WHERE device_id NOT IN (SELECT device_id FROM companion_paired_device WHERE revoked_at IS NULL)").run();
   return { tombstones, pending };
 }
 
@@ -364,6 +368,15 @@ export const IDEMPOTENCY_MAX_PER_DEVICE = 1_000;
  * wipes the table; a removed phone can't send).
  */
 export const DURABLE_IDEMPOTENCY_METHODS: readonly string[] = Object.freeze(["task.create", "task.revise"]);
+/** The most lasting receipts one phone holds. Past it the phone's new filings and send-backs are refused (pairing it
+ * again starts afresh); none is ever evicted, so every receipt it holds keeps a retry from filing twice. */
+export const DURABLE_RECEIPTS_PER_DEVICE = 10_000;
+
+/** How many lasting receipts a phone holds now. */
+export function durableReceiptsOf(db: CompanionDb, deviceId: string): number {
+  const kept = DURABLE_IDEMPOTENCY_METHODS.map(() => "?").join(", ");
+  return Number(db.prepare(`SELECT count(*) AS n FROM device_idempotency WHERE device_id = ? AND method IN (${kept})`).get(deviceId, ...DURABLE_IDEMPOTENCY_METHODS)?.["n"] ?? 0);
+}
 
 function passkeyRowOf(row: Record<string, unknown>): AccountPasskeyRow {
   return {

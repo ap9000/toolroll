@@ -44,7 +44,7 @@ import { TASK_TEXT_LIMITS, validateTaskText } from "../task-text.js";
 import { canvasIdKey } from "./canvas.js";
 import type { PairedDevicePrincipal } from "./daemon.js";
 import { TokenBucket } from "./framing.js";
-import { claimDeviceIdempotency, deviceAccountStands, getDeviceIdempotency, getPairedDevice, settleDeviceIdempotency } from "./store.js";
+import { claimDeviceIdempotency, deviceAccountStands, DURABLE_RECEIPTS_PER_DEVICE, durableReceiptsOf, getDeviceIdempotency, getPairedDevice, settleDeviceIdempotency } from "./store.js";
 
 /** A refusal the phone sees as an RPC error code (daemon.ts sends `{code, message}`). */
 export class CompanionWorkError extends Error {
@@ -210,6 +210,10 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
     return store.transact(() => {
       admit(principal);
       const now = runtime.clock();
+      // A new receipt only while the phone holds fewer than its cap (none is evicted, so replays keep their answer).
+      if (getDeviceIdempotency(store.handle, principal.deviceId, key) === null && durableReceiptsOf(store.handle, principal.deviceId) >= DURABLE_RECEIPTS_PER_DEVICE) {
+        refuse("receipts_full", `This iPhone has filed or sent back ${DURABLE_RECEIPTS_PER_DEVICE.toLocaleString("en-US")} times, as many as Toolroll keeps for one phone. Remove it in Settings → Phone on your Mac and pair it again to go on.`);
+      }
       const claim = claimDeviceIdempotency(store.handle, { deviceId: principal.deviceId, idempotencyKey: key, method, requestHash: hash, now });
       if (claim.status === "completed") return { ...(JSON.parse(claim.outcomeJson) as Stored).value, replayed: true };
       if (claim.status !== "claimed") return refuse(claim.status === "conflict" ? "idempotency_key_conflict" : "outcome_unknown", "This was already sent with different details. Check Work on your Mac.");
