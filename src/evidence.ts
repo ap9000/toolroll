@@ -518,24 +518,43 @@ export function readVerifiedArtifact(
   artifact: Artifact,
 ): { ok: true; content: Buffer } | { ok: false; problem: string } {
   return withArtifactFile(root, artifact, (fd, stat, memoKey) => {
-    // Bytes proved by an earlier read of this same file (same artifact row, device, inode, size, mtime and ctime on the
-    // descriptor just opened, after every path check above) are handed out again as a copy, never re-read and hashed.
+    // Only inside a display read (forDisplay): bytes proved by an earlier read of this same file (same artifact row,
+    // device, inode, size, mtime and ctime on the descriptor just opened, after every path check above) are handed out
+    // again as a copy, not re-read and hashed. A rewrite of the same size within the timestamps' granularity would go
+    // unseen, so nothing that decides (approval, acceptance, release, publication, a gating check) ever takes this path.
     const identity = fileIdentity(artifact, stat), kept = VERIFIED_BYTES.get(memoKey);
-    if (kept !== undefined && kept.identity === identity && VERIFIED_FILES.get(memoKey) === identity) return { ok: true, content: Buffer.from(kept.content) };
-    forgetBytes(memoKey);
+    if (displayReads > 0 && kept !== undefined && kept.identity === identity && VERIFIED_FILES.get(memoKey) === identity) return { ok: true, content: Buffer.from(kept.content) };
     const read = readAndHash(fd, stat, memoKey, artifact);
     if (read.ok) keepBytes(memoKey, identity, read.content);
     return read;
   });
 }
 
+/** Display reads in progress (forDisplay): only they may be answered from VERIFIED_BYTES. */
+let displayReads = 0;
+/**
+ * Run `read` as a display read: what it shows a person (a list row's checks, a status line) and decides nothing. Inside
+ * it, readVerifiedArtifact may hand out bytes it proved earlier while the file's identity is unchanged. Everything
+ * outside (the default) reads and hashes the file every time. Synchronous work only: anything after an await reads and
+ * hashes.
+ */
+export function forDisplay<T>(read: () => T): T {
+  displayReads++;
+  try { return read(); } finally { displayReads--; }
+}
+
 /** Bytes of files proved by a read, by artifact and resolved path, with the file identity they were proved for. A copy is
- * kept and a copy handed out, so no caller can change another's bytes. Bounded by total bytes, oldest forgotten first;
- * a failed read is never kept. */
+ * kept and a copy handed out, so no caller can change another's bytes. Bounded by count and total bytes, oldest
+ * forgotten first, and forgotten with their proof (VERIFIED_FILES); an empty file or a failed read is never kept. */
 const VERIFIED_BYTES = new Map<string, { identity: string; content: Buffer }>();
 const VERIFIED_BYTES_LIMIT = 16 * 1024 * 1024;
 const VERIFIED_BYTES_ENTRY_MAX = 1024 * 1024;
-let verifiedBytesHeld = 0;
+const VERIFIED_BYTES_COUNT = 2_048;
+let verifiedBytesHeld = 0, hashedSoFar = 0;
+/** TESTS ONLY: what is kept, and how many files have been read and hashed. */
+export function verifiedBytesForTests(): { entries: number; bytes: number; empty: number; hashed: number } {
+  return { entries: VERIFIED_BYTES.size, bytes: verifiedBytesHeld, empty: [...VERIFIED_BYTES.values()].filter(one => one.content.length === 0).length, hashed: hashedSoFar };
+}
 function forgetBytes(memoKey: string): void {
   const kept = VERIFIED_BYTES.get(memoKey);
   if (kept === undefined) return;
@@ -543,8 +562,8 @@ function forgetBytes(memoKey: string): void {
   VERIFIED_BYTES.delete(memoKey);
 }
 function keepBytes(memoKey: string, identity: string, content: Buffer): void {
-  if (content.length > VERIFIED_BYTES_ENTRY_MAX) return;
-  while (VERIFIED_BYTES.size > 0 && verifiedBytesHeld + content.length > VERIFIED_BYTES_LIMIT) forgetBytes(VERIFIED_BYTES.keys().next().value!);
+  if (content.length === 0 || content.length > VERIFIED_BYTES_ENTRY_MAX) return;
+  while (VERIFIED_BYTES.size > 0 && (VERIFIED_BYTES.size >= VERIFIED_BYTES_COUNT || verifiedBytesHeld + content.length > VERIFIED_BYTES_LIMIT)) forgetBytes(VERIFIED_BYTES.keys().next().value!);
   VERIFIED_BYTES.set(memoKey, { identity, content: Buffer.from(content) });
   verifiedBytesHeld += content.length;
 }
@@ -628,6 +647,8 @@ function withArtifactFile<T extends { ok: boolean }>(
 /** Read the whole file from the open descriptor; only bytes matching the row's SHA-256 leave, and only they are remembered as proved. */
 function readAndHash(fd: number, stat: BigIntStats, memoKey: string, artifact: Artifact): { ok: true; content: Buffer } | { ok: false; problem: string } {
   VERIFIED_FILES.delete(memoKey);
+  forgetBytes(memoKey);
+  hashedSoFar++;
   const buffer = Buffer.alloc(artifact.bytesStored);
   let offset = 0;
   while (offset < buffer.length) {
@@ -640,7 +661,11 @@ function readAndHash(fd: number, stat: BigIntStats, memoKey: string, artifact: A
   if (digest !== artifact.sha256) {
     return { ok: false, problem: "the file no longer hashes to its record" };
   }
-  if (VERIFIED_FILES.size >= VERIFIED_FILES_LIMIT) VERIFIED_FILES.delete(VERIFIED_FILES.keys().next().value!);
+  if (VERIFIED_FILES.size >= VERIFIED_FILES_LIMIT) {
+    const oldest = VERIFIED_FILES.keys().next().value!;
+    VERIFIED_FILES.delete(oldest);
+    forgetBytes(oldest);
+  }
   VERIFIED_FILES.set(memoKey, fileIdentity(artifact, stat));
   return { ok: true, content: buffer };
 }

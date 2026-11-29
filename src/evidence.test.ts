@@ -9,7 +9,7 @@ import { appendFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, statSync, s
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { looksLikeProtocolFile, parseNumstat, quarantineMailboxes, readMailbox, readVerifiedArtifact, redactSecretLines, scanForSecrets, scanPatchForSecrets, secretAlert, steerFolderName, writeEvidenceFile, validateScreenshotBytes, verifyArtifact, SCREENSHOT_BYTE_CAP } from "./evidence.js";
+import { forDisplay, verifiedBytesForTests, looksLikeProtocolFile, parseNumstat, quarantineMailboxes, readMailbox, readVerifiedArtifact, redactSecretLines, scanForSecrets, scanPatchForSecrets, secretAlert, steerFolderName, writeEvidenceFile, validateScreenshotBytes, verifyArtifact, SCREENSHOT_BYTE_CAP } from "./evidence.js";
 import type { Artifact } from "./store.js";
 
 describe("reading evidence back, believing nothing", () => {
@@ -79,28 +79,54 @@ describe("reading evidence back, believing nothing", () => {
     expect(verifyArtifact(root, diff)).toMatchObject({ ok: false, problem: expect.stringMatching(/gone/) });
   });
 
-  test("remembered bytes are handed out as copies and never outlive a rewrite, a swap for a link or a removal", () => {
+  test("a display read's remembered bytes are handed out as copies and never outlive a rewrite, a swap for a link or a removal", () => {
     const content = Buffer.from("diff --git a/x b/x\n");
     const key = writeEvidenceFile(root, 1, "diff.patch", content);
     const diff = record(key, content);
-    const first = readVerifiedArtifact(root, diff);
+    const shown = () => forDisplay(() => readVerifiedArtifact(root, diff));
+    const first = shown();
     if (!first.ok) throw new Error(first.problem);
     first.content.fill(0);
-    expect(readVerifiedArtifact(root, diff)).toEqual({ ok: true, content });
+    expect(shown()).toEqual({ ok: true, content });
     // Rewritten in place with the same size and mtime: read and hashed again, refused.
     const { mtime } = statSync(join(root, key));
     writeFileSync(join(root, key), Buffer.from("diff --git a/y b/y\n"));
     utimesSync(join(root, key), mtime, mtime);
-    expect(readVerifiedArtifact(root, diff)).toMatchObject({ ok: false, problem: expect.stringMatching(/hash/) });
+    expect(shown()).toMatchObject({ ok: false, problem: expect.stringMatching(/hash/) });
     // Restored: proved again. Then swapped for a link to identical bytes outside the root: every path check still runs.
     writeFileSync(join(root, key), content);
-    expect(readVerifiedArtifact(root, diff)).toEqual({ ok: true, content });
+    expect(shown()).toEqual({ ok: true, content });
     writeFileSync(join(outside, "same.patch"), content);
     rmSync(join(root, key));
     symlinkSync(join(outside, "same.patch"), join(root, key));
-    expect(readVerifiedArtifact(root, diff)).toMatchObject({ ok: false });
+    expect(shown()).toMatchObject({ ok: false });
     rmSync(join(root, key));
-    expect(readVerifiedArtifact(root, diff)).toMatchObject({ ok: false, problem: expect.stringMatching(/gone/) });
+    expect(shown()).toMatchObject({ ok: false, problem: expect.stringMatching(/gone/) });
+  });
+
+  test("only a display read reuses proved bytes; every other read reads and hashes again (Codex round 1, finding 1)", () => {
+    const content = Buffer.from("exit 0\n");
+    const key = writeEvidenceFile(root, 1, "check-log.txt", content);
+    const log = record(key, content, { kind: "check-log" });
+    const hashes = () => verifiedBytesForTests().hashed;
+    let before = hashes();
+    expect(readVerifiedArtifact(root, log)).toEqual({ ok: true, content });
+    expect(readVerifiedArtifact(root, log)).toEqual({ ok: true, content });
+    expect(hashes() - before).toBe(2);
+    before = hashes();
+    expect(forDisplay(() => [readVerifiedArtifact(root, log), readVerifiedArtifact(root, log)])).toEqual([{ ok: true, content }, { ok: true, content }]);
+    expect(hashes() - before).toBe(0);
+  });
+
+  test("kept bytes are bounded by count as well as size, and an empty file is never kept (Codex round 1, finding 2)", () => {
+    for (let i = 0; i < 2_100; i++) {
+      const content = i % 2 === 0 ? Buffer.alloc(0) : Buffer.from(`log ${i}\n`);
+      const key = writeEvidenceFile(root, 1, `log-${i}.txt`, content);
+      expect(readVerifiedArtifact(root, record(key, content, { id: 100_000 + i, kind: "check-log" })).ok).toBe(true);
+    }
+    const kept = verifiedBytesForTests();
+    expect(kept.entries).toBeLessThanOrEqual(2_048);
+    expect(kept.empty).toBe(0);
   });
 
   test("a traversal key never reaches the filesystem", () => {

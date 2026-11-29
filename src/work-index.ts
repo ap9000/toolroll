@@ -27,6 +27,7 @@ import { agentlessCommand, NO_AGENT_TITLE, noAgentWords, retryWhenWords, signInA
 import { releaseTaskOf } from './release-approval.js';
 import { LEAD_CLAIM_SQL, LEAD_CLAIMED, LEAD_IDLE_MS } from './lead-voice.js';
 import { prefetchedPage, workReadsOf, type WorkReads } from './work-reads.js';
+import { forDisplay } from './evidence.js';
 
 export type WorkIndexCounts = Record<WorkView, number>;
 /** A Complete row's check since acceptance, when it holds the work back (WorkIndexItem.check). */
@@ -717,7 +718,8 @@ function readWorkIndexPage(store: Store, now: Date, access: WorkSummaryAccess, o
   // automatic review and, with checks Off, the release check that covers it.
   const memo: ReleaseMemo = new Map();
   if (reads !== null) prefetchResults(reads, store, page);
-  const readiness = (row: Row, checks: ChecksFact | null) => resultReadinessFacts(facts, now, options.root, row, checks, memo);
+  // What a row shows of its result, never a decision (the task page and every act read again): a display read.
+  const readiness = (row: Row, checks: ChecksFact | null) => forDisplay(() => resultReadinessFacts(facts, now, options.root, row, checks, memo));
   return { items: page.map(row => itemOf(row, access.principal, probe, leadName, readiness, options.root !== undefined, now)), projects, totals: rows[0] === undefined ? { ...EMPTY } : counts(rows[0]),
     groups: rows[0] === undefined ? { ...NO_GROUPS } : groupCounts(rows[0]), asks: rows[0] === undefined ? { ...NO_ASKS } : askCounts(rows[0]),
     completedSince: rows[0] === undefined ? 0 : n(rows[0], 'completed_since_count'), builderWaits: rows[0] === undefined ? 0 : n(rows[0], 'builder_wait_count'), nextCursor, limit, view };
