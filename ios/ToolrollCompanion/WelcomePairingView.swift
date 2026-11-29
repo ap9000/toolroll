@@ -538,8 +538,8 @@ struct TurnOnApprovalsView: View {
     }
 
     var body: some View {
-        if case .choosePolicy(let minutes) = appState.approvalsSetup {
-            ApprovalPolicyChoiceView(appState: appState, preselected: minutes)
+        if case .choosePolicy(let minutes, let problem) = appState.approvalsSetup {
+            ApprovalPolicyChoiceView(appState: appState, preselected: minutes, problem: problem)
         } else {
             offer
         }
@@ -607,11 +607,13 @@ struct TurnOnApprovalsView: View {
 /// (ask once, then an hour) is preselected; asking less often than that asks for the passkey once more. Kept on the Mac.
 struct ApprovalPolicyChoiceView: View {
     let appState: CompanionAppState
+    let problem: String?
     @State private var minutes: Int
     @State private var saving = false
 
-    init(appState: CompanionAppState, preselected: Int) {
+    init(appState: CompanionAppState, preselected: Int, problem: String? = nil) {
         self.appState = appState
+        self.problem = problem
         _minutes = State(initialValue: preselected)
     }
 
@@ -628,6 +630,12 @@ struct ApprovalPolicyChoiceView: View {
                         .foregroundStyle(ToolrollTheme.muted)
                         .fixedSize(horizontal: false, vertical: true)
                     ApprovalPolicyPicker(minutes: $minutes)
+                    if let problem {
+                        Text(problem)
+                            .font(.callout)
+                            .foregroundStyle(ToolrollTheme.danger)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
                 .padding(24)
                 .frame(maxWidth: .infinity, minHeight: geometry.size.height, alignment: .center)
@@ -645,8 +653,20 @@ struct ApprovalPolicyChoiceView: View {
             .buttonStyle(SignalButtonStyle())
             .disabled(saving)
             .padding(.horizontal, 24)
-            .padding(.vertical, 12)
+            .padding(.vertical, problem == nil ? 12 : 6)
             .background(ToolrollTheme.paper)
+        }
+        .safeAreaInset(edge: .bottom) {
+            // The passkey is set up already: a choice that didn't save can wait (the Mac keeps what it has; Settings
+            // changes it later).
+            if problem != nil {
+                Button("Keep the current setting") { appState.skipApprovalsSetup() }
+                    .buttonStyle(OutlineButtonStyle())
+                    .disabled(saving)
+                    .padding(.horizontal, 24)
+                    .padding(.bottom, 12)
+                    .background(ToolrollTheme.paper)
+            }
         }
     }
 }

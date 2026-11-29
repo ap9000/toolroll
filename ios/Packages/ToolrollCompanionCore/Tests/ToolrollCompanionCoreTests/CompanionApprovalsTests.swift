@@ -606,6 +606,23 @@ func approvalPolicyWords() throws {
     #expect(old.policy == nil)
 }
 
+@Test("passkey.policy's answer decodes as the Mac sends it (no choices list); a workspace window made renewable asks less often, even at the same minutes")
+func approvalPolicyAnswerAndFixedToRenewable() throws {
+    // The Mac answers `{ ok, policy: { minutes, source, words }, freshUntil }` (actions.ts passkeyPolicy): found by the
+    // UI journey, where tightening at setup said "Your Mac didn't confirm whether that went through".
+    let answer = try JSONDecoder().decode(PhoneApprovalPolicyResponse.self, from: Data(#"{"ok":true,"policy":{"minutes":15,"source":"phone","words":"Ask once every 15 minutes"},"freshUntil":null}"#.utf8))
+    #expect(answer.policy.minutes == 15 && answer.policy.choices == PhoneApprovalPolicy.choices)
+    // As the Mac decides it (passkey-gate.ts loosens): an older pairing's fixed window made renewable needs the passkey.
+    let fixed = PhoneApprovalPolicy(minutes: 15, source: "workspace")
+    #expect(PhoneApprovalPolicy.loosens(from: fixed, to: 15))
+    #expect(PhoneApprovalPolicy.loosens(from: fixed, to: 60))
+    #expect(!PhoneApprovalPolicy.loosens(from: fixed, to: 0))
+    let renewable = PhoneApprovalPolicy(minutes: 60, source: "phone")
+    #expect(!PhoneApprovalPolicy.loosens(from: renewable, to: 15) && !PhoneApprovalPolicy.loosens(from: renewable, to: 60))
+    #expect(PhoneApprovalPolicy.loosens(from: renewable, to: 480))
+    #expect(PhoneApprovalPolicy.loosens(from: PhoneApprovalPolicy(minutes: 0, source: "phone"), to: 15))
+}
+
 @Test("a card's approval act decodes with what it binds; an incomplete one, or one on a card cut short, is no act")
 func cardApprovalActDecodes() throws {
     let decode = { (json: String) in try JSONDecoder().decode(PhoneChatCard.self, from: Data(json.utf8)) }

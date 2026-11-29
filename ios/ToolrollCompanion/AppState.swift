@@ -1236,7 +1236,7 @@ final class CompanionAppState {
             // Another Mac came on screen meanwhile (activate clears the step): nothing more to offer here.
             guard approvalsSetup == .running else { return }
             if let policy = passkeyStatus?.policy {
-                approvalsSetup = .choosePolicy(policy.source == "phone" ? policy.minutes : PhoneApprovalPolicy.defaultMinutes)
+                approvalsSetup = .choosePolicy(policy.source == "phone" ? policy.minutes : PhoneApprovalPolicy.defaultMinutes, problem: nil)
             } else {
                 approvalsSetup = nil
             }
@@ -2247,8 +2247,9 @@ enum ApprovalsSetupStep: Equatable {
     case offer
     case running
     case failed(String)
-    /// After the passkey: how often this iPhone asks for it (the default preselected).
-    case choosePolicy(Int)
+    /// After the passkey: how often this iPhone asks for it (the default preselected), and why the last choice didn't
+    /// save. The passkey is already set up, so a failure here stays on this choice (never back to "Turn on approvals").
+    case choosePolicy(Int, problem: String?)
 }
 
 /// What a task's dock says after an approval on it: one confirmation, or why nothing happened.
@@ -2463,7 +2464,8 @@ extension CompanionAppState {
         guard canRunActions, let ticket = sessions.ticket(), let session = sessions.current(ticket) else {
             return "Your Mac is offline. Change this when it's back."
         }
-        let current = passkeyStatus?.policy?.minutes ?? passkeyStatus?.windowMinutes ?? 0
+        // An older pairing (no setting of its own) keeps the workspace's fixed window: making it renewable asks less often.
+        let current = passkeyStatus?.policy ?? PhoneApprovalPolicy(minutes: passkeyStatus?.windowMinutes ?? 0, source: "workspace")
         do {
             if PhoneApprovalPolicy.loosens(from: current, to: minutes) {
                 let challenge = try await session.source.policyChallenge(minutes: minutes)
@@ -2492,7 +2494,7 @@ extension CompanionAppState {
         let ticket = sessions.ticket()
         if passkeyStatus?.policy?.minutes != minutes, let problem = await setApprovalPolicy(minutes: minutes) {
             guard sessions.current(ticket) != nil, case .choosePolicy = approvalsSetup else { return }
-            approvalsSetup = .failed(problem)
+            approvalsSetup = .choosePolicy(minutes, problem: problem)
             return
         }
         guard sessions.current(ticket) != nil || isDemoMode else { return }
