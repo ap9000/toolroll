@@ -1074,12 +1074,30 @@ export async function readCheckRuns(run: Exec, gh: string, repo: string, sha: st
     retargeted.set(pr, changed);
     return changed;
   };
+  // GitHub empties a pull_request run's `pull_requests` once its pull request is merged and the branch deleted (the main
+  // road reads its release commit's pull request after the merge). Such a run is bound through the pull requests GitHub
+  // lists for this commit instead: every one whose head was exactly this commit on the run's branch, all of them this
+  // repository's own (a fork's pull request from a branch of the same name refuses the run). Their bases and timelines
+  // then decide as they do for a run that still lists them, with every candidate counted, never fewer.
+  let commitPulls: Promise<Record<string, unknown>[]> | null = null;
+  const pullsOfBranch = async (branch: unknown): Promise<Record<string, unknown>[]> => {
+    commitPulls ??= must(run(gh, ["api", "--hostname", "github.com", "--paginate", `repos/${repo}/commits/${sha}/pulls?per_page=100`,
+      "--jq", ".[] | {number, base: .base.ref, repo: .base.repo.url, head: .head.sha, ref: .head.ref, from: .head.repo.full_name}"], { cwd: "/", env: ciEnv() }), "gh api commits/pulls")
+      .then(text => text.split("\n").filter(Boolean).map(line => object(JSON.parse(line))));
+    const pulls = (await commitPulls).filter(pr => pr["head"] === sha && typeof branch === "string" && branch !== "" && pr["ref"] === branch);
+    return pulls.every(pr => pr["from"] === repo) ? pulls : [];
+  };
   const workflowOf = new Map<number, number>();
   // Each suite's workflow file: a required check counts only from the workflow that defines it (release.ts).
   const pathOf = new Map<number, string>();
   for (const line of flows.split("\n").filter(Boolean)) {
     const one = object(JSON.parse(line));
     if (!Number.isSafeInteger(one["suite"]) || !Number.isSafeInteger(one["workflow"]) || one["head"] !== sha || typeof one["path"] !== "string" || one["path"] === "") throw new Error("GitHub answered a workflow run this can't read");
+    if (one["event"] === "pull_request" && Array.isArray(one["prs"]) && one["prs"].length === 0 && Array.isArray(one["bases"]) && one["bases"].length === 0) {
+      const pulls = await pullsOfBranch(one["branch"]);
+      one["bases"] = pulls.map(pr => pr["base"]);
+      one["prs"] = pulls.map(pr => ({ number: pr["number"], repo: pr["repo"] }));
+    }
     const known = workflowOf.get(Number(one["suite"]));
     if (known !== undefined && (known !== Number(one["workflow"]) || pathOf.get(Number(one["suite"])) !== one["path"])) throw new Error("GitHub named two workflows for one check suite");
     workflowOf.set(Number(one["suite"]), Number(one["workflow"]));
