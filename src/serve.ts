@@ -243,6 +243,19 @@ reviewFactsOf,
 type ReviewFacts
 } from "./workspace-ui.js";
 import { WorktreePool } from "./worktree.js";
+/**
+ * A workspace read's validator (its ETag). Weak, always: it is taken over the page's content before the body is masked
+ * (csrf-mask.ts) and encoded (compress.ts), so the same validator stands for bodies whose bytes differ, which a strong
+ * one may not (RFC 9110 §8.8.1). Compared weakly: `W/` on either side is ignored, and a list matches on any member.
+ */
+const weakValidator = (opaque: string): string => `W/"${opaque}"`;
+function validatorMatches(header: string | undefined, etag: string): boolean {
+  if (header === undefined || header === '') return false;
+  const bare = (one: string) => one.trim().replace(/^W\//, '');
+  const want = bare(etag);
+  return header.split(',').some(one => bare(one) === want);
+}
+
 export function createDecisionServer(options: ServeOptions): DecisionServer {
   // A rehearsal (release-from-main.md, part C) is entered before anything is made: the handlers below read it, and no
   // signal leaves this process until the server closes (rehearsal.ts). A construction that throws leaves it at once.
@@ -1091,15 +1104,16 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
               admissionList(), url.pathname + url.search, localSignIn?.signedIn ?? null])).digest('hex');
             const revision = workspaceRevision.current(), now = clock();
             const prior = workspaceValidators.get(key);
-            if (prior && prior.revision === revision && prior.expiresAt > now.getTime() && request.headers['if-none-match'] === prior.etag) {
+            if (prior && prior.revision === revision && prior.expiresAt > now.getTime() && validatorMatches(request.headers['if-none-match'], prior.etag)) {
               response.setHeader('ETag', prior.etag);
+              response.setHeader('Vary', 'Accept-Encoding');
               return respond(response, 304, 'application/json; charset=utf-8', '');
             }
             const expiresAt = workspaceRevision.expiresAt(now);
             // A clock-bound refresh receives a different validator even when
             // no database row changed (for example an expired worker lease).
             facts.workspaceValidator = { key, revision, expiresAt,
-              etag: '"' + createHash('sha256').update(`${key}:${revision}:${expiresAt}`).digest('hex') + '"' };
+              etag: weakValidator(createHash('sha256').update(`${key}:${revision}:${expiresAt}`).digest('hex')) };
           } else if (facts?.workspaceRead && who.via === 'cookie' && EARLY_PAGES.has(route.id) && facts.freshWork !== true) {
             // Home's and Projects' re-reads: the body this exact session, address and form last received at this
             // revision (its content validator) is still the body while the revision and the clock boundary stand, so
@@ -1112,8 +1126,9 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
               facts.updateSeen ?? null, facts.readPurpose ?? null, facts.appWork === true, facts.advanced ?? null, facts.passwordless ?? null])).digest('hex');
             const revision = workspaceRevision.current(), now = clock();
             const prior = workspaceValidators.get(key);
-            if (prior && prior.revision === revision && prior.expiresAt > now.getTime() && request.headers['if-none-match'] === prior.etag) {
+            if (prior && prior.revision === revision && prior.expiresAt > now.getTime() && validatorMatches(request.headers['if-none-match'], prior.etag)) {
               response.setHeader('ETag', prior.etag);
+              response.setHeader('Vary', 'Accept-Encoding');
               return respond(response, 304, 'application/json; charset=utf-8', '');
             }
             facts.earlyValidator = { key, revision, expiresAt: Math.min(workspaceRevision.expiresAt(now), now.getTime() + EARLY_MAX_AGE_MS) };
@@ -1130,7 +1145,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
             if (chat !== undefined) {
               const revision = older(chat.revision), expiresAt = Math.min(chat.expiresAt, taken.expiresAt);
               facts.workspaceValidator = { key: chat.key, revision, expiresAt,
-                etag: '"' + createHash('sha256').update(`${chat.key}:${revision}:${expiresAt}`).digest('hex') + '"' };
+                etag: weakValidator(createHash('sha256').update(`${chat.key}:${revision}:${expiresAt}`).digest('hex')) };
             }
           }
           timeline.mark("chrome and worker reads");
@@ -1903,11 +1918,11 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
         // result reads none): when what it renders now is exactly what the page holds, it hears 304 and keeps its view
         // (no transfer, no re-render).
         if (status === 200 && validator === undefined && path.pathname !== '/chat') {
-          const etag = '"w' + createHash('sha256').update(body).digest('base64url') + '"';
+          const etag = weakValidator('w' + createHash('sha256').update(body).digest('base64url'));
           response.setHeader('ETag', etag);
           const early = requestFacts.earlyValidator;
           if (early !== undefined) workspaceValidators.set(early.key, { etag, revision: early.revision, expiresAt: early.expiresAt });
-          if (requestFacts.workspaceIfNoneMatch === etag) return respond(response, 304, 'application/json; charset=utf-8', '');
+          if (validatorMatches(requestFacts.workspaceIfNoneMatch, etag)) { response.setHeader('Vary', 'Accept-Encoding'); return respond(response, 304, 'application/json; charset=utf-8', ''); }
         }
         return respond(response, status, 'application/json; charset=utf-8', body, compression);
       }

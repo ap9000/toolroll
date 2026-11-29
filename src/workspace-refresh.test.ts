@@ -71,7 +71,7 @@ function read(cookie: string, etag?: string, path = CHAT): Promise<Response> {
 async function fresh(cookie: string, path = CHAT): Promise<{ etag: string; workspace: BrowserWorkspace }> {
   const response = await read(cookie, undefined, path);
   expect(response.status).toBe(200);
-  const etag = response.headers.get('etag'); expect(etag).toMatch(/^"[a-f0-9]{64}"$/);
+  const etag = response.headers.get('etag'); expect(etag).toMatch(/^W\/"[a-f0-9]{64}"$/);
   return { etag: etag!, workspace: parseWorkspaceText(await response.text()) as BrowserWorkspace };
 }
 
@@ -87,6 +87,23 @@ test('authenticated unchanged refresh returns an empty 304 before querying or pr
   expect(await unchanged.text()).toBe(''); expect(query).not.toHaveBeenCalled();
   // A forced/manual read omits the validator and still executes a fresh read.
   expect((await read(cookie)).status).toBe(200); expect(query).toHaveBeenCalled();
+});
+
+test('workspace validators are weak (the body is masked and encoded after they are taken), and a 304 still says it varies by encoding', async () => {
+  const cookie = await login();
+  for (const path of [CHAT, '/?format=workspace']) {
+    const answer = await fetch(base + path, { redirect: 'manual', headers: { cookie, 'accept-encoding': 'br' } });
+    expect(answer.status).toBe(200);
+    const tag = answer.headers.get('etag')!;
+    expect(tag, path).toMatch(/^W\/"/);
+    await answer.text();
+    // The same validator answers for every coding of the page, and a strong-looking echo of it still matches (weak comparison).
+    for (const [coding, sent] of [['gzip', tag], ['identity', tag], ['br', tag.slice(2)]] as const) {
+      const again = await fetch(base + path, { redirect: 'manual', headers: { cookie, 'accept-encoding': coding, 'if-none-match': sent } });
+      expect([again.status, again.headers.get('vary')], `${path} ${coding}`).toEqual([304, 'Accept-Encoding']);
+      expect(again.headers.get('etag')).toBe(tag);
+    }
+  }
 });
 
 test('saved edits invalidate the response and exact clock expiry cannot reuse it', async () => {
@@ -167,7 +184,7 @@ test('another page re-read after a live change is a 304 while what it renders is
   const first = await read(cookie, undefined, '/?view=all&format=workspace');
   expect(first.status).toBe(200);
   const tag = first.headers.get('etag');
-  expect(tag).toMatch(/^"w[\w-]{43}"$/);
+  expect(tag).toMatch(/^W\/"w[\w-]{43}"$/);
   const same = await read(cookie, tag!, '/?view=all&format=workspace');
   expect(same.status).toBe(304); expect(await same.text()).toBe('');
   // Another session's validator is never its own (its form token differs), and a change renders anew.
