@@ -1453,6 +1453,8 @@ const V115_DROPPED_REFERENCES = /\s+REFERENCES (?:contestant|contest|tournament_
 // credential generation is retired, never widened.
 // v188 adds only three new passkey/idempotency tables (account_passkeys, passkey_challenges, device_idempotency);
 // saved rows, IDs, identity and authority are unchanged.
+// v189 adds lead_queue.origin (defaulted 'console', which every saved row was) and companion_chat_origin with its
+// index; saved rows, IDs, identity and authority are unchanged.
 export const UPDATE_SAFE_MIGRATIONS: readonly number[] = Object.freeze([108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180, 181, 182, 183, 184, 185, 186, 187, 188, 189]);
 
 /** v119: the columns it adds, by table, with the value every row saved before it reads (toolroll-update's HISTORY_RULES). */
