@@ -14,11 +14,12 @@
 
 import { randomUUID } from "node:crypto";
 import { acceptAndCompleteAsOperator, acceptWindowCovers, assignmentOf } from "../assignment.js";
-import { land, readLanding } from "../local-landing.js";
+import { land, landingWords, readLanding, type LandingPlan } from "../local-landing.js";
 import { verifyApproverStanding, type VerifiedApprover } from "../principal.js";
-import { completeAndOpenPullRequest, mergeAsPerson } from "../pull-request-flow.js";
+import { completeAndOpenPullRequest, mergeAsPerson, publishingOf, pullRequestViewOf } from "../pull-request-flow.js";
 import { approvalWindowCovers, approve } from "../scope.js";
 import { requestContext } from "../server/request-context.js";
+import type { Store } from "../store.js";
 import type { CompanionReadRuntime } from "./reads.js";
 import type { PairedDevicePrincipal } from "./daemon.js";
 import {
@@ -91,7 +92,10 @@ export class CompanionActionError extends Error {
       | "outcome_unknown"
       | "refused"
       | "approvals_window_off"
-      | "unavailable",
+      | "unavailable"
+      /** Land / Ship: what the phone showed (and the passkey signed) is no longer what would happen. Nothing was done;
+       * the phone shows the new terms for another look, never acts on them by itself. */
+      | "changed",
     message: string,
   ) {
     super(message);
@@ -180,6 +184,15 @@ function requireString(params: Record<string, unknown>, key: string): string {
   }
   return val;
 }
+
+/** What the phone shows before it asks for the passkey on a publish, a landing or a merge (display only; the binding is
+ * what is signed). `lines`: the console's own sentences for the act. */
+export type FinishTerms =
+  | { kind: "open-pr"; title: string; target: string | null; lines: string[] }
+  | { kind: "land" | "undo"; title: string; branch: string; commit: string | null; onto: string; checks: "passed" | "none"; handoff: boolean;
+      remembers: boolean; lines: string[] }
+  | { kind: "merge"; title: string; pr: number; url: string | null; head: string; method: string; base: string | null; checks: string | null;
+      checksDetail: string | null; anyway: string | null; lines: string[] };
 
 export function createCompanionActions(deps: CompanionActionDeps): CompanionActionHandlers {
   const { runtime } = deps;
@@ -516,6 +529,9 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
       /** Whether this device's approvals window may carry the act (the domain gate's own rule, asked here as a hint). */
       let windowCovers = false;
       let wording: string | null = null;
+      /** What the phone shows before a publish, a landing or a merge: read with the binding, from the same records, so the
+       * screen and the signed bytes can't disagree. Display only (the console's own words where it has them). */
+      let terms: FinishTerms | null = null;
       if (verb === "approve") {
         const taskId = requireString(params, "task");
         if (!TASK_ID.test(taskId)) throw new CompanionActionError("invalid_params", "Invalid task id.");
@@ -547,6 +563,7 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
         }
         windowCovers = acceptWindowCovers(store, before, publish, runtime.evidenceRoot);
         binding = acceptBindingOf({ taskId, runId, receiptDigest, note: params["note"], publish }, before.receipt.runId);
+        if (publish) terms = openPullRequestTerms(store, before.repo, before.state === "complete");
       } else if (verb === "land") {
         const taskId = requireString(params, "task");
         if (!TASK_ID.test(taskId)) throw new CompanionActionError("invalid_params", "Invalid task id.");
@@ -561,8 +578,9 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
         if (!read.ok) throw new CompanionActionError("refused", read.message);
         if (!("plan" in read)) throw new CompanionActionError("refused", "This result has already landed.");
         const planKey = typeof params["key"] === "string" && params["key"].length > 0 ? params["key"] : read.plan.key;
-        if (planKey !== read.plan.key) throw new CompanionActionError("refused", "The landing plan changed. Refresh first.");
+        if (planKey !== read.plan.key) throw new CompanionActionError("changed", "The landing plan changed. Review it again.");
         binding = { verb: "land", taskId, planKey, into, undo };
+        terms = landTerms(read.plan);
       } else if (verb === "ship") {
         const runIdRaw = params["runId"];
         if (typeof runIdRaw !== "number" || !Number.isInteger(runIdRaw) || runIdRaw <= 0) {
@@ -581,6 +599,7 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
         const method = grant?.mergeMethod ?? "squash";
         const anyway = params["anyway"] === true;
         binding = { verb: "ship", runId: runIdRaw, taskId: taskRef.externalId, prNumber: publication.prNumber, headSha: publication.headSha, method, anyway };
+        terms = mergeTerms(store, runIdRaw, binding, grant?.base ?? null);
       } else {
         const windowMinutes = passkeyApprovalWindowMinutes(store);
         if (windowMinutes <= 0) throw windowOff();
@@ -600,7 +619,8 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
 
       const freshUntil = !forceFresh && windowCovers ? windowUntil(principal) : null;
       if (freshUntil !== null) {
-        return { challenge: "", rpId, allowCredentials, userVerification: "required", verb, wording: built.wording, expiresAt: freshUntil, binding, freshApproved: true, freshUntil };
+        return { challenge: "", rpId, allowCredentials, userVerification: "required", verb, wording: built.wording, expiresAt: freshUntil, binding, freshApproved: true, freshUntil,
+          ...(terms === null ? {} : { terms }) };
       }
 
       const expiresAt = new Date(t.getTime() + PASSKEY_CHALLENGE_TTL_MS).toISOString();
@@ -616,7 +636,7 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
       });
       return {
         challenge: built.challenge, rpId, allowCredentials, userVerification: "required", verb, wording: wording ?? built.wording, expiresAt, binding,
-        freshApproved: false, freshUntil: null,
+        freshApproved: false, freshUntil: null, ...(terms === null ? {} : { terms }),
       };
     },
 
@@ -707,8 +727,11 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
           { root: runtime.evidenceRoot, ...(deps.git === undefined ? {} : { git: deps.git }) },
         );
         // land() refuses only when nothing landed; a crash mid-landing throws and settles `unknown`. A landing (or a
-        // replay of one) never opens an approvals window.
-        if (!res.ok) throw new CompanionActionError("refused", res.message);
+        // replay of one) never opens an approvals window. A plan that moved on since the phone read it is `changed`.
+        if (!res.ok) {
+          if (res.reason === "stale") throw new CompanionActionError("changed", "What would land changed since you reviewed it. Nothing landed.");
+          throw new CompanionActionError("refused", res.message);
+        }
         return { ok: true, landed: true, replayed: res.replayed, branch: res.branch, commit: res.commit, mode: res.mode, handoffCommand: res.handoff?.command ?? null, freshUntil: windowUntil(principal) };
       });
     },
@@ -732,10 +755,39 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
         if (!res.ok) {
           // The merge ran but GitHub couldn't be read back: it may have merged. Anything else merged nothing.
           if (res.reason === "unconfirmed") throw new CompanionActionError("outcome_unknown", res.message);
+          // The pull request, its head or its merge method moved on since the passkey signed them: nothing merged.
+          if (res.reason === "changed") throw new CompanionActionError("changed", "This pull request changed since you reviewed it. Nothing merged.");
           throw new CompanionActionError("refused", res.message);
         }
         return { ok: true, shipped: true, commit: res.commit, freshUntil: windowUntil(principal) };
       });
     },
   };
+}
+
+// Kept after createCompanionActions: src/password-freshness.test.ts pins this file's functions by position.
+
+/** Accept and open a pull request, or open one for a result already accepted (render-results.ts completionForm's words). */
+function openPullRequestTerms(store: Store, repo: string | null, accepted: boolean): FinishTerms {
+  const publishing = publishingOf(store, repo);
+  const target = publishing.on ? `${publishing.githubRepo} into ${publishing.base}` : null;
+  return { kind: "open-pr", title: accepted ? "Open pull request" : "Accept and open pull request", target,
+    lines: [`${accepted ? "" : "Finishes the task. "}A pull request opens${target === null ? "" : ` on ${target}`} from this exact commit.`] };
+}
+
+/** A landing's terms: the lines the console's Land page reads (local-landing.ts landingWords), and the facts they name. */
+function landTerms(plan: LandingPlan): FinishTerms {
+  return { kind: plan.kind, title: plan.kind === "undo" ? "Undo landing" : `Land on ${plan.branch}`, branch: plan.branch,
+    commit: plan.kind === "undo" ? plan.reverts?.landed ?? null : plan.squash?.commit ?? null, onto: plan.old, checks: plan.checks,
+    handoff: plan.mode === "handoff", remembers: !plan.recorded, lines: landingWords(plan) };
+}
+
+/** A merge's terms: the bound pull request, head and method, and its checks as the console's pull request card reads them. */
+function mergeTerms(store: Store, runId: number, binding: Extract<VerbChallengeBinding, { verb: "ship" }>, base: string | null): FinishTerms {
+  const view = pullRequestViewOf(store, runId);
+  const how = binding.method === "squash" ? "Squash-merges" : binding.method === "rebase" ? "Rebase-merges" : "Merges";
+  const anyway = view?.fullCheck == null ? null : view.fullCheck.message;
+  return { kind: "merge", title: `Merge pull request #${binding.prNumber}`, pr: binding.prNumber, url: view?.prUrl ?? null, head: binding.headSha,
+    method: binding.method, base, checks: view?.label ?? null, checksDetail: view?.detail ?? null, anyway,
+    lines: [`${how} PR #${binding.prNumber} into ${base ?? "the base branch"} and deletes its branch.`] };
 }

@@ -438,7 +438,8 @@ export async function mergeAsPerson(
       anyway: input.anyway === true,
     };
     const checked = checkPasskeyAction(store, { accountName: input.name, repo, verb: "ship", expectedBinding, proof: input.passkey, now: clock() });
-    if (!checked.ok) return refuse("password", checked.message);
+    // The pull request, head or method the passkey signed is no longer this one: said as a change (the phone looks again).
+    if (!checked.ok) return refuse(checked.code === "binding_mismatch" ? "changed" : "password", checked.message);
     return mergePullRequest(store, {
       runId: input.runId,
       by: input.name,
