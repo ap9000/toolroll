@@ -1358,7 +1358,7 @@ describe("Gate 2: WebAuthn verifier, Passkey enrollment, per-verb transactions, 
       expect(await status(principal)).toMatchObject({ registered: false, enrollmentOpen: false });
       await expect(actions.passkeyRegisterBegin(principal, {})).rejects.toMatchObject({ code: "enrollment_closed" });
 
-      expect(openPasskeySetupForPairedPhone(service(), store, "alex", generation("alex"), DEVICE_1)).toEqual({ expiresAtMs: T0.getTime() + PASSKEY_ENROLLMENT_WINDOW_MS });
+      expect(openPasskeySetupForPairedPhone(service(), store, "alex", generation("alex"), DEVICE_1)).toEqual({ expiresAtMs: T0.getTime() + PASSKEY_ENROLLMENT_WINDOW_MS, windowId: expect.any(String) });
       expect(await status(principal)).toMatchObject({ registered: false, enrollmentOpen: true });
       // Bound to the phone just paired: another phone of the same account can't register through it.
       expect(await status(other)).toMatchObject({ enrollmentOpen: false });
@@ -1402,6 +1402,24 @@ describe("Gate 2: WebAuthn verifier, Passkey enrollment, per-verb transactions, 
       expect(openPasskeySetupForPairedPhone({ engine: { actions: null } } as unknown as PhoneService, store, "alex", generation("alex"), DEVICE_1)).toBeNull();
       expect(actions.isEnrollmentOpen("alex")).toBe(false);
       expect(actions.isEnrollmentOpen("sam")).toBe(false);
+    });
+
+    test("a pairing's cleanup closes only the window that pairing opened, never a newer one", async () => {
+      const other = pairDevice(DEVICE_2, "alex");
+      // Pairing A opened setup for its phone, then pairing B (another session) opened setup for its own phone.
+      const a = openPasskeySetupForPairedPhone(service(), store, "alex", generation("alex"), DEVICE_1)!;
+      const b = openPasskeySetupForPairedPhone(service(), store, "alex", generation("alex"), DEVICE_2)!;
+      expect(a.windowId).not.toBe(b.windowId);
+      // A's failed outcome is shown: B's window stays.
+      closePasskeySetup(service(), "alex", a.windowId);
+      expect(await status(other)).toMatchObject({ enrollmentOpen: true });
+      // A later window for the same phone replaces A's too: A's cleanup still leaves it.
+      const a1 = openPasskeySetupForPairedPhone(service(), store, "alex", generation("alex"), DEVICE_1)!;
+      const a2 = openPasskeySetupForPairedPhone(service(), store, "alex", generation("alex"), DEVICE_1)!;
+      closePasskeySetup(service(), "alex", a1.windowId);
+      expect(await status(principal)).toMatchObject({ enrollmentOpen: true });
+      closePasskeySetup(service(), "alex", a2.windowId);
+      expect(await status(principal)).toMatchObject({ enrollmentOpen: false });
     });
 
     test("an eligible confirm narrows an open account-wide Set up window to the phone just paired; closing ends it", async () => {

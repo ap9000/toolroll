@@ -115,7 +115,7 @@ export function endPasskeyWindows(service: PhoneService | null): void {
  * when the account can have passkeys and has none active yet (the same conditions as Passkey approvals → Set up). The
  * window is the existing 5-minute one; the phone's registration still runs every ADR 0005 check. Null: nothing opened.
  */
-export function openPasskeySetupForPairedPhone(service: PhoneService, store: Store, accountName: string, accountGeneration: number, deviceId: string): { expiresAtMs: number } | null {
+export function openPasskeySetupForPairedPhone(service: PhoneService, store: Store, accountName: string, accountGeneration: number, deviceId: string): { expiresAtMs: number; windowId: string } | null {
   const actions = service.engine.actions;
   const account = store.accountOf(accountName);
   if (actions === null || actions === undefined || account === null) return null;
@@ -126,7 +126,8 @@ export function openPasskeySetupForPairedPhone(service: PhoneService, store: Sto
   return actions.openEnrollmentWindow(accountName, deviceId);
 }
 
-/** Closes this account's passkey setup window (the pairing that opened it didn't finish). */
-export function closePasskeySetup(service: PhoneService | null, accountName: string): void {
-  service?.engine.actions?.closeEnrollmentWindow(accountName);
+/** Closes the passkey setup window a pairing's confirm opened (that pairing didn't finish): only that very window, so a
+ * newer one — another pairing's, or a later Set up — stays open. */
+export function closePasskeySetup(service: PhoneService | null, accountName: string, windowId: string): void {
+  service?.engine.actions?.closeEnrollmentWindow(accountName, windowId);
 }

@@ -144,7 +144,7 @@ export function createPhoneSettingsHandlers(runtime: Pick<ServerRuntime, "store"
   const thisMac = mac ? "this Mac" : "this computer", ThisMac = mac ? "This Mac" : "This computer";
   /** The pairing each session has open (its id, and the service it started on — a restart of phone access ends it);
    * the engine holds the pairing itself. Entries the engine no longer knows are pruned when read (L10). */
-  const openPairings = new Map<string, { id: string; service: PhoneService; passkeyFor?: string }>();
+  const openPairings = new Map<string, { id: string; service: PhoneService; passkeyWindow?: string }>();
 
   const show = (response: ServerResponse, status: number, body: Html, options: { sensitive?: boolean; script?: boolean } = {}) =>
     runtime.sendScreen(response, status, screen("Phone", body, {
@@ -227,7 +227,7 @@ ${note("The QR code is shown only once. If you closed it before scanning, cancel
 <p class="k-note" data-phone-device>${codeLead(view.deviceName)}</p>\
 <p class="k-phone-code"><span aria-hidden="true" data-phone-code>${code}</span><span class="k-sr" data-phone-code-spoken>${spokenCode(code)}</span></p>\
 ${note("Only confirm if your iPhone shows exactly this code. If it doesn't, cancel: someone else may have scanned your QR code.")}${expires}\
-<div class="k-acts">${postForm("/settings/phone/confirm", html`<button type="submit" class="k-btn k-btn-primary k-btn-sm"><span class="k-face">Codes match — pair</span></button>`, { hidden: { pairing: id } })}${cancel()}</div>\
+<div class="k-acts">${postForm("/settings/phone/confirm", html`<button type="submit" class="k-btn k-btn-primary k-btn-sm"><span class="k-face">Codes match — pair</span></button>`, { hidden: setsUpApprovals ? { pairing: id, setup: "1" } : { pairing: id } })}${cancel()}</div>\
 ${setsUpApprovals ? note("Confirming also lets this iPhone set up its passkey for approvals in the next 5 minutes.") : ""}</div>\
 <div data-view="confirming"${hidden("confirming")}>${shown === "confirming" ? reload : ""}<p class="k-phone-wait" role="status">Saving the pairing…</p></div>\
 <div data-view="finishing"${hidden("finishing")}>${shown === "finishing" ? reload : ""}<p class="k-phone-wait" role="status">Finishing on the iPhone…</p>\
@@ -347,7 +347,7 @@ ${note("Keep the Toolroll app open until it says it's paired.")}</div>\
         // A finished pairing's outcome is shown once, then forgotten. A problem said above replaces it (M10.3).
         if (open !== null) openPairings.delete(binding);
         // A pairing that didn't finish closes the passkey setup its confirm opened (that phone can never use it).
-        if (open !== null && open.status !== "paired" && opened?.passkeyFor !== undefined) closePasskeySetup(service, who.name);
+        if (open !== null && open.status !== "paired" && opened?.passkeyWindow !== undefined) closePasskeySetup(service, who.name, opened.passkeyWindow);
         const paired = options.problem === undefined && open !== null && open.status === "paired";
         const last = options.problem !== undefined ? ""
           : paired && lastStepOpen() ? joinHtml([infoLine("Your iPhone is paired."), lastStepLine()])
@@ -507,11 +507,13 @@ ${note("Keep the Toolroll app open until it says it's paired.")}</div>\
     }
     const confirmed = await confirmPairing(service, pairing, binding);
     if (!confirmed.ok) return render(ctx.response, 409, who, { problem: confirmed.error });
-    // The same act opens passkey setup for this phone when the account has no passkey yet (ADR 0005; the line under
-    // the confirm button says so). Nothing else is granted: the phone still registers through every passkey check.
-    if (openPasskeySetupForPairedPhone(service, store, who.name, who.session.generation, confirmed.deviceId) !== null) {
-      openPairings.set(binding, { ...opened, passkeyFor: confirmed.deviceId });
-    }
+    // The same act opens passkey setup for this phone when the account has no passkey yet (ADR 0005) — only when the
+    // form it came from said so (its line under the button and `setup=1` are drawn together), so a passkey revoked since
+    // never widens a confirm that didn't disclose it. Nothing else is granted: the phone still registers through every
+    // passkey check.
+    const disclosed = body.getAll("setup").length === 1 && body.get("setup") === "1";
+    const setup = disclosed ? openPasskeySetupForPairedPhone(service, store, who.name, who.session.generation, confirmed.deviceId) : null;
+    if (setup !== null) openPairings.set(binding, { ...opened, passkeyWindow: setup.windowId });
     // Back to the pairing itself: "Finishing on the iPhone…", then the success line (U18).
     return redirect(ctx.response, "/settings/phone#phone-pair");
   };

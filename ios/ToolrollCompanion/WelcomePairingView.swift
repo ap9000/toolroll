@@ -550,7 +550,7 @@ struct TurnOnApprovalsView: View {
                         .foregroundStyle(ToolrollTheme.ink)
                         .multilineTextAlignment(.center)
                         .accessibilityAddTraits(.isHeader)
-                    Text("Paired with \(appState.workspaceLabel). Save a passkey on this iPhone to approve plans and accept results here. Your Mac checks it every time.")
+                    Text("Paired with \(appState.workspaceLabel). Save a passkey on this iPhone to approve plans and accept results here. Your Mac verifies your passkey. Routine approvals can stay unlocked for a limited time.")
                         .font(.body)
                         .foregroundStyle(ToolrollTheme.muted)
                         .multilineTextAlignment(.center)
