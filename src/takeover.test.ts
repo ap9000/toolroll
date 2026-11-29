@@ -5,7 +5,12 @@
  */
 
 import { describe, test, expect, beforeEach } from "vitest";
-import { lifecycleOf, MAX_WATCH_LEASE_MS, openStore, type Store } from "./store.js";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { briefly, watchLeaseRow, CONCURRENT_WRITER_WAIT_MS, isDatabaseBusy, lifecycleOf, MAX_WATCH_LEASE_MS, openStore, type Store } from "./store.js";
+import { installUpdateGate, removeUpdateGate } from "./desktop-update-gate.js";
 import {
   acquireWatchLeaseAuthed,
   authenticate,
@@ -14,8 +19,11 @@ import {
   heartbeat,
   heartbeatWatchLeaseAuthed,
   normalizeRunnerName,
+  recoverDead,
   register,
   registerRunnerIfIdle,
+  removeRunnerRepoAuthed,
+  renewWatchLeaseAuthed,
   retireRunnerIfCurrent,
   RUNNER_NAME_MAX,
   validRunnerName,
@@ -360,4 +368,119 @@ test.each(["expired", "superseded", "missing"])("a %s watch cannot acquire anoth
   if (state === "superseded") store.acquireWatchLease("w-1", REPO, "inc-new", 60_000, later(61_000));
   expect(acquire(store, ref, "w-1", { token: first.token, now: later(61_001), incarnation: "inc-old" })).toMatchObject({ ok: false, reason: "watch-custody" });
   expect(store.hasLiveClaim(ref, later(61_001))).toBe(false);
+});
+
+/**
+ * Self-healing, item 1: a renewal that missed its window is not a takeover. Late and still this holder's (same owner,
+ * same generation) extends in the transaction that proves it; anything else stops the loop. Each refusal below is a
+ * case where the lease must NOT come back.
+ */
+describe("the late renewal: late is not taken", () => {
+  const LEASE = { runner: "w-1", repo: REPO, owner: "inc-a", ttlMs: MAX_WATCH_LEASE_MS };
+  const held = () => {
+    const reg = register(store, { name: "w-1", host: "here", repos: [REPO], now: T0 });
+    expect(acquireWatchLeaseAuthed(store, { ...LEASE, token: reg.token }, T0)).toMatchObject({ ok: true });
+    return reg;
+  };
+
+  test("a lapsed lease its own holder renews is extended, and says how late", () => {
+    const reg = held();
+    // 90 s after acquiring a 60 s lease: 30 s late, nobody else took it.
+    expect(renewWatchLeaseAuthed(store, { ...LEASE, token: reg.token }, later(90_000))).toEqual({ ok: true, lateMs: 30_000 });
+    expect(store.liveWatchLeaseOf("w-1", later(100_000))).toMatchObject({ repo: REPO, owner: "inc-a" });
+    expect(store.getRunner("w-1")?.runner.heartbeatAt).toBe(later(90_000).toISOString());
+    // On time again afterwards: no lateness.
+    expect(renewWatchLeaseAuthed(store, { ...LEASE, token: reg.token }, later(105_000))).toEqual({ ok: true, lateMs: 0 });
+  });
+
+  test("another owner ends the old loop, even when both leases have lapsed", () => {
+    const reg = held();
+    expect(acquireWatchLeaseAuthed(store, { ...LEASE, owner: "inc-b", token: reg.token }, later(61_000))).toMatchObject({ ok: true, superseded: "inc-a" });
+    // Both lapsed (inc-b's ran out at 121 s): inc-a is still not the holder.
+    expect(renewWatchLeaseAuthed(store, { ...LEASE, token: reg.token }, later(200_000))).toEqual({ ok: false, reason: "taken" });
+    expect(watchLeaseRow(store, "w-1", REPO)).toMatchObject({ owner: "inc-b", expiresAt: later(121_000).toISOString() });
+  });
+
+  test("a live winner keeps its lease: the late holder never takes it back", () => {
+    const reg = held();
+    store.acquireWatchLease("w-1", REPO, "inc-b", MAX_WATCH_LEASE_MS, later(70_000));
+    expect(renewWatchLeaseAuthed(store, { ...LEASE, token: reg.token }, later(80_000))).toEqual({ ok: false, reason: "taken" });
+    expect(store.liveWatchLeaseOf("w-1", later(80_000))).toMatchObject({ owner: "inc-b" });
+  });
+
+  test("a rotated credential ends it although nobody else holds the lease", () => {
+    const reg = held();
+    const successor = registerRunnerIfIdle(store, { name: "w-1", host: "here", repos: [REPO], now: DEAD });
+    if (!successor.ok) throw new Error("takeover failed in setup");
+    expect(renewWatchLeaseAuthed(store, { ...LEASE, token: reg.token }, later(DEFAULT_LIVENESS_MS + 61_000))).toEqual({ ok: false, reason: "bad-token" });
+    expect(store.liveWatchLeaseOf("w-1", later(DEFAULT_LIVENESS_MS + 61_000))).toBeNull();
+  });
+
+  test("a stopped (retired) runner's lapsed lease stays lapsed", () => {
+    const reg = held();
+    expect(retireRunnerIfCurrent(store, "w-1", reg.token, later(10_000))).toEqual({ ok: true });
+    expect(renewWatchLeaseAuthed(store, { ...LEASE, token: reg.token }, later(20_000))).toEqual({ ok: false, reason: "retired" });
+    expect(store.liveWatchLeaseOf("w-1", later(20_000))).toBeNull();
+  });
+
+  test("an update or a drain in effect: a lapsed lease is not revived (an on-time renewal still is)", () => {
+    const reg = held();
+    installUpdateGate(store.raw(), "00000000-0000-4000-8000-000000000001");
+    expect(renewWatchLeaseAuthed(store, { ...LEASE, token: reg.token }, later(30_000))).toEqual({ ok: true, lateMs: 0 });
+    expect(renewWatchLeaseAuthed(store, { ...LEASE, token: reg.token }, later(30_000 + MAX_WATCH_LEASE_MS + 5_000))).toEqual({ ok: false, reason: "paused" });
+    removeUpdateGate(store.raw(), "00000000-0000-4000-8000-000000000001");
+    expect(drainRunnerIfCurrent(store, "w-1", reg.token, later(100_000), later(160_000))).toBe(true);
+    expect(renewWatchLeaseAuthed(store, { ...LEASE, token: reg.token }, later(101_000))).toEqual({ ok: false, reason: "paused" });
+    expect(store.liveWatchLeaseOf("w-1", later(101_000))).toBeNull();
+  });
+
+  test("a removed project: an unbound or deleted lease is not revived", () => {
+    const reg = held();
+    expect(removeRunnerRepoAuthed(store, { name: "w-1", token: reg.token, repo: REPO }, later(1_000))).toMatchObject({ ok: true });
+    expect(renewWatchLeaseAuthed(store, { ...LEASE, token: reg.token }, later(90_000))).toEqual({ ok: false, reason: "unbound" });
+    store.handle.prepare("DELETE FROM watch_lease WHERE runner = ? AND repo = ?").run("w-1", REPO);
+    expect(renewWatchLeaseAuthed(store, { ...LEASE, token: reg.token }, later(91_000))).toEqual({ ok: false, reason: "missing" });
+  });
+
+  test("reviving the watch never revives a claim that lapsed or was recovered: spawn still refuses", () => {
+    const reg = held();
+    store.createTask({ id: "t-late", title: "claimed before the gap" }, T0);
+    const ref = store.refFor("built-in", "t-late").id;
+    store.placeTask(ref, REPO);
+    expect(acquire(store, ref, "w-1", { token: reg.token, now: T0, ttlMs: 30_000, newLeaseId: () => "lease-late", incarnation: "inc-a", ...bareLegacy("build") })).toMatchObject({ ok: true });
+    store.setTaskState("t-late", "running", T0);
+    const runId = store.startRun({ taskRef: ref, leaseId: "lease-late", runner: "w-1", branch: "b", worktree: "/w", ...bareLegacy("build", "claude", null), now: T0 });
+    // The gap: the runner looked dead and a reconcile pass took its work back.
+    const recovered = recoverDead(store, DEAD);
+    expect(recovered[0]?.claims).toEqual(["lease-late"]);
+    expect(renewWatchLeaseAuthed(store, { ...LEASE, token: reg.token }, later(DEFAULT_LIVENESS_MS + 61_000))).toMatchObject({ ok: true });
+    expect(store.currentLiveLease(ref, later(DEFAULT_LIVENESS_MS + 62_000))).toBeNull();
+    expect(store.proveRunnerCustodyForSpawn(runId, later(DEFAULT_LIVENESS_MS + 62_000))).toBe(false);
+  });
+
+  test("a busy database proves nothing: the renewal throws SQLITE_BUSY within its short budget, never a verdict", () => {
+    const dir = mkdtempSync(join(tmpdir(), "so-late-"));
+    const file = join(dir, "orders.db");
+    const disk = openStore(file);
+    const other = new DatabaseSync(file);
+    try {
+      const reg = register(disk, { name: "w-1", host: "here", repos: [REPO], now: new Date() });
+      expect(acquireWatchLeaseAuthed(disk, { ...LEASE, token: reg.token }, new Date())).toMatchObject({ ok: true });
+      other.exec("PRAGMA busy_timeout = 0; BEGIN IMMEDIATE");
+      const started = performance.now();
+      let thrown: unknown = null;
+      try { briefly(disk, () => renewWatchLeaseAuthed(disk, { ...LEASE, token: reg.token }, new Date())); } catch (error) { thrown = error; }
+      // guard: bound the short budget is BRIEF_WRITER_WAIT_MS; the long wait would be CONCURRENT_WRITER_WAIT_MS
+      expect(performance.now() - started).toBeLessThan(CONCURRENT_WRITER_WAIT_MS / 3);
+      expect(isDatabaseBusy(thrown)).toBe(true);
+      other.exec("ROLLBACK");
+      // The connection's ordinary wait is back afterwards.
+      expect(disk.raw().prepare("PRAGMA busy_timeout").get()).toEqual({ timeout: CONCURRENT_WRITER_WAIT_MS });
+      expect(briefly(disk, () => renewWatchLeaseAuthed(disk, { ...LEASE, token: reg.token }, new Date()))).toMatchObject({ ok: true });
+    } finally {
+      other.close();
+      disk.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

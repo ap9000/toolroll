@@ -142,7 +142,7 @@ import { CHECK_RECOVERY_HELD, readCheckRecoveryHoldsForTaskRef } from "./check-r
 import { currentRuntime, driftWords, releaseStalledUpdate, serviceDriftHere, waitingUpdate } from "./toolroll-update.js";
 import { dur } from "./design/kit.js";
 import {
-  requeueEligibility, type ClosedState, checkoutIdle, setCheckoutIdle, leadQuickAnswersOn, setLeadQuickAnswers, openStore, openStoreNoMigrate, initLocalMode, localModeCandidate, consoleServingNow, consoleComponent, consoleRowForPort, openConsoleRows, enrollOwnerPassword, installationCreatedBy, laptopPortOf, recordLaptopPort, localModeOf, localOwnerBinding, type InitLocalModeResult, archiveTaskFamily, restoreTaskFamily, shipChecksForTask, elapsedSeconds, CONCURRENT_WRITER_WAIT_MS, isDatabaseBusy, databasePath, BUILT_IN, parseCapabilityKey, verifiedAuthor, isDigestTime, predecessorWatches, RESULT_SCREENSHOTS, lifecycleOf, reportLifecycle, beatLifecycle, type ResultScreenshots, type Capability, type ReviewRetryState, type Store, type TaskState, type Publication,
+  requeueEligibility, type ClosedState, checkoutIdle, setCheckoutIdle, leadQuickAnswersOn, setLeadQuickAnswers, openStore, openStoreNoMigrate, initLocalMode, localModeCandidate, consoleServingNow, consoleComponent, consoleRowForPort, openConsoleRows, enrollOwnerPassword, installationCreatedBy, laptopPortOf, recordLaptopPort, localModeOf, localOwnerBinding, type InitLocalModeResult, archiveTaskFamily, restoreTaskFamily, shipChecksForTask, elapsedSeconds, CONCURRENT_WRITER_WAIT_MS, isDatabaseBusy, briefly, databasePath, BUILT_IN, parseCapabilityKey, verifiedAuthor, isDigestTime, predecessorWatches, RESULT_SCREENSHOTS, lifecycleOf, reportLifecycle, beatLifecycle, type ResultScreenshots, type Capability, type ReviewRetryState, type Store, type TaskState, type Publication,
 } from "./store.js";
 import { createHash, randomBytes, randomInt, randomUUID } from "node:crypto";
 import { claimInstance, clearInstance, instanceRunDir, openInstanceSocket, prepareRunDir, proveLiveConsole } from "./console-instance.js";
@@ -300,7 +300,9 @@ import {
   recoverDead,
   recoveredAnything,
   acquireWatchLeaseAuthed,
-  heartbeatWatchLeaseAuthed,
+  renewWatchLeaseAuthed,
+  type WatchRenewal,
+  type WatchRenewalRefusal,
   addRunnerReposAuthed,
   removeRunnerRepoAuthed,
   registerRunnerIfIdle,
@@ -456,6 +458,8 @@ export type OperateOptions = {
   flowStepIo?: Partial<StepIo>;
   /** Injected by tests: how often a worker's flow passes run beside its builds (default FLOW_EVERY_MS). */
   flowEveryMs?: number;
+  /** Injected by tests: how often a watch renews its project lease (default WATCH_HEARTBEAT_MS). */
+  watchHeartbeatMs?: number;
   /** Injected by tests: the operating system this runs on (check access: no sign-ins on Linux yet). */
   platform?: NodeJS.Platform;
   /** Injected by tests: whether this machine has an OS fence for checks (macOS sandbox or bubblewrap). */
@@ -1331,6 +1335,7 @@ async function dispatchOn(
       ...(options.flowTriggerIo === undefined ? {} : { flowTriggerIo: options.flowTriggerIo }),
       ...(options.flowStepIo === undefined ? {} : { flowStepIo: options.flowStepIo }),
       ...(options.flowEveryMs === undefined ? {} : { flowEveryMs: options.flowEveryMs }),
+      ...(options.watchHeartbeatMs === undefined ? {} : { watchHeartbeatMs: options.watchHeartbeatMs }),
       ...(options.platform === undefined ? {} : { platform: options.platform }),
       ...(options.fenceAvailable === undefined ? {} : { fenceAvailable: options.fenceAvailable }),
       ...(options.flowFetch === undefined ? {} : { flowFetch: options.flowFetch }),
@@ -1502,6 +1507,8 @@ type Context = {
   flowStepIo?: Partial<StepIo>;
   /** Injected by tests: how often a worker's flow passes run beside its builds (default FLOW_EVERY_MS). */
   flowEveryMs?: number;
+  /** Injected by tests: how often a watch renews its project lease (default WATCH_HEARTBEAT_MS). */
+  watchHeartbeatMs?: number;
   /** Injected by tests: the operating system this runs on (default process.platform). */
   platform?: NodeJS.Platform;
   /** Injected by tests: whether this machine has an OS fence for checks (default: probed). */
@@ -6994,7 +7001,9 @@ const WATCH_HEARTBEAT_MS = RUNNER_HEARTBEAT_MS;
  */
 type WatchLoopResult =
   | { ok: true; ticks: number; built: number; broke: number; incarnation: string }
-  | { ok: false; reason: "watch-busy" | "lease-lost" | "reconciliation-failed" | "loop-failed"; detail: string; ticks: number; built: number; broke: number };
+  | { ok: false; reason: "watch-busy" | "lease-lost" | "reconciliation-failed" | "loop-failed"; detail: string; ticks: number; built: number; broke: number;
+      /** lease-lost: what the last renewal proved (runner.ts WatchRenewal), or "error" when it failed some other way. */
+      lost?: WatchRenewalRefusal | "error"; };
 
 /** The start repair runs once per process, not once per project loop. */
 /**
@@ -7149,8 +7158,13 @@ async function runWatchLoop(args: {
 
   // A false renewal is FATAL (arc 2 finding 15): the lease or the
   // credential is gone, and admitting one more pass would be work done for
-  // an authority this process no longer holds.
+  // an authority this process no longer holds. Late is not taken (self-healing, item 1): a renewal that missed its
+  // window while this holder still owns the lease extends it in the same transaction that proves so.
   let leaseLost = false;
+  let leaseLostReason: WatchRenewalRefusal | "error" | null = null;
+  // A renewal the database was too busy to prove: custody is UNKNOWN, never assumed. No new work is admitted until the
+  // next proof succeeds (retried within a second or so, not at the next 15 s beat).
+  let custodyUnknown = false;
   const followController = new AbortController();
   // The process's one wake poller (wake-hub.ts) replaces every per-loop and per-lane 50 ms read of the wake counter.
   // It only says "look": every claim still re-proves its fences.
@@ -7168,27 +7182,57 @@ async function runWatchLoop(args: {
   };
   const stopping = (): boolean => args.isStopping() || leaseLost || failed;
 
-  const heartbeat = setInterval(() => {
-    let renewed = false;
-    let problem = "the lease or credential was taken";
+  const heartbeatEveryMs = context.watchHeartbeatMs ?? WATCH_HEARTBEAT_MS;
+  let heartbeatTimer: ReturnType<typeof setTimeout> | null = null;
+  let heartbeatStopped = false;
+  let busyBeats = 0;
+  const scheduleBeat = (ms: number): void => {
+    if (heartbeatStopped) return;
+    heartbeatTimer = setTimeout(beat, ms);
+    heartbeatTimer.unref?.();
+  };
+  function beat(): void {
+    heartbeatTimer = null;
+    if (heartbeatStopped || leaseLost) return;
+    let answer: WatchRenewal | null = null;
+    let problem: string | null = null;
     try {
-      renewed = heartbeatWatchLeaseAuthed(
-        store,
-        { runner, token, repo, owner: incarnation, ttlMs: WATCH_LEASE_MS },
-        new Date(),
-      );
+      // A short wait at the lock (Store.briefly): fifteen seconds blocked here starves every other timer of the worker.
+      answer = briefly(store, () => renewWatchLeaseAuthed(store, { runner, token, repo, owner: incarnation, ttlMs: WATCH_LEASE_MS }, new Date()));
     } catch (error) {
+      if (isDatabaseBusy(error)) {
+        busyBeats++;
+        if (!custodyUnknown) progress(`watch: ${runner} on ${repo}: the database is busy, so this worker can't prove it still holds the project yet — no new work starts until it can`);
+        custodyUnknown = true;
+        scheduleBeat(Math.min(heartbeatEveryMs, 1_000 * 2 ** Math.min(busyBeats - 1, 4)));
+        return;
+      }
       problem = `renewal could not be proved: ${describe(error)}`;
     }
-    if (!renewed && !leaseLost) {
-      leaseLost = true;
-      followController.abort();
-      // A lost lease ends every doze of this loop and its lanes now, not at the next beat (live-wakeups.md).
-      wakes.poke();
-      progress(`watch: ${runner} on ${repo}: ${problem} — stopping without admitting more work`);
+    if (answer !== null && answer.ok) {
+      busyBeats = 0;
+      if (answer.lateMs > 0) progress(`watch: renewal late by ${Math.max(1, Math.round(answer.lateMs / 1000))}s — this worker still holds ${repo}; carrying on`);
+      if (custodyUnknown) {
+        custodyUnknown = false;
+        progress(`watch: ${runner} on ${repo}: proved it still holds the project — new work may start again`);
+        wakes.poke();
+      }
+      scheduleBeat(heartbeatEveryMs);
+      return;
     }
-  }, WATCH_HEARTBEAT_MS);
-  heartbeat.unref?.();
+    leaseLostReason = answer === null ? "error" : answer.reason;
+    leaseLost = true;
+    followController.abort();
+    // A lost lease ends every doze of this loop and its lanes now, not at the next beat (live-wakeups.md).
+    wakes.poke();
+    progress(`watch: ${runner} on ${repo}: ${problem ?? renewalRefusedWords(answer!.reason)} — stopping without admitting more work`);
+  }
+  scheduleBeat(heartbeatEveryMs);
+  const stopHeartbeat = (): void => {
+    heartbeatStopped = true;
+    if (heartbeatTimer !== null) clearTimeout(heartbeatTimer);
+    heartbeatTimer = null;
+  };
 
   // The follower rides along when Telegram is configured: taps apply the
   // moment they arrive, and answering bumps the wake sequence, so the very
@@ -7236,7 +7280,7 @@ async function runWatchLoop(args: {
   };
   let reconciliationReady = false;
   let reconciliationFailure: string | null = null;
-  const paused = (): boolean => !reconciliationReady || updateAdmissionPaused(store.raw()) || context.shouldPauseAdmission?.() === true;
+  const paused = (): boolean => custodyUnknown || !reconciliationReady || updateAdmissionPaused(store.raw()) || context.shouldPauseAdmission?.() === true;
   const admissionStopped = (): boolean => stopping() || paused();
   const quietContext: Context = { ...context, write: sink, json: true, shouldStop: stopping, shouldPauseAdmission: paused };
 
@@ -7637,7 +7681,7 @@ async function runWatchLoop(args: {
     await flowSteps.stop();
     await modelWatch.stop();
     await leaveServiceBeats();
-    clearInterval(heartbeat);
+    stopHeartbeat();
     followController.abort();
     if (follower !== null) await follower;
     await slackFollower;
@@ -7649,7 +7693,7 @@ async function runWatchLoop(args: {
   if (failed) throw failure;
 
   if (leaseLost) {
-    return { ok: false, reason: "lease-lost", detail: `the watch lease for ${runner} on ${repo} stopped renewing — another process may have taken this worker over`, ticks, built, broke: brokeCount };
+    return { ok: false, reason: "lease-lost", lost: leaseLostReason ?? "error", detail: `the watch lease for ${runner} on ${repo} stopped renewing — ${renewalRefusedWords(leaseLostReason ?? "error")}`, ticks, built, broke: brokeCount };
   }
   if (reconciliationFailure !== null) {
     return { ok: false, reason: "reconciliation-failed", detail: reconciliationFailure, ticks, built, broke: brokeCount };
@@ -9519,7 +9563,7 @@ async function statusCommand(
   const runtimeDrift = drift === null ? {} : { runtimeDrift: { service: drift.service.version, serviceRuntime: drift.service.dist, cli: current, words: driftLine, fix: "toolroll update --yes" } };
   const projects = projectBuildsStatus(context);
   const projectsLine = projects.length === 0 ? null
-    : `Builds by project: ${projects.slice(0, 8).map(one => `${one.name} ${one.running} of ${one.limit}`).join(", ")}${projects.length > 8 ? ", …" : ""}`;
+    : `Builds by project: ${projects.slice(0, 8).map(one => `${one.name} ${one.running} of ${one.limit}${one.builder === "restarting" ? " (builder restarting)" : ""}`).join(", ")}${projects.length > 8 ? ", …" : ""}`;
   // A Telegram reply written but still not sent after two minutes, with its Retry.
   const unsent = context.store.unsentTelegramReplies(null, null, new Date(context.clock().getTime() - UNSENT_REPLY_MS));
   const unsentLine = unsentRepliesLine(unsent);
@@ -9540,7 +9584,7 @@ function unsentRepliesLine(unsent: readonly { since: string; error: string | nul
 }
 
 /** Each known project's running builds against its limit: its own number, never past its workers' capacity. */
-function projectBuildsStatus(context: Context): { repo: string; name: string; running: number; limit: number }[] {
+function projectBuildsStatus(context: Context): { repo: string; name: string; running: number; limit: number; builder?: "restarting" }[] {
   const now = context.clock();
   const running = context.store.runningBuildsByRepo(now);
   const saved = savedProjectConcurrency(context.databaseFile);
@@ -9549,7 +9593,10 @@ function projectBuildsStatus(context: Context): { repo: string; name: string; ru
   return repos.map(repo => {
     const capacities = workers.filter(one => one.repos.includes(repo)).map(one => one.capacity);
     const setting = saved.get(repo) ?? PROJECT_CONCURRENCY_DEFAULT;
-    return { repo, name: projectName(repo), running: running.get(repo) ?? 0, limit: capacities.length === 0 ? setting : effectiveConcurrency(setting, Math.max(...capacities)) };
+    // Self-healing: a builder that checks in while its loop for this project stopped is never shown as free here.
+    const builders = buildersFor(context.store, repo, now);
+    const restarting = builders.alive.length > 0 && builders.watching.length === 0;
+    return { repo, name: projectName(repo), running: running.get(repo) ?? 0, limit: capacities.length === 0 ? setting : effectiveConcurrency(setting, Math.max(...capacities)), ...(restarting ? { builder: "restarting" as const } : {}) };
   });
 }
 
@@ -13141,7 +13188,7 @@ function upNeedsOneProcess(options: OperateOptions): boolean {
   return options.openDatabase !== undefined || options.desktopIdentity !== undefined || options.additionalProjectRepos !== undefined ||
     options.agentRunner !== undefined || options.gitRunner !== undefined || options.telegramTransport !== undefined || options.telegramEnv !== undefined ||
     options.publishExec !== undefined || options.dispatchAdapter !== undefined || options.flowTriggerIo !== undefined || options.flowStepIo !== undefined ||
-    options.flowEveryMs !== undefined || options.platform !== undefined || options.fenceAvailable !== undefined || options.flowFetch !== undefined ||
+    options.flowEveryMs !== undefined || options.watchHeartbeatMs !== undefined || options.platform !== undefined || options.fenceAvailable !== undefined || options.flowFetch !== undefined ||
     options.integrationIo !== undefined || options.shouldStop !== undefined || options.leadSeams !== undefined || options.waitSleep !== undefined ||
     options.releaseIo !== undefined || options.installBin !== undefined || options.tempRoots !== undefined || options.filingSizer !== undefined ||
     options.now !== undefined || options.folderLook !== undefined;
@@ -16170,4 +16217,16 @@ function passwordFreeInstall(store: Store, flags: Map<string, string | true>, re
 function acceptedWords(completion: AssignmentSnapshot["completion"]): string {
   const by = completedByOf(completion);
   return by === null ? "accepted" : `accepted by ${by}`;
+}
+
+/** Why a watch stopped renewing its project lease, in words (runner.ts renewWatchLeaseAuthed). */
+function renewalRefusedWords(reason: WatchRenewalRefusal | "error"): string {
+  switch (reason) {
+    case "taken": return "another watch took this project over";
+    case "missing": return "the project's lease record is gone (the project was removed)";
+    case "unbound": return "the project is no longer connected to this builder";
+    case "paused": return "the lease lapsed while an update or restart was under way";
+    case "error": return "the renewal failed";
+    default: return `the builder's credential no longer holds (${reason})`;
+  }
 }
