@@ -156,6 +156,13 @@ export async function desktopMain(argv: string[], supervise: SupervisorRunner = 
     const stopping = new AbortController();
     const stop = (): void => stopping.abort();
     process.on("SIGTERM", stop); process.on("SIGINT", stop);
+    // An app update's automatic recovery that stopped running is started again by itself, keeping its progress
+    // (desktop-update-recovery.ts healUpdateRecovery): never a competing supervisor, only its own door.
+    const heal = (): void => { void import("./desktop-update-recovery.js").then(one => one.healUpdateRecovery(stateDir)).catch(() => { /* Update status still says what is wrong */ }); };
+    heal();
+    const healTimer = setInterval(heal, 30_000);
+    healTimer.unref();
+    stopping.signal.addEventListener("abort", () => clearInterval(healTimer), { once: true });
     try {
       await superviseController({ file: process.execPath, argv: [fileURLToPath(import.meta.url), "serve-controller", "--state", stateDir], signal: stopping.signal,
         onState: state => {
