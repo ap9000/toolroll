@@ -759,8 +759,8 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     const cookie = await login(); const csrf = await mint(cookie);
     const initial = await fetch(url('/chat'), { headers: { cookie } });
     const initialHtml = await initial.text();
-    // The page the server drew asks for its bundle from its one loader script, under the same nonce as every script.
-    const loader = /<script nonce="([^"]+)">\(function\(\)\{var n=document\.currentScript\.nonce[^<]*s\.src="(\/assets\/workspace\.[0-9a-f]{64}\.js)"/.exec(initialHtml);
+    // The page the server drew asks for its bundle from its one inline script, under the same nonce as every script.
+    const loader = /<script nonce="([^"]+)">(?:(?!<\/script>)[\s\S])*?document\.currentScript\.nonce(?:(?!<\/script>)[\s\S])*?s\.src="(\/assets\/workspace\.[0-9a-f]{64}\.js)"/.exec(initialHtml);
     const module = loader === null ? null : [loader[0], loader[2]!, loader[1]!];
     expect(module).not.toBeNull();
     expect(initial.headers.get('content-security-policy')).toContain(`script-src 'nonce-${module![2]}'`);

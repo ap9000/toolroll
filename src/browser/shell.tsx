@@ -15,7 +15,7 @@ import { PostForm } from "./ui/index.js";
 import { chimeOn, setChime } from "./chime.js";
 import { ASK_LABEL } from "../needs-you.js";
 import { useLiveConnection } from "./live.js";
-import { useBrowserState } from "./render-env.js";
+import { ON_SERVER, useBrowserState } from "./render-env.js";
 
 /** The one Needs-you count, its words and the list it opens. */
 export type Needs = { count: number; saturated: boolean; label: string; href: string; scope: string | null };
@@ -41,6 +41,8 @@ function publish(href: string, count: number): void {
   for (const listener of [...shared.listeners]) listener();
 }
 export function useNeeds(workspace: BrowserWorkspace): Needs {
+  // The server's render (ssr.tsx) keeps nothing between requests: the page's own count, never the shared one.
+  if (ON_SERVER) return needsOf(workspace);
   if (shared.from !== workspace.needsYou) { shared.from = workspace.needsYou; shared.value = needsOf(workspace); }
   const [, render] = useState(0);
   useEffect(() => {

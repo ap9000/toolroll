@@ -29,13 +29,13 @@ describe("the workspace document", () => {
     // The native page stays whole, inside one <noscript> that hides the drawn page where script doesn't run; its own
     // <noscript> parts become spans, so nothing of it escapes the outer one where script does.
     const native = /<noscript>([\s\S]*)<\/noscript>/.exec(page)![1]!;
-    expect(native).toBe('<style>#standing-orders-workspace{display:none}body:has(.so-workspace){overflow:visible}</style><main>old $& layout<span class="so-noscript"><p>Show</p></span></main>');
+    expect(native).toBe('<style nonce="n0nce">#standing-orders-workspace{display:none}body:has(.so-workspace){overflow:visible}</style><main>old $& layout<span class="so-noscript"><p>Show</p></span></main>');
     expect(page.match(/<noscript>/g)).toHaveLength(1);
-    // Its scripts never take the line from what the first paint waits on: one inline script, after the stylesheets (an
-    // inline script waits for them), asks for them with its own nonce; every script is the shell's own, nonce'd.
+    // Its scripts never take the line from what the first paint waits on: the page's one inline script, after the
+    // stylesheets (an inline script waits for them), asks for them with its own nonce; every script is the shell's own.
     expect(page).not.toMatch(/<link rel="modulepreload"|<script type="module"/);
     const scripts = [...page.matchAll(/<script\b([^>]*)>/g)].map(one => one[1]!);
-    expect(scripts).toHaveLength(4);
+    expect(scripts).toHaveLength(3);
     for (const attrs of scripts) expect(attrs).toContain('nonce="n0nce"');
     expect(page).toContain(`s.src="${browserAssetPath("workspace.js")}"`);
     for (const path of browserPreloadPaths(["views"])) expect(page).toContain(JSON.stringify(path));

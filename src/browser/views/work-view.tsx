@@ -25,7 +25,7 @@ import { AgentReport } from "./agent-report.js";
 import { ShellOverlay } from "../shell.js";
 import { RestoreAct, TaskBoard, ToolsMenu, usageSummary } from "./tasks-view.js";
 import { TaskVitals, WithCode } from "./task-view.js";
-import { renderMatches, searchOf, usePagePath } from "../render-env.js";
+import { ON_SERVER, renderMatches, searchOf, useBrowserState, usePagePath } from "../render-env.js";
 
 const nudge = () => window.dispatchEvent(new CustomEvent(WORKSPACE_NUDGE));
 const matches = (query: string): boolean => renderMatches(query);
@@ -686,11 +686,13 @@ export function setPendingAct(task: string, act: PendingAct | null): void {
 /** TESTS ONLY: forget every pending act (a test's document is not a new one). */
 export function forgetPendingActs(): void { pendingActs.clear(); pendingLoaded = false; try { window.sessionStorage.removeItem(PENDING_KEY); } catch { /* none */ } }
 function usePendingAct(task: string): PendingAct | null {
+  // This tab's acts are read once the page has hydrated: the server has none, and keeps none between requests.
+  const [read] = useBrowserState(() => false, () => true);
   const [, render] = useState(0);
   useEffect(() => {
     const listener = () => render(n => n + 1);
     pendingListeners.add(listener);
     return () => { pendingListeners.delete(listener); };
   }, []);
-  return pendingAct(task);
+  return read && !ON_SERVER ? pendingAct(task) : null;
 }

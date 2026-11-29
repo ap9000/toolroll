@@ -341,14 +341,13 @@ export function browserWorkspaceDocument(document: Html, workspace: BrowserWorks
   // The chunks the bundle imports, and those of a split view this page shows, fetched beside it rather than after it (a
   // password page takes only what its bundle imports at once, as it would anyway).
   const preloads = browserPreloadPaths(workspace.sensitive ? [] : lazyPartsOf(workspace));
-  const data = html`${beside}${jsonScript(workspace, { id: "standing-orders-workspace-data", nonce })}${scriptElement(initialize, { nonce })}`;
   // A page the server drew paints from its markup and stylesheets alone, so its scripts are asked for only once the
   // stylesheets have arrived (an inline script waits for them): they never share the line with what the first paint
-  // waits on, over HTTP/1.1 or HTTP/2 (where a front interleaves every stream alike). Any other page fetches them at
-  // once, beside the bundle.
-  const scripts = drawn !== null
-    ? html`${data}${scriptElement(scriptLoader(browserAssetPath('workspace.js'), preloads), { nonce })}`
-    : html`${data}<script type="module" src="${browserAssetPath('workspace.js')}" nonce="${nonce}"></script>`;
+  // waits on, over HTTP/1.1 or HTTP/2 (where a front interleaves every stream alike). The asking rides in the page's
+  // one inline script (a password page keeps to one). Any other page fetches them at once, beside the bundle.
+  const own = drawn === null ? initialize : initialize + scriptLoader(browserAssetPath('workspace.js'), preloads);
+  const data = html`${beside}${jsonScript(workspace, { id: "standing-orders-workspace-data", nonce })}${scriptElement(own, { nonce })}`;
+  const scripts = drawn !== null ? data : html`${data}<script type="module" src="${browserAssetPath('workspace.js')}" nonce="${nonce}"></script>`;
   if (drawn === null) out = replaceMarkup(out, /<\/head>/, () => html`${preloads.map(path => html`<link rel="modulepreload" href="${path}" nonce="${nonce}">`)}</head>`);
   // The workspace reads its live stream with fetch (browser/live-supervisor.ts): this server sends the frames it needs
   // (`hello`, named `tick`). Without the mark the page keeps its EventSource.
@@ -360,7 +359,7 @@ export function browserWorkspaceDocument(document: Html, workspace: BrowserWorks
     // (a nested one would end the outer early).
     out = replaceMarkup(out, /<noscript>(?<=<body>[\s\S]*<noscript>)/g, () => html`<span class="so-noscript">`);
     out = replaceMarkup(out, /<\/noscript>(?<=<body>[\s\S]*<\/noscript>)/g, () => html`</span>`);
-    out = replaceMarkup(out, /<body>/, () => html`<body><div id="standing-orders-workspace" data-live-reader="stream" data-render="${JSON.stringify(drawn.env)}">${drawn.markup}</div><noscript>${styleElement(NO_SCRIPT_STYLE)}`);
+    out = replaceMarkup(out, /<body>/, () => html`<body><div id="standing-orders-workspace" data-live-reader="stream" data-render="${JSON.stringify(drawn.env)}">${drawn.markup}</div><noscript>${styleElement(NO_SCRIPT_STYLE, { nonce })}`);
     return replaceMarkup(out, /<\/body>/, () => html`</noscript>${scripts}</body>`);
   }
   out = replaceMarkup(out, /<body>/, () => html`<body><div id="standing-orders-workspace" data-live-reader="stream">`);

@@ -79,13 +79,23 @@ export function viewerOf(headers: { cookie?: string | undefined; 'accept-languag
 }
 
 /**
+ * The largest workspace (its JSON, in characters) drawn on the server. Measured on the phone budget's world: the
+ * biggest page's workspace is about 190 KB at owner size and the same at ten times it (every list is paged), drawn in
+ * about 2 ms; a synthetic chat of 2,000 messages (about 800 KB) draws in about 44 ms. 512 KiB bounds a draw near 30 ms.
+ */
+export const MAX_DRAWN_WORKSPACE = 512 * 1024;
+
+/**
  * The workspace's markup and the env it was drawn with, or null to send the page without a server render (the
- * renderer missing, or failing on this page). A password page is drawn too: its markup is what the browser's own first
+ * renderer missing, failing on this page, or the page too big to draw on the request's thread). A password page is drawn too: its markup is what the browser's own first
  * render places (the same fields, no script), and its answer stays uncompressed as before (serve.ts).
  */
 export function drawWorkspace(workspace: BrowserWorkspace, viewer: Viewer, now: number = Date.now()): { markup: Html; env: RenderEnv } | null {
   const draw = loadRenderer();
   if (draw === null) return null;
+  // The render runs on the request's thread, at about 0.06 ms per KB of workspace: a page past the bound goes without
+  // one (the browser draws it, as before) rather than hold every other request.
+  if (JSON.stringify(workspace).length > MAX_DRAWN_WORKSPACE) return null;
   const env = { now, zone: viewer.zone, locale: viewer.locale, width: viewer.width };
   try {
     return { markup: reactMarkup(draw.renderWorkspace(workspace, env)), env };

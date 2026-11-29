@@ -1,0 +1,58 @@
+// @vitest-environment happy-dom
+/** Parts that keep something in this tab (a steering note's draft) hydrate the server's markup exactly, and show what
+ * the tab kept only once the page has hydrated (render-env.ts). The server has no tab storage, so its markup is drawn
+ * before the storage is seeded, as on a real first load. */
+import { act, createElement, type ReactElement } from "react";
+import { hydrateRoot } from "react-dom/client";
+import { renderToString } from "react-dom/server";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import type { BrowserAgentControls } from "../browser-workspace.js";
+import { hydrated, pinForHydration, withRenderEnv } from "./render-env.js";
+import { SteerNote, UnsentNote } from "./views/steer-composer.js";
+
+const env = { now: Date.parse("2026-11-29T12:00:00Z"), zone: "UTC", locale: "en-US", width: 390 };
+const controls: BrowserAgentControls = { send: "mailbox", words: "Takes notes between steps.", pause: null, stop: null };
+let errors: string[] = [];
+beforeEach(() => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  sessionStorage.clear();
+  errors = [];
+  vi.spyOn(console, "error").mockImplementation((...args: unknown[]) => { errors.push(args.map(String).join(" ")); });
+});
+afterEach(() => { vi.restoreAllMocks(); document.body.innerHTML = ""; });
+
+/** The server's markup of `element`, then the tab's storage, then the browser's hydration of that markup. */
+async function hydrate(element: ReactElement, saved: Record<string, string>): Promise<{ host: HTMLElement; mismatches: unknown[] }> {
+  const markup = withRenderEnv(env, () => renderToString(element));
+  for (const [key, value] of Object.entries(saved)) sessionStorage.setItem(key, value);
+  const host = document.createElement("div");
+  host.innerHTML = markup;
+  document.body.append(host);
+  const mismatches: unknown[] = [];
+  pinForHydration(env, host, () => undefined);
+  await act(async () => { hydrateRoot(host, element, { onRecoverableError: error => { mismatches.push(error); } }); });
+  // The root here is the part itself: it has committed (the app's root says so in useRenderEnvReleased).
+  await act(async () => { hydrated(); });
+  return { host, mismatches };
+}
+
+test.each([
+  ["a saved draft", { text: "Use the staging database", key: "k-saved", submitted: false }],
+  ["a submitted draft", { text: "Already sent this", key: "k-sent", submitted: true }],
+])("%s hydrates the server's empty box, then shows the draft", async (_, draft) => {
+  const note = createElement(SteerNote, { steer: { action: "/t/x/steer", run: 7 }, controls, back: "task" });
+  const { host, mismatches } = await hydrate(note, { "toolroll:steer-draft:7": JSON.stringify(draft) });
+  expect(mismatches).toEqual([]);
+  expect(errors.filter(one => /hydrat|didn't match/i.test(one))).toEqual([]);
+  expect(host.querySelector<HTMLTextAreaElement>("textarea")!.value).toBe(draft.text);
+  expect(host.querySelector<HTMLInputElement>('input[name="key"]')!.value).toBe(draft.key);
+});
+
+test("a note whose attempt ended hydrates as nothing, then appears with Send to the next attempt", async () => {
+  const unsent = createElement(UnsentNote, { runs: [5, 6], action: "/t/x/steer-next", back: "task" });
+  const { host, mismatches } = await hydrate(unsent, { "toolroll:steer-draft:6": JSON.stringify({ text: "Check the retry path", key: "k-old", submitted: false }) });
+  expect(mismatches).toEqual([]);
+  expect(errors.filter(one => /hydrat|didn't match/i.test(one))).toEqual([]);
+  expect(host.querySelector("[data-steer-unsent]")?.getAttribute("data-steer-unsent")).toBe("6");
+  expect(host.querySelector("[data-steer-unsent-text]")?.textContent).toBe("Check the retry path");
+});

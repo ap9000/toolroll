@@ -4,7 +4,7 @@
 import { afterEach, expect, test, vi } from "vitest";
 import { NO_COUNTS } from "../agent-state-words.js";
 import type { BrowserWorkspace } from "../browser-workspace.js";
-import { localeOf, widthOf, zoneOf } from "../workspace-ssr.js";
+import { drawWorkspace, localeOf, MAX_DRAWN_WORKSPACE, widthOf, zoneOf } from "../workspace-ssr.js";
 import { reactMarkup } from "../html.js";
 import { widthMatches } from "./render-env.js";
 
@@ -34,6 +34,18 @@ test("one viewer's page never reaches the next: the second render is exactly a f
   expect(shared.renderWorkspace(locked, env)).toBe((await fresh()).renderWorkspace(locked, env));
 });
 
+test("the Needs-you count is each page's own: a page without one never shows the last one drawn", async () => {
+  const shared = await fresh();
+  const work = (count: number) => [{ label: "Work", href: "/", active: false, count, countLabel: `${count} need you here` }, { label: "Settings", href: "/settings", active: true }];
+  const a = viewer("alex", "a", { needsYou: { count: 3, saturated: false, scope: null, label: "3 need you", href: "/?view=needs-you" } });
+  const b = viewer("sam", "b", { navigation: work(7) }), c = viewer("robin", "c", { navigation: work(2) });
+  shared.renderWorkspace(a, env);
+  expect(shared.renderWorkspace(b, env)).toContain("7 need you here");
+  const third = shared.renderWorkspace(c, env);
+  expect(third).not.toContain("7 need you here");
+  expect(third).toBe((await fresh()).renderWorkspace(c, env));
+});
+
 test("a render reads only its workspace and env: the clock, zone and width are pinned, and let go after", async () => {
   const ssr = await fresh();
   const page = viewer("alex", "x");
@@ -45,6 +57,13 @@ test("a render reads only its workspace and env: the clock, zone and width are p
   expect(() => withRenderEnv(env, () => withRenderEnv(env, () => 0))).toThrow();
   expect(withRenderEnv(env, renderNowMs)).toBe(env.now);
   expect(Math.abs(renderNowMs() - Date.now())).toBeLessThan(1000);
+});
+
+test("a page too big to draw at once on the request's thread goes without a server render, and the browser draws it", () => {
+  const viewerEnv = { zone: "UTC", locale: "en-US", width: 390 };
+  expect(drawWorkspace(viewer("alex", "x"), viewerEnv)).not.toBeNull();
+  const huge = viewer("alex", "x", { pageHtml: `<p>${"x".repeat(MAX_DRAWN_WORKSPACE)}</p>` });
+  expect(drawWorkspace(huge, viewerEnv)).toBeNull();
 });
 
 test("the server's markup never carries a script: the document's scripts are the shell's own, nonce'd", () => {
