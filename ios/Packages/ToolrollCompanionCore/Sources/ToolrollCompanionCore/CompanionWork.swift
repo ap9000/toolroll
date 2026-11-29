@@ -463,3 +463,15 @@ public enum ActionRetry {
         }
     }
 }
+
+public extension WorkAction {
+    /// The acts the Mac lets ride this phone's approvals window (re-proved in the write): an unhold and an answer that
+    /// can't be undone. They wait for any lock owed to the Mac to be confirmed first (AppState.windowSafe).
+    var ridesApprovalsWindow: Bool {
+        switch self {
+        case .unhold: return true
+        case .answer(_, _, _, let confirm): return confirm
+        default: return false
+        }
+    }
+}
