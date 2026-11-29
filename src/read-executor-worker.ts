@@ -1,5 +1,6 @@
 import { parentPort, workerData } from 'node:worker_threads';
-import { openStoreReadOnly, type Store } from './store.js';
+import type { Store } from './store.js';
+import { openReadWorkerStore } from './read-worker-connection.js';
 import { workCountsByProject, workIndexPage } from './work-index.js';
 import { projectSummaryOf } from './console-chrome.js';
 import type { ReadJob, ReadReply } from './read-executor.js';
@@ -8,10 +9,7 @@ import type { ReadJob, ReadReply } from './read-executor.js';
 let store: Store | null = null;
 function connection(): Store {
   if (store !== null) return store;
-  const opened = openStoreReadOnly(String((workerData as { file: string }).file));
-  if (opened === null) throw new Error('The read worker could not open the database read-only at the current schema.');
-  opened.handle.exec('PRAGMA query_only=1; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-16000;');
-  return store = opened;
+  return store = openReadWorkerStore(String((workerData as { file: string }).file));
 }
 
 parentPort!.on('message', ({ id, job }: { id: number; job: ReadJob }) => {
