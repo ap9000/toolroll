@@ -66,6 +66,10 @@ private final class ScriptedFinish: CompanionDataSource, @unchecked Sendable {
     var supportsApprovalsUnlock: Bool { false }
     func approvalsUnlockChallenge(minutes: Int) async throws -> ApprovalChallengeResponse { throw CancellationError() }
     func approvalsUnlock(minutes: Int, challenge: String, assertion: WebAuthnAssertion) async throws -> ApprovalsUnlockResponse { throw CancellationError() }
+    // Lead chat (another change in the same release): not exercised by these tests.
+    func chatRead(thread: ChatThread) async throws -> PhoneChat { throw CancellationError() }
+    func chatSend(thread: ChatThread, text: String, idempotencyKey: String) async throws -> ChatSendResult { throw CancellationError() }
+    func watchChat(thread: ChatThread) async throws -> AsyncThrowingStream<ChatWatchRecord, Error> { throw CancellationError() }
 }
 
 private let assertion = WebAuthnAssertion(credentialId: "Y3JlZA", clientDataJSON: "e30", authenticatorData: "AA", signature: "AA", userHandle: "dQ")
