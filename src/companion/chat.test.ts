@@ -13,7 +13,7 @@ import { subscriptionCredentialKey } from "../converse.js";
 import { retireRestoredAuthority } from "../restore-retirement.js";
 import type { LiveTurn } from "../server/render-chat.js";
 import type { ChatEnablement } from "../server/render-chat.js";
-import { boundedRead, CHAT_NOT_APPROVER, CHAT_READ_BYTES, CHAT_WATCH_RECORD_BYTES, chatTurnRecord, createCompanionChat, CompanionChatError } from "./chat.js";
+import { boundedRead, CARD_UNAVAILABLE, CHAT_NOT_APPROVER, CHAT_READ_BYTES, CHAT_WATCH_RECORD_BYTES, chatTurnRecord, createCompanionChat, CompanionChatError } from "./chat.js";
 import { cancelPhoneWork, PHONE_ORIGIN_GONE, PHONE_RESTORED } from "./chat-origin.js";
 import { activatePendingDevice, loadOrCreateCompanionHostKeys, revokePairedDeviceRecord, savePendingDevice } from "./store.js";
 import type { PairedDevicePrincipal } from "./daemon.js";
@@ -141,6 +141,27 @@ describe("chat.send: the order of checks (F6)", () => {
   });
 });
 
+describe("chat.send: a refusal leaves nothing behind (review round 2)", () => {
+  test("a full queue refuses a send to a task thread never opened: no thread, no session, no row is left", () => {
+    const { chat, queue } = harness();
+    const phone = pairPhone("dev-a");
+    const who = verifyApproverStanding(store, "alex", store.accountOf("alex")!.generation, [REPO]);
+    if (!who.ok) throw new Error("standing");
+    send(chat, phone, "first", KEY(1));
+    const session = store.activeLeadSession("alex")!, thread = store.liveLeadThreadFor("alex")!;
+    for (let i = 0; i < 9; i++) {
+      expect(queue.sendOrQueue({ approver: "alex", approverGeneration: who.who.generation, session: session.id, ceilingDigest: who.who.ceilingDigest, thread: thread.id, text: `console ${i}`, requestId: `${i}`.repeat(32).slice(0, 32), context: null }, clock()).kind).toBe("queued");
+    }
+    const before = counts();
+    const ledger = Number(store.handle.prepare("SELECT count(*) AS n FROM action_ledger").get()!["n"]);
+    expect(codeOf(() => send(chat, phone, "about t-2", KEY(2), { kind: "task", task: "t-2" }))).toBe("queue_full");
+    expect(counts()).toEqual(before);
+    expect(store.liveLeadThreadFor("alex", { kind: "task", key: "t-2" })).toBeNull();
+    expect(store.activeLeadSession("alex")?.id).toBe(session.id);
+    expect(Number(store.handle.prepare("SELECT count(*) AS n FROM action_ledger").get()!["n"])).toBe(ledger);
+  });
+});
+
 describe("chat.send: the durable receipt (F5)", () => {
   test("a throw after the commit but before the answer: the retry returns the same message, and no second one exists", () => {
     let fail = true;
@@ -246,6 +267,34 @@ describe("byte bounds (F7)", () => {
     // A card with long lines alone is marked cut (Open on your Mac only), never shown partly as if whole.
     const cut = boundedRead({ v: 1 }, [{ ...message(1, "fine"), cards: [card] }], false) as { messages: { cards: { truncated?: boolean }[] }[] };
     expect(cut.messages[0]!.cards[0]!.truncated).toBe(true);
+  });
+});
+
+describe("chat.read: every field bounded, the whole envelope checked (review round 2)", () => {
+  const within = (read: unknown) => Buffer.byteLength(JSON.stringify({ ok: true, result: read }), "utf8") <= CHAT_READ_BYTES;
+  const message = (over: Record<string, unknown> = {}) => ({ id: 1, role: "assistant" as const, text: "ok", createdAt: T0.toISOString(), activity: null, cards: [], ...over });
+  const card = (over: Record<string, unknown> = {}) => ({ id: 1, kind: "task", label: "New task", state: "pending", lines: ["a"], said: null, note: null, task: null, ...over });
+
+  test("an oversized activity line is capped, alone or beside many messages", () => {
+    const huge = "\u0004".repeat(600_000);
+    expect(within(boundedRead({ v: 1 }, [message({ activity: huge })], false))).toBe(true);
+    expect(within(boundedRead({ v: 1 }, Array.from({ length: 40 }, (_, i) => message({ id: i + 1, activity: huge })), false))).toBe(true);
+  });
+
+  test("an oversized card label, or a card too big whole, becomes an unavailable card: no terms in part", () => {
+    const read = boundedRead({ v: 1 }, [message({ cards: Array.from({ length: 20 }, (_, i) => card({ id: i, label: "L".repeat(600_000) })) })], false) as { messages: { cards: { label: string; truncated?: boolean }[] }[] };
+    expect(within(read)).toBe(true);
+    expect(read.messages[0]!.cards.length).toBeLessThanOrEqual(8);
+    expect(read.messages[0]!.cards.every(one => one.truncated === true && one.label.length <= 200)).toBe(true);
+    const whole = boundedRead({ v: 1 }, [message({ cards: [card({ lines: Array.from({ length: 40 }, () => "z".repeat(2_000)) })] })], false) as { messages: { cards: { lines: string[]; note: string | null; truncated?: boolean }[] }[] };
+    expect(whole.messages[0]!.cards[0]).toMatchObject({ lines: [], note: CARD_UNAVAILABLE, truncated: true });
+  });
+
+  test("an oversized head with no messages still answers within the budget, a valid read", () => {
+    const read = boundedRead({ v: 1, key: "lead", thread: { kind: "task", task: "t-1", title: "T".repeat(600_000) }, leadName: "N".repeat(600_000), canSend: false,
+      problem: "P".repeat(600_000), busy: false, stray: "S".repeat(600_000) }, [], false) as Record<string, unknown>;
+    expect(within(read)).toBe(true);
+    expect(read).toMatchObject({ v: 1, key: "lead", messages: [], canSend: false });
   });
 });
 

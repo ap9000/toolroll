@@ -179,32 +179,82 @@ export function chatTurnRecord(key: string, seq: number, turn: number, snapshot:
 type PhoneCard = { id: number; kind: string; label: string; state: string; lines: string[]; said: string | null; note: string | null; task: string | null; truncated?: true };
 type PhoneMessage = { id: number; role: "operator" | "assistant"; text: string; truncated?: true; createdAt: string; activity: string | null; key?: string; delivery?: Delivery; cards: PhoneCard[] };
 
-/** A card, bounded: its lines and words capped. A cut card says so (the phone then offers only "Open on your Mac"):
- * its terms are never shown partly beside an action — and in Slice 1 no card has an action on the phone at all. */
+/** Every field a read keeps has a ceiling, so no single field can carry a response past its budget. */
+const READ_LIMITS = { cards: 8, cardBytes: 24 * 1024, label: 200, kind: 40, state: 20, task: 200, activity: 200, detail: 300, key: 64, createdAt: 40,
+  leadName: 80, problem: 500, title: 300, threadKey: 220 } as const;
+/** What a card that can't be shown here whole says instead of its terms (it never has an action on the phone). */
+export const CARD_UNAVAILABLE = "Too long to show here. Open it on your Mac.";
+
+/** A card, bounded: every field capped. A card cut anywhere says so (the phone then offers only "Open on your Mac"); a
+ * card still too big after that is replaced whole by an unavailable card — never terms in part beside an action. */
 function boundedCard(card: PhoneCard): PhoneCard {
-  const cut = card.lines.length > CARD_LINES || card.lines.some(line => line.length > CARD_LINE_CHARS)
+  const head = { id: card.id, kind: clip(card.kind, READ_LIMITS.kind), label: clip(card.label, READ_LIMITS.label), state: clip(card.state, READ_LIMITS.state),
+    task: card.task === null ? null : clip(card.task, READ_LIMITS.task) };
+  const unavailable: PhoneCard = { ...head, lines: [], said: null, note: CARD_UNAVAILABLE, truncated: true };
+  const cut = card.kind.length > READ_LIMITS.kind || card.label.length > READ_LIMITS.label || card.state.length > READ_LIMITS.state
+    || (card.task?.length ?? 0) > READ_LIMITS.task || card.lines.length > CARD_LINES || card.lines.some(line => line.length > CARD_LINE_CHARS)
     || (card.said?.length ?? 0) > CARD_WORDS_CHARS || (card.note?.length ?? 0) > CARD_WORDS_CHARS;
-  if (!cut) return card;
-  return { ...card, lines: card.lines.slice(0, CARD_LINES).map(line => clip(line, CARD_LINE_CHARS)), said: card.said === null ? null : clip(card.said, CARD_WORDS_CHARS),
-    note: card.note === null ? null : clip(card.note, CARD_WORDS_CHARS), truncated: true };
+  const bounded: PhoneCard = cut
+    ? { ...head, lines: card.lines.slice(0, CARD_LINES).map(line => clip(line, CARD_LINE_CHARS)), said: card.said === null ? null : clip(card.said, CARD_WORDS_CHARS),
+      note: card.note === null ? null : clip(card.note, CARD_WORDS_CHARS), truncated: true }
+    : { ...head, lines: card.lines, said: card.said, note: card.note, ...(card.truncated === true ? { truncated: true as const } : {}) };
+  return bytesOf(bounded) <= READ_LIMITS.cardBytes ? bounded : unavailable;
+}
+
+/** A message with every field but its text capped (the text is cut, last, only when one message alone is too big). */
+function boundedMessage(message: PhoneMessage): PhoneMessage {
+  return {
+    id: message.id, role: message.role, text: message.text, ...(message.truncated === true ? { truncated: true as const } : {}),
+    createdAt: clip(message.createdAt, READ_LIMITS.createdAt), activity: message.activity === null ? null : clip(message.activity, READ_LIMITS.activity),
+    ...(message.key === undefined ? {} : { key: clip(message.key, READ_LIMITS.key) }),
+    ...(message.delivery === undefined ? {} : { delivery: { state: message.delivery.state, detail: message.delivery.detail === null ? null : clip(message.delivery.detail, READ_LIMITS.detail) } }),
+    cards: message.cards.slice(0, READ_LIMITS.cards).map(boundedCard),
+  };
+}
+
+/** The thread's own fields, capped. */
+function boundedHead(head: Record<string, unknown>): Record<string, unknown> {
+  const text = (value: unknown, chars: number): unknown => (typeof value === "string" ? clip(value, chars) : value);
+  const thread = head["thread"] !== null && typeof head["thread"] === "object" ? head["thread"] as Record<string, unknown> : null;
+  return {
+    ...head,
+    ...(head["key"] === undefined ? {} : { key: text(head["key"], READ_LIMITS.threadKey) }),
+    ...(head["leadName"] === undefined ? {} : { leadName: text(head["leadName"], READ_LIMITS.leadName) }),
+    ...(head["problem"] === undefined ? {} : { problem: text(head["problem"], READ_LIMITS.problem) }),
+    ...(thread === null ? {} : { thread: { ...thread, ...(thread["task"] === undefined ? {} : { task: text(thread["task"], READ_LIMITS.task) }),
+      ...(thread["title"] === undefined ? {} : { title: text(thread["title"], READ_LIMITS.title) }) } }),
+  };
 }
 
 /**
- * The read, bounded by bytes with its RPC envelope: whole oldest messages go first (`earlier`); one message that alone
- * is still too big has its text cut (`truncated`) and its cards emptied and marked cut.
+ * The read, bounded by bytes with its RPC envelope (≤ CHAT_READ_BYTES): every field capped first; then whole oldest
+ * messages go (`earlier`); one message that alone is still too big has its text cut (`truncated`) and its cards
+ * replaced by unavailable cards; and a final whole-envelope check falls back to the thread's head alone, every field
+ * cut short, with no messages — always a valid read, never past the budget.
  */
 export function boundedRead(head: Record<string, unknown>, messages: PhoneMessage[], earlier: boolean): Record<string, unknown> {
-  let kept = messages.map(message => ({ ...message, cards: message.cards.map(boundedCard) }));
+  const top = boundedHead(head);
+  let kept = messages.map(boundedMessage);
   let older = earlier;
-  const envelope = (list: PhoneMessage[]) => ({ ok: true, result: { ...head, earlier: older, messages: list } });
+  const envelope = (list: PhoneMessage[]) => ({ ok: true, result: { ...top, earlier: older, messages: list } });
   while (kept.length > 1 && bytesOf(envelope(kept)) > CHAT_READ_BYTES) { kept = kept.slice(1); older = true; }
   if (kept.length === 1 && bytesOf(envelope(kept)) > CHAT_READ_BYTES) {
-    const only = { ...kept[0]!, cards: kept[0]!.cards.map(card => ({ ...card, lines: [], said: null, note: null, truncated: true as const })), truncated: true as const };
+    const only: PhoneMessage = { ...kept[0]!, cards: kept[0]!.cards.map(card => ({ id: card.id, kind: card.kind, label: card.label, state: card.state, lines: [], said: null,
+      note: CARD_UNAVAILABLE, task: card.task, truncated: true as const })), truncated: true as const };
     let text = only.text;
     while (bytesOf(envelope([{ ...only, text }])) > CHAT_READ_BYTES && text.length > 0) text = text.slice(0, Math.floor(text.length * 0.75));
     kept = [{ ...only, text }];
   }
-  return { ...head, earlier: older, messages: kept };
+  if (bytesOf(envelope(kept)) <= CHAT_READ_BYTES) return { ...top, earlier: older, messages: kept };
+  // Unreachable with the ceilings above, and kept as the guarantee: the head alone, cut hard.
+  const thread = top["thread"] !== null && typeof top["thread"] === "object" ? top["thread"] as Record<string, unknown> : { kind: "lead" };
+  return {
+    v: 1, key: clip(String(top["key"] ?? "lead"), READ_LIMITS.threadKey),
+    thread: { kind: thread["kind"] === "task" ? "task" : "lead", ...(typeof thread["task"] === "string" ? { task: clip(thread["task"], READ_LIMITS.task) } : {}),
+      ...(typeof thread["title"] === "string" ? { title: clip(thread["title"], 80) } : {}) },
+    leadName: clip(String(top["leadName"] ?? "Lead"), READ_LIMITS.leadName), canSend: top["canSend"] === true,
+    problem: typeof top["problem"] === "string" ? clip(top["problem"], 200) : null, busy: top["busy"] === true, earlier: true, messages: [],
+  };
 }
 
 export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandlers & { turnStarted: (thread: number) => void } {
@@ -348,25 +398,30 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
     if (limited !== "ok") throw new CompanionChatError("rate_limited", limited === "minute" ? "You're sending quickly. Wait a moment, then send again." : "You've sent a lot this hour. Try again later, or use Toolroll on your Mac.");
     const problem = sendProblem();
     if (problem !== null) throw new CompanionChatError("chat_unavailable", problem);
-    // 6. The conversation (this may start a membership session and open the thread, as a paired chat app's first message does).
+    // 6 and 7, one transaction: the conversation (this may start a membership session and open the thread, as a paired
+    // chat app's first message does), then the message, its queue row, its origin and receipt and a ledger line, under
+    // the caps shared with the console. Any refusal in here (busy, a full queue, a racing conflict) rolls ALL of it back:
+    // a refused send leaves no session, no thread and no row behind.
     const now = runtime.clock();
-    const conversation = resolveChannelLead(store, { approver: who.name, approverGeneration: who.generation }, who.repos, now, resolved.scope);
-    if (!conversation.ok) {
-      throw new CompanionChatError(conversation.reason === "busy" ? "busy" : "chat_unavailable",
-        conversation.said ?? (conversation.reason === "busy" ? "The lead is finishing a reply on your Mac. Send again in a moment." : "Chat isn't available right now."));
-    }
-    const identity = store.workspaceIdentity();
-    const device = getPairedDevice(store.handle, principal.deviceId);
-    if (device === null) throw new CompanionChatError("standing_revoked", "This iPhone is no longer paired.");
-    // 7. One transaction: the message, its queue row, its origin and receipt, a ledger line; the caps shared with the console.
-    const queued = deps.queue.queue.queueFromPhone({
-      approver: conversation.who.name, approverGeneration: conversation.who.generation, session: conversation.session.id, ceilingDigest: conversation.who.ceilingDigest,
-      thread: conversation.thread.id, text, requestId: createHash("sha256").update(`${principal.deviceId}\0${key}`).digest("hex").slice(0, 32), context,
-      origin: { deviceId: principal.deviceId, account: principal.accountName, accountGeneration: device.accountGeneration, workspaceId: identity.id,
-        recoveryGeneration: identity.recoveryGeneration, idempotencyKey: key, requestHash: hash, session: conversation.session.id, thread: conversation.thread.id, threadKey: resolved.key },
-    }, now);
-    if (queued.kind === "conflict") throw new CompanionChatError("idempotency_key_conflict", "This message was already sent with different words. Check the conversation.");
-    if (queued.kind === "full") throw new CompanionChatError("queue_full", queued.message);
+    const queued = store.transact(() => {
+      const conversation = resolveChannelLead(store, { approver: who.name, approverGeneration: who.generation }, who.repos, now, resolved.scope);
+      if (!conversation.ok) {
+        throw new CompanionChatError(conversation.reason === "busy" ? "busy" : "chat_unavailable",
+          conversation.said ?? (conversation.reason === "busy" ? "The lead is finishing a reply on your Mac. Send again in a moment." : "Chat isn't available right now."));
+      }
+      const identity = store.workspaceIdentity();
+      const device = getPairedDevice(store.handle, principal.deviceId);
+      if (device === null) throw new CompanionChatError("standing_revoked", "This iPhone is no longer paired.");
+      const decided = deps.queue.queue.queueFromPhone({
+        approver: conversation.who.name, approverGeneration: conversation.who.generation, session: conversation.session.id, ceilingDigest: conversation.who.ceilingDigest,
+        thread: conversation.thread.id, text, requestId: createHash("sha256").update(`${principal.deviceId}\0${key}`).digest("hex").slice(0, 32), context,
+        origin: { deviceId: principal.deviceId, account: principal.accountName, accountGeneration: device.accountGeneration, workspaceId: identity.id,
+          recoveryGeneration: identity.recoveryGeneration, idempotencyKey: key, requestHash: hash, session: conversation.session.id, thread: conversation.thread.id, threadKey: resolved.key },
+      }, now);
+      if (decided.kind === "conflict") throw new CompanionChatError("idempotency_key_conflict", "This message was already sent with different words. Check the conversation.");
+      if (decided.kind === "full") throw new CompanionChatError("queue_full", decided.message);
+      return decided;
+    });
     deps.queue.kick();
     for (const watcher of watchers) watcher();
     return { message: queued.row.message, key, replayed: queued.already, delivery: deliveryOf(queued.row, false) };
