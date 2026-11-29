@@ -415,3 +415,49 @@ private final class IdLog: @unchecked Sendable {
     func add(_ value: String) { lock.withLock { log.append(value) } }
     var values: [String] { lock.withLock { log } }
 }
+
+// MARK: - Review round 2
+
+private actor CancelLog {
+    var calls: [String] = []
+    var gate: CheckedContinuation<Void, Never>?
+    var failing: Set<String> = []
+    func record(_ id: String) { calls.append(id) }
+    func park() async { await withCheckedContinuation { gate = $0 } }
+    func open() { gate?.resume(); gate = nil }
+    var parked: Bool { gate != nil }
+    func fail(_ id: String) { failing.insert(id) }
+    func heal() { failing = [] }
+    func fails(_ id: String) -> Bool { failing.contains(id) }
+}
+
+@Test("R4: a file removed while another's cancellation is awaiting the Mac is cancelled by the same worker; a failed one is kept and retried")
+func cancelDrainRace() async throws {
+    let canceller = ChatUploadCanceller()
+    let log = CancelLog()
+    let a = UUID(), b = UUID()
+    await canceller.began("up-a", for: a)
+    await canceller.began("up-b", for: b)
+    await canceller.remove(a)
+    let worker = Task {
+        await canceller.drain { id in
+            await log.record(id)
+            if id == "up-a" { await log.park() }
+            return !(await log.fails(id))
+        }
+    }
+    while !(await log.parked) { await Task.yield() }
+    // B is removed while A's cancellation waits on the Mac; a second worker is refused, the first picks B up.
+    await canceller.remove(b)
+    #expect(await canceller.drain { _ in true }.isEmpty)
+    await log.fail("up-b")
+    await log.open()
+    let failed = await worker.value
+    #expect(await log.calls == ["up-a", "up-b"])
+    #expect(failed == ["up-b"])
+    #expect(await canceller.unconfirmed == ["up-b"])
+    // The Mac is back: the kept one goes.
+    await log.heal()
+    #expect(await canceller.drain { id in await log.record(id); return true }.isEmpty)
+    #expect(await canceller.unconfirmed.isEmpty)
+}

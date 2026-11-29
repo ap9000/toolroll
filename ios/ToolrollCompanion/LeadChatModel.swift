@@ -77,7 +77,7 @@ final class LeadChatModel {
     private(set) var composerFiles: [String: [ComposerAttachment]] = [:]
     @ObservationIgnored private var uploadTasks: [UUID: Task<Void, Never>] = [:]
     /// The Mac's upload ids each composer file began, and cancellations the Mac hasn't confirmed yet.
-    @ObservationIgnored private var uploadLedger = ChatUploadLedger()
+    @ObservationIgnored private let canceller = ChatUploadCanceller()
     @ObservationIgnored private let uploadGate = ChatUploadGate(limit: ChatAttachmentLimits.concurrentUploads)
 
     func attach(_ app: CompanionAppState) {
@@ -227,36 +227,39 @@ final class LeadChatModel {
         composerFiles[key]?.removeAll { $0.id == id }
         // Every upload it began (the file's and its pages', finished, under way or interrupted) is cancelled on the Mac by
         // its upload id; one the Mac doesn't confirm is kept and tried again when the Mac is back.
-        _ = uploadLedger.remove(id)
-        cancelUnconfirmed()
+        Task { [weak self] in
+            await self?.canceller.remove(id)
+            self?.cancelUnconfirmed()
+        }
     }
 
     /// The Mac named an upload for a composer file. A file removed meanwhile has it cancelled at once.
-    private func noteBegun(_ uploadId: String, for item: UUID) {
-        uploadLedger.began(uploadId, for: item)
-        if find(item) == nil { _ = uploadLedger.remove(item); cancelUnconfirmed() }
+    private func noteBegun(_ uploadId: String, for item: UUID) async {
+        await canceller.began(uploadId, for: item)
+        if find(item) == nil {
+            await canceller.remove(item)
+            cancelUnconfirmed()
+        }
     }
 
-    @ObservationIgnored private var cancelling = false
-
-    /// Cancels, on the Mac, every upload of a removed file it hasn't confirmed yet. A refusal that means it's gone there
-    /// counts as done; anything else stays to try again, and says so once.
+    /// Cancels, on the Mac, every upload of a removed file it hasn't confirmed yet, through the one worker (it also takes
+    /// ids removed while it runs). A refusal that means it's gone there counts as done; anything else stays to try again
+    /// when the Mac is back, and says so once.
     private func cancelUnconfirmed() {
-        guard !cancelling, let app, app.canRunActions, !uploadLedger.unconfirmed.isEmpty else { return }
-        cancelling = true
+        guard let app, app.canRunActions else { return }
+        let canceller = canceller
         Task { [weak self] in
-            defer { self?.cancelling = false }
-            for uploadId in self?.uploadLedger.unconfirmed ?? [] {
+            let failed = await canceller.drain { uploadId in
                 do {
                     try await app.chatFetch { try await $0.chatUploadCancel(uploadId: uploadId) }
-                    self?.uploadLedger.confirmed(uploadId)
+                    return true
                 } catch let error as CompanionRPCError where error.code == CompanionRPCError.notFound {
-                    self?.uploadLedger.confirmed(uploadId)
+                    return true
                 } catch {
-                    self?.notice = "A removed file couldn't be removed from your Mac yet. It will be when your Mac is reachable."
-                    return
+                    return false
                 }
             }
+            if !failed.isEmpty { self?.notice = "A removed file couldn't be removed from your Mac yet. It will be when your Mac is reachable." }
         }
     }
 
@@ -326,7 +329,7 @@ final class LeadChatModel {
         }
         do {
             let size = Double(prepared.data.count)
-            let begun: @Sendable (String) -> Void = { [weak self] uploadId in Task { @MainActor in self?.noteBegun(uploadId, for: id) } }
+            let begun: @Sendable (String) -> Void = { [weak self] uploadId in Task { @MainActor in await self?.noteBegun(uploadId, for: id) } }
             let main = try await uploader.upload(prepared.data, promise: ChatUploadPromise(idempotencyKey: item.uploadKey, kind: prepared.kind, mime: prepared.mime,
                 filename: prepared.filename, sha256: prepared.sha256, bytes: prepared.data.count), begun: begun, progress: { report(0, size, $0) })
             done += size
@@ -341,8 +344,9 @@ final class LeadChatModel {
             }
             attachmentLoader.remember(main.id, data: prepared.data)
             await Task.yield()
+            let uploadIds = await canceller.uploads(of: id)
             update(id) { $0.state = .uploaded(ChatOutboxAttachment(id: main.id, kind: main.kind, mime: main.mime, bytes: main.bytes, sha256: main.sha256,
-                                                                   filename: main.filename, pages: pages, uploadIds: uploadLedger.uploads(of: id))) }
+                                                                   filename: main.filename, pages: pages, uploadIds: uploadIds)) }
             #if DEBUG
             applyDebugActions()
             #endif
@@ -448,7 +452,7 @@ final class LeadChatModel {
         for task in uploadTasks.values { task.cancel() }
         uploadTasks = [:]
         composerFiles = [:]
-        uploadLedger.forgetAll()
+        Task { [canceller] in await canceller.forgetAll() }
         attachmentLoader.forget()
         retryTask?.cancel()
         retryTask = nil
@@ -668,7 +672,8 @@ final class LeadChatModel {
                                     attachments: files.compactMap(\.uploaded))
         book.outbox.append(entry)
         book.setDraft("", for: thread.key)
-        for file in files { uploadLedger.sent(file.id) }
+        let sentIds = files.map(\.id)
+        Task { [canceller] in for one in sentIds { await canceller.sent(one) } }
         composerFiles[thread.key] = []
         notice = nil
         sentCount += 1
@@ -699,7 +704,8 @@ final class LeadChatModel {
             let restored = ComposerAttachment(id: UUID(), kind: file.kind, filename: file.filename, mime: file.mime, prepared: preview, state: .uploaded(file),
                                               uploadKey: "", pageKeys: [])
             appendComposer(restored)
-            for uploadId in file.uploadIds { uploadLedger.began(uploadId, for: restored.id) }
+            let ids = file.uploadIds, item = restored.id
+            Task { [canceller] in for uploadId in ids { await canceller.began(uploadId, for: item) } }
         }
         flushSave()
     }
@@ -803,7 +809,7 @@ final class LeadChatModel {
             for task in uploadTasks.values { task.cancel() }
             uploadTasks = [:]
             composerFiles = [:]
-            uploadLedger.forgetAll()
+            Task { [canceller] in await canceller.forgetAll() }
             attachmentLoader.forget()
             chat = nil
             live = nil

@@ -393,3 +393,34 @@ public enum ChatFileReader {
         return data
     }
 }
+
+/// The ledger behind one cancellation worker. `drain` cancels every unconfirmed upload id — including ones a removal adds
+/// while a cancellation is awaiting the Mac — and only stops once none is left that it hasn't tried this time. Failed ids
+/// stay in the ledger for the next drain (the Mac coming back). A second drain while one runs returns at once: the running
+/// one picks up whatever was added.
+public actor ChatUploadCanceller {
+    private var ledger = ChatUploadLedger()
+    private var draining = false
+
+    public init() {}
+
+    public func began(_ uploadId: String, for item: UUID) { ledger.began(uploadId, for: item) }
+    public func uploads(of item: UUID) -> [String] { ledger.uploads(of: item) }
+    public func remove(_ item: UUID) { _ = ledger.remove(item) }
+    public func sent(_ item: UUID) { ledger.sent(item) }
+    public func forgetAll() { ledger.forgetAll() }
+    public var unconfirmed: [String] { ledger.unconfirmed }
+
+    /// `cancel` answers whether the Mac confirmed it (or it is gone there). Returns the ids that failed this time.
+    @discardableResult
+    public func drain(_ cancel: @Sendable (String) async -> Bool) async -> [String] {
+        guard !draining else { return [] }
+        draining = true
+        defer { draining = false }
+        var failed: [String] = []
+        while let next = ledger.unconfirmed.first(where: { !failed.contains($0) }) {
+            if await cancel(next) { ledger.confirmed(next) } else { failed.append(next) }
+        }
+        return failed
+    }
+}
