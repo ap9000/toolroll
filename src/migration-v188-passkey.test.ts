@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { openStore, SCHEMA_VERSION, UPDATE_SAFE_MIGRATIONS, updateSafeSchema, V188_STEPS } from "./store.js";
-import { V187_TABLES, V188_TABLES, V189_TABLES } from "./companion/schema.js";
+import { V187_TABLES, V188_TABLES, V189_TABLES, V191_TABLES } from "./companion/schema.js";
 import {
   activatePendingDevice,
   claimDeviceIdempotency,
@@ -61,8 +61,8 @@ describe("v188: passkey phone approval tables", () => {
         .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'companion_%' ORDER BY name")
         .all()
         .map(row => String(row["name"]));
-      // v189 adds companion_chat_origin (ADR 0006); nothing else takes the companion_ prefix.
-      expect(companionTables).toEqual([...V187_TABLES, ...V189_TABLES].sort());
+      // v189 adds companion_chat_origin (ADR 0006) and v191 companion_upload; nothing else takes the companion_ prefix.
+      expect(companionTables).toEqual([...V187_TABLES, ...V189_TABLES, ...V191_TABLES.filter(table => table.startsWith("companion_"))].sort());
     } finally {
       raw.close();
     }
