@@ -72,8 +72,9 @@ jobs:
         env:
           WIRE_OUT: ${{ runner.temp }}/wire/wire-budgets.json
         run: npm run test:perf:wire
-      # The phone speed budget (scripts/speed-budget.mjs): every console page at owner size on a phone profile, held to
-      # test/perf/speed-ceilings.json. Playwright isn't a dependency (scripts/e2e-kit.mjs loadPlaywright finds npx's
+      # The phone speed budget (scripts/speed-budget.mjs): every console page at owner size on a phone profile. It fails
+      # on its deterministic resources (critical-path bytes and requests, test/perf/speed-ceilings.json); its timings are
+      # reported, never gated here. Playwright isn't a dependency (scripts/e2e-kit.mjs loadPlaywright finds npx's
       # copy): pinned, with its Chromium, as the journeys install it. It runs whether or not the wire budgets passed.
       - name: Playwright's system dependencies, waiting for apt's lock
         if: ${{ !cancelled() }}

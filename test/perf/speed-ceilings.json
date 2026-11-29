@@ -1,27 +1,93 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "about": [
     "The phone speed budget (scripts/speed-budget.mjs, npm run test:perf:speed): every console page at owner size on a phone profile.",
-    "budget: the bar every page is held to: phone load (navigation to the page drawn by the app, repeat visit) and server time, in ms.",
-    "pages: a page over the bar today, with its own ceiling and why. Lower one when the page gets faster; raise one only on purpose (a Gate-change trailer discloses it).",
-    "noiseAllowance: a median over its ceiling by at most this share is reported, not failed (shared CI runners' jitter); past it the budget fails.",
-    "reference: the calibration workload's timings on the computer the budgets were set on (an Apple-silicon laptop): another computer's CPU slowdown and server times are scaled to it."
+    "resources: the gate. Per page, on a first visit (cold cache): the bytes on the critical path as sent (document, stylesheets, scripts fetched before the app draws the page) and how many requests. Over a ceiling fails the run. Rewrite from a run with --write-resource-ceilings (measured + 3%); lower one when a page gets lighter, raise one only on purpose (a Gate-change trailer discloses it).",
+    "timings: reported, never gated in CI (wall-clock time on a shared runner moves with the machine). The bar every page is held to (repeat-visit phone load, first-visit phone load, server time, in ms), a page's own ceiling with its reason, and the noise allowance that --strict-timings judges against on a quiet computer.",
+    "calibrationTolerance: the most the calibration workload may move between the start and the end of a run; past it the timings are marked unstable and never judged.",
+    "reference: the calibration workload's timings on the computer the timing ceilings were set on (an Apple-silicon laptop): another computer's CPU slowdown and server wall times are scaled to it."
   ],
-  "budget": {
-    "phoneLoadMs": 500,
-    "serverMs": 100
+  "resources": {
+    "Work": {
+      "criticalBytes": 350943,
+      "criticalRequests": 7
+    },
+    "Work (board)": {
+      "criticalBytes": 352263,
+      "criticalRequests": 7
+    },
+    "Task page": {
+      "criticalBytes": 366573,
+      "criticalRequests": 9
+    },
+    "Result tab": {
+      "criticalBytes": 434503,
+      "criticalRequests": 9
+    },
+    "Chat": {
+      "criticalBytes": 358295,
+      "criticalRequests": 7
+    },
+    "Agents": {
+      "criticalBytes": 349120,
+      "criticalRequests": 7
+    },
+    "Agents Live": {
+      "criticalBytes": 365753,
+      "criticalRequests": 9
+    },
+    "Settings": {
+      "criticalBytes": 348642,
+      "criticalRequests": 7
+    },
+    "Settings: models": {
+      "criticalBytes": 410789,
+      "criticalRequests": 7
+    },
+    "Settings: general": {
+      "criticalBytes": 351306,
+      "criticalRequests": 7
+    },
+    "Settings: sessions": {
+      "criticalBytes": 385711,
+      "criticalRequests": 7
+    },
+    "Spend": {
+      "criticalBytes": 350085,
+      "criticalRequests": 7
+    },
+    "Flows": {
+      "criticalBytes": 350120,
+      "criticalRequests": 7
+    },
+    "Projects": {
+      "criticalBytes": 350357,
+      "criticalRequests": 7
+    },
+    "Search": {
+      "criticalBytes": 347150,
+      "criticalRequests": 7
+    }
   },
-  "noiseAllowance": 0.15,
+  "timings": {
+    "budget": {
+      "phoneLoadMs": 500,
+      "firstVisitMs": 500,
+      "serverMs": 100
+    },
+    "noiseAllowance": 0.15,
+    "pages": {
+      "Result tab": {
+        "phoneLoadMs": 800,
+        "serverMs": 150,
+        "why": "The result tab draws every changed file's diff at once (2.1 MB of HTML at owner size; 75 KB compressed). Measured 720 ms phone, 116 ms server (2026-11-29). The fix is the lighter result tab (load a file's diff when it is opened, perf plan S5); lower this when it lands."
+      }
+    }
+  },
+  "calibrationTolerance": 0.2,
   "reference": {
     "cpuSlowdown": 4,
     "browserBenchMs": 81.6,
     "nodeBenchMs": 103.9
-  },
-  "pages": {
-    "Result tab": {
-      "phoneLoadMs": 800,
-      "serverMs": 150,
-      "why": "The result tab draws every changed file's diff at once (2.1 MB of HTML at owner size; 75 KB compressed). Measured 720 ms phone, 116 ms server (2026-11-29). The fix is the lighter result tab (load a file's diff when it is opened, perf plan S5); lower this when it lands."
-    }
   }
 }

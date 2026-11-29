@@ -1,31 +1,33 @@
 #!/usr/bin/env node
 /**
- * The phone speed budget (`npm run test:perf:speed`, CI: .github/workflows/wire-budgets.yml, job "phone speed budget").
- * Every console page, at owner size (test/perf/speed-world.ts: the wire world with about 1,000 tasks, served by the
- * built console, no model, no network), in Chromium on a phone profile: 390x844, a 4x slower CPU, 10 Mbps down and a
- * 60 ms round trip. It fails when a page takes longer than its budget (test/perf/speed-ceilings.json): 500 ms from
- * navigation to the page drawn by the app (repeat visit, the browser's cache warm, as a person who uses the console),
- * and 100 ms of server time; a page over the bar today has its own ceiling there, with the reason.
+ * The phone speed budget (`npm run test:perf:speed`; CI: .github/workflows/wire-budgets.yml, step "Phone speed
+ * budget"). Every console page, at owner size (test/perf/speed-world.ts: the wire world with about 1,000 tasks, served
+ * by the built console, no model, no network), in Chromium on a phone profile: 390x844, a 4x slower CPU, 10 Mbps down
+ * and a 60 ms round trip. Ceilings: test/perf/speed-ceilings.json.
  *
- * Built never to flake:
- * - Medians, never one reading: each page's phone time is the median of SAMPLES visits after one warm-up visit, and its
- *   server time the median of SERVER_SAMPLES unthrottled reads after a warm-up. Nothing is retried and nothing waits a
- *   fixed time: every wait is for a fact (the page's own "rendered" event, a ready line).
- * - The phone is the same phone on every computer: "4x slower" is relative to the computer the budgets were set on.
- *   Before measuring, a fixed JavaScript workload is timed (median of 7) in the browser and in Node, and compared with
- *   the reference timings in the ceilings file: the browser's CPU slowdown becomes 4 x (reference / this computer),
- *   kept between 1 and 8, and server times are scaled by the same ratio for Node. A shared CI runner half as fast as
- *   the reference then emulates the same phone (a 2x slowdown) instead of an eight-times-slower one.
- * - The network is emulated by the browser itself (latency and throughput are fixed, not measured).
- * - Pages run one at a time, nothing else runs in the job.
- * - A noise allowance (the ceilings file's `noiseAllowance`, 15%): a median over its ceiling but within the allowance
- *   is reported as over the bar and does not fail; past it, it fails. A shared runner's jitter stays inside it; a real
- *   regression (a bigger bundle, a slower read) goes past it.
- * A failure prints every page's numbers; the report goes to <--output>/speed-budget.json (default: evidence/speed-budget/).
+ * Two kinds of numbers, held differently:
+ * - The GATE is deterministic resources, the same on every computer: for each page's first visit (a cold cache), the
+ *   bytes on its critical path (the document, stylesheets and scripts fetched before the app draws the page, as sent:
+ *   compressed) and how many requests that takes. A page over its ceiling fails the run. These move only when the
+ *   code or the world does (a few bytes of masks and nonces aside, which the ceilings' margin covers).
+ * - TIMINGS are reported, never gated in CI: the phone load (navigation to the page drawn by the app) on a first visit
+ *   and on a repeat visit (the cache warm), and the server's wall time and CPU time per read. Wall-clock times on a
+ *   shared runner move with whatever else the machine does, so they say how fast, not whether a change passes. Each is
+ *   a median (SAMPLES visits after a warm-up; SERVER_SAMPLES reads), with every sample in the report. --strict-timings
+ *   (for a quiet computer of your own) makes a timing over its ceiling and the noise allowance fail too.
  *
- *   node scripts/speed-budget.mjs [--tasks 1000] [--samples 5] [--output folder] [--playwright <index.mjs>] [--write-reference]
+ * Calibration: "4x slower" is relative to the computer the timing ceilings were set on. A fixed JavaScript workload is
+ * timed in the browser and in Node before the pages and again after them; the CPU slowdown is 4 x (reference / this
+ * computer), kept between 1 and 8, and server wall times are scaled the same way. If the two calibrations differ by
+ * more than the ceilings file's calibrationTolerance, the machine's speed changed during the run: the timings are
+ * marked unstable in the report and never judged, and the run says so. Every wait is for a fact (a ready line, the
+ * page's own rendered event); nothing is retried.
  *
- * --write-reference prints this computer's calibration timings (to set the reference when the budgets are re-based).
+ *   node scripts/speed-budget.mjs [--tasks 1000] [--samples 5] [--output folder] [--playwright <index.mjs>]
+ *     [--strict-timings] [--write-reference] [--write-resource-ceilings]
+ *
+ * --write-reference prints this computer's calibration timings; --write-resource-ceilings rewrites the resource
+ * ceilings from this run (measured plus RESOURCE_MARGIN). Both are deliberate re-basings: the file is a gate.
  */
 import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
@@ -36,12 +38,17 @@ import { makeTempRoot } from "./suite-lifecycle.mjs";
 
 const TASKS = Number(option("--tasks", "1000"));
 const SAMPLES = Number(option("--samples", "5"));
+const FIRST_SAMPLES = 3;
 const SERVER_SAMPLES = 7;
-const CEILINGS = JSON.parse(readFileSync(join(here, "test", "perf", "speed-ceilings.json"), "utf8"));
+/** Above the measured bytes, what a resource ceiling written from a run allows: masks and nonces move a few bytes. */
+const RESOURCE_MARGIN = 0.03;
+const CEILINGS_FILE = join(here, "test", "perf", "speed-ceilings.json");
+const CEILINGS = JSON.parse(readFileSync(CEILINGS_FILE, "utf8"));
 // A folder, as for every e2e script (e2e-kit.mjs keeps its process list there): the report is speed-budget.json in it.
 const OUT = join(option("--output", join(here, "evidence", "speed-budget")), "speed-budget.json");
 const PHONE = { viewport: { width: 390, height: 844 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true };
 const NETWORK = { offline: false, latency: 60, downloadThroughput: 10e6 / 8, uploadThroughput: 5e6 / 8 };
+const CRITICAL = new Set(["document", "stylesheet", "script"]);
 
 const median = values => { const sorted = [...values].sort((a, b) => a - b); return sorted[Math.floor((sorted.length - 1) / 2)]; };
 /** A fixed CPU workload (objects, strings, a sort), timed 7 times, the median: the same function runs in Node and, sent
@@ -62,24 +69,35 @@ function bench() {
   return times[3];
 }
 
-function readyLine(child) {
-  return new Promise((resolve, reject) => {
-    let buffered = "", errors = "";
-    child.stdout.on("data", chunk => {
-      buffered += chunk;
-      const line = buffered.split("\n").find(one => one.startsWith("{"));
-      if (line !== undefined) { try { resolve(JSON.parse(line)); } catch (error) { reject(error); } }
-    });
-    child.stderr.on("data", chunk => { errors += chunk; });
-    child.on("exit", code => reject(new Error(`the speed world stopped (${code}) before it listened:\n${errors.slice(-2000)}`)));
-  });
+/** The world's stdout: its ready line, then one line per probed read with that read's server CPU time. */
+function worldLines(child) {
+  const waiting = new Map(), seen = new Map();
+  let buffered = "", errors = "", ready = null, readyWaiter = null, failed = null;
+  const deliver = line => {
+    let value;
+    try { value = JSON.parse(line); } catch { return; }
+    if (value.ready === true) { ready = value; readyWaiter?.resolve(value); return; }
+    if (typeof value.probe === "string") {
+      const wait = waiting.get(value.probe);
+      if (wait) { waiting.delete(value.probe); wait(value.cpuMs); } else seen.set(value.probe, value.cpuMs);
+    }
+  };
+  child.stdout.on("data", chunk => { buffered += chunk; let at; while ((at = buffered.indexOf("\n")) >= 0) { deliver(buffered.slice(0, at)); buffered = buffered.slice(at + 1); } });
+  child.stderr.on("data", chunk => { errors += chunk; });
+  child.on("exit", code => { failed = new Error(`the speed world stopped (${code}):\n${errors.slice(-2000)}`); readyWaiter?.reject(failed); });
+  return {
+    ready: () => ready !== null ? Promise.resolve(ready) : failed !== null ? Promise.reject(failed) : new Promise((resolve, reject) => { readyWaiter = { resolve, reject }; }),
+    cpu: probe => seen.has(probe) ? Promise.resolve(seen.get(probe)) : new Promise(resolve => waiting.set(probe, resolve)),
+  };
 }
+let probes = 0;
 function serverRead(base, path, cookie) {
+  const probe = String(++probes);
   return new Promise((resolve, reject) => {
     const started = performance.now();
-    const req = request(base + path, { headers: { cookie, accept: "text/html", "accept-encoding": "br, gzip" } }, response => {
+    const req = request(base + path, { headers: { cookie, accept: "text/html", "accept-encoding": "br, gzip", "x-speed-probe": probe } }, response => {
       response.resume();
-      response.on("end", () => resolve({ ms: performance.now() - started, status: response.statusCode }));
+      response.on("end", () => resolve({ ms: performance.now() - started, status: response.statusCode, probe }));
     });
     req.on("error", reject);
     req.end();
@@ -91,25 +109,28 @@ ownRoot(root);
 const iso = isolatedEnvironment({ root });
 const port = await freePort();
 const base = `http://127.0.0.1:${port}`;
-const report = { at: new Date().toISOString(), tasks: TASKS, samples: SAMPLES, calibration: null, pages: [], violations: [], overBar: [] };
+const report = { at: new Date().toISOString(), tasks: TASKS, samples: SAMPLES, calibration: null, pages: [], violations: [], timingNotes: [] };
+const strictTimings = flag("--strict-timings");
 try {
   const world = spawnOwned("speed world", process.execPath, [join(here, "node_modules", "tsx", "dist", "cli.mjs"), join(here, "test", "perf", "speed-world.ts"), root, String(port), String(TASKS)],
     { cwd: here, env: iso.env, stdio: ["ignore", "pipe", "pipe"] });
-  const facts = await readyLine(world);
+  const lines = worldLines(world);
+  const facts = await lines.ready();
   const { chromium } = await loadPlaywright();
   const browser = await chromium.launch({ headless: true });
   try {
-    // Calibration: this computer against the reference the budgets were set on.
-    const nodeBench = bench();
-    const probe = await browser.newPage();
-    const browserBench = await probe.evaluate(bench);
-    await probe.close();
-    if (flag("--write-reference")) console.log(`reference for this computer: ${JSON.stringify({ browserBenchMs: Math.round(browserBench * 10) / 10, nodeBenchMs: Math.round(nodeBench * 10) / 10 })}`);
+    const calibrate = async () => {
+      const probe = await browser.newPage();
+      const browserBenchMs = await probe.evaluate(bench);
+      await probe.close();
+      return { browserBenchMs, nodeBenchMs: bench() };
+    };
+    const before = await calibrate();
+    if (flag("--write-reference")) console.log(`reference for this computer: ${JSON.stringify({ browserBenchMs: Math.round(before.browserBenchMs * 10) / 10, nodeBenchMs: Math.round(before.nodeBenchMs * 10) / 10 })}`);
     const reference = CEILINGS.reference;
-    const cpuRate = Math.min(8, Math.max(1, reference.cpuSlowdown * reference.browserBenchMs / browserBench));
-    const serverScale = reference.nodeBenchMs / nodeBench;
-    report.calibration = { browserBenchMs: browserBench, nodeBenchMs: nodeBench, cpuRate, serverScale };
-    console.log(`calibration: browser workload ${browserBench.toFixed(1)} ms (reference ${reference.browserBenchMs}) -> CPU slowdown ${cpuRate.toFixed(2)}x; node ${nodeBench.toFixed(1)} ms (reference ${reference.nodeBenchMs}) -> server times x${serverScale.toFixed(2)}`);
+    const cpuRate = Math.min(8, Math.max(1, reference.cpuSlowdown * reference.browserBenchMs / before.browserBenchMs));
+    const serverScale = reference.nodeBenchMs / before.nodeBenchMs;
+    console.log(`calibration: browser workload ${before.browserBenchMs.toFixed(1)} ms (reference ${reference.browserBenchMs}) -> CPU slowdown ${cpuRate.toFixed(2)}x; node ${before.nodeBenchMs.toFixed(1)} ms (reference ${reference.nodeBenchMs}) -> server wall times x${serverScale.toFixed(2)}`);
 
     // Sign in once; every visit reuses the session.
     const login = await browser.newContext(PHONE);
@@ -122,51 +143,94 @@ try {
     await login.close();
     const cookie = storageState.cookies.map(one => `${one.name}=${one.value}`).join("; ");
 
+    /** One visit on the phone profile: the time to the page drawn by the app, and the critical path it took. */
+    const visit = async (context, label, path) => {
+      const page = await context.newPage();
+      await page.addInitScript(() => { window.__rendered = 0; addEventListener("standing-orders:workspace-rendered", () => { if (!window.__rendered) window.__rendered = performance.now(); }); });
+      const cdp = await context.newCDPSession(page);
+      await cdp.send("Network.enable");
+      await cdp.send("Network.emulateNetworkConditions", NETWORK);
+      await cdp.send("Emulation.setCPUThrottlingRate", { rate: cpuRate });
+      const fetched = [];
+      page.on("requestfinished", one => { if (CRITICAL.has(one.resourceType())) fetched.push(one); });
+      const answer = await page.goto(base + path, { waitUntil: "load" });
+      if (answer === null || answer.status() !== 200) throw new Error(`${label} (${path}) answered ${answer?.status()}`);
+      // The fact waited on: the app has drawn the page.
+      await page.waitForFunction(() => window.__rendered > 0, null, { timeout: 30_000 });
+      const ms = await page.evaluate(() => Math.max(performance.getEntriesByType("navigation")[0].loadEventEnd, window.__rendered));
+      // What was on the way before the page was drawn: the document, its stylesheets and scripts, as sent.
+      let bytes = 0;
+      for (const one of fetched) bytes += (await one.sizes()).responseBodySize;
+      const requests = fetched.length;
+      await page.close();
+      return { ms, bytes, requests };
+    };
+
     const pages = [["Work", "/"], ["Work (board)", "/?view=board"], ["Task page", `/t/${encodeURIComponent(facts.probeTask)}`], ["Result tab", `/t/${encodeURIComponent(facts.resultTask)}?tab=result`],
       ["Chat", "/chat"], ["Agents", "/agents"], ["Agents Live", "/agents?view=live"], ["Settings", "/settings"], ["Settings: models", "/settings/models"],
       ["Settings: general", "/settings/general"], ["Settings: sessions", "/settings/sessions"], ["Spend", "/spend"], ["Flows", "/flows"], ["Projects", "/projects"],
       ["Search", "/search?q=checkout"]];
     for (const [label, path] of pages) {
       await serverRead(base, path, cookie);
-      const server = [];
+      const wall = [], cpu = [];
       for (let i = 0; i < SERVER_SAMPLES; i++) {
         const read = await serverRead(base, path, cookie);
         if (read.status !== 200) throw new Error(`${label} (${path}) answered ${read.status}`);
-        server.push(read.ms);
+        wall.push(read.ms);
+        cpu.push(await lines.cpu(read.probe));
       }
-      const context = await browser.newContext({ ...PHONE, storageState });
-      const visit = async () => {
-        const page = await context.newPage();
-        await page.addInitScript(() => { window.__rendered = 0; addEventListener("standing-orders:workspace-rendered", () => { if (!window.__rendered) window.__rendered = performance.now(); }); });
-        const cdp = await context.newCDPSession(page);
-        await cdp.send("Network.enable");
-        await cdp.send("Network.emulateNetworkConditions", NETWORK);
-        await cdp.send("Emulation.setCPUThrottlingRate", { rate: cpuRate });
-        const answer = await page.goto(base + path, { waitUntil: "load" });
-        if (answer === null || answer.status() !== 200) throw new Error(`${label} (${path}) answered ${answer?.status()}`);
-        // The fact waited on: the app has drawn the page.
-        await page.waitForFunction(() => window.__rendered > 0, null, { timeout: 30_000 });
-        const ms = await page.evaluate(() => Math.max(performance.getEntriesByType("navigation")[0].loadEventEnd, window.__rendered));
-        await page.close();
-        return ms;
+      const first = [];
+      for (let i = 0; i < FIRST_SAMPLES; i++) {
+        const cold = await browser.newContext({ ...PHONE, storageState });
+        first.push(await visit(cold, label, path));
+        await cold.close();
+      }
+      const warm = await browser.newContext({ ...PHONE, storageState });
+      await visit(warm, label, path);
+      const repeat = [];
+      for (let i = 0; i < SAMPLES; i++) repeat.push((await visit(warm, label, path)).ms);
+      await warm.close();
+      const row = {
+        label, path,
+        criticalBytes: median(first.map(one => one.bytes)), criticalRequests: Math.max(...first.map(one => one.requests)),
+        firstMs: Math.round(median(first.map(one => one.ms))), repeatMs: Math.round(median(repeat)),
+        serverMs: Math.round(median(wall) * serverScale), serverCpuMs: Math.round(median(cpu) * 10) / 10,
+        samples: { first: first.map(one => Math.round(one.ms)), repeat: repeat.map(Math.round), serverWall: wall.map(Math.round), serverCpu: cpu.map(one => Math.round(one * 10) / 10), bytes: first.map(one => one.bytes) },
       };
-      await visit();
-      const phone = [];
-      for (let i = 0; i < SAMPLES; i++) phone.push(await visit());
-      await context.close();
-      const own = CEILINGS.pages[label] ?? {};
-      const row = { label, path, phoneMs: Math.round(median(phone)), serverMs: Math.round(median(server) * serverScale),
-        phoneCeiling: own.phoneLoadMs ?? CEILINGS.budget.phoneLoadMs, serverCeiling: own.serverMs ?? CEILINGS.budget.serverMs, phoneSamples: phone.map(Math.round), serverSamples: server.map(Math.round) };
       report.pages.push(row);
-      const allowed = ceiling => Math.round(ceiling * (1 + CEILINGS.noiseAllowance));
-      const judge = (what, value, ceiling) => {
-        if (value > allowed(ceiling)) report.violations.push(`${label}: ${what} ${value} ms, over its ${ceiling} ms and the noise allowance (${allowed(ceiling)} ms)`);
-        else if (value > ceiling) report.overBar.push(`${label}: ${what} ${value} ms, over its ${ceiling} ms but inside the noise allowance`);
-      };
-      judge("phone load", row.phoneMs, row.phoneCeiling);
-      judge("server time", row.serverMs, row.serverCeiling);
-      console.log(`${label.padEnd(20)} phone ${String(row.phoneMs).padStart(5)} ms (ceiling ${row.phoneCeiling}; ${Math.min(...row.phoneSamples)}-${Math.max(...row.phoneSamples)})   server ${String(row.serverMs).padStart(4)} ms (ceiling ${row.serverCeiling})`);
+      console.log(`${label.padEnd(20)} critical ${String(Math.round(row.criticalBytes / 1024)).padStart(4)} KB in ${String(row.criticalRequests).padStart(2)} requests   first ${String(row.firstMs).padStart(5)} ms   repeat ${String(row.repeatMs).padStart(4)} ms   server ${String(row.serverMs).padStart(4)} ms (cpu ${row.serverCpuMs})`);
     }
+    const after = await calibrate();
+    const drift = Math.max(Math.abs(after.browserBenchMs - before.browserBenchMs) / Math.min(after.browserBenchMs, before.browserBenchMs),
+      Math.abs(after.nodeBenchMs - before.nodeBenchMs) / Math.min(after.nodeBenchMs, before.nodeBenchMs));
+    const stable = drift <= CEILINGS.calibrationTolerance;
+    report.calibration = { before, after, drift, stable, cpuRate, serverScale };
+    console.log(`calibration after: browser ${after.browserBenchMs.toFixed(1)} ms, node ${after.nodeBenchMs.toFixed(1)} ms (drift ${(drift * 100).toFixed(1)}%: ${stable ? "stable" : "UNSTABLE, timings not judged"})`);
+
+    if (flag("--write-resource-ceilings")) {
+      CEILINGS.resources = Object.fromEntries(report.pages.map(row => [row.label, { criticalBytes: Math.ceil(row.criticalBytes * (1 + RESOURCE_MARGIN)), criticalRequests: row.criticalRequests }]));
+      writeFileSync(CEILINGS_FILE, `${JSON.stringify(CEILINGS, null, 2)}\n`);
+      console.log(`rewrote the resource ceilings in ${CEILINGS_FILE}`);
+    }
+    // The gate: resources. Then the timings, reported (judged only with --strict-timings, and only when stable).
+    const resources = CEILINGS.resources ?? {};
+    for (const row of report.pages) {
+      const ceiling = resources[row.label];
+      if (ceiling === undefined) { report.violations.push(`${row.label}: no resource ceiling (add one: --write-resource-ceilings)`); continue; }
+      if (row.criticalBytes > ceiling.criticalBytes) report.violations.push(`${row.label}: ${row.criticalBytes} bytes on the critical path, over its ${ceiling.criticalBytes}`);
+      if (row.criticalRequests > ceiling.criticalRequests) report.violations.push(`${row.label}: ${row.criticalRequests} critical requests, over its ${ceiling.criticalRequests}`);
+    }
+    const timings = CEILINGS.timings;
+    for (const row of report.pages) {
+      const own = timings.pages[row.label] ?? {};
+      for (const [what, value, ceiling] of [["repeat visit", row.repeatMs, own.phoneLoadMs ?? timings.budget.phoneLoadMs], ["first visit", row.firstMs, own.firstVisitMs ?? timings.budget.firstVisitMs], ["server time", row.serverMs, own.serverMs ?? timings.budget.serverMs]]) {
+        if (value <= ceiling) continue;
+        const allowed = Math.round(ceiling * (1 + timings.noiseAllowance));
+        const line = `${row.label}: ${what} ${value} ms, over its ${ceiling} ms${value > allowed ? ` and the noise allowance (${allowed} ms)` : ""}`;
+        if (strictTimings && stable && value > allowed) report.violations.push(line); else report.timingNotes.push(line);
+      }
+    }
+    if (strictTimings && !stable) report.violations.push(`calibration drifted ${(drift * 100).toFixed(1)}% during the run: this computer's speed changed, so its timings can't be judged`);
   } finally {
     await browser.close();
   }
@@ -175,7 +239,7 @@ try {
   mkdirSync(dirname(OUT), { recursive: true });
   writeFileSync(OUT, `${JSON.stringify(report, null, 2)}\n`);
 }
-if (report.overBar.length > 0) console.log(`\nOver the bar, inside the noise allowance:\n${report.overBar.map(one => `  ${one}`).join("\n")}`);
+if (report.timingNotes.length > 0) console.log(`\nTimings over their bar (reported${strictTimings ? "" : ", not gated"}):\n${report.timingNotes.map(one => `  ${one}`).join("\n")}`);
 if (report.violations.length > 0) {
   console.error(`\nOver budget:\n${report.violations.map(one => `  ${one}`).join("\n")}\nRaising a ceiling is deliberate: edit test/perf/speed-ceilings.json with its reason (a Gate-change trailer discloses it).`);
   process.exitCode = 1;
