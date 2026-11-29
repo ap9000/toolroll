@@ -1,0 +1,384 @@
+import Observation
+import SwiftUI
+import ToolrollCompanionCore
+
+/// New task on the phone: the projects come from the Mac, the words are the person's (or a GitHub issue's or pull
+/// request's, read by the Mac's own gh), and the filing waits for its plan's approval, as the console's New task does.
+@MainActor
+@Observable
+final class NewTaskModel {
+    enum Phase: Equatable {
+        case loading
+        case ready
+        /// The Mac said why this account can't (a viewer, no projects), or the Mac is older than work.v1.
+        case unavailable(String)
+    }
+
+    private(set) var phase: Phase = .loading
+    private(set) var projects: [WorkProject] = []
+    var project: String?
+    var title = ""
+    var details = ""
+    var planFirst = true
+    var linkText = ""
+    private(set) var link: LinkPreview?
+    private(set) var readingLink = false
+    private(set) var linkProblem: String?
+    private(set) var filing = false
+    private(set) var problem: String?
+    /// The last filing whose outcome isn't known: an unchanged retry reuses its key, so it can't file twice.
+    @ObservationIgnored private var pending: TaskCreateRequest?
+
+    var titleCount: Int { title.trimmingCharacters(in: .whitespacesAndNewlines).count }
+    var canFile: Bool {
+        guard !filing, project != nil, phase == .ready else { return false }
+        if link != nil { return true }
+        return titleCount > 0 && titleCount <= WorkLimits.titleChars && details.count <= WorkLimits.descriptionChars
+    }
+
+    func load(app: CompanionAppState) async {
+        if let features = app.macFeatures, !app.isDemoMode, !features.contains(WorkFeature.flag) {
+            phase = .unavailable("Update Toolroll on your Mac to start tasks from your iPhone.")
+            return
+        }
+        do {
+            let answer = try await app.chatFetch { try await $0.workProjects() }
+            projects = answer.projects
+            if project == nil || !answer.projects.contains(where: { $0.id == project }) { project = answer.projects.first?.id }
+            phase = answer.canCreate ? .ready : .unavailable(answer.problem ?? "You can't start tasks here.")
+        } catch {
+            phase = .unavailable(loadFailureMessage(error))
+        }
+    }
+
+    func readLink(app: CompanionAppState) async {
+        let url = linkText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let project, !url.isEmpty, !readingLink else { return }
+        readingLink = true
+        linkProblem = nil
+        defer { readingLink = false }
+        do {
+            link = try await app.chatFetch { try await $0.readLink(project: project, url: url) }
+        } catch {
+            linkProblem = (error as? CompanionRPCError)?.message ?? loadFailureMessage(error)
+        }
+    }
+
+    func clearLink() {
+        link = nil
+        linkProblem = nil
+    }
+
+    /// Files it; the new task's id on success.
+    func file(app: CompanionAppState) async -> TaskCreateResult? {
+        guard canFile, let project else { return nil }
+        let words = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let more = details.trimmingCharacters(in: .whitespacesAndNewlines)
+        var request = TaskCreateRequest(
+            project: project,
+            title: link == nil ? words : nil,
+            description: link == nil && !more.isEmpty ? more : nil,
+            // A link's text is the plan to approve (as the console's import): no code-reading choice for it.
+            planFirst: link == nil ? planFirst : false,
+            link: link.map { TaskCreateRequest.Link(url: $0.url, head: $0.head) },
+            idempotencyKey: UUID().uuidString.lowercased()
+        )
+        if let pending, pending.sameAsk(request) { request = pending }
+        filing = true
+        problem = nil
+        defer { filing = false }
+        do {
+            let sent = request
+            let made = try await app.chatFetch { try await $0.createTask(sent) }
+            pending = nil
+            return made
+        } catch {
+            switch WorkWriteVerdict.of(error) {
+            case .ambiguous:
+                pending = request
+                problem = "Your Mac didn't confirm it got this. Tap File task again: it won't be filed twice."
+            case .refused(let reason):
+                pending = nil
+                problem = reason
+            }
+            return nil
+        }
+    }
+}
+
+struct NewTaskView: View {
+    let appState: CompanionAppState
+    let onFiled: (TaskCreateResult) -> Void
+    @State private var model = NewTaskModel()
+    @State private var showLink = false
+    @State private var filedCount = 0
+    @FocusState private var focus: Field?
+    @Environment(\.dismiss) private var dismiss
+
+    enum Field: Hashable { case title, details, link }
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                switch model.phase {
+                case .loading:
+                    ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+                case .unavailable(let why):
+                    unavailable(why)
+                case .ready:
+                    form
+                }
+            }
+            .background(ToolrollTheme.paper.ignoresSafeArea())
+            .navigationTitle("New task")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+            }
+        }
+        .tint(ToolrollTheme.ink)
+        .task {
+            await model.load(app: appState)
+            #if DEBUG
+            // `--new-task-file`: files the drafted words once loaded (the Simulator has no UI automation here).
+            if ProcessInfo.processInfo.arguments.contains("--new-task-file"), let made = await model.file(app: appState) {
+                filedCount += 1
+                onFiled(made)
+                dismiss()
+            }
+            #endif
+        }
+        .sensoryFeedback(.success, trigger: filedCount)
+        .onAppear(perform: applyDebugFill)
+    }
+
+    private func unavailable(_ why: String) -> some View {
+        VStack(spacing: 14) {
+            Image(systemName: "square.and.pencil")
+                .font(.system(size: 30))
+                .foregroundStyle(ToolrollTheme.muted)
+            Text(why)
+                .font(.callout)
+                .foregroundStyle(ToolrollTheme.body)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+            Button("Try again") { Task { await model.load(app: appState) } }
+                .buttonStyle(OutlineButtonStyle(compact: true))
+                .frame(maxWidth: 200)
+        }
+        .padding(32)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var form: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                projectPicker
+                if let link = model.link {
+                    linkCard(link)
+                } else {
+                    words
+                }
+                if model.link == nil {
+                    planToggle
+                    linkEntry
+                }
+                if let problem = model.problem {
+                    Text(problem)
+                        .font(.footnote)
+                        .foregroundStyle(ToolrollTheme.danger)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityAddTraits(.updatesFrequently)
+                }
+            }
+            .padding(20)
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .safeAreaInset(edge: .bottom) {
+            VStack(spacing: 8) {
+                Button {
+                    Task {
+                        if let made = await model.file(app: appState) {
+                            filedCount += 1
+                            onFiled(made)
+                            dismiss()
+                        }
+                    }
+                } label: {
+                    if model.filing { ProgressView().tint(ToolrollTheme.onInk) } else { Text("File task") }
+                }
+                .buttonStyle(SignalButtonStyle())
+                .disabled(!model.canFile)
+                Text("Nothing is built until you approve its plan.")
+                    .font(.footnote)
+                    .foregroundStyle(ToolrollTheme.muted)
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 10)
+            .padding(.bottom, 8)
+            .background(ToolrollTheme.paper)
+        }
+    }
+
+    private var projectPicker: some View {
+        HStack {
+            Text("Project")
+                .font(.subheadline)
+                .foregroundStyle(ToolrollTheme.muted)
+            Spacer(minLength: 12)
+            Menu {
+                Picker("Project", selection: $model.project) {
+                    ForEach(model.projects) { project in
+                        Text(project.name).tag(Optional(project.id))
+                    }
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Text(model.projects.first { $0.id == model.project }?.name ?? "Choose")
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
+                    Image(systemName: "chevron.up.chevron.down").font(.caption.weight(.semibold))
+                }
+                .foregroundStyle(ToolrollTheme.ink)
+                .frame(minHeight: 44)
+            }
+            .accessibilityLabel("Project, \(model.projects.first { $0.id == model.project }?.name ?? "none")")
+            .onChange(of: model.project) { _, _ in model.clearLink() }
+        }
+        .padding(.horizontal, 16)
+        .card()
+    }
+
+    private var words: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            TextField("What should change?", text: $model.title, axis: .vertical)
+                .lineLimit(1...4)
+                .font(.body)
+                .focused($focus, equals: .title)
+                .padding(14)
+                .background(ToolrollTheme.raised, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .accessibilityLabel("What should change")
+            if model.titleCount > WorkLimits.titleChars - 40 {
+                Text("\(model.titleCount) / \(WorkLimits.titleChars)")
+                    .font(.footnote.monospacedDigit())
+                    .foregroundStyle(model.titleCount > WorkLimits.titleChars ? ToolrollTheme.danger : ToolrollTheme.muted)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+            }
+            TextField("Details (optional)", text: $model.details, axis: .vertical)
+                .lineLimit(3...10)
+                .font(.callout)
+                .focused($focus, equals: .details)
+                .padding(14)
+                .background(ToolrollTheme.raised, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .accessibilityLabel("Details, optional")
+        }
+    }
+
+    private var planToggle: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Toggle(isOn: $model.planFirst) {
+                Text("Read code before planning").font(.subheadline.weight(.medium)).foregroundStyle(ToolrollTheme.ink)
+            }
+            .tint(ToolrollTheme.toggleOn)
+            Text(model.planFirst
+                 ? "The agent reads the code and asks you anything unclear, then writes the plan."
+                 : "The agent writes the plan straight from your words. Faster for small, obvious changes.")
+                .font(.footnote)
+                .foregroundStyle(ToolrollTheme.muted)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(16)
+        .card()
+    }
+
+    @ViewBuilder
+    private var linkEntry: some View {
+        if showLink || !model.linkText.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                SectionLabel("From an issue or pull request")
+                HStack(spacing: 8) {
+                    TextField("https://github.com/…", text: $model.linkText)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .keyboardType(.URL)
+                        .focused($focus, equals: .link)
+                        .submitLabel(.go)
+                        .onSubmit { Task { await model.readLink(app: appState) } }
+                        .padding(12)
+                        .background(ToolrollTheme.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    Button {
+                        Task { await model.readLink(app: appState) }
+                    } label: {
+                        if model.readingLink { ProgressView() } else { Text("Read") }
+                    }
+                    .buttonStyle(PillButtonStyle())
+                    .disabled(model.linkText.trimmingCharacters(in: .whitespaces).isEmpty || model.readingLink)
+                }
+                if let problem = model.linkProblem {
+                    Text(problem).font(.footnote).foregroundStyle(ToolrollTheme.danger)
+                } else {
+                    Text("A github.com link in this project. Your Mac reads it, and its text becomes the task.")
+                        .font(.footnote)
+                        .foregroundStyle(ToolrollTheme.muted)
+                }
+            }
+        } else {
+            Button {
+                showLink = true
+                focus = .link
+            } label: {
+                Label("Start from an issue or pull request", systemImage: "link")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(ToolrollTheme.ink)
+                    .frame(minHeight: 44)
+            }
+        }
+    }
+
+    private func linkCard(_ link: LinkPreview) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(link.label)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(ToolrollTheme.muted)
+                Spacer()
+                Button("Remove") { model.clearLink() }
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(ToolrollTheme.ink)
+                    .frame(minHeight: 44)
+            }
+            Text(link.title)
+                .font(.headline)
+                .foregroundStyle(ToolrollTheme.ink)
+                .fixedSize(horizontal: false, vertical: true)
+            if !link.body.isEmpty {
+                Text(link.body)
+                    .font(.footnote)
+                    .foregroundStyle(ToolrollTheme.body)
+                    .lineLimit(8)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Text("Written outside Toolroll\(link.author.map { " by \($0)" } ?? ""). Its text becomes the plan, and you approve it.")
+                .font(.footnote)
+                .foregroundStyle(ToolrollTheme.muted)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(16)
+        .overlay(alignment: .leading) {
+            Rectangle().fill(ToolrollTheme.controlLine).frame(width: 3).padding(.vertical, 14)
+        }
+        .card()
+        .accessibilityElement(children: .contain)
+    }
+
+    /// DEBUG `--new-task-draft`: fills the composer with realistic words for screenshots.
+    private func applyDebugFill() {
+        #if DEBUG
+        guard ProcessInfo.processInfo.arguments.contains("--new-task-draft"), model.title.isEmpty else { return }
+        model.title = "Show tax on the checkout total"
+        model.details = "Add a tax line under the subtotal on the checkout page, rounded to cents. Keep the total's current layout on phones."
+        #endif
+    }
+}

@@ -65,6 +65,20 @@ public protocol CompanionDataSource: Sendable {
     /// `task.ship` (merge the result's pull request) for the run the challenge bound.
     func shipTask(runId: Int, anyway: Bool, challenge: String, idempotencyKey: String, assertion: WebAuthnAssertion) async throws -> TaskShipResponse
 
+    // MARK: Start work and send back (work.v1, CompanionWork.swift)
+    /// `task.projects`: where this account may file.
+    func workProjects() async throws -> WorkProjects
+    /// `task.link.read`: an issue or pull request, read through the Mac's own gh.
+    func readLink(project: String, url: String) async throws -> LinkPreview
+    /// `task.create`: files a task that waits for its plan's approval.
+    func createTask(_ request: TaskCreateRequest) async throws -> TaskCreateResult
+    /// `task.revise`: sends a result back with comments, as one revision that waits for its plan's approval.
+    func reviseTask(_ request: TaskReviseRequest) async throws -> TaskReviseResult
+    /// One part of a file's hunks (`part` from 0; the first part says how many there are).
+    func taskDiffFilePart(task: String, run: Int, file: Int, part: Int) async throws -> ResultDiffFilePart
+    /// Unchanged lines a hunk hides, read at the result's commit.
+    func taskDiffContext(task: String, run: Int, file: Int, from: Int, count: Int) async throws -> ResultDiffContext
+
     // MARK: App unlock ("Unlock approvals when I open Toolroll")
     /// Whether this source can run the unlock ceremony (the demo can't).
     var supportsApprovalsUnlock: Bool { get }
@@ -123,7 +137,7 @@ public extension CompanionDataSource {
 // MARK: - Live (RPCs over the relay)
 
 public struct LiveCompanionSource: CompanionDataSource {
-    private let client: CompanionRelayClient
+    let client: CompanionRelayClient
 
     public init(client: CompanionRelayClient) {
         self.client = client

@@ -686,6 +686,7 @@ final class CompanionAppState {
         connectedPath = nil
         dropSnapshot()
         leadChat.forget()
+        DiffReviews.shared.clear()
         liveCache = CompanionCache()
         lastUpdated = nil
         connection = state
@@ -1425,6 +1426,7 @@ final class CompanionAppState {
         UserDefaults.standard.removeObject(forKey: Self.labelStorageKey)
         dropSnapshot()
         leadChat.forget()
+        DiffReviews.shared.clear()
         pairedRecord = nil
         connectedPath = nil
         consoleUrl = nil

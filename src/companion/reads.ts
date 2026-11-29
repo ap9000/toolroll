@@ -18,7 +18,10 @@ import { Socket } from "node:net";
 import type { WorkRows } from "../contracts/engine-api.js";
 import { checkEngineResponse, ENGINE_API_VERSION } from "../contracts/engine-api.js";
 import { isProtectedWork, protectedChanges } from "../approval-policy.js";
-import { resultDiffFileOf, resultDiffOf, resultRunsOf, stepCardsOf } from "../engine-reads.js";
+import { resultDiffContextOf, resultDiffFileOf, resultDiffOf, resultRunsOf, stepCardsOf } from "../engine-reads.js";
+import { DIFF_CONTEXT_MAX } from "../contracts/engine-api.js";
+import { revisionSourceOf } from "../result-review.js";
+import { boundedContext, phoneDiffPart } from "./diff-parts.js";
 import { readMainWindow } from "../live-main-read.js";
 import { runLiveCommands, type Store, type TaskFamily } from "../store.js";
 import type { HandlerContext } from "../server/handler-context.js";
@@ -205,24 +208,50 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
     taskDiff: (principal, params) => asDevice(principal, () => {
       const runParam = stringParam(params, "run");
       const fileRaw = params["file"];
+      const intParam = (key: string, min: number, max: number): number | null => {
+        const value = params[key];
+        if (value === undefined) return null;
+        if (typeof value !== "number" || !Number.isInteger(value) || value < min || value > max) throw new CompanionReadError("invalid_params", `${key} must be a whole number from ${min} to ${max}`);
+        return value;
+      };
       if (runParam !== null && !RUN_ID.test(runParam)) throw new CompanionReadError("invalid_params", "run must be a run id");
       if (fileRaw !== undefined && (typeof fileRaw !== "number" || !Number.isInteger(fileRaw) || fileRaw < 0 || fileRaw > 999_999)) {
         throw new CompanionReadError("invalid_params", "file must be a file index");
       }
+      // work.v1: one file in parts (`part`), or lines a hunk hides (`from`, `count`: the console's context read).
+      const part = intParam("part", 0, 9_999);
+      const from = intParam("from", 1, 1_000_000), count = intParam("count", 1, DIFF_CONTEXT_MAX);
       if (fileRaw !== undefined && runParam === null) throw new CompanionReadError("invalid_params", "file needs run");
+      if ((part !== null || from !== null || count !== null) && fileRaw === undefined) throw new CompanionReadError("invalid_params", "part, from and count need file");
+      if ((from === null) !== (count === null) || (part !== null && from !== null)) throw new CompanionReadError("invalid_params", "Ask for a part, or for lines from and count.");
       const family = familyInView(params);
       const results = resultRunsOf(store, family).filter(run => runtime.runVisible(run));
       const run = runParam === null ? results[0] ?? null : results.find(one => one.id === Number(runParam)) ?? null;
       if (runParam !== null && run === null) throw new CompanionReadError("not_found", "No such run.");
       if (fileRaw === undefined) {
         const list = resultDiffOf(store, runtime.evidenceRoot, family.root.id, run);
+        // The phone's own addition (not the Engine API's): the terms this list was read against, which a send-back
+        // (companion/work.ts task.revise) names so a change of terms since is refused, as the result page's form does.
+        const runTask = run === null ? null : store.externalIdFor(run.taskRef);
+        const source = runTask === null ? null : revisionSourceOf(store.getScope(runTask)?.digest ?? null);
         familyInView(params);
-        return checkEngineResponse("resultDiff", list);
+        return { ...checkEngineResponse("resultDiff", list), source, current: run !== null && results[0]?.id === run.id && family.current.id === runTask };
+      }
+      if (from !== null && count !== null) {
+        // The project's repository as Toolroll records it for this run (never a path the checkout names).
+        const context = resultDiffContextOf(store, runtime.evidenceRoot, family.root.id, run!, fileRaw as number, from, count, runtime.taskRepoOf(run!.taskRef));
+        familyInView(params);
+        if (context === null) throw new CompanionReadError("not_found", "No such file.");
+        // The terminal's key hint ("Press w…") never reaches the phone: the phone says where to look instead.
+        const problem = context.problem === null ? null : context.problem.replace(/\s*Press w to see it in the browser\.$/, " Open it on your Mac to see the rest.");
+        return boundedContext(checkEngineResponse("resultDiffContext", { ...context, problem }));
       }
       const one = resultDiffFileOf(store, runtime.evidenceRoot, family.root.id, run!, fileRaw as number);
       familyInView(params);
       if (one === null) throw new CompanionReadError("not_found", "No such file.");
-      return checkEngineResponse("resultDiffFile", one);
+      // Always within the framing's unary limit: a file is sent in parts the phone asks for one by one; a phone that
+      // asks for none (an older app) gets the first part, marked cut, never a response the frame can't carry.
+      return phoneDiffPart(checkEngineResponse("resultDiffFile", one), part);
     }),
 
     // Gate 1: the phone reads approval terms from its step cards (stepCardsOf, the web's own source). This route stays
