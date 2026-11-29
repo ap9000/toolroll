@@ -171,16 +171,16 @@ func glanceStore() throws {
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent("glance-\(UUID().uuidString)")
     defer { try? FileManager.default.removeItem(at: dir) }
     let store = CompanionGlanceStore(directory: dir)
-    #expect(store.load() == nil)
+    #expect(store.loadGlance() == nil)
     let glance = CompanionGlance(snapshot: snapshot(needs: [try row("t-1", "A", rank: 0, label: "Plan ready")]), showTitles: true)
-    try store.save(glance)
-    #expect(store.load() == glance)
+    try store.saveGlance(glance)
+    #expect(store.loadGlance() == glance)
     var other = glance
     other.v = 99
-    try store.save(other)
-    #expect(store.load() == nil)
-    try store.delete()
-    #expect(store.load() == nil)
+    try store.saveGlance(other)
+    #expect(store.loadGlance() == nil)
+    try store.deleteGlance()
+    #expect(store.loadGlance() == nil)
     #expect(CompanionGlanceStore.appGroup(nil) == nil)
     #expect(CompanionGlanceStore.appGroup("$(TOOLROLL_APP_GROUP)") == nil)
 }

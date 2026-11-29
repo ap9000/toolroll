@@ -47,7 +47,10 @@ private struct RootSystemRoutes: ViewModifier {
             for case .lead(let draft?) in drafts {
                 switch CompanionLeadDraft.apply(existing: chat.draft, incoming: draft) {
                 case .filled(let text): chat.draft = text
-                case .held(let text): router.held.append(text)
+                case .held(let text):
+                    if !router.held.add(text) {
+                        chat.notice = "A message from Siri or Shortcuts didn't fit with your draft and couldn't be kept: too many are waiting."
+                    }
                 }
             }
         }

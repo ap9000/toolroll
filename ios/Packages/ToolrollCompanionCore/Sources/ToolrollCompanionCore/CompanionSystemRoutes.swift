@@ -100,8 +100,8 @@ public enum CompanionLeadDraft {
     }
 }
 
-/// Routes waiting for the tabs (behind the unlock cover, or before the app is on screen). Bounded; when full, the
-/// oldest navigation goes first, and a draft is dropped only when nothing but drafts is left.
+/// Routes waiting for the tabs (behind the unlock cover, or before the app is on screen). Bounded: when full, the
+/// oldest navigation makes room; a new route is refused (and says so) only when every waiting one is a draft.
 public struct CompanionRouteQueue: Equatable, Sendable {
     public static let limit = 8
     private(set) var items: [CompanionSystemRoute] = []
@@ -111,16 +111,17 @@ public struct CompanionRouteQueue: Equatable, Sendable {
     public var count: Int { items.count }
     public var isEmpty: Bool { items.isEmpty }
     public var last: CompanionSystemRoute? { items.last }
+    public var draftCount: Int { items.filter(\.carriesDraft).count }
 
-    public mutating func push(_ route: CompanionSystemRoute) {
-        items.append(route)
-        while items.count > Self.limit {
-            if let index = items.firstIndex(where: { if case .lead(let draft) = $0 { return draft == nil } else { return true } }) {
-                items.remove(at: index)
-            } else {
-                items.removeFirst()
-            }
+    /// False when it was refused (the queue holds only drafts).
+    @discardableResult
+    public mutating func push(_ route: CompanionSystemRoute) -> Bool {
+        if items.count >= Self.limit {
+            guard let index = items.firstIndex(where: { !$0.carriesDraft }) else { return false }
+            items.remove(at: index)
         }
+        items.append(route)
+        return true
     }
 
     /// Takes every waiting route `accept` wants, in the order they came.
@@ -128,5 +129,43 @@ public struct CompanionRouteQueue: Equatable, Sendable {
         let taken = items.filter(accept)
         items.removeAll(where: accept)
         return taken
+    }
+}
+
+extension CompanionSystemRoute {
+    var carriesDraft: Bool {
+        if case .lead(let draft) = self { return draft != nil }
+        return false
+    }
+}
+
+/// "Ask the lead" text that didn't fit with the unsent draft, waiting for the person to choose. Bounded; overflow is
+/// refused, never silently dropped.
+public struct CompanionHeldDrafts: Equatable, Sendable {
+    public static let limit = 8
+    private(set) var items: [String] = []
+
+    public init() {}
+
+    public var count: Int { items.count }
+    public var first: String? { items.first }
+    public var isEmpty: Bool { items.isEmpty }
+
+    /// False when full (the caller says the text wasn't kept).
+    public mutating func add(_ text: String) -> Bool {
+        guard items.count < Self.limit else { return false }
+        items.append(text)
+        return true
+    }
+
+    @discardableResult
+    public mutating func removeFirst() -> String? {
+        items.isEmpty ? nil : items.removeFirst()
+    }
+
+    /// Whether one more draft can be taken now: room in the queue and in the held list (every waiting draft could end
+    /// up held). "Ask the lead" refuses up front, and says so, when this is false.
+    public static func acceptsDraft(queue: CompanionRouteQueue, held: CompanionHeldDrafts) -> Bool {
+        queue.draftCount < CompanionRouteQueue.limit && queue.draftCount + held.count < limit
     }
 }

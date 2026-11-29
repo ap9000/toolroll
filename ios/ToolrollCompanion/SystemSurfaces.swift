@@ -22,7 +22,7 @@ final class SystemSurfaces {
     var showsTitles: Bool {
         didSet {
             UserDefaults.standard.set(showsTitles, forKey: Self.showTitlesKey)
-            republish()
+            titlesChanged()
         }
     }
 
@@ -30,12 +30,16 @@ final class SystemSurfaces {
     var liveActivityEnabled: Bool {
         didSet {
             UserDefaults.standard.set(liveActivityEnabled, forKey: Self.liveActivityKey)
-            republish()
+            if let lastSnapshot {
+                publish(lastSnapshot)
+            } else {
+                activities.apply(readable(), enabled: liveActivityEnabled)
+            }
         }
     }
 
-    /// Set when an old glance could be neither replaced nor removed: widgets and Siri show nothing meanwhile, and
-    /// Settings says so (with Try again).
+    /// Set when a write or removal of the glance stopped part-way: widgets and Siri show nothing meanwhile, and
+    /// Settings says so (with Try again). Restored at launch from what's on disk.
     private(set) var scrubProblem: String?
 
     @ObservationIgnored private let store = ToolrollAppGroup.glanceStore
@@ -49,6 +53,9 @@ final class SystemSurfaces {
     private init() {
         showsTitles = UserDefaults.standard.bool(forKey: Self.showTitlesKey)
         liveActivityEnabled = UserDefaults.standard.object(forKey: Self.liveActivityKey) as? Bool ?? true
+        if let store, let flag, CompanionGlanceWriter.needsCleanup(files: store, flag: flag) {
+            scrubProblem = Self.problemText(.hidden)
+        }
         // A Live Activity can only start while the app is in front: each time it comes forward, offer the last glance
         // (the first save of a session may have landed a moment before the app was active).
         activeObserver = NotificationCenter.default.addObserver(
@@ -60,10 +67,15 @@ final class SystemSurfaces {
 
     private func offerActivity() {
         // Never start one on old news: a glance past the stale mark waits for the next fresh read.
-        guard let store, let flag, let glance = CompanionGlanceWriter.read(files: store, flag: flag),
-              Date().timeIntervalSince(glance.savedAt) < LiveActivityController.staleAfter
+        guard let glance = readable(), Date().timeIntervalSince(glance.savedAt) < LiveActivityController.staleAfter
         else { return }
         activities.apply(glance, enabled: liveActivityEnabled)
+    }
+
+    /// The glance readers may see (nil while a cleanup is unfinished).
+    private func readable() -> CompanionGlance? {
+        guard let store, let flag else { return nil }
+        return CompanionGlanceWriter.read(files: store, flag: flag)
     }
 
     /// The snapshot AppState just saved.
@@ -81,39 +93,42 @@ final class SystemSurfaces {
         activities.endAll()
     }
 
-    /// Settings → Try again: rewrite (or remove) the glance now.
+    /// Settings → Try again. With a snapshot read since the app was last paired, write it; otherwise only remove. The
+    /// old file is never read back and rewritten, so a removed pairing's glance can't come back.
     func retryScrub() {
-        if lastSnapshot != nil || showsTitles == false {
-            republish()
-        } else if let store, let flag {
-            note(CompanionGlanceWriter.remove(files: store, flag: flag))
+        guard let store, let flag else { return }
+        let fresh = lastSnapshot.map { CompanionGlance(snapshot: $0, showTitles: showsTitles) }
+        note(CompanionGlanceWriter.refresh(fresh: fresh, files: store, flag: flag))
+        lastReloaded = nil
+        WidgetCenter.shared.reloadAllTimelines()
+        if fresh == nil { activities.endAll() }
+    }
+
+    /// Titles on or off. With a fresh snapshot, rewrite from it. Without one, turning titles off removes the glance
+    /// (and ends the Live Activity, whose content may hold a title) until the next read; turning them on waits for it.
+    private func titlesChanged() {
+        if let lastSnapshot {
+            publish(lastSnapshot)
+        } else if !showsTitles, let store, let flag {
+            note(CompanionGlanceWriter.refresh(fresh: nil, files: store, flag: flag))
+            lastReloaded = nil
             WidgetCenter.shared.reloadAllTimelines()
+            activities.endAll()
         }
     }
 
     private func note(_ outcome: CompanionGlanceWriter.Outcome) {
-        switch outcome {
-        case .written, .removed, .removedAfterFailure:
-            scrubProblem = nil
-        case .scrubPending:
-            scrubProblem = "Couldn't update the widgets' copy of your work, so widgets and Siri show nothing for now."
-        }
+        scrubProblem = outcome.needsAttention ? Self.problemText(outcome) : nil
     }
 
-    /// A setting changed: rewrite what's shown. Without a snapshot in memory, turning titles off still scrubs the file.
-    private func republish() {
-        if let lastSnapshot {
-            publish(lastSnapshot)
-        } else if let stored = store?.load() {
-            write(showsTitles ? stored : stored.hidingTitles())
-        } else if let store, let flag, flag.pending {
-            note(CompanionGlanceWriter.remove(files: store, flag: flag))
-        }
+    private static func problemText(_ outcome: CompanionGlanceWriter.Outcome) -> String {
+        outcome == .exposed
+            ? "Couldn't change the widgets' copy of your work, so they may still show the old version. Free up some space on this iPhone, then try again."
+            : "Couldn't finish updating the widgets' copy of your work. Widgets and Siri show nothing until it's done."
     }
 
     private func write(_ glance: CompanionGlance) {
-        // A failed write never leaves the previous glance readable (it may hold titles just turned off): the writer
-        // removes it, or raises the scrub flag every reader honours.
+        // A write that stops part-way leaves nothing readable (CompanionGlanceWriter's generation marker).
         if let store, let flag { note(CompanionGlanceWriter.write(glance, files: store, flag: flag)) }
         // Reload only when what a widget shows changed, or the "Updated" time moved on by more than a few minutes
         // (a widget reload from the foreground is free; the extension's own timeline covers the rest).

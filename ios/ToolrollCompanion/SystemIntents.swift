@@ -64,7 +64,10 @@ struct AskLeadIntent: AppIntent {
         case .success(let text):
             // Added when the Lead tab is on screen (after the unlock, if that's on). If it won't fit with an unsent
             // draft, the app asks what to do; so this only promises what has happened.
-            SystemRouter.shared.route(.lead(draft: text))
+            let router = SystemRouter.shared
+            guard router.acceptsDraft, router.route(.lead(draft: text)) else {
+                return .result(dialog: "Couldn't add your message: too many messages are already waiting. Open Toolroll to review them.")
+            }
             return .result(dialog: "Opening the Lead tab with your message as a draft. Nothing is sent until you tap Send.")
         }
     }

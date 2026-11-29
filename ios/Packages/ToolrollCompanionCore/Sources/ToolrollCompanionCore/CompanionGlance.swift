@@ -9,7 +9,8 @@ import Foundation
 /// - Titles and project names are kept only when the person turned on "Show task titles" (off by default); every kept
 ///   string has secret-shaped runs hidden and is cut to one short line.
 public struct CompanionGlance: Codable, Equatable, Sendable {
-    public static let version = 1
+    /// 2: adds `generation` (round 2). A version-1 file never decodes, so it never shows.
+    public static let version = 2
     /// Rows kept per list (the large widget shows three).
     public static let maxItems = 3
     public static let maxTitle = 80
@@ -43,6 +44,8 @@ public struct CompanionGlance: Codable, Equatable, Sendable {
     }
 
     public var v: Int
+    /// Set by CompanionGlanceWriter on each write; readers show the glance only when it equals the allowed marker.
+    public var generation: UInt64
     /// When the snapshot behind this was last fresh.
     public var savedAt: Date
     public var workspaceLabel: String
@@ -60,6 +63,7 @@ public struct CompanionGlance: Codable, Equatable, Sendable {
         runningMore: Bool, running: [Item], lastResult: Item?
     ) {
         v = Self.version
+        generation = 0
         self.savedAt = savedAt
         self.workspaceLabel = workspaceLabel
         self.showsTitles = showsTitles
@@ -208,11 +212,15 @@ public enum CompanionTaskId {
 
 // MARK: - Storage in the App Group
 
-/// The glance file in the App Group container. Written atomically, readable after the iPhone's first unlock (widgets
-/// refresh on the Lock Screen), excluded from backups. `delete()` runs whenever the snapshot is dropped (remove,
-/// refused, damaged, pair again).
+/// The glance and its "allowed generation" marker in the App Group container. Both are written atomically, readable
+/// after the iPhone's first unlock (widgets refresh on the Lock Screen) and excluded from backups. A reader shows the
+/// glance only when both read cleanly and their generations match (CompanionGlanceWriter), so a write or delete that
+/// fails part-way leaves nothing readable.
 public struct CompanionGlanceStore: Sendable {
-    public static let fileName = "glance-v1.json"
+    public static let glanceName = "glance-v2.json"
+    public static let markerName = "glance-allowed-v1.json"
+    /// Earlier formats' files: removed on every save and delete (never read).
+    public static let legacyNames = ["glance-v1.json"]
     public let directory: URL
 
     public init(directory: URL) {
@@ -227,27 +235,50 @@ public struct CompanionGlanceStore: Sendable {
         return CompanionGlanceStore(directory: container.appendingPathComponent("Glance", isDirectory: true))
     }
 
-    var fileURL: URL { directory.appendingPathComponent(Self.fileName) }
+    var glanceURL: URL { directory.appendingPathComponent(Self.glanceName) }
+    var markerURL: URL { directory.appendingPathComponent(Self.markerName) }
 
-    public func save(_ glance: CompanionGlance) throws {
+    private func write(_ data: Data, to url: URL) throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .millisecondsSince1970
-        let data = try encoder.encode(glance)
-        var target = fileURL
         #if os(iOS)
-        try data.write(to: target, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
         #else
-        try data.write(to: target, options: [.atomic])
+        try data.write(to: url, options: [.atomic])
         #endif
+        var target = url
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
         try? target.setResourceValues(values)
     }
 
+    private func remove(_ url: URL) throws {
+        do {
+            try FileManager.default.removeItem(at: url)
+        } catch let error as CocoaError where error.code == .fileNoSuchFile {
+            return
+        }
+    }
+}
+
+private struct GlanceMarker: Codable {
+    var generation: UInt64
+}
+
+extension CompanionGlanceStore: CompanionGlanceFiles {
+    public func saveGlance(_ glance: CompanionGlance) throws {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .millisecondsSince1970
+        try write(try encoder.encode(glance), to: glanceURL)
+        removeLegacy()
+    }
+
+    private func removeLegacy() {
+        for name in Self.legacyNames { try? remove(directory.appendingPathComponent(name)) }
+    }
+
     /// The glance, or nil (none, unreadable, another version).
-    public func load() -> CompanionGlance? {
-        guard let data = try? Data(contentsOf: fileURL) else { return nil }
+    public func loadGlance() -> CompanionGlance? {
+        guard let data = try? Data(contentsOf: glanceURL) else { return nil }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .millisecondsSince1970
         guard let glance = try? decoder.decode(CompanionGlance.self, from: data), glance.v == CompanionGlance.version
@@ -255,69 +286,141 @@ public struct CompanionGlanceStore: Sendable {
         return glance
     }
 
-    /// Removes the file. A missing file is fine; any other failure is reported (the caller keeps the scrub pending).
-    public func delete() throws {
-        do {
-            try FileManager.default.removeItem(at: fileURL)
-        } catch let error as CocoaError where error.code == .fileNoSuchFile {
-            return
-        }
+    public func glanceExists() -> Bool {
+        FileManager.default.fileExists(atPath: glanceURL.path)
+    }
+
+    /// A missing file is fine; any other failure is reported.
+    public func deleteGlance() throws {
+        removeLegacy()
+        try remove(glanceURL)
+    }
+
+    /// Written, then read back: a marker that doesn't read back as written counts as a failed write.
+    public func saveMarker(_ generation: UInt64) throws {
+        try write(try JSONEncoder().encode(GlanceMarker(generation: generation)), to: markerURL)
+        guard loadMarker() == generation else { throw CocoaError(.fileWriteUnknown) }
+    }
+
+    public func loadMarker() -> UInt64? {
+        guard let data = try? Data(contentsOf: markerURL),
+              let marker = try? JSONDecoder().decode(GlanceMarker.self, from: data)
+        else { return nil }
+        return marker.generation
+    }
+
+    public func deleteMarker() throws {
+        try remove(markerURL)
     }
 }
 
-extension CompanionGlanceStore: CompanionGlanceFiles {}
-
 // MARK: - Writing without ever leaving old titles behind
 
-/// Where the glance lives (the App Group file in the app, a fake in tests).
+/// Where the glance and its marker live (the App Group in the app, a fake in tests).
 public protocol CompanionGlanceFiles: Sendable {
-    func save(_ glance: CompanionGlance) throws
-    func delete() throws
-    func load() -> CompanionGlance?
+    func saveGlance(_ glance: CompanionGlance) throws
+    func loadGlance() -> CompanionGlance?
+    func glanceExists() -> Bool
+    func deleteGlance() throws
+    func saveMarker(_ generation: UInt64) throws
+    func loadMarker() -> UInt64?
+    func deleteMarker() throws
 }
 
-/// "Show nothing": set when an old glance could be neither replaced nor removed. Readers honour it; the next good
-/// write or removal clears it. Kept apart from the file (the app uses the App Group's preferences).
+/// A second, best-effort "show nothing" (the app keeps it in the App Group's preferences). The files are what make a
+/// failure fail closed; this only covers the case where neither file could be changed at all.
 public protocol CompanionScrubFlag: AnyObject {
     var pending: Bool { get set }
 }
 
+/// Writes and removes the glance so that a reader only ever sees a glance the app finished writing:
+/// - write: the glance gets a new, higher generation and is saved, then the marker is set to it. A failed glance save
+///   removes the marker (and tries the file); a failed marker save leaves old marker vs new glance, which no reader
+///   shows.
+/// - remove: the marker goes first, then the file.
+/// - read: nothing unless both read cleanly and the generations match, and the flag isn't up.
 public enum CompanionGlanceWriter {
     public enum Outcome: Equatable, Sendable {
+        /// Readers see the new glance.
         case written
+        /// Nothing is left.
         case removed
-        /// The write failed, so the old file was removed: readers show nothing until the next write.
-        case removedAfterFailure
-        /// Neither the write nor the removal worked: readers show nothing (the flag) until one does.
-        case scrubPending
+        /// Readers see nothing, but a file is left to clean up (retry).
+        case hidden
+        /// Nothing on disk could be changed: only the flag stands between readers and the old glance.
+        case exposed
+
+        /// Settings should say something went wrong (and offer Try again).
+        public var needsAttention: Bool { self == .hidden || self == .exposed }
     }
 
-    /// Writes `glance`. If that fails, the old glance (which may hold titles the person just turned off) is removed;
-    /// if that fails too, the scrub flag makes every reader show nothing.
-    public static func write(_ glance: CompanionGlance, files: some CompanionGlanceFiles, flag: some CompanionScrubFlag) -> Outcome {
+    public static func write(
+        _ glance: CompanionGlance, files: some CompanionGlanceFiles, flag: some CompanionScrubFlag, now: Date = Date()
+    ) -> Outcome {
+        var next = glance
+        let known = max(files.loadMarker() ?? 0, files.loadGlance()?.generation ?? 0)
+        let clock = UInt64(max(0, now.timeIntervalSince1970 * 1000))
+        next.generation = max(clock, known + 1)
         do {
-            try files.save(glance)
-            flag.pending = false
-            return .written
+            try files.saveGlance(next)
         } catch {
-            return remove(files: files, flag: flag) == .removed ? .removedAfterFailure : .scrubPending
+            let markerGone = (try? files.deleteMarker()) != nil
+            let glanceGone = (try? files.deleteGlance()) != nil
+            return settle(markerGone: markerGone, glanceGone: glanceGone, flag: flag)
         }
+        do {
+            try files.saveMarker(next.generation)
+        } catch {
+            // Old marker, new glance: nothing is shown until a write gets through.
+            flag.pending = true
+            return .hidden
+        }
+        flag.pending = false
+        return .written
     }
 
-    /// Removes the glance (unpaired, refused, damaged, paired again).
+    /// Removes the glance (unpaired, refused, damaged, paired again, titles turned off with nothing fresh to show).
     public static func remove(files: some CompanionGlanceFiles, flag: some CompanionScrubFlag) -> Outcome {
-        do {
-            try files.delete()
+        let markerGone = (try? files.deleteMarker()) != nil
+        let glanceGone = (try? files.deleteGlance()) != nil
+        return settle(markerGone: markerGone, glanceGone: glanceGone, flag: flag)
+    }
+
+    private static func settle(markerGone: Bool, glanceGone: Bool, flag: some CompanionScrubFlag) -> Outcome {
+        switch (markerGone, glanceGone) {
+        case (true, true):
             flag.pending = false
             return .removed
-        } catch {
+        case (false, false):
             flag.pending = true
-            return .scrubPending
+            return .exposed
+        default:
+            flag.pending = true
+            return .hidden
         }
     }
 
-    /// What a widget or intent may read: nothing while a scrub is pending.
+    /// Settings → Try again, and turning titles off: write `fresh` (a glance from a snapshot read since the app was
+    /// last paired), or, with none, only remove. The old file is never read back and rewritten, so a glance from a
+    /// removed pairing can't come back.
+    public static func refresh(
+        fresh: CompanionGlance?, files: some CompanionGlanceFiles, flag: some CompanionScrubFlag
+    ) -> Outcome {
+        guard let fresh else { return remove(files: files, flag: flag) }
+        return write(fresh, files: files, flag: flag)
+    }
+
+    /// What a widget, intent or the Live Activity may show.
     public static func read(files: some CompanionGlanceFiles, flag: some CompanionScrubFlag) -> CompanionGlance? {
-        flag.pending ? nil : files.load()
+        guard !flag.pending, let marker = files.loadMarker(), let glance = files.loadGlance(),
+              glance.generation == marker
+        else { return nil }
+        return glance
+    }
+
+    /// A glance file is on disk that readers can't use (a write or removal stopped part-way), or the flag is up: the app
+    /// shows the problem in Settings from launch and retries.
+    public static func needsCleanup(files: some CompanionGlanceFiles, flag: some CompanionScrubFlag) -> Bool {
+        flag.pending || (files.glanceExists() && read(files: files, flag: flag) == nil)
     }
 }

@@ -58,13 +58,19 @@ final class SystemRouter {
     /// The last route asked for, kept after it's handled (which tab to show).
     private(set) var latest: CompanionSystemRoute?
     private(set) var generation = 0
-    /// "Ask the lead" text that didn't fit with the unsent draft, waiting for the person to choose.
-    var held: [String] = []
+    /// "Ask the lead" text that didn't fit with the unsent draft, waiting for the person to choose (bounded).
+    var held = CompanionHeldDrafts()
 
-    func route(_ route: CompanionSystemRoute) {
-        pending.push(route)
+    /// Room for one more "Ask the lead" draft (queued or held).
+    var acceptsDraft: Bool { CompanionHeldDrafts.acceptsDraft(queue: pending, held: held) }
+
+    /// False when the route was refused (the queue is full of drafts): the caller says so.
+    @discardableResult
+    func route(_ route: CompanionSystemRoute) -> Bool {
+        guard pending.push(route) else { return false }
         latest = route
         generation += 1
+        return true
     }
 
     /// A `toolroll://` link. Unknown links are ignored.

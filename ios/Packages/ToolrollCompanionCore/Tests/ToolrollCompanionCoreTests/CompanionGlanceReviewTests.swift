@@ -84,74 +84,174 @@ func genericLabelWithTitlesOff() throws {
     #expect(on.hidingTitles().workspaceLabel == CompanionGlance.genericLabel)
 }
 
-// MARK: 3. A failed write or delete never leaves old titles readable
+// MARK: 3. A failed write or delete never leaves old titles readable (round 2: durable, fail closed)
 
 final class FakeGlanceFiles: CompanionGlanceFiles, @unchecked Sendable {
-    var stored: CompanionGlance?
-    var failSave = false
-    var failDelete = false
-    func save(_ glance: CompanionGlance) throws {
-        if failSave { throw CocoaError(.fileWriteOutOfSpace) }
-        stored = glance
+    var glance: CompanionGlance?
+    var marker: UInt64?
+    var failSaveGlance = false
+    var failDeleteGlance = false
+    var failSaveMarker = false
+    var failDeleteMarker = false
+    var unreadableMarker = false
+    var glanceSaves = 0
+
+    func saveGlance(_ glance: CompanionGlance) throws {
+        if failSaveGlance { throw CocoaError(.fileWriteOutOfSpace) }
+        glanceSaves += 1
+        self.glance = glance
     }
-    func delete() throws {
-        if failDelete { throw CocoaError(.fileWriteNoPermission) }
-        stored = nil
+    func loadGlance() -> CompanionGlance? { glance }
+    func glanceExists() -> Bool { glance != nil }
+    func deleteGlance() throws {
+        if failDeleteGlance { throw CocoaError(.fileWriteNoPermission) }
+        glance = nil
     }
-    func load() -> CompanionGlance? { stored }
+    func saveMarker(_ generation: UInt64) throws {
+        if failSaveMarker { throw CocoaError(.fileWriteOutOfSpace) }
+        marker = generation
+    }
+    func loadMarker() -> UInt64? { unreadableMarker ? nil : marker }
+    func deleteMarker() throws {
+        if failDeleteMarker { throw CocoaError(.fileWriteNoPermission) }
+        marker = nil
+    }
+}
+
+/// A flag whose writes never stick (UserDefaults persisting asynchronously, a full disk): the files alone must fail
+/// closed.
+final class BrokenScrubFlag: CompanionScrubFlag, @unchecked Sendable {
+    var pending: Bool {
+        get { false }
+        set {}
+    }
 }
 
 final class FakeScrubFlag: CompanionScrubFlag, @unchecked Sendable {
     var pending = false
 }
 
-@Test("A failed write removes the old glance; if that fails too, the scrub stays pending and readers see nothing")
-func failedWritesScrub() throws {
-    let titled = CompanionGlance(snapshot: try snapshot(), showTitles: true)
+private func titled() throws -> CompanionGlance { CompanionGlance(snapshot: try snapshot(), showTitles: true) }
+
+@Test("Readers see a glance only when its generation matches the allowed marker")
+func generationGate() throws {
     let files = FakeGlanceFiles()
     let flag = FakeScrubFlag()
-    #expect(CompanionGlanceWriter.write(titled, files: files, flag: flag) == .written)
-    #expect(CompanionGlanceWriter.read(files: files, flag: flag) == titled)
+    #expect(CompanionGlanceWriter.write(try titled(), files: files, flag: flag) == .written)
+    let read = try #require(CompanionGlanceWriter.read(files: files, flag: flag))
+    #expect(read.generation == files.marker && read.generation > 0)
+    files.unreadableMarker = true
+    #expect(CompanionGlanceWriter.read(files: files, flag: flag) == nil)
+    files.unreadableMarker = false
+    files.marker = (files.marker ?? 0) + 1
+    #expect(CompanionGlanceWriter.read(files: files, flag: flag) == nil)
+    #expect(CompanionGlanceWriter.needsCleanup(files: files, flag: flag))
+}
 
-    files.failSave = true
-    #expect(CompanionGlanceWriter.write(titled.hidingTitles(), files: files, flag: flag) == .removedAfterFailure)
-    #expect(files.stored == nil && !flag.pending)
+@Test("A titles-off write that fails can't leave the titled glance readable, even with a flag that never sticks")
+func failedWriteFailsClosed() throws {
+    let files = FakeGlanceFiles()
+    let flag = BrokenScrubFlag()
+    #expect(CompanionGlanceWriter.write(try titled(), files: files, flag: flag) == .written)
 
-    files.stored = titled
-    files.failDelete = true
-    #expect(CompanionGlanceWriter.write(titled.hidingTitles(), files: files, flag: flag) == .scrubPending)
+    // The glance can't be written: the marker goes, so the old titled file is unreadable.
+    files.failSaveGlance = true
+    files.failDeleteGlance = true
+    #expect(CompanionGlanceWriter.write(try titled().hidingTitles(), files: files, flag: flag) == .hidden)
+    #expect(files.glance?.showsTitles == true)
+    #expect(CompanionGlanceWriter.read(files: files, flag: flag) == nil)
+    #expect(CompanionGlanceWriter.needsCleanup(files: files, flag: flag))
+}
+
+@Test("A write whose marker can't be saved stays hidden (new generation, old marker)")
+func markerWriteFails() throws {
+    let files = FakeGlanceFiles()
+    let flag = BrokenScrubFlag()
+    #expect(CompanionGlanceWriter.write(try titled(), files: files, flag: flag) == .written)
+    files.failSaveMarker = true
+    #expect(CompanionGlanceWriter.write(try titled().hidingTitles(), files: files, flag: flag) == .hidden)
+    #expect(CompanionGlanceWriter.read(files: files, flag: flag) == nil)
+    files.failSaveMarker = false
+    #expect(CompanionGlanceWriter.write(try titled().hidingTitles(), files: files, flag: flag) == .written)
+    #expect(CompanionGlanceWriter.read(files: files, flag: flag)?.showsTitles == false)
+    #expect(!CompanionGlanceWriter.needsCleanup(files: files, flag: flag))
+}
+
+@Test("When nothing on disk can change, the outcome says exposed and the flag is raised")
+func everythingFails() throws {
+    let files = FakeGlanceFiles()
+    let flag = FakeScrubFlag()
+    #expect(CompanionGlanceWriter.write(try titled(), files: files, flag: flag) == .written)
+    files.failSaveGlance = true
+    files.failDeleteGlance = true
+    files.failDeleteMarker = true
+    #expect(CompanionGlanceWriter.write(try titled().hidingTitles(), files: files, flag: flag) == .exposed)
     #expect(flag.pending)
     #expect(CompanionGlanceWriter.read(files: files, flag: flag) == nil)
-
-    // The next good write clears it.
-    files.failSave = false
-    #expect(CompanionGlanceWriter.write(titled.hidingTitles(), files: files, flag: flag) == .written)
-    #expect(!flag.pending)
-    #expect(CompanionGlanceWriter.read(files: files, flag: flag)?.showsTitles == false)
 }
 
-@Test("Removing on unpair: a delete that fails leaves the scrub pending")
-func failedRemoveScrub() throws {
+@Test("Removal: the marker goes first; a glance file that won't delete stays unreadable and needs cleanup")
+func failedRemoveFailsClosed() throws {
+    let files = FakeGlanceFiles()
+    let flag = BrokenScrubFlag()
+    #expect(CompanionGlanceWriter.write(try titled(), files: files, flag: flag) == .written)
+    files.failDeleteGlance = true
+    #expect(CompanionGlanceWriter.remove(files: files, flag: flag) == .hidden)
+    #expect(CompanionGlanceWriter.read(files: files, flag: flag) == nil)
+    #expect(CompanionGlanceWriter.needsCleanup(files: files, flag: flag))
+    files.failDeleteGlance = false
+    #expect(CompanionGlanceWriter.remove(files: files, flag: flag) == .removed)
+    #expect(!CompanionGlanceWriter.needsCleanup(files: files, flag: flag))
+}
+
+@Test("Generations only go up, even when the clock goes back")
+func generationsIncrease() throws {
     let files = FakeGlanceFiles()
     let flag = FakeScrubFlag()
-    files.stored = CompanionGlance(snapshot: try snapshot(), showTitles: true)
-    files.failDelete = true
-    #expect(CompanionGlanceWriter.remove(files: files, flag: flag) == .scrubPending)
-    #expect(CompanionGlanceWriter.read(files: files, flag: flag) == nil)
-    files.failDelete = false
-    #expect(CompanionGlanceWriter.remove(files: files, flag: flag) == .removed)
-    #expect(!flag.pending)
+    let late = Date(timeIntervalSince1970: 2_000_000_000)
+    _ = CompanionGlanceWriter.write(try titled(), files: files, flag: flag, now: late)
+    let first = try #require(files.marker)
+    _ = CompanionGlanceWriter.write(try titled(), files: files, flag: flag, now: Date(timeIntervalSince1970: 1))
+    #expect(try #require(files.marker) > first)
 }
 
-@Test("The file store reports a failed delete (a missing file is fine)")
-func storeDeleteThrows() throws {
+@Test("The file store round-trips the marker and refuses a damaged one")
+func storeMarker() throws {
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent("glance-\(UUID().uuidString)")
     defer { try? FileManager.default.removeItem(at: dir) }
     let store = CompanionGlanceStore(directory: dir)
-    try store.delete()
-    try store.save(CompanionGlance(snapshot: try snapshot(), showTitles: false))
-    try store.delete()
-    #expect(store.load() == nil)
+    #expect(store.loadMarker() == nil)
+    try store.saveMarker(42)
+    #expect(store.loadMarker() == 42)
+    try Data("{nope".utf8).write(to: dir.appendingPathComponent(CompanionGlanceStore.markerName))
+    #expect(store.loadMarker() == nil)
+    try store.deleteMarker()
+    try store.deleteMarker()
+    try store.deleteGlance()
+    #expect(!store.glanceExists())
+    // A version-1 file (no generation) is removed, never read.
+    let legacy = dir.appendingPathComponent("glance-v1.json")
+    try Data("{}".utf8).write(to: legacy)
+    try store.saveGlance(CompanionGlance(snapshot: try snapshot(), showTitles: false))
+    #expect(!FileManager.default.fileExists(atPath: legacy.path))
+}
+
+// MARK: 3b. Retrying never brings back an unpaired glance
+
+@Test("A retry without a fresh snapshot only removes; it never rewrites the old file")
+func retryNeverResurrects() throws {
+    let files = FakeGlanceFiles()
+    let flag = FakeScrubFlag()
+    #expect(CompanionGlanceWriter.write(try titled(), files: files, flag: flag) == .written)
+    files.failDeleteGlance = true
+    #expect(CompanionGlanceWriter.remove(files: files, flag: flag) == .hidden)
+    let saves = files.glanceSaves
+    files.failDeleteGlance = false
+    #expect(CompanionGlanceWriter.refresh(fresh: nil, files: files, flag: flag) == .removed)
+    #expect(files.glanceSaves == saves)
+    #expect(CompanionGlanceWriter.read(files: files, flag: flag) == nil)
+    // With a fresh snapshot (paired, read this session) it writes that one.
+    #expect(CompanionGlanceWriter.refresh(fresh: try titled().hidingTitles(), files: files, flag: flag) == .written)
 }
 
 // MARK: 4. Task ids end where the string ends
@@ -178,18 +278,48 @@ func leadDraftHeld() {
 @Test("Routes queue (bounded) instead of overwriting; each tab takes its own in order")
 func routeQueue() {
     var queue = CompanionRouteQueue()
-    queue.push(.lead(draft: "one"))
-    queue.push(.task("t-1"))
-    queue.push(.lead(draft: "two"))
+    _ = queue.push(.lead(draft: "one"))
+    _ = queue.push(.task("t-1"))
+    _ = queue.push(.lead(draft: "two"))
     #expect(queue.takeAll { if case .lead = $0 { return true } else { return false } } == [.lead(draft: "one"), .lead(draft: "two")])
     #expect(queue.takeAll { _ in true } == [.task("t-1")])
-    for i in 0..<(CompanionRouteQueue.limit + 5) { queue.push(.task("t-\(i)")) }
+    for i in 0..<(CompanionRouteQueue.limit + 5) { _ = queue.push(.task("t-\(i)")) }
     #expect(queue.count == CompanionRouteQueue.limit)
     // Drafts are never the ones dropped while navigation can go.
     var mixed = CompanionRouteQueue()
-    mixed.push(.lead(draft: "keep me"))
-    for i in 0..<(CompanionRouteQueue.limit + 5) { mixed.push(.running); _ = i }
+    _ = mixed.push(.lead(draft: "keep me"))
+    for i in 0..<(CompanionRouteQueue.limit + 5) { _ = mixed.push(.running); _ = i }
     #expect(mixed.takeAll { if case .lead = $0 { return true } else { return false } } == [.lead(draft: "keep me")])
+}
+
+@Test("Drafts waiting are bounded: a full queue refuses a new draft instead of dropping an old one")
+func draftsBounded() {
+    var queue = CompanionRouteQueue()
+    for i in 0..<CompanionRouteQueue.limit { let ok = queue.push(.lead(draft: "d\(i)")); #expect(ok) }
+    let refusedDraft = queue.push(.lead(draft: "one too many")); #expect(!refusedDraft)
+    let refusedNav = queue.push(.running); #expect(!refusedNav)
+    #expect(queue.count == CompanionRouteQueue.limit)
+    #expect(queue.takeAll { _ in true }.first == .lead(draft: "d0"))
+    var nav = CompanionRouteQueue()
+    for _ in 0..<(CompanionRouteQueue.limit + 3) { let ok = nav.push(.running); #expect(ok) }
+    #expect(nav.count == CompanionRouteQueue.limit)
+}
+
+@Test("Held drafts are bounded, and a draft is accepted only while there's room for it")
+func heldBounded() {
+    var held = CompanionHeldDrafts()
+    for i in 0..<CompanionHeldDrafts.limit { let ok = held.add("h\(i)"); #expect(ok) }
+    let ok = held.add("overflow"); #expect(!ok)
+    #expect(held.count == CompanionHeldDrafts.limit)
+    let first = held.removeFirst()
+    #expect(first == "h0")
+    var queue = CompanionRouteQueue()
+    #expect(CompanionHeldDrafts.acceptsDraft(queue: queue, held: held))
+    var full = CompanionHeldDrafts()
+    for i in 0..<CompanionHeldDrafts.limit { _ = full.add("x\(i)") }
+    #expect(!CompanionHeldDrafts.acceptsDraft(queue: queue, held: full))
+    for i in 0..<CompanionRouteQueue.limit { _ = queue.push(.lead(draft: "q\(i)")) }
+    #expect(!CompanionHeldDrafts.acceptsDraft(queue: queue, held: CompanionHeldDrafts()))
 }
 
 // MARK: Siri while locked
