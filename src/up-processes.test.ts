@@ -39,10 +39,11 @@ describe("the messages between up and its two roles", () => {
     expect(roleMessage({ type: "log", line: "x".repeat(20_000) }, "worker")).toBeNull();
     // The worker's liveness word (self-healing): only from the worker, and only in its exact shape.
     const health = { repo: "/r", leaseLive: true, lastPassAt: null, stopping: false, cleanup: null };
-    expect(roleMessage({ type: "alive", stopping: false, repos: [health] }, "worker")).toEqual({ type: "alive", stopping: false, repos: [health] });
-    expect(roleMessage({ type: "alive", stopping: false, repos: [health] }, "console")).toBeNull();
-    expect(roleMessage({ type: "alive", stopping: "no", repos: [] }, "worker")).toBeNull();
-    expect(roleMessage({ type: "alive", stopping: false, repos: [{ ...health, leaseLive: "yes" }] }, "worker")).toBeNull();
+    expect(roleMessage({ type: "alive", stopping: false, repos: [health], liveBuilds: 0 }, "worker")).toEqual({ type: "alive", stopping: false, repos: [health], liveBuilds: 0 });
+    expect(roleMessage({ type: "alive", stopping: false, repos: [health], liveBuilds: 0 }, "console")).toBeNull();
+    expect(roleMessage({ type: "alive", stopping: "no", repos: [], liveBuilds: 0 }, "worker")).toBeNull();
+    expect(roleMessage({ type: "alive", stopping: false, repos: [], liveBuilds: -1 }, "worker")).toBeNull();
+    expect(roleMessage({ type: "alive", stopping: false, repos: [{ ...health, leaseLive: "yes" }], liveBuilds: 0 }, "worker")).toBeNull();
     expect(parentMessage({ type: "repos", repos: ["/r"] })).toEqual({ type: "repos", repos: ["/r"] });
     expect(parentMessage({ type: "run-builds" })).toBeNull();
     expect(parentMessage({ type: "sign-in-link", id: -1, kind: "full", account: "a" })).toBeNull();

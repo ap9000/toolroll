@@ -86,7 +86,7 @@ export type RoleToParent =
   | { type: "closed"; problem: string | null }
   /** Self-healing, item 6: the worker's word every few seconds that its event loop runs, with each project loop's
    * state. `up`'s watchdog restarts a worker that stops saying it (a blocked event loop), or whose stop overruns. */
-  | { type: "alive"; stopping: boolean; repos: WorkerLoopHealth[] };
+  | { type: "alive"; stopping: boolean; repos: WorkerLoopHealth[]; liveBuilds: number };
 
 /** One project loop's state, as the worker reports it to `up` (RoleToParent "alive"). */
 export type WorkerLoopHealth = { repo: string; leaseLive: boolean; lastPassAt: string | null; stopping: boolean; cleanup: string | null };
@@ -148,14 +148,14 @@ export function roleMessage(value: unknown, role: UpRoleName): RoleToParent | nu
     case "sign-in-link": return role === "console" && whole(value["id"]) && orNull(value["link"], (one): one is string => nonEmpty(one, 2_048)) ? { type: "sign-in-link", id: value["id"], link: value["link"] as string | null } : null;
     case "closed": return orNull(value["problem"], (one): one is string => text(one)) ? { type: "closed", problem: value["problem"] as string | null } : null;
     case "alive": {
-      if (role !== "worker" || typeof value["stopping"] !== "boolean" || !Array.isArray(value["repos"]) || value["repos"].length > MAX_LIST) return null;
+      if (role !== "worker" || typeof value["stopping"] !== "boolean" || !Array.isArray(value["repos"]) || value["repos"].length > MAX_LIST || !whole(value["liveBuilds"], 0, 1_000_000)) return null;
       const repos: WorkerLoopHealth[] = [];
       for (const one of value["repos"]) {
         if (!isObject(one) || !nonEmpty(one["repo"]) || typeof one["leaseLive"] !== "boolean" || typeof one["stopping"] !== "boolean" ||
           !orNull(one["lastPassAt"], (at): at is string => nonEmpty(at, 64)) || !orNull(one["cleanup"], (stage): stage is string => nonEmpty(stage, 256))) return null;
         repos.push({ repo: one["repo"], leaseLive: one["leaseLive"], lastPassAt: one["lastPassAt"] as string | null, stopping: one["stopping"], cleanup: one["cleanup"] as string | null });
       }
-      return { type: "alive", stopping: value["stopping"], repos };
+      return { type: "alive", stopping: value["stopping"], repos, liveBuilds: value["liveBuilds"] };
     }
     default: return null;
   }
