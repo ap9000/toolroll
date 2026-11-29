@@ -2341,7 +2341,9 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     liveFollower.close();
     void Promise.all([closeCoding(), terminalClosing.close?.().then(problem => { terminalClosing.problem = problem; }), bounded(team.close()), bounded(personalQueue.close()), bounded(leadMaintenance?.stop()), bounded(backgroundChecks?.stop()), bounded(reads?.close()), bounded(engineHandlers.close()), bounded(phoneAccessRef?.stop())])
       // The server always closes; a terminal whose processes couldn't be proved stopped is the close's error.
-      .then(() => closeServer(error => callback?.(error ?? terminalClosing.problem ?? undefined))).catch(error => {
+      // Every live stream and handler is closed by now, so the sockets left are idle keep-alives (kept 65 s, above) or
+      // streams their clients already dropped: close them all, so they never hold the shutdown open.
+      .then(() => { const closing = closeServer(error => callback?.(error ?? terminalClosing.problem ?? undefined)); server.closeAllConnections?.(); return closing; }).catch(error => {
       if (callback) callback(error instanceof Error ? error : Error('Coding session shutdown failed.'));
       else server.emit('error', error);
     });
