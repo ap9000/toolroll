@@ -79,6 +79,26 @@ public protocol CompanionDataSource: Sendable {
     /// Unchanged lines a hunk hides, read at the result's commit.
     func taskDiffContext(task: String, run: Int, file: Int, from: Int, count: Int) async throws -> ResultDiffContext
 
+    // MARK: Wave 2 controls and lead cards (work.v2 / chat.cards.v1, CompanionWorkSource.swift)
+    // Requirements, not only extension methods: the app calls them through `any CompanionDataSource`, and an
+    // extension-only method would always run the "Update Toolroll on your Mac" default.
+    /// `decision.answer`: answers a question (an irreversible choice needs this phone's approvals unlocked).
+    func answerDecision(_ request: DecisionAnswerRequest) async throws -> DecisionAnswerResult
+    /// `task.unhold`: lifts the exact hold the person saw.
+    func unholdTask(_ request: TaskUnholdRequest) async throws -> TaskUnholdResult
+    /// `task.requeue`: retries the exact build and plan the person saw.
+    func requeueTask(_ request: TaskRequeueRequest) async throws -> TaskRequeueResult
+    /// `task.plan`: plans again after a planner stop.
+    func planTaskAgain(_ request: TaskPlanAgainRequest) async throws -> TaskPlanAgainResult
+    /// `task.steer`: a note for the running attempt.
+    func steerTask(_ request: TaskSteerRequest) async throws -> TaskSteerResult
+    /// `task.stop`: stops the running attempt.
+    func stopTask(_ request: TaskStopRequest) async throws -> TaskStopResult
+    /// `chat.card.confirm`: this iPhone's tap on a lead card the Mac allows from a phone.
+    func confirmChatCard(_ request: ChatCardActRequest) async throws -> ChatCardConfirmResult
+    /// `chat.card.dismiss`: dismisses a lead card.
+    func dismissChatCard(_ request: ChatCardActRequest) async throws -> ChatCardDismissResult
+
     // MARK: App unlock ("Unlock approvals when I open Toolroll")
     /// Whether this source can run the unlock ceremony (the demo can't).
     var supportsApprovalsUnlock: Bool { get }
