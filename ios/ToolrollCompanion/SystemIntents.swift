@@ -1,6 +1,7 @@
 import AppIntents
 import Foundation
 import ToolrollCompanionCore
+import UIKit
 
 // Siri and Shortcuts. Read-only: the answers come from the glance the app last wrote to the App Group (no connection
 // to the Mac), and the actions only open the app. "Ask the lead" puts a draft in the Lead tab that still needs a tap on
@@ -13,8 +14,9 @@ struct WhatNeedsMeIntent: AppIntent {
         categoryName: "Work"
     )
 
+    @MainActor
     func perform() async throws -> some IntentResult & ReturnsValue<Int> & ProvidesDialog {
-        let glance = ToolrollAppGroup.loadGlance()
+        let glance = SpokenGlance.current()
         let answer = CompanionGlanceWords.needsAnswer(glance, now: Date())
         return .result(value: glance?.needsCount ?? 0, dialog: "\(answer)")
     }
@@ -27,8 +29,9 @@ struct WhatsRunningIntent: AppIntent {
         categoryName: "Work"
     )
 
+    @MainActor
     func perform() async throws -> some IntentResult & ReturnsValue<Int> & ProvidesDialog {
-        let glance = ToolrollAppGroup.loadGlance()
+        let glance = SpokenGlance.current()
         let answer = CompanionGlanceWords.runningAnswer(glance, now: Date())
         return .result(value: glance?.runningCount ?? 0, dialog: "\(answer)")
     }
@@ -59,8 +62,10 @@ struct AskLeadIntent: AppIntent {
         case .failure(let problem):
             return .result(dialog: "\(problem.message)")
         case .success(let text):
+            // Added when the Lead tab is on screen (after the unlock, if that's on). If it won't fit with an unsent
+            // draft, the app asks what to do; so this only promises what has happened.
             SystemRouter.shared.route(.lead(draft: text))
-            return .result(dialog: "It's in the Lead tab as a draft. Tap Send when it reads right.")
+            return .result(dialog: "Opening the Lead tab with your message as a draft. Nothing is sent until you tap Send.")
         }
     }
 }
@@ -107,23 +112,33 @@ struct ToolrollTaskEntity: AppEntity {
 
 /// Reads the App Group glance only. A saved shortcut whose task is no longer listed still opens it by id.
 struct ToolrollTaskQuery: EntityStringQuery {
+    @MainActor
     private func listed() -> [ToolrollTaskEntity] {
-        (ToolrollAppGroup.loadGlance()?.openableTasks ?? []).map(ToolrollTaskEntity.init(item:))
+        (SpokenGlance.current()?.openableTasks ?? []).map(ToolrollTaskEntity.init(item:))
     }
 
     func entities(for identifiers: [String]) async throws -> [ToolrollTaskEntity] {
-        let known = Dictionary(listed().map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let known = Dictionary(await listed().map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         return identifiers.compactMap { id in known[id] ?? CompanionTaskId.valid(id).map(ToolrollTaskEntity.init(id:)) }
     }
 
     func entities(matching string: String) async throws -> [ToolrollTaskEntity] {
         let query = string.trimmingCharacters(in: .whitespaces)
-        guard !query.isEmpty else { return listed() }
-        return listed().filter { $0.name.localizedCaseInsensitiveContains(query) || $0.status.localizedCaseInsensitiveContains(query) }
+        guard !query.isEmpty else { return await listed() }
+        return await listed().filter { $0.name.localizedCaseInsensitiveContains(query) || $0.status.localizedCaseInsensitiveContains(query) }
     }
 
     func suggestedEntities() async throws -> [ToolrollTaskEntity] {
-        listed()
+        await listed()
+    }
+}
+
+/// The glance as Siri may say it: counts only while the iPhone is locked (its titles setting aside), since a spoken
+/// answer or the Shortcuts picker isn't covered by the Lock Screen's redaction.
+enum SpokenGlance {
+    @MainActor
+    static func current() -> CompanionGlance? {
+        ToolrollAppGroup.loadGlance()?.visible(locked: !UIApplication.shared.isProtectedDataAvailable)
     }
 }
 

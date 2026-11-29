@@ -277,6 +277,7 @@ struct LargeGlanceView: View {
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(WidgetPalette.ink)
                         .lineLimit(1)
+                        .privacySensitive()
                     Spacer()
                     UpdatedLine(date: glance.savedAt)
                 }

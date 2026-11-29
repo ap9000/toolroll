@@ -179,7 +179,7 @@ func glanceStore() throws {
     other.v = 99
     try store.save(other)
     #expect(store.load() == nil)
-    store.delete()
+    try store.delete()
     #expect(store.load() == nil)
     #expect(CompanionGlanceStore.appGroup(nil) == nil)
     #expect(CompanionGlanceStore.appGroup("$(TOOLROLL_APP_GROUP)") == nil)

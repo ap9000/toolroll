@@ -100,10 +100,13 @@ public struct CompanionActivityContent: Codable, Hashable, Sendable {
     public var topStatus: String?
     public var topNeedsYou: Bool
     public var updatedAt: Date
+    /// The workspace's name with titles on, "Your Mac" with them off. In the content (not the activity's fixed
+    /// attributes) so turning titles off changes a running activity too.
+    public var workspaceLabel: String
 
     public init(
         needsCount: Int, runningCount: Int, runningMore: Bool, topTaskId: String?, topTitle: String?, topStatus: String?,
-        topNeedsYou: Bool, updatedAt: Date
+        topNeedsYou: Bool, updatedAt: Date, workspaceLabel: String
     ) {
         self.needsCount = needsCount
         self.runningCount = runningCount
@@ -113,6 +116,7 @@ public struct CompanionActivityContent: Codable, Hashable, Sendable {
         self.topStatus = topStatus
         self.topNeedsYou = topNeedsYou
         self.updatedAt = updatedAt
+        self.workspaceLabel = workspaceLabel
     }
 
     public init(glance: CompanionGlance) {
@@ -121,7 +125,8 @@ public struct CompanionActivityContent: Codable, Hashable, Sendable {
         self.init(
             needsCount: glance.needsCount, runningCount: glance.runningCount, runningMore: glance.runningMore,
             topTaskId: top?.taskId, topTitle: glance.showsTitles ? top?.title : nil, topStatus: top?.status,
-            topNeedsYou: needsYou, updatedAt: glance.savedAt
+            topNeedsYou: needsYou, updatedAt: glance.savedAt,
+            workspaceLabel: glance.showsTitles ? glance.workspaceLabel : CompanionGlance.genericLabel
         )
     }
 

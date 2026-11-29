@@ -45,8 +45,11 @@ app behind its unlock.
   Lock Screen button.
 
 **Show task titles** (Settings → Widgets and Live Activity) is off by default, so anyone holding your iPhone sees
-counts only. Turned on, titles and project names appear on these surfaces; anything that looks like a password or key
-is hidden whole, the same rule your Mac uses for messages. Removing the phone clears all of it.
+counts only, and your Mac's name shows as "Your Mac". Turned on, titles, project names and the Mac's name appear on
+these surfaces (hidden on the Lock Screen while the iPhone is locked, and Siri says counts only until you unlock);
+anything that looks like a password or key is hidden whole, the same rule your Mac uses for messages. Removing the
+phone clears all of it; if the iPhone can't update or remove that copy, widgets and Siri show nothing and Settings
+says so.
 
 There's no "Lock approvals" control: leaving the app already locks this iPhone's approvals on your Mac.
 

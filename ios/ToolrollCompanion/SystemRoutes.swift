@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import ToolrollCompanionCore
 
 // Where a widget, the Live Activity, a control, Siri or a deep link lands. The tabs only exist once the unlock cover is
@@ -19,26 +20,40 @@ extension View {
 
 private struct RootSystemRoutes: ViewModifier {
     let chat: LeadChatModel
-    private let router = SystemRouter.shared
+    @Bindable private var router = SystemRouter.shared
 
     func body(content: Content) -> some View {
         content
             .onAppear(perform: handle)
             .onChange(of: router.generation) { _, _ in handle() }
+            .alert("Your draft is too long to add this", isPresented: Binding(
+                get: { !router.held.isEmpty },
+                set: { if !$0, !router.held.isEmpty { router.held.removeFirst() } }
+            ), presenting: router.held.first) { text in
+                Button("Replace draft") { chat.draft = text }
+                Button("Copy") { UIPasteboard.general.string = text }
+                Button("Discard", role: .destructive) {}
+            } message: { text in
+                Text("Siri or Shortcuts asked to add this to the Lead tab, but with your unsent draft it's over \(CompanionLeadDraft.maxCharacters) characters. Nothing was sent.\n\n\(text)")
+            }
     }
 
     private func handle() {
-        guard router.pending != nil, let latest = router.latest else { return }
-        switch latest {
-        case .lead:
-            guard case .lead(let draft) = router.take({ if case .lead = $0 { return true } else { return false } }) else { return }
+        guard !router.pending.isEmpty, let latest = router.latest else { return }
+        let drafts = router.take { if case .lead = $0 { return true } else { return false } }
+        if !drafts.isEmpty {
             chat.open(.lead)
             chat.tab = .lead
-            if let draft, let merged = CompanionLeadDraft.merged(existing: chat.draft, incoming: draft) {
-                chat.draft = merged
+            for case .lead(let draft?) in drafts {
+                switch CompanionLeadDraft.apply(existing: chat.draft, incoming: draft) {
+                case .filled(let text): chat.draft = text
+                case .held(let text): router.held.append(text)
+                }
             }
-        case .needsYou, .running, .task:
-            chat.tab = .work
+        }
+        switch latest {
+        case .lead: chat.tab = .lead
+        case .needsYou, .running, .task: chat.tab = .work
         }
     }
 }
@@ -55,12 +70,13 @@ private struct InboxSystemRoutes: ViewModifier {
     }
 
     private func handle() {
+        // Several may have queued behind the cover: the last one decides where the Work tab ends up.
         let route = router.take {
             switch $0 {
             case .needsYou, .running, .task: return true
             case .lead: return false
             }
-        }
+        }.last
         switch route {
         case .needsYou:
             filter = .needsYou

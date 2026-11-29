@@ -34,7 +34,12 @@ final class SystemSurfaces {
         }
     }
 
+    /// Set when an old glance could be neither replaced nor removed: widgets and Siri show nothing meanwhile, and
+    /// Settings says so (with Try again).
+    private(set) var scrubProblem: String?
+
     @ObservationIgnored private let store = ToolrollAppGroup.glanceStore
+    @ObservationIgnored private let flag = ToolrollAppGroup.scrubFlag
     @ObservationIgnored private let activities = LiveActivityController()
     @ObservationIgnored private var lastSnapshot: CompanionSnapshot?
     @ObservationIgnored private var lastReloaded: CompanionGlance?
@@ -55,8 +60,10 @@ final class SystemSurfaces {
 
     private func offerActivity() {
         // Never start one on old news: a glance past the stale mark waits for the next fresh read.
-        guard let glance = store?.load(), Date().timeIntervalSince(glance.savedAt) < LiveActivityController.staleAfter else { return }
-        activities.apply(glance, label: glance.workspaceLabel, enabled: liveActivityEnabled)
+        guard let store, let flag, let glance = CompanionGlanceWriter.read(files: store, flag: flag),
+              Date().timeIntervalSince(glance.savedAt) < LiveActivityController.staleAfter
+        else { return }
+        activities.apply(glance, enabled: liveActivityEnabled)
     }
 
     /// The snapshot AppState just saved.
@@ -69,9 +76,28 @@ final class SystemSurfaces {
     func clear() {
         lastSnapshot = nil
         lastReloaded = nil
-        store?.delete()
+        if let store, let flag { note(CompanionGlanceWriter.remove(files: store, flag: flag)) }
         WidgetCenter.shared.reloadAllTimelines()
         activities.endAll()
+    }
+
+    /// Settings → Try again: rewrite (or remove) the glance now.
+    func retryScrub() {
+        if lastSnapshot != nil || showsTitles == false {
+            republish()
+        } else if let store, let flag {
+            note(CompanionGlanceWriter.remove(files: store, flag: flag))
+            WidgetCenter.shared.reloadAllTimelines()
+        }
+    }
+
+    private func note(_ outcome: CompanionGlanceWriter.Outcome) {
+        switch outcome {
+        case .written, .removed, .removedAfterFailure:
+            scrubProblem = nil
+        case .scrubPending:
+            scrubProblem = "Couldn't update the widgets' copy of your work, so widgets and Siri show nothing for now."
+        }
     }
 
     /// A setting changed: rewrite what's shown. Without a snapshot in memory, turning titles off still scrubs the file.
@@ -80,22 +106,22 @@ final class SystemSurfaces {
             publish(lastSnapshot)
         } else if let stored = store?.load() {
             write(showsTitles ? stored : stored.hidingTitles())
+        } else if let store, let flag, flag.pending {
+            note(CompanionGlanceWriter.remove(files: store, flag: flag))
         }
     }
 
     private func write(_ glance: CompanionGlance) {
-        do {
-            try store?.save(glance)
-        } catch {
-            // The file can't be written while the iPhone is locked before its first unlock: the next save catches up.
-        }
+        // A failed write never leaves the previous glance readable (it may hold titles just turned off): the writer
+        // removes it, or raises the scrub flag every reader honours.
+        if let store, let flag { note(CompanionGlanceWriter.write(glance, files: store, flag: flag)) }
         // Reload only when what a widget shows changed, or the "Updated" time moved on by more than a few minutes
         // (a widget reload from the foreground is free; the extension's own timeline covers the rest).
         if store != nil, Self.needsReload(old: lastReloaded, new: glance) {
             lastReloaded = glance
             WidgetCenter.shared.reloadAllTimelines()
         }
-        activities.apply(glance, label: glance.workspaceLabel, enabled: liveActivityEnabled)
+        activities.apply(glance, enabled: liveActivityEnabled)
     }
 
     nonisolated static func needsReload(old: CompanionGlance?, new: CompanionGlance) -> Bool {
@@ -133,7 +159,7 @@ final class LiveActivityController {
 
     private var tokenTasks: [String: Task<Void, Never>] = [:]
 
-    func apply(_ glance: CompanionGlance?, label: String, enabled: Bool) {
+    func apply(_ glance: CompanionGlance?, enabled: Bool) {
         let running = Activity<ToolrollWorkAttributes>.activities
         // At most one: end any extra (a crash between request and bookkeeping can leave two).
         for extra in running.dropFirst() { end(extra) }
@@ -147,7 +173,7 @@ final class LiveActivityController {
         case .none:
             break
         case .start(let content):
-            start(content, label: label)
+            start(content)
         case .update(let content):
             guard let id = current?.id else { return }
             let update = ActivityContent(state: content, staleDate: content.updatedAt.addingTimeInterval(Self.staleAfter))
@@ -172,11 +198,11 @@ final class LiveActivityController {
         Activity<ToolrollWorkAttributes>.activities.first { $0.id == id }
     }
 
-    private func start(_ content: CompanionActivityContent, label: String) {
+    private func start(_ content: CompanionActivityContent) {
         let initial = ActivityContent(state: content, staleDate: content.updatedAt.addingTimeInterval(Self.staleAfter))
         do {
             let activity = try Activity.request(
-                attributes: ToolrollWorkAttributes(workspaceLabel: label),
+                attributes: ToolrollWorkAttributes(),
                 content: initial,
                 pushType: LiveActivityPush.isEnabled ? .token : nil
             )
@@ -244,6 +270,20 @@ struct SystemSurfacesSettingsSection: View {
                 .tint(ToolrollTheme.toggleOn)
                 .padding(.horizontal, 16)
                 .padding(.vertical, 14)
+                if let problem = surfaces.scrubProblem {
+                    Divider().overlay(ToolrollTheme.hairline)
+                    HStack(alignment: .firstTextBaseline, spacing: 12) {
+                        Text(problem)
+                            .font(.footnote)
+                            .foregroundStyle(ToolrollTheme.danger)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 8)
+                        Button("Try again") { surfaces.retryScrub() }
+                            .font(.footnote.weight(.medium))
+                            .foregroundStyle(ToolrollTheme.ink)
+                    }
+                    .padding(16)
+                }
             }
             .card()
             Text("Widgets, Siri and the Lock Screen only show and open things. Decisions happen in the app.")

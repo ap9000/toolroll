@@ -12,15 +12,38 @@ enum ToolrollAppGroup {
     static var identifier: String? { Bundle.main.object(forInfoDictionaryKey: "ToolrollAppGroup") as? String }
     /// Nil in a build that isn't entitled to the group (an unsigned CI build): the surfaces then show nothing.
     static var glanceStore: CompanionGlanceStore? { .appGroup(identifier) }
-    static func loadGlance() -> CompanionGlance? { glanceStore?.load() }
+    /// "Show nothing" while an old glance couldn't be replaced or removed (CompanionGlanceWriter).
+    static var scrubFlag: AppGroupScrubFlag? { identifier.flatMap(AppGroupScrubFlag.init(group:)) }
+
+    /// What a widget or intent may show: nothing while a scrub is pending, or without the group.
+    static func loadGlance() -> CompanionGlance? {
+        guard let store = glanceStore, let flag = scrubFlag else { return nil }
+        return CompanionGlanceWriter.read(files: store, flag: flag)
+    }
+}
+
+/// The scrub flag in the App Group's preferences: separate from the glance file, so it still works when that file
+/// can't be written or removed (a full disk).
+final class AppGroupScrubFlag: CompanionScrubFlag, @unchecked Sendable {
+    private static let key = "glance.scrubPending.v1"
+    private let defaults: UserDefaults
+
+    init?(group: String) {
+        guard !group.isEmpty, !group.hasPrefix("$("), let defaults = UserDefaults(suiteName: group) else { return nil }
+        self.defaults = defaults
+    }
+
+    var pending: Bool {
+        get { defaults.bool(forKey: Self.key) }
+        set { defaults.set(newValue, forKey: Self.key) }
+    }
 }
 
 /// The Live Activity for running work and what needs you. The content state is `CompanionActivityContent`, the same
 /// Codable shape a future ActivityKit push would carry, so remote updates plug in without a new model.
 struct ToolrollWorkAttributes: ActivityAttributes {
     typealias ContentState = CompanionActivityContent
-    /// The workspace's name, secrets already hidden (CompanionGlance).
-    var workspaceLabel: String
+    // Nothing fixed: even the workspace's name lives in the content, so turning titles off changes it.
 }
 
 /// Where the next system route goes inside the app. Set by deep links and App Intents running in the app; the app's
@@ -30,14 +53,16 @@ struct ToolrollWorkAttributes: ActivityAttributes {
 final class SystemRouter {
     static let shared = SystemRouter()
 
-    /// The route not yet handled by the Work tab or the Lead tab.
-    private(set) var pending: CompanionSystemRoute?
+    /// Routes not yet handled by the Work tab or the Lead tab, in order (bounded; drafts kept over navigation).
+    private(set) var pending = CompanionRouteQueue()
     /// The last route asked for, kept after it's handled (which tab to show).
     private(set) var latest: CompanionSystemRoute?
     private(set) var generation = 0
+    /// "Ask the lead" text that didn't fit with the unsent draft, waiting for the person to choose.
+    var held: [String] = []
 
     func route(_ route: CompanionSystemRoute) {
-        pending = route
+        pending.push(route)
         latest = route
         generation += 1
     }
@@ -50,11 +75,9 @@ final class SystemRouter {
         return true
     }
 
-    /// Hands over the pending route when `accept` takes it.
-    func take(_ accept: (CompanionSystemRoute) -> Bool) -> CompanionSystemRoute? {
-        guard let route = pending, accept(route) else { return nil }
-        pending = nil
-        return route
+    /// Hands over every waiting route `accept` takes, oldest first.
+    func take(_ accept: (CompanionSystemRoute) -> Bool) -> [CompanionSystemRoute] {
+        pending.takeAll(accept)
     }
 }
 

@@ -8,7 +8,7 @@ import WidgetKit
 struct WorkLiveActivity: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: ToolrollWorkAttributes.self) { context in
-            LockScreenActivityView(label: context.attributes.workspaceLabel, state: context.state, stale: context.isStale)
+            LockScreenActivityView(label: context.state.workspaceLabel, state: context.state, stale: context.isStale)
                 .activityBackgroundTint(WidgetPalette.paper)
                 .activitySystemActionForegroundColor(WidgetPalette.ink)
                 .widgetURL(context.state.route.url)
@@ -24,10 +24,11 @@ struct WorkLiveActivity: Widget {
                         .padding(.trailing, 4)
                 }
                 DynamicIslandExpandedRegion(.center) {
-                    Text(context.attributes.workspaceLabel)
+                    Text(state.workspaceLabel)
                         .font(.caption2.weight(.medium))
                         .foregroundStyle(WidgetPalette.islandMuted)
                         .lineLimit(1)
+                        .privacySensitive()
                 }
                 DynamicIslandExpandedRegion(.bottom) {
                     HStack(spacing: 8) {
@@ -142,6 +143,7 @@ struct LockScreenActivityView: View {
                     .font(.caption2)
                     .foregroundStyle(WidgetPalette.muted)
                     .lineLimit(1)
+                    .privacySensitive()
             }
             .frame(maxWidth: 90, alignment: .trailing)
         }

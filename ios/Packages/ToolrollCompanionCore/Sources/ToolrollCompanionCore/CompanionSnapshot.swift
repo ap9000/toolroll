@@ -130,7 +130,7 @@ public enum CompanionHandoff {
               let host = base.host, !host.isEmpty,
               base.user == nil, base.password == nil, base.query == nil, base.fragment == nil,
               base.path.isEmpty || base.path == "/",
-              taskId.range(of: #"^[A-Za-z0-9_-]{1,128}$"#, options: .regularExpression) != nil
+              CompanionTaskId.valid(taskId) != nil
         else { return nil }
         var c = URLComponents()
         c.scheme = scheme

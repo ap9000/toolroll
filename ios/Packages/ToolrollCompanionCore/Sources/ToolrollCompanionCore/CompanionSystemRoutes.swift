@@ -76,6 +76,19 @@ public enum CompanionLeadDraft {
         return .success(trimmed)
     }
 
+    public enum Applied: Equatable, Sendable {
+        /// The composer now holds this.
+        case filled(String)
+        /// It didn't fit with the unsent draft: kept aside for the person to review (never dropped, never replacing
+        /// what they typed).
+        case held(String)
+    }
+
+    /// What adding `incoming` to the composer does.
+    public static func apply(existing: String, incoming: String) -> Applied {
+        merged(existing: existing, incoming: incoming).map(Applied.filled) ?? .held(incoming)
+    }
+
     /// `incoming` joined onto what the composer already holds (an unsent draft is never thrown away), or nil when the
     /// result would pass the limit.
     public static func merged(existing: String, incoming: String) -> String? {
@@ -84,5 +97,36 @@ public enum CompanionLeadDraft {
         if current == incoming || current.hasSuffix(incoming) { return existing }
         let joined = current + "\n\n" + incoming
         return joined.count <= maxCharacters ? joined : nil
+    }
+}
+
+/// Routes waiting for the tabs (behind the unlock cover, or before the app is on screen). Bounded; when full, the
+/// oldest navigation goes first, and a draft is dropped only when nothing but drafts is left.
+public struct CompanionRouteQueue: Equatable, Sendable {
+    public static let limit = 8
+    private(set) var items: [CompanionSystemRoute] = []
+
+    public init() {}
+
+    public var count: Int { items.count }
+    public var isEmpty: Bool { items.isEmpty }
+    public var last: CompanionSystemRoute? { items.last }
+
+    public mutating func push(_ route: CompanionSystemRoute) {
+        items.append(route)
+        while items.count > Self.limit {
+            if let index = items.firstIndex(where: { if case .lead(let draft) = $0 { return draft == nil } else { return true } }) {
+                items.remove(at: index)
+            } else {
+                items.removeFirst()
+            }
+        }
+    }
+
+    /// Takes every waiting route `accept` wants, in the order they came.
+    public mutating func takeAll(_ accept: (CompanionSystemRoute) -> Bool) -> [CompanionSystemRoute] {
+        let taken = items.filter(accept)
+        items.removeAll(where: accept)
+        return taken
     }
 }
