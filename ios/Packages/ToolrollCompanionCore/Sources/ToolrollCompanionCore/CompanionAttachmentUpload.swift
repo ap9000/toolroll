@@ -1,0 +1,273 @@
+import CryptoKit
+import Foundation
+
+// MARK: - Wire shapes (chat.attach.v1)
+
+/// What one upload promises the Mac (`chat.upload.begin`). The same key with the same promise resumes; another promise
+/// under the same key is a conflict.
+public struct ChatUploadPromise: Codable, Equatable, Sendable {
+    public let idempotencyKey: String
+    public let kind: String
+    public let mime: String
+    public let filename: String
+    public let sha256: String
+    public let bytes: Int
+    /// A PDF page: its PDF's sha256 and its number (1-based).
+    public let source: String?
+    public let page: Int?
+
+    public init(idempotencyKey: String, kind: String, mime: String, filename: String, sha256: String, bytes: Int, source: String? = nil, page: Int? = nil) {
+        self.idempotencyKey = idempotencyKey
+        self.kind = kind
+        self.mime = mime
+        self.filename = filename
+        self.sha256 = sha256
+        self.bytes = bytes
+        self.source = source
+        self.page = page
+    }
+
+    private enum CodingKeys: String, CodingKey { case idempotencyKey, kind, mime, filename, sha256, bytes, source, page }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(idempotencyKey, forKey: .idempotencyKey)
+        try c.encode(kind, forKey: .kind)
+        try c.encode(mime, forKey: .mime)
+        try c.encode(filename, forKey: .filename)
+        try c.encode(sha256, forKey: .sha256)
+        try c.encode(bytes, forKey: .bytes)
+        try c.encodeIfPresent(source, forKey: .source)
+        try c.encodeIfPresent(page, forKey: .page)
+    }
+}
+
+/// `chat.upload.begin`'s answer: where the upload stands on the Mac.
+public struct ChatUploadState: Codable, Equatable, Sendable {
+    public let uploadId: String
+    public let partBytes: Int
+    public let received: Int
+    /// Set when it already finished (a repeat of a finished upload).
+    public let attachment: PhoneChatAttachment?
+
+    public init(uploadId: String, partBytes: Int, received: Int, attachment: PhoneChatAttachment? = nil) {
+        self.uploadId = uploadId
+        self.partBytes = partBytes
+        self.received = received
+        self.attachment = attachment
+    }
+}
+
+public struct ChatUploadPartResult: Codable, Equatable, Sendable {
+    public let received: Int
+    public init(received: Int) { self.received = received }
+}
+
+public struct ChatUploadFinishResult: Codable, Equatable, Sendable {
+    public let attachment: PhoneChatAttachment
+    public init(attachment: PhoneChatAttachment) { self.attachment = attachment }
+}
+
+/// One piece of an attachment (`chat.attachment.read`), with the whole file's hash to check the join.
+public struct ChatAttachmentPiece: Codable, Equatable, Sendable {
+    public let sha256: String
+    public let bytes: Int
+    public let mime: String
+    public let offset: Int
+    public let length: Int
+    public let data: String
+
+    public init(sha256: String, bytes: Int, mime: String, offset: Int, length: Int, data: String) {
+        self.sha256 = sha256
+        self.bytes = bytes
+        self.mime = mime
+        self.offset = offset
+        self.length = length
+        self.data = data
+    }
+}
+
+public enum ChatAttachmentVariant: String, Codable, Sendable {
+    case full
+    case thumb
+}
+
+public enum ChatAttachmentLimits {
+    /// One part's bytes: base64 of this plus the request around it fits one 60,000-byte frame.
+    public static let partBytes = 43_000
+    /// One read piece.
+    public static let pieceBytes = 256 * 1024
+    /// The Mac's ceilings (it checks again).
+    public static let imageBytes = 4 * 1024 * 1024
+    public static let textBytes = 1024 * 1024
+    public static let pdfBytes = 10 * 1024 * 1024
+    /// Uploads at a time from this phone.
+    public static let concurrentUploads = 2
+}
+
+// MARK: - Pacing
+
+/// Upload pacing, under the relay's phone-up allowance (4 MiB a minute, 1 MiB burst, 600 frames a minute — exceeding it
+/// closes the connection), with room left for everything else the phone sends. One pacer for all uploads.
+public struct ChatUploadPacer: Sendable {
+    public static let bytesPerMinute: Double = 3.5 * 1024 * 1024
+    public static let burstBytes: Double = 768 * 1024
+    public static let framesPerMinute: Double = 480
+    public static let burstFrames: Double = 96
+
+    private var bytes: Double
+    private var frames: Double
+    private var at: Date
+
+    public init(now: Date) {
+        bytes = Self.burstBytes
+        frames = Self.burstFrames
+        at = now
+    }
+
+    /// How long to wait before sending a part of `size` bytes (encrypted size ≈ base64 of it), then takes it.
+    public mutating func reserve(size: Int, now: Date) -> TimeInterval {
+        refill(now: now)
+        let cost = Double((size + 2) / 3 * 4 + 200)
+        let byteWait = bytes >= cost ? 0 : (cost - bytes) / (Self.bytesPerMinute / 60)
+        let frameWait = frames >= 1 ? 0 : (1 - frames) / (Self.framesPerMinute / 60)
+        let wait = max(byteWait, frameWait)
+        // Taken now (going negative): the next reservation waits for it to refill.
+        bytes -= cost
+        frames -= 1
+        return wait
+    }
+
+    private mutating func refill(now: Date) {
+        let elapsed = max(0, now.timeIntervalSince(at))
+        at = now
+        bytes = min(Self.burstBytes, bytes + elapsed * Self.bytesPerMinute / 60)
+        frames = min(Self.burstFrames, frames + elapsed * Self.framesPerMinute / 60)
+    }
+}
+
+/// The one pacer every upload of this app shares.
+public actor ChatUploadPacing {
+    public static let shared = ChatUploadPacing()
+    private var pacer = ChatUploadPacer(now: Date())
+
+    public func wait(for size: Int) async throws {
+        let delay = pacer.reserve(size: size, now: Date())
+        if delay > 0 { try await Task.sleep(for: .milliseconds(Int(delay * 1000))) }
+    }
+}
+
+// MARK: - The upload
+
+public enum ChatUploadError: Error, Equatable, Sendable {
+    /// The Mac refused the file, in its words (final: attaching again makes a new upload).
+    case refused(code: String, message: String)
+    /// The connection kept failing (retry later with the same key: the Mac keeps what it has).
+    case interrupted
+}
+
+/// Sends one prepared file: begin (or resume), the remaining parts at the Mac's offset, then finish. A part refused for
+/// its offset (a part that did arrive while its answer was lost) begins again with the same key to learn where the Mac
+/// is. Network trouble retries a few times, then gives up as `.interrupted` with nothing lost on the Mac.
+public struct ChatUploader: Sendable {
+    public typealias Call<T> = @Sendable () async throws -> T
+
+    public let begin: @Sendable (ChatUploadPromise) async throws -> ChatUploadState
+    public let part: @Sendable (_ uploadId: String, _ offset: Int, _ data: Data) async throws -> ChatUploadPartResult
+    public let finish: @Sendable (_ uploadId: String) async throws -> ChatUploadFinishResult
+    public let pace: @Sendable (_ size: Int) async throws -> Void
+    public let retries: Int
+
+    public init(begin: @escaping @Sendable (ChatUploadPromise) async throws -> ChatUploadState,
+                part: @escaping @Sendable (String, Int, Data) async throws -> ChatUploadPartResult,
+                finish: @escaping @Sendable (String) async throws -> ChatUploadFinishResult,
+                pace: @escaping @Sendable (Int) async throws -> Void = { try await ChatUploadPacing.shared.wait(for: $0) },
+                retries: Int = 4) {
+        self.begin = begin
+        self.part = part
+        self.finish = finish
+        self.pace = pace
+        self.retries = retries
+    }
+
+    /// The codes that mean the file itself was refused (attach it again), not that the connection failed.
+    static func isRefusal(_ code: String) -> Bool {
+        switch code {
+        case CompanionRPCError.deadlineExceeded, CompanionRPCError.invalidResponse, "handler_error", "memory_limit", "busy", ChatErrorCode.wrongOffset, ChatErrorCode.incomplete:
+            return false
+        default:
+            return true
+        }
+    }
+
+    public func upload(_ data: Data, promise: ChatUploadPromise, progress: @escaping @Sendable (Double) -> Void = { _ in }) async throws -> PhoneChatAttachment {
+        var failures = 0
+        while true {
+            try Task.checkCancellation()
+            do {
+                let state = try await begin(promise)
+                if let done = state.attachment { progress(1); return done }
+                var offset = state.received
+                let size = max(1, min(state.partBytes, ChatAttachmentLimits.partBytes))
+                progress(Double(offset) / Double(max(1, data.count)))
+                while offset < data.count {
+                    try Task.checkCancellation()
+                    let end = min(data.count, offset + size)
+                    let piece = data.subdata(in: offset..<end)
+                    try await pace(piece.count)
+                    let answer = try await part(state.uploadId, offset, piece)
+                    offset = answer.received
+                    failures = 0
+                    progress(Double(offset) / Double(max(1, data.count)))
+                }
+                let finished = try await finish(state.uploadId)
+                progress(1)
+                return finished.attachment
+            } catch let error as CompanionRPCError {
+                if Self.isRefusal(error.code) { throw ChatUploadError.refused(code: error.code, message: error.message) }
+                // A wrong offset or an incomplete file: begin again with the same key (the Mac says where it is).
+                if error.code == ChatErrorCode.wrongOffset || error.code == ChatErrorCode.incomplete { continue }
+                failures += 1
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                failures += 1
+            }
+            if failures > retries { throw ChatUploadError.interrupted }
+            try await Task.sleep(for: .milliseconds(400 * (1 << min(failures, 4))))
+        }
+    }
+}
+
+public enum ChatAttachmentHash {
+    public static func sha256(_ data: Data) -> String {
+        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+}
+
+/// Reads a whole attachment in pieces and checks the join against the Mac's hash.
+public enum ChatAttachmentDownload {
+    public static func read(id: String, variant: ChatAttachmentVariant,
+                            piece: @Sendable (_ offset: Int) async throws -> ChatAttachmentPiece) async throws -> (data: Data, mime: String) {
+        var data = Data()
+        var offset = 0
+        var expected: (sha: String, bytes: Int, mime: String)?
+        repeat {
+            let next = try await piece(offset)
+            guard next.offset == offset, let chunk = Data(base64Encoded: next.data), chunk.count == next.length else {
+                throw CompanionRPCError(code: CompanionRPCError.invalidResponse, message: "That attachment didn't arrive intact.")
+            }
+            if let expected, expected.sha != next.sha256 || expected.bytes != next.bytes {
+                throw CompanionRPCError(code: CompanionRPCError.invalidResponse, message: "That attachment changed while it was read.")
+            }
+            expected = (next.sha256, next.bytes, next.mime)
+            data.append(chunk)
+            offset += chunk.count
+            if chunk.isEmpty { break }
+        } while offset < (expected?.bytes ?? 0)
+        guard let expected, data.count == expected.bytes, ChatAttachmentHash.sha256(data) == expected.sha else {
+            throw CompanionRPCError(code: CompanionRPCError.invalidResponse, message: "That attachment didn't arrive intact.")
+        }
+        return (data, expected.mime)
+    }
+}

@@ -1,4 +1,7 @@
+import PhotosUI
+import QuickLook
 import SwiftUI
+import UniformTypeIdentifiers
 import ToolrollCompanionCore
 
 /// Work and Lead, side by side.
@@ -35,6 +38,12 @@ struct LeadChatView: View {
     @State private var handoffTask: String?
     @State private var atBottom = true
     @State private var newReply = false
+    @State private var showPhotos = false
+    @State private var photoItems: [PhotosPickerItem] = []
+    @State private var showCamera = false
+    @State private var showFiles = false
+    @State private var viewing: ViewerTarget?
+    @State private var quickLookURL: URL?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
@@ -44,6 +53,14 @@ struct LeadChatView: View {
     struct OpenTask: Identifiable {
         let id: String
     }
+
+    struct ViewerTarget: Identifiable {
+        let id: String
+        let images: [PhoneChatAttachment]
+    }
+
+    /// The files Files may offer: PDFs, text, Markdown, JSON and logs.
+    private static let fileTypes: [UTType] = [.pdf, .plainText, .json, .text] + [UTType(filenameExtension: "md"), UTType(filenameExtension: "log")].compactMap { $0 }
 
     var body: some View {
         NavigationStack {
@@ -64,6 +81,30 @@ struct LeadChatView: View {
             #endif
         }
         .onDisappear { chat.disappear() }
+        .photosPicker(isPresented: $showPhotos, selection: $photoItems, maxSelectionCount: max(1, chat.photosLeft), matching: .images, preferredItemEncoding: .current)
+        .onChange(of: photoItems) { _, items in
+            guard !items.isEmpty else { return }
+            photoItems = []
+            Task {
+                var photos: [(data: Data, name: String)] = []
+                for item in items {
+                    if let data = try? await item.loadTransferable(type: Data.self) { photos.append((data, "photo.\(item.supportedContentTypes.first?.preferredFilenameExtension ?? "jpg")")) }
+                }
+                chat.addPhotos(photos)
+            }
+        }
+        .fullScreenCover(isPresented: $showCamera) {
+            CameraPicker { data in chat.addPhotos([(data, "photo.jpg")]) }
+                .ignoresSafeArea()
+        }
+        .fileImporter(isPresented: $showFiles, allowedContentTypes: Self.fileTypes, allowsMultipleSelection: true) { result in
+            if case .success(let urls) = result { chat.addFiles(urls) }
+        }
+        .fullScreenCover(item: $viewing) { target in
+            AttachmentViewer(images: target.images, loader: chat.attachmentLoader, selection: target.id)
+        }
+        .quickLookPreview($quickLookURL)
+        .onChange(of: chat.timeline.count) { _, _ in debugOpenAttachments() }
         .onChange(of: appState.connection) { _, _ in chat.connectionChanged() }
         .sensoryFeedback(.impact(weight: .light), trigger: chat.sentCount)
         .sensoryFeedback(.success, trigger: chat.firstTokenCount)
@@ -214,7 +255,9 @@ struct LeadChatView: View {
                             onOpenOnMac: { task in handoffTask = task; showOpenOnMac = true },
                             onRetry: { chat.retry($0) },
                             onEdit: { chat.edit($0) },
-                            onRemove: { chat.remove($0) }
+                            onRemove: { chat.remove($0) },
+                            loader: chat.attachmentLoader,
+                            onOpenAttachment: { open($0) }
                         )
                         .id(item.id)
                     }
@@ -260,6 +303,46 @@ struct LeadChatView: View {
         }
     }
 
+    /// Every image of the conversation, in order (the viewer swipes through them).
+    private var conversationImages: [PhoneChatAttachment] {
+        chat.timeline.flatMap { item -> [PhoneChatAttachment] in
+            switch item {
+            case .message(let message): return message.attachments.filter(\.isImage)
+            case .pending(let entry): return entry.attachments.map(\.asMessageAttachment).filter(\.isImage)
+            }
+        }
+    }
+
+    /// An image opens full screen; a file opens in Quick Look (written to a private folder first).
+    private func open(_ attachment: PhoneChatAttachment) {
+        if attachment.isImage {
+            viewing = ViewerTarget(id: attachment.id, images: conversationImages)
+        } else {
+            Task { quickLookURL = await chat.attachmentLoader.fileURL(attachment) }
+        }
+    }
+
+    private func attach(_ source: ChatAttachSource) {
+        switch source {
+        case .library: showPhotos = true
+        case .camera: showCamera = true
+        case .files: showFiles = true
+        case .paste: chat.addPastedImages(UIPasteboard.general.images ?? [])
+        }
+    }
+
+    /// DEBUG screenshots: `--lead-open-image` / `--lead-open-file` open the conversation's first image or file once.
+    private func debugOpenAttachments() {
+        #if DEBUG
+        let all = chat.timeline.flatMap { item -> [PhoneChatAttachment] in
+            if case .message(let message) = item { return message.attachments }
+            return []
+        }
+        if chat.debugOpenImage, let first = all.first(where: \.isImage) { chat.debugOpenImage = false; open(first) }
+        if chat.debugOpenFile, let first = all.first(where: { !$0.isImage }) { chat.debugOpenFile = false; open(first) }
+        #endif
+    }
+
     private func scroll(_ proxy: ScrollViewProxy, animated: Bool = true) {
         newReply = false
         if animated && !reduceMotion {
@@ -299,6 +382,13 @@ struct LeadChatView: View {
                     canSend: chat.canSendNow,
                     caption: chat.composerCaption,
                     placeholder: chat.thread == .lead ? "Message the lead" : "Ask about this task",
+                    attachments: chat.attachments,
+                    canAttach: chat.canAttach,
+                    photosLeft: chat.photosLeft,
+                    filesLeft: chat.filesLeft,
+                    onAttach: { attach($0) },
+                    onRemoveAttachment: { chat.removeAttachment($0) },
+                    onRetryAttachment: { chat.retryAttachment($0) },
                     onSend: { chat.send() }
                 )
             }

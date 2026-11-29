@@ -146,6 +146,49 @@ public struct PhoneChatCard: Codable, Equatable, Sendable, Identifiable {
     }
 }
 
+/// A file on a message (chat.attach.v1): one the person attached (`id` is its attachment id), or one of the lead's result
+/// images (`id` is `evidence:<turn>:<ordinal>`). Read in pieces with `chat.attachment.read`.
+public struct PhoneChatAttachment: Codable, Equatable, Hashable, Sendable, Identifiable {
+    public let id: String
+    public let kind: String
+    public let mime: String
+    public let bytes: Int
+    public let sha256: String
+    public let filename: String
+    public let caption: String?
+    public let unavailable: Bool
+
+    public init(id: String, kind: String, mime: String, bytes: Int, sha256: String, filename: String, caption: String? = nil, unavailable: Bool = false) {
+        self.id = id
+        self.kind = kind
+        self.mime = mime
+        self.bytes = bytes
+        self.sha256 = sha256
+        self.filename = filename
+        self.caption = caption
+        self.unavailable = unavailable
+    }
+
+    private enum CodingKeys: String, CodingKey { case id, kind, mime, bytes, sha256, filename, caption, unavailable }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        kind = (try? c.decodeIfPresent(String.self, forKey: .kind)) ?? "file"
+        mime = (try? c.decodeIfPresent(String.self, forKey: .mime)) ?? "application/octet-stream"
+        bytes = (try? c.decodeIfPresent(Int.self, forKey: .bytes)) ?? 0
+        sha256 = (try? c.decodeIfPresent(String.self, forKey: .sha256)) ?? ""
+        filename = (try? c.decodeIfPresent(String.self, forKey: .filename)) ?? "Attachment"
+        caption = try? c.decodeIfPresent(String.self, forKey: .caption)
+        unavailable = (try? c.decodeIfPresent(Bool.self, forKey: .unavailable)) ?? false
+    }
+
+    public var isImage: Bool { mime == "image/jpeg" || mime == "image/png" }
+    public var isPDF: Bool { mime == "application/pdf" }
+    /// One of the lead's result images (not something the person attached).
+    public var isEvidence: Bool { id.hasPrefix("evidence:") }
+}
+
 public struct PhoneChatMessage: Codable, Equatable, Sendable, Identifiable {
     public let id: Int
     public let role: ChatRole
@@ -157,9 +200,11 @@ public struct PhoneChatMessage: Codable, Equatable, Sendable, Identifiable {
     public let key: String?
     public let delivery: ChatDelivery?
     public let cards: [PhoneChatCard]
+    /// The person's attachments (an operator message) or the lead's result images (an assistant message).
+    public let attachments: [PhoneChatAttachment]
 
     public init(id: Int, role: ChatRole, text: String, truncated: Bool = false, createdAt: String, activity: String? = nil,
-                key: String? = nil, delivery: ChatDelivery? = nil, cards: [PhoneChatCard] = []) {
+                key: String? = nil, delivery: ChatDelivery? = nil, cards: [PhoneChatCard] = [], attachments: [PhoneChatAttachment] = []) {
         self.id = id
         self.role = role
         self.text = text
@@ -169,9 +214,10 @@ public struct PhoneChatMessage: Codable, Equatable, Sendable, Identifiable {
         self.key = key
         self.delivery = delivery
         self.cards = cards
+        self.attachments = attachments
     }
 
-    private enum CodingKeys: String, CodingKey { case id, role, text, truncated, createdAt, activity, key, delivery, cards }
+    private enum CodingKeys: String, CodingKey { case id, role, text, truncated, createdAt, activity, key, delivery, cards, attachments }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -185,6 +231,7 @@ public struct PhoneChatMessage: Codable, Equatable, Sendable, Identifiable {
         delivery = try? c.decodeIfPresent(ChatDelivery.self, forKey: .delivery)
         // A card this build can't read is dropped, never fatal for the message.
         cards = ((try? c.decodeIfPresent([Lenient<PhoneChatCard>].self, forKey: .cards)) ?? nil)?.compactMap(\.value) ?? []
+        attachments = ((try? c.decodeIfPresent([Lenient<PhoneChatAttachment>].self, forKey: .attachments)) ?? nil)?.compactMap(\.value) ?? []
     }
 }
 
@@ -273,6 +320,15 @@ public enum ChatErrorCode {
     public static let keyConflict = "idempotency_key_conflict"
     public static let unavailable = "chat_unavailable"
     public static let standingRevoked = "standing_revoked"
+    // Attachments (chat.attach.v1)
+    public static let wrongOffset = "wrong_offset"
+    public static let hashMismatch = "hash_mismatch"
+    public static let incomplete = "incomplete"
+    public static let quotaExceeded = "quota_exceeded"
+    public static let attachmentNotFound = "attachment_not_found"
+    public static let photoMetadata = "photo_metadata"
+    public static let secretInFile = "secret_in_file"
+    public static let unsupportedType = "unsupported_type"
 }
 
 public enum ChatLimits {
@@ -284,6 +340,11 @@ public enum ChatLimits {
     public static let retryHorizon: TimeInterval = 24 * 60 * 60
     /// The Mac serves lead chat when its hello lists this.
     public static let feature = "chat.v1"
+    /// The Mac takes attachments when its hello lists this.
+    public static let attachFeature = "chat.attach.v1"
+    /// A message takes up to this many photos and files (a PDF's rendered pages ride along with it).
+    public static let maxImages = 4
+    public static let maxFiles = 3
 }
 
 // MARK: - chat.watch.subscribe
@@ -477,17 +538,38 @@ public struct ChatOutboxEntry: Codable, Equatable, Sendable, Identifiable {
     public let createdAt: Date
     public var state: State
     public var attempts: Int
+    /// What the message carries, already uploaded (the Mac's attachment ids, in order — part of the send's identity).
+    public let attachments: [ChatOutboxAttachment]
 
     public var id: String { key }
 
-    public init(key: String, threadKey: String, text: String, createdAt: Date, state: State = .sending, attempts: Int = 0) {
+    public init(key: String, threadKey: String, text: String, createdAt: Date, state: State = .sending, attempts: Int = 0,
+                attachments: [ChatOutboxAttachment] = []) {
         self.key = key
         self.threadKey = threadKey
         self.text = text
         self.createdAt = createdAt
         self.state = state
         self.attempts = attempts
+        self.attachments = attachments
     }
+
+    private enum CodingKeys: String, CodingKey { case key, threadKey, text, createdAt, state, attempts, attachments }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        key = try c.decode(String.self, forKey: .key)
+        threadKey = try c.decode(String.self, forKey: .threadKey)
+        text = try c.decode(String.self, forKey: .text)
+        createdAt = try c.decode(Date.self, forKey: .createdAt)
+        state = try c.decode(State.self, forKey: .state)
+        attempts = (try? c.decodeIfPresent(Int.self, forKey: .attempts)) ?? 0
+        // A book saved before attachments has none.
+        attachments = (try? c.decodeIfPresent([ChatOutboxAttachment].self, forKey: .attachments)) ?? []
+    }
+
+    /// Every id the send names, in order: shown files first, then the PDF pages that ride along.
+    public var attachmentIds: [String] { attachments.map(\.id) + attachments.flatMap(\.pages) }
 
     /// Whether an ambiguous send may still be retried automatically with its key.
     public func withinRetryHorizon(now: Date) -> Bool {
@@ -498,6 +580,34 @@ public struct ChatOutboxEntry: Codable, Equatable, Sendable, Identifiable {
     public static func retryDelay(attempt: Int) -> TimeInterval {
         let steps: [TimeInterval] = [2, 5, 15, 30, 60]
         return steps[min(max(attempt, 1), steps.count) - 1]
+    }
+}
+
+/// One uploaded attachment of a send, as the bubble shows it before the Mac's conversation does.
+public struct ChatOutboxAttachment: Codable, Equatable, Hashable, Sendable, Identifiable {
+    /// The Mac's attachment id.
+    public let id: String
+    public let kind: String
+    public let mime: String
+    public let bytes: Int
+    public let sha256: String
+    public let filename: String
+    /// A PDF's rendered pages (their attachment ids), sent with it for the lead.
+    public let pages: [String]
+
+    public init(id: String, kind: String, mime: String, bytes: Int, sha256: String, filename: String, pages: [String] = []) {
+        self.id = id
+        self.kind = kind
+        self.mime = mime
+        self.bytes = bytes
+        self.sha256 = sha256
+        self.filename = filename
+        self.pages = pages
+    }
+
+    /// As a message attachment (for the same rendering path as the Mac's copy).
+    public var asMessageAttachment: PhoneChatAttachment {
+        PhoneChatAttachment(id: id, kind: kind, mime: mime, bytes: bytes, sha256: sha256, filename: filename)
     }
 }
 
