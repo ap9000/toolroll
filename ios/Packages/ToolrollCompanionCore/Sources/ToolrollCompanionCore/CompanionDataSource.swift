@@ -80,6 +80,29 @@ public protocol CompanionDataSource: Sendable {
     func chatSend(thread: ChatThread, text: String, idempotencyKey: String) async throws -> ChatSendResult
     /// `chat.watch.subscribe`: the running reply and "read again" nudges. Ending the stream stops watching only.
     func watchChat(thread: ChatThread) async throws -> AsyncThrowingStream<ChatWatchRecord, Error>
+
+    // MARK: Lead chat attachments (chat.attach.v1)
+    /// `chat.send` with uploaded attachments (their Mac ids, in order).
+    func chatSend(thread: ChatThread, text: String, attachments: [String], idempotencyKey: String) async throws -> ChatSendResult
+    func chatUploadBegin(_ promise: ChatUploadPromise) async throws -> ChatUploadState
+    func chatUploadPart(uploadId: String, offset: Int, data: Data) async throws -> ChatUploadPartResult
+    func chatUploadFinish(uploadId: String) async throws -> ChatUploadFinishResult
+    func chatUploadCancel(uploadId: String) async throws
+    func chatAttachmentRead(id: String, offset: Int, variant: ChatAttachmentVariant) async throws -> ChatAttachmentPiece
+}
+
+/// A source without attachments (a test double, an older shape) says so; a send without any is the plain send.
+public extension CompanionDataSource {
+    func chatSend(thread: ChatThread, text: String, attachments: [String], idempotencyKey: String) async throws -> ChatSendResult {
+        guard attachments.isEmpty else { throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Attachments need a newer Toolroll on your Mac.") }
+        return try await chatSend(thread: thread, text: text, idempotencyKey: idempotencyKey)
+    }
+    func chatUploadBegin(_ promise: ChatUploadPromise) async throws -> ChatUploadState { throw Self.noAttachments }
+    func chatUploadPart(uploadId: String, offset: Int, data: Data) async throws -> ChatUploadPartResult { throw Self.noAttachments }
+    func chatUploadFinish(uploadId: String) async throws -> ChatUploadFinishResult { throw Self.noAttachments }
+    func chatUploadCancel(uploadId: String) async throws { throw Self.noAttachments }
+    func chatAttachmentRead(id: String, offset: Int, variant: ChatAttachmentVariant) async throws -> ChatAttachmentPiece { throw Self.noAttachments }
+    private static var noAttachments: CompanionRPCError { CompanionRPCError(code: CompanionRPCError.unsupported, message: "Attachments need a newer Toolroll on your Mac.") }
 }
 
 /// A source that predates finishing from the phone (a test double) says so instead of failing to build.
@@ -398,11 +421,52 @@ public struct LiveCompanionSource: CompanionDataSource {
         let thread: ChatThread
         let text: String
         let idempotencyKey: String
+        /// Present only with attachments (an older Mac refuses the field).
+        let attachments: [String]?
+
+        private enum CodingKeys: String, CodingKey { case thread, text, idempotencyKey, attachments }
+
+        func encode(to encoder: Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encode(thread, forKey: .thread)
+            try c.encode(text, forKey: .text)
+            try c.encode(idempotencyKey, forKey: .idempotencyKey)
+            if let attachments, !attachments.isEmpty { try c.encode(attachments, forKey: .attachments) }
+        }
     }
 
     /// The `chat.send` params exactly as sent.
-    static func chatSendParams(thread: ChatThread, text: String, idempotencyKey: String) -> some Encodable & Sendable {
-        ChatSendParams(thread: thread, text: text, idempotencyKey: idempotencyKey)
+    static func chatSendParams(thread: ChatThread, text: String, idempotencyKey: String, attachments: [String] = []) -> some Encodable & Sendable {
+        ChatSendParams(thread: thread, text: text, idempotencyKey: idempotencyKey, attachments: attachments)
+    }
+
+    private struct UploadIdParams: Encodable, Sendable { let uploadId: String }
+    private struct UploadPartParams: Encodable, Sendable { let uploadId: String; let offset: Int; let data: String }
+    private struct AttachmentReadParams: Encodable, Sendable { let id: String; let offset: Int; let length: Int; let variant: ChatAttachmentVariant }
+    private struct Cancelled: Decodable, Sendable { let cancelled: Bool? }
+
+    public func chatSend(thread: ChatThread, text: String, attachments: [String], idempotencyKey: String) async throws -> ChatSendResult {
+        try await client.call("chat.send", params: Self.chatSendParams(thread: thread, text: text, idempotencyKey: idempotencyKey, attachments: attachments))
+    }
+
+    public func chatUploadBegin(_ promise: ChatUploadPromise) async throws -> ChatUploadState {
+        try await client.call("chat.upload.begin", params: promise)
+    }
+
+    public func chatUploadPart(uploadId: String, offset: Int, data: Data) async throws -> ChatUploadPartResult {
+        try await client.call("chat.upload.part", params: UploadPartParams(uploadId: uploadId, offset: offset, data: data.base64EncodedString()))
+    }
+
+    public func chatUploadFinish(uploadId: String) async throws -> ChatUploadFinishResult {
+        try await client.call("chat.upload.finish", params: UploadIdParams(uploadId: uploadId))
+    }
+
+    public func chatUploadCancel(uploadId: String) async throws {
+        let _: Cancelled = try await client.call("chat.upload.cancel", params: UploadIdParams(uploadId: uploadId))
+    }
+
+    public func chatAttachmentRead(id: String, offset: Int, variant: ChatAttachmentVariant) async throws -> ChatAttachmentPiece {
+        try await client.call("chat.attachment.read", params: AttachmentReadParams(id: id, offset: offset, length: ChatAttachmentLimits.pieceBytes, variant: variant))
     }
 
     public func chatRead(thread: ChatThread) async throws -> PhoneChat {

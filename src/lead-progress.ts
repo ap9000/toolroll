@@ -51,6 +51,7 @@ const TOOL_LABELS: Record<string, string> = {
   list_tasks: "Listing tasks",
   get_task: "Reading the task",
   get_task_conversation: "Reading the task's conversation",
+  get_attachment: "Reading the attached file",
   get_agents: "Checking the agents",
   list_decisions: "Reading decisions",
   get_decision: "Reading a decision",

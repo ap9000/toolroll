@@ -10,6 +10,10 @@ actor DemoChatBook {
     private var keys: [String: Int] = [:]
     private var nextId = 100
     private var nextTurn = 1
+    /// Demo uploads: what each promised, the bytes so far, and finished attachments' bytes.
+    private var uploads: [String: (promise: ChatUploadPromise, data: Data, attachment: PhoneChatAttachment?)] = [:]
+    private var uploadKeys: [String: String] = [:]
+    private var files: [String: (attachment: PhoneChatAttachment, data: Data)] = [:]
 
     private static func now() -> String { ISO8601DateFormatter().string(from: Date()) }
 
@@ -30,12 +34,16 @@ actor DemoChatBook {
                          messages: messages(for: key))
     }
 
-    func send(_ thread: ChatThread, text: String, key idempotencyKey: String) throws -> ChatSendResult {
+    func send(_ thread: ChatThread, text: String, key idempotencyKey: String, attachments ids: [String] = []) throws -> ChatSendResult {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if let id = keys[idempotencyKey] {
             return ChatSendResult(message: id, key: idempotencyKey, replayed: true, delivery: ChatDelivery(state: .saved))
         }
-        guard !trimmed.isEmpty else { throw CompanionRPCError(code: ChatErrorCode.emptyMessage, message: "Write a message first.") }
+        guard !trimmed.isEmpty || !ids.isEmpty else { throw CompanionRPCError(code: ChatErrorCode.emptyMessage, message: "Write a message first.") }
+        let attached = try ids.map { id in
+            guard let file = files[id] else { throw CompanionRPCError(code: ChatErrorCode.attachmentNotFound, message: "An attachment isn't here any more. Attach it again.") }
+            return file.attachment
+        }
         guard trimmed.count <= ChatLimits.maxCharacters else {
             throw CompanionRPCError(code: ChatErrorCode.tooLong, message: "A message is up to 2,000 characters. Nothing was sent.")
         }
@@ -45,9 +53,9 @@ actor DemoChatBook {
         nextId += 1
         keys[idempotencyKey] = id
         list.append(PhoneChatMessage(id: id, role: .operatorRole, text: trimmed, createdAt: Self.now(), key: idempotencyKey,
-                                     delivery: ChatDelivery(state: .saved)))
+                                     delivery: ChatDelivery(state: .saved), attachments: attached.filter { $0.kind != "page" }))
         threads[key] = list
-        replies[key] = (nextTurn, Self.reply(to: trimmed, thread: thread), id)
+        replies[key] = (nextTurn, Self.reply(to: trimmed, thread: thread, attachments: attached.filter { $0.kind != "page" }), id)
         nextTurn += 1
         return ChatSendResult(message: id, key: idempotencyKey, delivery: ChatDelivery(state: .saved))
     }
@@ -64,7 +72,7 @@ actor DemoChatBook {
         list = list.map { message in
             guard message.id == reply.asked else { return message }
             return PhoneChatMessage(id: message.id, role: message.role, text: message.text, createdAt: message.createdAt,
-                                    key: message.key, delivery: ChatDelivery(state: .answered))
+                                    key: message.key, delivery: ChatDelivery(state: .answered), attachments: message.attachments)
         }
         list.append(PhoneChatMessage(id: nextId, role: .assistant, text: reply.text, createdAt: Self.now(), activity: "Read 2 tasks"))
         nextId += 1
@@ -75,7 +83,61 @@ actor DemoChatBook {
         (try? CompanionDemoFixtures.workRows())?.rows.first { $0.id == task }?.title ?? task
     }
 
-    private static func reply(to text: String, thread: ChatThread) -> String {
+    // MARK: Demo uploads
+
+    func uploadBegin(_ promise: ChatUploadPromise) throws -> ChatUploadState {
+        if let existing = uploadKeys[promise.idempotencyKey], let upload = uploads[existing] {
+            guard upload.promise == promise else { throw CompanionRPCError(code: ChatErrorCode.keyConflict, message: "This upload was started with a different file.") }
+            return ChatUploadState(uploadId: existing, partBytes: ChatAttachmentLimits.partBytes, received: upload.data.count, attachment: upload.attachment)
+        }
+        let id = UUID().uuidString.lowercased().replacingOccurrences(of: "-", with: "")
+        uploadKeys[promise.idempotencyKey] = id
+        uploads[id] = (promise, Data(), nil)
+        return ChatUploadState(uploadId: id, partBytes: ChatAttachmentLimits.partBytes, received: 0)
+    }
+
+    func uploadPart(_ uploadId: String, offset: Int, data: Data) throws -> ChatUploadPartResult {
+        guard var upload = uploads[uploadId] else { throw CompanionRPCError(code: CompanionRPCError.notFound, message: "That upload isn't here any more.") }
+        guard offset == upload.data.count else { throw CompanionRPCError(code: ChatErrorCode.wrongOffset, message: "Continue from \(upload.data.count).") }
+        upload.data.append(data)
+        uploads[uploadId] = upload
+        return ChatUploadPartResult(received: upload.data.count)
+    }
+
+    func uploadFinish(_ uploadId: String) throws -> ChatUploadFinishResult {
+        guard var upload = uploads[uploadId] else { throw CompanionRPCError(code: CompanionRPCError.notFound, message: "That upload isn't here any more.") }
+        if let done = upload.attachment { return ChatUploadFinishResult(attachment: done) }
+        guard ChatAttachmentHash.sha256(upload.data) == upload.promise.sha256 else {
+            uploads[uploadId] = nil
+            throw CompanionRPCError(code: ChatErrorCode.hashMismatch, message: "The file didn't arrive intact. Attach it again.")
+        }
+        let attachment = PhoneChatAttachment(id: uploadId, kind: upload.promise.kind, mime: upload.promise.mime, bytes: upload.data.count,
+                                             sha256: upload.promise.sha256, filename: upload.promise.filename)
+        upload.attachment = attachment
+        uploads[uploadId] = upload
+        files[uploadId] = (attachment, upload.data)
+        return ChatUploadFinishResult(attachment: attachment)
+    }
+
+    func uploadCancel(_ uploadId: String) {
+        uploads[uploadId] = nil
+        files[uploadId] = nil
+    }
+
+    func attachmentPiece(_ id: String, offset: Int) throws -> ChatAttachmentPiece {
+        guard let file = files[id] else { throw CompanionRPCError(code: CompanionRPCError.notFound, message: "That attachment isn't available.") }
+        let end = min(file.data.count, offset + ChatAttachmentLimits.pieceBytes)
+        let piece = offset < end ? file.data.subdata(in: offset..<end) : Data()
+        return ChatAttachmentPiece(sha256: file.attachment.sha256, bytes: file.data.count, mime: file.attachment.mime, offset: offset,
+                                   length: piece.count, data: piece.base64EncodedString())
+    }
+
+    private static func reply(to text: String, thread: ChatThread, attachments: [PhoneChatAttachment] = []) -> String {
+        if !attachments.isEmpty {
+            let photos = attachments.filter(\.isImage).count, others = attachments.count - photos
+            let what = [photos == 0 ? nil : "\(photos) photo\(photos == 1 ? "" : "s")", others == 0 ? nil : "\(others) file\(others == 1 ? "" : "s")"].compactMap { $0 }.joined(separator: " and ")
+            return "Got your \(what). This is the demo, so I can't really look at them. On your Mac I'd read them with your message and answer here, proposing any change as a card for you to confirm."
+        }
         switch thread {
         case .task(let id):
             return "This is the demo, so my answer is scripted. On your Mac I'd read **\(title(of: id))** first, then answer here and propose any change as a card for you to confirm."
@@ -121,6 +183,35 @@ extension DemoCompanionSource {
     public func chatSend(thread: ChatThread, text: String, idempotencyKey: String) async throws -> ChatSendResult {
         try await Task.sleep(for: .milliseconds(250))
         return try await DemoChatBook.shared.send(thread, text: text, key: idempotencyKey)
+    }
+
+    public func chatSend(thread: ChatThread, text: String, attachments: [String], idempotencyKey: String) async throws -> ChatSendResult {
+        try await Task.sleep(for: .milliseconds(250))
+        return try await DemoChatBook.shared.send(thread, text: text, key: idempotencyKey, attachments: attachments)
+    }
+
+    public func chatUploadBegin(_ promise: ChatUploadPromise) async throws -> ChatUploadState {
+        try await Task.sleep(for: .milliseconds(80))
+        return try await DemoChatBook.shared.uploadBegin(promise)
+    }
+
+    public func chatUploadPart(uploadId: String, offset: Int, data: Data) async throws -> ChatUploadPartResult {
+        // Paced like a slow link, so the demo shows upload progress.
+        try await Task.sleep(for: .milliseconds(120))
+        return try await DemoChatBook.shared.uploadPart(uploadId, offset: offset, data: data)
+    }
+
+    public func chatUploadFinish(uploadId: String) async throws -> ChatUploadFinishResult {
+        try await Task.sleep(for: .milliseconds(80))
+        return try await DemoChatBook.shared.uploadFinish(uploadId)
+    }
+
+    public func chatUploadCancel(uploadId: String) async throws {
+        await DemoChatBook.shared.uploadCancel(uploadId)
+    }
+
+    public func chatAttachmentRead(id: String, offset: Int, variant: ChatAttachmentVariant) async throws -> ChatAttachmentPiece {
+        try await DemoChatBook.shared.attachmentPiece(id, offset: offset)
     }
 
     /// Streams a waiting scripted reply word by word (`turn` records), then `changed` once it is in the conversation.

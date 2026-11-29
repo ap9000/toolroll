@@ -40,7 +40,7 @@
 		<string>dev.toolroll.ios.task</string>
 	</array>
 	<key>NSCameraUsageDescription</key>
-	<string>Toolroll uses the camera only to scan the pairing QR code displayed on your Mac.</string>
+	<string>Toolroll uses the camera to scan the pairing QR code on your Mac and, when you choose, to take a photo to send to your lead.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

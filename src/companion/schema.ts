@@ -361,3 +361,110 @@ function uniqueIndexOn(db: Database, table: string, columns: readonly string[]):
   }
   return false;
 }
+
+/**
+ * v191 (ADR 0006, Slice 2): attachments both ways in lead chat.
+ *
+ * - chat_attachment: one attached file, by id (32 hex, random). Its bytes live outside the database, deduplicated by
+ *   hash at `<dataDir>/chat-attachments/blobs/<aa>/<sha256>` (files 0600, folders 0700); a row is the only way to them —
+ *   nothing is ever found or authorized by its hash alone. `origin` says who added it: 'phone' (a paired iPhone's
+ *   upload, `device_id` set), 'console' (an image sent from the browser that had to wait in the queue) or 'lead'. A
+ *   'ready' row is uploaded but not yet sent (it expires after 24 hours); 'attached' rows belong to one message
+ *   (`message`, `thread`) for as long as the thread lives, then 30 days; 'retired' rows keep no bytes. `kind` 'page' is
+ *   one page of a PDF the phone rendered as an image (`source` names the PDF's sha256 it came from, `page` its number):
+ *   the lead only reads images, so a PDF reaches it as its first pages, labelled as rendered on the iPhone.
+ * - companion_upload: one resumable upload from a paired iPhone (`chat.upload.begin|part|finish`): what it promised
+ *   (hash, size, type, name), how much has arrived, and the attachment it became. The same device and idempotency key
+ *   is the same upload (resumed from `received`); its bytes wait at `<dataDir>/chat-attachments/uploads/<upload_id>`,
+ *   never under a name the phone chose. Wiped on restore (ADR 0001); unsent attachments are retired with it.
+ */
+export const V191_SCHEMA = `
+CREATE TABLE IF NOT EXISTS chat_attachment (
+  id TEXT PRIMARY KEY,
+  account TEXT NOT NULL,
+  origin TEXT NOT NULL CHECK (origin IN ('phone', 'console', 'lead')),
+  device_id TEXT,
+  kind TEXT NOT NULL CHECK (kind IN ('image', 'file', 'page')),
+  source TEXT,
+  page INTEGER,
+  mime TEXT NOT NULL,
+  bytes INTEGER NOT NULL CHECK (bytes > 0),
+  sha256 TEXT NOT NULL,
+  filename TEXT NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('ready', 'attached', 'retired')),
+  thread INTEGER,
+  message INTEGER,
+  created_at TEXT NOT NULL,
+  expires_at TEXT,
+  CHECK ((state = 'attached') = (message IS NOT NULL)),
+  CHECK ((origin = 'phone') = (device_id IS NOT NULL)),
+  CHECK ((kind = 'page') = (source IS NOT NULL AND page IS NOT NULL))
+);
+CREATE INDEX IF NOT EXISTS idx_chat_attachment_message ON chat_attachment (message) WHERE message IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_chat_attachment_account ON chat_attachment (account, state);
+CREATE INDEX IF NOT EXISTS idx_chat_attachment_sha ON chat_attachment (sha256);
+CREATE TABLE IF NOT EXISTS companion_upload (
+  upload_id TEXT PRIMARY KEY,
+  device_id TEXT NOT NULL,
+  account TEXT NOT NULL,
+  idempotency_key TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('image', 'file', 'page')),
+  source TEXT,
+  page INTEGER,
+  mime TEXT NOT NULL,
+  filename TEXT NOT NULL,
+  expected_sha256 TEXT NOT NULL,
+  expected_bytes INTEGER NOT NULL CHECK (expected_bytes > 0),
+  received INTEGER NOT NULL DEFAULT 0 CHECK (received >= 0 AND received <= expected_bytes),
+  state TEXT NOT NULL CHECK (state IN ('uploading', 'done')),
+  attachment TEXT,
+  created_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  CHECK ((state = 'done') = (attachment IS NOT NULL)),
+  UNIQUE (device_id, idempotency_key)
+);
+CREATE INDEX IF NOT EXISTS idx_companion_upload_device ON companion_upload (device_id, state);
+`;
+
+export const V191_STEPS = Object.freeze(["chat-attachments"] as const);
+export const V191_TABLES = Object.freeze(["chat_attachment", "companion_upload"] as const);
+
+const CHAT_ATTACHMENT_V191: Column[] = [
+  ["id", "TEXT", 0, 1], ["account", "TEXT", 1, 0], ["origin", "TEXT", 1, 0], ["device_id", "TEXT", 0, 0], ["kind", "TEXT", 1, 0],
+  ["source", "TEXT", 0, 0], ["page", "INTEGER", 0, 0], ["mime", "TEXT", 1, 0], ["bytes", "INTEGER", 1, 0], ["sha256", "TEXT", 1, 0],
+  ["filename", "TEXT", 1, 0], ["state", "TEXT", 1, 0], ["thread", "INTEGER", 0, 0], ["message", "INTEGER", 0, 0], ["created_at", "TEXT", 1, 0],
+  ["expires_at", "TEXT", 0, 0],
+];
+const COMPANION_UPLOAD_V191: Column[] = [
+  ["upload_id", "TEXT", 0, 1], ["device_id", "TEXT", 1, 0], ["account", "TEXT", 1, 0], ["idempotency_key", "TEXT", 1, 0], ["kind", "TEXT", 1, 0],
+  ["source", "TEXT", 0, 0], ["page", "INTEGER", 0, 0], ["mime", "TEXT", 1, 0], ["filename", "TEXT", 1, 0], ["expected_sha256", "TEXT", 1, 0],
+  ["expected_bytes", "INTEGER", 1, 0], ["received", "INTEGER", 1, 0], ["state", "TEXT", 1, 0], ["attachment", "TEXT", 0, 0], ["created_at", "TEXT", 1, 0],
+  ["expires_at", "TEXT", 1, 0],
+];
+const TARGET_V191: Record<(typeof V191_TABLES)[number], string> = {
+  chat_attachment: shapeOf(CHAT_ATTACHMENT_V191),
+  companion_upload: shapeOf(COMPANION_UPLOAD_V191),
+};
+
+/** v191's step: the two tables, made. Idempotent: a table already here (a resumed epoch) must be exactly this shape. */
+export function adoptChatAttachments(db: Database): void {
+  for (const table of V191_TABLES) {
+    if (tableExists(db, table) && shapeOf(columnsOf(db, table)) !== TARGET_V191[table]) throw new Error(`the chat attachment table ${table} has an unknown shape; refusing to adopt it`);
+  }
+  db.exec(V191_SCHEMA);
+}
+
+/** The v191 tables as a current file holds them: each in exactly this build's shape, and an upload's identity — one per
+ * device and key — enforced by SQLite itself. Null when they are; else what is wrong, in words. */
+export function chatAttachmentShapeProblem(db: Database): string | null {
+  for (const table of V191_TABLES) {
+    if (!tableExists(db, table)) return `the chat attachment table ${table} is missing`;
+    if (shapeOf(columnsOf(db, table)) !== TARGET_V191[table]) return `the chat attachment table ${table} has an unknown shape`;
+  }
+  if (!uniqueIndexOn(db, "companion_upload", ["device_id", "idempotency_key"])) return "the chat attachment table companion_upload has lost its upload uniqueness";
+  const declared = String(db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'chat_attachment'").get()?.["sql"] ?? "");
+  if (!declared.includes("CHECK ((state = 'attached') = (message IS NOT NULL))") || !declared.includes("CHECK ((origin = 'phone') = (device_id IS NOT NULL))")) {
+    return "the chat attachment table chat_attachment has lost its checks";
+  }
+  return null;
+}

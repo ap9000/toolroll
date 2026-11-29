@@ -155,8 +155,20 @@ export const PAIRED_DEVICE_CHAT_ROUTES = new Set<string>([
   "chat.watch.subscribe",
 ]);
 
+/** Lead chat attachments (ADR 0006, Slice 2): answered only while the chat handlers carry `attachments` (this Mac keeps
+ * them), and device.hello then lists CHAT_ATTACH_FEATURE. Uploads are resumable and checked on the Mac before they can
+ * be sent; a read goes through a row the account may see now. */
+export const PAIRED_DEVICE_CHAT_ATTACHMENT_ROUTES = new Set<string>([
+  "chat.upload.begin",
+  "chat.upload.part",
+  "chat.upload.finish",
+  "chat.upload.cancel",
+  "chat.attachment.read",
+]);
+
 /** What device.hello says this Mac serves beyond protocol 1 (the phone hides what isn't listed). */
 export const CHAT_FEATURE = "chat.v1";
+export const CHAT_ATTACH_FEATURE = "chat.attach.v1";
 
 /** Explicit static Canvas read allowlist (mobile Canvas, step 1; companion/canvas.ts): answered only while the read
  * handlers carry `canvas`, and device.hello then lists CANVAS_FEATURE. Read only: no pin, request or capture is written. */
@@ -1267,7 +1279,7 @@ export class CompanionDaemonEngine {
 
     const isGate1 = PAIRED_DEVICE_GATE1_ROUTES.has(method);
     const isGate2 = this.actions !== null && PAIRED_DEVICE_GATE2_ROUTES.has(method);
-    const isChat = this.chat !== null && PAIRED_DEVICE_CHAT_ROUTES.has(method);
+    const isChat = this.chat !== null && (PAIRED_DEVICE_CHAT_ROUTES.has(method) || (this.chat.attachments !== undefined && PAIRED_DEVICE_CHAT_ATTACHMENT_ROUTES.has(method)));
     const isCanvas = this.handlers.canvas !== undefined && PAIRED_DEVICE_CANVAS_ROUTES.has(method);
     if (!isGate1 && !isGate2 && !isChat && !isCanvas) {
       this.sendRpcError(peer, frame.streamId, "route_not_allowed", `Method '${method}' is not on the paired-device allowlist`);
@@ -1390,6 +1402,21 @@ export class CompanionDaemonEngine {
         case "chat.send":
           result = await this.chat!.chatSend(principal, params);
           break;
+        case "chat.upload.begin":
+          result = await this.chat!.attachments!.uploadBegin(principal, params);
+          break;
+        case "chat.upload.part":
+          result = await this.chat!.attachments!.uploadPart(principal, params);
+          break;
+        case "chat.upload.finish":
+          result = await this.chat!.attachments!.uploadFinish(principal, params);
+          break;
+        case "chat.upload.cancel":
+          result = await this.chat!.attachments!.uploadCancel(principal, params);
+          break;
+        case "chat.attachment.read":
+          result = await this.chat!.attachments!.attachmentRead(principal, params);
+          break;
         default:
           if (this.handlers.canvas !== undefined && PAIRED_DEVICE_CANVAS_ROUTES.has(method)) {
             result = await this.handlers.canvas.call(principal, method, params);
@@ -1415,6 +1442,7 @@ export class CompanionDaemonEngine {
     const given = (hello as { features?: unknown }).features;
     const features = Array.isArray(given) ? given.filter((one): one is string => typeof one === "string") : [];
     if (this.chat !== null && !features.includes(CHAT_FEATURE)) features.push(CHAT_FEATURE);
+    if (this.chat?.attachments !== undefined && !features.includes(CHAT_ATTACH_FEATURE)) features.push(CHAT_ATTACH_FEATURE);
     if (this.handlers.canvas !== undefined && !features.includes(CANVAS_FEATURE)) features.push(CANVAS_FEATURE);
     // Always listed (possibly empty) so a phone can tell a current Mac from an older one that sends none.
     return { features };

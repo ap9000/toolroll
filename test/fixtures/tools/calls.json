@@ -116,6 +116,7 @@
     "manage_direct_chat": [{ "chat": "dc-1234", "operation": "stop" }, { "chat": "dc-1234", "operation": "set_model", "provider": "codex", "model": "gpt-6-astra", "effort": "high" }, { "chat": "dc-1234", "operation": "rename", "title": "Homepage polish" }],
     "get_usage_limits": [{}],
     "get_recent_updates": [{}, { "repo": "r1", "hours": 12 }, { "since": "2026-11-24T00:00:00Z" }],
+    "get_attachment": [{ "file": "412.1" }, { "file": "412.2", "offset": 32768 }],
     "propose_direct_chat": [
       { "operation": "start", "repo": "r1", "provider": "codex", "model": "gpt-6-astra", "effort": "high", "prompt": "Audit the hero layout on mobile." },
       { "operation": "reply", "chat": "dc-1234", "prompt": "Draft the first real case study now." },

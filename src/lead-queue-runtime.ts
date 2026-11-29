@@ -16,6 +16,7 @@ import { updateAdmissionPaused } from "./desktop-update-gate.js";
 import { TURN_WALL_CLOCK_MS } from "./converse.js";
 import { withActor } from "./actor.js";
 import { cancelFallenPhoneWork, PHONE_ORIGIN_GONE, phoneOriginStands } from "./companion/chat-origin.js";
+import { AttachmentFiles, turnAttachments } from "./companion/attachments.js";
 
 /** The words a task composer's mode adds to a turn (render-chat.ts TASK_COMPOSER_MODES), by mode. */
 export type ComposerModes = Readonly<Record<string, string>>;
@@ -57,11 +58,22 @@ export type PersonalQueueRuntimeOptions = {
   everyMs?: number;
   /** Test seam: the engine's turn (runLeadTurn). */
   runTurn?: typeof runLeadTurn;
+  /** Where messages' attachments are kept (beside the database), or null: none (an in-memory store). */
+  attachmentsRoot?: string | null;
 };
+
+/** What the lead is given for a message sent with attachments and no words. */
+export const ATTACHMENTS_ONLY_MESSAGE = "(No message: see the attached files.)";
 
 export function createPersonalQueueRuntime(options: PersonalQueueRuntimeOptions) {
   const { store } = options, clock = options.clock ?? (() => new Date());
-  const queue = new PersonalQueue(store);
+  let files: AttachmentFiles | null = null;
+  const attachmentFiles = (): AttachmentFiles | null => {
+    if (options.attachmentsRoot == null) return null;
+    try { files ??= new AttachmentFiles(options.attachmentsRoot, line => console.error(line)); } catch { return null; }
+    return files;
+  };
+  const queue = new PersonalQueue(store, attachmentFiles);
   const runner = `personal:${process.pid}:${randomUUID()}`;
   /** A deferred message's admission stamp: it is not tried again until something that refused it changes. */
   const waiting = new Map<number, string>();
@@ -114,10 +126,17 @@ export function createPersonalQueueRuntime(options: PersonalQueueRuntimeOptions)
       let held = false;
       const session = store.getLeadSession(claim.session)!, thread = store.getLeadThread(claim.thread)!;
       const context = leadTurnContext(store, claim.context, options.names);
+      // The message's attachments (a phone's files, or a console message's images that waited with it): its images go to
+      // the model as images; its files' contents as untrusted data, never as the person's words.
+      const attached = turnAttachments(store, attachmentFiles(), claim.message);
+      const message = claim.text.trim() === "" && (attached.images.length > 0 || attached.entries.length > 0) ? ATTACHMENTS_ONLY_MESSAGE : claim.text;
       // A queued turn is the lead's own work, never a person's act (ADR 0006, F2): every model step and tool runs with
       // the machine actor, so the approval doors refuse it (scope.ts machineActing). No workbench look, no instant actions.
       outcome = await withActor({ account: claim.approver, lead: true }, () => (options.runTurn ?? runLeadTurn)({
-        store, who: proof.who, session, thread, config: provider.config, key: provider.key, message: claim.text, requestId: claim.requestId,
+        store, who: proof.who, session, thread, config: provider.config, key: provider.key, message, requestId: claim.requestId,
+        ...(attached.images.length === 0 ? {} : { images: attached.images }), ...(attached.entries.length === 0 ? {} : { attachmentFiles: attached.entries }),
+        ...(attachmentFiles() === null ? {} : { attachments: attachmentFiles()! }),
+        ...(message === claim.text ? {} : { queuedText: claim.text }),
         queuedMessageId: claim.message, queueClaim: { message: claim.message, runner: claim.runner, generation: claim.generation },
         // The live reply display starts only once this message holds the turn: a refused attempt never blanks the display
         // of a turn that is still running in the same conversation.

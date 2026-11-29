@@ -12,14 +12,22 @@ struct ChatMessageRow: View {
     let onRetry: (String) -> Void
     let onEdit: (String) -> Void
     let onRemove: (String) -> Void
+    let loader: ChatAttachmentLoader
+    var onOpenAttachment: (PhoneChatAttachment) -> Void = { _ in }
     @State private var selecting = false
 
     var body: some View {
         Group {
             switch item {
             case .message(let message) where message.role == .operatorRole:
-                OperatorBubble(text: message.text, status: DeliveryWords.of(message.delivery))
-                    .contextMenu { textMenu(message.text) }
+                VStack(alignment: .trailing, spacing: 6) {
+                    if !message.attachments.isEmpty {
+                        ChatAttachmentGroup(attachments: message.attachments, loader: loader, alignment: .trailing, onOpen: onOpenAttachment)
+                            .frame(maxWidth: .infinity, alignment: .trailing)
+                    }
+                    OperatorBubble(text: message.text, status: DeliveryWords.of(message.delivery))
+                        .contextMenu { if !message.text.isEmpty { textMenu(message.text) } }
+                }
             case .message(let message):
                 VStack(alignment: .leading, spacing: 10) {
                     ReplyText(text: message.text)
@@ -27,6 +35,9 @@ struct ChatMessageRow: View {
                         Text("This reply is too long to show here in full.")
                             .font(.footnote)
                             .foregroundStyle(ToolrollTheme.muted)
+                    }
+                    if !message.attachments.isEmpty {
+                        ChatAttachmentGroup(attachments: message.attachments, loader: loader, alignment: .leading, onOpen: onOpenAttachment)
                     }
                     ForEach(message.cards) { card in
                         ChatCardView(card: card, onOpenTask: onOpenTask, onOpenOnMac: onOpenOnMac)
@@ -44,6 +55,11 @@ struct ChatMessageRow: View {
                 .accessibilityLabel("\(leadName) said")
             case .pending(let entry):
                 VStack(alignment: .trailing, spacing: 2) {
+                    if !entry.attachments.isEmpty {
+                        ChatAttachmentGroup(attachments: entry.attachments.map(\.asMessageAttachment), loader: loader, alignment: .trailing, onOpen: onOpenAttachment)
+                            .frame(maxWidth: .infinity, alignment: .trailing)
+                            .padding(.bottom, 4)
+                    }
                     OperatorBubble(text: entry.text, status: DeliveryWords.of(entry.state), failed: entry.isRefused)
                         .contextMenu {
                             textMenu(entry.text)
@@ -149,6 +165,7 @@ private struct OperatorBubble: View {
 
     var body: some View {
         VStack(alignment: .trailing, spacing: 4) {
+            if !text.isEmpty {
             Text(text)
                 .font(.body)
                 .foregroundStyle(ToolrollTheme.ink)
@@ -161,6 +178,7 @@ private struct OperatorBubble: View {
                     }
                 }
                 .fixedSize(horizontal: false, vertical: true)
+            }
             if let status {
                 HStack(spacing: 5) {
                     if status.isProblem {
@@ -177,7 +195,7 @@ private struct OperatorBubble: View {
         .frame(maxWidth: .infinity, alignment: .trailing)
         .padding(.leading, 48)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("You said: \(text)")
+        .accessibilityLabel(text.isEmpty ? "You sent attachments" : "You said: \(text)")
         .accessibilityValue(status?.spoken ?? "")
     }
 }

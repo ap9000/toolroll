@@ -994,8 +994,11 @@ export function createChatHandlers(
       const queueContext: LeadQueueContext | null = focusTask !== null
         ? { task: focusTask.id, ...(viewedRun === null ? {} : { result: viewedRun.id }), ...(modeValue === null ? {} : { mode: modeValue }) }
         : chatProject !== null ? { project: chatProject } : null;
+      // The images sent with it wait with it (kept beside the database as the message's attachments; the queue gives them
+      // to its turn), exactly as they go with a message that runs now.
+      const userImages = parseLeadImagesField(body.get("images"));
       const queueIt = () => runtime.personalQueue.queue.sendOrQueue({ approver: who.name, approverGeneration: principal.generation, session: leadSession.id,
-        ceilingDigest: principal.ceilingDigest, thread: opened.thread.id, text: message, requestId, context: queueContext }, clock());
+        ceilingDigest: principal.ceilingDigest, thread: opened.thread.id, text: message, requestId, context: queueContext, ...(userImages.length > 0 ? { images: userImages } : {}) }, clock());
       // A message the engine would refuse for a secret never waits (nothing stored): it goes straight to the engine,
       // which refuses it before any row exists, exactly as when the lead is free.
       if (scanForSecrets(message).length === 0 && store.leadRequestReceipt(leadSession.id, requestId) === null) {
@@ -1021,7 +1024,6 @@ export function createChatHandlers(
       // Detached work never carries this request's browser session (Passwordless reads it): it runs with no session facts.
       const canActLocally = viewAllowed(request, who);
       const wantsInstantLocal = canActLocally && body.get("instant") === "1";
-      const userImages = parseLeadImagesField(body.get("images"));
       void freshFacts.run(null, () => runLeadTurn({ store, who: principal, session: leadSession, thread: opened.thread, config: enabled.config, key: enabled.key, message,
         ...(userImages.length > 0 ? { images: userImages } : {}),
         onAdmitted: () => { onProgress = beginLiveTurn(opened.thread.id, liveShape); finishAdmission({ queued: false }); }, onProgress: event => onProgress?.(event), channel: "console", requestId,

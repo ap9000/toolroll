@@ -203,6 +203,7 @@ import { createCompanionReads } from './companion/reads.js';
 import { withCompanionCanvas } from './companion/canvas.js';
 import { createCompanionActions } from './companion/actions.js';
 import { createCompanionChat } from './companion/chat.js';
+import { chatAttachmentsRootFor } from './companion/attachments.js';
 import { createPeopleHandlers } from './server/people-tokens.js';
 import type { RouteDeclaration } from './server/route-table.js';
 import type { ServerRuntime } from './server/runtime.js';
@@ -660,8 +661,11 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   // reached only once the server is listening).
   const asActor = <T>(account: string, work: () => T): T => requestContext.run({ csrf: "", returnTo: "/", actor: account }, work);
   const admittedReposFor = (account: string): string[] => asActor(account, () => managedRepos());
+  // Lead chat attachments (ADR 0006, Slice 2) live beside the database: a phone's files and the console's images that
+  // waited in the queue (the queue runtime gives each turn its own).
+  const chatAttachmentsRoot = chatAttachmentsRootFor(store);
   const personalQueue = createPersonalQueueRuntime({
-    store, evidenceRoot, clock, provider: teamChatProvider, admittedReposFor,
+    store, evidenceRoot, clock, provider: teamChatProvider, admittedReposFor, attachmentsRoot: chatAttachmentsRoot,
     contextStands: (account, context) => asActor(account, () => {
       const admitted = managedRepos();
       if (context.project !== undefined && !admitted.includes(context.project)) return false;
@@ -2619,7 +2623,9 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   // Lead chat from the iPhone (ADR 0006): sends wait in the person's queue and run as the lead's own work; a watch
   // follows the console's own live reply in its thread.
   const companionChat = createCompanionChat({ runtime: handlerRuntime, queue: personalQueue, liveTurns,
-    subscribeBus: listener => liveBus.subscribe(() => listener()), demoLead: demoLeadHere });
+    subscribeBus: listener => liveBus.subscribe(() => listener()), demoLead: demoLeadHere,
+    // Attachments (Slice 2) are kept beside the database; result images are re-verified from the evidence folder.
+    attachmentsRoot: chatAttachmentsRoot, ...(evidenceRoot === undefined ? {} : { evidenceRoot }) });
   const phoneAccess = createPhoneAccess({
     store,
     reads: companionReads,

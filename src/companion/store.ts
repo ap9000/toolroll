@@ -301,6 +301,8 @@ const COMPANION_RESTORE_TABLES = [
   "device_idempotency",
   // ADR 0006: phone message provenance and receipts. restore-retirement.ts ends the phone work they name first.
   "companion_chat_origin",
+  // ADR 0006, Slice 2: unfinished iPhone uploads (restore-retirement.ts retires their unsent attachments first).
+  "companion_upload",
 ] as const;
 
 export function retireCompanionOnRestore(db: CompanionDb): number {

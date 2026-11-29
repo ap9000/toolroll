@@ -243,6 +243,8 @@ export const LEAD_TOOL_INPUTS = {
     since: text("recapSince").optional(),
     hours: z.int().min(1).max(168).optional(),
   }),
+  // A file the operator attached to a message in this conversation, by the handle DATA names it with (`<message>.<n>`).
+  get_attachment: z.strictObject({ file: z.string().regex(/^[0-9]{1,15}\.[0-9]{1,2}$/), offset: z.int().min(0).max(100_000_000).optional() }),
   propose_direct_chat: z.strictObject({
     operation: z.enum(["start", "reply", "promote", "ship"]),
     repo: repoId.optional(),
@@ -405,6 +407,7 @@ export const LEAD_TOOL_OUTPUTS = {
   manage_direct_chat: z.looseObject({ chat: str, operation: str, said: str }),
   get_usage_limits: z.looseObject({ summary: nullable(str), windows: list, budgets: list }),
   get_recent_updates: z.looseObject({ since: str, headline: str, tasksReady: list, tasksCompleted: list, tasksFailed: list, directChatsUpdated: list, openDecisions: list }),
+  get_attachment: z.looseObject({ file: str, name: str, type: str, offset: int, total: int, text: str, nextOffset: nullable(int), notice: str }),
   propose_direct_chat: cardDrafted,
   propose_report_followups: z.looseObject({ task: str, reportTitle: str, drafted: rows({ index: int, proposal: int, title: str }), awaiting: str }),
 } as const satisfies Record<LeadToolName, z.ZodType>;
