@@ -96,7 +96,7 @@ func reviewLayout() {
     #expect(!more.contains { if case .fold = $0 { return true } else { return false } })
 
     // Until every part is in, nothing is placed below the last change; a deleted file has no gaps.
-    #expect(DiffReviewLayout.rows(body: file, complete: false).compactMap { if case .gap(let gap) = $0 { return gap.id } else { return nil } } == ["gap:0", "gap:1"])
+    #expect(DiffReviewLayout.rows(body: file, complete: false).compactMap { if case .gap(let gap) = $0 { return gap.id } else { return nil } } == ["gap:0:1", "gap:1:23"])
     let deleted = body(hunks: [DiffHunk(header: "@@ -1,2 +0,0 @@", lines: [line(.deletion, "x", old: 1, new: nil)])], meta: ["+++ /dev/null"])
     #expect(!DiffReviewLayout.rows(body: deleted, complete: true).contains { if case .gap = $0 { return true } else { return false } })
 }
@@ -139,4 +139,26 @@ func phoneCopy() {
     #expect(DiffPhoneCopy.problem("The rest of this file can't be read here. Press w to see it in the browser.")
         == "The rest of this file can't be read here. Open it on your Mac to see the rest.")
     #expect(DiffPhoneCopy.problem("This file was removed by the change.") == "This file was removed by the change.")
+}
+
+@Test("A context read decodes as the Mac's phone handler writes it (test/fixtures/companion-work-context.json)")
+func contextFixtureDecodes() throws {
+    let read = try JSONDecoder().decode(ResultDiffContext.self, from: repoFixture("companion-work-context.json"))
+    #expect(read.lines.map(\.line) == [4, 5, 6])
+    #expect(read.lines[1].text == "export function tax(items) {")
+    #expect(read.lineCount == 7 && read.problem == nil)
+}
+
+@Test("Lines read for a gap that came back cut short leave the rest of the gap to show, on both sides")
+func partialContextKeepsGaps() {
+    let hunk = DiffHunk(header: "@@ -30,1 +30,1 @@", lines: [line(.deletion, "a", old: 30, new: nil), line(.addition, "b", old: nil, new: 30)])
+    let file = body(hunks: [hunk], lineCount: 60)
+    // The read nearest the change asked for 1...29 and got 1...12 back (the Mac cut it to fit a frame).
+    let known = Dictionary(uniqueKeysWithValues: (1...12).map { ($0, "line \($0)") })
+    let rows = DiffReviewLayout.rows(body: file, complete: true, known: known)
+    let gaps = rows.compactMap { if case .gap(let gap) = $0 { return gap } else { return nil } }
+    #expect(gaps.first?.newRange == 13...29)
+    #expect(gaps.first.map { $0.from + $0.count - 1 } == 29)
+    let drawn = rows.compactMap { if case .line(let one) = $0, one.id.hasPrefix("k:") { return one.newLine } else { return nil } }
+    #expect(drawn == Array(1...12))
 }

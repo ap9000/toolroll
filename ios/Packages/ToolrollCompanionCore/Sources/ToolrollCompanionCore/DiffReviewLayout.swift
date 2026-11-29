@@ -101,25 +101,26 @@ public enum DiffReviewLayout {
         let gapsAllowed = !body.meta.contains(where: { $0 == "+++ /dev/null" || $0.hasPrefix("deleted file mode") })
 
         func knownLines(_ range: ClosedRange<Int>, delta: Int, gapId: String, at fetchEnd: Bool) {
-            // Lines already read in this stretch, and the rest as one gap on the side nearest the change.
-            let have = range.filter { known[$0] != nil }
-            if have.isEmpty {
-                rows.append(.gap(gapOf(gapId, range, delta: delta, nearEnd: fetchEnd)))
-                return
+            // Lines already read in this stretch, drawn in place; every stretch still unread between them is its own gap,
+            // read from the side nearest what is shown (a read can come back cut short, so unread lines can sit anywhere).
+            let have = known.keys.filter { range.contains($0) }.sorted()
+            var next = range.lowerBound
+            func unread(_ upper: Int) {
+                guard upper >= next else { return }
+                let stretch = next...upper
+                // From its end unless it is the bottom of the stretch below the last change (nothing shown under it).
+                let nearEnd = !(upper == range.upperBound && !fetchEnd)
+                rows.append(.gap(gapOf("\(gapId):\(stretch.lowerBound)", stretch, delta: delta, nearEnd: nearEnd)))
             }
-            let lowKnown = have.first!, highKnown = have.last!
-            if fetchEnd, lowKnown > range.lowerBound {
-                rows.append(.gap(gapOf(gapId, range.lowerBound...(lowKnown - 1), delta: delta, nearEnd: true)))
-            }
-            for n in lowKnown...highKnown {
-                guard let text = known[n] else { continue }
+            for n in have {
+                unread(n - 1)
+                let text = known[n]!
                 let tokens = newSide.tokens(text)
                 rows.append(.line(DiffRowLine(id: "k:\(n)", kind: .context, text: text, oldLine: n + delta, newLine: n, words: [], tokens: tokens,
                                               key: DiffLineKey(path: path, side: "new", line: n))))
+                next = n + 1
             }
-            if !fetchEnd, highKnown < range.upperBound {
-                rows.append(.gap(gapOf(gapId, (highKnown + 1)...range.upperBound, delta: delta, nearEnd: false)))
-            }
+            unread(range.upperBound)
         }
 
         for (index, hunk) in body.hunks.enumerated() {

@@ -21,7 +21,7 @@ import { isProtectedWork, protectedChanges } from "../approval-policy.js";
 import { resultDiffContextOf, resultDiffFileOf, resultDiffOf, resultRunsOf, stepCardsOf } from "../engine-reads.js";
 import { DIFF_CONTEXT_MAX } from "../contracts/engine-api.js";
 import { revisionSourceOf } from "../result-review.js";
-import { phoneDiffPart } from "./diff-parts.js";
+import { boundedContext, phoneDiffPart } from "./diff-parts.js";
 import { readMainWindow } from "../live-main-read.js";
 import { runLiveCommands, type Store, type TaskFamily } from "../store.js";
 import type { HandlerContext } from "../server/handler-context.js";
@@ -244,7 +244,7 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
         if (context === null) throw new CompanionReadError("not_found", "No such file.");
         // The terminal's key hint ("Press w…") never reaches the phone: the phone says where to look instead.
         const problem = context.problem === null ? null : context.problem.replace(/\s*Press w to see it in the browser\.$/, " Open it on your Mac to see the rest.");
-        return checkEngineResponse("resultDiffContext", { ...context, problem });
+        return boundedContext(checkEngineResponse("resultDiffContext", { ...context, problem }));
       }
       const one = resultDiffFileOf(store, runtime.evidenceRoot, family.root.id, run!, fileRaw as number);
       familyInView(params);

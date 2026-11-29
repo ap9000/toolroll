@@ -68,3 +68,25 @@ export function phoneDiffPart(read: ResultDiffFile, part: number | null): PhoneD
     part: index, parts: parts.length, continues: chosen.continues,
   };
 }
+
+/** The most a context read answers with on the phone (JSON bytes, envelope aside), well inside the unary limit. */
+export const CONTEXT_PART_BYTES = 512 * 1024;
+
+type ContextRead = { lines: Array<{ newLine: number; text: string }> } & Record<string, unknown>;
+
+/**
+ * A context read cut to whole lines that fit (the console's own read caps characters, the phone's frame caps bytes, and a
+ * line of control characters is six bytes a character as JSON): lines from the first asked, in order, as many as fit.
+ * The phone sees fewer lines than it asked for and shows the rest as still hidden; `lineCount` still says the length.
+ */
+export function boundedContext<T extends ContextRead>(read: T, budget = CONTEXT_PART_BYTES): T {
+  let used = Buffer.byteLength(JSON.stringify({ ...read, lines: [] }), "utf8");
+  const kept: T["lines"] = [];
+  for (const line of read.lines) {
+    const cost = Buffer.byteLength(JSON.stringify(line), "utf8") + 1;
+    if (used + cost > budget) break;
+    kept.push(line);
+    used += cost;
+  }
+  return kept.length === read.lines.length ? read : { ...read, lines: kept };
+}

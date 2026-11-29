@@ -194,8 +194,14 @@ public struct ResultDiffFilePart: Codable, Equatable, Sendable {
 /// Lines a hunk hides (`task.diff {file, from, count}`), read by the Mac at the result's own commit.
 public struct ResultDiffContext: Codable, Equatable, Sendable {
     public struct Line: Codable, Equatable, Sendable {
+        /// The line's number in the file as the result left it (the Mac's `newLine`).
         public let line: Int
         public let text: String
+
+        enum CodingKeys: String, CodingKey {
+            case line = "newLine"
+            case text
+        }
     }
 
     public let version: Int
