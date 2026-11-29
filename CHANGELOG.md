@@ -20,7 +20,6 @@ Talk to the lead from your iPhone, see your Canvas there, pair and turn on appro
 - **Faster console**: the app's script and styles are cached and compressed, so a repeat visit downloads almost nothing (Home about 2.0 s → 0.9 s, Settings 1.8 s → 0.6 s on a phone), and pages no longer re-download the whole work list just to update the Needs you count.
 - **Lighter backups**: the continuous backup copies only when something changed (a quick check on each copy, a full check at least daily) instead of copying and fully checking the whole database every 5 minutes. Settings → Backups says which check each copy passed.
 - **Old progress notifications are cleared**: progress pings for finished tasks and undeliverable old receipts are removed after 30 days, so the database stops growing from them.
-- **Faster database reads**: a larger read cache, in-memory temporary storage, reused prepared queries and two new indexes.
 - **Version drift is shown**: when the background service runs a different build from `toolroll`, the update preview, `toolroll status` and the console (Settings → Updates, General → Version) say which is newer and to run `toolroll update --yes`.
 
 ### Fixed
