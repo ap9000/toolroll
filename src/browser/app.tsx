@@ -39,6 +39,7 @@ import { SearchMenu } from "./search.js";
 import "./workspace.css";
 import { keyed, markAgentSeen } from "./mutation-key.js";
 import { documentLeaving, installNavigation, loadDocument, pageHeld, whenStayed } from "./navigate.js";
+import { lazyPartsReady } from "./lazy-views.js";
 
 export { GuardedHtml, regionIsEditing };
 export { REPLACED_THREAD_DIVIDER, replyTook } from "./lead-chat.js";
@@ -831,6 +832,7 @@ export function WorkspaceApp({ initial }: { initial: BrowserWorkspace }) {
   useEffect(() => installNavigation({
     current: () => shown.current,
     accept: (next, href, replace, how) => acceptWorkspace(next, how, href, replace),
+    ready: lazyPartsReady,
     show: (next, ahead) => flushSync(() => {
       closeAll();
       adopt(next, ahead);
@@ -972,7 +974,9 @@ if (mount && data) {
     if (!isWorkspace(initial)) throw new Error("Workspace data is incomplete");
     // A sensitive page holds no live connection, from its first render (the rooms its parts ask for stay closed).
     setLiveQuiet(initial.sensitive);
-    createRoot(mount).render(<WorkspaceApp initial={initial} />);
+    // A split view this page shows (lazy-views.tsx) is drawn in the first render: its chunks were preloaded with the page.
+    const workspace = initial;
+    void lazyPartsReady(workspace).then(() => createRoot(mount).render(<WorkspaceApp initial={workspace} />));
   } catch {
     // The server-rendered fallback remains usable if mounting cannot start.
     mount.setAttribute("data-workspace-unavailable", "true");

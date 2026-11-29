@@ -5,7 +5,7 @@ import { createServer, request as httpRequest, type IncomingHttpHeaders, type Se
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { brotliCompressSync, brotliDecompressSync, gunzipSync, gzipSync } from "node:zlib";
-import { browserAssetPath, browserAssetsAvailable, browserWorkspaceDocument, retainBrowserAssets, RETAINED_BUILDS, serveBrowserAsset, type RetainedBrowserAssets } from "./browser-shell.js";
+import { browserAssetPath, browserAssetsAvailable, browserPreloadPaths, browserWorkspaceDocument, retainBrowserAssets, RETAINED_BUILDS, serveBrowserAsset, type RetainedBrowserAssets } from "./browser-shell.js";
 import type { BrowserWorkspace } from "./browser-workspace.js";
 import { html, htmlString } from "./html.js";
 
@@ -121,6 +121,35 @@ describe("the browser bundles", () => {
     const head = await get(base, sheet, { "accept-encoding": "br" }, "HEAD");
     expect([head.status, head.headers["content-encoding"], head.headers["content-type"], head.body.length]).toEqual([200, "br", "text/css; charset=utf-8", 0]);
     expect(Number(head.headers["content-length"])).toBe((await get(base, sheet, { "accept-encoding": "br" })).body.length);
+  });
+
+  test("the split workspace: a page preloads the chunks it needs, under its own nonce, and each is served only under the name its bytes prove", async () => {
+    const atOnce = browserPreloadPaths([]);
+    expect(atOnce.length).toBeGreaterThan(0);
+    const flow = browserPreloadPaths(["flow"]).filter(path => !atOnce.includes(path));
+    expect(flow.some(path => /^\/assets\/chunk-flow-view\.[0-9a-f]{64}\.js$/.test(path))).toBe(true);
+    const doc = (workspace: object) => htmlString(browserWorkspaceDocument(html`<html><head></head><body><main>x</main></body></html>`, workspace as unknown as BrowserWorkspace, "n0nce", ""));
+    const flowPage = doc({ sensitive: false, view: { kind: "flow" } });
+    for (const path of [...atOnce, ...flow]) expect(flowPage).toContain(`<link rel="modulepreload" href="${path}" nonce="n0nce">`);
+    // A password page takes only what its bundle imports at once.
+    const sensitive = doc({ sensitive: true, view: { kind: "flow" } });
+    for (const path of flow) expect(sensitive).not.toContain(path);
+    for (const path of atOnce) expect(sensitive).toContain(path);
+    // Every chunk the bundle (or a chunk) imports is one this server serves, by the digest of its bytes, kept for good.
+    const seen = new Set<string>(), queue = [browserAssetPath("workspace.js")];
+    while (queue.length > 0) {
+      const path = queue.shift()!;
+      const answer = await get(base, path, { "accept-encoding": "br" });
+      expect([answer.status, answer.headers["cache-control"]], path).toEqual([200, "public, max-age=31536000, immutable"]);
+      const text = brotliDecompressSync(answer.body).toString("utf8");
+      if (path.includes("/chunk-")) expect(path, "named by its digest").toBe(`/assets/${/chunk-[a-z0-9-]+/.exec(path)![0]}.${sha(text)}.js`);
+      for (const [, file] of text.matchAll(/["']\.\/(chunk-[a-z0-9-]+\.[0-9a-f]{64}\.js)["']/g)) if (!seen.has(file!)) { seen.add(file!); queue.push(`/assets/${file}`); }
+    }
+    expect([...seen].some(file => file.startsWith("chunk-flow-view."))).toBe(true);
+    // A chunk name this build doesn't list is not served; a name not shaped like one is not this function's.
+    expect((await get(base, `/assets/chunk-flow-view.${"0".repeat(64)}.js`)).status).toBe(404);
+    for (const path of [`/assets/chunk-flow-view.${"A".repeat(64)}.js`, "/assets/chunk-flow-view.js", `/assets/chunk-../x.${"0".repeat(64)}.js`])
+      expect((await get(base, path)).status, path).toBe(418);
   });
 
   test("only a build manifest's own files are served; the fixed names stay uncached", async () => {
