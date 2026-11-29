@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openStore, type Store } from './store.js';
 import { addApprover } from './scope.js';
-import { prepareWorkspaceRevision, statementEffect, type WorkspaceRevision } from './workspace-revision.js';
+import { prepareWorkspaceRevision, statementEffect, witnessLocator, type WorkspaceRevision } from './workspace-revision.js';
 
 const NOW = new Date('2026-09-21T12:00:00.000Z');
 const at = (ms: number): string => new Date(NOW.getTime() + ms).toISOString();
@@ -154,3 +154,55 @@ test('provider observation renewals and watch tick/lease renewal are quiet but c
   expect(revision.current()).not.toBe(watch);
 });
 
+
+test('a running build\'s process witnesses are quiet except its custody transitions; a finished build\'s always count', () => {
+  const ref = task();
+  const runOf = (lease: string) => Number(store.raw().prepare("INSERT INTO run(task_ref,lease_id,runner,started_at,branch,worktree) VALUES (?,?,'worker',?,'toolroll/task','/wt')").run(ref, lease, at(0)).lastInsertRowid);
+  // The first witness on this computer also records its host names once (a write of its own): done before measuring.
+  store.recordRunProcess(runOf('warm'), 50, NOW);
+  const live = runOf('live');
+  const moved = (body: () => void): number => { const before = Number(revision.current().slice(3)); body(); return Number(revision.current().slice(3)) - before; };
+  // The first witness (and the first unsettled one) moves it once.
+  const first = moved(() => store.recordRunProcess(live, 101, NOW));
+  expect(first).toBe(1);
+  // More processes while one is still unsettled, a reserved witness, its pid, a container and other exits: quiet.
+  expect(moved(() => {
+    for (let pid = 102; pid < 140; pid++) store.recordRunProcess(live, pid, NOW);
+    const reserved = store.reserveRunProcess(live, NOW);
+    store.recordRunProcess(live, 999, NOW, true, reserved);
+    store.raw().prepare('UPDATE run_process SET exited_at = ? WHERE id = ? AND pid IS NULL').run(at(1), reserved);
+    for (let pid = 102; pid < 140; pid++) store.raw().prepare('UPDATE run_process SET exited_at = ? WHERE run = ? AND pid = ? AND exited_at IS NULL').run(at(1), live, pid);
+    store.transact(() => store.recordRunProcess(live, 200, NOW));
+  })).toBe(0);
+  // The last unsettled witness settling moves it once; a new one after none moves it once more.
+  expect(moved(() => store.raw().prepare('UPDATE run_process SET exited_at = ? WHERE run = ? AND exited_at IS NULL').run(at(2), live))).toBe(1);
+  expect(moved(() => store.recordRunProcess(live, 300, NOW))).toBe(1);
+  // A shape it can't place (a script, a named parameter, an OR) counts as before.
+  expect(moved(() => store.raw().prepare('UPDATE run_process SET observed_at = $at WHERE run = $run').run({ $at: at(3), $run: live }))).toBe(1);
+  expect(moved(() => store.raw().prepare('UPDATE run_process SET observed_at = ? WHERE run = ? OR pid = 1').run(at(4), live))).toBe(1);
+  expect(moved(() => store.raw().exec(`UPDATE run_process SET observed_at = '${at(5)}' WHERE run = ${live}`))).toBe(1);
+  // Once the build finished, every witness write counts (closeout, orphans and stop proofs read them one by one).
+  store.raw().prepare("UPDATE run SET outcome = 'built', finished_at = ? WHERE id = ?").run(at(6), live);
+  expect(moved(() => store.recordRunProcess(live, 400, NOW))).toBe(1);
+  expect(moved(() => store.raw().prepare('UPDATE run_process SET exited_at = ? WHERE run = ? AND pid = ?').run(at(7), live, 400))).toBe(1);
+  // Another process's quiet witness write is quiet here too (it reads the same revision row).
+  const other = openStore(file);
+  try {
+    const running = runOf('other');
+    expect(moved(() => other.recordRunProcess(running, 500, NOW))).toBe(1);
+    expect(moved(() => { other.recordRunProcess(running, 501, NOW); other.recordRunProcess(running, 502, NOW); })).toBe(0);
+  } finally { other.close(); }
+});
+
+test('the witness locator reads only one run, by a positional parameter ANDed at the top', () => {
+  expect(witnessLocator('INSERT INTO run_process (run,pid,host) VALUES (?,?,?)')).toEqual({ kind: 'run', index: 0 });
+  expect(witnessLocator('INSERT INTO run_process (host,process_group,run) VALUES (?,0,?)')).toEqual({ kind: 'run', index: 1 });
+  expect(witnessLocator('UPDATE run_process SET exited_at = ? WHERE run = ? AND exited_at IS NULL')).toEqual({ kind: 'run', index: 1 });
+  expect(witnessLocator('UPDATE run_process SET exited_at = ?\n  WHERE id = ? AND run = ? AND pid IS ?')).toEqual({ kind: 'run', index: 2 });
+  expect(witnessLocator('UPDATE run_process SET exited_at = ? WHERE id = ? AND pid IS NULL AND ((containment IS NULL AND container IS NULL) OR container_empty_at IS NOT NULL)')).toEqual({ kind: 'id', index: 1 });
+  expect(witnessLocator('DELETE FROM run_process WHERE run = ? AND exited_at IS NOT NULL')).toEqual({ kind: 'run', index: 0 });
+  for (const unplaced of ['UPDATE run_process SET run = ? WHERE id = ?', 'UPDATE run_process SET exited_at = ? WHERE run = ? OR id = ?',
+    'UPDATE run_process SET exited_at = ? WHERE run IN (SELECT id FROM run)', 'INSERT INTO run_process (run,host) SELECT id,host FROM run',
+    'UPDATE run_process SET exited_at = ?1 WHERE run = ?2', 'INSERT OR REPLACE INTO run_process (run) VALUES (?)', 'UPDATE run_process SET exited_at = 1'])
+    expect(witnessLocator(unplaced), unplaced).toBeNull();
+});
