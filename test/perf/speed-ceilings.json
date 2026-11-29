@@ -9,63 +9,63 @@
   ],
   "resources": {
     "Work": {
-      "criticalBytes": 343454,
+      "criticalBytes": 343862,
       "criticalRequests": 15
     },
     "Work (board)": {
-      "criticalBytes": 344757,
+      "criticalBytes": 345168,
       "criticalRequests": 15
     },
     "Task page": {
-      "criticalBytes": 359549,
+      "criticalBytes": 359955,
       "criticalRequests": 17
     },
     "Result tab": {
-      "criticalBytes": 427368,
+      "criticalBytes": 379805,
       "criticalRequests": 17
     },
     "Chat": {
-      "criticalBytes": 302949,
+      "criticalBytes": 303974,
       "criticalRequests": 10
     },
     "Agents": {
-      "criticalBytes": 341738,
+      "criticalBytes": 342147,
       "criticalRequests": 15
     },
     "Agents Live": {
-      "criticalBytes": 349537,
+      "criticalBytes": 359062,
       "criticalRequests": 17
     },
     "Settings": {
-      "criticalBytes": 293277,
+      "criticalBytes": 293678,
       "criticalRequests": 10
     },
     "Settings: models": {
-      "criticalBytes": 355782,
+      "criticalBytes": 356194,
       "criticalRequests": 10
     },
     "Settings: general": {
-      "criticalBytes": 295926,
+      "criticalBytes": 296312,
       "criticalRequests": 10
     },
     "Settings: sessions": {
-      "criticalBytes": 330704,
+      "criticalBytes": 331116,
       "criticalRequests": 10
     },
     "Spend": {
-      "criticalBytes": 294658,
+      "criticalBytes": 295050,
       "criticalRequests": 10
     },
     "Flows": {
-      "criticalBytes": 294734,
+      "criticalBytes": 295141,
       "criticalRequests": 10
     },
     "Projects": {
-      "criticalBytes": 333669,
+      "criticalBytes": 334056,
       "criticalRequests": 14
     },
     "Search": {
-      "criticalBytes": 339643,
+      "criticalBytes": 340045,
       "criticalRequests": 15
     }
   },
@@ -78,9 +78,10 @@
     "noiseAllowance": 0.15,
     "pages": {
       "Result tab": {
-        "phoneLoadMs": 800,
+        "phoneLoadMs": 650,
+        "firstVisitMs": 900,
         "serverMs": 150,
-        "why": "The result tab draws every changed file's diff at once (2.1 MB of HTML at owner size; 75 KB compressed). Measured 720 ms phone, 116 ms server (2026-11-29). The fix is the lighter result tab (load a file's diff when it is opened, perf plan S5); lower this when it lands."
+        "why": "Lighter since 2026-11-29: only the first changed file's lines come with the page, the others are read when opened (perf plan S5); measured 564 ms repeat, 807 ms first visit. Still over the bar: about 100 ms of server time, mostly SQL (some 1,800 statements: perf plan Q3/S1), and the result view's own render. Lower these when that lands."
       }
     }
   },

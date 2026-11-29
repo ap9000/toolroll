@@ -42,6 +42,7 @@ import "./lead-chat.css";
 import { keyed, markAgentSeen } from "./mutation-key.js";
 import { documentLeaving, installNavigation, loadDocument, pageHeld, whenStayed } from "./navigate.js";
 import { lazyPartsReady, TeamChat, Toaster } from "./lazy-views.js";
+import { installLazyDiffs } from "./lazy-diff.js";
 import { FirstRun } from "./first-run.js";
 
 export { GuardedHtml, regionIsEditing };
@@ -968,6 +969,8 @@ window.addEventListener("pagereveal", settleFade);
 // The revamp kit's behaviour (composer, keyboard, overlays, switches) for kit markup from React views and from
 // the server pages the workspace places (src/design/KIT.md).
 installKitBehavior();
+// A result's other changed files are read when opened (lazy-diff.ts).
+installLazyDiffs();
 
 const mount = document.getElementById("standing-orders-workspace");
 const data = document.getElementById("standing-orders-workspace-data");

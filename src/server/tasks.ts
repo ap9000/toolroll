@@ -117,7 +117,7 @@ import { taskLinkOf } from "../task-link.js";
 import { putAwayPage,boardBody,boardWorkers,QUEUE_FRONT,queueBody,queueScript,TASK_STATES,workPage,type PeekAdmission } from "./render-pages.js";
 import { runEfficiencyOf } from "../run-efficiency.js";
 import { timingFor } from "../latency-timeline.js";
-import { ACCEPT_ANYWAY_NEEDS_REASON,editorFileHref,proofBundleView,rankReviewQueue,RESULT_REFUSALS,REVIEW_QUEUE_CAP,reviewCockpitDetailParts,reviewCockpitPage,reviewPriorityOf,runFactsFragment,runOutcomeBadge,withRefusal,type CompletedWorkRow,type RankedReviewRow,type ReviewCockpitView } from "./render-results.js";
+import { ACCEPT_ANYWAY_NEEDS_REASON,diffFileAnchor,diffFileBodyHtml,editorFileHref,parseReviewDiff,proofBundleView,rankReviewQueue,RESULT_REFUSALS,REVIEW_QUEUE_CAP,reviewCockpitDetailParts,reviewCockpitPage,reviewPriorityOf,runFactsFragment,runOutcomeBadge,withRefusal,type CompletedWorkRow,type RankedReviewRow,type ReviewCockpitView } from "./render-results.js";
 import { approvalSummaryFor } from "../approval-summary.js";
 import { approvalFormDigest,approveRefusalWords,checkProgressHtml,consentDoorOf,nonceHashOf,PermissionsWouldChange,requirementsFromEditor,resumeDigestOf,taskOf } from "./render-tasks.js";
 import { type Who } from "./session.js";
@@ -578,6 +578,20 @@ export function createTasksHandlers(runtime: ServerRuntime) {
     if (url.searchParams.get("fragment") === "check") {
       response.setHeader("cache-control", "no-store");
       return respond(response, 200, "text/html; charset=utf-8", checkProgressHtml(store.checkProgress(found.id)));
+    }
+    if (url.searchParams.get("fragment") === "diff-file") {
+      // One changed file's lines, read when the person opens it on the result (render-results.ts reviewDiffHtml `lazy`):
+      // from this run's own sealed patch (verified as the result reads it), the same rows the result draws, and the
+      // same pins (a browser session, a diff that verifies). The path picks a file of that patch, never anything else.
+      response.setHeader("cache-control", "no-store");
+      const path = url.searchParams.get("path") ?? "";
+      const patch = terminalDiffView(store.artifactsFor(found.id), evidenceRoot)?.patch ?? null;
+      const patchOk = patch !== null && !("problem" in patch);
+      const file = patchOk ? parseReviewDiff(patch.text).files.find(one => one.path === path && one.hunks.length > 0) : undefined;
+      if (file === undefined) return respond(response, 404, "text/plain; charset=utf-8", "no such file in this result");
+      const facts = requestContext.getStore();
+      return respond(response, 200, "text/html; charset=utf-8", diffFileBodyHtml(file, who.via === "cookie" && patchOk && patch.text.trim() !== "", diffFileAnchor(file.path)),
+        facts === undefined ? undefined : { accept: facts.acceptEncoding, csrf: facts.csrf });
     }
     if (url.searchParams.get("fragment") === "facts") {
       // The facts region alone — same auth and ceiling as the page; a
