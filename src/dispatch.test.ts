@@ -7,6 +7,7 @@ import {
   taskReadinessBlocker,
   withDispatchDiagnoses,
   retryWhenWords,
+  watchStalledProjects,
 } from "./dispatch.js";
 import { register } from "./runner.js";
 import { addApprover, approve } from "./scope.js";
@@ -226,6 +227,22 @@ describe("Never Stuck dispatch diagnosis", () => {
     store.acquireWatchLease("worker", REPO, "inc-b", 60_000, at(62_000));
     expect(diagnoseTaskDispatch(store, "t-stalled", at(63_000))).toMatchObject({ code: "ready" });
     expect(workIndexTask(store, "t-stalled", at(63_000), { principal: "operator", repos: null, includeUnplaced: true })?.status.detail).not.toMatch(/restarting/);
+  });
+
+  test("the queue against the builders' live watch leases: a stalled project is listed with its ready tasks, nothing else (doctor)", () => {
+    file(store, "t-a");
+    file(store, "t-b");
+    enroll(store);
+    const at = (ms: number) => new Date(T0.getTime() + ms);
+    // A builder that never watched (cron): nothing stalled.
+    expect(watchStalledProjects(store, T0)).toEqual([]);
+    store.acquireWatchLease("worker", REPO, "inc-a", 60_000, T0);
+    expect(watchStalledProjects(store, at(10_000))).toEqual([]);
+    // Lapsed while the builder still checks in: both queued tasks wait on it.
+    store.touchRunner("worker", at(61_000));
+    expect(watchStalledProjects(store, at(61_000))).toEqual([{ repo: REPO, ready: 2 }]);
+    // The builder itself stopped checking in: that is "disconnected", not a stalled loop.
+    expect(watchStalledProjects(store, at(61_000 + 120_000))).toEqual([]);
   });
 
   test("a cancelled dependency is a repair, never a calm wait or a claim", () => {

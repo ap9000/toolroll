@@ -641,3 +641,25 @@ function plannerIncident(store: Store, ownerId: string | undefined): "stalled" |
   if (row === undefined || row["role"] !== "planner" || !PLANNER_INCIDENT_KINDS.has(String(row["kind"]))) return null;
   return row["kind"] === "plan-attempts-exhausted" ? "stalled" : "invalid";
 }
+
+/**
+ * Self-healing, for `toolroll doctor` and anything else that compares the queue with the builders: each project whose
+ * builders check in while none holds a live watch lease there (watchingProject), with how many queued tasks there now
+ * wait on it (their diagnosis is watch-stalled). A project whose builder never watched it (a cron builder) is never
+ * listed. Read-only; at most `limit` queued tasks are diagnosed.
+ */
+export function watchStalledProjects(store: Store, now: Date, limit = 500): { repo: string; ready: number }[] {
+  const ready = new Map<string, number>();
+  const queued = store.handle.prepare(`SELECT t.id AS id, tr.repo AS repo FROM task t JOIN task_ref tr ON tr.backend = ? AND tr.external_id = t.id
+    WHERE t.state = 'queued' AND tr.repo IS NOT NULL ORDER BY t.id LIMIT ?`).all(BUILT_IN, limit);
+  for (const row of queued) {
+    if (diagnoseTaskDispatch(store, String(row["id"]), now)?.code !== "watch-stalled") continue;
+    ready.set(String(row["repo"]), (ready.get(String(row["repo"])) ?? 0) + 1);
+  }
+  const repos = new Set<string>(ready.keys());
+  for (const runner of store.listRunners()) if (runner.retiredAt === null) for (const repo of runner.repos) repos.add(repo);
+  return [...repos].sort().flatMap(repo => {
+    const builders = buildersFor(store, repo, now);
+    return builders.alive.length > 0 && builders.watching.length === 0 ? [{ repo, ready: ready.get(repo) ?? 0 }] : [];
+  });
+}
