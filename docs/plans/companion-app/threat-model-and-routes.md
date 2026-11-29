@@ -70,20 +70,29 @@ Read only, Gate 1 style (`src/companion/canvas.ts` over `src/canvas-reads.ts`). 
 on your Mac"). Device standing before and after each read, run as the account; a project the account can't see answers
 exactly like a missing one. Projects are named by an id that is an HMAC of the path under a key derived (HKDF) from this
 Mac's own companion host key, so a guessed path can't be checked offline. Images come only from the capture cache in the
-Mac user's home (never the project's ignored mirror). Every folder and file is opened through `src/canvas-fs.ts`: each
-folder held open (O_DIRECTORY | O_NOFOLLOW), the one lstat saw just before, and every held folder on the path proved
-unchanged — same identity and the same change time (ctime, through the held descriptor) — after every open and read, so a
-folder swapped for a link and back between two checks still shows. Files are regular one-link files, a real PNG/JPEG by
-magic bytes, at most 20 MiB; a capture index only ever names `<screen>-<appearance>.png` in its own folder. Pins
-(`.youi/requests`) are repo content: read under the same rules, cleaned, data only.
+Mac user's home (never the project's ignored mirror). Every folder and file is opened through `src/canvas-fs.ts`,
+which holds this invariant. Above a root (the project's folder, the capture cache) every folder from `/` down must be
+trusted: a real folder owned by this user or root and not group- or world-writable (a sticky /tmp-style folder is
+refused), each opened and checked through its descriptor, so nobody else can swap anything above a root. From the root
+down, each folder is held open (O_DIRECTORY | O_NOFOLLOW), the one lstat saw just before, and every held folder on the
+path is proved unchanged — same identity and the same change time (ctime, through the held descriptor) — after every
+open and read, so a folder swapped for a link and back between two checks still shows. A scope holds at most 16
+folders at once (past that, closed: the read is absent) and lets go of each historical folder once read; folders are
+listed with opendir a few entries at a time up to a limit (the requests folder: 1,000 entries). Files are regular
+one-link files, a real PNG/JPEG by magic bytes, at most 20 MiB; a capture index only ever names
+`<screen>-<appearance>.png` in its own folder. Pins (`.youi/requests`) are repo content: read under the same rules,
+cleaned, data only.
 
 Work a phone can cause is bounded whatever its streams do: at most 4 Canvas reads in flight per phone and 8 for all
 phones, a token bucket per phone (burst 120, 4 a second), refused `busy` past any of them. The out-of-date checks (git)
 run on their own worker thread, one at a time, one per project and paths at a time, at most 16 waiting, kept a minute;
 a listing waits 1.5 s at most and otherwise says unknown (`stale: null`). Thumbnails go through a pool: 2 conversions at
 once, 4 running or waiting (each holding at most one capture's bytes), 2 per phone, the same capture joining the one
-under way; a reservation lasts until its conversion ends, so asking and cancelling in a loop can't pile work up. A full
-capture is read only in the asked range; its digest is kept by capture key.
+under way; a capture is read only once its conversion is admitted and running, and a reservation lasts until the
+conversion ends, so asking and cancelling in a loop can't pile work up. A full capture is read only in the asked range;
+its digest is kept by capture key, and a capture a listing named is opened directly by its key (no rescan of the
+cache's history per piece). Discovery still runs on the console's thread, bounded: at most 64 state folders and 2,000
+entries per folder listed, 16 capture indexes of at most 128 KiB read when the current one isn't known.
 
 | RPC Method | Params | Answer and bounds |
 |---|---|---|

@@ -8,14 +8,14 @@
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { createHash, randomBytes } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { linkSync, mkdirSync, renameSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
+import { chmodSync, linkSync, mkdirSync, renameSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { CANVAS_CHUNK_BYTES, canvasImagePiece, canvasList, canvasPins, canvasProjectId, canvasProjects, CanvasReadError, canvasScreenThumb,
+import { CANVAS_CHUNK_BYTES, MAX_REQUEST_ENTRIES, canvasImagePiece, canvasList, canvasPins, canvasProjectId, canvasProjects, CanvasReadError, canvasScreenThumb,
   resetCanvasCachesForTest, ThumbnailPool, webSlug, type CanvasReadDeps, type CanvasScope } from "./canvas-reads.js";
 import { CanvasFreshness, stopCanvasStateWorker, workerStateKey } from "./canvas-freshness.js";
-import { setCanvasFsHookForTest } from "./canvas-fs.js";
+import { canvasFsCountersForTest, DIR_BUDGET, resetCanvasFsCountersForTest, setCanvasFsHookForTest } from "./canvas-fs.js";
 import { gitStateKey } from "./canvas-state-key.js";
-import { APP_STATE, canvasWorld, png, WEB_STATE, writeAppIndex, writePin, type CanvasWorld } from "../test/canvas-fixture.js";
+import { APP_STATE, canvasWorld, dropCanvasWorld, png, WEB_STATE, writeAppIndex, writePin, type CanvasWorld } from "../test/canvas-fixture.js";
 
 let w: CanvasWorld;
 let keys: Record<string, string | null>;
@@ -39,8 +39,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   setCanvasFsHookForTest(null);
-  rmSync(w.home, { recursive: true, force: true });
-  rmSync(w.repo, { recursive: true, force: true });
+  dropCanvasWorld(w);
 });
 
 const project = () => canvasProjectId(w.repo, ID_KEY);
@@ -129,8 +128,7 @@ describe("the listing", () => {
       expect(project()).not.toBe(bare);
       expect(canvasProjectId(w.repo, randomBytes(32))).not.toBe(project());
     } finally {
-      rmSync(other.home, { recursive: true, force: true });
-      rmSync(other.repo, { recursive: true, force: true });
+      dropCanvasWorld(other);
     }
   });
 });
@@ -370,8 +368,7 @@ describe("pins are data", () => {
       setCanvasFsHookForTest(null);
       expect(canvasPins(deps, scope, { project: project() }).pins.map(one => one.body)).toEqual(["mine"]);
     } finally {
-      rmSync(hidden.home, { recursive: true, force: true });
-      rmSync(hidden.repo, { recursive: true, force: true });
+      dropCanvasWorld(hidden);
     }
   });
 });
@@ -419,3 +416,75 @@ describe("the state key", () => {
   });
 });
 
+
+describe("folders above a root must be trusted (canvas-fs.ts)", () => {
+  test("a project under a folder others can write is never read: no screens from its app.json, no pins", async () => {
+    writePin(w.repo, "r-0000000001", { body: "mine", route: "/work" });
+    expect(canvasPins(deps, scope, { project: project() }).pins).toHaveLength(1);
+    chmodSync(w.base, 0o775);
+    try {
+      expect(canvasPins(deps, scope, { project: project() }).pins).toEqual([]);
+      // The capture cache lives under the same folder here, so nothing of it is read either.
+      expect((await list()).sections).toEqual([]);
+    } finally { chmodSync(w.base, 0o700); }
+  });
+
+  test("a capture cache under a folder others can write is never read", async () => {
+    chmodSync(w.home, 0o777);
+    try {
+      expect((await list()).sections.flatMap(one => one.screens).every(one => one.variants.length === 0)).toBe(true);
+      expect(await refusal(() => readWhole("app:ios/inbox", "light"))).toMatchObject({ code: "not_found" });
+    } finally { chmodSync(w.home, 0o700); }
+    expect((await screen("ios", "app:ios/inbox")).variants).toHaveLength(2);
+  });
+
+  test("a folder above the project swapped for a link between the real-path check and the walk is refused", () => {
+    writePin(w.repo, "r-0000000001", { body: "mine", route: "/work" });
+    const aside = `${w.base}-aside`;
+    let swapped = false;
+    setCanvasFsHookForTest((moment, kind, path) => {
+      if (moment === "check" && kind === "dir" && path === w.base && !swapped) { renameSync(w.base, aside); symlinkSync(aside, w.base); swapped = true; }
+    });
+    try {
+      expect(canvasPins(deps, scope, { project: project() }).pins).toEqual([]);
+      expect(swapped).toBe(true);
+    } finally {
+      setCanvasFsHookForTest(null);
+      if (swapped) { rmSync(w.base); renameSync(aside, w.base); }
+    }
+    expect(canvasPins(deps, scope, { project: project() }).pins).toHaveLength(1);
+  });
+});
+
+describe("filesystem work stays bounded", () => {
+  test("a requests folder with 10,000 entries is read only up to the cap, and says there is more", () => {
+    for (let n = 0; n < 10_000; n++) writeFileSync(join(w.repo, ".youi", "requests", `note-${n}.txt`), "");
+    writePin(w.repo, "r-0000000001", { body: "mine", route: "/work" });
+    resetCanvasFsCountersForTest();
+    const read = canvasPins(deps, scope, { project: project() });
+    expect(read.more).toBe(true);
+    // The cap, plus the handful of entries the capture cache's own folders hold.
+    expect(canvasFsCountersForTest().entriesRead).toBeLessThanOrEqual(MAX_REQUEST_ENTRIES + 50);
+  });
+
+  test("a deep capture history is listed holding few folders open at once, and a listed capture is read without a rescan", async () => {
+    for (let n = 0; n < 64; n++) {
+      const state = `s-${n.toString(16).padStart(12, "0")}`;
+      const app = join(w.cache, "app", "ios", state);
+      mkdirSync(app);
+      writeFileSync(join(app, "inbox-light.png"), png(4, 4));
+      writeAppIndex(app, state, [["inbox", "light"]], `2026-10-${String(1 + (n % 28)).padStart(2, "0")}T09:00:00Z`);
+      const web = join(w.cache, `${state}-o0`);
+      mkdirSync(web);
+      writeFileSync(join(web, "work-desktop.png"), png(4, 4));
+    }
+    resetCanvasFsCountersForTest();
+    const listing = await list();
+    expect(canvasFsCountersForTest().peakHeld).toBeLessThanOrEqual(8);
+    expect(canvasFsCountersForTest().peakHeld).toBeLessThanOrEqual(DIR_BUDGET);
+    const inbox = listing.sections.find(one => one.id === "ios")!.screens[0]!.variants[0]!;
+    resetCanvasFsCountersForTest();
+    readWhole("app:ios/inbox", "light", inbox.key);
+    expect(canvasFsCountersForTest().entriesRead).toBe(0);
+  });
+});

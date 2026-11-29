@@ -31,7 +31,7 @@
 
 import { createHash, createHmac } from "node:crypto";
 import { execFile } from "node:child_process";
-import { lstatSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { withDirScope, type DirScope, type HeldDir } from "./canvas-fs.js";
@@ -47,7 +47,7 @@ export const CANVAS_CHUNK_BYTES = 256 * 1024;
 /** How long a listing waits for an out-of-date check being worked out before it says "unknown". */
 export const CANVAS_FRESHNESS_WAIT_MS = 1_500;
 const MANIFEST_BYTES = 256 * 1024;
-const INDEX_BYTES = 512 * 1024;
+const INDEX_BYTES = 128 * 1024;
 const REQUEST_BYTES = 64 * 1024;
 const MAX_SURFACES = 8;
 const MAX_APP_SCREENS = 60;
@@ -55,6 +55,12 @@ const MAX_WEB_SCREENS = 200;
 const MAX_STATE_FOLDERS = 64;
 const MAX_FILES_PER_FOLDER = 2_000;
 const MAX_PINS = 200;
+/** Entries read from the requests folder, whatever it holds. */
+export const MAX_REQUEST_ENTRIES = 1_000;
+/** Capture sets read to find the newest when the current state's set isn't known (each at most INDEX_BYTES). */
+const MAX_NEWEST_INDEXES = 16;
+/** Listed captures (and digests) remembered by key. */
+const MAX_REMEMBERED = 2_048;
 /** What a pin listing may weigh as JSON before the rest is left for `more`. */
 const PINS_JSON_BUDGET = 700 * 1024;
 const HASH_CHUNK = 1024 * 1024;
@@ -217,7 +223,8 @@ interface AppSurface { id: string; label: string; device: string; paths: string[
 const appearanceList = (value: unknown): ("light" | "dark")[] | null => Array.isArray(value) && value.length > 0 && value.length <= 2 && value.every(one => one === "light" || one === "dark")
   ? [...new Set(value as ("light" | "dark")[])] : null;
 
-/** A folder under the project (`.youi/<part>`), held; null when any step isn't a real folder. */
+/** A folder under the project (`.youi/<part>`), held; null when any step isn't a real folder (or the project's folder
+ * isn't under trusted folders: canvas-fs.ts). */
 function youiFolder(scope: DirScope, repo: string, part: "screens" | "requests"): HeldDir | null {
   const root = scope.root(repo);
   const youi = root === null ? null : scope.child(root, ".youi");
@@ -225,9 +232,8 @@ function youiFolder(scope: DirScope, repo: string, part: "screens" | "requests")
 }
 
 /** `.youi/screens/app.json` held to the Mac's own rules (CanvasAppSurface.swift parseManifest). */
-function readAppManifest(scope: DirScope, repo: string): AppSurface[] {
-  const folder = youiFolder(scope, repo, "screens");
-  const raw = folder === null ? null : record(readJson(scope, folder, "app.json", MANIFEST_BYTES));
+function readAppManifest(repo: string): AppSurface[] {
+  const raw = withDirScope(scope => { const folder = youiFolder(scope, repo, "screens"); return folder === null ? null : record(readJson(scope, folder, "app.json", MANIFEST_BYTES)); });
   if (raw === null || raw["schema"] !== "toolroll.app-screens/v1" || !Array.isArray(raw["surfaces"])) return [];
   const surfaces: AppSurface[] = [];
   for (const one of raw["surfaces"].slice(0, MAX_SURFACES)) {
@@ -254,9 +260,8 @@ function readAppManifest(scope: DirScope, repo: string): AppSurface[] {
 }
 
 /** `.youi/screens/screens.json`'s routes (route label and path), or null when there is none. */
-function readWebRoutes(scope: DirScope, repo: string): { route: string; path: string }[] | null {
-  const folder = youiFolder(scope, repo, "screens");
-  const raw = folder === null ? null : record(readJson(scope, folder, "screens.json", MANIFEST_BYTES));
+function readWebRoutes(repo: string): { route: string; path: string }[] | null {
+  const raw = withDirScope(scope => { const folder = youiFolder(scope, repo, "screens"); return folder === null ? null : record(readJson(scope, folder, "screens.json", MANIFEST_BYTES)); });
   if (raw === null || !Array.isArray(raw["screens"])) return null;
   const seen = new Set<string>();
   const routes: { route: string; path: string }[] = [];
@@ -281,39 +286,114 @@ export function webSlug(route: string): string {
 export const canvasCacheRoot = (home: string): string => join(home, ".cache", "toolroll", "canvas");
 export const repoHash = (repo: string): string => createHash("sha256").update(repo, "utf8").digest("hex").slice(0, 12);
 
-/** The project's folders in the capture cache (by its path as recorded, and by its real path), held. The cache's own
- * parents may be links the person made (a moved ~/.cache): its real path is the root; nothing below it may be a link. */
-function repoCacheDirs(scope: DirScope, home: string, repo: string): HeldDir[] {
-  const root = realOrNull(canvasCacheRoot(home));
-  const cache = root === null ? null : scope.root(root);
-  if (cache === null) return [];
-  const real = realOrNull(repo);
-  const hashes = [...new Set([repoHash(repo), ...(real === null ? [] : [repoHash(real)])])];
-  return hashes.map(hash => scope.child(cache, hash)).filter((one): one is HeldDir => one !== null);
-}
-
 function realOrNull(path: string): string | null {
   try { return realpathSync(path); } catch { return null; }
 }
 
-interface Capture { dir: HeldDir; file: string; variant: CanvasVariant; capturedAt: string; commit: string | null; size: number; mtimeMs: number; ino: number; width: number | null; height: number | null; mime: "image/png" | "image/jpeg" }
+/** Where a capture sits: below the cache root, `<hash>/<segments...>/<file>`. Never a path a caller or index names. */
+interface Location { hash: string; segments: readonly string[] }
 
-function captureKey(capture: Pick<Capture, "dir" | "file" | "size" | "mtimeMs" | "ino">): string {
-  return createHash("sha256").update(`${capture.dir.path}\0${capture.file}\0${capture.size}\0${capture.mtimeMs}\0${capture.ino}`).digest("hex").slice(0, 24);
+interface Capture { loc: Location; dirPath: string; file: string; variant: CanvasVariant; capturedAt: string; commit: string | null; size: number; mtimeMs: number; ino: number; width: number | null; height: number | null; mime: "image/png" | "image/jpeg" }
+
+function captureKey(capture: Pick<Capture, "dirPath" | "file" | "size" | "mtimeMs" | "ino">): string {
+  return createHash("sha256").update(`${capture.dirPath}\0${capture.file}\0${capture.size}\0${capture.mtimeMs}\0${capture.ino}`).digest("hex").slice(0, 24);
 }
 
-/** The capture's header, proving it is an image (a file that isn't one is left out). */
-function probe(scope: DirScope, dir: HeldDir, file: string): Pick<Capture, "size" | "mtimeMs" | "ino" | "width" | "height" | "mime"> | null {
-  const read = scope.readFile(dir, file, CANVAS_IMAGE_BYTES, 24);
-  const mime = read === null ? null : imageMime(read.bytes);
-  if (read === null || mime === null) return null;
-  return { size: read.stats.size, mtimeMs: read.stats.mtimeMs, ino: read.stats.ino, mime, ...pngSize(read.bytes) };
+/**
+ * The capture cache of one project, walked inside one scope with few folders held: the cache root and the project's
+ * hash folders stay open; below them, one folder chain at a time (opening another lets the last one go). So a listing
+ * of a deep history holds a handful of descriptors at most, whatever the cache holds (canvas-fs.ts DIR_BUDGET).
+ */
+class CacheWalker {
+  readonly rootPath: string | null;
+  readonly hashes: string[] = [];
+  private readonly hashDirs = new Map<string, HeldDir>();
+  private current: { key: string; chain: HeldDir[] } | null = null;
+
+  constructor(private readonly scope: DirScope, home: string, repo: string) {
+    this.rootPath = realOrNull(canvasCacheRoot(home));
+    const root = this.rootPath === null ? null : scope.root(this.rootPath);
+    if (root === null) return;
+    const real = realOrNull(repo);
+    for (const hash of new Set([repoHash(repo), ...(real === null ? [] : [repoHash(real)])])) {
+      const dir = scope.child(root, hash);
+      if (dir === null) continue;
+      this.hashes.push(hash);
+      this.hashDirs.set(hash, dir);
+    }
+  }
+
+  /** `<hash>/<segments>`, held (the previous chain let go). */
+  folder(loc: Location): HeldDir | null {
+    const base = this.hashDirs.get(loc.hash);
+    if (base === undefined) return null;
+    if (loc.segments.length === 0) return base;
+    const key = `${loc.hash}/${loc.segments.join("/")}`;
+    if (this.current?.key === key) return this.current.chain.at(-1)!;
+    this.letGo();
+    const chain: HeldDir[] = [];
+    let at: HeldDir | null = base;
+    for (const name of loc.segments) {
+      at = this.scope.child(at, name);
+      if (at === null) { for (const one of chain.reverse()) this.scope.release(one); return null; }
+      chain.push(at);
+    }
+    this.current = { key, chain };
+    return at;
+  }
+
+  letGo(): void {
+    if (this.current === null) return;
+    for (const one of [...this.current.chain].reverse()) this.scope.release(one);
+    this.current = null;
+  }
+
+  dirPath(loc: Location): string {
+    return join(this.rootPath ?? "", loc.hash, ...loc.segments);
+  }
+
+  /** Entry names of a folder (at most `max`), newest first by modification time. */
+  names(loc: Location, max: number): string[] {
+    const dir = this.folder(loc);
+    if (dir === null) return [];
+    return this.scope.list(dir, max).map(name => ({ name, at: this.scope.peek(dir, name)?.mtimeMs ?? 0 }))
+      .sort((a, b) => b.at - a.at).map(one => one.name);
+  }
+
+  /** A capture's header, proving it is an image. */
+  probe(loc: Location, file: string): Pick<Capture, "size" | "mtimeMs" | "ino" | "width" | "height" | "mime"> | null {
+    const dir = this.folder(loc);
+    const read = dir === null ? null : this.scope.readFile(dir, file, CANVAS_IMAGE_BYTES, 24);
+    const mime = read === null ? null : imageMime(read.bytes);
+    if (read === null || mime === null) return null;
+    return { size: read.stats.size, mtimeMs: read.stats.mtimeMs, ino: read.stats.ino, mime, ...pngSize(read.bytes) };
+  }
+
+  json(loc: Location, file: string, cap: number): unknown {
+    const dir = this.folder(loc);
+    return dir === null ? undefined : readJson(this.scope, dir, file, cap);
+  }
+
+  /** The capture's file, opened and proved the very file listed (same inode, size and time). */
+  open(capture: Capture): NonNullable<ReturnType<DirScope["openFile"]>> | null {
+    const dir = this.folder(capture.loc);
+    const file = dir === null ? null : this.scope.openFile(dir, capture.file, CANVAS_IMAGE_BYTES);
+    if (file === null) return null;
+    if (file.stats.ino !== capture.ino || file.stats.size !== capture.size || file.stats.mtimeMs !== capture.mtimeMs) { this.scope.releaseFile(file.fd); return null; }
+    return file;
+  }
+
+  capture(loc: Location, file: string, variant: CanvasVariant, capturedAt: string | null, commit: string | null): Capture | null {
+    const head = this.probe(loc, file);
+    if (head === null) return null;
+    return { loc, dirPath: this.dirPath(loc), file, variant, capturedAt: capturedAt ?? new Date(head.mtimeMs).toISOString(), commit, ...head };
+  }
 }
 
-interface AppIndex { dir: HeldDir; stateKey: string; device: string | null; commit: string | null; capturedAt: string; captures: Map<string, { file: string; commit: string | null; capturedAt: string }> }
+interface AppIndex { loc: Location; stateKey: string; device: string | null; commit: string | null; capturedAt: string; captures: Map<string, { file: string; commit: string | null; capturedAt: string }> }
 
-function readCaptureIndex(scope: DirScope, dir: HeldDir, surface: string): AppIndex | null {
-  const raw = record(readJson(scope, dir, "index.json", INDEX_BYTES));
+function readCaptureIndex(walker: CacheWalker, loc: Location, surface: string): AppIndex | null {
+  const raw = record(walker.json(loc, "index.json", INDEX_BYTES));
   const stateKey = str(raw?.["state_key"], 80), capturedAt = str(raw?.["captured_at"], 40);
   if (raw === null || raw["schema"] !== "toolroll.app-captures/v1" || raw["surface"] !== surface || stateKey === null || capturedAt === null || !Array.isArray(raw["captures"])) return null;
   const captures = new Map<string, { file: string; commit: string | null; capturedAt: string }>();
@@ -325,78 +405,68 @@ function readCaptureIndex(scope: DirScope, dir: HeldDir, surface: string): AppIn
     if (entry["file"] !== `${screen}-${appearance}.png`) continue;
     captures.set(`${screen}#${appearance}`, { file: entry["file"], commit: commitOf(entry["commit"]), capturedAt: str(entry["captured_at"], 40) ?? capturedAt });
   }
-  return { dir, stateKey: line(stateKey, 80), device: str(raw["device"], 80) === null ? null : line(raw["device"] as string, 80), commit: commitOf(raw["commit"]), capturedAt, captures };
+  return { loc, stateKey: line(stateKey, 80), device: str(raw["device"], 80) === null ? null : line(raw["device"] as string, 80), commit: commitOf(raw["commit"]), capturedAt, captures };
 }
 
-/** A folder's entry names, newest first by modification time, bounded. */
-function listNames(scope: DirScope, dir: HeldDir): string[] {
-  return scope.list(dir, MAX_FILES_PER_FOLDER)
-    .map(name => ({ name, at: scope.peek(dir, name)?.mtimeMs ?? 0 }))
-    .sort((a, b) => b.at - a.at).map(one => one.name);
-}
-
-/** Every capture index of a surface, newest folder first. */
-function appIndexes(scope: DirScope, cacheDirs: readonly HeldDir[], surface: string): AppIndex[] {
+/** A surface's capture sets, newest folder first (at most `max` read; each read and let go). */
+function appIndexes(walker: CacheWalker, surface: string, max: number): AppIndex[] {
   const found: AppIndex[] = [];
-  for (const cacheDir of cacheDirs) {
-    const app = scope.child(cacheDir, "app");
-    const folder = app === null ? null : scope.child(app, surface);
-    if (folder === null) continue;
-    for (const name of listNames(scope, folder).slice(0, MAX_STATE_FOLDERS)) {
-      const dir = scope.child(folder, name);
-      const index = dir === null ? null : readCaptureIndex(scope, dir, surface);
+  for (const hash of walker.hashes) {
+    for (const name of walker.names({ hash, segments: ["app", surface] }, MAX_FILES_PER_FOLDER).slice(0, max)) {
+      const index = readCaptureIndex(walker, { hash, segments: ["app", surface, name] }, surface);
       if (index !== null) found.push(index);
     }
   }
   return found;
 }
 
-/** The surface's capture set: the one of the current state key when it is known and there, else the newest. */
-function latestAppIndex(indexes: readonly AppIndex[], stateKey: string | null): AppIndex | null {
-  const current = stateKey === null ? undefined : indexes.find(one => one.stateKey === stateKey && one.dir.path.endsWith(`/${stateKey}`));
-  if (current !== undefined) return current;
-  return indexes.reduce<AppIndex | null>((best, one) => best === null || one.capturedAt > best.capturedAt ? one : best, null);
+/** The surface's capture set: the folder of the current state key when it is known and there (opened directly), else
+ * the newest of the last few. */
+function latestAppIndex(walker: CacheWalker, surface: string, stateKey: string | null): AppIndex | null {
+  if (stateKey !== null && /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(stateKey)) {
+    for (const hash of walker.hashes) {
+      const index = readCaptureIndex(walker, { hash, segments: ["app", surface, stateKey] }, surface);
+      if (index !== null && index.stateKey === stateKey) return index;
+    }
+  }
+  return appIndexes(walker, surface, MAX_NEWEST_INDEXES).reduce<AppIndex | null>((best, one) => best === null || one.capturedAt > best.capturedAt ? one : best, null);
 }
 
 type WebTile = Capture & { folder: string };
-interface TileCandidate { dir: HeldDir; file: string; folder: string; variant: "desktop" | "mobile"; at: number }
+interface TileCandidate { loc: Location; file: string; folder: string; variant: "desktop" | "mobile" }
 
 /** Every web tile in the cache (each slug and viewport, every state folder), newest first, not yet opened: a caller
  * proves only the ones it uses (webTile). */
-function webTiles(scope: DirScope, cacheDirs: readonly HeldDir[]): Map<string, TileCandidate[]> {
+function webTiles(walker: CacheWalker): Map<string, TileCandidate[]> {
   const tiles = new Map<string, TileCandidate[]>();
-  for (const cacheDir of cacheDirs) {
-    for (const folder of listNames(scope, cacheDir).slice(0, MAX_STATE_FOLDERS)) {
+  for (const hash of walker.hashes) {
+    for (const folder of walker.names({ hash, segments: [] }, MAX_FILES_PER_FOLDER).slice(0, MAX_STATE_FOLDERS)) {
       if (folder === "app" || folder === "checkpoints") continue;
-      const dir = scope.child(cacheDir, folder);
-      if (dir === null) continue;
-      for (const file of scope.list(dir, MAX_FILES_PER_FOLDER)) {
+      const loc: Location = { hash, segments: [folder] };
+      for (const file of walker.names(loc, MAX_FILES_PER_FOLDER)) {
         const match = /^([a-z0-9][a-z0-9-]{0,199})-(desktop|mobile)\.png$/.exec(file);
         if (match === null) continue;
         const slot = `${match[1]}#${match[2]}`;
         const list = tiles.get(slot) ?? [];
-        list.push({ dir, file, folder, variant: match[2] as "desktop" | "mobile", at: scope.peek(dir, file)?.mtimeMs ?? 0 });
+        list.push({ loc, file, folder, variant: match[2] as "desktop" | "mobile" });
         tiles.set(slot, list);
       }
     }
   }
-  for (const list of tiles.values()) list.sort((a, b) => b.at - a.at);
   return tiles;
 }
 
 /** A tile candidate opened and proved an image, or null. */
-function webTile(scope: DirScope, candidate: TileCandidate): WebTile | null {
-  const head = probe(scope, candidate.dir, candidate.file);
-  if (head === null) return null;
+function webTile(walker: CacheWalker, candidate: TileCandidate): WebTile | null {
   // The baseline folder is the main branch's short commit; a state folder names no commit.
-  return { dir: candidate.dir, file: candidate.file, folder: candidate.folder, variant: candidate.variant, capturedAt: new Date(head.mtimeMs).toISOString(),
-    commit: commitOf(candidate.folder), ...head };
+  const capture = walker.capture(candidate.loc, candidate.file, candidate.variant, null, commitOf(candidate.folder));
+  return capture === null ? null : { ...capture, folder: candidate.folder };
 }
 
-/** The newest tile of a slot that proves an image. */
-function newestTile(scope: DirScope, candidates: readonly TileCandidate[] | undefined): WebTile | null {
+/** The newest tile of a slot that proves an image (candidates come newest folder first). */
+function newestTile(walker: CacheWalker, candidates: readonly TileCandidate[] | undefined): WebTile | null {
   for (const candidate of candidates ?? []) {
-    const tile = webTile(scope, candidate);
+    const tile = webTile(walker, candidate);
     if (tile !== null) return tile;
   }
   return null;
@@ -431,80 +501,92 @@ export function resolveCanvasProject(scope: CanvasScope, id: unknown): string {
 const homeOf = (deps: CanvasReadDeps): string => deps.home?.() ?? homedir();
 
 export function canvasProjects(deps: CanvasReadDeps, scope: CanvasScope): CanvasProject[] {
-  return inScope(scope).slice(0, 200).map(repo => withDirScope(dirs => ({
+  return inScope(scope).slice(0, 200).map(repo => ({
     id: canvasProjectId(repo, scope.idKey), name: line(projectName(repo), 200),
-    hasCanvas: readAppManifest(dirs, repo).length > 0 || repoCacheDirs(dirs, homeOf(deps), repo).length > 0,
-  }))).sort((a, b) => Number(b.hasCanvas) - Number(a.hasCanvas) || a.name.localeCompare(b.name));
+    hasCanvas: readAppManifest(repo).length > 0 || withDirScope(dirs => new CacheWalker(dirs, homeOf(deps), repo).hashes.length > 0),
+  })).sort((a, b) => Number(b.hasCanvas) - Number(a.hasCanvas) || a.name.localeCompare(b.name));
 }
 
 // ------------------------------------------------------------ the listing
 
 interface Keys { web: Freshness | null; surfaces: Map<string, Freshness> }
-interface Located { listing: CanvasListing; captures: Map<string, Capture>; repo: string; cacheDirs: HeldDir[]; surfaces: AppSurface[] }
+interface Located { listing: CanvasListing; captures: Map<string, Capture>; repo: string; surfaces: AppSurface[] }
+
+/** Where each listed capture is, by its key: an image read of a listed capture opens just that file (no rescan of the
+ * cache's history per piece). Bounded; a miss falls back to the bounded scan (captureByKey). */
+const listed = new Map<string, { repo: string; capture: Capture }>();
+function remember(repo: string, capture: Capture): void {
+  const key = captureKey(capture);
+  listed.delete(key);
+  listed.set(key, { repo, capture });
+  while (listed.size > MAX_REMEMBERED) listed.delete(listed.keys().next().value!);
+}
 
 /** The project's Canvas as it is on disk now. `keys`: the out-of-date checks (null: not asked — pins and images). */
-function locate(deps: CanvasReadDeps, dirs: DirScope, scope: CanvasScope, repo: string, keys: Keys | null, withPins: boolean): Located {
-  const cacheDirs = repoCacheDirs(dirs, homeOf(deps), repo);
+function locate(deps: CanvasReadDeps, scope: CanvasScope, repo: string, keys: Keys | null, withPins: boolean): Located {
   const captures = new Map<string, Capture>();
   const sections: CanvasSection[] = [];
-  const surfaces = readAppManifest(dirs, repo);
+  const surfaces = readAppManifest(repo);
+  const routesListed = readWebRoutes(repo);
   const known = (answer: Freshness | null | undefined): string | null => answer?.known === true ? answer.key : null;
 
-  // Web: the routes the Canvas photographs, newest tile per viewport.
-  const webKey = known(keys?.web);
-  const tiles = webTiles(dirs, cacheDirs);
-  // The routes screens.json lists (shown even before their first capture), else every route the cache holds.
-  const listed = readWebRoutes(dirs, repo);
-  const routes = listed ?? [...new Set([...tiles.keys()].map(slot => slot.split("#")[0]!))].sort().map(slug => ({ route: slug, path: "" }));
-  const webScreens: CanvasScreen[] = [];
-  let webAt: string | null = null;
-  for (const { route, path } of routes) {
-    const slug = webSlug(route);
-    const variants: CanvasScreenVariant[] = [];
-    const current: (boolean | null)[] = [];
-    for (const viewport of ["desktop", "mobile"] as const) {
-      const tile = newestTile(dirs, tiles.get(`${slug}#${viewport}`));
-      if (tile === null) continue;
-      captures.set(`web:${slug}#${viewport}`, tile);
-      variants.push(variantOf(tile));
-      current.push(webKey === null ? null : tile.folder === webKey || tile.folder.startsWith(`${webKey}-o`));
-      if (webAt === null || tile.capturedAt > webAt) webAt = tile.capturedAt;
-    }
-    webScreens.push({ id: `web:${slug}`, title: route, path: path === "" ? null : path, variants, stale: staleOf(current), pins: 0 });
-  }
-  if (webScreens.length > 0 && (listed !== null || tiles.size > 0)) {
-    sections.push({ id: "web", kind: "web", title: "Web", device: null, capturedAt: webAt, commit: null, stale: anyStale(webScreens), screens: webScreens.slice(0, MAX_WEB_SCREENS) });
-  }
-
-  // App · iPhone: the manifest's screens, from the capture set of the current state key (else the newest, stale).
-  for (const surface of surfaces) {
-    const key = known(keys?.surfaces.get(surface.id));
-    const index = latestAppIndex(appIndexes(dirs, cacheDirs, surface.id), key);
-    const stale = index === null || key === null ? null : index.stateKey !== key;
-    const screens: CanvasScreen[] = surface.screens.map(screen => {
-      const id = `app:${surface.id}/${screen.id}`;
+  withDirScope(dirs => {
+    const walker = new CacheWalker(dirs, homeOf(deps), repo);
+    // Web: the routes the Canvas photographs, newest tile per viewport.
+    const webKey = known(keys?.web);
+    const tiles = webTiles(walker);
+    // The routes screens.json lists (shown even before their first capture), else every route the cache holds.
+    const routes = routesListed ?? [...new Set([...tiles.keys()].map(slot => slot.split("#")[0]!))].sort().map(slug => ({ route: slug, path: "" }));
+    const webScreens: CanvasScreen[] = [];
+    let webAt: string | null = null;
+    for (const { route, path } of routes) {
+      const slug = webSlug(route);
       const variants: CanvasScreenVariant[] = [];
-      for (const appearance of screen.appearances) {
-        const entry = index?.captures.get(`${screen.id}#${appearance}`);
-        const head = entry === undefined || index === null ? null : probe(dirs, index.dir, entry.file);
-        if (entry === undefined || index === null || head === null) continue;
-        const capture: Capture = { dir: index.dir, file: entry.file, variant: appearance, capturedAt: entry.capturedAt, commit: entry.commit ?? index.commit, ...head };
-        captures.set(`${id}#${appearance}`, capture);
-        variants.push(variantOf(capture));
+      const current: (boolean | null)[] = [];
+      for (const viewport of ["desktop", "mobile"] as const) {
+        const tile = newestTile(walker, tiles.get(`${slug}#${viewport}`));
+        if (tile === null) continue;
+        captures.set(`web:${slug}#${viewport}`, tile);
+        variants.push(variantOf(tile));
+        current.push(webKey === null ? null : tile.folder === webKey || tile.folder.startsWith(`${webKey}-o`));
+        if (webAt === null || tile.capturedAt > webAt) webAt = tile.capturedAt;
       }
-      return { id, title: screen.title, path: screen.view, variants, stale: variants.length === 0 ? null : stale, pins: 0 };
-    });
-    sections.push({ id: surface.id, kind: "app", title: "App · iPhone", device: index?.device ?? (surface.device === "" ? null : surface.device),
-      capturedAt: index?.capturedAt ?? null, commit: index?.commit ?? null, stale, screens });
-  }
+      webScreens.push({ id: `web:${slug}`, title: route, path: path === "" ? null : path, variants, stale: staleOf(current), pins: 0 });
+    }
+    if (webScreens.length > 0 && (routesListed !== null || tiles.size > 0)) {
+      sections.push({ id: "web", kind: "web", title: "Web", device: null, capturedAt: webAt, commit: null, stale: anyStale(webScreens), screens: webScreens.slice(0, MAX_WEB_SCREENS) });
+    }
 
+    // App · iPhone: the manifest's screens, from the capture set of the current state key (else the newest, stale).
+    for (const surface of surfaces) {
+      const key = known(keys?.surfaces.get(surface.id));
+      const index = latestAppIndex(walker, surface.id, key);
+      const stale = index === null || key === null ? null : index.stateKey !== key;
+      const screens: CanvasScreen[] = surface.screens.map(screen => {
+        const id = `app:${surface.id}/${screen.id}`;
+        const variants: CanvasScreenVariant[] = [];
+        for (const appearance of screen.appearances) {
+          const entry = index?.captures.get(`${screen.id}#${appearance}`);
+          const capture = entry === undefined || index === null ? null : walker.capture(index.loc, entry.file, appearance, entry.capturedAt, entry.commit ?? index.commit);
+          if (capture === null) continue;
+          captures.set(`${id}#${appearance}`, capture);
+          variants.push(variantOf(capture));
+        }
+        return { id, title: screen.title, path: screen.view, variants, stale: variants.length === 0 ? null : stale, pins: 0 };
+      });
+      sections.push({ id: surface.id, kind: "app", title: "App · iPhone", device: index?.device ?? (surface.device === "" ? null : surface.device),
+        capturedAt: index?.capturedAt ?? null, commit: index?.commit ?? null, stale, screens });
+    }
+  });
+
+  for (const capture of captures.values()) remember(repo, capture);
   const listing: CanvasListing = { project: { id: canvasProjectId(repo, scope.idKey), name: line(projectName(repo), 200), hasCanvas: sections.length > 0 || surfaces.length > 0 }, sections };
   if (withPins) {
     const counts = new Map<string, number>();
-    for (const pin of readPins(deps, dirs, repo, listing).pins) if (pin.screen !== null) counts.set(pin.screen, (counts.get(pin.screen) ?? 0) + 1);
+    for (const pin of readPins(deps, repo, listing).pins) if (pin.screen !== null) counts.set(pin.screen, (counts.get(pin.screen) ?? 0) + 1);
     for (const section of sections) for (const screen of section.screens) screen.pins = counts.get(screen.id) ?? 0;
   }
-  return { listing, captures, repo, cacheDirs, surfaces };
+  return { listing, captures, repo, surfaces };
 }
 
 function variantOf(capture: Capture): CanvasScreenVariant {
@@ -522,8 +604,8 @@ const anyStale = (screens: readonly CanvasScreen[]): boolean | null => {
  * while that isn't known) and pin counts. The out-of-date checks run on the freshness worker, never here. */
 export async function canvasList(deps: CanvasReadDeps, scope: CanvasScope, projectId: unknown): Promise<CanvasListing> {
   const repo = resolveCanvasProject(scope, projectId);
-  const surfaces = withDirScope(dirs => readAppManifest(dirs, repo));
-  const hasCache = withDirScope(dirs => repoCacheDirs(dirs, homeOf(deps), repo).length > 0);
+  const surfaces = readAppManifest(repo);
+  const hasCache = withDirScope(dirs => new CacheWalker(dirs, homeOf(deps), repo).hashes.length > 0);
   const freshness = freshnessOf(deps), wait = deps.freshnessWaitMs ?? CANVAS_FRESHNESS_WAIT_MS;
   const keys: Keys = { web: null, surfaces: new Map() };
   if (hasCache) {
@@ -533,7 +615,7 @@ export async function canvasList(deps: CanvasReadDeps, scope: CanvasScope, proje
   }
   // Proved again after the wait: the account may have lost the project meanwhile.
   if (!scope.canSee(repo)) throw new CanvasReadError("not_found", "No such project.");
-  return withDirScope(dirs => locate(deps, dirs, scope, repo, keys, true).listing);
+  return locate(deps, scope, repo, keys, true).listing;
 }
 
 // ------------------------------------------------------------ images
@@ -549,94 +631,112 @@ function checkImageParams(params: CanvasImageParams): void {
   if (typeof params.variant !== "string" || !VARIANTS.has(params.variant)) throw new CanvasReadError("invalid_params", "variant must be light, dark, desktop or mobile");
 }
 
-/** The capture named: by its key when given (wherever it sits in the cache), else the newest. No git. */
-function findCapture(deps: CanvasReadDeps, dirs: DirScope, scope: CanvasScope, params: CanvasImageParams): Capture {
-  checkImageParams(params);
-  const repo = resolveCanvasProject(scope, params.project);
-  const located = locate(deps, dirs, scope, repo, null, false);
-  const screen = params.screen as string, variant = params.variant as CanvasVariant;
-  let capture = located.captures.get(`${screen}#${variant}`);
-  if (typeof params.key === "string" && (capture === undefined || captureKey(capture) !== params.key)) {
-    const found = captureByKey(dirs, located, screen, variant, params.key);
-    if (found === undefined) throw new CanvasReadError("not_found", capture === undefined ? "That screen hasn't been captured." : "That capture changed. Open it again.");
-    capture = found;
-  }
-  if (capture === undefined) throw new CanvasReadError("not_found", "That screen hasn't been captured.");
-  return capture;
+/** Which screen and variant a capture is for (from where it sits and its name: never from a caller). */
+function capturedAs(capture: Capture): string {
+  return capture.loc.segments[0] === "app" ? `app:${capture.loc.segments[1]}/${capture.file.replace(/-(light|dark)\.png$/, "")}#${capture.variant}`
+    : `web:${capture.file.replace(/-(desktop|mobile)\.png$/, "")}#${capture.variant}`;
 }
 
-/** The capture of one screen and variant whose key is `key`, looked for in every state folder of the cache. */
-function captureByKey(dirs: DirScope, located: Located, screen: string, variant: CanvasVariant, key: string): Capture | undefined {
-  const app = /^app:([a-z0-9-]+)\/([a-z0-9-]+)$/.exec(screen);
-  if (app !== null) {
-    if ((variant !== "light" && variant !== "dark") || !located.surfaces.some(one => one.id === app[1] && one.screens.some(s => s.id === app[2] && s.appearances.includes(variant)))) return undefined;
-    for (const index of appIndexes(dirs, located.cacheDirs, app[1]!)) {
-      const entry = index.captures.get(`${app[2]}#${variant}`);
-      const head = entry === undefined ? null : probe(dirs, index.dir, entry.file);
-      if (entry === undefined || head === null) continue;
-      const capture: Capture = { dir: index.dir, file: entry.file, variant, capturedAt: entry.capturedAt, commit: entry.commit ?? index.commit, ...head };
-      if (captureKey(capture) === key) return capture;
+/** The capture named: by its key when given (remembered from a listing, else found in the cache's history), else the
+ * newest. No git. */
+function findCapture(deps: CanvasReadDeps, scope: CanvasScope, params: CanvasImageParams): { repo: string; capture: Capture } {
+  checkImageParams(params);
+  const repo = resolveCanvasProject(scope, params.project);
+  const screen = params.screen as string, variant = params.variant as CanvasVariant;
+  if (typeof params.key === "string") {
+    const hit = listed.get(params.key);
+    // Remembered for this project, this screen and variant: open just that file (proved again when opened).
+    if (hit !== undefined && hit.repo === repo && capturedAs(hit.capture) === `${screen}#${variant}`) return { repo, capture: hit.capture };
+  }
+  const located = locate(deps, scope, repo, null, false);
+  let capture = located.captures.get(`${screen}#${variant}`);
+  if (typeof params.key === "string" && (capture === undefined || captureKey(capture) !== params.key)) {
+    const found = captureByKey(deps, located, screen, variant, params.key);
+    if (found === undefined) throw new CanvasReadError("not_found", capture === undefined ? "That screen hasn't been captured." : "That capture changed. Open it again.");
+    capture = found;
+    remember(repo, found);
+  }
+  if (capture === undefined) throw new CanvasReadError("not_found", "That screen hasn't been captured.");
+  return { repo, capture };
+}
+
+/** The capture of one screen and variant whose key is `key`, looked for in the cache's history (bounded). */
+function captureByKey(deps: CanvasReadDeps, located: Located, screen: string, variant: CanvasVariant, key: string): Capture | undefined {
+  return withDirScope(dirs => {
+    const walker = new CacheWalker(dirs, homeOf(deps), located.repo);
+    const app = /^app:([a-z0-9-]+)\/([a-z0-9-]+)$/.exec(screen);
+    if (app !== null) {
+      if ((variant !== "light" && variant !== "dark") || !located.surfaces.some(one => one.id === app[1] && one.screens.some(s => s.id === app[2] && s.appearances.includes(variant)))) return undefined;
+      for (const index of appIndexes(walker, app[1]!, MAX_STATE_FOLDERS)) {
+        const entry = index.captures.get(`${app[2]}#${variant}`);
+        const capture = entry === undefined ? null : walker.capture(index.loc, entry.file, variant, entry.capturedAt, entry.commit ?? index.commit);
+        if (capture !== null && captureKey(capture) === key) return capture;
+      }
+      return undefined;
+    }
+    if (variant !== "desktop" && variant !== "mobile") return undefined;
+    for (const candidate of webTiles(walker).get(`${screen.slice(4)}#${variant}`) ?? []) {
+      const tile = webTile(walker, candidate);
+      if (tile !== null && captureKey(tile) === key) return tile;
     }
     return undefined;
-  }
-  if (variant !== "desktop" && variant !== "mobile") return undefined;
-  for (const candidate of webTiles(dirs, located.cacheDirs).get(`${screen.slice(4)}#${variant}`) ?? []) {
-    const tile = webTile(dirs, candidate);
-    if (tile !== null && captureKey(tile) === key) return tile;
-  }
-  return undefined;
+  });
 }
 
 /** Digests by capture key (a key names one file at one size, time and inode), so a piece never re-hashes the image. */
 const digests = new Map<string, string>();
 
-/** The capture opened and proved the same file the listing named, with its digest; the caller reads ranges. */
-function openCapture(dirs: DirScope, capture: Capture): { file: NonNullable<ReturnType<DirScope["openFile"]>>; key: string; digest: string; mime: "image/png" | "image/jpeg" } {
+/** Runs `read` on the capture's file, opened and proved the very file listed, with its digest (hashed once, a piece at a
+ * time, never held whole). */
+function withCapture<T>(deps: CanvasReadDeps, repo: string, capture: Capture, read: (dirs: DirScope, file: NonNullable<ReturnType<DirScope["openFile"]>>, digest: string, mime: "image/png" | "image/jpeg") => T): T {
   const gone = () => new CanvasReadError("not_found", "That capture changed. Open it again.");
-  const file = dirs.openFile(capture.dir, capture.file, CANVAS_IMAGE_BYTES);
-  if (file === null || file.stats.ino !== capture.ino || file.stats.size !== capture.size || file.stats.mtimeMs !== capture.mtimeMs) throw gone();
-  const head = dirs.readAt(file, 0, Math.min(8, file.stats.size));
-  const mime = head === null ? null : imageMime(head);
-  if (mime === null) throw gone();
-  const key = captureKey(capture);
-  let digest = digests.get(key);
-  if (digest === undefined) {
-    const hasher = createHash("sha256");
-    for (let at = 0; at < file.stats.size; at += HASH_CHUNK) {
-      const part = dirs.readAt(file, at, Math.min(HASH_CHUNK, file.stats.size - at));
-      if (part === null) throw gone();
-      hasher.update(part);
+  return withDirScope(dirs => {
+    const walker = new CacheWalker(dirs, homeOf(deps), repo);
+    const file = walker.open(capture);
+    if (file === null) throw gone();
+    const head = dirs.readAt(file, 0, Math.min(8, file.stats.size));
+    const mime = head === null ? null : imageMime(head);
+    if (mime === null) throw gone();
+    const key = captureKey(capture);
+    let digest = digests.get(key);
+    if (digest === undefined) {
+      const hasher = createHash("sha256");
+      for (let at = 0; at < file.stats.size; at += HASH_CHUNK) {
+        const part = dirs.readAt(file, at, Math.min(HASH_CHUNK, file.stats.size - at));
+        if (part === null) throw gone();
+        hasher.update(part);
+      }
+      digest = hasher.digest("hex");
+      digests.set(key, digest);
+      if (digests.size > MAX_REMEMBERED) digests.delete(digests.keys().next().value!);
     }
-    digest = hasher.digest("hex");
-    digests.set(key, digest);
-    if (digests.size > 512) digests.delete(digests.keys().next().value!);
-  }
-  return { file, key, digest, mime };
+    return read(dirs, file, digest, mime);
+  });
 }
 
 /** One piece of a capture: `offset` and `length` within its bytes (length at most CANVAS_CHUNK_BYTES), with the whole
- * capture's sha256. Only the piece is read (the digest is kept by capture key). */
+ * capture's sha256. Only the piece is read (the digest is kept by capture key; a listed capture is found by its key). */
 export function canvasImagePiece(deps: CanvasReadDeps, scope: CanvasScope, params: CanvasImageParams & { offset?: unknown; length?: unknown }): CanvasImagePiece {
   const start = params.offset === undefined ? 0 : params.offset;
   const want = params.length === undefined ? CANVAS_CHUNK_BYTES : params.length;
   if (typeof start !== "number" || !Number.isInteger(start) || start < 0) throw new CanvasReadError("invalid_params", "offset must be a byte offset");
   if (typeof want !== "number" || !Number.isInteger(want) || want < 1 || want > CANVAS_CHUNK_BYTES) throw new CanvasReadError("invalid_params", `length must be 1 to ${CANVAS_CHUNK_BYTES}`);
-  return withDirScope(dirs => {
-    const capture = findCapture(deps, dirs, scope, params);
-    const opened = openCapture(dirs, capture);
-    const total = opened.file.stats.size;
+  const { repo, capture } = findCapture(deps, scope, params);
+  return withCapture(deps, repo, capture, (dirs, file, digest, mime) => {
+    const total = file.stats.size;
     if (start > total) throw new CanvasReadError("invalid_params", "offset is past the end");
     const length = Math.min(want, total - start);
-    const data = length === 0 ? Buffer.alloc(0) : dirs.readAt(opened.file, start, length);
+    const data = length === 0 ? Buffer.alloc(0) : dirs.readAt(file, start, length);
     if (data === null) throw new CanvasReadError("not_found", "That capture changed. Open it again.");
-    return { key: opened.key, digest: opened.digest, mime: opened.mime, offset: start, length, total, data };
+    return { key: captureKey(capture), digest, mime, offset: start, length, total, data };
   });
 }
 
-/** Bounded thumbnail work (Codex review of 2de983fd, F3): at most `maxRunning` conversions at once and `maxPending`
- * running or waiting (each holding at most one capture's bytes), at most `perOwner` for one owner; the same capture
- * asked again joins the conversion already under way. A reservation lasts until its conversion ends — a caller that
- * goes away (a cancelled stream) doesn't free it — so asking and cancelling in a loop can't pile work up. */
+/** Bounded thumbnail work (Codex reviews of 2de983fd, F3): at most `maxRunning` conversions at once and `maxPending`
+ * running or waiting, at most `perOwner` for one owner; the same capture asked again joins the conversion already under
+ * way. A conversion reads its capture only once admitted and running, so the pool bounds the bytes held too. A
+ * reservation lasts until its conversion ends — a caller that goes away (a cancelled stream) doesn't free it — so asking
+ * and cancelling in a loop can't pile work up. */
 export class ThumbnailPool {
   private readonly maxRunning: number;
   private readonly maxPending: number;
@@ -665,7 +765,7 @@ export class ThumbnailPool {
     const work = new Promise<{ bytes: Buffer; mime: "image/png" | "image/jpeg" }>((resolve, reject) => {
       this.queue.push(() => {
         this.running += 1;
-        make().then(resolve, reject).finally(() => {
+        Promise.resolve().then(make).then(resolve, reject).finally(() => {
           this.running -= 1;
           this.underway.delete(digest);
           const left = (this.owners.get(owner) ?? 1) - 1;
@@ -687,29 +787,28 @@ export class ThumbnailPool {
 let sharedThumbnails: ThumbnailPool | null = null;
 const thumbCache = new Map<string, { bytes: Buffer; mime: "image/png" | "image/jpeg" }>();
 
-/** A small JPEG of a capture (kept by its digest), at most CANVAS_THUMB_BYTES, made through the bounded pool. */
+/** A small JPEG of a capture (kept by its digest), at most CANVAS_THUMB_BYTES, made through the bounded pool: the
+ * capture's bytes are read only once the pool has taken the work and it runs. */
 export async function canvasScreenThumb(deps: CanvasReadDeps, scope: CanvasScope, params: CanvasImageParams): Promise<CanvasThumbnail> {
-  // The capture is read (bounded at 20 MiB) only when no thumbnail of it is kept and the pool takes it.
-  const found = withDirScope(dirs => {
-    const capture = findCapture(deps, dirs, scope, params);
-    const opened = openCapture(dirs, capture);
-    const cached = thumbCache.get(opened.digest);
-    if (cached !== undefined) return { key: opened.key, digest: opened.digest, cached, bytes: null };
-    const bytes = dirs.readAt(opened.file, 0, opened.file.stats.size);
-    if (bytes === null) throw new CanvasReadError("not_found", "That capture changed. Open it again.");
-    return { key: opened.key, digest: opened.digest, cached: null, bytes };
-  });
-  if (found.cached !== null) return { key: found.key, digest: found.digest, ...found.cached };
+  const { repo, capture } = findCapture(deps, scope, params);
+  const key = captureKey(capture);
+  const digest = withCapture(deps, repo, capture, (_dirs, _file, hashed) => hashed);
+  const cached = thumbCache.get(digest);
+  if (cached !== undefined) return { key, digest, ...cached };
   const pool = deps.thumbnails ?? (sharedThumbnails ??= new ThumbnailPool());
-  const source = found.bytes!;
-  const made = await pool.run(deps.owner ?? "", found.digest, async () => {
+  const made = await pool.run(deps.owner ?? "", digest, async () => {
+    const source = withCapture(deps, repo, capture, (dirs, file, hashed) => {
+      const bytes = dirs.readAt(file, 0, file.stats.size);
+      if (bytes === null || hashed !== digest) throw new CanvasReadError("not_found", "That capture changed. Open it again.");
+      return bytes;
+    });
     const out = await (deps.thumbnail ?? sipsThumbnail)(source);
     if (out.bytes.length > CANVAS_THUMB_BYTES || imageMime(out.bytes) !== out.mime) throw new CanvasReadError("unavailable", "The thumbnail couldn't be made.");
-    thumbCache.set(found.digest, out);
+    thumbCache.set(digest, out);
     if (thumbCache.size > 64) thumbCache.delete(thumbCache.keys().next().value!);
     return out;
   });
-  return { key: found.key, digest: found.digest, ...made };
+  return { key, digest, ...made };
 }
 
 /**
@@ -731,19 +830,28 @@ export async function sipsThumbnail(image: Buffer): Promise<{ bytes: Buffer; mim
     const input = join(dir, mime === "image/png" ? "in.png" : "in.jpg");
     writeFileSync(input, image, { mode: 0o600, flag: "wx" });
     for (const [pixels, quality] of [[CANVAS_THUMB_PIXELS, 70], [Math.round(CANVAS_THUMB_PIXELS * 0.7), 55]] as const) {
-      const output = `out-${pixels}.jpg`;
+      const output = join(dir, `out-${pixels}.jpg`);
       await new Promise<void>((resolve, reject) => {
-        execFile("/usr/bin/sips", ["-s", "format", "jpeg", "-s", "formatOptions", String(quality), "-Z", String(pixels), input, "--out", join(dir, output)],
+        execFile("/usr/bin/sips", ["-s", "format", "jpeg", "-s", "formatOptions", String(quality), "-Z", String(pixels), input, "--out", output],
           { timeout: 15_000, killSignal: "SIGKILL", env: { PATH: "/usr/bin:/bin", LANG: "C" }, maxBuffer: 64 * 1024 },
           error => error === null ? resolve() : reject(new CanvasReadError("unavailable", "The thumbnail couldn't be made.")));
       });
-      const made = withDirScope(dirs => { const held = dirs.root(realOrNull(dir) ?? dir); return held === null ? null : dirs.readFile(held, output, 4 * CANVAS_THUMB_BYTES); });
-      if (made !== null && imageMime(made.bytes) === "image/jpeg" && made.bytes.length <= CANVAS_THUMB_BYTES) return { bytes: made.bytes, mime: "image/jpeg" };
+      // Our own private folder, made just now (mode 0700): read with the plain checks of a regular, single-link file.
+      const made = readOwnFile(output, 4 * CANVAS_THUMB_BYTES);
+      if (made !== null && imageMime(made) === "image/jpeg" && made.length <= CANVAS_THUMB_BYTES) return { bytes: made, mime: "image/jpeg" };
     }
     throw new CanvasReadError("unavailable", "The thumbnail couldn't be made small enough.");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+}
+
+function readOwnFile(path: string, cap: number): Buffer | null {
+  try {
+    const stats = lstatSync(path);
+    if (!stats.isFile() || stats.nlink !== 1 || stats.size > cap) return null;
+    return readFileSync(path);
+  } catch { return null; }
 }
 
 // ------------------------------------------------------------ pins
@@ -752,52 +860,56 @@ const REQUEST_FILE = /^r-[0-9a-f]{10}\.json$/;
 const fraction = (value: unknown, fallback: number): number => typeof value === "number" && Number.isFinite(value) ? Math.min(0.98, Math.max(0.02, value)) : fallback;
 const TASK_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/;
 
-function readPins(deps: CanvasReadDeps, dirs: DirScope, repo: string, listing: CanvasListing, screen?: string): { pins: CanvasPin[]; more: boolean } {
-  const folder = youiFolder(dirs, repo, "requests");
-  if (folder === null) return { pins: [], more: false };
-  const names = dirs.list(folder, MAX_FILES_PER_FOLDER * 5).filter(name => REQUEST_FILE.test(name)).sort();
-  const webByPath = new Map<string, string>();
-  const appScreens = new Set<string>();
-  for (const section of listing.sections) for (const one of section.screens) {
-    if (section.kind === "web" && one.path !== null) webByPath.set(one.path, one.id);
-    if (section.kind === "web") webByPath.set(one.title, one.id);
-    if (section.kind === "app") appScreens.add(one.id);
-  }
-  const pins: CanvasPin[] = [];
-  let more = names.length > MAX_PINS, weight = 0;
-  for (const name of names.slice(0, MAX_PINS)) {
-    const id = name.slice(0, 12);
-    const raw = record(readJson(dirs, folder, name, REQUEST_BYTES));
-    const body = str(raw?.["body"], 8_000);
-    if (raw === null || raw["id"] !== id || body === null) continue;
-    const kind = raw["kind"] === "comment" || raw["kind"] === "options" ? raw["kind"] : "change";
-    const target = record(raw["target"]), canvas = record(raw["canvas"]), author = record(raw["author"]);
-    const surface = str(canvas?.["surface"], 40);
-    const appearance = canvas?.["state"] === "light" || canvas?.["state"] === "dark" ? canvas["state"] : null;
-    const route = str(canvas?.["route"], 300) ?? str(target?.["route"], 300);
-    let on: string | null = null;
-    if (surface !== null && SLUG.test(surface) && route !== null && appScreens.has(route) && route.startsWith(`app:${surface}/`)) on = route;
-    else if (surface === null) on = webByPath.get(str(target?.["route"], 300) ?? "") ?? webByPath.get(route ?? "") ?? null;
-    if (screen !== undefined && on !== screen) continue;
-    const pin: CanvasPin = {
-      id, screen: on, variant: appearance, kind, status: "open", body: paragraphs(body, 2_000),
-      author: line(str(author?.["name"], 100) ?? "you", 100) || "you",
-      element: target?.["scope"] === "element" && str(target["name"], 200) !== null ? line(target["name"] as string, 200) : null,
-      x: fraction(canvas?.["xFrac"], 0.5), y: fraction(canvas?.["yFrac"], 0.35),
-      createdAt: str(raw["createdAt"], 40), task: null,
-    };
-    const filed = deps.filed?.(repo, id) ?? null;
-    // The store's record wins; a task the request names is shown only when the reader can see it.
-    const named = filed?.taskId ?? str(canvas?.["linkedTaskId"], 200) ?? taskFileTask(dirs, folder, id);
-    const task = named !== null && TASK_ID.test(named) ? deps.task?.(named) ?? null : null;
-    if (task !== null) pin.task = { id: task.id, title: task.title === null ? null : line(task.title, 200), status: filed?.status ?? task.status };
-    const requestDone = raw["status"] === "addressed" || raw["status"] === "closed";
-    pin.status = requestDone || pin.task?.status === "done" ? "done" : pin.task !== null ? "filed" : "open";
-    weight += Buffer.byteLength(JSON.stringify(pin));
-    if (weight > PINS_JSON_BUDGET) { more = true; break; }
-    pins.push(pin);
-  }
-  return { pins, more };
+function readPins(deps: CanvasReadDeps, repo: string, listing: CanvasListing, screen?: string): { pins: CanvasPin[]; more: boolean } {
+  return withDirScope(dirs => {
+    const folder = youiFolder(dirs, repo, "requests");
+    if (folder === null) return { pins: [], more: false };
+    // At most MAX_REQUEST_ENTRIES entries are read from the folder, whatever it holds.
+    const listedNames = dirs.listUpTo(folder, MAX_REQUEST_ENTRIES);
+    const names = listedNames.names.filter(name => REQUEST_FILE.test(name)).sort();
+    const webByPath = new Map<string, string>();
+    const appScreens = new Set<string>();
+    for (const section of listing.sections) for (const one of section.screens) {
+      if (section.kind === "web" && one.path !== null) webByPath.set(one.path, one.id);
+      if (section.kind === "web") webByPath.set(one.title, one.id);
+      if (section.kind === "app") appScreens.add(one.id);
+    }
+    const pins: CanvasPin[] = [];
+    let more = listedNames.more || names.length > MAX_PINS, weight = 0;
+    for (const name of names.slice(0, MAX_PINS)) {
+      const id = name.slice(0, 12);
+      const raw = record(readJson(dirs, folder, name, REQUEST_BYTES));
+      const body = str(raw?.["body"], 8_000);
+      if (raw === null || raw["id"] !== id || body === null) continue;
+      const kind = raw["kind"] === "comment" || raw["kind"] === "options" ? raw["kind"] : "change";
+      const target = record(raw["target"]), canvas = record(raw["canvas"]), author = record(raw["author"]);
+      const surface = str(canvas?.["surface"], 40);
+      const appearance = canvas?.["state"] === "light" || canvas?.["state"] === "dark" ? canvas["state"] : null;
+      const route = str(canvas?.["route"], 300) ?? str(target?.["route"], 300);
+      let on: string | null = null;
+      if (surface !== null && SLUG.test(surface) && route !== null && appScreens.has(route) && route.startsWith(`app:${surface}/`)) on = route;
+      else if (surface === null) on = webByPath.get(str(target?.["route"], 300) ?? "") ?? webByPath.get(route ?? "") ?? null;
+      if (screen !== undefined && on !== screen) continue;
+      const pin: CanvasPin = {
+        id, screen: on, variant: appearance, kind, status: "open", body: paragraphs(body, 2_000),
+        author: line(str(author?.["name"], 100) ?? "you", 100) || "you",
+        element: target?.["scope"] === "element" && str(target["name"], 200) !== null ? line(target["name"] as string, 200) : null,
+        x: fraction(canvas?.["xFrac"], 0.5), y: fraction(canvas?.["yFrac"], 0.35),
+        createdAt: str(raw["createdAt"], 40), task: null,
+      };
+      const filed = deps.filed?.(repo, id) ?? null;
+      // The store's record wins; a task the request names is shown only when the reader can see it.
+      const named = filed?.taskId ?? str(canvas?.["linkedTaskId"], 200) ?? taskFileTask(dirs, folder, id);
+      const task = named !== null && TASK_ID.test(named) ? deps.task?.(named) ?? null : null;
+      if (task !== null) pin.task = { id: task.id, title: task.title === null ? null : line(task.title, 200), status: filed?.status ?? task.status };
+      const requestDone = raw["status"] === "addressed" || raw["status"] === "closed";
+      pin.status = requestDone || pin.task?.status === "done" ? "done" : pin.task !== null ? "filed" : "open";
+      weight += Buffer.byteLength(JSON.stringify(pin));
+      if (weight > PINS_JSON_BUDGET) { more = true; break; }
+      pins.push(pin);
+    }
+    return { pins, more };
+  });
 }
 
 /** The task `<id>.task.json` names (Toolroll writes it; the folder is repo-writable, so it is a claim to check). */
@@ -813,20 +925,18 @@ export function canvasPins(deps: CanvasReadDeps, scope: CanvasScope, params: { p
     throw new CanvasReadError("invalid_params", "screen must be a screen id");
   }
   const repo = resolveCanvasProject(scope, params.project);
-  const result = withDirScope(dirs => {
-    const { listing } = locate(deps, dirs, scope, repo, null, false);
-    return { project: listing.project, ...readPins(deps, dirs, repo, listing, typeof params.screen === "string" ? params.screen : undefined) };
-  });
+  const { listing } = locate(deps, scope, repo, null, false);
+  const result = { project: listing.project, ...readPins(deps, repo, listing, typeof params.screen === "string" ? params.screen : undefined) };
   // Proved again after the read.
   if (!scope.canSee(repo)) throw new CanvasReadError("not_found", "No such project.");
   return result;
 }
 
-/** Test seam: forget the kept digests, thumbnails and the shared freshness and pool. */
+/** Test seam: forget the remembered captures, digests, thumbnails and the shared freshness and pool. */
 export function resetCanvasCachesForTest(): void {
+  listed.clear();
   digests.clear();
   thumbCache.clear();
   sharedFreshness = null;
   sharedThumbnails = null;
 }
-

@@ -22,7 +22,7 @@ import { canvasIdKey, CanvasLimiter, createCompanionCanvas } from "./canvas.js";
 import { FrameType, MAX_LOGICAL_UNARY_RESPONSE_BYTES } from "./framing.js";
 import { activatePendingDevice, loadOrCreateCompanionHostKeys, revokePairedDeviceRecord, savePendingDevice } from "./store.js";
 import { EngineWire, PairingPhone, PhoneSession, type PairedPhone } from "../../test/companion-phone.js";
-import { canvasWorld, png, writePin, type CanvasWorld } from "../../test/canvas-fixture.js";
+import { canvasWorld, dropCanvasWorld, png, writePin, type CanvasWorld } from "../../test/canvas-fixture.js";
 
 const T0 = new Date("2026-11-28T10:00:00.000Z");
 let store: Store, server: Server, evidenceRoot: string, mine: CanvasWorld, hidden: CanvasWorld, reads: CompanionReadHandlers, principal: PairedDevicePrincipal;
@@ -66,7 +66,7 @@ afterEach(async () => {
   await new Promise<void>(resolve => server.close(() => resolve()));
   store.close();
   rmSync(evidenceRoot, { recursive: true, force: true });
-  for (const one of [mine, hidden]) { rmSync(one.home, { recursive: true, force: true }); rmSync(one.repo, { recursive: true, force: true }); }
+  for (const one of [mine, hidden]) dropCanvasWorld(one);
 });
 
 describe("the Canvas reads, as the phone's account", () => {

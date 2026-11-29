@@ -4,9 +4,9 @@
  * scripts/canvas-capture-ios.sh write them. Images are real PNGs made here (no fixtures checked in).
  */
 import { crc32, deflateSync } from "node:zlib";
-import { mkdirSync, mkdtempSync, realpathSync, utimesSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { outsideTempDir } from "./short-temp.js";
 import { canvasCacheRoot, repoHash } from "../src/canvas-reads.js";
 
 /** A real PNG of `width`×`height` in one colour. */
@@ -39,6 +39,9 @@ export function png(width: number, height: number, rgb: [number, number, number]
 }
 
 export interface CanvasWorld {
+  /** The folder both live in: under this run's outer home, so every folder above them is trusted (canvas-fs.ts) — a
+   * world-writable sticky /tmp above a project or cache is refused. */
+  base: string;
   home: string;
   repo: string;
   /** `<home>/.cache/toolroll/canvas/<repo hash>` */
@@ -52,7 +55,8 @@ export interface CanvasWorld {
 export const APP_STATE = "s-aaaaaaaaaaaa";
 export const WEB_STATE = "s-bbbbbbbbbbbb";
 
-export function canvasWorld(parent = tmpdir()): CanvasWorld {
+export function canvasWorld(): CanvasWorld {
+  const parent = outsideTempDir("so-canvas-");
   const home = realpathSync(mkdtempSync(join(parent, "so-canvas-home-")));
   const repo = realpathSync(mkdtempSync(join(parent, "so-canvas-repo-")));
   mkdirSync(join(repo, ".youi", "screens"), { recursive: true });
@@ -83,7 +87,7 @@ export function canvasWorld(parent = tmpdir()): CanvasWorld {
   mkdirSync(webDir, { recursive: true });
   writeFileSync(join(webDir, "work-desktop.png"), png(36, 22));
   writeFileSync(join(webDir, "t-id-running-desktop.png"), png(36, 22, [0, 120, 0]));
-  return { home, repo, cache, appDir, webDir };
+  return { base: parent, home, repo, cache, appDir, webDir };
 }
 
 export function writeAppIndex(dir: string, stateKey: string, entries: [string, string, string?][], at: string, commit = "0123456789"): void {
@@ -108,4 +112,9 @@ export function writePin(repo: string, id: string, fields: { body: string; surfa
       ...(fields.surface === undefined ? {} : { surface: fields.surface }), ...(fields.state === undefined ? {} : { state: fields.state }) },
     thread: [],
   }));
+}
+
+/** Removes a world. */
+export function dropCanvasWorld(world: CanvasWorld): void {
+  rmSync(world.base, { recursive: true, force: true });
 }
