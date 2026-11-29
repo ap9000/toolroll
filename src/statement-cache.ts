@@ -9,10 +9,16 @@ import type { Statement } from './store.js';
  * classification runs once too.
  *
  * Rules (Codex review, item 7):
- * - Shared statements are read-only to callers: run, get and all only. The native settings that change how a statement
- *   behaves for everyone holding it (setReadBigInts, setReturnArrays, setAllowBareNamedParameters,
- *   setAllowUnknownNamedParameters), iterate (an open cursor between calls) and replacing a property throw on a
- *   cached statement. A caller that needs them asks for its own statement with `prepareUncached`.
+ * - Callers never need to know a statement is shared. Each prepare() returns the caller's own handle onto the shared
+ *   compiled statement:
+ *   - run, get and all run the shared statement (each completes and resets it before returning);
+ *   - iterate runs on a fresh statement compiled for that iteration alone (its cursor stays open between calls, which
+ *     would otherwise hold the shared one mid-step), so two iterations, or an iteration and a get, never collide;
+ *   - a native setting (setReadBigInts, setReturnArrays, setAllowBareNamedParameters, setAllowUnknownNamedParameters)
+ *     moves that handle onto a statement of its own first (copy on write) and applies the setting there, so it reaches
+ *     only this caller and every later call through this handle;
+ *   - replacing a property on the handle changes only that handle.
+ *   prepareUncached still gives a caller a statement of its own from the start.
  * - Reentrancy: a statement already running (a scalar function's callback reaching the same text) never runs again
  *   underneath itself; the inner call gets a fresh statement of its own.
  * - Bounded by entries and by retained SQL bytes, least recently used first out. A text longer than one entry may keep
@@ -37,7 +43,8 @@ export const STATEMENT_CACHE_BYTES = 2 * 1024 * 1024;
 /** The longest text one entry may keep (the work projection is about 47 KB). */
 export const STATEMENT_CACHE_ENTRY_BYTES = 256 * 1024;
 
-const MUTATORS = new Set(['setReadBigInts', 'setReturnArrays', 'setAllowBareNamedParameters', 'setAllowUnknownNamedParameters', 'iterate']);
+/** Native settings that change how a statement reads for whoever holds it. */
+const SETTINGS = new Set(['setReadBigInts', 'setReturnArrays', 'setAllowBareNamedParameters', 'setAllowUnknownNamedParameters']);
 const lead = (sql: string) => sql.replace(/^(?:\s|--[^\n]*(?:\n|$)|\/\*[\s\S]*?\*\/)+/, '');
 /** TEMP objects and request-slot tables (work-reads.ts): per request, never worth keeping. */
 export const transientSql = (sql: string): boolean =>
@@ -48,7 +55,7 @@ export const schemaChanging = (sql: string): boolean =>
   // Every statement of a script (split loosely: a ';' inside a literal only makes this clear more often, never less).
   sql.split(';').some(part => /^(?:CREATE|DROP|ALTER|VACUUM|REINDEX|ANALYZE)\b/i.test(lead(part)) && !transientSql(part));
 
-type Entry = { statement: Statement; facade: Statement; bytes: number; running: number };
+type Entry = { statement: Statement; bytes: number; running: number };
 export type StatementCacheStats = { hits: number; misses: number; bypassed: number; entries: number; bytes: number; cleared: number };
 
 export class StatementCache {
@@ -71,16 +78,15 @@ export class StatementCache {
       if (found.running > 0) { this.stats.bypassed++; return this.compile(sql); }
       this.stats.hits++;
       this.#entries.delete(sql); this.#entries.set(sql, found);
-      return found.facade;
+      return this.#handle(sql, found);
     }
     this.stats.misses++;
     const statement = this.compile(sql);
-    const entry: Entry = { statement, facade: statement, bytes, running: 0 };
-    entry.facade = this.#shared(sql, entry);
+    const entry: Entry = { statement, bytes, running: 0 };
     this.#entries.set(sql, entry); this.#bytes += bytes;
     this.#evict();
     this.#count();
-    return entry.facade;
+    return this.#handle(sql, entry);
   }
 
   /** A statement of the caller's own (it may change settings or iterate). Never cached. */
@@ -109,34 +115,38 @@ export class StatementCache {
     }
   }
 
-  /** The facade every holder of a cached text gets: run/get/all, guarded against running underneath itself. */
-  #shared(sql: string, entry: Entry): Statement {
-    const statement = entry.statement;
+  /** One caller's handle onto a cached text (see the rules above). */
+  #handle(sql: string, entry: Entry): Statement {
+    /** This handle's own statement once a native setting moved it off the shared one. */
+    let own: (Statement & Record<string, unknown>) | null = null;
     const guarded = <T>(call: (target: Statement) => T): T => {
+      if (own !== null) return call(own);
       // Already running (a holder reached it again from inside its own execution): run on a fresh statement.
       if (entry.running > 0) return call(this.compile(sql));
       entry.running++;
-      try { return call(statement); } finally { entry.running--; }
+      try { return call(entry.statement); } finally { entry.running--; }
     };
-    const methods: Statement = {
+    const methods: Statement & { iterate: (...params: unknown[]) => unknown } = {
       run: (...params) => guarded(target => target.run(...params)),
       get: (...params) => guarded(target => target.get(...params)),
       all: (...params) => guarded(target => target.all(...params)),
+      iterate: (...params) => ((own ?? this.compile(sql)) as Statement & { iterate: (...params: unknown[]) => unknown }).iterate(...params),
     };
     return new Proxy(methods, {
-      get(target, property) {
+      get: (target, property) => {
         if (Object.hasOwn(target, property)) return Reflect.get(target, property);
-        if (typeof property === 'string' && MUTATORS.has(property)) {
-          return () => { throw new Error(`A cached statement is shared: ${property} would change it for every holder. Use prepareUncached for a statement of your own.`); };
+        if (typeof property === 'string' && SETTINGS.has(property)) {
+          return (...args: unknown[]) => {
+            own ??= this.compile(sql) as Statement & Record<string, unknown>;
+            return (own[property] as (...args: unknown[]) => unknown).apply(own, args);
+          };
         }
+        const statement = own ?? entry.statement;
         const value: unknown = Reflect.get(statement, property, statement);
         return typeof value === 'function' ? value.bind(statement) : value;
       },
-      has: (target, property) => Reflect.has(target, property) || Reflect.has(statement, property),
-      getPrototypeOf: () => Object.getPrototypeOf(statement),
-      // Replacing a method on a shared statement would replace it for every holder.
-      set: (_target, property) => { throw new Error(`A cached statement is shared: setting ${String(property)} would change it for every holder. Use prepareUncached for a statement of your own.`); },
-      defineProperty: (_target, property) => { throw new Error(`A cached statement is shared: defining ${String(property)} would change it for every holder. Use prepareUncached for a statement of your own.`); },
+      has: (target, property) => Reflect.has(target, property) || Reflect.has(own ?? entry.statement, property),
+      getPrototypeOf: () => Object.getPrototypeOf(entry.statement),
     });
   }
 
@@ -156,7 +166,7 @@ export class StatementCache {
   }
 }
 
-/** A statement the caller owns (it may change native settings or iterate), on a Store handle or a raw connection. */
+/** A statement the caller owns from the start, on a Store handle or a raw connection. */
 export function prepareUncached(db: { prepare(sql: string): Statement }, sql: string): Statement {
   const own = (db as { prepareUncached?: (sql: string) => Statement }).prepareUncached;
   return typeof own === 'function' ? own.call(db, sql) : db.prepare(sql);

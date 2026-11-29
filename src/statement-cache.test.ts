@@ -23,24 +23,42 @@ describe('statement cache', () => {
     db.exec('CREATE TABLE t (v); CREATE TEMP TABLE so_work_ranked_3 (a); CREATE TEMP TABLE so_work_ranked_12 (a)');
     const { compile, compiled } = counting(db);
     const cache = new StatementCache(compile);
-    const first = cache.prepare(sql), second = cache.prepare(sql);
-    expect(first === second).toBe(cached);
+    cache.prepare(sql); cache.prepare(sql);
+    // Each caller gets its own handle either way; a cached text compiles once.
     expect(compiled.length).toBe(cached ? 1 : 2);
     db.close();
   });
 
-  test('shared statements refuse native setting changes and iterate; prepareUncached gives a statement of its own', () => {
+  test('callers never see the sharing: a setting reaches only its own handle, iterate runs on its own statement', () => {
     const store = openStore(':memory:');
     try {
-      const sql = 'SELECT 42 AS n';
-      const shared = store.handle.prepare(sql) as Statement & { setReadBigInts(v: boolean): void; iterate(): unknown; run: unknown };
-      for (const mutate of [() => shared.setReadBigInts(true), () => shared.iterate(), () => { shared.run = () => ({ changes: 0 }); }]) expect(mutate).toThrow(/cached statement is shared/);
-      const own = prepareUncached(store.handle, sql) as Statement & { setReadBigInts(v: boolean): void };
-      expect(own).not.toBe(store.handle.prepare(sql));
-      own.setReadBigInts(true);
-      expect(own.get()?.['n']).toBe(42n);
-      // The shared one never saw that setting.
-      expect(store.handle.prepare(sql).get()?.['n']).toBe(42);
+      store.handle.exec('CREATE TABLE r (v INTEGER)');
+      store.handle.exec('INSERT INTO r VALUES (1), (2), (3)');
+      type Native = Statement & { setReadBigInts(v: boolean): void; setReturnArrays(v: boolean): void; iterate(...p: unknown[]): IterableIterator<Record<string, unknown> | unknown[]> };
+      const sql = 'SELECT v FROM r ORDER BY v';
+      const mine = store.handle.prepare(sql) as Native;
+      mine.setReadBigInts(true);
+      expect(mine.get()?.['v']).toBe(1n);
+      // Another caller of the same text still reads numbers, through the shared statement.
+      const other = store.handle.prepare(sql) as Native;
+      expect(other.get()?.['v']).toBe(1);
+      expect(mine.all().map(row => row['v'])).toEqual([1n, 2n, 3n]);
+      // A setting then iterate (live-backup-change.ts): both on the caller's own statement.
+      const arrays = store.handle.prepare(sql) as Native;
+      arrays.setReturnArrays(true);
+      expect([...arrays.iterate()]).toEqual([[1], [2], [3]]);
+      // Two iterations of one text at once, with a get between steps: each its own cursor, nothing collides.
+      const a = (store.handle.prepare(sql) as Native).iterate(), b = (store.handle.prepare(sql) as Native).iterate();
+      const seen: unknown[] = [];
+      for (const row of a) { seen.push((row as Record<string, unknown>)['v'], (b.next().value as Record<string, unknown>)['v'], other.get()?.['v']); }
+      expect(seen).toEqual([1, 1, 1, 2, 2, 1, 3, 3, 1]);
+      // Replacing a method changes only that handle.
+      const patched = store.handle.prepare(sql);
+      patched.get = () => ({ v: 'patched' });
+      expect(patched.get()?.['v']).toBe('patched');
+      expect(store.handle.prepare(sql).get()?.['v']).toBe(1);
+      // prepareUncached is still a statement of its own from the start.
+      expect(prepareUncached(store.handle, sql)).not.toBe(store.handle.prepare(sql));
     } finally { store.close(); }
   });
 
