@@ -48,6 +48,12 @@
 		AA5Y00080000000000000001 /* WorkLiveActivity.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB5Y00070000000000000001 /* WorkLiveActivity.swift */; };
 		AA5Y00090000000000000001 /* ToolrollCompanionCore in Frameworks */ = {isa = PBXBuildFile; productRef = PP5Y00010000000000000001 /* ToolrollCompanionCore */; };
 		AA5Y00100000000000000001 /* ToolrollWidgets.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = BB5Y00200000000000000001 /* ToolrollWidgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		AAUI00010000000000000001 /* SmokeUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBUI00010000000000000001 /* SmokeUITests.swift */; };
+		AA0000E10000000000000001 /* DebugSoftPasskey.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000E10000000000000001 /* DebugSoftPasskey.swift */; };
+		AAUI000020000000000000001 /* MacConsole.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBUI000020000000000000001 /* MacConsole.swift */; };
+		AAUI000030000000000000001 /* JourneySupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBUI000030000000000000001 /* JourneySupport.swift */; };
+		AAUI000040000000000000001 /* CompanionJourneyUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBUI000040000000000000001 /* CompanionJourneyUITests.swift */; };
+		AAUI000050000000000000001 /* IPadJourneyUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBUI000050000000000000001 /* IPadJourneyUITests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -57,6 +63,13 @@
 			proxyType = 1;
 			remoteGlobalIDString = TT5Y00010000000000000001;
 			remoteInfo = ToolrollWidgets;
+		};
+		CPUI00010000000000000001 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 110000010000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = TT0000010000000000000001;
+			remoteInfo = ToolrollCompanion;
 		};
 /* End PBXContainerItemProxy section */
 
@@ -118,6 +131,13 @@
 		BB5Y00080000000000000001 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		BB5Y00090000000000000001 /* ToolrollWidgets.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = ToolrollWidgets.entitlements; sourceTree = "<group>"; };
 		BB5Y00200000000000000001 /* ToolrollWidgets.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = ToolrollWidgets.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		BBUI00010000000000000001 /* SmokeUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SmokeUITests.swift; sourceTree = "<group>"; };
+		BBUI00200000000000000001 /* ToolrollCompanionUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = ToolrollCompanionUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		BB0000E10000000000000001 /* DebugSoftPasskey.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DebugSoftPasskey.swift; sourceTree = "<group>"; };
+		BBUI000020000000000000001 /* MacConsole.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacConsole.swift; sourceTree = "<group>"; };
+		BBUI000030000000000000001 /* JourneySupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JourneySupport.swift; sourceTree = "<group>"; };
+		BBUI000040000000000000001 /* CompanionJourneyUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CompanionJourneyUITests.swift; sourceTree = "<group>"; };
+		BBUI000050000000000000001 /* IPadJourneyUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IPadJourneyUITests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -137,6 +157,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		FFUI00010000000000000001 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -146,6 +173,7 @@
 				GG0000020000000000000001 /* ToolrollCompanion */,
 				GG5Y00010000000000000001 /* Shared */,
 				GG5Y00020000000000000001 /* ToolrollWidgets */,
+				GGUI00010000000000000001 /* ToolrollCompanionUITests */,
 				GG0000040000000000000001 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -165,6 +193,7 @@
 				BB00000D0000000000000001 /* LiveWatchView.swift */,
 				BB0000F10000000000000001 /* FinishViews.swift */,
 				BB00000F0000000000000001 /* PasskeyManager.swift */,
+				BB0000E10000000000000001 /* DebugSoftPasskey.swift */,
 				BB0000350000000000000001 /* ChatCardView.swift */,
 				BB0000340000000000000001 /* ChatMessageRow.swift */,
 				BB0000330000000000000001 /* ChatComposer.swift */,
@@ -197,6 +226,7 @@
 			children = (
 				BB0000200000000000000001 /* ToolrollCompanion.app */,
 				BB5Y00200000000000000001 /* ToolrollWidgets.appex */,
+				BBUI00200000000000000001 /* ToolrollCompanionUITests.xctest */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -219,6 +249,18 @@
 				BB5Y00090000000000000001 /* ToolrollWidgets.entitlements */,
 			);
 			path = ToolrollWidgets;
+			sourceTree = "<group>";
+		};
+		GGUI00010000000000000001 /* ToolrollCompanionUITests */ = {
+			isa = PBXGroup;
+			children = (
+				BBUI00010000000000000001 /* SmokeUITests.swift */,
+				BBUI000050000000000000001 /* IPadJourneyUITests.swift */,
+				BBUI000040000000000000001 /* CompanionJourneyUITests.swift */,
+				BBUI000030000000000000001 /* JourneySupport.swift */,
+				BBUI000020000000000000001 /* MacConsole.swift */,
+			);
+			path = ToolrollCompanionUITests;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -266,6 +308,23 @@
 			productReference = BB5Y00200000000000000001 /* ToolrollWidgets.appex */;
 			productType = "com.apple.product-type.app-extension";
 		};
+		TTUI00010000000000000001 /* ToolrollCompanionUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = CFUI00010000000000000001 /* Build configuration list for PBXNativeTarget "ToolrollCompanionUITests" */;
+			buildPhases = (
+				SSUI00010000000000000001 /* Sources */,
+				FFUI00010000000000000001 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				TDUI00010000000000000001 /* PBXTargetDependency */,
+			);
+			name = ToolrollCompanionUITests;
+			productName = ToolrollCompanionUITests;
+			productReference = BBUI00200000000000000001 /* ToolrollCompanionUITests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -281,6 +340,10 @@
 					};
 					TT5Y00010000000000000001 = {
 						CreatedOnToolsVersion = 16.0;
+					};
+					TTUI00010000000000000001 = {
+						CreatedOnToolsVersion = 16.0;
+						TestTargetID = TT0000010000000000000001;
 					};
 				};
 			};
@@ -302,6 +365,7 @@
 			targets = (
 				TT0000010000000000000001 /* ToolrollCompanion */,
 				TT5Y00010000000000000001 /* ToolrollWidgets */,
+				TTUI00010000000000000001 /* ToolrollCompanionUITests */,
 			);
 		};
 /* End PBXProject section */
@@ -342,6 +406,7 @@
 				AA00000D0000000000000001 /* LiveWatchView.swift in Sources */,
 				AA0000F10000000000000001 /* FinishViews.swift in Sources */,
 				AA00000F0000000000000001 /* PasskeyManager.swift in Sources */,
+				AA0000E10000000000000001 /* DebugSoftPasskey.swift in Sources */,
 				AA0000350000000000000001 /* ChatCardView.swift in Sources */,
 				AA0000340000000000000001 /* ChatMessageRow.swift in Sources */,
 				AA0000330000000000000001 /* ChatComposer.swift in Sources */,
@@ -376,6 +441,18 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		SSUI00010000000000000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				AAUI00010000000000000001 /* SmokeUITests.swift in Sources */,
+				AAUI000050000000000000001 /* IPadJourneyUITests.swift in Sources */,
+				AAUI000040000000000000001 /* CompanionJourneyUITests.swift in Sources */,
+				AAUI000030000000000000001 /* JourneySupport.swift in Sources */,
+				AAUI000020000000000000001 /* MacConsole.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -383,6 +460,11 @@
 			isa = PBXTargetDependency;
 			target = TT5Y00010000000000000001 /* ToolrollWidgets */;
 			targetProxy = CP5Y00010000000000000001 /* PBXContainerItemProxy */;
+		};
+		TDUI00010000000000000001 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = TT0000010000000000000001 /* ToolrollCompanion */;
+			targetProxy = CPUI00010000000000000001 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -511,6 +593,34 @@
 			};
 			name = Release;
 		};
+		BCUI00010000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = dev.toolroll.ios.uitests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_TARGET_NAME = ToolrollCompanion;
+			};
+			name = Debug;
+		};
+		BCUI00020000000000000001 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = dev.toolroll.ios.uitests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_TARGET_NAME = ToolrollCompanion;
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -537,6 +647,15 @@
 			buildConfigurations = (
 				BC5Y00010000000000000001 /* Debug */,
 				BC5Y00020000000000000001 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		CFUI00010000000000000001 /* Build configuration list for PBXNativeTarget "ToolrollCompanionUITests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				BCUI00010000000000000001 /* Debug */,
+				BCUI00020000000000000001 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
