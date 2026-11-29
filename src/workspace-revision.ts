@@ -295,7 +295,8 @@ export function trackWorkspaceWrites(db: Database): Database {
         if (total() === changes) return;
         if (inTransaction()) { dirty = true; placed = true; return; }
         // A script that only opened a transaction and rolled it back (it never commits or releases) kept nothing.
-        if (/;\s*ROLLBACK(?:\s+TRANSACTION)?\s*;?\s*$/i.test(sql) && !/\b(?:COMMIT|END|RELEASE)\b/i.test(sql)) return;
+        // A script may commit part of itself before a ROLLBACK (`UPDATE …; BEGIN; …; ROLLBACK`): any change moves both
+        // revisions; a spurious move only costs a refresh.
         bump(true);
         return;
       }

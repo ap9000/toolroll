@@ -29,9 +29,12 @@ test('source writes, another process\'s writes and deletes invalidate once per c
   const other = openStore(file);
   try {
     expect(() => other.transact(() => { other.raw().exec("UPDATE task SET title='Rolled back'"); throw new Error('no'); })).toThrow('no');
-    other.raw().exec("BEGIN; UPDATE task SET title='Also rolled back'; ROLLBACK;");
     expect(revision.current()).toBe(written);
-    other.raw().exec("UPDATE task SET title='Changed by another writer'"); expect(revision.current()).toBe(`v1:${Number(written.slice(3)) + 1}`);
+    // A multi-statement script that changed rows moves it even if it ends in ROLLBACK (it may have committed part of
+    // itself first); a spurious move only costs a refresh.
+    other.raw().exec("BEGIN; UPDATE task SET title='Also rolled back'; ROLLBACK;");
+    const afterScript = revision.current();
+    other.raw().exec("UPDATE task SET title='Changed by another writer'"); expect(revision.current()).toBe(`v1:${Number(afterScript.slice(3)) + 1}`);
     const changed = revision.current();
     other.transact(() => { other.raw().exec("UPDATE task SET title='One'"); other.raw().exec("UPDATE task SET title='Two'"); });
     expect(revision.current()).toBe(`v1:${Number(changed.slice(3)) + 1}`);
@@ -262,11 +265,14 @@ test('a script of several statements moves both revisions for any row it changes
   expect(Number(revision.placement().slice(1))).toBe(Number(before[1]!.slice(1)) + 1);
   const quiet = both();
   store.raw().exec("UPDATE task SET title = 'Nobody' WHERE id = 'absent'; SELECT 1");
-  store.raw().exec(`BEGIN; UPDATE task_ref SET repo = '/undone' WHERE id = ${ref}; ROLLBACK`);
   expect(both()).toEqual(quiet);
+  // A change committed before a later ROLLBACK in the same script must move both (the old rule skipped it).
+  store.raw().exec(`UPDATE task_ref SET repo = '/s5' WHERE id = ${ref}; BEGIN; UPDATE task SET title = 'Undone' WHERE id = 'task'; ROLLBACK`);
+  expect(both().map((value, at) => value !== quiet[at])).toEqual([true, true]);
+  const kept = both();
   // A script that commits one transaction and rolls back another kept the first: both move.
   store.raw().exec(`BEGIN; UPDATE task_ref SET repo = '/s4' WHERE id = ${ref}; COMMIT; BEGIN; UPDATE task SET title = 'Undone' WHERE id = 'task'; ROLLBACK`);
-  expect(both().map((value, at) => value !== quiet[at])).toEqual([true, true]);
+  expect(both().map((value, at) => value !== kept[at])).toEqual([true, true]);
 });
 
 test('a placement write outside a transaction commits in one transaction with both bumps', async () => {
