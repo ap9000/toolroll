@@ -1,37 +1,62 @@
 import SwiftUI
 import ToolrollCompanionCore
 
-/// Builds a file's flat row list once and keeps it while the same file is shown.
-final class DiffLayoutCache {
-    enum Row {
-        case hunk(index: Int, header: String)
-        case line(DiffLine)
+/// Colours for code in a diff: muted, in both schemes, so changes (the green and vermilion fills) still lead.
+enum DiffCodeColors {
+    private static func dynamic(_ light: UInt32, _ dark: UInt32) -> Color {
+        Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? hex(dark) : hex(light) })
     }
 
-    private var file: ResultDiffFile?
-    private var cached: (rows: [Row], widest: Int) = ([], 0)
+    private static func hex(_ value: UInt32) -> UIColor {
+        UIColor(red: CGFloat((value >> 16) & 0xFF) / 255, green: CGFloat((value >> 8) & 0xFF) / 255, blue: CGFloat(value & 0xFF) / 255, alpha: 1)
+    }
 
-    func layout(for file: ResultDiffFile) -> (rows: [Row], widest: Int) {
-        if file == self.file { return cached }
-        var rows: [Row] = []
-        var widest = 0
-        for (index, hunk) in file.file.hunks.enumerated() {
-            rows.append(.hunk(index: index, header: hunk.header))
-            widest = max(widest, hunk.header.count)
-            for line in hunk.lines {
-                rows.append(.line(line))
-                widest = max(widest, line.text.count)
-            }
+    static let keyword = dynamic(0x7A3E9D, 0xC9A6E9)
+    static let string = dynamic(0x1E6B52, 0x8AD3B3)
+    static let number = dynamic(0x0B6F80, 0x6CC6D4)
+    static let type = dynamic(0x2D55A0, 0x9DB9EE)
+    static let comment = ToolrollTheme.subtle
+    static let addedWords = ToolrollTheme.success.opacity(0.24)
+    static let removedWords = ToolrollTheme.danger.opacity(0.22)
+
+    static func color(_ kind: SyntaxKind) -> Color {
+        switch kind {
+        case .keyword: return keyword
+        case .string: return string
+        case .number: return number
+        case .type: return type
+        case .comment: return comment
         }
-        self.file = file
-        cached = (rows, widest)
-        return cached
+    }
+
+    /// A line as styled text: its syntax colours, then its changed words on a stronger fill.
+    static func styled(_ line: DiffRowLine) -> AttributedString {
+        let text = line.text.isEmpty ? " " : line.text
+        var out = AttributedString(text)
+        out.foregroundColor = line.kind == .meta ? ToolrollTheme.muted : ToolrollTheme.ink
+        let units = text.utf16
+        func range(_ start: Int, _ length: Int) -> Range<AttributedString.Index>? {
+            guard start >= 0, length > 0, start + length <= units.count,
+                  let lower = units.index(units.startIndex, offsetBy: start, limitedBy: units.endIndex),
+                  let upper = units.index(lower, offsetBy: length, limitedBy: units.endIndex),
+                  let from = AttributedString.Index(lower, within: out), let to = AttributedString.Index(upper, within: out) else { return nil }
+            return from..<to
+        }
+        for token in line.tokens {
+            guard let r = range(token.start, token.length) else { continue }
+            out[r].foregroundColor = color(token.kind)
+        }
+        for words in line.words {
+            guard let r = range(words.lowerBound, words.count) else { continue }
+            out[r].backgroundColor = line.kind == .addition ? addedWords : removedWords
+        }
+        return out
     }
 }
 
-/// One file's changes, read lazily with `task.diff { task, run, file }`.
-/// Preserves the two-column old/new gutter and file stepper while adding Signal light/dark surfaces,
-/// a crisp vertical gutter hairline, and horizontal scroll toggle.
+/// One file of a result: its changes with syntax colours and the changed words marked, long unchanged runs folded, the
+/// lines between changes a tap away, read part by part so a large file never has to arrive at once. On the task's current
+/// result, a tap on a line drafts a comment; the comments go back together as one revision (Send back).
 struct DiffFileView: View {
     let appState: CompanionAppState
     @State private var route: DiffRoute
@@ -39,25 +64,43 @@ struct DiffFileView: View {
     @ScaledMetric(relativeTo: .footnote) private var gutterWidth: CGFloat = 28
     @ScaledMetric(relativeTo: .footnote) private var charWidth: CGFloat = 8
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @State private var layoutCache = DiffLayoutCache()
+    @Environment(\.openRoute) private var openRoute
+    @State private var commenting: CommentTarget?
+    @State private var showFiles = false
+    @State private var showSendBack = false
+    @State private var sent = 0
+
+    struct CommentTarget: Identifiable {
+        let key: DiffLineKey
+        let quote: String
+        let kind: DiffLineKind
+        var id: DiffLineKey { key }
+    }
 
     init(appState: CompanionAppState, route: DiffRoute) {
         self.appState = appState
         _route = State(initialValue: route)
     }
 
-    private var file: Loadable<ResultDiffFile> { appState.diffFile(route) }
+    private var review: DiffReview { DiffReviews.shared.review(task: route.task, run: route.run) }
+    private var state: DiffReview.FileState { review.state(route.file) }
+    private var list: ResultDiff? {
+        guard let value = appState.diff(route.task).value, value.run == route.run else { return nil }
+        return value
+    }
+
+    /// Comments go back only on the task's current result, to a Mac that takes them.
+    private var canComment: Bool {
+        guard let list, list.current == true, list.source != nil else { return false }
+        return appState.macFeatures?.contains(WorkFeature.flag) == true
+    }
 
     private var siblings: [DiffRoute] {
-        guard let value = appState.diff(route.task).value, let run = value.run, run == route.run else { return [route] }
+        guard let value = list, let run = value.run else { return [route] }
         let routes = value.files.filter { !$0.binary }.map {
             DiffRoute(task: route.task, run: run, file: $0.file, path: $0.path, additions: $0.additions, deletions: $0.deletions)
         }
         return routes.contains(route) ? routes : [route]
-    }
-
-    private func rows(_ file: ResultDiffFile) -> (rows: [DiffLayoutCache.Row], widest: Int) {
-        layoutCache.layout(for: file)
     }
 
     var body: some View {
@@ -70,13 +113,11 @@ struct DiffFileView: View {
                 Group {
                     if wrapLines {
                         ScrollView(.vertical) {
-                            content(viewport: viewport)
-                                .frame(minHeight: minHeight, alignment: .topLeading)
+                            content(viewport: viewport).frame(minHeight: minHeight, alignment: .topLeading)
                         }
                     } else {
                         ScrollView([.horizontal, .vertical]) {
-                            content(viewport: viewport)
-                                .frame(minHeight: minHeight, alignment: .topLeading)
+                            content(viewport: viewport).frame(minHeight: minHeight, alignment: .topLeading)
                         }
                         .defaultScrollAnchor(.topLeading)
                     }
@@ -88,7 +129,14 @@ struct DiffFileView: View {
         .navigationTitle((route.path as NSString).lastPathComponent)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                if siblings.count > 1 {
+                    Button { showFiles = true } label: {
+                        Image(systemName: "list.bullet").font(.subheadline).foregroundStyle(ToolrollTheme.ink)
+                    }
+                    .accessibilityLabel("Files")
+                    .accessibilityHint("Jump to another changed file")
+                }
                 Menu {
                     Picker("Long lines", selection: $wrapLines) {
                         Label("Scroll sideways", systemImage: "arrow.left.and.right").tag(false)
@@ -103,15 +151,64 @@ struct DiffFileView: View {
                 .accessibilityValue(wrapLines ? "Wrapped" : "Scroll sideways")
             }
         }
-        .safeAreaInset(edge: .bottom) {
-            let files = siblings
-            if files.count > 1, let index = files.firstIndex(of: route) {
-                fileStepper(files: files, index: index)
+        .safeAreaInset(edge: .bottom) { bottomBar }
+        .task(id: "\(appState.refreshTick)#\(route.task)#\(route.run)#\(route.file)") {
+            if list == nil { await appState.loadDiff(route.task, quiet: true) }
+            await review.load(file: route.file, app: appState)
+        }
+        .sheet(item: $commenting) { target in
+            LineCommentSheet(target: target, initial: review.draft(for: target.key)?.note ?? "") { note in
+                review.setComment(note, for: target.key, quote: target.quote)
             }
         }
-        .task(id: "\(appState.refreshTick)#\(route.file)") {
-            await appState.loadDiffFile(route)
+        .sheet(isPresented: $showFiles) {
+            DiffFilesSheet(files: (list?.files ?? []).filter { !$0.binary }, current: route.file,
+                           comments: Dictionary(grouping: review.drafts, by: \.key.path).mapValues(\.count)) { entry in
+                if let next = siblings.first(where: { $0.file == entry.file }) { route = next }
+            }
         }
+        .sheet(isPresented: $showSendBack) {
+            SendBackSheet(review: review, onSend: send)
+        }
+        .sensoryFeedback(.success, trigger: sent)
+        .onAppear(perform: applyDebugComment)
+    }
+
+    private func send() async {
+        guard let source = list?.source else { return }
+        if let result = await review.sendBack(source: source, app: appState) {
+            showSendBack = false
+            sent += 1
+            await appState.loadTask(route.task, quiet: true)
+            openRoute(.task(result.task))
+        }
+    }
+
+    /// DEBUG `--debug-comment`: opens with a comment drafted on the first added line (`--debug-send-back` then shows
+    /// the send-back sheet; `--debug-send-back-now` sends it). The Simulator has no UI automation here.
+    private func applyDebugComment() {
+        #if DEBUG
+        guard ProcessInfo.processInfo.arguments.contains("--debug-comment"), review.drafts.isEmpty else { return }
+        Task {
+            while review.state(route.file).assembly.body == nil, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(200)) }
+            let first = review.rows(route.file).compactMap { row -> DiffRowLine? in
+                if case .line(let line) = row, line.kind == .addition { return line }
+                return nil
+            }.first
+            if let first, let key = first.key {
+                review.setComment("Keep the old name as a deprecated alias so callers don't break.", for: key, quote: first.text)
+            }
+            let args = ProcessInfo.processInfo.arguments
+            if args.contains("--debug-expand"), let gap = review.rows(route.file).compactMap({ row -> DiffGap? in if case .gap(let gap) = row { return gap } else { return nil } }).first {
+                await review.expand(gap, file: route.file, app: appState)
+            }
+            if args.contains("--debug-send-back") { showSendBack = true }
+            if args.contains("--debug-send-back-now") {
+                review.overallNote = "Also add a test for the rounding."
+                await send()
+            }
+        }
+        #endif
     }
 
     private var pinnedFileHeader: some View {
@@ -140,51 +237,53 @@ struct DiffFileView: View {
         .accessibilityElement(children: .combine)
     }
 
+    // MARK: Content
+
     @ViewBuilder
     private func content(viewport: CGFloat) -> some View {
+        let state = self.state
         LazyVStack(alignment: .leading, spacing: 0) {
-            if let value = file.value {
-                let layout = rows(value)
-                let lineWidth = max(viewport, CGFloat(layout.widest) * charWidth * 1.12 + gutterWidth * 2 + 52)
-                if value.file.hunks.isEmpty {
-                    Text(value.file.meta.isEmpty ? "No line changes to show." : value.file.meta.joined(separator: "\n"))
+            if let body = state.assembly.body {
+                let rows = review.rows(route.file)
+                let widest = rows.reduce(0) { widest, row in
+                    if case .line(let line) = row { return max(widest, line.text.count) }
+                    return widest
+                }
+                let lineWidth = max(viewport, CGFloat(widest) * charWidth * 1.12 + gutterWidth * 2 + 52)
+                let width = wrapLines ? viewport : lineWidth
+                if body.hunks.isEmpty {
+                    Text(body.meta.isEmpty ? "No line changes to show." : body.meta.joined(separator: "\n"))
                         .font(.footnote.monospaced())
                         .foregroundStyle(ToolrollTheme.muted)
                         .padding(16)
                         .frame(width: viewport, alignment: .leading)
                 }
-                ForEach(Array(layout.rows.enumerated()), id: \.offset) { _, row in
-                    switch row {
-                    case .hunk(let index, let header):
-                        hunkHeader(header, first: index == 0, index: index)
-                            .frame(width: wrapLines ? viewport : lineWidth, alignment: .leading)
-                    case .line(let line):
-                        lineView(line)
-                            .frame(width: wrapLines ? viewport : lineWidth, alignment: .leading)
-                    }
+                ForEach(rows) { row in
+                    rowView(row, viewport: viewport)
+                        .frame(width: width, alignment: .leading)
+                        .background { if Self.isBand(row) { ToolrollTheme.paper } }
+                        .overlay(alignment: .top) { if Self.isBand(row) { Divider().overlay(ToolrollTheme.hairline) } }
+                        .overlay(alignment: .bottom) { if Self.isBand(row) { Divider().overlay(ToolrollTheme.hairline) } }
                 }
-                if value.linesTruncated {
-                    Text("This file is too long to show in full here. Open it on your Mac for the rest.")
+                if !state.assembly.complete {
+                    partStatus(state, viewport: viewport)
+                }
+                if let problem = state.contextProblem ?? state.gapProblem {
+                    Text(problem)
                         .font(.footnote)
                         .foregroundStyle(ToolrollTheme.muted)
                         .padding(16)
                         .frame(width: viewport, alignment: .leading)
                 }
-            } else if let failure = file.failure {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Couldn't load this file")
-                        .font(.headline)
-                        .foregroundStyle(ToolrollTheme.ink)
-                    Text(failure)
-                        .font(.subheadline)
+                if state.assembly.linesTruncated {
+                    Text("Some of this file is too long to show here. Open it on your Mac for the rest.")
+                        .font(.footnote)
                         .foregroundStyle(ToolrollTheme.muted)
-                    Button("Try again") { Task { await appState.loadDiffFile(route) } }
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(ToolrollTheme.ink)
-                        .frame(minHeight: 44)
+                        .padding(16)
+                        .frame(width: viewport, alignment: .leading)
                 }
-                .padding(16)
-                .frame(width: viewport, alignment: .leading)
+            } else if let failure = state.failure {
+                failureView(failure, viewport: viewport)
             } else {
                 ProgressView()
                     .frame(width: viewport)
@@ -194,83 +293,116 @@ struct DiffFileView: View {
         .padding(.bottom, 16)
     }
 
-    private func fileStepper(files: [DiffRoute], index: Int) -> some View {
-        VStack(spacing: 0) {
-            Divider().overlay(ToolrollTheme.hairline)
-            HStack {
-                Button {
-                    route = files[index - 1]
-                } label: {
-                    Image(systemName: "chevron.left")
-                        .font(.subheadline.weight(.semibold))
-                        .frame(minWidth: 44, minHeight: 44)
-                }
-                .disabled(index == 0)
-                .accessibilityLabel("Previous file")
-
-                Spacer()
-
-                VStack(spacing: 1) {
-                    Text((route.path as NSString).lastPathComponent)
-                        .font(.caption.monospaced().weight(.medium))
-                        .foregroundStyle(ToolrollTheme.ink)
-                        .lineLimit(1)
-                    Text("\(index + 1) of \(files.count)")
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(ToolrollTheme.muted)
-                }
-                .accessibilityLabel("File \(index + 1) of \(files.count)")
-
-                Spacer()
-
-                Button {
-                    route = files[index + 1]
-                } label: {
-                    Image(systemName: "chevron.right")
-                        .font(.subheadline.weight(.semibold))
-                        .frame(minWidth: 44, minHeight: 44)
-                }
-                .disabled(index == files.count - 1)
-                .accessibilityLabel("Next file")
+    @ViewBuilder
+    private func partStatus(_ state: DiffReview.FileState, viewport: CGFloat) -> some View {
+        if let failure = state.failure {
+            failureView(failure, viewport: viewport)
+        } else {
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text(state.assembly.parts.map { "Loading more of this file (\(state.assembly.received) of \($0))…" } ?? "Loading more of this file…")
+                    .font(.footnote)
+                    .foregroundStyle(ToolrollTheme.muted)
             }
-            .foregroundStyle(ToolrollTheme.ink)
-            .padding(.horizontal, 12)
+            .padding(16)
+            .frame(width: viewport, alignment: .leading)
         }
-        .background(ToolrollTheme.paper)
     }
 
-    static func hunkLabel(_ header: String, index: Int) -> String {
-        let pattern = /@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/
-        if let match = header.firstMatch(of: pattern), let start = Int(match.1) {
-            let count = match.2.flatMap { Int($0) } ?? 1
-            let (sum, overflow) = start.addingReportingOverflow(max(count, 1) - 1)
-            let end = overflow ? start : sum
-            return "Change \(index + 1): lines \(start) to \(end)"
+    private func failureView(_ failure: String, viewport: CGFloat) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Couldn't load this file")
+                .font(.headline)
+                .foregroundStyle(ToolrollTheme.ink)
+            Text(failure)
+                .font(.subheadline)
+                .foregroundStyle(ToolrollTheme.muted)
+            Button("Try again") { Task { await review.retry(file: route.file, app: appState) } }
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(ToolrollTheme.ink)
+                .frame(minHeight: 44)
         }
-        return "Change \(index + 1)"
+        .padding(16)
+        .frame(width: viewport, alignment: .leading)
     }
 
-    private func hunkHeader(_ header: String, first: Bool, index: Int) -> some View {
-        Text(header)
-            .font(.caption.monospaced())
-            .typesettingLanguage(Locale.Language(identifier: "zxx"))
+    @ViewBuilder
+    private func rowView(_ row: DiffRow, viewport: CGFloat) -> some View {
+        switch row {
+        case .header(_, let text):
+            Text(text)
+                .font(.caption.monospaced())
+                .typesettingLanguage(Locale.Language(identifier: "zxx"))
+                .foregroundStyle(ToolrollTheme.muted)
+                .lineLimit(1)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(ToolrollTheme.raised)
+                .accessibilityLabel("In \(text)")
+                .accessibilityAddTraits(.isHeader)
+        case .line(let line):
+            VStack(alignment: .leading, spacing: 0) {
+                lineView(line)
+                if let key = line.key, let draft = review.draft(for: key) {
+                    commentCard(draft, line: line).frame(width: viewport, alignment: .leading)
+                }
+            }
+        case .fold(let id, let hidden):
+            expander(label: hidden == 1 ? "Show 1 unchanged line" : "Show \(hidden) unchanged lines", icon: "arrow.up.and.down", loading: false) {
+                review.unfold(id, file: route.file)
+            }
+        case .gap(let gap) where state.contextProblem != nil:
+            if let hidden = gap.hidden {
+                Text(hidden == 1 ? "1 unchanged line" : "\(hidden) unchanged lines")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(ToolrollTheme.subtle)
+                    .padding(.horizontal, 14)
+                    .frame(minHeight: 30)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        case .gap(let gap):
+            let loading = state.gapLoading.contains(gap.id)
+            expander(label: gapLabel(gap), icon: gap.newRange == nil ? "arrow.down" : "arrow.up.and.down", loading: loading) {
+                Task { await review.expand(gap, file: route.file, app: appState) }
+            }
+        }
+    }
+
+    /// Folds and gaps: full-width bands between the code.
+    private static func isBand(_ row: DiffRow) -> Bool {
+        switch row {
+        case .fold, .gap: return true
+        default: return false
+        }
+    }
+
+    private func gapLabel(_ gap: DiffGap) -> String {
+        guard let hidden = gap.hidden else { return "Show more below" }
+        if hidden <= gap.count { return hidden == 1 ? "Show 1 unchanged line" : "Show \(hidden) unchanged lines" }
+        return "Show \(gap.count) of \(hidden) unchanged lines"
+    }
+
+    private func expander(label: String, icon: String, loading: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                if loading { ProgressView().controlSize(.mini) } else { Image(systemName: icon).font(.caption2.weight(.semibold)) }
+                Text(label).font(.caption.weight(.medium))
+                Spacer(minLength: 0)
+            }
             .foregroundStyle(ToolrollTheme.muted)
-            .lineLimit(wrapLines ? nil : 1)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
+            .padding(.horizontal, 14)
+            .frame(minHeight: 34)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(ToolrollTheme.raised)
-            .overlay(alignment: .bottom) { Divider().overlay(ToolrollTheme.hairline) }
-            .overlay(alignment: .top) {
-                if !first { Divider().overlay(ToolrollTheme.hairline) }
-            }
-            .padding(.top, first ? 0 : 10)
-            .accessibilityLabel(Self.hunkLabel(header, index: index))
-            .accessibilityAddTraits(.isHeader)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(loading)
     }
 
-    private func lineView(_ line: DiffLine) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
+    private func lineView(_ line: DiffRowLine) -> some View {
+        let commented = line.key.flatMap { review.draft(for: $0) } != nil
+        return HStack(alignment: .firstTextBaseline, spacing: 6) {
             if dynamicTypeSize.isAccessibilitySize {
                 Text((line.newLine ?? line.oldLine).map(String.init) ?? "")
                     .frame(width: gutterWidth, alignment: .trailing)
@@ -285,16 +417,15 @@ struct DiffFileView: View {
             }
 
             Rectangle()
-                .fill(ToolrollTheme.hairline)
-                .frame(width: 1)
+                .fill(commented ? ToolrollTheme.ink : ToolrollTheme.hairline)
+                .frame(width: commented ? 2 : 1)
                 .padding(.vertical, -2)
 
             Text(marker(line.kind))
                 .foregroundStyle(markerColor(line.kind))
                 .fontWeight(.bold)
 
-            Text(line.text.isEmpty ? " " : line.text)
-                .foregroundStyle(line.kind == .meta ? ToolrollTheme.muted : ToolrollTheme.ink)
+            Text(DiffCodeColors.styled(line))
                 .fixedSize(horizontal: !wrapLines, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -304,8 +435,137 @@ struct DiffFileView: View {
         .padding(.vertical, 2.5)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Rectangle().fill(background(line.kind)))
+        .contentShape(Rectangle())
+        .onTapGesture { comment(on: line) }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(accessibilityText(line))
+        .accessibilityLabel(accessibilityText(line) + (commented ? ", has your comment" : ""))
+        .accessibilityActions {
+            if canComment, line.key != nil {
+                Button(commented ? "Edit comment" : "Comment") { comment(on: line) }
+            }
+        }
+    }
+
+    private func comment(on line: DiffRowLine) {
+        guard canComment, let key = line.key else { return }
+        commenting = CommentTarget(key: key, quote: line.text, kind: line.kind)
+    }
+
+    private func commentCard(_ draft: DiffReview.Draft, line: DiffRowLine) -> some View {
+        Button {
+            commenting = CommentTarget(key: draft.key, quote: draft.quote, kind: line.kind)
+        } label: {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: "text.bubble")
+                    .font(.footnote)
+                    .foregroundStyle(ToolrollTheme.muted)
+                    .padding(.top, 1)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Your comment · not sent yet")
+                        .font(.caption)
+                        .foregroundStyle(ToolrollTheme.muted)
+                    Text(draft.note)
+                        .font(.subheadline)
+                        .foregroundStyle(ToolrollTheme.ink)
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(12)
+            .background(ToolrollTheme.paper, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(ToolrollTheme.border, lineWidth: 1))
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Your comment, not sent yet: \(draft.note)")
+        .accessibilityHint("Edit it")
+    }
+
+    // MARK: Bottom
+
+    @ViewBuilder
+    private var bottomBar: some View {
+        let files = siblings
+        let index = files.firstIndex(of: route)
+        let draftsWaiting = review.hasSomethingToSend
+        if draftsWaiting || (files.count > 1 && index != nil) || canComment {
+            VStack(spacing: 0) {
+                Divider().overlay(ToolrollTheme.hairline)
+                if draftsWaiting {
+                    HStack(spacing: 12) {
+                        Text(review.commentCount == 1 ? "1 comment" : review.commentCount == 0 ? "A note" : "\(review.commentCount) comments")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(ToolrollTheme.ink)
+                        Spacer(minLength: 8)
+                        Button("Send back") { showSendBack = true }
+                            .buttonStyle(SignalButtonStyle(compact: true))
+                            .frame(maxWidth: 170)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 10)
+                    .padding(.bottom, files.count > 1 ? 2 : 10)
+                } else if canComment {
+                    Text("Tap a line to comment on it.")
+                        .font(.footnote)
+                        .foregroundStyle(ToolrollTheme.muted)
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, 8)
+                        .padding(.bottom, files.count > 1 ? 0 : 8)
+                }
+                if files.count > 1, let index {
+                    fileStepper(files: files, index: index)
+                }
+            }
+            .background(ToolrollTheme.paper)
+        }
+    }
+
+    private func fileStepper(files: [DiffRoute], index: Int) -> some View {
+        HStack {
+            Button {
+                route = files[index - 1]
+            } label: {
+                Image(systemName: "chevron.left")
+                    .font(.subheadline.weight(.semibold))
+                    .frame(minWidth: 44, minHeight: 44)
+            }
+            .disabled(index == 0)
+            .accessibilityLabel("Previous file")
+
+            Spacer()
+
+            Button { showFiles = true } label: {
+                VStack(spacing: 1) {
+                    Text((route.path as NSString).lastPathComponent)
+                        .font(.caption.monospaced().weight(.medium))
+                        .foregroundStyle(ToolrollTheme.ink)
+                        .lineLimit(1)
+                    Text("\(index + 1) of \(files.count)")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(ToolrollTheme.muted)
+                }
+                .frame(minHeight: 44)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("File \(index + 1) of \(files.count)")
+            .accessibilityHint("Shows every changed file")
+
+            Spacer()
+
+            Button {
+                route = files[index + 1]
+            } label: {
+                Image(systemName: "chevron.right")
+                    .font(.subheadline.weight(.semibold))
+                    .frame(minWidth: 44, minHeight: 44)
+            }
+            .disabled(index == files.count - 1)
+            .accessibilityLabel("Next file")
+        }
+        .foregroundStyle(ToolrollTheme.ink)
+        .padding(.horizontal, 12)
     }
 
     private func gutterColor(_ kind: DiffLineKind) -> Color {
@@ -340,7 +600,7 @@ struct DiffFileView: View {
         }
     }
 
-    private func accessibilityText(_ line: DiffLine) -> String {
+    private func accessibilityText(_ line: DiffRowLine) -> String {
         let text = line.text.isEmpty ? "blank line" : line.text
         switch line.kind {
         case .addition: return "Added, line \(line.newLine ?? 0): \(text)"

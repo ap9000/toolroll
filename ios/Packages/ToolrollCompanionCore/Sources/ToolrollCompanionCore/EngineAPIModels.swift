@@ -558,6 +558,10 @@ public struct ResultDiff: Codable, Equatable, Sendable {
     public let patchTruncated: Bool
     /// Why there is no file list; nil when there is one.
     public let problem: String?
+    /// work.v1: the terms this list was read against (a send-back names them), and whether this run is the task's
+    /// current result (only that one can be sent back). Nil from a Mac that predates work.v1.
+    public let source: String?
+    public let current: Bool?
 }
 
 public enum DiffLineKind: String, CompanionOpenEnum {

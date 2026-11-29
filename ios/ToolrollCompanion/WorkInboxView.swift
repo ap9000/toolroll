@@ -42,6 +42,7 @@ struct WorkInboxView: View {
     @State private var filter: WorkFilter = .needsYou
     @State private var showSettings = false
     @State private var showCanvas = false
+    @State private var showNewTask = false
     /// DEBUG `--screen canvas:<project id>:<name>[:<screen id>[@dark][@pin]]` opens that project's screens (and one of them).
     @State private var canvasDebugProject: CanvasProject?
     @State private var canvasDebugScreen: String?
@@ -120,6 +121,12 @@ struct WorkInboxView: View {
             .sheet(isPresented: $showSettings) {
                 SettingsView(appState: appState)
             }
+            .sheet(isPresented: $showNewTask) {
+                NewTaskView(appState: appState) { made in
+                    path = [.task(made.task)]
+                    Task { await appState.loadInbox(filter.view, quiet: true) }
+                }
+            }
             .sheet(isPresented: $showCanvas) {
                 CanvasHomeView(appState: appState, openProject: canvasDebugProject, openScreen: canvasDebugScreen)
             }
@@ -149,6 +156,11 @@ struct WorkInboxView: View {
             }
             .onChange(of: showScanner) { _, shown in if shown { pairedFromHere = true } }
         }
+        .environment(\.openRoute, { route in
+            // A send-back's revision takes the diff's place: Back goes to the task, not to drafts already sent.
+            if case .diff = path.last { path.removeLast() }
+            path.append(route)
+        })
         .discardingLinks()
         .onAppear(perform: applyDebugScreen)
     }
@@ -191,6 +203,15 @@ struct WorkInboxView: View {
                 .accessibilityElement(children: .combine)
             }
             Spacer(minLength: 8)
+            if canStartWork {
+                Button {
+                    showNewTask = true
+                } label: {
+                    Image(systemName: "square.and.pencil")
+                }
+                .buttonStyle(RoundIconButtonStyle())
+                .accessibilityLabel("New task")
+            }
             if !appState.isTerminal {
                 Button {
                     showCanvas = true
@@ -209,6 +230,12 @@ struct WorkInboxView: View {
             .buttonStyle(RoundIconButtonStyle())
             .accessibilityLabel("Settings")
         }
+    }
+
+    /// New task shows once the Mac says it takes filings from the phone (work.v1), and in the demo (which says it can't).
+    private var canStartWork: Bool {
+        guard !appState.isTerminal, !appState.isOffline else { return false }
+        return appState.isDemoMode || appState.macFeatures?.contains(WorkFeature.flag) == true
     }
 
     private var macName: String { appState.isDemoMode ? "Demo workspace" : appState.workspaceLabel }
@@ -554,6 +581,8 @@ struct WorkInboxView: View {
             showCanvas = true
         case "all":
             filter = .all
+        case "newtask":
+            showNewTask = true
         case "task" where parts.count >= 2:
             path = [.task(parts[1])]
         case "exception" where parts.count >= 2:

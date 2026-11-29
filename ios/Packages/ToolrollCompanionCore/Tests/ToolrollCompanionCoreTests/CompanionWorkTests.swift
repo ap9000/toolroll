@@ -1,0 +1,135 @@
+import Foundation
+import Testing
+@testable import ToolrollCompanionCore
+
+private func line(_ kind: DiffLineKind, _ text: String, old: Int?, new: Int?) -> DiffLine {
+    DiffLine(kind: kind, text: text, oldLine: old, newLine: new)
+}
+
+private func body(path: String = "src/total.ts", hunks: [DiffHunk], lineCount: Int? = nil, meta: [String] = []) -> ResultDiffFileBody {
+    ResultDiffFileBody(file: 0, path: path, oldPath: path, meta: meta, hunks: hunks, lineCount: lineCount)
+}
+
+private func text(_ source: String, _ token: SyntaxToken) -> String {
+    let units = Array(source.utf16)[token.start..<(token.start + token.length)]
+    return String(utf16CodeUnits: Array(units), count: units.count)
+}
+
+@Test("Syntax: keywords, strings, comments, numbers and types; a block comment carries to the next line")
+func syntaxTokens() {
+    var swift = SyntaxHighlighter(language: SyntaxLanguage.of(path: "Sources/App/Total.swift"))
+    let source = #"let total: Decimal = 42 // "not a string""#
+    let tokens = swift.tokens(source)
+    #expect(tokens.map { text(source, $0) } == ["let", "Decimal", "42", #"// "not a string""#])
+    #expect(tokens.map(\.kind) == [.keyword, .type, .number, .comment])
+
+    var ts = SyntaxHighlighter(language: .of(path: "web/app.tsx"))
+    let opening = "const a = `x${b}` /* starts"
+    #expect(ts.tokens(opening).map(\.kind) == [.keyword, .string, .comment])
+    #expect(ts.inBlockComment)
+    let closing = "still */ return 'ok'"
+    #expect(ts.tokens(closing).map { text(closing, $0) } == ["still */", "return", "'ok'"])
+    #expect(!ts.inBlockComment)
+
+    var shell = SyntaxHighlighter(language: .of(path: "scripts/release.sh"))
+    let url = "curl https://x.dev/a#frag # fetch"
+    #expect(shell.tokens(url).map { text(url, $0) } == ["# fetch"])
+    var plain = SyntaxHighlighter(language: .of(path: "LICENSE"))
+    #expect(plain.tokens("if true return 1").isEmpty)
+}
+
+@Test("Word changes: a removed line and its added line show only what changed; unrelated lines stay whole")
+func wordChanges() {
+    let lines = [
+        line(.context, "function total() {", old: 1, new: 1),
+        line(.deletion, "  return price * 1;", old: 2, new: nil),
+        line(.addition, "  return price * taxRate;", old: nil, new: 2),
+        line(.deletion, "abc", old: 3, new: nil),
+        line(.addition, "completely different words here", old: nil, new: 3),
+    ]
+    let found = DiffWords.highlights(lines)
+    let removed = Array("  return price * 1;".utf16)
+    let added = Array("  return price * taxRate;".utf16)
+    #expect(found[1]?.map { String(utf16CodeUnits: Array(removed[$0]), count: $0.count) } == ["1"])
+    #expect(found[2]?.map { String(utf16CodeUnits: Array(added[$0]), count: $0.count) } == ["taxRate"])
+    #expect(found[3] == nil && found[4] == nil)
+
+    // An added comment line ahead of the real replacement doesn't take the pair.
+    let commented = DiffWords.highlights([
+        line(.deletion, "  return Math.round(cents * rate);", old: 41, new: nil),
+        line(.addition, "  // Banker's rounding: half-cents went up.", old: nil, new: 41),
+        line(.addition, "  return Math.round(cents * rate * 100) / 100;", old: nil, new: 42),
+    ])
+    #expect(commented[1] == nil && commented[2] != nil)
+}
+
+@Test("Layout: gaps between and around changes, read lines drawn in place, long unchanged runs folded, comment keys by side")
+func reviewLayout() {
+    let context = (0..<12).map { line(.context, "ctx \($0)", old: 21 + $0, new: 31 + $0) }
+    let hunks = [
+        DiffHunk(header: "@@ -10,3 +20,3 @@ func total()", lines: [
+            line(.context, "a", old: 10, new: 20), line(.deletion, "b", old: 11, new: nil), line(.addition, "B", old: nil, new: 21), line(.context, "c", old: 12, new: 22),
+        ]),
+        DiffHunk(header: "@@ -21,12 +31,12 @@", lines: context),
+    ]
+    let file = body(hunks: hunks, lineCount: 50)
+    let rows = DiffReviewLayout.rows(body: file, complete: true)
+    let gaps = rows.compactMap { if case .gap(let gap) = $0 { return gap } else { return nil } }
+    #expect(gaps.map(\.newRange) == [1...19, 23...30, 43...50])
+    #expect(gaps[0].from == 1 && gaps[0].count == 19)
+    #expect(gaps[0].delta == -10)
+    #expect(rows.contains(.header(id: "h:0", text: "func total()")))
+    let folds = rows.compactMap { if case .fold(_, let hidden) = $0 { return hidden } else { return nil } }
+    #expect(folds == [9])
+    let keys = rows.compactMap { if case .line(let one) = $0 { return one.key } else { return nil } }
+    #expect(keys.contains(DiffLineKey(path: "src/total.ts", side: "old", line: 11)))
+    #expect(keys.contains(DiffLineKey(path: "src/total.ts", side: "new", line: 21)))
+
+    // Lines read for the first gap (nearest the change) are drawn; the rest of the gap stays one row above them.
+    let known = Dictionary(uniqueKeysWithValues: (15...19).map { ($0, "line \($0)") })
+    let more = DiffReviewLayout.rows(body: file, complete: true, unfolded: ["f:1:0"], known: known)
+    let firstGap = more.compactMap { if case .gap(let gap) = $0 { return gap } else { return nil } }.first
+    #expect(firstGap?.newRange == 1...14)
+    #expect(firstGap?.from == 1)
+    let drawn = more.compactMap { if case .line(let one) = $0, one.id.hasPrefix("k:") { return one.oldLine } else { return nil } }
+    #expect(drawn == [5, 6, 7, 8, 9])
+    #expect(!more.contains { if case .fold = $0 { return true } else { return false } })
+
+    // Until every part is in, nothing is placed below the last change; a deleted file has no gaps.
+    #expect(DiffReviewLayout.rows(body: file, complete: false).compactMap { if case .gap(let gap) = $0 { return gap.id } else { return nil } } == ["gap:0", "gap:1"])
+    let deleted = body(hunks: [DiffHunk(header: "@@ -1,2 +0,0 @@", lines: [line(.deletion, "x", old: 1, new: nil)])], meta: ["+++ /dev/null"])
+    #expect(!DiffReviewLayout.rows(body: deleted, complete: true).contains { if case .gap = $0 { return true } else { return false } })
+}
+
+@Test("Parts join in order: a hunk cut between parts is one hunk again")
+func partsAssemble() {
+    let first = ResultDiffFilePart(version: 1, task: "t", run: 2, file: body(hunks: [DiffHunk(header: "@@ -1,4 +1,4 @@", lines: [line(.context, "a", old: 1, new: 1), line(.context, "b", old: 2, new: 2)])]),
+                                   linesTruncated: false, part: 0, parts: 2, continues: false)
+    let second = ResultDiffFilePart(version: 1, task: "t", run: 2, file: body(hunks: [
+        DiffHunk(header: "@@ -1,4 +1,4 @@", lines: [line(.context, "c", old: 3, new: 3)]),
+        DiffHunk(header: "@@ -9,1 +9,1 @@", lines: [line(.addition, "z", old: nil, new: 9)]),
+    ]), linesTruncated: true, part: 1, parts: 2, continues: true)
+    var assembly = DiffFileAssembly()
+    #expect(assembly.nextPart == 0)
+    assembly.add(second)
+    #expect(assembly.body == nil)
+    assembly.add(first)
+    #expect(assembly.nextPart == 1 && !assembly.complete)
+    assembly.add(second)
+    #expect(assembly.complete && assembly.nextPart == nil && assembly.linesTruncated)
+    #expect(assembly.body?.hunks.map { $0.lines.map(\.text) } == [["a", "b", "c"], ["z"]])
+}
+
+@Test("Requests: the wire shape, and a retry with unchanged words reuses its key")
+func workRequests() throws {
+    let create = TaskCreateRequest(project: "p0123456789abcdef", title: "Round totals", description: nil, planFirst: true, link: nil, idempotencyKey: "k1")
+    let json = try #require(String(data: try JSONEncoder().encode(create), encoding: .utf8))
+    #expect(json.contains("\"planFirst\":true") && json.contains("\"idempotencyKey\":\"k1\"") && !json.contains("approve"))
+    #expect(create.sameAsk(create.with(key: "k2")))
+    #expect(!create.sameAsk(TaskCreateRequest(project: "p0123456789abcdef", title: "Round totals!", description: nil, planFirst: true, link: nil, idempotencyKey: "k1")))
+    let revise = TaskReviseRequest(task: "t", run: 2, source: "none", comments: [ReviseComment(path: "a.ts", line: 3, side: "new", note: "Name it")], note: nil, idempotencyKey: "k")
+    let decoded = try JSONDecoder().decode(TaskReviseRequest.self, from: try JSONEncoder().encode(revise))
+    #expect(decoded == revise)
+    let diff = try JSONDecoder().decode(ResultDiff.self, from: Data(#"{"version":1,"task":"t","run":2,"totals":null,"files":[],"patchTruncated":false,"problem":null,"source":"abc","current":true}"#.utf8))
+    #expect(diff.source == "abc" && diff.current == true)
+}
