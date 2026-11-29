@@ -180,9 +180,9 @@ export function taskWaitSnapshot(store: Store, taskId: string, now: Date, watche
   if (scope === undefined) return answer("Needs a person", "Add scope", true, 1, "needs-person");
   if (!approvedNow || scope["profile_state"] !== "resolved") return answer("Needs a person", "Approve task", true, 1, "needs-person");
   if (state === "running" && attempt === undefined) {
-    const liveClaim = store.handle.prepare(`SELECT 1 AS hit FROM claim
+    const liveClaim = store.handle.prepare(`SELECT 1 AS hit FROM claim INDEXED BY claim_by_task
       WHERE task_ref = ? AND released_at IS NULL AND expires_at > ?
-        AND lease_generation = (SELECT MAX(newest.lease_generation) FROM claim AS newest WHERE newest.task_ref = ?)
+        AND lease_generation = (SELECT MAX(newest.lease_generation) FROM claim AS newest INDEXED BY claim_by_task WHERE newest.task_ref = ?)
       LIMIT 1`).get(taskRef, now.toISOString(), taskRef);
     if (liveClaim !== undefined) return answer("Queued", "Wait for attempt to start", false, null, null);
     return answer("Needs a person", "Reconcile unfinished work", true, 1, "needs-person");
@@ -230,7 +230,7 @@ export function installationStatus(store: Store, now: Date, viewer: string | nul
     JOIN task_ref AS ref ON ref.id = run.task_ref
     JOIN claim ON claim.lease_id = run.lease_id
     WHERE run.outcome IS NULL AND claim.released_at IS NULL AND claim.expires_at > ?
-      AND claim.lease_generation = (SELECT MAX(newest.lease_generation) FROM claim AS newest WHERE newest.task_ref = run.task_ref)
+      AND claim.lease_generation = (SELECT MAX(newest.lease_generation) FROM claim AS newest INDEXED BY claim_by_task WHERE newest.task_ref = run.task_ref)
     ORDER BY run.id`).all(now.toISOString()).filter(admitted);
   const phases = new Map<string, number>();
   const runningTasks = runningRows.map(row => {

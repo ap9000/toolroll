@@ -1,6 +1,5 @@
 import type { Database, Statement } from './store.js';
 import type { ServerTelemetry } from './server-telemetry.js';
-import { StatementCache } from './statement-cache.js';
 
 type State = { telemetry: ServerTelemetry; measuringWait: boolean };
 
@@ -32,7 +31,7 @@ export function measureWriteWait<T>(db: Database, body: () => T): T {
  * Native SQLite does not expose busy-handler time for autocommit writes: report their whole duration separately.
  * Runtime explicit IMMEDIATE/EXCLUSIVE transactions report acquisition and hold; startup migrations are excluded.
  */
-export function instrumentDatabase(db: Database, telemetry: ServerTelemetry, options: { cacheStatements?: boolean } = {}): Database {
+export function instrumentDatabase(db: Database, telemetry: ServerTelemetry): Database {
   const state: State = { telemetry, measuringWait: false };
   let heldAt: number | null = null;
   const elapsed = (at: number) => (telemetry.clock() - at) / 1000;
@@ -80,28 +79,22 @@ export function instrumentDatabase(db: Database, telemetry: ServerTelemetry, opt
   const methods: Database = {
     exec(sql) {
       const op = operation(sql);
-      try { tracked(op, 'exec', true, () => execNow(sql, op)); } finally { cache?.executed(sql); }
+      tracked(op, 'exec', true, () => execNow(sql, op));
     },
     prepare(sql): Statement {
-      return cache === null ? compile(sql) : cache.prepare(sql);
+      const op = operation(sql), statement = db.prepare(sql), write = writing(op);
+      const methods: Statement = {
+        run: (...params) => tracked(op, 'run', write, () => standalone(write, () => statement.run(...params))),
+        get: (...params) => tracked(op, 'read', write, () => standalone(write, () => statement.get(...params))),
+        all: (...params) => tracked(op, 'read', write, () => standalone(write, () => statement.all(...params))),
+      };
+      // Row by row too (a write's RETURNING, a transaction control read through iterate): the same rule.
+      const rows = statement as Statement & { iterate?: (...params: unknown[]) => unknown };
+      if (typeof rows.iterate === 'function') Object.assign(methods, { iterate: (...params: unknown[]) => tracked(op, 'read', write, () => rows.iterate!(...params)) });
+      return preservingNative(statement, methods);
     },
-    close() { cache?.clear(); try { db.close(); } finally { finish(); } },
+    close() { try { db.close(); } finally { finish(); } },
   };
-  /** One wrapped statement (statement-cache.ts keeps it per text when the connection caches statements). */
-  function compile(sql: string): Statement {
-    const op = operation(sql), statement = db.prepare(sql), write = writing(op);
-    const methods: Statement = {
-      run: (...params) => tracked(op, 'run', write, () => standalone(write, () => statement.run(...params))),
-      get: (...params) => tracked(op, 'read', write, () => standalone(write, () => statement.get(...params))),
-      all: (...params) => tracked(op, 'read', write, () => standalone(write, () => statement.all(...params))),
-    };
-    // Row by row too (a write's RETURNING, a transaction control read through iterate): the same rule.
-    const rows = statement as Statement & { iterate?: (...params: unknown[]) => unknown };
-    if (typeof rows.iterate === 'function') Object.assign(methods, { iterate: (...params: unknown[]) => tracked(op, 'read', write, () => rows.iterate!(...params)) });
-    return preservingNative(statement, methods);
-  }
-  const cache = options.cacheStatements === true ? new StatementCache(compile) : null;
-  if (cache !== null) Object.assign(methods, { prepareUncached: (sql: string) => cache.prepareUncached(sql), statementCacheStats: () => ({ ...cache.stats }) });
   // Store.handle also exposes native extensions (for example scalar functions used by work summaries).
   // Preserve their receivers and getters instead of narrowing the live connection to the minimal test interface.
   const wrapped = preservingNative(db, methods);
