@@ -127,3 +127,65 @@ test('work that raced the pause: what is left of it is waited out under the paus
     expect(d.journal().phase).toBe('backup-verified');
   } finally { d.close(); }
 });
+
+// ---- the health wait extends while the new worker is alive and checking in (item 5) ----------------------------------
+
+/** Swapped to the new service; its project lease is stale until `freshAt` sleeps have passed (never, for Infinity), and
+ * each sleep the new worker checks in while `beating()` says so. */
+async function startedSlow(freshAt: number, beating: (sleeps: number) => boolean) {
+  const d = await deployment();
+  await d.rehearsed();
+  await d.phases.swap();
+  const write = (sql: string, ...args: unknown[]) => { const db = d.orders(); try { db.prepare(sql).run(...args); } finally { db.close(); } };
+  const iso = (ms: number) => new Date(ms).toISOString();
+  write("INSERT OR REPLACE INTO runner (name, host, credential_hash, capacity, registered_at, heartbeat_at) VALUES ('worker', 'test', 'h', 1, ?, ?)", iso(Date.now() - 3_600_000), iso(Date.now() - 3_600_000));
+  // The stopped worker's lease, lapsed: the new worker takes it over at `freshAt`.
+  write("INSERT OR REPLACE INTO watch_lease VALUES('worker','/repo','owner',1,?,?,?)", iso(Date.now() - 3_600_000), iso(Date.now() - 1_000), iso(Date.now() - 3_600_000));
+  let sleeps = 0, beat = Date.now() - 3_600_000;
+  d.hooks.sleep = () => {
+    sleeps++;
+    if (beating(sleeps)) { beat += 1_000; write("UPDATE runner SET heartbeat_at = ? WHERE name = 'worker'", iso(beat)); }
+    if (sleeps >= freshAt) write("INSERT OR REPLACE INTO watch_lease VALUES('worker','/repo','owner',1,?,?,?)", iso(Date.now()), iso(Date.now() + 3_600_000), iso(Date.now()));
+  };
+  d.reset();
+  return { d, sleeps: () => sleeps };
+}
+
+test('a worker that is running and checking in gets longer than the usual wait for its leases, and only fresh leases are healthy', async () => {
+  // The lease comes up after 200 s: past the usual 120 s, well inside the ceiling.
+  const { d, sleeps } = await startedSlow(200, () => true);
+  try {
+    await d.phases.finish();
+    expect(d.journal()).toMatchObject({ phase: 'deployed', leases: [{ repo: '/repo' }] });
+    expect(sleeps()).toBe(200);
+    expect(d.log.some(line => line.includes('the new worker is running and checking in'))).toBe(true);
+  } finally { d.close(); }
+});
+
+// Adversarial: no extension without a live, beating worker, and never past the ceiling.
+test.each([
+  ['its heartbeat stopped advancing', () => false, (_d: Awaited<ReturnType<typeof deployment>>) => {}],
+  ['its service is no longer running', () => true, (d: Awaited<ReturnType<typeof deployment>>) => { d.services.running = 'failed'; }],
+])('no longer than the usual wait when %s, and never healthy without fresh leases', async (_why, beating, arrange) => {
+  const { d, sleeps } = await startedSlow(Infinity, beating);
+  try {
+    const live = d.services.running;
+    let looked = false;
+    // The service check at finish's start passes; later looks see what `arrange` sets.
+    const prior = d.hooks.service;
+    d.hooks.service = dist => { if (looked) arrange(d); prior?.(dist); looked = true; };
+    await expect(d.phases.finish()).rejects.toThrow(/Project worker leases did not come up fresh|The new service is not running/);
+    expect(sleeps()).toBeLessThanOrEqual(120);
+    expect(d.journal().phase).not.toBe('deployed');
+    d.services.running = live;
+  } finally { d.close(); }
+});
+
+test('a worker that keeps checking in but never takes its leases stops at the ceiling, never healthy', async () => {
+  const { d, sleeps } = await startedSlow(Infinity, () => true);
+  try {
+    await expect(d.phases.finish()).rejects.toThrow('Project worker leases did not come up fresh.');
+    expect(sleeps()).toBe(600);
+    expect(d.journal().phase).not.toBe('deployed');
+  } finally { d.close(); }
+});

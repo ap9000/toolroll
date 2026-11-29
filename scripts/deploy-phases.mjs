@@ -125,6 +125,8 @@ export function activeWorkWords(work) {
 /** Work that ends by itself within minutes (a chat or helper conversation answering, a stop settling, a coding submission
  * being delivered): the deployment waits for it, bounded, and never stops it. Builds, claims, open coding sessions and
  * live terminals don't end by themselves: the release's own quiet step waits for builds; the rest is refused at once. */
+/** The longest a deployment waits for the new worker's project leases, however long it keeps checking in (finish). */
+export const HEALTH_CEILING_MS = 10 * 60_000;
 export const SETTLING_WORK = Object.freeze(["conversations", "stopping", "codingDeliveries"]);
 /** How long the deployment waits for settling work before it refuses, having changed nothing (inside the release's
  * 30-minute deploy limit). Nothing is paused while it waits, and nothing is stopped. */
@@ -965,11 +967,25 @@ export function browserDeployment({
     try {
       requireTrue(db.prepare("SELECT version FROM schema_version").get().version === r.nextSchema && oldRt.gate.updateGateOwned(db, r.id), "Unexpected live schema or update owner.");
       let leases = [];
-      for (let i = 0; i < HEALTH_WAIT_MS / 1000; i++) {
+      // The wait for fresh project leases is HEALTH_WAIT_MS, extended 30 s at a time only while the new worker is alive
+      // (its service runs from the new runtime) and its heartbeat advanced since the last look, never past
+      // HEALTH_CEILING_MS. Extending only waits longer: nothing is healthy until every project lease is fresh.
+      const beatOf = () => { try { return db.prepare("SELECT heartbeat_at FROM runner WHERE name=?").get(runner)?.heartbeat_at ?? null; } catch { return null; } };
+      let allowed = HEALTH_WAIT_MS / 1000, beat = beatOf();
+      for (let i = 0; i < allowed; i++) {
         leases = repos.map(repo => db.prepare("SELECT repo,heartbeat_at,expires_at FROM watch_lease WHERE runner=? AND repo=?").get(runner, repo));
         if (leases.every(l => l && Date.parse(l.expires_at) > Date.now() && Date.parse(l.heartbeat_at) > Date.now() - 60_000)) break;
+        if (i === allowed - 1 && allowed < HEALTH_CEILING_MS / 1000) {
+          const current = beatOf();
+          if (current !== null && (beat === null || Date.parse(current) > Date.parse(beat)) && service(nextDist)) {
+            beat = current;
+            allowed = Math.min(HEALTH_CEILING_MS / 1000, allowed + 30);
+            noteMilestone(r, "waiting longer for the new worker's project leases", "the new worker is running and checking in");
+            say(`  the new worker is running and checking in but its project leases aren't all fresh yet: waiting up to ${allowed} s in all (at most ${HEALTH_CEILING_MS / 1000} s)${heldWorkers()}`);
+          }
+        }
         // Said every 30 s: what the new worker is waiting for (a lapsing heartbeat or lease of the stopped one).
-        if (i % 30 === 15) { noteMilestone(r, "waiting for the new worker's project leases", heldWorkers().replace(/^; /, "") || "not all fresh yet"); say(`  waiting for the new worker's project leases (${i} s of up to ${HEALTH_WAIT_MS / 1000} s)${heldWorkers()}`); }
+        if (i % 30 === 15) { noteMilestone(r, "waiting for the new worker's project leases", heldWorkers().replace(/^; /, "") || "not all fresh yet"); say(`  waiting for the new worker's project leases (${i} s of up to ${allowed} s)${heldWorkers()}`); }
         await settle(sleep(1000));
       }
       requireTrue(leases.every(l => l && Date.parse(l.expires_at) > Date.now()), "Project worker leases did not come up fresh.");
