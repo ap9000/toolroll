@@ -28,7 +28,8 @@ export function buildIsStale(root: string): boolean {
     if (!existsSync(built) || statSync(join(root, "src", sheet)).mtimeMs > statSync(built).mtimeMs) return true;
   }
 
-  const browserOutputs = ["workspace.js", "workspace.css", "THIRD_PARTY_NOTICES.txt"].map(name => join(root, "dist", "browser", name));
+  // The bundles carry their content hash in their names; the manifest names them (scripts/browser-build.mjs).
+  const browserOutputs = ["manifest.json", "THIRD_PARTY_NOTICES.txt"].map(name => join(root, "dist", "browser", name));
   if (browserOutputs.some(output => !existsSync(output))) return true;
   const browserBuiltAt = Math.min(...browserOutputs.map(output => statSync(output).mtimeMs));
   const newerBrowserInput = (directory: string): boolean => {

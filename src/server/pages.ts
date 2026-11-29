@@ -21,7 +21,7 @@ import { pipeline } from "node:stream/promises";
 import { setImmediate as yieldEventLoop } from "node:timers/promises";
 import { parseApiToken,tokenLive } from "../api-tokens.js";
 import { classify } from "../board.js";
-import { serveBrowserAsset } from '../browser-shell.js';
+import { retainBrowserAssets, serveBrowserAsset } from '../browser-shell.js';
 import { projectCheckLevel } from '../check-levels.js';
 import { checkResponse,CONSOLE_FORMS,readForm } from "../contracts/console-api.js";
 import { hasForbiddenControls } from "../decision.js";
@@ -1141,9 +1141,11 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
     return healthz(store, response, method === 'HEAD', options.draining?.() === true);
   }
 
+  // Earlier builds' bundles, kept beside the database for tabs opened before an upgrade (browser-shell.ts).
+  const retainedAssets = options.browserAssetCache === undefined ? null : retainBrowserAssets(options.browserAssetCache);
   async function browserAsset(ctx: EdgeContext): Promise<void> {
     const { request, response, url } = ctx;
-    serveBrowserAsset(request, response, url.pathname);
+    serveBrowserAsset(request, response, url.pathname, retainedAssets);
   }
 
   async function workspaceStyle(ctx: EdgeContext): Promise<void> {

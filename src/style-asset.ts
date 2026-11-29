@@ -12,13 +12,7 @@ export function styleAsset(css: string) {
   return {
     path,
     serve(request: IncomingMessage, response: ServerResponse): void {
-      const encodings = (request.headers["accept-encoding"] ?? "").split(",").map(value => {
-        const [name, ...params] = value.trim().toLowerCase().split(";");
-        const quality = params.find(p => p.trim().startsWith("q="));
-        return { name, q: quality === undefined ? 1 : Number(quality.trim().slice(2)) };
-      });
-      const gzip = encodings.find(e => e.name === "gzip") ?? encodings.find(e => e.name === "*");
-      const compressed = gzip !== undefined && gzip.q > 0 && gzip.q <= 1;
+      const compressed = acceptedEncodings(request.headers["accept-encoding"], ["gzip"]).length > 0;
       const bytes = compressed ? zipped : body;
       const etag = `"${digest}${compressed ? "-gzip" : ""}"`;
       const headers = {
@@ -40,4 +34,18 @@ export function styleAsset(css: string) {
       response.end(request.method === "HEAD" ? undefined : bytes);
     },
   };
+}
+
+/** Which of `offered` this request's Accept-Encoding allows, in the order offered (identity is always allowed and never
+ * listed): a coding named with a quality above zero, or `*` when the coding isn't named. */
+export function acceptedEncodings<T extends string>(header: string | undefined, offered: readonly T[]): T[] {
+  const encodings = (header ?? "").split(",").map(value => {
+    const [name, ...params] = value.trim().toLowerCase().split(";");
+    const quality = params.find(p => p.trim().startsWith("q="));
+    return { name: (name ?? "").trim(), q: quality === undefined ? 1 : Number(quality.trim().slice(2)) };
+  });
+  return offered.filter(coding => {
+    const named = encodings.find(e => e.name === coding) ?? encodings.find(e => e.name === "*");
+    return named !== undefined && named.q > 0 && named.q <= 1;
+  });
 }
