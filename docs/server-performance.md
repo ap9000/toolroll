@@ -206,3 +206,52 @@ Event-loop figures are bucket estimates (bounds 25/50/100/250 ms) that include t
 The ledger/audit, spend, evidence-pack and export routes are not moved: none
 appeared in this workload's profile, which does not exercise them. Moving
 them needs a profile of a workload that does.
+
+# One snapshot per visit, 29 November 2026
+
+Owner-size fixture (`seedWireWorld`, 1,004 tasks, 1,239 runs, 12k ledger rows), built dist, read workers on,
+measured on a Mac shared with other work (load average 8–20). With writes arriving, the console's server time was
+430–650 ms on every chromed page, Settings included. Two causes:
+
+- **Every page paid the projection again.** The chrome's counts and sidebar were two worker jobs, each running the
+  whole work projection (the worker connections set `query_only`, which also refuses the temp table work-reads.ts
+  keeps one projection in, so every read on a worker recomputed it). When the revision moved during those jobs their
+  answers were thrown away and the request thread computed them again, then built its own lists on top.
+- **A running build moved the revision several times a second.** Each process group a release check records and
+  each exit was a meaningful write (`run_process`), so every open page's caches went cold.
+
+What changed:
+
+- `src/work-snapshots.ts`: a page visit's chrome and every work index page (and family state read) its address
+  asked for last time are read in ONE worker job, in one read transaction over one materialized projection. Kept by
+  reader, scope and address; a request takes one at the current revision or one behind (for at most 2 s), never past
+  its clock boundary or 5 s old; concurrent requests share a job, at most two run per key, and an active key is read
+  again as the revision moves. The request still proves its cookie and route after the wait.
+- Worker connections are opened read-only (proved at start: a write that matches no row must be refused) without
+  `query_only`, so the temp table works.
+- `run_process` writes for a run still open move the revision only when the run gains its first witness, its first
+  unsettled one, or settles its last one (`src/workspace-revision.ts`).
+- Home's and Projects' re-reads answer 304 before building while the revision and clock bound stand (30 s at most).
+
+Server time per document load (ms, p50/p95, 15 requests each, two alternating rounds; "writes" is 4 meaningful
+writes a second from another process, "build" is one running build recording 5.6 process writes a second):
+
+| Page | Before: idle | writes | build | After: idle | writes | build |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Home | 108/111 | 447–519 | 454–515 | 12/19 | 11–12 | 11–12 |
+| Work (all) | 107/111 | 456–520 | 506–517 | 12/17 | 11 | 11–16 |
+| Task page | 42/50 | 475–488 | 480–486 | 42/50 | 44 | 42–43 |
+| Chat | 104/109 | 627–659 | 647–651 | 23/30 | 352 | 23–24 |
+| Agents | 10/16 | 436–455 | 454–503 | 9/16 | 11 | 9–10 |
+| Settings | 6/12 | 435–452 | 446–511 | 6/14 | 8 | 6–7 |
+| Projects | 7/12 | 438–448 | 448–453 | 7/15 | 7–8 | 7–11 |
+| Spend | 25/33 | 176–182 | 184–186 | 27/34 | 30* | 25 |
+
+\* Spend's chrome joined the snapshot after the alternating rounds (single run, p50 30, p95 398).
+
+`/healthz` while Home builds, writes arriving: p95 153–160 ms before, 4–7 ms after.
+
+Chat stays slow under writes: its visit reads four 100-row lists under two accesses (two projections), about
+340 ms on a worker, longer than the gap between revisions, so its snapshot is usually two behind and the visit
+waits for the next. Making the projection itself cheaper (reading the per-state subqueries only for families that
+are not settled) is the next step.

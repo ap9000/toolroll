@@ -51,7 +51,10 @@ type Connection = {
   /** The store, its reads answered from `answers` (writes go through and forget everything). */
   store: Store;
 };
-type Scope = { connections: Map<Database, Connection> };
+/** Work index pages a read worker already read for this request (work-snapshots.ts), by pageKey, on `store` only; and
+ * every page this request asked for, so the next visit to the same address can have them read ahead. */
+type Pages = { store: Store; held: ReadonlyMap<string, unknown>; asked: Map<string, { kind?: 'states'; access: unknown; options: unknown }> };
+type Scope = { connections: Map<Database, Connection>; pages?: Pages };
 const scopes = new AsyncLocalStorage<Scope>();
 /** Temp table slots in use on each connection, across every open request. */
 const busy = new WeakMap<Database, Set<number>>();
@@ -71,6 +74,40 @@ export function withWorkReads<T>(run: () => T): T {
   if (result instanceof Promise) return result.finally(() => close(scope)) as T;
   close(scope);
   return result;
+}
+
+/** One work index read, canonically: its access (every field; project lists as sets) and its options (every field set),
+ * so the same reader asking for the same page always spells the same key, whatever order its projects came in. */
+export function pageKey(access: object, options: object, kind: 'index' | 'states' = 'index'): string {
+  const canonical = (record: Record<string, unknown>) => Object.keys(record).filter(name => record[name] !== undefined).sort()
+    .map(name => { const value = record[name]; return [name, Array.isArray(value) ? [...new Set(value.map(String))].sort() : value]; });
+  return JSON.stringify([kind, canonical(access as Record<string, unknown>), canonical(options as Record<string, unknown>)]);
+}
+
+/** Hand this request the pages a read worker read ahead for it (work-snapshots.ts), for reads on `store`. Outside a
+ * request's work reads it does nothing. */
+export function providePages(store: Store, held: ReadonlyMap<string, unknown>): void {
+  const scope = scopes.getStore();
+  if (scope === undefined) return;
+  scope.pages = { store: savingFor.get(store) ?? store, held, asked: scope.pages?.asked ?? new Map() };
+}
+
+/** The page read ahead for this exact reader and options (a copy the caller may keep), or undefined. Either way the
+ * request remembers it asked (askedPages). */
+export function prefetchedPage<T>(store: Store, access: object, options: object, kind: 'index' | 'states' = 'index'): T | undefined {
+  const scope = scopes.getStore();
+  if (scope === undefined) return undefined;
+  const pages = scope.pages ??= { store: savingFor.get(store) ?? store, held: new Map(), asked: new Map() };
+  if (pages.store !== (savingFor.get(store) ?? store)) return undefined;
+  const key = pageKey(access, options, kind);
+  if (!pages.asked.has(key)) pages.asked.set(key, { ...(kind === 'index' ? {} : { kind }), access: structuredClone(access), options: structuredClone(options) });
+  const held = pages.held.get(key);
+  return held === undefined ? undefined : structuredClone(held) as T;
+}
+
+/** Every work index page (and family state read, work-index.ts workStateRows) this request asked for on its pages' store, in the order first asked. */
+export function askedPages(): { kind?: 'states'; access: unknown; options: unknown }[] {
+  return [...(scopes.getStore()?.pages?.asked.values() ?? [])];
 }
 
 /** Run `run` with no request's work reads: every read goes to the database, as reads outside a request do. */

@@ -40,7 +40,54 @@ const REVIVAL: Record<string, { rows: string; revived: (before: Beat, after: Bea
   watch_lease: { rows: 'SELECT rowid AS id, heartbeat_at AS h, expires_at AS e FROM watch_lease', revived: (before, after) => before.e !== null && after.h >= before.e },
 };
 type Beat = { h: string; e: string | null };
+
+/**
+ * Process witnesses of a build still running (run_process rows of a run with no outcome yet): a release check records
+ * thousands of process groups, each insert and exit one write. No view reads them one by one while their run is open
+ * (store.ts stopQuiescenceFact answers "still open" before it reads any; work-index.ts and work-summary.ts read only
+ * whether a run has any witness and any unsettled one), so such a write is quiet unless it moves one of those two
+ * facts for its run: its first witness, its first unsettled witness after none, or its last one settling. A witness of
+ * a finished run (closeout, orphans, a stop still being proved) always counts. Only the exact statements a running
+ * build makes are read this way (WITNESS_WRITES, each naming its run or row by a positional parameter); any other
+ * statement, or a run that can't be read, counts as before.
+ */
+const WITNESS_TABLE = 'run_process';
+type WitnessLocator = { kind: 'run' | 'id'; index: number };
+const WITNESS_FACTS = `SELECT r.outcome IS NULL AS live,
+  EXISTS(SELECT 1 FROM run_process p WHERE p.run = r.id) AS witnessed,
+  EXISTS(SELECT 1 FROM run_process p WHERE p.run = r.id AND p.exited_at IS NULL AND p.container_empty_at IS NULL) AS unsettled
+  FROM run r WHERE r.id = ?`;
+
+/** The run_process writes a running build makes (store.ts: reserveRunProcess, recordRunProcess, recordRunContainer,
+ * markRunContainerEmpty, recordRunProcessExits, settleUnspawnedWitness's id road, settleRunStop's exit), by their exact
+ * text with runs of whitespace collapsed, and where each names the one run (`run`) or row (`id`) it touches: the
+ * positional parameter's index. Every other statement on the table counts as a meaningful write. */
+const WITNESS_WRITES: ReadonlyMap<string, WitnessLocator> = new Map([
+  ['INSERT INTO run_process (run,host,process_group,observed_at,boot_id,machine_id) VALUES (?,?,?,?,?,?)', { kind: 'run', index: 0 }],
+  ['INSERT INTO run_process (run,pid,host,process_group,observed_at,boot_id,machine_id) VALUES (?,?,?,?,?,?,?)', { kind: 'run', index: 0 }],
+  ['UPDATE run_process SET pid = ? WHERE id = ? AND run = ? AND pid IS NULL AND exited_at IS NULL', { kind: 'run', index: 2 }],
+  ['UPDATE run_process SET containment = ?, container = ?, container_identity = ? WHERE id = ? AND container IS NULL AND exited_at IS NULL', { kind: 'id', index: 3 }],
+  ['UPDATE run_process SET container_empty_at = ? WHERE id = ? AND container IS NOT NULL AND container_empty_at IS NULL', { kind: 'id', index: 1 }],
+  ['UPDATE run_process SET exited_at = ? WHERE id = ? AND run = ? AND exited_at IS NULL AND pid IS ? AND host = ? AND process_group = ? AND observed_at = ? AND boot_id IS ? AND containment IS ? AND container IS ? AND container_identity IS ?', { kind: 'run', index: 2 }],
+  ['UPDATE run_process SET exited_at = ? WHERE id = ? AND run = ? AND exited_at IS NULL AND pid IS ? AND host = ? AND machine_id IS ? AND process_group = ? AND observed_at = ? AND boot_id IS ? AND containment IS ? AND container IS ? AND container_identity IS ?', { kind: 'run', index: 2 }],
+  ['UPDATE run_process SET exited_at = ? WHERE id = ? AND pid IS NULL AND ((containment IS NULL AND container IS NULL) OR container_empty_at IS NOT NULL)', { kind: 'id', index: 1 }],
+  ['UPDATE run_process SET exited_at = ? WHERE run = ? AND exited_at IS NULL', { kind: 'run', index: 1 }],
+]);
+
+/** Where a run_process write names the one run (or row) it touches: only for an exact statement of WITNESS_WRITES;
+ * null (a meaningful write) for anything else. */
+export function witnessLocator(sql: string): WitnessLocator | null {
+  return WITNESS_WRITES.get(sql.replace(/\s+/g, ' ').trim()) ?? null;
+}
 const BUMP = `INSERT INTO service_cursor(key,value,updated_at) VALUES ('${KEY}',1,strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+  ON CONFLICT(key) DO UPDATE SET value=service_cursor.value+1,updated_at=excluded.updated_at`;
+/** The service_cursor row a write that may move a task between projects also moves: a task's own placement or family
+ * (task_ref), a project, or a write the reader can't place ('': a script). A reader limited to some projects may take a
+ * snapshot one workspace revision behind only while this one stands still (work-snapshots.ts): a task moved out of
+ * their projects must never still be shown to them. Cache metadata only. */
+export const WORKSPACE_PLACEMENT_KEY = 'workspace-placement:v1';
+const PLACEMENT = new Set(['task_ref', 'project']);
+const PLACEMENT_BUMP = `INSERT INTO service_cursor(key,value,updated_at) VALUES ('${WORKSPACE_PLACEMENT_KEY}',1,strftime('%Y-%m-%dT%H:%M:%fZ','now'))
   ON CONFLICT(key) DO UPDATE SET value=service_cursor.value+1,updated_at=excluded.updated_at`;
 
 /** What one statement does to the workspace: a transaction boundary, a write to a table (quiet or not), or nothing. */
@@ -126,36 +173,41 @@ export function trackWorkspaceWrites(db: Database): Database {
     }
     return effect;
   };
-  let open = false, dirty = false, bySavepoint = false;
-  let savepoints: { name: string; dirty: boolean }[] = [];
+  // `placed`: the transaction's meaningful writes include one that may move a task between projects (PLACEMENT).
+  let open = false, dirty = false, placed = false, bySavepoint = false;
+  let savepoints: { name: string; dirty: boolean; placed: boolean }[] = [];
   const native = db as Database & { isTransaction?: unknown };
   const inTransaction = (): boolean => typeof native.isTransaction === 'boolean' ? native.isTransaction : open;
   let totals: Statement | null = null;
   const total = (): number => Number((totals ??= db.prepare('SELECT total_changes() AS n')).get()?.['n'] ?? 0);
-  const bump = (): void => {
-    try { db.exec(BUMP); state.bumps++; } catch { /* a file without the cursor (an old shape opened bare) has no revision to move */ }
+  const bump = (placement = placed): void => {
+    try { db.exec(placement ? `${BUMP};${PLACEMENT_BUMP}` : BUMP); state.bumps++; } catch { /* a file without the cursor (an old shape opened bare) has no revision to move */ }
   };
-  const reset = (): void => { open = false; dirty = false; bySavepoint = false; savepoints = []; };
-  /** A meaningful write changed a row: its transaction's commit moves the revision, or this autocommit does now. */
-  const wrote = (): void => { if (inTransaction()) dirty = true; else bump(); };
+  const reset = (): void => { open = false; dirty = false; placed = false; bySavepoint = false; savepoints = []; };
+  /** A meaningful write changed a row: its transaction's commit moves the revision, or this autocommit does now.
+   * `table`: the table written ('' unknown), which also moves the placement revision when it is one of PLACEMENT. */
+  const wrote = (table = ''): void => {
+    const placement = table === '' || PLACEMENT.has(table);
+    if (inTransaction()) { dirty = true; placed ||= placement; } else bump(placement);
+  };
   const control = (effect: Effect, run: () => void): void => {
     switch (effect.kind) {
       case 'begin': run(); reset(); open = true; return;
-      case 'commit': if (dirty) { bump(); dirty = false; } run(); reset(); return;
+      case 'commit': if (dirty) { bump(); dirty = false; placed = false; } run(); reset(); return;
       case 'rollback': try { run(); } finally { reset(); } return;
       case 'savepoint':
         if (!inTransaction()) { reset(); bySavepoint = true; }
-        run(); open = true; savepoints.push({ name: effect.name, dirty }); return;
+        run(); open = true; savepoints.push({ name: effect.name, dirty, placed }); return;
       case 'rollback-to': {
         run();
         const at = savepoints.map(one => one.name).lastIndexOf(effect.name);
-        if (at >= 0) { dirty = savepoints[at]!.dirty; savepoints.length = at + 1; }
+        if (at >= 0) { dirty = savepoints[at]!.dirty; placed = savepoints[at]!.placed; savepoints.length = at + 1; }
         return;
       }
       case 'release': {
         const at = savepoints.map(one => one.name).lastIndexOf(effect.name);
         // Releasing the savepoint that began the transaction commits it.
-        if (at === 0 && bySavepoint && dirty) { bump(); dirty = false; }
+        if (at === 0 && bySavepoint && dirty) { bump(); dirty = false; placed = false; }
         run();
         if (at >= 0) savepoints.length = at;
         if (!inTransaction()) reset();
@@ -165,8 +217,57 @@ export function trackWorkspaceWrites(db: Database): Database {
     }
   };
   /** Run one data statement and report whether it changed the workspace. */
+  let witnessFacts: Statement | null = null, witnessRun: Statement | null = null;
+  const locators = new Map<string, WitnessLocator | null>();
+  /** Whether a run is open, has any witness and has an unsettled one ("1:1:0"), or null when it can't be read. */
+  const factsOf = (run: number): string | null => {
+    try {
+      const row = (witnessFacts ??= db.prepare(WITNESS_FACTS)).get(run);
+      return row === undefined ? null : `${Number(row['live'])}:${Number(row['witnessed'])}:${Number(row['unsettled'])}`;
+    } catch { return null; }
+  };
+  /** A witness's run and its two custody facts, or null when they can't be read (the write then counts). */
+  const witnessOf = (locator: WitnessLocator, params: unknown[]): { run: number; facts: string } | null => {
+    try {
+      const given = params[locator.index];
+      if (typeof given !== 'number' && typeof given !== 'bigint') return null;
+      const run = locator.kind === 'run' ? Number(given)
+        : Number((witnessRun ??= db.prepare('SELECT run FROM run_process WHERE id = ?')).get(given)?.['run'] ?? NaN);
+      if (!Number.isSafeInteger(run)) return null;
+      const facts = factsOf(run);
+      return facts === null ? null : { run, facts };
+    } catch { return null; }
+  };
+  /** A write to a running build's witnesses that moved none of its custody facts (see WITNESS_TABLE): quiet. */
+  const witnessWrite = <T>(sql: string, params: unknown[], body: () => T): T => {
+    let locator = locators.get(sql);
+    if (locator === undefined) { locator = witnessLocator(sql); if (locators.size >= 256) locators.clear(); locators.set(sql, locator); }
+    const before = locator === null ? null : witnessOf(locator, params);
+    if (locator === null || before === null || !before.facts.startsWith('1:')) return measured({ kind: 'write', table: WITNESS_TABLE, quiet: false }, body);
+    const changes = total();
+    const result = body();
+    if (total() === changes) return result;
+    if (factsOf(before.run) !== before.facts) wrote(WITNESS_TABLE);
+    return result;
+  };
+  /** A write that may move a task between projects, outside any transaction: it runs in its own short transaction
+   * with both bumps, so another connection never sees the moved row before the invalidation that announces it. */
+  const atomically = <T>(body: () => T): T => {
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const changes = total();
+      const result = body();
+      if (total() !== changes) bump(true);
+      db.exec('COMMIT');
+      return result;
+    } catch (error) {
+      try { db.exec('ROLLBACK'); } catch { /* the failed statement already ended it */ }
+      throw error;
+    }
+  };
   const measured = <T>(effect: Effect, body: () => T): T => {
     if (effect.kind !== 'write') return body();
+    if (!effect.quiet && (effect.table === '' || PLACEMENT.has(effect.table)) && !inTransaction()) return atomically(body);
     const revival = effect.quiet ? REVIVAL[effect.table] : undefined;
     const beats = (): Map<number, Beat> => new Map(db.prepare(revival!.rows).all()
       .map(row => [Number(row['id']), { h: String(row['h']), e: row['e'] == null ? null : String(row['e']) }]));
@@ -174,20 +275,32 @@ export function trackWorkspaceWrites(db: Database): Database {
     const changes = total();
     const result = body();
     if (total() === changes) return result;
-    if (!effect.quiet) wrote();
+    if (!effect.quiet) wrote(effect.table);
     else if (before !== null) {
       for (const [id, after] of beats()) {
         const was = before.get(id);
-        if (was !== undefined && was.h !== after.h && revival!.revived(was, after)) { wrote(); break; }
+        if (was !== undefined && was.h !== after.h && revival!.revived(was, after)) { wrote(effect.table); break; }
       }
     }
     return result;
   };
   const methods: Database = {
     exec(sql) {
-      let effect = effectOf(sql);
-      // A script of several statements is read by its first; past a quiet first one, any row it changes counts.
-      if (effect.kind === 'none' && /;\s*\S/.test(sql)) effect = { kind: 'write', table: '', quiet: false };
+      // A script of several statements (it may open or end its own transaction) is not read statement by statement:
+      // any row it changes moves both revisions — at the enclosing transaction's commit when one is open after it, else
+      // at once.
+      if (/;\s*\S/.test(sql.replace(/^(?:\s|--[^\n]*(?:\n|$)|\/\*[\s\S]*?\*\/)+/, ''))) {
+        const changes = total();
+        db.exec(sql);
+        if (total() === changes) return;
+        if (inTransaction()) { dirty = true; placed = true; return; }
+        // A script that only opened a transaction and rolled it back (it never commits or releases) kept nothing.
+        // A script may commit part of itself before a ROLLBACK (`UPDATE …; BEGIN; …; ROLLBACK`): any change moves both
+        // revisions; a spurious move only costs a refresh.
+        bump(true);
+        return;
+      }
+      const effect = effectOf(sql);
       if (effect.kind === 'write' || effect.kind === 'none') measured(effect, () => db.exec(sql));
       else control(effect, () => db.exec(sql));
     },
@@ -196,7 +309,9 @@ export function trackWorkspaceWrites(db: Database): Database {
       if (effect.kind === 'none') return statement;
       const run = <T>(body: () => T): T => effect.kind === 'write' ? measured(effect, body) : (control(effect, () => { body(); }), undefined as T);
       return passThrough(statement, {
-        run: (...params) => effect.kind === 'write' ? measured(effect, () => statement.run(...params)) : runControl(effect, control, () => statement.run(...params)),
+        run: (...params) => effect.kind !== 'write' ? runControl(effect, control, () => statement.run(...params))
+          : effect.table === WITNESS_TABLE && !effect.quiet ? witnessWrite(sql, params, () => statement.run(...params))
+          : measured(effect, () => statement.run(...params)),
         get: (...params) => run(() => statement.get(...params)),
         all: (...params) => run(() => statement.all(...params)),
       });
@@ -224,7 +339,8 @@ function passThrough<T extends object>(inner: T, methods: T): T {
   });
 }
 
-export type WorkspaceRevision = { current(): string; expiresAt(now: Date): number };
+/** `placement`: the placement revision (WORKSPACE_PLACEMENT_KEY), "p0" before any such write. */
+export type WorkspaceRevision = { current(): string; expiresAt(now: Date): number; placement?(): string };
 
 type WorkspaceValidator = { etag: string; revision: string; expiresAt: number };
 
@@ -241,15 +357,31 @@ export class WorkspaceValidatorCache {
   }
 }
 
-export function prepareWorkspaceRevision(store: Store): WorkspaceRevision {
+export function prepareWorkspaceRevision(store: Store): Required<WorkspaceRevision> {
   const db = store.raw();
   db.prepare('INSERT OR IGNORE INTO service_cursor(key,value,updated_at) VALUES (?,0,?)').run(KEY, new Date().toISOString());
-  const cursor = db.prepare('SELECT CAST(value AS TEXT) AS value FROM service_cursor WHERE key = ?');
   // Another connection's commit moves data_version; this connection's own moves its bump count. Neither moved: the
   // revision read last is still the revision.
   const dataVersion = db.prepare('PRAGMA data_version');
   const counted = (db as { [BUMPS]?: () => number })[BUMPS];
-  let seen: { data: unknown; bumps: number; revision: string } | null = null;
+  const read = workspaceRevisionOf(db);
+  let seen: { data: unknown; bumps: number; revision: string; placement: string } | null = null;
+  const latest = () => {
+    const data = dataVersion.get()?.['data_version'], bumps = counted?.() ?? -1;
+    if (seen !== null && counted !== undefined && seen.data === data && seen.bumps === bumps) return seen;
+    return seen = { data, bumps, revision: read.current(), placement: read.placement() };
+  };
+  return {
+    current: () => latest().revision,
+    placement: () => latest().placement,
+    expiresAt: now => read.expiresAt(now),
+  };
+}
+
+/** The revision and its clock boundary as this connection reads them now, with no memo: a read worker's snapshot reads
+ * them inside its own read transaction (work-snapshots.ts), so they name exactly the state it read. */
+export function workspaceRevisionOf(db: Database): Required<WorkspaceRevision> {
+  const cursor = db.prepare('SELECT CAST(value AS TEXT) AS value FROM service_cursor WHERE key = ?');
   const boundary = db.prepare(`SELECT MIN(at) AS at FROM (
     SELECT MIN(expires_at) AS at FROM claim WHERE released_at IS NULL AND expires_at > ?
     UNION ALL SELECT MIN(until) FROM hold WHERE until > ?
@@ -261,13 +393,14 @@ export function prepareWorkspaceRevision(store: Store): WorkspaceRevision {
     UNION ALL SELECT MIN(reset_at) FROM quota WHERE reset_at > ?
   )`);
   return {
+    placement() {
+      const value = cursor.get(WORKSPACE_PLACEMENT_KEY)?.['value'];
+      return `p${typeof value === 'string' && /^\d+$/.test(value) ? value : '0'}`;
+    },
     current() {
-      const data = dataVersion.get()?.['data_version'], bumps = counted?.() ?? -1;
-      if (seen !== null && counted !== undefined && seen.data === data && seen.bumps === bumps) return seen.revision;
       const value = cursor.get(KEY)?.['value'];
       if (typeof value !== 'string' || !/^\d+$/.test(value)) throw new Error('Workspace revision is unavailable');
-      seen = { data, bumps, revision: `v1:${value}` };
-      return seen.revision;
+      return `v1:${value}`;
     },
     expiresAt(now) {
       const iso = now.toISOString();

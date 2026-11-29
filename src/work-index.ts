@@ -26,7 +26,7 @@ import { ASKS, CODE_READING, STORAGE_HOLD_PREFIX, NEED_ASK, NEEDS, askChipOf, fa
 import { agentlessCommand, NO_AGENT_TITLE, noAgentWords, retryWhenWords, signInAgainWords } from './dispatch.js';
 import { releaseTaskOf } from './release-approval.js';
 import { LEAD_CLAIM_SQL, LEAD_CLAIMED, LEAD_IDLE_MS } from './lead-voice.js';
-import { workReadsOf, type WorkReads } from './work-reads.js';
+import { prefetchedPage, workReadsOf, type WorkReads } from './work-reads.js';
 
 export type WorkIndexCounts = Record<WorkView, number>;
 /** A Complete row's check since acceptance, when it holds the work back (WorkIndexItem.check). */
@@ -580,6 +580,11 @@ export function workIndexTask(store: Store, taskId: string, now: Date, access: W
 }
 
 function readWorkIndexPage(store: Store, now: Date, access: WorkSummaryAccess, options: WorkIndexOptions, taskId: string | null = null): WorkIndexPage {
+  // A page a read worker already read for this request, for exactly this reader and options (work-snapshots.ts).
+  if (taskId === null) {
+    const held = prefetchedPage<WorkIndexPage>(store, access, options);
+    if (held !== undefined) return held;
+  }
   const reads = workReadsOf(store);
   const custody = custodyOf(store, reads);
   const view = VIEWS.includes(options.view ?? 'all') ? options.view ?? 'all' : 'all';
@@ -661,7 +666,7 @@ function readWorkIndexPage(store: Store, now: Date, access: WorkSummaryAccess, o
 
 export function workCountsByProject(store: Store, now: Date, access: WorkSummaryAccess): WorkProjectCounts[] {
   const reads = workReadsOf(store);
-  return projectionRows(store, now, access, {}, custodyOf(store, reads), reads, () => ({ sql: ` SELECT repo,${TOTALS},SUM(state='queued' AND family_running=0 AND archived=0) queued,
+  return projectionRows(store, now, access, {}, custodyOf(store, reads), reads, () => ({ cached: true, sql: ` SELECT repo,${TOTALS},SUM(state='queued' AND family_running=0 AND archived=0) queued,
     SUM(state='done' AND family_running=0 AND archived=0 AND updated_at>=$recent) done_recently FROM ranked GROUP BY repo ORDER BY repo`,
     params: { $recent: new Date(now.getTime()-86_400_000).toISOString() } }))
     .map(row => ({ repo: s(row, 'repo'), totals: counts(row), queued: n(row, 'queued'), doneRecently: n(row, 'done_recently') }));
@@ -685,8 +690,10 @@ export type WorkStateRow = { repo: string | null; rootId: string; code: string; 
   /** Every task_ref of the family (its versions), for counting each of its live attempts. */
   members: number[] };
 export function workStateRows(store: Store, now: Date, access: WorkSummaryAccess): WorkStateRow[] {
+  const held = prefetchedPage<WorkStateRow[]>(store, access, {}, 'states');
+  if (held !== undefined) return held;
   const reads = workReadsOf(store);
-  return projectionRows(store, now, access, {}, custodyOf(store, reads), reads, () => ({ params: {}, sql: ` SELECT repo,root_id,code,needs,person_need,lead_claim,live_run,unfinished,result_id,rank,
+  return projectionRows(store, now, access, {}, custodyOf(store, reads), reads, () => ({ params: {}, cached: true, sql: ` SELECT repo,root_id,code,needs,person_need,lead_claim,live_run,unfinished,result_id,rank,
       code||':'||COALESCE(question_id,'')||':'||COALESCE(agent_ask,'')||':'||COALESCE(hold_id,'')||':'||COALESCE(result_id,'')||':'||COALESCE(stop_run,'')||':'||COALESCE(digest,'')||':'||COALESCE(scope_digest,'') version,
       COALESCE(NULLIF(MAX(COALESCE(proposed_at,''),COALESCE(finished_at,''),
         COALESCE((SELECT created_at FROM decision WHERE id=question_id),''),COALESCE((SELECT asked_at FROM agent_question WHERE id=agent_ask),''),

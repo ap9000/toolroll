@@ -175,3 +175,35 @@ test('another page re-read after a live change is a 304 while what it renders is
   const changed = await read(cookie, tag!, '/?view=all&format=workspace');
   expect(changed.status).toBe(200); expect(changed.headers.get('etag')).not.toBe(tag);
 });
+
+test('Home\'s re-read is a 304 before building while nothing moved; never for another session, address or form, after a change or past its clock bound', async () => {
+  const cookie = await login();
+  const HOME = '/?view=all&format=workspace';
+  const first = await read(cookie, undefined, HOME);
+  expect(first.status).toBe(200);
+  const tag = first.headers.get('etag')!;
+  const query = vi.spyOn(workIndex, 'workIndexPage');
+  // Nothing moved: answered before any work is read.
+  const same = await read(cookie, tag, HOME);
+  expect(same.status).toBe(304); expect(await same.text()).toBe(''); expect(query).not.toHaveBeenCalled();
+  // Another session (its own form token), another address, another form of the page: each builds its own answer (the
+  // body's own validator may still find it unchanged).
+  const other = await login();
+  for (const [name, ask] of [
+    ['another session', () => read(other, tag, HOME)],
+    ['another address', () => read(cookie, tag, '/?view=needs-you&format=workspace')],
+    ['the app\'s own form', () => fetch(base + HOME, { redirect: 'manual', headers: { cookie, 'if-none-match': tag, 'x-toolroll-work': '1' } })],
+  ] as const) { query.mockClear(); await ask(); expect(query, name).toHaveBeenCalled(); }
+  query.mockClear();
+  // A change, or the clock passing its bound, builds again.
+  store.createTask({ id: 'home-change', title: 'Shows on Home' }, now);
+  store.placeTask(store.lookupRef('home-change')!.id, repo);
+  const changed = await read(cookie, tag, HOME);
+  expect(changed.status).toBe(200); expect(query).toHaveBeenCalled();
+  const changedTag = changed.headers.get('etag')!;
+  expect((await read(cookie, changedTag, HOME)).status).toBe(304);
+  query.mockClear();
+  now = new Date(now.getTime() + 30_000);
+  await read(cookie, changedTag, HOME);
+  expect(query).toHaveBeenCalled();
+});

@@ -5,11 +5,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openStore, type Store } from './store.js';
 import { addApprover } from './scope.js';
-import { prepareWorkspaceRevision, statementEffect, type WorkspaceRevision } from './workspace-revision.js';
+import { prepareWorkspaceRevision, statementEffect, trackWorkspaceWrites, witnessLocator, WORKSPACE_PLACEMENT_KEY, type WorkspaceRevision } from './workspace-revision.js';
 
 const NOW = new Date('2026-09-21T12:00:00.000Z');
 const at = (ms: number): string => new Date(NOW.getTime() + ms).toISOString();
-let store: Store, revision: WorkspaceRevision, directory: string, file: string;
+let store: Store, revision: Required<WorkspaceRevision>, directory: string, file: string;
 beforeEach(() => {
   directory = mkdtempSync(join(tmpdir(), 'so-workspace-revision-')); file = join(directory, 'orders.db');
   store = openStore(file); revision = prepareWorkspaceRevision(store);
@@ -29,9 +29,12 @@ test('source writes, another process\'s writes and deletes invalidate once per c
   const other = openStore(file);
   try {
     expect(() => other.transact(() => { other.raw().exec("UPDATE task SET title='Rolled back'"); throw new Error('no'); })).toThrow('no');
-    other.raw().exec("BEGIN; UPDATE task SET title='Also rolled back'; ROLLBACK;");
     expect(revision.current()).toBe(written);
-    other.raw().exec("UPDATE task SET title='Changed by another writer'"); expect(revision.current()).toBe(`v1:${Number(written.slice(3)) + 1}`);
+    // A multi-statement script that changed rows moves it even if it ends in ROLLBACK (it may have committed part of
+    // itself first); a spurious move only costs a refresh.
+    other.raw().exec("BEGIN; UPDATE task SET title='Also rolled back'; ROLLBACK;");
+    const afterScript = revision.current();
+    other.raw().exec("UPDATE task SET title='Changed by another writer'"); expect(revision.current()).toBe(`v1:${Number(afterScript.slice(3)) + 1}`);
     const changed = revision.current();
     other.transact(() => { other.raw().exec("UPDATE task SET title='One'"); other.raw().exec("UPDATE task SET title='Two'"); });
     expect(revision.current()).toBe(`v1:${Number(changed.slice(3)) + 1}`);
@@ -154,3 +157,154 @@ test('provider observation renewals and watch tick/lease renewal are quiet but c
   expect(revision.current()).not.toBe(watch);
 });
 
+
+test('a running build\'s process witnesses are quiet except its custody transitions; a finished build\'s always count', () => {
+  const ref = task();
+  const runOf = (lease: string) => Number(store.raw().prepare("INSERT INTO run(task_ref,lease_id,runner,started_at,branch,worktree) VALUES (?,?,'worker',?,'toolroll/task','/wt')").run(ref, lease, at(0)).lastInsertRowid);
+  // The first witness on this computer also records its host names once (a write of its own): done before measuring.
+  store.recordRunProcess(runOf('warm'), 50, NOW);
+  const live = runOf('live');
+  const moved = (body: () => void): number => { const before = Number(revision.current().slice(3)); body(); return Number(revision.current().slice(3)) - before; };
+  const exitOne = (id: number) => { const row = store.raw().prepare('SELECT * FROM run_process WHERE id = ?').get(id)!;
+    return store.raw().prepare(`UPDATE run_process SET exited_at = ?
+      WHERE id = ? AND run = ? AND exited_at IS NULL AND pid IS ? AND host = ? AND machine_id IS ? AND process_group = ?
+        AND observed_at = ? AND boot_id IS ? AND containment IS ? AND container IS ? AND container_identity IS ?`)
+      .run(at(1), id, live, row['pid'], row['host'], row['machine_id'], row['process_group'], row['observed_at'], row['boot_id'], row['containment'], row['container'], row['container_identity']); };
+  // The first witness (and the first unsettled one) moves it once.
+  expect(moved(() => store.recordRunProcess(live, 101, NOW))).toBe(1);
+  // More processes while one is still unsettled, a reserved witness, its pid, its container and other exits: quiet.
+  expect(moved(() => {
+    const ids: number[] = [];
+    for (let pid = 102; pid < 140; pid++) ids.push(store.reserveRunProcess(live, NOW));
+    const reserved = store.reserveRunProcess(live, NOW);
+    store.recordRunProcess(live, 999, NOW, true, reserved);
+    const boxed = store.reserveRunProcess(live, NOW);
+    store.recordRunContainer(boxed, 'job-object', 'box-1');
+    store.markRunContainerEmpty(boxed, NOW);
+    store.raw().prepare('UPDATE run_process SET exited_at = ? WHERE id = ? AND pid IS NULL AND ((containment IS NULL AND container IS NULL) OR container_empty_at IS NOT NULL)').run(at(1), boxed);
+    for (const id of ids) exitOne(id);
+    store.transact(() => store.recordRunProcess(live, 200, NOW));
+  })).toBe(0);
+  // The last unsettled witness settling moves it once; a new one after none moves it once more.
+  expect(moved(() => store.raw().prepare('UPDATE run_process SET exited_at = ? WHERE run = ? AND exited_at IS NULL').run(at(2), live))).toBe(1);
+  expect(moved(() => store.recordRunProcess(live, 300, NOW))).toBe(1);
+  // Any statement not among a running build's own (an escape from its shape, a named parameter, a script) counts.
+  expect(moved(() => store.raw().prepare('UPDATE run_process SET observed_at = $at WHERE run = $run').run({ $at: at(3), $run: live }))).toBe(1);
+  expect(moved(() => store.raw().prepare('UPDATE run_process SET observed_at = ? WHERE run = ? AND pid = ? OR(run=?)').run(at(4), live, 300, live))).toBe(1);
+  expect(moved(() => store.raw().exec(`UPDATE run_process SET observed_at = '${at(5)}' WHERE run = ${live}`))).toBe(1);
+  // Once the build finished, every witness write counts (closeout, orphans and stop proofs read them one by one).
+  store.raw().prepare("UPDATE run SET outcome = 'built', finished_at = ? WHERE id = ?").run(at(6), live);
+  expect(moved(() => store.recordRunProcess(live, 400, NOW))).toBe(1);
+  const last = store.latestRunProcessWitness(live)!;
+  expect(moved(() => exitOne(last))).toBe(1);
+  // Escapes reproduced in review: an OR glued to its parenthesis and a tuple assignment, on a finished run's witness.
+  const settled = store.reserveRunProcess(live, NOW);
+  expect(moved(() => store.raw().prepare('UPDATE run_process SET exited_at=? WHERE run=? AND pid IS NULL OR(run=?)').run(at(7), live, live))).toBe(1);
+  expect(moved(() => store.raw().prepare('UPDATE run_process SET (run,pid)=(?,?) WHERE id = ?').run(live, 501, settled))).toBe(1);
+  // Another process's quiet witness write is quiet here too (it reads the same revision row).
+  const other = openStore(file);
+  try {
+    const running = runOf('other');
+    expect(moved(() => other.recordRunProcess(running, 500, NOW))).toBe(1);
+    expect(moved(() => { other.recordRunProcess(running, 501, NOW); other.recordRunProcess(running, 502, NOW); })).toBe(0);
+  } finally { other.close(); }
+});
+
+test('only the exact statements a running build makes are read for their run; everything else is meaningful', () => {
+  expect(witnessLocator('INSERT INTO run_process (run,pid,host,process_group,observed_at,boot_id,machine_id) VALUES (?,?,?,?,?,?,?)')).toEqual({ kind: 'run', index: 0 });
+  expect(witnessLocator('UPDATE run_process SET exited_at = ?\n   WHERE run = ? AND exited_at IS NULL')).toEqual({ kind: 'run', index: 1 });
+  expect(witnessLocator('UPDATE run_process SET container_empty_at = ? WHERE id = ? AND container IS NOT NULL AND container_empty_at IS NULL')).toEqual({ kind: 'id', index: 1 });
+  for (const other of ['UPDATE run_process SET run = ? WHERE id = ?', 'UPDATE run_process SET exited_at = ? WHERE run = ? OR id = ?',
+    'UPDATE run_process SET exited_at=? WHERE run=? AND pid=? OR(run=?)', 'UPDATE run_process SET (run,pid)=(?,?) WHERE id = ?',
+    'UPDATE run_process SET exited_at = ? WHERE run IN (SELECT id FROM run)', 'INSERT INTO run_process (run,host) SELECT id,host FROM run',
+    'update run_process set exited_at = ? where run = ? and exited_at is null', 'INSERT OR REPLACE INTO run_process (run) VALUES (?)',
+    'DELETE FROM run_process WHERE run = ? AND exited_at IS NOT NULL'])
+    expect(witnessLocator(other), other).toBeNull();
+});
+
+test('the placement revision moves with a task\'s placement or a project, once per commit, never with other writes', () => {
+  const ref = task();
+  const placement = () => revision.placement!();
+  const start = placement();
+  store.recordAction({ at: at(0), actor: 'alex', repo: null, taskId: null, runId: null, action: 'note', outcome: 'ok', source: 'work' });
+  store.hold(ref, 'Wait', new Date(at(60_000)), NOW);
+  expect(placement()).toBe(start);
+  store.raw().prepare('UPDATE task_ref SET repo = ? WHERE id = ?').run('/elsewhere', ref);
+  const moved = placement();
+  expect(moved).not.toBe(start);
+  // A transaction that moves two tasks moves it once; one rolled back moves nothing.
+  store.transact(() => { store.raw().prepare('UPDATE task_ref SET repo = ? WHERE id = ?').run('/a', ref); store.raw().prepare('UPDATE task_ref SET repo = ? WHERE id = ?').run('/b', ref); });
+  expect(Number(placement().slice(1))).toBe(Number(moved.slice(1)) + 1);
+  const once = placement();
+  expect(() => store.transact(() => { store.raw().prepare('UPDATE task_ref SET repo = ? WHERE id = ?').run('/c', ref); throw new Error('no'); })).toThrow('no');
+  store.transact(() => { expect(() => store.savepoint(() => { store.raw().prepare('UPDATE task_ref SET repo = ? WHERE id = ?').run('/d', ref); throw new Error('undo'); })).toThrow('undo'); store.recordAction({ at: at(1), actor: 'alex', repo: null, taskId: null, runId: null, action: 'note', outcome: 'ok', source: 'work' }); });
+  expect(placement()).toBe(once);
+  // Another process's move reaches this one.
+  const other = openStore(file);
+  try { other.raw().prepare("INSERT INTO project(path,name,added_at,last_opened_at) VALUES ('/p','p',?,?)").run(at(0), at(0)); } finally { other.close(); }
+  expect(placement()).not.toBe(once);
+});
+
+test('a script of several statements moves both revisions for any row it changes, its own transaction included', () => {
+  const ref = task();
+  const both = () => [revision.current(), revision.placement()];
+  let before = both();
+  // Reviewed escapes: a placement write behind a first statement, and inside the script's own transaction.
+  store.raw().exec(`UPDATE task SET title = 'Script' WHERE id = 'task'; UPDATE task_ref SET repo = '/s1' WHERE id = ${ref}`);
+  expect(both().map((value, at) => value !== before[at])).toEqual([true, true]);
+  before = both();
+  store.raw().exec(`BEGIN; UPDATE task_ref SET repo = '/s2' WHERE id = ${ref}; COMMIT`);
+  expect(both().map((value, at) => value !== before[at])).toEqual([true, true]);
+  // Inside an enclosing transaction: once, at its commit; a script that changes nothing moves nothing.
+  before = both();
+  store.transact(() => {
+    store.raw().exec(`UPDATE task_ref SET repo = '/s3' WHERE id = ${ref}; UPDATE task SET title = 'Again' WHERE id = 'task'`);
+    expect(both()).toEqual(before);
+  });
+  expect(Number(revision.current().slice(3))).toBe(Number(before[0]!.slice(3)) + 1);
+  expect(Number(revision.placement().slice(1))).toBe(Number(before[1]!.slice(1)) + 1);
+  const quiet = both();
+  store.raw().exec("UPDATE task SET title = 'Nobody' WHERE id = 'absent'; SELECT 1");
+  expect(both()).toEqual(quiet);
+  // A change committed before a later ROLLBACK in the same script must move both (the old rule skipped it).
+  store.raw().exec(`UPDATE task_ref SET repo = '/s5' WHERE id = ${ref}; BEGIN; UPDATE task SET title = 'Undone' WHERE id = 'task'; ROLLBACK`);
+  expect(both().map((value, at) => value !== quiet[at])).toEqual([true, true]);
+  const kept = both();
+  // A script that commits one transaction and rolls back another kept the first: both move.
+  store.raw().exec(`BEGIN; UPDATE task_ref SET repo = '/s4' WHERE id = ${ref}; COMMIT; BEGIN; UPDATE task SET title = 'Undone' WHERE id = 'task'; ROLLBACK`);
+  expect(both().map((value, at) => value !== kept[at])).toEqual([true, true]);
+});
+
+test('a placement write outside a transaction commits in one transaction with both bumps', async () => {
+  const ref = task();
+  // The tracker over a connection that records what it is asked to run, in order.
+  const { DatabaseSync } = await import('node:sqlite');
+  const ran: string[] = [];
+  const raw = new DatabaseSync(file);
+  const logged = new Proxy(raw, { get(target, property) {
+    const value = Reflect.get(target, property, target) as unknown;
+    if (property === 'exec') return (sql: string) => { ran.push(sql.replace(/\s+/g, ' ')); return target.exec(sql); };
+    if (property === 'prepare') return (sql: string) => { const statement = target.prepare(sql); return new Proxy(statement, { get(inner, name) {
+      const method = Reflect.get(inner, name, inner) as unknown;
+      if (name === 'run' && /task_ref/.test(sql)) return (...params: unknown[]) => { ran.push(sql.replace(/\s+/g, ' ')); return (method as (...args: unknown[]) => unknown).apply(inner, params); };
+      return typeof method === 'function' ? method.bind(inner) : method;
+    } }); };
+    return typeof value === 'function' ? value.bind(target) : value;
+  } }) as unknown as Parameters<typeof trackWorkspaceWrites>[0];
+  const tracked = trackWorkspaceWrites(logged);
+  try {
+    const placement = revision.placement(), current = revision.current();
+    tracked.prepare('UPDATE task_ref SET repo = ? WHERE id = ?').run('/moved', ref);
+    const begin = ran.indexOf('BEGIN IMMEDIATE'), move = ran.findIndex(one => one.startsWith('UPDATE task_ref')),
+      bumps = ran.findIndex(one => one.includes(WORKSPACE_PLACEMENT_KEY)), commit = ran.lastIndexOf('COMMIT');
+    expect([begin >= 0, begin < move, move < bumps, bumps < commit]).toEqual([true, true, true, true]);
+    // Another connection sees the moved row and both moved revisions together.
+    expect(String(store.raw().prepare('SELECT repo FROM task_ref WHERE id = ?').get(ref)!['repo'])).toBe('/moved');
+    expect(revision.placement()).not.toBe(placement);
+    expect(revision.current()).not.toBe(current);
+    // A write that moves no task is not wrapped.
+    ran.length = 0;
+    tracked.prepare("UPDATE task SET title = ? WHERE id = 'task'").run('Plain');
+    expect(ran.includes('BEGIN IMMEDIATE')).toBe(false);
+  } finally { raw.close(); }
+});
