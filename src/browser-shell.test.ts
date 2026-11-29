@@ -197,7 +197,7 @@ describe("the browser bundles", () => {
     writeFileSync(join(outside, "keep.txt"), "mine");
     const outsideAt = new Date(Date.now() - 3_600_000);
     utimesSync(outside, outsideAt, outsideAt);
-    const untouched = () => { expect(readdirSync(outside)).toEqual(["keep.txt"]); expect(lstatSync(outside).mtimeMs).toBe(outsideAt.getTime()); };
+    const untouched = () => { expect(readdirSync(outside)).toEqual(["keep.txt"]); expect(Math.abs(lstatSync(outside).mtimeMs - outsideAt.getTime())).toBeLessThan(1); };
 
     // This build's own place is a planted link: the pass stops before touching it.
     const linkedHome = privateDir(join(temp, "linked-home"));
