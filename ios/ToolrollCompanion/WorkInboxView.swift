@@ -41,6 +41,10 @@ struct WorkInboxView: View {
     @Bindable var appState: CompanionAppState
     @State private var filter: WorkFilter = .needsYou
     @State private var showSettings = false
+    @State private var showCanvas = false
+    /// DEBUG `--screen canvas:<project id>:<name>[:<screen id>[@dark][@pin]]` opens that project's screens (and one of them).
+    @State private var canvasDebugProject: CanvasProject?
+    @State private var canvasDebugScreen: String?
     @State private var showScanner = false
     @State private var path: [Route] = []
     @State private var refreshed = 0
@@ -116,6 +120,9 @@ struct WorkInboxView: View {
             .sheet(isPresented: $showSettings) {
                 SettingsView(appState: appState)
             }
+            .sheet(isPresented: $showCanvas) {
+                CanvasHomeView(appState: appState, openProject: canvasDebugProject, openScreen: canvasDebugScreen)
+            }
             .sheet(isPresented: $showScanner) {
                 PairingScannerSheet(deviceName: $appState.deviceName) { payload in
                     showScanner = false
@@ -184,6 +191,16 @@ struct WorkInboxView: View {
                 .accessibilityElement(children: .combine)
             }
             Spacer(minLength: 8)
+            if !appState.isTerminal {
+                Button {
+                    showCanvas = true
+                } label: {
+                    Image(systemName: "square.grid.2x2")
+                }
+                .buttonStyle(RoundIconButtonStyle())
+                .accessibilityLabel("Canvas")
+                .accessibilityHint("Screens your Mac captured for each project")
+            }
             Button {
                 showSettings = true
             } label: {
@@ -531,6 +548,10 @@ struct WorkInboxView: View {
         switch parts.first {
         case "settings":
             showSettings = true
+        case "canvas":
+            canvasDebugProject = parts.count >= 2 ? CanvasProject(id: parts[1], name: parts.count >= 3 ? parts[2] : "toolroll", hasCanvas: true) : nil
+            canvasDebugScreen = parts.count >= 4 ? parts[3...].joined(separator: ":") : nil
+            showCanvas = true
         case "all":
             filter = .all
         case "task" where parts.count >= 2:

@@ -43,7 +43,7 @@ public struct DeviceHello: Codable, Equatable, Sendable {
     public let paths: [CompanionPath]?
     /// The Mac's console origin (for Handoff to `/t/<task>`), or nil when unknown.
     public let consoleUrl: String?
-    /// What this Mac serves beyond Gate 1 (`chat.v1`: lead chat). Nil from an older Mac; a malformed list is nil too.
+    /// What this Mac serves beyond Gate 1 (`chat.v1`: lead chat, `canvas.v1`: Canvas). Nil from an older Mac; a malformed list is nil too.
     public let features: [String]?
 
     private enum CodingKeys: String, CodingKey {
@@ -73,7 +73,7 @@ public struct DeviceHello: Codable, Equatable, Sendable {
         deviceId = try c.decode(String.self, forKey: .deviceId)
         paths = (try? c.decodeIfPresent([CompanionPath].self, forKey: .paths)) ?? nil
         consoleUrl = (try? c.decodeIfPresent(String.self, forKey: .consoleUrl)) ?? nil
-        features = (try? c.decodeIfPresent([String].self, forKey: .features)) ?? nil
+        features = ((try? c.decodeIfPresent([String].self, forKey: .features)) ?? nil).map { Array($0.prefix(32)) }
     }
 
     /// Whether this Mac serves lead chat.

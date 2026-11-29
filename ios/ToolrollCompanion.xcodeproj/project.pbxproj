@@ -23,6 +23,10 @@
 		AA0000330000000000000001 /* ChatComposer.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000330000000000000001 /* ChatComposer.swift */; };
 		AA0000320000000000000001 /* LeadChatView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000320000000000000001 /* LeadChatView.swift */; };
 		AA0000310000000000000001 /* LeadChatModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000310000000000000001 /* LeadChatModel.swift */; };
+		AACA00010000000000000001 /* CanvasStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBCA00010000000000000001 /* CanvasStore.swift */; };
+		AACA00020000000000000001 /* CanvasDemo.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBCA00020000000000000001 /* CanvasDemo.swift */; };
+		AACA00030000000000000001 /* CanvasViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBCA00030000000000000001 /* CanvasViews.swift */; };
+		AACA00040000000000000001 /* CanvasViewer.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBCA00040000000000000001 /* CanvasViewer.swift */; };
 		AA0000080000000000000001 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = BB0000080000000000000001 /* Assets.xcassets */; };
 		AA00000E0000000000000001 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = BB00000E0000000000000001 /* PrivacyInfo.xcprivacy */; };
 		AA0000090000000000000001 /* ToolrollCompanionCore in Frameworks */ = {isa = PBXBuildFile; productRef = PP0000010000000000000001 /* ToolrollCompanionCore */; };
@@ -45,6 +49,10 @@
 		BB0000330000000000000001 /* ChatComposer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatComposer.swift; sourceTree = "<group>"; };
 		BB0000320000000000000001 /* LeadChatView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LeadChatView.swift; sourceTree = "<group>"; };
 		BB0000310000000000000001 /* LeadChatModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LeadChatModel.swift; sourceTree = "<group>"; };
+		BBCA00010000000000000001 /* CanvasStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CanvasStore.swift; sourceTree = "<group>"; };
+		BBCA00020000000000000001 /* CanvasDemo.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CanvasDemo.swift; sourceTree = "<group>"; };
+		BBCA00030000000000000001 /* CanvasViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CanvasViews.swift; sourceTree = "<group>"; };
+		BBCA00040000000000000001 /* CanvasViewer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CanvasViewer.swift; sourceTree = "<group>"; };
 		BB0000080000000000000001 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		BB00000E0000000000000001 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		BB0000090000000000000001 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
@@ -91,6 +99,10 @@
 				BB0000330000000000000001 /* ChatComposer.swift */,
 				BB0000320000000000000001 /* LeadChatView.swift */,
 				BB0000310000000000000001 /* LeadChatModel.swift */,
+				BBCA00010000000000000001 /* CanvasStore.swift */,
+				BBCA00020000000000000001 /* CanvasDemo.swift */,
+				BBCA00030000000000000001 /* CanvasViews.swift */,
+				BBCA00040000000000000001 /* CanvasViewer.swift */,
 				BB0000080000000000000001 /* Assets.xcassets */,
 				BB00000E0000000000000001 /* PrivacyInfo.xcprivacy */,
 				BB0000090000000000000001 /* Info.plist */,
@@ -199,6 +211,10 @@
 				AA0000330000000000000001 /* ChatComposer.swift in Sources */,
 				AA0000320000000000000001 /* LeadChatView.swift in Sources */,
 				AA0000310000000000000001 /* LeadChatModel.swift in Sources */,
+				AACA00010000000000000001 /* CanvasStore.swift in Sources */,
+				AACA00020000000000000001 /* CanvasDemo.swift in Sources */,
+				AACA00030000000000000001 /* CanvasViews.swift in Sources */,
+				AACA00040000000000000001 /* CanvasViewer.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
