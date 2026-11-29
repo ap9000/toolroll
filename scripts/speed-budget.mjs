@@ -6,12 +6,16 @@
  * and a 60 ms round trip. Ceilings: test/perf/speed-ceilings.json.
  *
  * Two kinds of numbers, held differently:
- * - The GATE is deterministic resources, the same on every computer: for each page's first visit (a cold cache), the
- *   bytes on its critical path (the document, stylesheets and scripts fetched before the app draws the page, as sent:
- *   compressed) and how many requests that takes. A page over its ceiling fails the run. These move only when the
- *   code or the world does (a few bytes of masks and nonces aside, which the ceilings' margin covers).
- * - TIMINGS are reported, never gated in CI: the phone load (navigation to the page drawn by the app) on a first visit
- *   and on a repeat visit (the cache warm), and the server's wall time and CPU time per read. Wall-clock times on a
+ * - The GATE is deterministic, the same on every computer: for each page's first visit (a cold cache), the bytes on its
+ *   critical path (the document, stylesheets and scripts fetched before the app has taken the page over, as sent:
+ *   compressed) and how many requests that takes, and the bytes before its first paint (the document and the
+ *   stylesheets: the server draws the page, src/workspace-ssr.ts). A page over a ceiling fails the run, and so does a
+ *   page whose document the server did not draw or whose markup the app could not hydrate as drawn (a mismatch). These
+ *   move only when the code or the world does (a few bytes of masks and nonces aside, which the ceilings' margin covers).
+ * - TIMINGS are reported, never gated in CI: on a first visit and on a repeat visit (the cache warm), the first paint
+ *   (navigation to the first contentful paint: the server's drawing of the page) and the time the app has taken it
+ *   over (hydrated: every part of it answers), the layout shift over the load, and the server's wall time and CPU time
+ *   per read. Wall-clock times on a
  *   shared runner move with whatever else the machine does, so they say how fast, not whether a change passes. Each is
  *   a median (SAMPLES visits after a warm-up; SERVER_SAMPLES reads), with every sample in the report. --strict-timings
  *   (for a quiet computer of your own) makes a timing over its ceiling and the noise allowance fail too.
@@ -189,41 +193,58 @@ try {
       const contextOptions = PHONE;
       // The h2 pass has a browser of its own that trusts the front's certificate.
       const browser = protocol === "h2" ? await chromium.launch({ headless: true, args: [`--ignore-certificate-errors-spki-list=${front.spki}`] }) : mainBrowser;
-      // Sign in once per way in; every visit reuses the session.
+      // Sign in once per way in; every visit reuses the session. The page signed in to says this phone's width to the
+      // server (a cookie, as every page does), which draws the next pages for it, as it would for the owner's phone.
       const login = await browser.newContext(contextOptions);
       const page0 = await login.newPage();
       await page0.goto(`${at}/login`);
       await page0.fill("#login-name", "alex");
       await page0.fill("#login-password", facts.people.alex);
       await Promise.all([page0.waitForURL(url => !url.pathname.startsWith("/login")), page0.press("#login-password", "Enter")]);
+      await page0.waitForFunction(() => document.cookie.includes("so-vw="), null, { timeout: 30_000 });
       const storageState = await login.storageState();
       await login.close();
       const cookie = storageState.cookies.map(one => `${one.name}=${one.value}`).join("; ");
 
-      /** One visit on the phone profile: the time to the page drawn by the app, and the critical path it took. */
+      /** One visit on the phone profile: its first paint, the time the app has taken the page over, the layout shift
+       * meanwhile, whether the server drew it and the app hydrated it as drawn, and the critical path it took. */
       const visit = async (context, label, path) => {
         const page = await context.newPage();
-        await page.addInitScript(() => { window.__rendered = 0; addEventListener("standing-orders:workspace-rendered", () => { if (!window.__rendered) window.__rendered = performance.now(); }); });
+        await page.addInitScript(() => {
+          window.__rendered = 0; window.__paint = 0; window.__shift = 0;
+          addEventListener("standing-orders:workspace-rendered", () => { if (!window.__rendered) window.__rendered = performance.now(); });
+          new PerformanceObserver(list => { for (const one of list.getEntries()) if (one.name === "first-contentful-paint") window.__paint = one.startTime; }).observe({ type: "paint", buffered: true });
+          new PerformanceObserver(list => { for (const one of list.getEntries()) if (!one.hadRecentInput) window.__shift += one.value; }).observe({ type: "layout-shift", buffered: true });
+        });
         const cdp = await context.newCDPSession(page);
         await cdp.send("Network.enable");
         await cdp.send("Network.emulateNetworkConditions", NETWORK);
         await cdp.send("Emulation.setCPUThrottlingRate", { rate: cpuRate });
         const fetched = [];
-        page.on("requestfinished", one => { if (CRITICAL.has(one.resourceType())) fetched.push(one); });
+        page.on("requestfinished", one => { if (CRITICAL.has(one.resourceType())) fetched.push({ one }); });
         const answer = await page.goto(at + path, { waitUntil: "load" });
         if (answer === null || answer.status() !== 200) throw new Error(`${label} (${path}, ${protocol}) answered ${answer?.status()}`);
-        // The fact waited on: the app has drawn the page.
-        await page.waitForFunction(() => window.__rendered > 0, null, { timeout: 30_000 });
-        // From navigation to the page drawn by the app (its first render): not the load event, which also waits for the
-        // typefaces (they swap in, text shows at once in the fallback face).
-        const ms = await page.evaluate(() => window.__rendered);
-        const http = await page.evaluate(() => performance.getEntriesByType("navigation")[0].nextHopProtocol);
-        // What was on the way before the page was drawn: the document, its stylesheets and scripts, as sent.
-        let bytes = 0;
-        for (const one of fetched) bytes += (await one.sizes()).responseBodySize;
+        // The fact waited on: the app has taken the page over (a page the server drew: hydrated in full).
+        await page.waitForFunction(() => window.__rendered > 0 && window.__paint > 0, null, { timeout: 30_000 });
+        // From navigation to the page taken over by the app: not the load event, which also waits for the typefaces (they
+        // swap in, text shows at once in the fallback face). The first paint is the server's drawing of the page.
+        const seen = await page.evaluate(() => {
+          const mount = document.getElementById("standing-orders-workspace");
+          return { ms: window.__rendered, paintMs: window.__paint, shift: window.__shift, drawn: mount?.hasAttribute("data-render") === true,
+            mismatches: Number(mount?.getAttribute("data-hydration-errors") ?? 0),
+            http: performance.getEntriesByType("navigation")[0].nextHopProtocol };
+        });
+        // What was on the way before the page was taken over: the document, its stylesheets and scripts, as sent; and of
+        // those, what its first paint waited on (the document and its stylesheets).
+        let bytes = 0, paintBytes = 0;
+        for (const { one } of fetched) {
+          const size = (await one.sizes()).responseBodySize;
+          bytes += size;
+          if (one.resourceType() !== "script") paintBytes += size;
+        }
         const requests = fetched.length;
         await page.close();
-        return { ms, bytes, requests, http };
+        return { ...seen, bytes, paintBytes, requests };
       };
 
       for (const [label, path] of pages) {
@@ -247,17 +268,25 @@ try {
         const warm = await browser.newContext({ ...contextOptions, storageState });
         await visit(warm, label, path);
         const repeat = [];
-        for (let i = 0; i < SAMPLES; i++) repeat.push((await visit(warm, label, path)).ms);
+        for (let i = 0; i < SAMPLES; i++) repeat.push(await visit(warm, label, path));
         await warm.close();
         const row = rows.get(label) ?? { label, path };
         if (protocol === PROTOCOLS[0]) Object.assign(row, {
-          criticalBytes: median(first.map(one => one.bytes)), criticalRequests: Math.max(...first.map(one => one.requests)),
+          criticalBytes: median(first.map(one => one.bytes)), criticalRequests: Math.max(...first.map(one => one.requests)), paintBytes: median(first.map(one => one.paintBytes)),
           serverMs: Math.round(median(wall) * serverScale), serverCpuMs: Math.round(median(cpu) * 10) / 10,
         });
-        row[protocol] = { firstMs: Math.round(median(first.map(one => one.ms))), repeatMs: Math.round(median(repeat)), samples: { first: first.map(one => Math.round(one.ms)), repeat: repeat.map(Math.round), bytes: first.map(one => one.bytes) } };
-        if (protocol === PROTOCOLS[0]) Object.assign(row, { firstMs: row[protocol].firstMs, repeatMs: row[protocol].repeatMs, samples: { ...row[protocol].samples, serverWall: wall.map(Math.round), serverCpu: cpu.map(one => Math.round(one * 10) / 10) } });
+        const visits = [...first, ...repeat];
+        row[protocol] = {
+          firstPaintMs: Math.round(median(first.map(one => one.paintMs))), firstMs: Math.round(median(first.map(one => one.ms))),
+          repeatPaintMs: Math.round(median(repeat.map(one => one.paintMs))), repeatMs: Math.round(median(repeat.map(one => one.ms))),
+          layoutShift: Math.round(Math.max(...visits.map(one => one.shift)) * 1e4) / 1e4,
+          drawn: visits.every(one => one.drawn), mismatches: Math.max(...visits.map(one => one.mismatches)),
+          samples: { firstPaint: first.map(one => Math.round(one.paintMs)), first: first.map(one => Math.round(one.ms)), repeatPaint: repeat.map(one => Math.round(one.paintMs)), repeat: repeat.map(one => Math.round(one.ms)), bytes: first.map(one => one.bytes), paintBytes: first.map(one => one.paintBytes) },
+        };
+        if (protocol === PROTOCOLS[0]) Object.assign(row, { firstPaintMs: row[protocol].firstPaintMs, firstMs: row[protocol].firstMs, repeatMs: row[protocol].repeatMs, samples: { ...row[protocol].samples, serverWall: wall.map(Math.round), serverCpu: cpu.map(one => Math.round(one * 10) / 10) } });
         rows.set(label, row);
-        console.log(`${protocol} ${label.padEnd(20)} critical ${String(Math.round(median(first.map(one => one.bytes)) / 1024)).padStart(4)} KB in ${String(Math.max(...first.map(one => one.requests))).padStart(2)} requests   first ${String(row[protocol].firstMs).padStart(5)} ms   repeat ${String(row[protocol].repeatMs).padStart(4)} ms${protocol === PROTOCOLS[0] ? `   server ${String(row.serverMs).padStart(4)} ms (cpu ${row.serverCpuMs})` : ""}`);
+        const out = row[protocol];
+        console.log(`${protocol} ${label.padEnd(20)} critical ${String(Math.round(median(first.map(one => one.bytes)) / 1024)).padStart(4)} KB in ${String(Math.max(...first.map(one => one.requests))).padStart(2)} requests (paint ${String(Math.round(median(first.map(one => one.paintBytes)) / 1024)).padStart(3)} KB)   first paint ${String(out.firstPaintMs).padStart(4)} ms, hydrated ${String(out.firstMs).padStart(5)} ms   repeat ${String(out.repeatPaintMs).padStart(4)} / ${String(out.repeatMs).padStart(4)} ms   shift ${out.layoutShift}${out.drawn ? "" : "   NOT DRAWN BY THE SERVER"}${out.mismatches > 0 ? `   ${out.mismatches} HYDRATION MISMATCHES` : ""}${protocol === PROTOCOLS[0] ? `   server ${String(row.serverMs).padStart(4)} ms (cpu ${row.serverCpuMs})` : ""}`);
       }
       if (browser !== mainBrowser) await browser.close();
     }
@@ -270,7 +299,7 @@ try {
     console.log(`calibration after: browser ${after.browserBenchMs.toFixed(1)} ms, node ${after.nodeBenchMs.toFixed(1)} ms (drift ${(drift * 100).toFixed(1)}%: ${stable ? "stable" : "UNSTABLE, timings not judged"})`);
 
     if (flag("--write-resource-ceilings")) {
-      CEILINGS.resources = Object.fromEntries(report.pages.map(row => [row.label, { criticalBytes: Math.ceil(row.criticalBytes * (1 + RESOURCE_MARGIN)), criticalRequests: row.criticalRequests }]));
+      CEILINGS.resources = Object.fromEntries(report.pages.map(row => [row.label, { criticalBytes: Math.ceil(row.criticalBytes * (1 + RESOURCE_MARGIN)), criticalRequests: row.criticalRequests, paintBytes: Math.ceil(row.paintBytes * (1 + RESOURCE_MARGIN)) }]));
       writeFileSync(CEILINGS_FILE, `${JSON.stringify(CEILINGS, null, 2)}\n`);
       console.log(`rewrote the resource ceilings in ${CEILINGS_FILE}`);
     }
@@ -281,12 +310,20 @@ try {
       if (ceiling === undefined) { report.violations.push(`${row.label}: no resource ceiling (add one: --write-resource-ceilings)`); continue; }
       if (row.criticalBytes > ceiling.criticalBytes) report.violations.push(`${row.label}: ${row.criticalBytes} bytes on the critical path, over its ${ceiling.criticalBytes}`);
       if (row.criticalRequests > ceiling.criticalRequests) report.violations.push(`${row.label}: ${row.criticalRequests} critical requests, over its ${ceiling.criticalRequests}`);
+      if (ceiling.paintBytes !== undefined && row.paintBytes > ceiling.paintBytes) report.violations.push(`${row.label}: ${row.paintBytes} bytes before its first paint, over its ${ceiling.paintBytes}`);
+      // The page paints before its scripts arrive only when the server drew it, and the app keeps that drawing only when
+      // its own first render matches it: either failing is a bug, whatever the timings.
+      for (const protocol of PROTOCOLS) {
+        if (!row[protocol].drawn) report.violations.push(`${row.label} (${protocol}): the server did not draw the page (no data-render on its workspace)`);
+        if (row[protocol].mismatches > 0) report.violations.push(`${row.label} (${protocol}): ${row[protocol].mismatches} hydration mismatches (React drew part of the page again)`);
+      }
     }
     const timings = CEILINGS.timings;
     for (const row of report.pages) {
       const own = timings.pages[row.label] ?? {};
       const checks = [["server time", row.serverMs, own.serverMs ?? timings.budget.serverMs]];
-      for (const protocol of PROTOCOLS) checks.push([`${protocol} repeat visit`, row[protocol].repeatMs, own.phoneLoadMs ?? timings.budget.phoneLoadMs], [`${protocol} first visit`, row[protocol].firstMs, own.firstVisitMs ?? timings.budget.firstVisitMs]);
+      for (const protocol of PROTOCOLS) checks.push([`${protocol} first paint`, row[protocol].firstPaintMs, own.firstPaintMs ?? timings.budget.firstPaintMs],
+        [`${protocol} repeat visit`, row[protocol].repeatMs, own.phoneLoadMs ?? timings.budget.phoneLoadMs], [`${protocol} first visit`, row[protocol].firstMs, own.firstVisitMs ?? timings.budget.firstVisitMs]);
       for (const [what, value, ceiling] of checks) {
         if (value <= ceiling) continue;
         const allowed = Math.round(ceiling * (1 + timings.noiseAllowance));

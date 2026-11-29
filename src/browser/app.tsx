@@ -1063,5 +1063,8 @@ function start(): void {
     mount.setAttribute("data-workspace-unavailable", "true");
   }
 }
-// Only in a page: the server's render (ssr.tsx) imports this module for WorkspaceApp alone.
-if (typeof document !== "undefined") start();
+// Only in a page: the server's render (ssr.tsx) imports this module for WorkspaceApp alone. A page the server drew asks
+// for this bundle from an inline script (browser-shell.ts), which may run before the rest of the document is parsed.
+if (typeof document !== "undefined") {
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start, { once: true }); else start();
+}

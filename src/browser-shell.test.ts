@@ -20,7 +20,7 @@ describe("the workspace document", () => {
     expect(page.match(/<\/script>/g)).toHaveLength(4);
   });
 
-  test("a page the server drew: its markup replaces the native body, its env rides with it, and its scripts wait their turn", () => {
+  test("a page the server drew: its markup replaces the native body, its env rides with it, and its scripts wait for the stylesheets", () => {
     const document = html`<html><head><title>Work</title></head><body><main>old $& layout<noscript><p>Show</p></noscript></main></body></html>`;
     const env = { now: 1, zone: "Europe/London", locale: "en-GB", width: 390 };
     const page = htmlString(browserWorkspaceDocument(document, { sensitive: false, view: { kind: "work" } } as unknown as BrowserWorkspace, "n0nce", "",
@@ -31,13 +31,15 @@ describe("the workspace document", () => {
     const native = /<noscript>([\s\S]*)<\/noscript>/.exec(page)![1]!;
     expect(native).toBe('<style>#standing-orders-workspace{display:none}body:has(.so-workspace){overflow:visible}</style><main>old $& layout<span class="so-noscript"><p>Show</p></span></main>');
     expect(page.match(/<noscript>/g)).toHaveLength(1);
-    // Its scripts never take the line from what the first paint waits on (fetched at low priority), and every script is
-    // the shell's own, nonce'd.
-    for (const path of browserPreloadPaths(["views"])) expect(page).toContain(`<link rel="modulepreload" href="${path}" nonce="n0nce" fetchpriority="low">`);
-    expect(page).toContain(`<script type="module" src="${browserAssetPath("workspace.js")}" nonce="n0nce" fetchpriority="low"></script>`);
+    // Its scripts never take the line from what the first paint waits on: one inline script, after the stylesheets (an
+    // inline script waits for them), asks for them with its own nonce; every script is the shell's own, nonce'd.
+    expect(page).not.toMatch(/<link rel="modulepreload"|<script type="module"/);
     const scripts = [...page.matchAll(/<script\b([^>]*)>/g)].map(one => one[1]!);
     expect(scripts).toHaveLength(4);
     for (const attrs of scripts) expect(attrs).toContain('nonce="n0nce"');
+    expect(page).toContain(`s.src="${browserAssetPath("workspace.js")}"`);
+    for (const path of browserPreloadPaths(["views"])) expect(page).toContain(JSON.stringify(path));
+    expect(page.lastIndexOf('rel="stylesheet"')).toBeLessThan(page.indexOf("document.currentScript.nonce"));
   });
 });
 

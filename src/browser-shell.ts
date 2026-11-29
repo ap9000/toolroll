@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { brotliDecompressSync, gunzipSync } from 'node:zlib';
 import { type BrowserWorkspace } from './browser-workspace.js';
-import { attributes, html, jsonScript, replaceMarkup, scriptElement, styleElement, type Html } from './html.js';
+import { html, jsonScript, replaceMarkup, scriptElement, styleElement, type Html } from './html.js';
 import { acceptedEncodings, identityAccepted } from './style-asset.js';
 import { LAZY_PARTS, lazyPartsOf, type LazyPart } from './browser-lazy-parts.js';
 
@@ -341,12 +341,15 @@ export function browserWorkspaceDocument(document: Html, workspace: BrowserWorks
   // The chunks the bundle imports, and those of a split view this page shows, fetched beside it rather than after it (a
   // password page takes only what its bundle imports at once, as it would anyway).
   const preloads = browserPreloadPaths(workspace.sensitive ? [] : lazyPartsOf(workspace));
-  // A page the server drew paints from its markup and stylesheets alone, so its scripts are fetched at low priority:
-  // the browser holds them back while the stylesheets load (HTTP/1.1) rather than share the line with what the first
-  // paint waits on.
-  const low = drawn === null ? null : "low";
-  out = replaceMarkup(out, /<\/head>/, () => html`${preloads.map(path => html`<link rel="modulepreload" href="${path}" nonce="${nonce}"${attributes({ fetchpriority: low })}>`)}</head>`);
-  const scripts = html`${beside}${jsonScript(workspace, { id: "standing-orders-workspace-data", nonce })}${scriptElement(initialize, { nonce })}<script type="module" src="${browserAssetPath('workspace.js')}" nonce="${nonce}"${attributes({ fetchpriority: low })}></script>`;
+  const data = html`${beside}${jsonScript(workspace, { id: "standing-orders-workspace-data", nonce })}${scriptElement(initialize, { nonce })}`;
+  // A page the server drew paints from its markup and stylesheets alone, so its scripts are asked for only once the
+  // stylesheets have arrived (an inline script waits for them): they never share the line with what the first paint
+  // waits on, over HTTP/1.1 or HTTP/2 (where a front interleaves every stream alike). Any other page fetches them at
+  // once, beside the bundle.
+  const scripts = drawn !== null
+    ? html`${data}${scriptElement(scriptLoader(browserAssetPath('workspace.js'), preloads), { nonce })}`
+    : html`${data}<script type="module" src="${browserAssetPath('workspace.js')}" nonce="${nonce}"></script>`;
+  if (drawn === null) out = replaceMarkup(out, /<\/head>/, () => html`${preloads.map(path => html`<link rel="modulepreload" href="${path}" nonce="${nonce}">`)}</head>`);
   // The workspace reads its live stream with fetch (browser/live-supervisor.ts): this server sends the frames it needs
   // (`hello`, named `tick`). Without the mark the page keeps its EventSource.
   if (drawn !== null) {
@@ -364,3 +367,11 @@ export function browserWorkspaceDocument(document: Html, workspace: BrowserWorks
   return replaceMarkup(out, /<\/body>/, () => html`</div>${scripts}</body>`);
 }
 
+/** The inline script that asks for the workspace bundle and the chunks it needs (with this script's own nonce, which the
+ * page's policy admits them by). The addresses are this build's hashed asset paths, JSON-quoted, never able to close
+ * the element. */
+function scriptLoader(entry: string, preloads: readonly string[]): string {
+  const quoted = (path: string) => JSON.stringify(path).replace(/</g, '\\u003c');
+  return `(function(){var n=document.currentScript.nonce,h=document.head;[${preloads.map(quoted).join(',')}].forEach(function(p){var l=document.createElement('link');l.rel='modulepreload';l.href=p;l.nonce=n;h.appendChild(l)});`
+    + `var s=document.createElement('script');s.type='module';s.src=${quoted(entry)};s.nonce=n;document.body.appendChild(s)})();`;
+}
