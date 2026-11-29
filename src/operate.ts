@@ -360,6 +360,7 @@ import { fastTermsLines } from "./fast-terms.js";
 import { resumeAllowedReleases } from "./release-next.js";
 import { RELEASE_CHECK_WAIT, runningReleaseCheck } from "./release-quiet.js";
 import { closeStillRestarting, noteRestarted, noteStillRestarting, STILL_RESTARTING_AFTER_MS } from "./builder-notice.js";
+import { sweepOrphanedReleases } from "./release-resume.js";
 import { fileGithubItem, readGithubItem } from "./github-import.js";
 import { runRelease } from "./release.js";
 import { releaseAdapters } from "./release-adapters.js";
@@ -7408,6 +7409,12 @@ async function runWatchLoop(args: {
       if (batched > 0) progress(`watch: settled ${batched} batch-checked result(s)`);
       // A held release a person let go on resumes by itself, in the background of this pass (release-next.ts).
       if (context.agentRunner === undefined) void resumeHeldReleases(store, dirname(context.databaseFile), context.clock());
+      // A release whose coordinator died at a stop it may run again by itself is continued from its journal, by the
+      // same command a person would type, at most every minute (release-resume.ts).
+      if (context.agentRunner === undefined && context.databaseFile !== ":memory:") {
+        void sweepOrphanedReleases(store, context.databaseFile, dirname(context.databaseFile), context.clock())
+          .then(resumed => { for (const one of resumed) progress(`watch: ${basename(one.file, ".json")}: continued the release by itself — ${one.why}`); });
+      }
       // A result whose verdict went missing asks for its one automatic recheck (check-only.ts).
       requestMissingRechecks(store, context.evidenceRoot, context.clock());
       // A failed check that was parked takes its next step once its task is free again (check-repair.ts).
