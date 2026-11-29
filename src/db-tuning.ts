@@ -5,7 +5,19 @@ import type { Database } from './store.js';
  * background worker, every CLI command and every child (DB phase 1, P1). Each of them opens through `new Store(...)`,
  * which applies this before anything else runs on the connection.
  *
- * Chosen by measurement on an owner-size copy at the real read-worker count (db-tuning.test.ts names the numbers):
+ * Known exemptions: connections to the main file that never become a Store keep SQLite's defaults. Each is short-lived
+ * or reads almost nothing, so the profile would buy nothing measurable:
+ * - read-executor.ts's `PRAGMA data_version` probe (read-only, one pragma per check);
+ * - live-backup.ts's source and copy connections (the online backup API copies pages without the page cache doing
+ *   useful work, then an integrity check reads the copy once);
+ * - quick-start.ts's schema-version probe and central-recovery-stage.ts's raw validation of a staged copy (read-only,
+ *   a few catalog reads; the stage then opens through openStore and gets the profile);
+ * - openStore's own preflight and upgrade steps, which run on the raw connection before `new Store(...)` (a current
+ *   file runs only catalog reads there; an upgrade runs once per version).
+ *
+ * Chosen by measurement on an owner-size seeded copy at the real read-worker count (8 workers plus the console's
+ * connection): 2 MiB to 16 MiB halved worker page time; 16 and 32 MiB were within noise; 64 MiB helped only on a 4x
+ * copy, at more memory. MEMORY temp storage beat FILE there, with lower RSS.
  * - cache_size: each connection's private page cache. SQLite's default is 2 MiB; the work projection reads far more.
  * - temp_store: where the projection's materialized CTEs, automatic indexes and sorts live.
  * - journal_size_limit: a WAL that grew during a spike (a VACUUM, a backfill) shrinks back to this after a checkpoint

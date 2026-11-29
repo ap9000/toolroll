@@ -24,9 +24,10 @@ import type { Statement } from './store.js';
  * - Closing the connection empties it.
  * - DDL from another connection (a migration run by another process) does not empty it: SQLite re-prepares each
  *   statement on its next run, so explicit columns stay exact, but node reads a `SELECT *` statement's column names
- *   before that re-prepare, so the first run after such a change can report the old column list. Only a process
- *   running the older build holds such a statement, and it reads only the columns it knows; every open of the newer
- *   schema is a new connection with an empty cache.
+ *   before that re-prepare, so the first run after such a change can report the old column list. An upgrade that
+ *   adds, drops or renames columns must therefore keep draining the processes that opened the older schema (as
+ *   deploys do: drain, then restart) rather than rely on their cached statements; a fresh connection always compiles
+ *   against the current schema.
  *
  * node:sqlite resets a statement after each run/get/all and binds every parameter afresh on each call (unbound ones
  * read NULL), so sequential callers sharing one statement see exactly what a fresh one would give them.
