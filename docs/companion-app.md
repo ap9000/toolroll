@@ -27,6 +27,29 @@ ship or resume anything for you. Removing the phone in Settings → Phone stops 
 
 Notifications aren't built yet. Open the app to check what needs you.
 
+## Widgets, the Live Activity, Siri and Control Center
+
+These show what the app last saw and open the app. None of them approves, sends or changes anything, and none of
+them connects to your Mac on its own: they read a small summary the app keeps on the iPhone, and a tap lands in the
+app behind its unlock.
+
+- **Widgets.** Home Screen (small, medium, large) and Lock Screen (circle, rectangle, inline): how many things need
+  you, what's running, and the last result. Tap a row to open that task.
+- **Live Activity.** While work runs or something needs you, the Lock Screen and the Dynamic Island show the counts
+  and the next task. It updates while the app is open and says "Open to refresh" once it's 15 minutes old. Turn it off
+  in Settings → Widgets and Live Activity.
+- **Siri and Shortcuts.** "What needs me in Toolroll?", "What's running in Toolroll?", "Ask the lead in Toolroll"
+  (your words go into the Lead tab as a draft; nothing is sent until you tap Send), and Open task / Open Toolroll.
+  Answers are as of the app's last update and say how old they are.
+- **Control Center.** "Open Needs you" opens the app on what needs you. Add it from Control Center's edit mode, or as a
+  Lock Screen button.
+
+**Show task titles** (Settings → Widgets and Live Activity) is off by default, so anyone holding your iPhone sees
+counts only. Turned on, titles and project names appear on these surfaces; anything that looks like a password or key
+is hidden whole, the same rule your Mac uses for messages. Removing the phone clears all of it.
+
+There's no "Lock approvals" control: leaving the app already locks this iPhone's approvals on your Mac.
+
 ## Getting the app
 
 **The iPhone app isn't on the App Store yet.** Until it is, you build it from this repository and install it on your
@@ -44,9 +67,11 @@ Steps:
 1. Open `ios/ToolrollCompanion.xcodeproj` in Xcode.
 2. Select the **ToolrollCompanion** target, open **Signing & Capabilities**, and choose your own **Team**.
 3. Change the **Bundle Identifier** to one of your own, for example `com.example.toolroll`. The checked-in identifier
-   belongs to the project's own team, so Xcode can't sign it for you.
+   belongs to the project's own team, so Xcode can't sign it for you. Do the same for the **ToolrollWidgets** target
+   (it must start with the app's, for example `com.example.toolroll.widgets`), and set the project's
+   `TOOLROLL_APP_GROUP` build setting to a group of your own, for example `group.com.example.toolroll`.
 4. If Xcode says your account can't use a capability listed there, remove that capability. The app doesn't need any
-   capability beyond signing.
+   capability beyond signing; without App Groups the widgets and Siri answers just stay empty.
 5. Connect your iPhone and pick it as the run destination. The first time, turn on Developer Mode on the iPhone
    (Settings → Privacy & Security → Developer Mode) and restart it when asked.
 6. Press Run. If the iPhone says the developer isn't trusted, open Settings → General → VPN & Device Management, tap

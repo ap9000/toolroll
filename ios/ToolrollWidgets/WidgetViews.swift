@@ -56,13 +56,13 @@ struct MiniMark: View {
     }
 }
 
-/// "Updated 4 min ago".
+/// "Updated 9:41" (today) or "Updated Nov 28": the time the app last saw this, which never drifts between reloads.
 struct UpdatedLine: View {
     let date: Date
     var color: Color = WidgetPalette.muted
 
     var body: some View {
-        Text("Updated \(Text(date, style: .relative)) ago")
+        Text("Updated \(Calendar.current.isDateInToday(date) ? Text(date, style: .time) : Text(date, format: .dateTime.month(.abbreviated).day()))")
             .font(.caption2)
             .foregroundStyle(color)
             .lineLimit(1)

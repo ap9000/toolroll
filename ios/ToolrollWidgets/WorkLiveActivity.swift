@@ -38,9 +38,11 @@ struct WorkLiveActivity: Widget {
                             .lineLimit(1)
                             .privacySensitive()
                         Spacer(minLength: 4)
-                        Text(context.isStale ? "Open to refresh" : "Tap to open")
-                            .font(.caption2)
-                            .foregroundStyle(WidgetPalette.islandMuted)
+                        if context.isStale {
+                            Text("Open to refresh")
+                                .font(.caption2)
+                                .foregroundStyle(WidgetPalette.islandMuted)
+                        }
                     }
                     .padding(.horizontal, 4)
                     .padding(.top, 4)
@@ -72,10 +74,11 @@ struct WorkLiveActivity: Widget {
     }
 }
 
+/// The second line: the top task's title (titles on), else its state when that adds something, else what a tap does.
 private func topLine(_ state: CompanionActivityContent) -> String {
     if let title = state.topTitle { return title }
-    if let status = state.topStatus { return state.topNeedsYou ? "\(status) — needs you" : status }
-    return state.needsCount > 0 ? CompanionGlanceWords.needsHeadline(state.needsCount) : "Work is running"
+    if let status = state.topStatus, !status.localizedCaseInsensitiveContains("needs you") { return "Next: \(status)" }
+    return "Tap to open in Toolroll"
 }
 
 private struct IslandCount: View {
@@ -130,11 +133,10 @@ struct LockScreenActivityView: View {
                         .font(.caption2.weight(.medium))
                         .foregroundStyle(WidgetPalette.muted)
                 } else {
-                    Text(state.updatedAt, style: .relative)
+                    Text(state.updatedAt, style: .time)
                         .font(.caption2)
                         .monospacedDigit()
                         .foregroundStyle(WidgetPalette.muted)
-                        .multilineTextAlignment(.trailing)
                 }
                 Text(label)
                     .font(.caption2)

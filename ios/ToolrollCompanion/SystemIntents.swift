@@ -170,8 +170,8 @@ struct ToolrollShortcuts: AppShortcutsProvider {
         AppShortcut(
             intent: OpenToolrollIntent(),
             phrases: [
-                "Show \(\.$target) in \(.applicationName)",
                 "Open \(.applicationName) needs you",
+                "Show what needs me in \(.applicationName)",
             ],
             shortTitle: "Open Toolroll",
             systemImageName: "rectangle.portrait.and.arrow.forward"
