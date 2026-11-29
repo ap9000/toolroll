@@ -71,9 +71,10 @@ actor CanvasImageGate {
 /// then the Mac). Made per sheet; dropped when it closes.
 ///
 /// Everything it holds belongs to one session of the app (`CompanionAppState.canvasSession`: this pairing, connected
-/// or not, demo or not). When that changes — the phone was removed, refused, paired again, or the demo began or ended —
-/// `invalidate()` drops every listing, pin and image, and no read begun before (a `CanvasResultGate` ticket, and the
-/// disk cache's own ticket) can bring any of it back: its result is dropped, never shown, never saved.
+/// or not, demo or not), fixed when the store is made. When that changes — the phone was removed, refused, paired
+/// again, or the demo began or ended — the store is retired for good (`retire()`): it drops every listing, pin and image,
+/// never reports current again, and no read begun before (its `CanvasResultGate`, and the disk cache's own ticket) can
+/// bring any of it back. A new session gets a new store.
 @MainActor
 @Observable
 final class CanvasStore {
@@ -81,11 +82,13 @@ final class CanvasStore {
     private(set) var projects = Loadable<[CanvasProject]>()
     private(set) var listings: [String: Loadable<CanvasListing>] = [:]
     private(set) var pins: [String: Loadable<CanvasPins>] = [:]
+    /// Retired for good: views showing anything of it clear it and close.
+    private(set) var isRetired = false
     @ObservationIgnored private let gate = CanvasImageGate()
     @ObservationIgnored private let results = CanvasResultGate()
     @ObservationIgnored private let memory = NSCache<NSString, UIImage>()
     @ObservationIgnored private let disk = CanvasImageCache.shared
-    @ObservationIgnored private var session: String
+    @ObservationIgnored private let session: String
     @ObservationIgnored private var demoData: [String: Data] = [:]
 
     init(appState: CompanionAppState) {
@@ -94,13 +97,14 @@ final class CanvasStore {
         memory.totalCostLimit = 48 * 1024 * 1024
     }
 
-    /// The session these reads belong to is still the app's.
-    var isCurrent: Bool { session == appState.canvasSession }
+    /// Not retired, and the app is still in the session this store was made for.
+    var isCurrent: Bool { !isRetired && !results.isRetired && session == appState.canvasSession }
 
-    /// Drops everything read so far; reads still under way land nowhere.
-    func invalidate() {
-        results.invalidate()
-        session = appState.canvasSession
+    /// Retires the store for good: everything read so far is dropped, reads still under way land nowhere, and it never
+    /// reports current again (the session it was made for is over).
+    func retire() {
+        results.retire()
+        isRetired = true
         projects = Loadable()
         listings = [:]
         pins = [:]
@@ -108,15 +112,15 @@ final class CanvasStore {
         demoData = [:]
     }
 
-    /// A ticket for one read, or nil when the session already changed (the read isn't started).
+    /// A ticket for one read, or nil when the store's session is over (the read isn't started).
     private func begin() -> UInt64? {
-        if !isCurrent { invalidate() }
+        guard isCurrent else { if !isRetired { retire() }; return nil }
         return results.begin()
     }
 
-    /// The read's result may land: nothing invalidated the store and the session is still the one it began in.
+    /// The read's result may land: the store wasn't retired and its session is still the app's.
     private func lands(_ ticket: UInt64) -> Bool {
-        guard isCurrent else { invalidate(); return false }
+        guard isCurrent else { if !isRetired { retire() }; return false }
         return results.isCurrent(ticket)
     }
 

@@ -40,7 +40,7 @@ struct CanvasScreenViewer: View {
     }
 
     private var shown: UIImage? {
-        guard store.isCurrent else { return nil }
+        guard store.isCurrent, !store.isRetired else { return nil }
         return image ?? store.cachedImage(key: variant.key, kind: .full) ?? store.cachedImage(key: variant.key, kind: .thumb)
     }
 
@@ -109,6 +109,13 @@ struct CanvasScreenViewer: View {
             .presentationDragIndicator(.visible)
         }
         .statusBarHidden(scale > 1)
+        // The store was retired (the session is over): nothing of it stays here, the pin sheet included.
+        .onChange(of: store.isRetired) { _, retired in
+            guard retired else { return }
+            image = nil
+            selectedPin = nil
+            dismiss()
+        }
     }
 
     // MARK: Bars

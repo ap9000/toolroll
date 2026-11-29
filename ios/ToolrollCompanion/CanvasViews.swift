@@ -70,9 +70,12 @@ struct CanvasHomeView: View {
             }
         }
         .discardingLinks()
-        // Removed, refused, paired again, demo in or out: nothing read for the old session stays on screen.
+        // Removed, refused, paired again, demo in or out: the old store is retired for good (nothing it read stays on
+        // screen), a new one stands in for the new session, and the Canvas closes.
         .onChange(of: appState.canvasSession) { _, _ in
-            store.invalidate()
+            store.retire()
+            store = CanvasStore(appState: appState)
+            path = []
             dismiss()
         }
     }

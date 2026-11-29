@@ -154,16 +154,18 @@ func lateSaveAfterDelete() throws {
     #expect(cache.load(scope: "pair", project: "p1", key: "k1", kind: .thumb) == late)
 }
 
-@Test("the result gate: a result begun before an invalidation never lands; one begun after does")
+@Test("the result gate: once retired it never reports current again, for a read begun before or after")
 func resultGate() {
     let gate = CanvasResultGate()
     let before = gate.begin()
     #expect(gate.isCurrent(before))
-    gate.invalidate()
+    #expect(!gate.isRetired)
+    gate.retire()
+    #expect(gate.isRetired)
     #expect(!gate.isCurrent(before))
     let after = gate.begin()
-    #expect(gate.isCurrent(after))
-    gate.invalidate()
-    gate.invalidate()
     #expect(!gate.isCurrent(after))
+    gate.retire()
+    #expect(!gate.isCurrent(gate.begin()))
+    #expect(gate.isRetired)
 }

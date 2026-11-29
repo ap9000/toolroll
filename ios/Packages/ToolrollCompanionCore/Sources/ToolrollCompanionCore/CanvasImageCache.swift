@@ -104,22 +104,26 @@ public final class CanvasImageCache: @unchecked Sendable {
 }
 
 /// Whether a Canvas read may still land: every read takes a ticket when it starts, and its result is used only while
-/// nothing invalidated the gate since (the pairing changed, was removed or refused, the app left or entered the demo).
+/// the gate wasn't retired since. Retiring is permanent (the pairing changed, was removed or refused, the app left or
+/// entered the demo): a retired gate never answers current again, for old tickets or new ones. A new session gets a new
+/// gate (and a new CanvasStore).
 public final class CanvasResultGate: @unchecked Sendable {
     private let lock = NSLock()
-    private var generation: UInt64 = 0
+    private var retired = false
 
     public init() {}
 
+    public var isRetired: Bool { lock.withLock { retired } }
+
     public func begin() -> UInt64 {
-        lock.withLock { generation }
+        lock.withLock { retired ? UInt64.max : 0 }
     }
 
     public func isCurrent(_ ticket: UInt64) -> Bool {
-        lock.withLock { ticket == generation }
+        lock.withLock { !retired && ticket == 0 }
     }
 
-    public func invalidate() {
-        lock.withLock { generation &+= 1 }
+    public func retire() {
+        lock.withLock { retired = true }
     }
 }
