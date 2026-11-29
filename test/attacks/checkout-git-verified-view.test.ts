@@ -53,13 +53,16 @@ for (const road of ["the installed git", "a git without --no-lazy-fetch (forced)
       expect(holds(missing)).toBe(false);
       const tree = git(source, "rev-parse", "HEAD^{tree}").trim();
       const view = verifiedView(join(partial, ".git"));
-      if (road === "the installed git") {
+      // A view opens on a partial clone only where git itself refuses lazy fetches (--no-lazy-fetch); an older git
+      // (the CI floor is 2.41.0) runs the frozen-view road, which refuses the partial clone when the view opens.
+      if (road === "the installed git" && lazyFetchSupported()) {
         expect(view.ok).toBe(true);
         if (!view.ok) return;
         expect(view.value.blobs(tree, ["big.txt"]).ok).toBe(false);
         expect(view.value.blobs(tree, ["big.txt"]).ok).toBe(false);
       } else {
-        // The old-git road refuses the partial clone before any read, when the view opens.
+        // The old-git road (forced, or an installed git without --no-lazy-fetch) refuses the partial clone before any
+        // read, when the view opens.
         expect(view.ok).toBe(false);
       }
       expect(holds(missing)).toBe(false);
