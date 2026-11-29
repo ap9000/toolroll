@@ -73,7 +73,9 @@ export function applyChatTaskAction(store: Store, who: VerifiedApprover, payload
       : { ok: false, message: result.detail };
   }
   if (operation === "retry") {
-    const result = store.requeueTask(task, who.name, now);
+    // A paired iPhone's Retry is never a person's new act: it doesn't renew a fast start's window (Codex final #1; the
+    // phone's own task.requeue route keeps the same rule).
+    const result = store.requeueTask(task, who.name, now, undefined, undefined, { renewsFastStart: controls.via !== "phone" });
     return result.ok ? { ok: true, taskId: task, said: "Task queued again." } : { ok: false, message:
       result.reason === "claimed" ? "This task is already running." : result.reason === "not-stalled" ? "This task does not need another attempt." : "That task is no longer available." };
   }

@@ -289,4 +289,18 @@ describe("the iPhone app's live cards (Slice 3)", () => {
     expect(outcome).toMatchObject({ ok: false, reason: "stale" });
     expect(outcome.ok === false ? outcome.reason : "").not.toBe("needs-unlock");
   });
+
+  // Codex final #1: no phone road renews a person's fast-start window — the Retry card as much as task.requeue.
+  test("a Retry card from the iPhone (no unlocked approvals needed) leaves an expired fast-start deadline expired", () => {
+    const run = building();
+    store.finishRun(run, { outcome: "failed", reason: "test timeout", now });
+    store.handle.prepare("UPDATE task SET state = 'failed' WHERE id = 't-1'").run();
+    store.handle.prepare("UPDATE claim SET released_at = ? WHERE lease_id = 'lease-1'").run(now.toISOString());
+    const ref = store.lookupRef("t-1")!;
+    const expired = new Date(now.getTime() - 60_000).toISOString();
+    store.handle.prepare("UPDATE task_ref SET fast_start_until = ? WHERE id = ?").run(expired, ref.id);
+    const id = card("task_action", { task: "t-1", operation: "retry", stamp: chatTaskStamp(store, who, "t-1") });
+    expect(phone(id)).toMatchObject({ ok: true, said: "Task queued again." });
+    expect(store.handle.prepare("SELECT fast_start_until FROM task_ref WHERE id = ?").get(ref.id)?.["fast_start_until"]).toBe(expired);
+  });
 });
