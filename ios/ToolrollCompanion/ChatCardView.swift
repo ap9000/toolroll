@@ -156,11 +156,11 @@ struct ChatCardView: View {
             .buttonStyle(SignalButtonStyle(compact: true))
             .disabled(!canAct)
             .accessibilityLabel("\(card.actionLabel ?? "Confirm"): \(card.label)")
-            .accessibilityHint(card.isStop ? "Asks before stopping." : "Your Mac confirms it as your tap from this iPhone.")
+            .accessibilityHint(card.isStop ? "Asks before stopping." : "Your Mac confirms it as your tap from this \(CompanionDeviceName.current).")
         } else {
             Button { onOpenOnMac(card.task) } label: { Label("Open on your Mac", systemImage: "arrow.up.right") }
                 .buttonStyle(OutlineButtonStyle(compact: true))
-                .accessibilityHint("This card can't be confirmed from this iPhone.")
+                .accessibilityHint("This card can't be confirmed from this \(CompanionDeviceName.current).")
         }
     }
 
@@ -251,7 +251,7 @@ struct CardApprovalSheet: View {
                         ForEach(Array(pending.card.lines.enumerated()), id: \.offset) { _, line in
                             markdownText(line).font(.footnote).foregroundStyle(ToolrollTheme.body).fixedSize(horizontal: false, vertical: true)
                         }
-                        Text(prepared.asksPasskey ? "Asks for your passkey, then your Mac checks it." : "Approvals are unlocked on this iPhone, so this won't ask for your passkey.")
+                        Text(prepared.asksPasskey ? "Asks for your passkey, then your Mac checks it." : "Approvals are unlocked on this \(CompanionDeviceName.current), so this won't ask for your passkey.")
                             .font(.footnote)
                             .foregroundStyle(ToolrollTheme.muted)
                             .fixedSize(horizontal: false, vertical: true)

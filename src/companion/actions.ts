@@ -914,7 +914,7 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
         return setPhoneApprovalPolicy(store, { deviceId: principal.deviceId, minutes, by: accountName, via: "phone", now: t });
       });
       deps.onMutated?.();
-      return { ok: true, policy: { minutes: changed.to, source: "phone", words: phoneApprovalWords(changed.to) }, freshUntil: null };
+      return { ok: true, policy: { minutes: changed.to, source: "phone", words: phoneApprovalWords(changed.to), choices: [...PHONE_APPROVAL_WINDOWS] }, freshUntil: null };
     },
   };
 }

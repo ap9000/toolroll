@@ -22,7 +22,7 @@ public extension CompanionDataSource {
     func dismissChatCard(_ request: ChatCardActRequest) async throws -> ChatCardDismissResult { throw Self.workUnsupported }
 
     static var workUnsupported: CompanionRPCError {
-        CompanionRPCError(code: CompanionRPCError.unsupported, message: "Update Toolroll on your Mac to do this from your iPhone.")
+        CompanionRPCError(code: CompanionRPCError.unsupported, message: "Update Toolroll on your Mac to do this from your \(CompanionDeviceName.current).")
     }
 }
 

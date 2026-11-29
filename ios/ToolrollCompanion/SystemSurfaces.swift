@@ -128,7 +128,7 @@ final class SystemSurfaces {
 
     private static func problemText(_ outcome: CompanionGlanceWriter.Outcome) -> String {
         outcome == .exposed
-            ? "Couldn't change the widgets' copy of your work, so they may still show the old version. Free up some space on this iPhone, then try again."
+            ? "Couldn't change the widgets' copy of your work, so they may still show the old version. Free up some space on this \(CompanionDeviceName.current), then try again."
             : "Couldn't finish updating the widgets' copy of your work. Widgets and Siri show nothing until it's done."
     }
 

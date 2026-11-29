@@ -355,7 +355,7 @@ public enum ApprovalCopy {
                 message: "Lost the connection to your Mac before it confirmed. Check the task before trying again."
             )
         }
-        return ApprovalFailure(kind: .failed, message: "Something went wrong on this iPhone. Try again.")
+        return ApprovalFailure(kind: .failed, message: "Something went wrong on this \(CompanionDeviceName.current). Try again.")
     }
 
     public static func failure(code: String, message: String, verb: PasskeyApprovalVerb) -> ApprovalFailure {
@@ -384,15 +384,15 @@ public enum ApprovalCopy {
         case stepUpRequired:
             return ApprovalFailure(kind: .failed, message: "This needs your passkey. Try again.")
         case noPasskey:
-            return ApprovalFailure(kind: .failed, message: "Set up a passkey in Settings before approving from this iPhone.")
+            return ApprovalFailure(kind: .failed, message: "Set up a passkey in Settings before approving from this \(CompanionDeviceName.current).")
         case enrollmentClosed:
             return ApprovalFailure(kind: .failed, message: "On your Mac, open Settings → Phone → Passkey approvals → Set up first.")
         case standingRevoked:
-            return ApprovalFailure(kind: .failed, message: "This iPhone can't approve for your account anymore. Pair again from your Mac.")
+            return ApprovalFailure(kind: .failed, message: "This \(CompanionDeviceName.current) can't approve for your account anymore. Pair again from your Mac.")
         case notFound:
             return ApprovalFailure(kind: .failed, message: "This task isn't on your Mac anymore, or your account can't see it.")
         case keyConflict, invalidParams, CompanionRPCError.unsupported, CompanionRPCError.routeNotAllowed:
-            return ApprovalFailure(kind: .failed, message: "Your Mac and this iPhone don't agree on this. Update Toolroll on both.")
+            return ApprovalFailure(kind: .failed, message: "Your Mac and this \(CompanionDeviceName.current) don't agree on this. Update Toolroll on both.")
         case unavailable:
             return ApprovalFailure(kind: .failed, message: "Your Mac can't do that right now. Try again in a moment.")
         default:
@@ -592,7 +592,7 @@ public enum AppLockPolicy {
         case .offline: return "Approvals are paused until your Mac is back."
         case .macAsksEveryTime: return "Each approval asks for your passkey (set on your Mac)."
         case .alwaysAsk: return "Each approval asks for your passkey (Always ask is on)."
-        case .noPasskey: return "Set up a passkey in Settings to approve from this iPhone."
+        case .noPasskey: return "Set up a passkey in Settings to approve from this \(CompanionDeviceName.current)."
         case .macCantUnlock: return "Each approval asks for your passkey. Update Toolroll on your Mac to unlock approvals here."
         }
     }

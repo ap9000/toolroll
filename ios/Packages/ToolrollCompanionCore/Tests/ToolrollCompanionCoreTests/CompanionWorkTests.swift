@@ -246,3 +246,29 @@ func workActionKeyLifetime() async {
     // Another action (another card, another run) never shares a key.
     #expect(keys.key(for: .cardConfirm(card: 1)) != keys.key(for: .cardConfirm(card: 2)))
 }
+
+/// Wave 2 controls and card acts reach the source's own implementation through `any CompanionDataSource`, the way the
+/// app calls them (AppState runWorkControl, LeadChatModel cards). As protocol-extension-only methods they were
+/// statically dispatched to the "Update Toolroll on your Mac" default, so every one failed against a real Mac (found
+/// by the UI journeys: "Your Mac and this iPhone don't agree on this").
+@Test("Wave 2 acts dispatch to the source's own implementation through the protocol")
+func waveTwoActsDispatchDynamically() async throws {
+    let source: any CompanionDataSource = DemoCompanionSource(latency: .zero)
+    let key = "00000000-0000-4000-8000-000000000001"
+    _ = try await source.answerDecision(DecisionAnswerRequest(decision: 1, choice: "exp", idempotencyKey: key))
+    _ = try await source.unholdTask(TaskUnholdRequest(task: "t-1", hold: 1, idempotencyKey: key))
+    _ = try await source.requeueTask(TaskRequeueRequest(task: "t-1", run: 2, digest: "d", idempotencyKey: key))
+    _ = try await source.planTaskAgain(TaskPlanAgainRequest(task: "t-1", incident: 3, idempotencyKey: key))
+    _ = try await source.steerTask(TaskSteerRequest(task: "t-1", run: 4, note: "Keep v1", idempotencyKey: key))
+    _ = try await source.stopTask(TaskStopRequest(task: "t-1", run: 4, idempotencyKey: key))
+    _ = try await source.confirmChatCard(ChatCardActRequest(card: 5, idempotencyKey: key))
+    _ = try await source.dismissChatCard(ChatCardActRequest(card: 6, idempotencyKey: key))
+}
+
+@Test("the app names the device it runs on: iPad on an iPad, else iPhone")
+func deviceKindWords() {
+    #expect(CompanionDeviceName.kind(identifier: "iPad16,3") == "iPad")
+    #expect(CompanionDeviceName.kind(identifier: "iPhone18,1") == "iPhone")
+    #expect(CompanionDeviceName.kind(identifier: nil) == "iPhone")
+    #expect(CompanionDeviceName.kind(identifier: "arm64") == "iPhone")
+}

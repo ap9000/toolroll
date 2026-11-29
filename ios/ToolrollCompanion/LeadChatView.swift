@@ -186,6 +186,7 @@ struct LeadChatView: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Conversation: \(chat.threadTitle)")
+            .accessibilityValue(subtitle)
             .accessibilityHint("Shows your other conversations with the lead")
             Spacer(minLength: 8)
             if chat.handoffURL != nil {
@@ -201,10 +202,12 @@ struct LeadChatView: View {
 
     private var subtitle: String {
         if appState.isDemoMode { return "Demo · scripted replies" }
+        // With several Macs, the header names the one this conversation (and anything typed or sent here) belongs to.
+        let mac = appState.hasSeveralMacs ? appState.workspaceLabel : nil
         // The banner under the header says how old the saved copy is; the header says why once.
-        if chat.stale || appState.isOffline { return "Can't reach your Mac" }
-        if case .task = chat.thread { return "This task's conversation" }
-        return "Your conversation with the lead"
+        if chat.stale || appState.isOffline { return "Can't reach \(mac ?? "your Mac")" }
+        if case .task = chat.thread { return mac.map { "\($0) · This task's conversation" } ?? "This task's conversation" }
+        return mac.map { "\($0) · Your conversation with the lead" } ?? "Your conversation with the lead"
     }
 
     // MARK: Content
@@ -217,7 +220,7 @@ struct LeadChatView: View {
                            message: "The lead talks with approvers. Ask an approver to change your role.")
         case .unsupported:
             EmptyChatState(symbol: "arrow.down.circle", title: "Update Toolroll on your Mac",
-                           message: "Update Toolroll on your Mac to talk to the lead from this iPhone.")
+                           message: "Update Toolroll on your Mac to talk to the lead from this \(CompanionDeviceName.current).")
         case .failed(let message) where chat.chat == nil:
             EmptyChatState(symbol: "exclamationmark.bubble", title: "Couldn't open this conversation", message: message) {
                 Button("Try again") { Task { await chat.refresh() } }

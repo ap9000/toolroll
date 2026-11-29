@@ -18,8 +18,10 @@ nothing gets ahead of anything else.
   and their details (such as where they were taken) removed before they leave the phone; a PDF also sends its first
   4 pages as pictures, since the lead reads images. Your Mac checks every file again and refuses one that carries a
   password or key. Images the lead shows you (result screenshots) open full screen; files open in Quick Look.
-- **Cards** the lead suggests show what they would do, with **Open task** and **Open on your Mac**. Confirm them on
-  your Mac.
+- **Cards** the lead suggests show what they would do. The ones your Mac allows from a phone (a new task, a pause, a
+  stop, putting a task away, and others that can be undone) have a button that confirms them as your tap; a Stop card
+  asks first. A plan approval, a result acceptance or a resume shows your Mac's own terms beside the card and asks for
+  your passkey. Everything else offers **Open task** and **Open on your Mac**. **Dismiss** puts a card away.
 - **Nothing sends by itself.** A message goes only when you send it: tap Send, or press ⌘↵ while typing with a
   keyboard. If your Mac can't be reached, what you type stays as a draft until you send it. A send
   that may not have arrived is retried safely: your Mac never takes the same message twice.
@@ -58,6 +60,11 @@ The same app runs on iPad. In a full-screen window, a Stage Manager window or th
 your Lead conversations sit in a sidebar, and the task, its changes or the conversation open beside them. In Slide
 Over or a narrow split it looks like the iPhone. Everything works as on the iPhone; only the layout differs.
 
+The app says "iPad" on an iPad wherever it talks about the device itself ("Save a passkey on this iPad"); the Mac's own
+labels (Settings → Phone, **Pair an iPhone**) keep their names. The app opens one window: every window would share one
+connection, one unlock and one approvals window per Mac, so a second window could show or act for a Mac the first one
+just left.
+
 With a keyboard: **⌘N** new task, **⌘K** jump to a task, conversation or Mac, **⌘1**–**⌘4** Needs you, Running, Done,
 All, **⇧⌘L** the Lead, **⇧⌘M** All Macs, **⌘R** refresh, **⌘,** Settings, and **⌘↵** sends a message. Drag photos or
 files onto the conversation to attach them; they go through the same checks as **+**, and nothing is sent until you
@@ -91,7 +98,8 @@ app behind its unlock.
   and the next task. It updates while the app is open and says "Open to refresh" once it's 15 minutes old. Turn it off
   in Settings → Widgets and Live Activity.
 - **Siri and Shortcuts.** "What needs me in Toolroll?", "What's running in Toolroll?", "Ask the lead in Toolroll"
-  (your words go into the Lead tab as a draft; nothing is sent until you tap Send), and Open task / Open Toolroll.
+  (your words go into the Lead tab as a draft; nothing is sent until you tap Send; with several Macs paired, the app
+  asks which Mac's conversation it's for, the one on screen listed first), and Open task / Open Toolroll.
   Answers are as of the app's last update and say how old they are.
 - **Control Center.** "Open Needs you" opens the app on what needs you. Add it from Control Center's edit mode, or as a
   Lock Screen button.

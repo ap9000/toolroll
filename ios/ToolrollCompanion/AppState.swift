@@ -497,12 +497,12 @@ final class CompanionAppState {
         }
         guard pairings.canAdd(sameMacAs: nil) || macs.contains(where: { $0.record.workspaceId == qr.workspaceId && $0.record.machineId == qr.machineId }) else {
             pairingErrorTitle = "Too many Macs"
-            pairingError = "This iPhone can keep \(CompanionPairingStore.maxMacs) Macs. Remove one in Settings, then pair again."
+            pairingError = "This \(CompanionDeviceName.current) can keep \(CompanionPairingStore.maxMacs) Macs. Remove one in Settings, then pair again."
             return
         }
         pairingTask?.cancel()
         let attempt = pairingGate.begin()
-        let name = CompanionDeviceName.sanitized(deviceName) ?? "iPhone"
+        let name = CompanionDeviceName.sanitized(deviceName) ?? CompanionDeviceName.current
         pairingTask = Task { await runPairing(qr: qr, deviceName: name, attempt: attempt) }
     }
 
@@ -577,7 +577,7 @@ final class CompanionAppState {
                 pairingError = Self.localNetworkMessage
             } else if hint == .generic {
                 // Nothing reached the Mac (offline, DNS, the relay timed out): the code is still good.
-                pairingError = "Can't reach your Mac or the relay. Check this iPhone's connection, then scan again."
+                pairingError = "Can't reach your Mac or the relay. Check this \(CompanionDeviceName.current)'s connection, then scan again."
             } else {
                 pairingError = CompanionConnectionPolicy.hintMessage(hint)
             }
@@ -586,15 +586,15 @@ final class CompanionAppState {
             pairingError = PairingPayloadError.invalid("").userMessage
         default:
             pairingErrorTitle = "Pairing didn't finish"
-            pairingError = "This iPhone couldn't save the pairing keys. Start again on your Mac."
+            pairingError = "This \(CompanionDeviceName.current) couldn't save the pairing keys. Start again on your Mac."
         }
     }
 
     static let unreadablePairingsMessage =
-        "This iPhone's saved pairings couldn't be read. Update Toolroll from the App Store or Xcode; pairing again would replace them."
+        "This \(CompanionDeviceName.current)'s saved pairings couldn't be read. Update Toolroll from the App Store or Xcode; pairing again would replace them."
 
     static let localNetworkMessage =
-        "Allow Local Network for Toolroll so this iPhone can reach your Mac on your Wi-Fi: Settings → Toolroll → Local Network."
+        "Allow Local Network for Toolroll so this \(CompanionDeviceName.current) can reach your Mac on your Wi-Fi: Settings → Toolroll → Local Network."
 
     /// True when one of `paths`' direct addresses is on this network and iOS blocks the app from it. The probes run in
     /// parallel, and only for addresses Local Network covers.
@@ -679,7 +679,7 @@ final class CompanionAppState {
             keys = values
         case .missing:
             // A restored backup (keys never leave this iPhone) or a wiped keychain: nothing to connect with.
-            forgetMac(session.id, notice: "This iPhone's pairing keys are missing — pair again.")
+            forgetMac(session.id, notice: "This \(CompanionDeviceName.current)'s pairing keys are missing — pair again.")
             return false
         case .partial:
             becomeTerminal(.damaged)
@@ -1155,7 +1155,7 @@ final class CompanionAppState {
             } catch let error as PasskeyManager.PasskeyError {
                 throw error.approvalError
             }
-            let label = CompanionDeviceName.sanitized(deviceName) ?? "iPhone"
+            let label = CompanionDeviceName.sanitized(deviceName) ?? CompanionDeviceName.current
             // The passkey was made for this Mac's challenge: it registers only with this Mac.
             guard isCurrent(ticket, session) else { throw CompanionMacRoutingError.notActive }
             _ = try await session.source.passkeyRegisterFinish(
@@ -1168,7 +1168,7 @@ final class CompanionAppState {
             guard isCurrent(ticket, session) else { return false }
             await refreshPasskeyStatus()
             guard isCurrent(ticket, session) else { return false }
-            passkeyMessage = .init(isError: false, text: "Passkey added. You can approve from this iPhone.")
+            passkeyMessage = .init(isError: false, text: "Passkey added. You can approve from this \(CompanionDeviceName.current).")
             return true
         } catch let routing as CompanionMacRoutingError {
             // Said only on the Mac it happened on (if it's still the one on screen).
@@ -1236,7 +1236,7 @@ final class CompanionAppState {
             // Another Mac came on screen meanwhile (activate clears the step): nothing more to offer here.
             guard approvalsSetup == .running else { return }
             if let policy = passkeyStatus?.policy {
-                approvalsSetup = .choosePolicy(policy.source == "phone" ? policy.minutes : PhoneApprovalPolicy.defaultMinutes)
+                approvalsSetup = .choosePolicy(policy.source == "phone" ? policy.minutes : PhoneApprovalPolicy.defaultMinutes, problem: nil)
             } else {
                 approvalsSetup = nil
             }
@@ -1784,13 +1784,13 @@ final class CompanionAppState {
         let several = macs.count > 1
         let message: String
         if terminal {
-            message = several ? "Removed \(mac.displayLabel) from this iPhone." : "Removed from this iPhone."
+            message = several ? "Removed \(mac.displayLabel) from this \(CompanionDeviceName.current)." : "Removed from this \(CompanionDeviceName.current)."
         } else if revokedOnMac {
-            message = several ? "Removed from this iPhone and \(mac.displayLabel)." : "Removed from this iPhone and your Mac."
+            message = several ? "Removed from this \(CompanionDeviceName.current) and \(mac.displayLabel)." : "Removed from this \(CompanionDeviceName.current) and your Mac."
         } else {
             message = several
-                ? "Removed \(mac.displayLabel) from this iPhone. Remove this iPhone on that Mac too: Settings → Phone."
-                : "Removed from this iPhone. Remove it on your Mac too: Settings → Phone."
+                ? "Removed \(mac.displayLabel) from this \(CompanionDeviceName.current). Remove this \(CompanionDeviceName.current) on that Mac too: Settings → Phone."
+                : "Removed from this \(CompanionDeviceName.current). Remove it on your Mac too: Settings → Phone."
         }
         forgetMac(id, notice: message)
         return message
@@ -2247,8 +2247,9 @@ enum ApprovalsSetupStep: Equatable {
     case offer
     case running
     case failed(String)
-    /// After the passkey: how often this iPhone asks for it (the default preselected).
-    case choosePolicy(Int)
+    /// After the passkey: how often this iPhone asks for it (the default preselected), and why the last choice didn't
+    /// save. The passkey is already set up, so a failure here stays on this choice (never back to "Turn on approvals").
+    case choosePolicy(Int, problem: String?)
 }
 
 /// What a task's dock says after an approval on it: one confirmation, or why nothing happened.
@@ -2278,7 +2279,7 @@ extension PasskeyManager.PasskeyError {
     var approvalError: Error {
         switch self {
         case .cancelled: return CancellationError()
-        case .invalidChallenge: return ApprovalLocalRefusal("Your Mac sent a passkey request this iPhone can't read. Update Toolroll on both.")
+        case .invalidChallenge: return ApprovalLocalRefusal("Your Mac sent a passkey request this \(CompanionDeviceName.current) can't read. Update Toolroll on both.")
         case .noWindow: return ApprovalLocalRefusal("Couldn't show the passkey sheet. Try again.")
         case .missingUserHandle, .unsupportedResponse: return ApprovalLocalRefusal("iOS didn't return a usable passkey. Try again.")
         case .authorizationFailed: return ApprovalLocalRefusal("Your passkey couldn't be used. Try again, or add a passkey in Settings.")
@@ -2381,7 +2382,7 @@ extension CompanionAppState {
     func unlockApprovalsNow(ticket: MacSessions.Ticket?, session: MacSession) async throws {
         guard isCurrent(ticket, session) else { throw CompanionMacRoutingError.notActive }
         let minutes = passkeyStatus?.windowMinutes ?? 0
-        guard minutes > 0 else { throw ApprovalLocalRefusal("This iPhone asks for your passkey every time, so approvals can't stay unlocked. Change it in Settings, or do this on your Mac.") }
+        guard minutes > 0 else { throw ApprovalLocalRefusal("This \(CompanionDeviceName.current) asks for your passkey every time, so approvals can't stay unlocked. Change it in Settings, or do this on your Mac.") }
         let challenge = try await session.source.approvalsUnlockChallenge(minutes: minutes)
         guard isCurrent(ticket, session) else { throw CompanionMacRoutingError.notActive }
         let assertion = try await confirmWithPasskey(challenge, demo: false)
@@ -2463,7 +2464,8 @@ extension CompanionAppState {
         guard canRunActions, let ticket = sessions.ticket(), let session = sessions.current(ticket) else {
             return "Your Mac is offline. Change this when it's back."
         }
-        let current = passkeyStatus?.policy?.minutes ?? passkeyStatus?.windowMinutes ?? 0
+        // An older pairing (no setting of its own) keeps the workspace's fixed window: making it renewable asks less often.
+        let current = passkeyStatus?.policy ?? PhoneApprovalPolicy(minutes: passkeyStatus?.windowMinutes ?? 0, source: "workspace")
         do {
             if PhoneApprovalPolicy.loosens(from: current, to: minutes) {
                 let challenge = try await session.source.policyChallenge(minutes: minutes)
@@ -2492,7 +2494,7 @@ extension CompanionAppState {
         let ticket = sessions.ticket()
         if passkeyStatus?.policy?.minutes != minutes, let problem = await setApprovalPolicy(minutes: minutes) {
             guard sessions.current(ticket) != nil, case .choosePolicy = approvalsSetup else { return }
-            approvalsSetup = .failed(problem)
+            approvalsSetup = .choosePolicy(minutes, problem: problem)
             return
         }
         guard sessions.current(ticket) != nil || isDemoMode else { return }

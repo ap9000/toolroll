@@ -81,6 +81,23 @@ public struct PhoneApprovalPolicy: Codable, Equatable, Sendable {
 
     /// Whether `to` asks less often than `from` (that takes a live passkey on the phone).
     public static func loosens(from: Int, to: Int) -> Bool { from <= 0 ? to > 0 : to > from }
+
+    /// As the Mac decides it (passkey-gate.ts `loosens`): a longer window, or an older pairing's fixed window (the
+    /// workspace's) made renewable, even at the same minutes. Asking every time never loosens.
+    public static func loosens(from: PhoneApprovalPolicy, to: Int) -> Bool {
+        to > 0 && (from.minutes <= 0 || to > from.minutes || from.source != "phone")
+    }
+
+    private enum CodingKeys: String, CodingKey { case minutes, source, words, choices }
+
+    /// `passkey.policy` answers without the choices (and a status may omit the words): both have their defaults.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        minutes = try c.decode(Int.self, forKey: .minutes)
+        source = try c.decodeIfPresent(String.self, forKey: .source) ?? "phone"
+        words = try c.decodeIfPresent(String.self, forKey: .words) ?? PhoneApprovalPolicy.words(minutes)
+        choices = try c.decodeIfPresent([Int].self, forKey: .choices) ?? PhoneApprovalPolicy.choices
+    }
 }
 
 /// `passkey.policy`: the setting the Mac saved.

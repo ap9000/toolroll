@@ -23,11 +23,25 @@ private struct RootSystemRoutes: ViewModifier {
     let app: CompanionAppState
     let chat: LeadChatModel
     @Bindable private var router = SystemRouter.shared
+    /// "Ask the lead" drafts waiting for the person to say which Mac they're for (several Macs paired).
+    @State private var choosing: [String] = []
 
     func body(content: Content) -> some View {
         content
             .onAppear(perform: handle)
             .onChange(of: router.generation) { _, _ in handle() }
+            .confirmationDialog("Which Mac is this message for?", isPresented: Binding(
+                get: { !choosing.isEmpty },
+                set: { if !$0 { choosing = [] } }
+            ), titleVisibility: .visible) {
+                // The Mac on screen first: the usual answer, but never assumed.
+                ForEach(macsOnScreenFirst, id: \.id) { mac in
+                    Button(mac.id == app.activeMacID ? "\(mac.displayLabel) (on screen)" : mac.displayLabel) { choose(mac.id) }
+                }
+                Button("Cancel", role: .cancel) { chat.notice = "Your message from Siri or Shortcuts wasn't added." }
+            } message: {
+                Text("Siri or Shortcuts asked to add “\(choosing.first ?? "")” to the Lead tab as a draft. Nothing is sent until you tap Send.")
+            }
             .alert("Your draft is too long to add this", isPresented: Binding(
                 get: { !router.held.isEmpty },
                 set: { if !$0, !router.held.isEmpty { router.held.removeFirst() } }
@@ -49,19 +63,52 @@ private struct RootSystemRoutes: ViewModifier {
         if !drafts.isEmpty {
             chat.open(.lead)
             chat.tab = .lead
-            for case .lead(let draft?) in drafts {
-                switch CompanionLeadDraft.apply(existing: chat.draft, incoming: draft) {
-                case .filled(let text): chat.draft = text
-                case .held(let text):
-                    if !router.held.add(text) {
-                        chat.notice = "A message from Siri or Shortcuts didn't fit with your draft and couldn't be kept: too many are waiting."
-                    }
-                }
+            let texts = drafts.compactMap { route -> String? in if case .lead(let draft?) = route { return draft } else { return nil } }
+            // With several Macs paired, a draft goes only where the person says: it never lands silently in whichever
+            // Mac happens to be on screen. A Mac already picked for these drafts (and now on screen) takes them.
+            if app.macs.count > 1, !texts.isEmpty, router.draftMac == nil || router.draftMac != app.activeMacID {
+                router.draftMac = nil
+                choosing += texts
+            } else {
+                router.draftMac = nil
+                fill(texts)
             }
         }
         switch latest {
         case .lead: chat.tab = .lead
         case .needsYou, .running, .task, .macTask: chat.tab = .work
+        }
+    }
+}
+
+extension RootSystemRoutes {
+    private var macsOnScreenFirst: [PairedMac] {
+        app.macs.filter { $0.id == app.activeMacID } + app.macs.filter { $0.id != app.activeMacID }
+    }
+
+    /// Fills the composer of the Mac on screen (the one these drafts are for).
+    private func fill(_ texts: [String]) {
+        for draft in texts {
+            switch CompanionLeadDraft.apply(existing: chat.draft, incoming: draft) {
+            case .filled(let text): chat.draft = text
+            case .held(let text):
+                if !router.held.add(text) {
+                    chat.notice = "A message from Siri or Shortcuts didn't fit with your draft and couldn't be kept: too many are waiting."
+                }
+            }
+        }
+    }
+
+    /// The person picked `id`: its own composer takes the drafts, switching to it first when it isn't on screen.
+    private func choose(_ id: String) {
+        let texts = choosing
+        choosing = []
+        if id == app.activeMacID { fill(texts); return }
+        router.draftMac = id
+        for text in texts { app.switchMac(to: id, then: .lead(draft: text)) }
+        if app.activeMacID != id {
+            router.draftMac = nil
+            chat.notice = "Couldn't switch to that Mac, so your message from Siri or Shortcuts wasn't added."
         }
     }
 }

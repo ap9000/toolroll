@@ -17,7 +17,7 @@ struct SettingsView: View {
                     if appState.isDemoMode {
                         section("Demo") {
                             VStack(spacing: 0) {
-                                Text("You're looking at sample work. Nothing leaves this iPhone.")
+                                Text("You're looking at sample work. Nothing leaves this \(CompanionDeviceName.current).")
                                     .font(.subheadline)
                                     .foregroundStyle(ToolrollTheme.muted)
                                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -130,10 +130,10 @@ struct SettingsView: View {
                         .card()
                         .padding(.top, 26)
                         Text(appState.isTerminal
-                            ? "Removes the pairing and its keys from this iPhone. Your Mac already removed it."
+                            ? "Removes the pairing and its keys from this \(CompanionDeviceName.current). Your Mac already removed it."
                             : appState.macs.count > 1
-                                ? "Removes \(appState.workspaceLabel)'s keys from this iPhone and asks it to forget this iPhone. Your other Macs stay paired."
-                                : "Removes the keys from this iPhone and asks your Mac to forget it.")
+                                ? "Removes \(appState.workspaceLabel)'s keys from this \(CompanionDeviceName.current) and asks it to forget this \(CompanionDeviceName.current). Your other Macs stay paired."
+                                : "Removes the keys from this \(CompanionDeviceName.current) and asks your Mac to forget it.")
                             .font(.footnote)
                             .foregroundStyle(ToolrollTheme.muted)
                             .padding(.horizontal, 6)
@@ -165,7 +165,7 @@ struct SettingsView: View {
                 }
             }
             .onChange(of: showScanner) { _, shown in appState.presentingSystemUI = shown }
-            .confirmationDialog(appState.macs.count > 1 ? "Remove \(appState.workspaceLabel)?" : "Remove this iPhone?", isPresented: $confirmUnpair, titleVisibility: .visible) {
+            .confirmationDialog(appState.macs.count > 1 ? "Remove \(appState.workspaceLabel)?" : "Remove this \(CompanionDeviceName.current)?", isPresented: $confirmUnpair, titleVisibility: .visible) {
                 Button("Remove", role: .destructive) {
                     removing = true
                     Task {
@@ -176,15 +176,15 @@ struct SettingsView: View {
                 }
             } message: {
                 Text(appState.macs.count > 1
-                    ? "You'll need to pair again to see that Mac's work on this iPhone. Your other Macs stay paired."
-                    : "You'll need to pair again to see your work on this iPhone.")
+                    ? "You'll need to pair again to see that Mac's work on this \(CompanionDeviceName.current). Your other Macs stay paired."
+                    : "You'll need to pair again to see your work on this \(CompanionDeviceName.current).")
             }
         }
     }
 
     private var removeTitle: String {
-        if appState.isTerminal { return "Remove from this iPhone…" }
-        return appState.macs.count > 1 ? "Remove \(appState.workspaceLabel)…" : "Remove this iPhone…"
+        if appState.isTerminal { return "Remove from this \(CompanionDeviceName.current)…" }
+        return appState.macs.count > 1 ? "Remove \(appState.workspaceLabel)…" : "Remove this \(CompanionDeviceName.current)…"
     }
 
     // MARK: Passkey approvals
@@ -204,7 +204,7 @@ struct SettingsView: View {
                 if let policy = appState.passkeyStatus?.policy, !appState.isDemoMode {
                     // This iPhone's own setting (kept on the Mac): asking less often asks for the passkey once.
                     HStack(spacing: 12) {
-                        labelStack("Approvals", policy.source == "phone" ? "Kept on your Mac for this iPhone" : "Your Mac's setting until you choose one")
+                        labelStack("Approvals", policy.source == "phone" ? "Kept on your Mac for this \(CompanionDeviceName.current)" : "Your Mac's setting until you choose one")
                         Spacer(minLength: 8)
                         Picker("Approvals", selection: Binding(
                             get: { policy.minutes },
@@ -263,7 +263,7 @@ struct SettingsView: View {
                 }
                 divider
                 Toggle(isOn: $appState.alwaysAsk) {
-                    labelStack("Always ask on this iPhone", "\(DeviceUnlockName.current) for every approval, whatever the Mac allows")
+                    labelStack("Always ask on this \(CompanionDeviceName.current)", "\(DeviceUnlockName.current) for every approval, whatever the Mac allows")
                 }
                 .tint(ToolrollTheme.toggleOn)
                 .padding(.horizontal, 16)
@@ -308,7 +308,7 @@ struct SettingsView: View {
                 Image(systemName: "lock.open").font(.body).foregroundStyle(ToolrollTheme.ink).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Approvals unlocked").font(.system(size: 15, weight: .medium)).foregroundStyle(ToolrollTheme.ink)
-                    (Text("until ") + Text(until.formatted(date: .omitted, time: .shortened)).font(.footnote.monospaced()) + Text(" on this iPhone"))
+                    (Text("until ") + Text(until.formatted(date: .omitted, time: .shortened)).font(.footnote.monospaced()) + Text(" on this \(CompanionDeviceName.current)"))
                         .font(.footnote)
                         .foregroundStyle(ToolrollTheme.muted)
                 }
@@ -429,7 +429,7 @@ struct SettingsView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 detail("Paired", record.pairedAt.formatted(date: .abbreviated, time: .shortened))
-                detail("This iPhone", record.deviceId)
+                detail("This \(CompanionDeviceName.current)", record.deviceId)
                 detail("Workspace", record.workspaceId)
                 detail("Machine", record.machineId)
                 if let connectionText { detail("Connection", connectionText) }
@@ -487,8 +487,8 @@ struct SettingsView: View {
 struct HowItsSecured: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Everything between this iPhone and your Mac is end-to-end encrypted, whether it goes straight over your network or through the relay. The relay can't read it and can't act for you.")
-            Text("Keys stay in this iPhone's keychain and are never backed up to iCloud.")
+            Text("Everything between this \(CompanionDeviceName.current) and your Mac is end-to-end encrypted, whether it goes straight over your network or through the relay. The relay can't read it and can't act for you.")
+            Text("Keys stay in this \(CompanionDeviceName.current)'s keychain and are never backed up to iCloud.")
             Text("Technical details: Noise_IKpsk2_25519_ChaChaPoly_SHA256 with a per-device pre-shared key from pairing, a six-character transcript code to confirm the pairing, and Ed25519-signed relay tokens. The relay sees IP addresses, timing and message sizes only.")
                 .foregroundStyle(ToolrollTheme.muted)
         }

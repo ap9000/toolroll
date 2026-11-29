@@ -13,7 +13,7 @@ here="$(cd "$(dirname "$0")/.." && pwd)"
 
 # Launch arguments a Release build keeps on purpose.
 release_args=("--demo")
-markers=("setNonceForTest" "Show tax on the checkout total" "Keep the old name as a deprecated alias")
+markers=("Simulated passkey for UI tests" "setNonceForTest" "Show tax on the checkout total" "Keep the old name as a deprecated alias")
 
 allowed() { for one in "${release_args[@]}"; do [ "$1" = "$one" ] && return 0; done; return 1; }
 
