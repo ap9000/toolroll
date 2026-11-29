@@ -298,6 +298,7 @@ test("a deploy runs the full integrity check on a quick-checked copy before reus
     try {
       const sql = String(db.prepare("SELECT sql FROM sqlite_master WHERE name = 'latency_timeline_by_kind'").get()!["sql"]);
       expect(sql).toContain(from);
+      (db as unknown as { enableDefensive?: (on: boolean) => void }).enableDefensive?.(false); // Node 24 opens defensive
       db.exec("PRAGMA writable_schema = ON");
       db.prepare("UPDATE sqlite_master SET sql = ? WHERE name = 'latency_timeline_by_kind'").run(sql.replace(from, to));
     } finally { db.close(); }
