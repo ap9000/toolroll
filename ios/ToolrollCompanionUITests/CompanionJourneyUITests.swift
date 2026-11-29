@@ -304,7 +304,8 @@ final class CompanionJourneyUITests: JourneyCase {
 
     /// "Ask the lead" with two Macs: the app asks which Mac it's for (the one on screen first) and fills only that one.
     func test15SiriDraftGoesToTheChosenMac() throws {
-        launchLocked(["--siri-draft", "Check the deploy notes before Friday."])
+        // The draft opens the Lead tab and asks at once (no Work screen in between).
+        launch(["-approvals.unlockOnOpen.v1", "<false/>", "--siri-draft", "Check the deploy notes before Friday."])
         waitFor("Which Mac is this message for?", timeout: 30)
         shot("36-siri-which-mac")
         let onScreen = app.buttons.matching(NSPredicate(format: "label ENDSWITH %@", "(on screen)")).firstMatch
@@ -325,6 +326,27 @@ final class CompanionJourneyUITests: JourneyCase {
         XCTAssertTrue(composerThere.waitForExistence(timeout: 20))
         XCTAssertNotEqual(composerThere.value as? String, "Check the deploy notes before Friday.")
         shot("38-siri-draft-not-on-other-mac")
+    }
+
+    /// A Siri draft that doesn't fit beside the unsent draft is held for the Mac it was chosen for, says so, and Replace
+    /// fills only that Mac's composer (Codex e2e review #5).
+    func test15bSiriOverflowKeepsItsMac() throws {
+        let unsent = String(repeating: "Keep this unsent note. ", count: 86) // ~1,980 characters
+        launch(["-approvals.unlockOnOpen.v1", "<false/>", "--lead-draft", unsent, "--siri-draft", "Also check the payout retries."])
+        waitFor("Which Mac is this message for?", timeout: 30)
+        let onScreen = app.buttons.matching(NSPredicate(format: "label ENDSWITH %@", "(on screen)")).firstMatch
+        XCTAssertTrue(onScreen.exists)
+        let mac = onScreen.label.hasPrefix("Studio A") ? "Studio A" : "Studio B"
+        onScreen.tap()
+        waitFor("Your draft is too long to add this", timeout: 20)
+        waitFor("for \(mac)")
+        shot("37b-siri-overflow-held-for-its-mac")
+        app.buttons["Replace draft"].tap()
+        let composer = app.textViews["Message"].exists ? app.textViews["Message"] : app.textFields["Message"]
+        XCTAssertTrue(composer.waitForExistence(timeout: 20))
+        XCTAssertEqual(composer.value as? String, "Also check the payout retries.")
+        waitFor("\(mac) · Your conversation with the lead")
+        shot("37c-siri-overflow-replaced-on-its-mac")
     }
 
     func test16RemoveOneMac() throws {

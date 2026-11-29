@@ -332,3 +332,18 @@ func lockedSpeech() throws {
     #expect(locked.showsTitles == false && locked.workspaceLabel == CompanionGlance.genericLabel)
     #expect(!CompanionGlanceWords.needsAnswer(locked, now: on.savedAt).contains("Rotate keys"))
 }
+
+@Test("a held Siri draft keeps the Mac it was chosen for: Replace goes only into that Mac's composer")
+func heldDraftsKeepTheirMac() {
+    // Codex NO-GO #5: held text had no Mac, so after another route switched Macs, Replace wrote into the wrong one.
+    var held = CompanionHeldDrafts()
+    let addedB = held.add("for B", mac: "mac-b")
+    #expect(addedB)
+    #expect(held.firstEntry == CompanionHeldDrafts.Entry(text: "for B", mac: "mac-b"))
+    #expect(CompanionHeldDrafts.replaceTarget(held.firstEntry!, onScreen: "mac-b") == .here)
+    #expect(CompanionHeldDrafts.replaceTarget(held.firstEntry!, onScreen: "mac-a") == .switchTo("mac-b"))
+    // No Mac recorded (one Mac paired): the one on screen.
+    let addedOne = held.add("one Mac", mac: nil)
+    #expect(addedOne)
+    #expect(CompanionHeldDrafts.replaceTarget(CompanionHeldDrafts.Entry(text: "one Mac", mac: nil), onScreen: "mac-a") == .here)
+}
