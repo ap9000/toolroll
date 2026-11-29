@@ -263,7 +263,8 @@ public enum CompanionDemoFixtures {
           "approval": {"by": "you", "you": true, "automatic": false},
           "room": "task:t-restore-wipe", "landing": {"words": "Landed on main (4a8d91e)", "reverted": false},
           "planStopped": null, "plan": null, "planQueued": false,
-          "scopeDigest": null, "agentChoices": null, "pendingAgentChange": null
+          "scopeDigest": null, "agentChoices": null, "pendingAgentChange": null,
+          "finish": {"step": "land", "branch": "main", "landed": "Landed on main (4a8d91e)", "canLand": false, "canUndo": true, "kept": null, "canAct": true}
         }
         """#,
     ]

@@ -97,10 +97,13 @@ public struct PasskeyRegisterFinishResponse: Codable, Equatable, Sendable {
     public let label: String
 }
 
-/// The verbs this iPhone asks to confirm. Landing and shipping stay on the Mac.
+/// The verbs this iPhone asks to confirm. Landing and merging (`land`, `ship`) always take a live passkey: the Mac never
+/// lets the unlocked window carry them (ADR 0005).
 public enum PasskeyApprovalVerb: String, Codable, Equatable, Sendable {
     case approve
     case accept
+    case land
+    case ship
 }
 
 public struct ApprovalChallengeResponse: Codable, Equatable, Sendable {
@@ -115,6 +118,11 @@ public struct ApprovalChallengeResponse: Codable, Equatable, Sendable {
     public let expiresAt: String
     public let freshApproved: Bool?
     public let freshUntil: String?
+    /// Exactly what the challenge binds (the Mac's own derivation): a landing's plan key, a merge's pull request, head and
+    /// method. The phone acts on these values, never on what it read earlier.
+    public let binding: ChallengeBinding?
+    /// What the phone shows before a publish, a landing or a merge, read by the Mac with the binding (display only).
+    public let terms: FinishTerms?
 
     public init(
         challenge: String,
@@ -125,7 +133,9 @@ public struct ApprovalChallengeResponse: Codable, Equatable, Sendable {
         wording: String,
         expiresAt: String,
         freshApproved: Bool? = nil,
-        freshUntil: String? = nil
+        freshUntil: String? = nil,
+        binding: ChallengeBinding? = nil,
+        terms: FinishTerms? = nil
     ) {
         self.challenge = challenge
         self.rpId = rpId
@@ -136,6 +146,166 @@ public struct ApprovalChallengeResponse: Codable, Equatable, Sendable {
         self.expiresAt = expiresAt
         self.freshApproved = freshApproved
         self.freshUntil = freshUntil
+        self.binding = binding
+        self.terms = terms
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        challenge = try c.decode(String.self, forKey: .challenge)
+        rpId = try c.decode(String.self, forKey: .rpId)
+        allowCredentials = try c.decode([PasskeyCredentialDescriptor].self, forKey: .allowCredentials)
+        userVerification = try c.decode(String.self, forKey: .userVerification)
+        verb = try c.decode(String.self, forKey: .verb)
+        wording = try c.decode(String.self, forKey: .wording)
+        expiresAt = try c.decode(String.self, forKey: .expiresAt)
+        freshApproved = try c.decodeIfPresent(Bool.self, forKey: .freshApproved)
+        freshUntil = try c.decodeIfPresent(String.self, forKey: .freshUntil)
+        // Optional extras: a shape this build can't read leaves them out (a finish then refuses locally, never guesses).
+        binding = (try? c.decodeIfPresent(ChallengeBinding.self, forKey: .binding)) ?? nil
+        terms = (try? c.decodeIfPresent(FinishTerms.self, forKey: .terms)) ?? nil
+    }
+}
+
+/// `approval.challenge`'s `binding` (webauthn.ts VerbChallengeBinding): every field optional, by verb.
+public struct ChallengeBinding: Codable, Equatable, Sendable {
+    public let verb: String
+    public let taskId: String?
+    public let runId: Int?
+    public let receiptDigest: String?
+    public let publish: Bool?
+    public let planKey: String?
+    public let into: String?
+    public let undo: Bool?
+    public let prNumber: Int?
+    public let headSha: String?
+    public let method: String?
+    public let anyway: Bool?
+    /** Merge: the repository and the base branch the pull request targets on GitHub (read fresh by the Mac). */
+    public let githubRepo: String?
+    public let base: String?
+    /** Open pull request: exactly where it opens. */
+    public let destination: PublishDestination?
+
+    public init(
+        verb: String, taskId: String? = nil, runId: Int? = nil, receiptDigest: String? = nil, publish: Bool? = nil, planKey: String? = nil,
+        into: String? = nil, undo: Bool? = nil, prNumber: Int? = nil, headSha: String? = nil, method: String? = nil, anyway: Bool? = nil,
+        githubRepo: String? = nil, base: String? = nil, destination: PublishDestination? = nil
+    ) {
+        self.verb = verb
+        self.taskId = taskId
+        self.runId = runId
+        self.receiptDigest = receiptDigest
+        self.publish = publish
+        self.planKey = planKey
+        self.into = into
+        self.undo = undo
+        self.prNumber = prNumber
+        self.headSha = headSha
+        self.method = method
+        self.anyway = anyway
+        self.githubRepo = githubRepo
+        self.base = base
+        self.destination = destination
+    }
+}
+
+/// Where a published result's pull request opens (webauthn.ts PublishDestination): bound into the Open pull request
+/// challenge, so the Mac refuses a publish anywhere else.
+public struct PublishDestination: Codable, Equatable, Hashable, Sendable {
+    public let githubRepo: String
+    public let remote: String
+    public let base: String
+    public let headPrefix: String
+    public let draft: Bool
+
+    public init(githubRepo: String, remote: String, base: String, headPrefix: String, draft: Bool) {
+        self.githubRepo = githubRepo
+        self.remote = remote
+        self.base = base
+        self.headPrefix = headPrefix
+        self.draft = draft
+    }
+
+    /// "owner/repo into main", as the sheet and the console say it.
+    public var target: String { "\(githubRepo) into \(base)" }
+}
+
+/// What the Mac says a publish, a landing or a merge will do (actions.ts FinishTerms), shown before the passkey.
+/// `lines` are the console's own sentences for the act; the other fields are the facts they name.
+public struct FinishTerms: Codable, Equatable, Sendable {
+    /// `open-pr`, `land`, `undo` or `merge`.
+    public let kind: String
+    public let title: String
+    public let lines: [String]
+    /// Open pull request: "owner/repo into main".
+    public let target: String?
+    /// Land: the destination branch, the one commit it makes (undo: the landing it reverts), the commit it goes on top of,
+    /// whether checks passed on these exact files (`passed` / `none`), and whether the folder has the branch checked out.
+    public let branch: String?
+    public let commit: String?
+    public let onto: String?
+    /// Land: `passed` or `none`. Merge: the pull request's state in the console's words ("Ready to merge").
+    public let checks: String?
+    public let checksDetail: String?
+    public let handoff: Bool?
+    public let remembers: Bool?
+    /// Merge: the pull request, its link, the head the passkey signs, the method, the base branch, and the full-check
+    /// words when it merges without waiting for it.
+    public let pr: Int?
+    public let url: String?
+    public let head: String?
+    public let method: String?
+    public let base: String?
+    public let anyway: String?
+    /// Merge: the pull request's repository.
+    public let githubRepo: String?
+
+    public init(
+        kind: String, title: String, lines: [String], target: String? = nil, branch: String? = nil, commit: String? = nil, onto: String? = nil,
+        checks: String? = nil, checksDetail: String? = nil, handoff: Bool? = nil, remembers: Bool? = nil, pr: Int? = nil, url: String? = nil,
+        head: String? = nil, method: String? = nil, base: String? = nil, anyway: String? = nil, githubRepo: String? = nil
+    ) {
+        self.kind = kind
+        self.title = title
+        self.lines = lines
+        self.target = target
+        self.branch = branch
+        self.commit = commit
+        self.onto = onto
+        self.checks = checks
+        self.checksDetail = checksDetail
+        self.handoff = handoff
+        self.remembers = remembers
+        self.pr = pr
+        self.url = url
+        self.head = head
+        self.method = method
+        self.base = base
+        self.anyway = anyway
+        self.githubRepo = githubRepo
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        kind = try c.decode(String.self, forKey: .kind)
+        title = try c.decode(String.self, forKey: .title)
+        lines = (try? c.decodeIfPresent([String].self, forKey: .lines)) ?? []
+        target = try? c.decodeIfPresent(String.self, forKey: .target)
+        branch = try? c.decodeIfPresent(String.self, forKey: .branch)
+        commit = try? c.decodeIfPresent(String.self, forKey: .commit)
+        onto = try? c.decodeIfPresent(String.self, forKey: .onto)
+        checks = try? c.decodeIfPresent(String.self, forKey: .checks)
+        checksDetail = try? c.decodeIfPresent(String.self, forKey: .checksDetail)
+        handoff = try? c.decodeIfPresent(Bool.self, forKey: .handoff)
+        remembers = try? c.decodeIfPresent(Bool.self, forKey: .remembers)
+        pr = try? c.decodeIfPresent(Int.self, forKey: .pr)
+        url = try? c.decodeIfPresent(String.self, forKey: .url)
+        head = try? c.decodeIfPresent(String.self, forKey: .head)
+        method = try? c.decodeIfPresent(String.self, forKey: .method)
+        base = try? c.decodeIfPresent(String.self, forKey: .base)
+        anyway = try? c.decodeIfPresent(String.self, forKey: .anyway)
+        githubRepo = try? c.decodeIfPresent(String.self, forKey: .githubRepo)
     }
 }
 
@@ -268,5 +438,60 @@ public struct ApprovalsUnlockResponse: Codable, Equatable, Sendable {
         minutes = try c.decodeIfPresent(Int.self, forKey: .minutes)
         windowMinutes = try c.decodeIfPresent(Int.self, forKey: .windowMinutes)
         freshUntil = try c.decodeIfPresent(String.self, forKey: .freshUntil)
+    }
+}
+
+/// `task.land`: `{ok, landed, replayed, branch, commit, mode, handoffCommand, freshUntil}`. `mode` `handoff`: the project
+/// folder has the branch checked out, so the Mac made and kept the commit and the person brings it in there.
+public struct TaskLandResponse: Codable, Equatable, Sendable {
+    public let ok: Bool
+    public let landed: Bool
+    public let replayed: Bool?
+    public let branch: String?
+    public let commit: String?
+    public let mode: String?
+    public let handoffCommand: String?
+
+    public init(ok: Bool, landed: Bool, replayed: Bool? = nil, branch: String? = nil, commit: String? = nil, mode: String? = nil, handoffCommand: String? = nil) {
+        self.ok = ok
+        self.landed = landed
+        self.replayed = replayed
+        self.branch = branch
+        self.commit = commit
+        self.mode = mode
+        self.handoffCommand = handoffCommand
+    }
+
+    public init(from decoder: Decoder) throws {
+        try ReplayedRefusal.check(decoder)
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        ok = try c.decode(Bool.self, forKey: .ok)
+        landed = try c.decodeIfPresent(Bool.self, forKey: .landed) ?? false
+        replayed = try c.decodeIfPresent(Bool.self, forKey: .replayed)
+        branch = try c.decodeIfPresent(String.self, forKey: .branch)
+        commit = try c.decodeIfPresent(String.self, forKey: .commit)
+        mode = try c.decodeIfPresent(String.self, forKey: .mode)
+        handoffCommand = try c.decodeIfPresent(String.self, forKey: .handoffCommand)
+    }
+}
+
+/// `task.ship`: `{ok, shipped, commit, freshUntil}` (`commit`: the merge commit, when GitHub reported one).
+public struct TaskShipResponse: Codable, Equatable, Sendable {
+    public let ok: Bool
+    public let shipped: Bool
+    public let commit: String?
+
+    public init(ok: Bool, shipped: Bool, commit: String? = nil) {
+        self.ok = ok
+        self.shipped = shipped
+        self.commit = commit
+    }
+
+    public init(from decoder: Decoder) throws {
+        try ReplayedRefusal.check(decoder)
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        ok = try c.decode(Bool.self, forKey: .ok)
+        shipped = try c.decodeIfPresent(Bool.self, forKey: .shipped) ?? false
+        commit = try c.decodeIfPresent(String.self, forKey: .commit)
     }
 }

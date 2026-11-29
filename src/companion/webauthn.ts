@@ -92,9 +92,11 @@ export function derivePasskeyUserHandle(workspaceId: string, accountName: string
 
 export type VerbChallengeBinding =
   | { verb: "approve"; taskId: string; sawDigest: string }
-  | { verb: "accept"; taskId: string; runId: number | null; receiptDigest: string; noteHash: string; publish: boolean }
+  /** `destination`: only when publishing, the exact place the pull request opens (null: publishing isn't set up). */
+  | { verb: "accept"; taskId: string; runId: number | null; receiptDigest: string; noteHash: string; publish: boolean; destination?: PublishDestination | null }
   | { verb: "land"; taskId: string; planKey: string; into: string | null; undo: boolean }
-  | { verb: "ship"; runId: number; taskId: string; prNumber: number; headSha: string; method: string; anyway: boolean }
+  /** `githubRepo` and `base`: the repository and the base branch the pull request targets on GitHub, read fresh. */
+  | { verb: "ship"; runId: number; taskId: string; prNumber: number; headSha: string; method: string; anyway: boolean; githubRepo: string; base: string }
   /** Unlock routine approvals on this phone for `minutes` (the account and device are bound by the challenge row). */
   | { verb: "unlock"; minutes: number };
 
@@ -103,9 +105,28 @@ export function normalizeAcceptNote(note: unknown): string | null {
   return typeof note === "string" && note.trim().length > 0 ? note.trim() : null;
 }
 
+/** Where a published result's pull request opens: the publication grant's material terms (the GitHub repository, the
+ * remote pushed to, the base branch, the branch prefix and draft), the ones owePullRequest acts on. */
+export type PublishDestination = { githubRepo: string; remote: string; base: string; headPrefix: string; draft: boolean };
+
+export function publishDestinationOf(grant: PublishDestination | null): PublishDestination | null {
+  return grant === null ? null : { githubRepo: grant.githubRepo, remote: grant.remote, base: grant.base, headPrefix: grant.headPrefix, draft: grant.draft };
+}
+
+/** The destination a result's pull request would open on now: its run's project grant, as owePullRequest reads it
+ * (publish.ts publicationGrantOf). */
+export function publishDestinationForRun(store: { getRun(id: number): { taskRef: number } | null; refById(id: number): { repo: string | null } | null;
+  publicationGrantFor(repo: string): PublishDestination | null }, runId: number): PublishDestination | null {
+  const run = store.getRun(runId);
+  const repo = run === null ? null : store.refById(run.taskRef)?.repo ?? null;
+  return publishDestinationOf(repo === null ? null : store.publicationGrantFor(repo));
+}
+
 /** THE Accept binding, used by both challenge issuance and the domain gate: an omitted run is the receipt's own run,
- * and the note is normalized before hashing, so the same request always binds the same bytes. */
-export function acceptBindingOf(input: { taskId: string; runId: number | null; receiptDigest: string; note: unknown; publish: boolean },
+ * and the note is normalized before hashing, so the same request always binds the same bytes. Publishing also binds
+ * its destination as the grant stands now (`destination`, read by each side from the project's live grant), so a
+ * publish never opens a pull request anywhere but where the person was shown. */
+export function acceptBindingOf(input: { taskId: string; runId: number | null; receiptDigest: string; note: unknown; publish: boolean; destination?: PublishDestination | null | undefined },
   receiptRunId: number): Extract<VerbChallengeBinding, { verb: "accept" }> {
   return {
     verb: "accept",
@@ -114,6 +135,7 @@ export function acceptBindingOf(input: { taskId: string; runId: number | null; r
     receiptDigest: input.receiptDigest,
     noteHash: sha256(normalizeAcceptNote(input.note) ?? "").toString("hex"),
     publish: input.publish,
+    ...(input.publish ? { destination: input.destination ?? null } : {}),
   };
 }
 
@@ -152,11 +174,11 @@ function wordingForBinding(binding: VerbChallengeBinding): string {
     case "approve":
       return `Approve task ${binding.taskId} plan (${binding.sawDigest.slice(0, 12)})`;
     case "accept":
-      return `Accept task ${binding.taskId} result (${binding.receiptDigest.slice(0, 12)})${binding.publish ? " and open pull request" : ""}`;
+      return `Accept task ${binding.taskId} result (${binding.receiptDigest.slice(0, 12)})${binding.publish ? ` and open pull request${binding.destination == null ? "" : ` on ${binding.destination.githubRepo} into ${binding.destination.base}`}` : ""}`;
     case "land":
       return `${binding.undo ? "Undo landing" : "Land"} task ${binding.taskId} (${binding.planKey})`;
     case "ship":
-      return `Merge PR #${binding.prNumber} for task ${binding.taskId} at ${binding.headSha.slice(0, 10)} (${binding.method})`;
+      return `Merge PR #${binding.prNumber} into ${binding.base} for task ${binding.taskId} at ${binding.headSha.slice(0, 10)} (${binding.method})`;
     case "unlock":
       return `Unlock approvals for ${minutesWords(binding.minutes)}`;
   }

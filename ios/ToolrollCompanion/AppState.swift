@@ -1150,6 +1150,45 @@ final class CompanionAppState {
         }
     }
 
+    // MARK: Finishing from the phone (Open pull request, Land, Merge)
+
+    /// Step one of a finishing act: a live challenge for what the person tapped, with the terms the Mac read for it.
+    /// Nothing is signed or sent beyond the read.
+    func prepareFinish(_ request: FinishRequest) async throws -> PreparedFinish {
+        guard canRunActions else { throw ApprovalLocalRefusal("Your Mac is offline. Nothing is queued.") }
+        let source: any CompanionDataSource = isDemoMode || isDebugFrozen ? demoSource : liveSource
+        return try PreparedFinish.make(request, challenge: try await source.finishChallenge(request))
+    }
+
+    /// Step two: the person's tap on the sheet. A live passkey over exactly the prepared challenge, then its binding
+    /// sent. Success leaves one confirmation in the task's dock; a failure comes back to the sheet that asked.
+    func confirmFinish(_ prepared: PreparedFinish) async -> FinishOutcome {
+        guard !actionInFlight else { return .cancelled }
+        let task = prepared.intent.task
+        setNotice(nil, for: task)
+        guard canRunActions else {
+            return .failed(ApprovalFailure(kind: .failed, message: "Your Mac is offline. Nothing is queued."))
+        }
+        actionInFlight = true
+        defer { actionInFlight = false }
+        let demo = isDemoMode || isDebugFrozen
+        let source: any CompanionDataSource = demo ? demoSource : liveSource
+        do {
+            let result = try await ApprovalRunner.runPrepared(prepared, source: source, keys: approvalKeys) { challenge in
+                try await self.confirmWithPasskey(challenge, demo: demo)
+            }
+            approvalKeys.settle(prepared.intent, error: nil)
+            setNotice(.init(kind: .confirmed, text: ApprovalCopy.confirmation(result), at: Date()), for: task, clearAfter: .seconds(12))
+            if !demo { await refreshAfterAction(task) }
+            return .done
+        } catch {
+            approvalKeys.settle(prepared.intent, error: error)
+            if !demo { await refreshAfterAction(task) }
+            guard let failure = ApprovalCopy.failure(error, verb: prepared.intent.verb) else { return .cancelled }
+            return .failed(failure)
+        }
+    }
+
     /// The exception sheet closed because its result was replaced.
     func noteResultChanged(task: String) {
         setNotice(.init(kind: .changed, text: "The result changed while you were writing. Nothing was accepted."), for: task)

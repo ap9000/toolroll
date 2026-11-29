@@ -1,0 +1,387 @@
+import SwiftUI
+import ToolrollCompanionCore
+
+/// How a confirmed finishing act ended, for the sheet that asked.
+enum FinishOutcome: Equatable {
+    case done
+    /// The person cancelled the passkey sheet: nothing to say.
+    case cancelled
+    case failed(ApprovalFailure)
+}
+
+/// A finishing act the person tapped, for `.sheet(item:)`.
+struct FinishSheetItem: Identifiable {
+    let request: FinishRequest
+    var id: String { "\(request)" }
+}
+
+// MARK: - Dock
+
+/// The task page's finishing step in its dock: one act (Open pull request, Merge, Land, Undo), where it stands, or a
+/// landing commit to bring in on the Mac.
+struct FinishDock: View {
+    let offer: FinishOffer
+    let enabled: Bool
+    let hasHandoff: Bool
+    let onAct: (FinishRequest) -> Void
+    let onOpenOnMac: () -> Void
+
+    var body: some View {
+        switch offer {
+        case .act(let label, let request, let title, let detail):
+            VStack(spacing: 10) {
+                header(title, detail)
+                Button { onAct(request) } label: {
+                    Label(label, systemImage: "faceid").lineLimit(1).minimumScaleFactor(0.85)
+                }
+                .buttonStyle(Self.isUndo(request) ? AnyButtonStyle(OutlineButtonStyle()) : AnyButtonStyle(DeliberateButtonStyle()))
+                .disabled(!enabled)
+            }
+        case .status(let title, let detail):
+            header(title, detail)
+        case .handoff(let title, let detail, let command):
+            VStack(alignment: .leading, spacing: 10) {
+                header(title, detail)
+                if let command {
+                    Text(command)
+                        .font(.footnote.monospaced())
+                        .foregroundStyle(ToolrollTheme.ink)
+                        .textSelection(.enabled)
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(ToolrollTheme.raised, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .accessibilityLabel("Command: \(command)")
+                }
+                if hasHandoff {
+                    Button { onOpenOnMac() } label: { Label("Open on your Mac", systemImage: "arrow.up.right") }
+                        .buttonStyle(OutlineButtonStyle())
+                }
+            }
+        }
+    }
+
+    private static func isUndo(_ request: FinishRequest) -> Bool {
+        if case .land(_, true) = request { return true }
+        return false
+    }
+
+    private func header(_ title: String, _ detail: String?) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            if !title.isEmpty {
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(ToolrollTheme.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let detail, !detail.isEmpty {
+                Text(detail)
+                    .font(.footnote)
+                    .foregroundStyle(ToolrollTheme.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// Type-erased button style, so one button can take the outline or the deliberate style.
+struct AnyButtonStyle: ButtonStyle {
+    private let make: (Configuration) -> AnyView
+
+    init<S: ButtonStyle>(_ style: S) {
+        make = { AnyView(style.makeBody(configuration: $0)) }
+    }
+
+    func makeBody(configuration: Configuration) -> some View { make(configuration) }
+}
+
+// MARK: - Confirmation sheet
+
+/// What a finishing act will do, read from the Mac with the challenge it signs; one button confirms it with a live
+/// passkey. If the Mac's state moves on, the sheet says so and the person looks again: it never acts on new terms by itself.
+struct FinishSheet: View {
+    let appState: CompanionAppState
+    let request: FinishRequest
+    let hasHandoff: Bool
+    let onOpenOnMac: () -> Void
+
+    private enum Phase: Equatable {
+        case loading
+        case ready(PreparedFinish)
+        /// What was on screen no longer holds (the Mac said so, or the review timed out). Nothing was done.
+        case changed(String)
+        /// The Mac refused (or couldn't be read): its reason, in plain words.
+        case failed(String)
+    }
+
+    @State private var phase: Phase = .loading
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    switch phase {
+                    case .loading:
+                        HStack { Spacer(); ProgressView(); Spacer() }.padding(.vertical, 40)
+                    case .ready(let prepared):
+                        terms(prepared.terms)
+                    case .changed(let message):
+                        noticeCard(title: "This changed — review again", text: message)
+                    case .failed(let message):
+                        noticeCard(title: failedTitle, text: message, danger: true)
+                    }
+                }
+                .padding(.horizontal, 20)
+                .padding(.top, 8)
+                .padding(.bottom, 16)
+            }
+            .background(ToolrollTheme.paper.ignoresSafeArea())
+            .safeAreaInset(edge: .bottom) { actions }
+            .navigationTitle(navigationTitle)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }.disabled(appState.actionInFlight)
+                }
+            }
+        }
+        .overlay(alignment: .top) { SigningBanner(wording: appState.signingWording) }
+        .presentationDetents([.large])
+        .interactiveDismissDisabled(appState.actionInFlight)
+        .task { await prepare() }
+    }
+
+    // MARK: Terms
+
+    @ViewBuilder
+    private func terms(_ terms: FinishTerms) -> some View {
+        VStack(spacing: 0) {
+            ForEach(Array(facts(terms).enumerated()), id: \.offset) { index, fact in
+                if index > 0 { Divider().overlay(ToolrollTheme.hairline) }
+                row(fact)
+            }
+        }
+        .card()
+        if !terms.lines.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(Array(terms.lines.enumerated()), id: \.offset) { _, line in
+                    Text(line)
+                        .font(.footnote)
+                        .foregroundStyle(ToolrollTheme.body)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .combine)
+        }
+    }
+
+    private struct Fact {
+        let label: String
+        let value: String
+        var mono = false
+        var link: URL?
+        var emphasis = false
+    }
+
+    /// The facts the person decides on: where it goes, the exact commit or head, checks, the pull request, the method and
+    /// any override, and whether it can be undone.
+    private func facts(_ terms: FinishTerms) -> [Fact] {
+        let short = { (sha: String?) in sha.map { String($0.prefix(7)) } }
+        switch terms.kind {
+        case "land":
+            var facts = [Fact(label: "Lands on", value: terms.branch ?? "—")]
+            if let commit = short(terms.commit) { facts.append(Fact(label: "Commit", value: commit, mono: true)) }
+            if let onto = short(terms.onto) { facts.append(Fact(label: "On top of", value: onto, mono: true)) }
+            facts.append(Fact(label: "Checks", value: terms.checks == "passed" ? "Passed on these exact files" : "No check command"))
+            if terms.handoff == true {
+                facts.append(Fact(label: "Your folder", value: "Has \(terms.branch ?? "the branch") checked out: you bring it in on your Mac"))
+            }
+            facts.append(Fact(label: "Undo", value: "Available from this task after it lands"))
+            return facts
+        case "undo":
+            var facts = [Fact(label: "Branch", value: terms.branch ?? "—")]
+            if let commit = short(terms.commit) { facts.append(Fact(label: "Reverts", value: commit, mono: true)) }
+            facts.append(Fact(label: "How", value: "A new commit; nothing is rewritten"))
+            return facts
+        case "merge":
+            var facts: [Fact] = []
+            if let pr = terms.pr {
+                facts.append(Fact(label: "Pull request", value: "#\(pr)", mono: true, link: terms.url.flatMap(Self.safeURL)))
+            }
+            // The repository and the base GitHub reports for the pull request now (what the passkey signs).
+            if let repo = terms.githubRepo { facts.append(Fact(label: "Repository", value: repo)) }
+            facts.append(Fact(label: "Into", value: terms.base ?? "The base branch"))
+            if let head = short(terms.head) { facts.append(Fact(label: "Head", value: head, mono: true)) }
+            facts.append(Fact(label: "Method", value: Self.methodWords(terms.method)))
+            if let checks = terms.checks { facts.append(Fact(label: "Checks", value: checks)) }
+            if let anyway = terms.anyway { facts.append(Fact(label: "Full check", value: "Not waiting for it. \(anyway)", emphasis: true)) }
+            return facts
+        default:
+            return [Fact(label: "Opens on", value: terms.target ?? "Your project's GitHub repository")]
+        }
+    }
+
+    private func row(_ fact: Fact) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Text(fact.label)
+                .font(.subheadline)
+                .foregroundStyle(ToolrollTheme.muted)
+                .frame(width: 104, alignment: .leading)
+            Group {
+                if let link = fact.link {
+                    Link(destination: link) {
+                        Text(fact.value).font(.subheadline.monospaced().weight(.medium)).underline()
+                    }
+                } else {
+                    Text(fact.value)
+                        .font(fact.mono ? .subheadline.monospaced().weight(.medium) : .subheadline.weight(fact.emphasis ? .semibold : .regular))
+                }
+            }
+            .foregroundStyle(ToolrollTheme.ink)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .accessibilityElement(children: .combine)
+    }
+
+    private static func methodWords(_ method: String?) -> String {
+        switch method {
+        case "squash": return "Squash and merge"
+        case "rebase": return "Rebase and merge"
+        case "merge": return "Merge commit"
+        default: return method ?? "The project's method"
+        }
+    }
+
+    /// Only an https GitHub link opens (the Mac's record; display only).
+    private static func safeURL(_ raw: String) -> URL? {
+        guard let url = URL(string: raw), url.scheme == "https", url.host == "github.com" else { return nil }
+        return url
+    }
+
+    // MARK: Notices
+
+    private func noticeCard(title: String, text: String, danger: Bool = false) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "exclamationmark.circle")
+                .foregroundStyle(danger ? ToolrollTheme.danger : ToolrollTheme.ink)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(ToolrollTheme.ink)
+                Text(text)
+                    .font(.footnote)
+                    .foregroundStyle(ToolrollTheme.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .background(ToolrollTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(ToolrollTheme.controlLine, lineWidth: 1))
+        .accessibilityElement(children: .combine)
+    }
+
+    // MARK: Actions
+
+    @ViewBuilder
+    private var actions: some View {
+        VStack(spacing: 8) {
+            switch phase {
+            case .loading:
+                EmptyView()
+            case .ready(let prepared):
+                Button { Task { await confirm(prepared) } } label: {
+                    if appState.actionInFlight {
+                        ProgressView().tint(ToolrollTheme.muted)
+                    } else {
+                        Label(request.confirmLabel, systemImage: "faceid").lineLimit(1).minimumScaleFactor(0.85)
+                    }
+                }
+                .buttonStyle(DeliberateButtonStyle())
+                .disabled(appState.actionInFlight || !appState.canRunActions)
+                Text("Always asks for your passkey.")
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(ToolrollTheme.muted)
+            case .changed:
+                Button("Review again") { Task { await prepare() } }
+                    .buttonStyle(SignalButtonStyle())
+            case .failed:
+                if hasHandoff {
+                    Button {
+                        dismiss()
+                        onOpenOnMac()
+                    } label: { Label("Open on your Mac", systemImage: "arrow.up.right") }
+                        .buttonStyle(OutlineButtonStyle())
+                }
+                Button("Try again") { Task { await prepare() } }
+                    .buttonStyle(OutlineButtonStyle())
+            }
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 12)
+        .background(ToolrollTheme.paper)
+    }
+
+    private var navigationTitle: String {
+        if case .ready(let prepared) = phase { return prepared.terms.title }
+        switch request {
+        case .openPullRequest: return "Open pull request"
+        case .land(_, let undo): return undo ? "Undo landing" : "Land"
+        case .ship: return "Merge pull request"
+        }
+    }
+
+    private var failedTitle: String {
+        switch request {
+        case .openPullRequest: return "Can't open a pull request from here"
+        case .land(_, let undo): return undo ? "Can't undo from here" : "Can't land from here"
+        case .ship: return "Can't merge from here"
+        }
+    }
+
+    private func prepare() async {
+        phase = .loading
+        do {
+            phase = .ready(try await appState.prepareFinish(request))
+        } catch {
+            phase = .failed(ApprovalCopy.failure(error, verb: request.verb)?.message ?? "Your Mac couldn't read this just now. Try again.")
+        }
+    }
+
+    private func confirm(_ prepared: PreparedFinish) async {
+        // A review older than its challenge is looked at again, never signed as is.
+        if prepared.isExpired(now: Date()) {
+            phase = .changed("It's been a while, so look at it once more before you confirm.")
+            return
+        }
+        switch await appState.confirmFinish(prepared) {
+        case .done:
+            dismiss()
+        case .cancelled:
+            break
+        case .failed(let failure):
+            switch failure.kind {
+            case .changed: phase = .changed(failure.message)
+            case .outcomeUnknown, .failed: phase = .failed(failure.message)
+            }
+        }
+    }
+}
+
+extension Optional where Wrapped == FinishOffer {
+    /// The offer is an act (a button), not only where it stands.
+    var isAct: Bool {
+        if case .act? = self { return true }
+        return false
+    }
+}
+
+extension FinishOffer {
+    var isAct: Bool { Optional(self).isAct }
+}
