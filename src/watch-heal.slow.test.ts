@@ -76,7 +76,7 @@ describe("self-healing: the watch survives a busy storm", () => {
 
   /** Resolves when `check` holds, polled every 20 ms; the test's own timeout is the ceiling, never a fixed window. */
   const until = async (check: () => boolean): Promise<void> => {
-    while (!check()) await new Promise(resolve => setTimeout(resolve, 20));
+    while (!check()) await new Promise(resolve => setTimeout(resolve, 20)); // guard: bound poll interval; the wait is on the fact, the test timeout is the ceiling
   };
 
   beforeEach(async () => {
@@ -195,7 +195,7 @@ describe("self-healing: up restarts a project loop that stopped", () => {
   });
 
   const until = async (check: () => boolean): Promise<void> => {
-    while (!check()) await new Promise(resolve => setTimeout(resolve, 20));
+    while (!check()) await new Promise(resolve => setTimeout(resolve, 20)); // guard: bound poll interval; the wait is on the fact, the test timeout is the ceiling
   };
   const said = (pattern: RegExp): boolean => lines.some(line => pattern.test(line));
   const up = async () => runOperate("up", ["--repo", repo, "--port", String(await freePort()), "--for", "120000"], line => lines.push(line), {
