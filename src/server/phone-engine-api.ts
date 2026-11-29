@@ -17,6 +17,7 @@ import {
   type PasskeyWindowMinutes,
 } from "../companion/passkey-gate.js";
 import type { Store } from "../store.js";
+import { cancelPhoneWork, PHONE_ORIGIN_GONE } from "../companion/chat-origin.js";
 
 export type { AccountPasskeyRow, DirectAddress, DirectPathState, HostedPathState, PairingStatus, PairingView, PasskeyWindowMinutes, PhoneRow, PhoneState, RetiredReason };
 export { parsePasskeyWindowMinutes, PASSKEY_WINDOW_OPTIONS };
@@ -67,7 +68,10 @@ export function removePhone(service: PhoneService | null, store: Store, deviceId
   if (service !== null) return service.removePhone(deviceId, accountName);
   const device = getPairedDevice(store.handle, deviceId);
   if (device === null || device.accountName !== accountName || device.revokedAt !== null) return false;
-  return revokePairedDeviceRecord(store.handle, deviceId, now, "removed");
+  const revoked = revokePairedDeviceRecord(store.handle, deviceId, now, "removed");
+  // Its lead messages end with it (ADR 0006), as the running service's removal does.
+  if (revoked) cancelPhoneWork(store, { deviceId }, PHONE_ORIGIN_GONE, now);
+  return revoked;
 }
 
 /** Active & revoked passkeys registered for this account in the current recovery generation (ADR 0005). */

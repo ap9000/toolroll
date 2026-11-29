@@ -62,7 +62,7 @@ export function applyChatTaskAction(store: Store, who: VerifiedApprover, payload
       if (controls.person !== true) return { ok: true, taskId: task, said: `Resume requested for ${task}. Finish it in your chat or on the task.` };
       // Resuming is an approval: a person's own off holds here as on every other one.
       const allowed = effectiveChatApproval(store, ref.repo!, who.name);
-      if (!allowed.ok && controls.via !== "web") { const mode = controls.via === undefined || controls.via === "cli" ? allowed : chatApproveMode(store, ref.repo!, who.name, now, controls.via); if (!mode.ok) return { ok: false, message: mode.why }; }
+      if (!allowed.ok && controls.via !== "web") { const mode = controls.via === undefined || controls.via === "cli" || controls.via === "phone" ? allowed : chatApproveMode(store, ref.repo!, who.name, now, controls.via); if (!mode.ok) return { ok: false, message: mode.why }; }
       if (!allowed.ok && controls.via === "web") return { ok: false, message: allowed.why };
       const resumed = resumeTaskStop(store, { taskId: task, runId: run, by: verifiedAuthor(who.name), via: controls.via ?? "web" }, now);
       return resumed.ok ? { ok: true, taskId: task, said: `Stop lifted. ${resumed.gate ? "Something else still holds the next attempt." : "The next attempt may start."}` } : { ok: false, message: resumed.detail };

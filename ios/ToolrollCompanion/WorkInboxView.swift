@@ -70,6 +70,7 @@ struct WorkInboxView: View {
                         if appState.approvalsNeedPasskey { ApprovalsNeedPasskeyCard(appState: appState) }
                         if !appState.isOffline { filterControl.padding(.bottom, 6) }
                         content
+                        AskLeadEntry(appState: appState).padding(.top, 8)
                     }
                 }
                 .padding(.horizontal, 20)

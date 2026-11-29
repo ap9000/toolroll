@@ -63,6 +63,14 @@ public protocol CompanionDataSource: Sendable {
     func approvalsUnlockChallenge(minutes: Int) async throws -> ApprovalChallengeResponse
     /// `passkey.unlock`: opens this iPhone's unlocked window with one live assertion.
     func approvalsUnlock(minutes: Int, challenge: String, assertion: WebAuthnAssertion) async throws -> ApprovalsUnlockResponse
+
+    // MARK: Lead chat (chat.v1)
+    /// `chat.read`: one thread as the Mac shows it, bounded by size (older messages left out → `earlier`).
+    func chatRead(thread: ChatThread) async throws -> PhoneChat
+    /// `chat.send`: `idempotencyKey` is made on the tap and reused for every retry of that tap.
+    func chatSend(thread: ChatThread, text: String, idempotencyKey: String) async throws -> ChatSendResult
+    /// `chat.watch.subscribe`: the running reply and "read again" nudges. Ending the stream stops watching only.
+    func watchChat(thread: ChatThread) async throws -> AsyncThrowingStream<ChatWatchRecord, Error>
 }
 
 // MARK: - Live (RPCs over the relay)
@@ -295,6 +303,35 @@ public struct LiveCompanionSource: CompanionDataSource {
         try await client.call(Self.unlockMethod, params: Self.unlockParams(minutes: minutes, challenge: challenge, assertion: assertion))
     }
 
+    private struct ChatThreadParams: Encodable, Sendable {
+        let thread: ChatThread
+    }
+
+    private struct ChatSendParams: Encodable, Sendable {
+        let thread: ChatThread
+        let text: String
+        let idempotencyKey: String
+    }
+
+    /// The `chat.send` params exactly as sent.
+    static func chatSendParams(thread: ChatThread, text: String, idempotencyKey: String) -> some Encodable & Sendable {
+        ChatSendParams(thread: thread, text: text, idempotencyKey: idempotencyKey)
+    }
+
+    public func chatRead(thread: ChatThread) async throws -> PhoneChat {
+        try await client.call("chat.read", params: ChatThreadParams(thread: thread))
+    }
+
+    public func chatSend(thread: ChatThread, text: String, idempotencyKey: String) async throws -> ChatSendResult {
+        try await client.call("chat.send", params: Self.chatSendParams(thread: thread, text: text, idempotencyKey: idempotencyKey))
+    }
+
+    public func watchChat(thread: ChatThread) async throws -> AsyncThrowingStream<ChatWatchRecord, Error> {
+        let raw = try await client.watch(method: "chat.watch.subscribe", params: ChatThreadParams(thread: thread))
+        let pull = ChatRecordPull(raw)
+        return AsyncThrowingStream { try await pull.next() }
+    }
+
     /// Maps a stream of CHUNK payloads to live records. A record this build can't read, or of a kind it doesn't know,
     /// is skipped, never fatal (B3).
     /// Pulled on demand (nothing reads ahead of the consumer), so the watch's credit tracks what's actually been
@@ -317,6 +354,23 @@ private final class RecordPull: @unchecked Sendable {
     func next() async throws -> LiveRecord? {
         while let payload = try await iterator.next() {
             if let record = try? decoder.decode(LiveRecord.self, from: payload), record.kind != .other { return record }
+        }
+        return nil
+    }
+}
+
+/// One consumer's pull through a chat watch, skipping records of kinds this build doesn't know.
+private final class ChatRecordPull: @unchecked Sendable {
+    private var iterator: AsyncThrowingStream<Data, Error>.Iterator
+
+    init(_ raw: AsyncThrowingStream<Data, Error>) {
+        iterator = raw.makeAsyncIterator()
+    }
+
+    func next() async throws -> ChatWatchRecord? {
+        while let payload = try await iterator.next() {
+            let record = ChatWatchRecord.decode(payload)
+            if record != .other { return record }
         }
         return nil
     }

@@ -68,6 +68,10 @@ private final class LocalNetworkFlag: @unchecked Sendable {
 @Observable
 final class CompanionAppState {
     private(set) var connection: CompanionConnectionState = .unpaired
+    /// The Lead tab's conversation (LeadChatModel); AppState only routes its lifecycle to it.
+    @ObservationIgnored let leadChat = LeadChatModel()
+    /// What the Mac's last hello said it serves (`chat.v1`); nil until a hello arrives.
+    private(set) var macFeatures: [String]?
     /// Which scan owns the pairing UI (a late callback from an older scan never overwrites a newer one).
     private var pairingGate = CompanionPairingGate()
     var pairing: CompanionPairingPhase { pairingGate.phase }
@@ -271,6 +275,7 @@ final class CompanionAppState {
             Task { @MainActor in owner.value?.networkChanged(satisfied: satisfied) }
         }
         pathMonitor.start(queue: DispatchQueue(label: "dev.toolroll.companion.network-path"))
+        leadChat.attach(self)
     }
 
     var isDemoMode: Bool { connection == .demo }
@@ -638,6 +643,7 @@ final class CompanionAppState {
                 UserDefaults.standard.set(label, forKey: Self.labelStorageKey)
             }
             consoleUrl = hello.consoleUrl
+            macFeatures = hello.features ?? []
             connection = .connected
             Task { await self.refreshPasskeyStatus() }
             return true
@@ -670,6 +676,7 @@ final class CompanionAppState {
         connectTask = nil
         connectedPath = nil
         dropSnapshot()
+        leadChat.forget()
         liveCache = CompanionCache()
         lastUpdated = nil
         connection = state
@@ -756,6 +763,7 @@ final class CompanionAppState {
     func handleForeground() async {
         let wasActive = isActive
         isActive = true
+        if !wasActive { leadChat.foreground() }
         // Back in front and covered: run the unlock now (the cover's own task may have fired while in the background).
         if !wasActive, lockState == .covered, unlocksAutomatically { Task { await unlock() } }
         guard !wasActive, !isDemoMode, pairedRecord != nil, pairing == .idle, !isTerminal else { return }
@@ -773,6 +781,7 @@ final class CompanionAppState {
     func handleBackground() async {
         isActive = false
         lifecycle += 1
+        leadChat.background()
         cancelRetry()
         if let record = pairedRecord, !isDemoMode, !isTerminal, !isDebugFrozen { writeSnapshot(record: record) }
         guard !isDemoMode, pairing == .idle else { return }
@@ -797,6 +806,11 @@ final class CompanionAppState {
             guard isActive, await reconnect(quiet: true) else { throw OfflineError() }
             return try await read(liveSource)
         }
+    }
+
+    /// The Lead tab's reads and sends, through the same connect-and-retry-once path as every other read.
+    func chatFetch<T: Sendable>(_ read: @escaping @Sendable (any CompanionDataSource) async throws -> T) async throws -> T {
+        try await fetch(read)
     }
 
     private func noteSuccess() {
@@ -1362,6 +1376,7 @@ final class CompanionAppState {
         UserDefaults.standard.removeObject(forKey: Self.recordStorageKey)
         UserDefaults.standard.removeObject(forKey: Self.labelStorageKey)
         dropSnapshot()
+        leadChat.forget()
         pairedRecord = nil
         connectedPath = nil
         consoleUrl = nil

@@ -52,7 +52,7 @@ private struct RootView: View {
                 // The pairing flow's last step: turn on approvals with a passkey.
                 TurnOnApprovalsView(appState: appState)
             } else {
-                WorkInboxView(appState: appState)
+                RootTabs(appState: appState)
             }
         }
         .animation(.snappy(duration: 0.25), value: appState.pairing)

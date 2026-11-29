@@ -2,7 +2,7 @@
 
 **Status:** Design spec (pre-build, revised after independent security review)  
 **Target client:** Native iOS SwiftUI app (sharing `mac/Sources/ToolrollCore`; Android deferred past V1)  
-**Related ADRs:** [0001](../../adr/0001-retire-all-credentials-on-restore.md), [0002](../../adr/0002-quarantined-git-objects-for-candidates.md), [0003](../../adr/0003-browser-only-step-up-for-approvals.md), [0004](../../adr/0004-truthful-custody-on-disconnect-and-heartbeat-loss.md), [0005](../../adr/0005-passkey-phone-approvals.md)
+**Related ADRs:** [0001](../../adr/0001-retire-all-credentials-on-restore.md), [0002](../../adr/0002-quarantined-git-objects-for-candidates.md), [0003](../../adr/0003-browser-only-step-up-for-approvals.md), [0004](../../adr/0004-truthful-custody-on-disconnect-and-heartbeat-loss.md), [0005](../../adr/0005-passkey-phone-approvals.md), [0006](../../adr/0006-lead-chat-from-paired-devices.md)
 
 ---
 
@@ -77,7 +77,7 @@ All methods bind `workspaceId`, `deviceId`, and `recoveryGeneration` in the Nois
 | `task.ship` | Fresh `passkey` assertion (`ship` challenge), always; never a lease | Required | `src/pull-request-flow.ts:mergeAsPerson()` with passkey auth, atomic challenge consume + proof before `gh pr merge`. |
 | `task.revise` | Active paired device (`approver` role, no passkey) | Required | Send back with typed feedback note (never widens approved scope). |
 | `run.steer` | Active paired device (`approver` role) | Required | Live pause / resume / steer note / stop via `Store.requestPause`, `Store.requestResume`, and `requestTaskStop` (`src/task-control.ts:138`). |
-| `chat.send` | Active paired device (`approver` role) | Required | Sends message to Lead / Direct Chat (never self-approves any proposal). |
+| `chat.send` | Active paired device (`approver` role) | Required (`idempotencyKey`, receipt in `companion_chat_origin`, not `device_idempotency`) | ADR 0006. Validated in order (params; 1–2,000 chars and no secret; thread; receipt; per-device 6/min + 60/h and per-account 10/min + 120/h; then the conversation), then queued in one transaction with its origin and a ledger line. Runs as the lead's own work (`withActor lead:true`), origin re-proved before every step. Never confirms, approves or resumes. |
 
 #### The approval lease (ADR 0005, *Passkey Prompt Window*)
 - **Setting:** Mac `Settings → Phone → Passkey prompt` — `Every approval [0]` · `Once per 15 minutes [15, default]` · `Once per hour [60]`. Workspace-wide, so an **instance operator's** act only: route role `operator`, step-up, cookie-only; the handler re-proves the operator and password in the same transaction as the write and records an action-ledger row (`passkey prompt changed`, actor, old → new). Not settable from the phone. The 60-minute tier is an owner decision with no Mac precedent (the Mac's fresh-password window is 15 minutes).
@@ -86,6 +86,13 @@ All methods bind `workspaceId`, `deviceId`, and `recoveryGeneration` in the Nois
 - **Held** in memory on the Mac daemon only, owned by the passkey gate, keyed to `(deviceId, accountName, credentialId, accountGeneration, recoveryGeneration)`, fixed span from the verified ceremony time. **Ends** at expiry and at once on `passkey.lock`, the app going to the background, passkey revocation, any window change on the Mac, device removal, password change, backup restore, or daemon restart.
 - **Phone may only tighten:** *Always ask on this iPhone* sends `forceFresh: true` on every approval.
 - **Threat accepted:** for the lease's span, someone holding the unlocked phone with the app open (and a live Noise session) can approve routine plans and accept clean results without a new passkey prompt. Mitigations: short default, operator-only widening with audit, background lock, *Lock approvals now*, and *Always ask on this iPhone*.
+
+#### Lead chat reads (ADR 0006, `PAIRED_DEVICE_CHAT_ROUTES`)
+
+| RPC Method | Access Rule | Notes |
+|---|---|---|
+| `chat.read` | Active paired device, `approver` role (viewers: `not_approver`) | The central thread or one task's family thread (keyed by its root), the console's own projection (`leadChatOf`). Never opens a thread. Bounded to 512 KiB with its envelope: whole oldest messages dropped (`earlier`), a lone oversized message cut, cut cards marked. Cards are read-only. |
+| `chat.watch.subscribe` | Same | Shares the two-watch cap. Records `turn` (≤ 56,000 B whole, every field capped, else `changed`), `changed`, `cut`. `denied` on lost standing. |
 
 Push (`push.register`) is not on the Gate 1 allowlist: push isn't built yet (`noise-relay-protocol.md` §5).
 

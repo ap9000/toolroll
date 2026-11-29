@@ -102,6 +102,7 @@ struct TaskDetailView: View {
                         .accessibilityLabel("Open on Mac")
                 }
             }
+            ToolbarItem(placement: .topBarTrailing) { AskLeadButton(appState: appState, taskId: taskId, title: title) }
         }
         .task(id: appState.refreshTick) {
             await appState.loadTask(taskId)

@@ -200,6 +200,7 @@ import { createPhoneSettingsHandlers } from './server/settings-phone.js';
 import { createPhoneAccess, workspaceLabelOf } from './companion/access.js';
 import { createCompanionReads } from './companion/reads.js';
 import { createCompanionActions } from './companion/actions.js';
+import { createCompanionChat } from './companion/chat.js';
 import { createPeopleHandlers } from './server/people-tokens.js';
 import type { RouteDeclaration } from './server/route-table.js';
 import type { ServerRuntime } from './server/runtime.js';
@@ -2509,10 +2510,15 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   const companionActions = createCompanionActions({ runtime: handlerRuntime, workspaceLabel: workspaceLabelOf,
     onMutated: () => liveBus.publish({ revision: `phone:${Date.now()}` }) });
   phoneReadsByServer.set(server, companionReads);
+  // Lead chat from the iPhone (ADR 0006): sends wait in the person's queue and run as the lead's own work; a watch
+  // follows the console's own live reply in its thread.
+  const companionChat = createCompanionChat({ runtime: handlerRuntime, queue: personalQueue, liveTurns,
+    subscribeBus: listener => liveBus.subscribe(() => listener()), demoLead: demoLeadHere });
   const phoneAccess = createPhoneAccess({
     store,
     reads: companionReads,
     actions: companionActions,
+    chat: companionChat,
     log: line => console.error(line),
     // Where a phone's Handoff opens this console on the Mac: its public address when it has one, else its own loopback.
     consoleUrl: () => publicOrigin !== null ? publicOrigin.origin : servedPort() === null ? null : `http://127.0.0.1:${servedPort()}`,
@@ -2569,7 +2575,8 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     get terminalHost() { return () => terminals.host; },
   };
   const liveHandlers = createLiveHandlers(handlerRuntime, { bus: liveBus, workspaceRevision, chatProjectOf: chatHandlers.chatProjectOf, projectSummaryFor, projectScopeFor });
-  liveTurnStarted = liveHandlers.turnStarted;
+  // A reply starts: the console's open pages and the iPhone's watches both follow it.
+  liveTurnStarted = thread => { liveHandlers.turnStarted(thread); companionChat.turnStarted(thread); };
   // The one upgrade this server takes is a terminal's socket (terminals.ts listens); anything else is dropped.
   const terminalHandlers = createTerminalHandlers(handlerRuntime, { ...terminals, bus: liveBus, allowedHost, publicOrigin, forwardedSourceOf, server,
     ...(options.agentCommandEnv === undefined ? {} : { agentEnv: options.agentCommandEnv }) });

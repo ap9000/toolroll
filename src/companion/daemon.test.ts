@@ -11,6 +11,7 @@ import { openStore, type Store } from "../store.js";
 import { addApprover } from "../scope.js";
 import { FrameType, TokenBucket } from "./framing.js";
 import { decodeRelayEnvelope, encodeRelayEnvelope, RelayOp } from "./relay-auth.js";
+import { CompanionChatError, type CompanionChatHandlers } from "./chat.js";
 import { CompanionDaemonEngine, MAX_PEERS_PER_RELAY_LINK, PAIRING_TERMINAL_KEEP_MS, PAIRING_TTL_MS, type CompanionReadHandlers, type PeerLink } from "./daemon.js";
 import { EngineWire, PairingPhone, PhoneSession, WIRE, type PairedPhone } from "../../test/companion-phone.js";
 
@@ -155,6 +156,38 @@ describe("streams and links (L3–L6)", () => {
     const w = await s.open("run.watch.subscribe", { run: "1" });
     expect(await s.frame()).toMatchObject({ type: FrameType.CHUNK, streamId: w });
     expect(await s.frame()).toMatchObject({ type: FrameType.END, streamId: w });
+  });
+});
+
+describe("lead chat routes (ADR 0006)", () => {
+  const chat = (over: Partial<CompanionChatHandlers> = {}): CompanionChatHandlers => ({
+    chatRead: () => ({ v: 1, key: "lead", messages: [] }),
+    chatSend: () => { throw new CompanionChatError("rate_limited", "You're sending quickly."); },
+    chatWatchSubscribe: () => ({ ok: true, unsubscribe: () => undefined }),
+    ...over,
+  });
+
+  test("without chat handlers the routes are off and hello lists no feature", async () => {
+    const { engine, pair } = engineOf();
+    const phone = await pair();
+    const s = await PhoneSession.connect(phone, EngineWire.open(engine, "device", phone.deviceId));
+    expect(await s.call("device.hello")).toMatchObject({ ok: true, result: { features: [] } });
+    expect(await s.call("chat.read", { thread: { kind: "lead" } })).toMatchObject({ ok: false, code: "route_not_allowed" });
+    expect(await s.call("chat.send", { thread: { kind: "lead" }, text: "hi", idempotencyKey: "x" })).toMatchObject({ ok: false, code: "route_not_allowed" });
+  });
+
+  test("with them: hello says chat.v1, a refusal keeps its code, and a chat watch shares the two-watch cap with run watches", async () => {
+    const { engine, pair } = engineOf({ runWatchSubscribe: () => ({ ok: true, unsubscribe: () => undefined }) }, { chat: chat() });
+    const phone = await pair();
+    const s = await PhoneSession.connect(phone, EngineWire.open(engine, "device", phone.deviceId));
+    expect(await s.call("device.hello")).toMatchObject({ ok: true, result: { features: ["chat.v1"] } });
+    expect(await s.call("chat.read", { thread: { kind: "lead" } })).toMatchObject({ ok: true, result: { key: "lead" } });
+    expect(await s.call("chat.send", { thread: { kind: "lead" }, text: "hi", idempotencyKey: "x" })).toMatchObject({ ok: false, code: "rate_limited" });
+    await s.open("run.watch.subscribe", { run: "1" });
+    await s.open("chat.watch.subscribe", { thread: { kind: "lead" } });
+    const third = await s.open("chat.watch.subscribe", { thread: { kind: "lead" } });
+    const refused = await s.frame();
+    expect(refused).toMatchObject({ type: FrameType.ERROR, streamId: third });
   });
 });
 

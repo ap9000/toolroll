@@ -299,6 +299,8 @@ const COMPANION_RESTORE_TABLES = [
   "account_passkeys",
   "passkey_challenges",
   "device_idempotency",
+  // ADR 0006: phone message provenance and receipts. restore-retirement.ts ends the phone work they name first.
+  "companion_chat_origin",
 ] as const;
 
 export function retireCompanionOnRestore(db: CompanionDb): number {

@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { openStore, SCHEMA_VERSION, UPDATE_SAFE_MIGRATIONS, updateSafeSchema, V187_STEPS } from "./store.js";
-import { V187_DROPPED_TABLES, V187_TABLES } from "./companion/schema.js";
+import { V187_DROPPED_TABLES, V187_TABLES, V189_TABLES } from "./companion/schema.js";
 import { getPairedDevice, loadOrCreateCompanionHostKeys } from "./companion/store.js";
 import { changedHistory, historySnapshot } from "./toolroll-update.js";
 
@@ -119,7 +119,8 @@ describe("v187: the companion's tables", () => {
     dirs.push(dir);
     const file = join(dir, "fresh.db");
     openStore(file).close();
-    expect(tableNames(file)).toEqual([...V187_TABLES].sort());
+    // v189 adds companion_chat_origin (ADR 0006) under the same prefix.
+    expect(tableNames(file)).toEqual([...V187_TABLES, ...V189_TABLES].sort());
     // Reading creates nothing and finds no keys until the engine makes them.
     const store = openStore(file);
     try {
@@ -166,7 +167,8 @@ describe("v187: the companion's tables", () => {
     try {
       expect(getPairedDevice(store.handle, "dev_live")).toMatchObject({ revokedAt: null, activatedAt: T0.toISOString() });
     } finally { store.close(); }
-    expect(tableNames(file)).toEqual([...V187_TABLES].sort());
+    // v189 adds companion_chat_origin (ADR 0006) under the same prefix.
+    expect(tableNames(file)).toEqual([...V187_TABLES, ...V189_TABLES].sort());
   });
 
   test("a companion table in a shape no build made stops the migration; a damaged current file refuses to open", () => {
