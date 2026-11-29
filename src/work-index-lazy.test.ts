@@ -112,3 +112,17 @@ test("no_agent: a first run with no coding agent signed in on the builder", () =
   ], T0);
   cycles(id, "sign-in", /No coding agent is signed in/);
 });
+
+test("scope validity is remembered per connection by the terms' exact text: changed terms are validated again", () => {
+  const id = setup();
+  enroll();
+  const valid = rowOf(id);
+  expect(valid.primaryAction?.code).not.toBe("write-scope");
+  const touches = store.raw().prepare("SELECT touches FROM task_scope WHERE task_id = ?").get(id)?.["touches"];
+  for (let i = 0; i < 2; i++) {
+    store.raw().prepare("UPDATE task_scope SET touches = 'not a list' WHERE task_id = ?").run(id);
+    expect(rowOf(id).primaryAction?.code).toBe("write-scope");
+    store.raw().prepare("UPDATE task_scope SET touches = ? WHERE task_id = ?").run(touches as string, id);
+    expect(rowOf(id)).toEqual(valid);
+  }
+});

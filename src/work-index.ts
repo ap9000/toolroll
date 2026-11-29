@@ -388,6 +388,11 @@ const PROJECTION = `WITH RECURSIVE admitted AS MATERIALIZED (
 )`;
 
 const registered = new WeakMap<object, string>();
+/** Scope verdicts remembered per connection (registerValidators): how many, their texts' total length, and the longest
+ * text remembered (a longer one is validated every time). */
+const SCOPE_VERDICTS_MAX = 8_192;
+const SCOPE_VERDICT_CHARS_MAX = 16 * 1024 * 1024;
+const SCOPE_VERDICT_TEXT_MAX = 256 * 1024;
 type Statement = ReturnType<Store['handle']['prepare']>;
 const statements = new WeakMap<object, Map<string, Statement>>();
 /** The page query is long and has one text per view filter: compile each once per connection. */
@@ -405,8 +410,26 @@ function registerValidators(store: Store): string {
   const cached = registered.get(db);
   if (cached !== undefined) return cached;
   if (typeof db.function !== 'function') throw new Error('Work summaries require the native SQLite scalar-function API.');
+  // The verdict is a pure function of the terms' JSON text (scopeTermsProblem reads nothing else), so it is remembered
+  // per connection by that exact text: a scope whose terms change is a new text, validated again. Bounded.
+  const verdicts = new Map<string, 0 | 1>();
+  let held = 0;
   db.function('so_work_scope_valid', { deterministic: true }, value => {
-    try { return scopeTermsProblem(JSON.parse(String(value)) as Row) === null ? 1 : 0; } catch { return 0; }
+    const text = String(value);
+    const known = verdicts.get(text);
+    if (known !== undefined) return known;
+    let verdict: 0 | 1;
+    try { verdict = scopeTermsProblem(JSON.parse(text) as Row) === null ? 1 : 0; } catch { verdict = 0; }
+    if (text.length <= SCOPE_VERDICT_TEXT_MAX) {
+      while (verdicts.size > 0 && (verdicts.size >= SCOPE_VERDICTS_MAX || held + text.length > SCOPE_VERDICT_CHARS_MAX)) {
+        const oldest = verdicts.keys().next().value!;
+        held -= oldest.length;
+        verdicts.delete(oldest);
+      }
+      verdicts.set(text, verdict);
+      held += text.length;
+    }
+    return verdict;
   });
   db.function('so_work_operator_access', { deterministic: true }, (raw, repo) => {
     const projects = readProjectAccess(raw);
