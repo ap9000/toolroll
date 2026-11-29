@@ -315,7 +315,10 @@ export type LiveRoomOptions = { bus?: LiveBus | null; safetyNetMs?: number; minI
    * the moment a signal arrives (and again at the read). */
   readSettleMs?: number;
   /** Told when a room's last viewer has left and the room is gone (state kept per room can go with it). */
-  onEmpty?: (key: unknown) => void };
+  onEmpty?: (key: unknown) => void;
+  /** What a `change` says of a fingerprint (default `{ at: fingerprint }`): a room whose fingerprint holds more than
+   * its snapshot splits it here. */
+  frame?: (fingerprint: string | null) => Record<string, unknown> };
 
 const PRESENCE_SETTLE_MS = 150;
 
@@ -338,6 +341,7 @@ export function createLiveRooms<K, V extends LiveViewer>(fingerprint: (key: K) =
   const safetyNetMs = options.safetyNetMs ?? SAFETY_NET_MS;
   const minIntervalMs = options.minIntervalMs ?? 0;
   const readSettleMs = options.readSettleMs ?? 0;
+  const frameOf = options.frame ?? ((at: string | null) => ({ at }));
   const rooms = new Map<K, Room<V>>();
   let unsubscribe: (() => void) | null = null;
 
@@ -408,7 +412,7 @@ export function createLiveRooms<K, V extends LiveViewer>(fingerprint: (key: K) =
   };
   const say = (key: K, room: Room<V>): void => {
     room.saidAt = Date.now();
-    for (const viewer of [...room.viewers.keys()]) deliver(key, room, viewer, "change", { at: room.last, revision: room.revision }, room.lastOrder || undefined);
+    for (const viewer of [...room.viewers.keys()]) deliver(key, room, viewer, "change", { ...frameOf(room.last), revision: room.revision }, room.lastOrder || undefined);
   };
   const heard = (change: LiveChange): void => {
     for (const [key, room] of [...rooms]) {
@@ -437,7 +441,7 @@ export function createLiveRooms<K, V extends LiveViewer>(fingerprint: (key: K) =
       const forget = viewer.connection.onClose(() => leave(key, viewer));
       const unprove = viewer.connection.onKeepAlive(() => { deliver(key, joined, viewer); });
       room.viewers.set(viewer, () => { forget(); unprove(); });
-      if (!deliver(key, room, viewer, "change", { at: room.last, revision: bus?.revision() ?? null }, room.lastOrder || undefined) || presence === null) return;
+      if (!deliver(key, room, viewer, "change", { ...frameOf(room.last), revision: bus?.revision() ?? null }, room.lastOrder || undefined) || presence === null) return;
       if (deliver(key, room, viewer, "here", { people: presence([...room.viewers.keys()], viewer.name) }, room.order = liveOrderAfter(room.order))) announce(key, room);
     },
     close() {

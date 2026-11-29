@@ -212,8 +212,10 @@ test("chrome completed before another worker job is revalidated at render after 
     expect(result.status).toBe(200);
     const workspace = JSON.parse(result.body);
     const current = projectSummaryOf(store, now, { ...access, repos: [project], viewer: "alex" }, "alex", [{ path: project, name: "Read project" }], join(dir, "evidence"));
-    expect(workspace.projectStates).toEqual(current);
-    expect(workspace.navigation.find((one: { label: string }) => one.label === "Work").count).toBe(workCountsByProject(store, now, { ...access, repos: [project], viewer: "alex" }).filter(one => one.repo === project).reduce((n, one) => n + one.totals["needs-you"], 0));
+    const counts = workCountsByProject(store, now, { ...access, repos: [project], viewer: "alex" });
+    // Each row carries its project's Needs-you count, read as current as the rest.
+    expect(workspace.projectStates).toEqual(current.map(one => ({ ...one, needsYou: counts.find(row => row.repo === one.path)?.totals["needs-you"] ?? 0 })));
+    expect(workspace.navigation.find((one: { label: string }) => one.label === "Work").count).toBe(counts.filter(one => one.repo === project).reduce((n, one) => n + one.totals["needs-you"], 0));
   } finally { release?.(); await new Promise<void>(resolve => server.close(() => resolve())); }
 });
 

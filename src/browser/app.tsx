@@ -34,7 +34,7 @@ import { isSettingsFrame } from "../settings-kit-script.js";
 import { closeAll, installKitBehavior } from "./kit/behavior.js";
 import { Icon } from "./icons.js";
 import { LeadChat, returnSends } from "./lead-chat.js";
-import { LiveState, NeedsDock, PhoneHeader, Rail, useNeeds, useNeedsRefresh } from "./shell.js";
+import { LiveState, NeedsDock, PhoneHeader, publishNeeds, Rail, useNeeds } from "./shell.js";
 import { SearchMenu } from "./search.js";
 import "./workspace.css";
 import { keyed, markAgentSeen } from "./mutation-key.js";
@@ -478,7 +478,7 @@ export function readProjectStates(raw: unknown): BrowserProjectState[] | null {
   const states: BrowserProjectState[] = [];
   for (const one of parsed) {
     if (one === null || typeof one !== "object") return null;
-    const { path, name, href, state, counts, tasks, more, others, asks } = one as Record<string, unknown>;
+    const { path, name, href, state, counts, tasks, more, others, asks, needsYou } = one as Record<string, unknown>;
     if (!Array.isArray(asks)) return null;
     const asked: BrowserProjectState["asks"] = [];
     for (const ask of asks) {
@@ -489,6 +489,7 @@ export function readProjectStates(raw: unknown): BrowserProjectState[] | null {
       asked.push({ key: a["key"], task: a["task"] as string | null, run: a["run"] as number | null, at: a["at"] as string });
     }
     if (others !== undefined && others !== true) return null;
+    if (needsYou !== undefined && (typeof needsYou !== "number" || !Number.isInteger(needsYou) || needsYou < 0)) return null;
     if (!(path === null || text(path, 4096)) || !text(name, 400) || !text(href, 8192) || !(href as string).startsWith("/")
       || !DISPLAY_STATES.includes(state as DisplayState) || counts === null || typeof counts !== "object"
       || !Array.isArray(tasks) || typeof more !== "number" || !Number.isInteger(more) || more < 0) return null;
@@ -503,7 +504,7 @@ export function readProjectStates(raw: unknown): BrowserProjectState[] | null {
       rail.push({ id: t["id"] as string, title: t["title"] as string, href: t["href"] as string, state: t["state"] as DisplayState, line: t["line"] as string });
     }
     states.push({ path: path as string | null, name: name as string, href: href as string, state: state as DisplayState, counts: read as BrowserProjectState["counts"], tasks: rail, more, asks: asked,
-      ...(others === true ? { others: true as const } : {}) });
+      ...(others === true ? { others: true as const } : {}), ...(needsYou === undefined ? {} : { needsYou: needsYou as number }) });
   }
   return states;
 }
@@ -512,9 +513,10 @@ export function readProjectStates(raw: unknown): BrowserProjectState[] | null {
 export const SUMMARY_REJOIN_MS = 2_000;
 /** The page's one summary snapshot, shared by every part that shows it (the rail, the phone chip, the sheet): the
  * page's own read until the summary room says more; `gone` or a lost stream clears it until the next read. */
-const summary = { states: null as BrowserProjectState[] | null, from: null as BrowserWorkspace["projectStates"] | null, listeners: new Set<() => void>() };
-function setSummary(states: BrowserProjectState[] | null): void {
+const summary = { states: null as BrowserProjectState[] | null, needsYou: null as number | null, from: null as BrowserWorkspace["projectStates"] | null, listeners: new Set<() => void>() };
+function setSummary(states: BrowserProjectState[] | null, needsYou: number | null = null): void {
   summary.states = states;
+  summary.needsYou = needsYou;
   for (const listener of [...summary.listeners]) listener();
 }
 
@@ -523,7 +525,7 @@ function setSummary(states: BrowserProjectState[] | null): void {
 export function useProjectStates(workspace: BrowserWorkspace): BrowserProjectState[] | null {
   const off = workspace.sensitive || workspace.projectStates === undefined;
   // A new page read is the newest word: it replaces whatever the room said before it.
-  if (!off && summary.from !== workspace.projectStates) { summary.from = workspace.projectStates; summary.states = workspace.projectStates ?? null; }
+  if (!off && summary.from !== workspace.projectStates) { summary.from = workspace.projectStates; summary.states = workspace.projectStates ?? null; summary.needsYou = null; }
   const [, render] = useState(0);
   // After `gone` (the reader's scope moved, or the server said so), this part leaves the room and asks again shortly:
   // the new join is admitted for the scope as it is now, and its first word is the snapshot for it.
@@ -543,9 +545,20 @@ export function useProjectStates(workspace: BrowserWorkspace): BrowserProjectSta
     if (event === "lost") { setSummary(null); return; }
     if (event !== "change") return;
     const next = readProjectStates(data["at"]);
-    if (next !== null) setSummary(next);
+    // Every project's Needs-you count rides beside the snapshot (serve.ts projectSummaryFor).
+    const total = data["needsYou"];
+    if (next !== null) setSummary(next, typeof total === "number" && Number.isInteger(total) && total >= 0 ? total : null);
   }, true);
   return off ? null : summary.states;
+}
+
+/** The one Needs-you count (shell.tsx useNeeds), kept current: when the summary room says work moved, its snapshot
+ * carries the same count, so no page reads a list again for its number. Used once per page (AttentionMarks). */
+export function useLiveNeeds(workspace: BrowserWorkspace): ReturnType<typeof useNeeds> {
+  const states = useProjectStates(workspace);
+  const needs = useNeeds(workspace);
+  useEffect(() => { if (states !== null) publishNeeds(states, summary.needsYou); }, [states]);
+  return needs;
 }
 
 /** What waits on this person across every project in the snapshot. */
@@ -560,10 +573,8 @@ export function titleWithCount(title: string, count: number): string {
 }
 function AttentionMarks({ workspace }: { workspace: BrowserWorkspace }) {
   const states = useProjectStates(workspace);
-  // The tab's "(N)" is the one Needs-you count the rail and the dock show (workspace.needsYou), never a second sum, read
-  // again from its own list when the summary room says work moved.
-  const count = useNeeds(workspace).count;
-  useNeedsRefresh(workspace, states);
+  // The tab's "(N)" is the one Needs-you count the rail and the dock show (workspace.needsYou), never a second sum.
+  const count = useLiveNeeds(workspace).count;
   // The chime hears every snapshot this page sees (it plays only when this browser turned it on).
   const chime = useRef<ReturnType<typeof createChime> | null>(null);
   useEffect(() => {

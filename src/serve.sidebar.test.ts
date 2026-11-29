@@ -56,6 +56,8 @@ async function until(reader: ReadableStreamDefaultReader<Uint8Array>, match: (fr
   }
   throw new Error(`no matching frame in: ${seen}`);
 }
+/** The Needs-you count over every project a summary `change` frame carries beside its snapshot. */
+const needsOf = (frame: string): unknown => (JSON.parse(/^data: (.*)$/m.exec(frame)![1]!) as { needsYou?: unknown }).needsYou;
 /** The snapshot a summary `change` frame carries. */
 const snapshotOf = (frame: string): BrowserProjectState[] => {
   const data = JSON.parse(/^data: (.*)$/m.exec(frame)![1]!) as { at: string };
@@ -118,15 +120,26 @@ describe("the sidebar's project states", () => {
 
     // The agent asks: the next snapshot says so.
     ingestStatus(store, run, attemptKeyOf(store, run)!, { lines: [{ status: "needs-decision", key: "k", question: "Keep it?" }], nextOffset: 100 }, new Date());
-    const next = snapshotOf(await until(reader, frame => frame.includes("event: change") && frame.includes("needs-you\\\":1")));
+    const frame = await until(reader, frame => frame.includes("event: change") && frame.includes("needs-you\\\":1"));
+    const next = snapshotOf(frame);
     expect(statesOf(next)[repoA]).toMatchObject({ state: "needs-you" });
+    // Beside it, the badge's own figures as a page read gives them (every project's, and each project's on its row):
+    // a page keeps its Needs-you count current from this, never by reading the list again.
+    const read = await page("/agents", alex);
+    expect(read.needsYou!.count).toBe(1);
+    expect(needsOf(frame)).toBe(read.needsYou!.count);
+    expect(next.map(one => [one.path, one.needsYou])).toEqual(next.map(one => [one.path, read.needsYouByProject!.find(row => row.path === one.path)?.count ?? 0]));
+    expect(statesOf(read.projectStates)[repoA]!.needsYou).toBe(1);
     controller.abort();
 
     // Robin's room is Robin's: project A is not in it.
     const robin = await login("robin", robinToken);
     const theirs = new AbortController();
     const robinStream = await fetch(url("/live?room=summary"), { headers: { cookie: robin, accept: "text/event-stream" }, signal: theirs.signal });
-    expect(Object.keys(statesOf(snapshotOf(await until(robinStream.body!.getReader(), frame => frame.includes("event: change")))))).toEqual([repoB]);
+    const robinFrame = await until(robinStream.body!.getReader(), frame => frame.includes("event: change"));
+    expect(Object.keys(statesOf(snapshotOf(robinFrame)))).toEqual([repoB]);
+    // Robin's count is Robin's too: the ask in project A isn't one of hers.
+    expect(needsOf(robinFrame)).toBe(0);
     theirs.abort();
   });
 

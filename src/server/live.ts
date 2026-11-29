@@ -87,6 +87,13 @@ const ROOM_NAME = /^(workspace|task|flow|chat|team|agent|summary|agents-live|dir
 const WORKSPACE_SETTLE_MS = 1_000;
 /** A running reply's preview: at most one snapshot every 80 ms; the last one always goes out. */
 const TURN_SETTLE_MS = 80;
+/** A summary room's `change`: the snapshot (`at`, as ever) and every project's Needs-you count (`needsYou`). */
+export function summaryFrame(fingerprint: string | null): Record<string, unknown> {
+  const cut = fingerprint?.indexOf("\n") ?? -1;
+  if (fingerprint === null || cut < 0) return { at: fingerprint };
+  const count = Number(fingerprint.slice(cut + 1));
+  return { at: fingerprint.slice(0, cut), ...(Number.isInteger(count) && count >= 0 ? { needsYou: count } : {}) };
+}
 
 /** What the chat room says about a running reply (docs/plans/responsive-chat.md §3.4): the tools per step (fixed
  * copy), one status line, the phase, and the partial text already settled, checked and shaped on the server. Raw
@@ -165,7 +172,8 @@ export function rereadBrowser(runtime: Pick<ServerRuntime, "identify" | "session
 const json = (response: ServerResponse, status: number, value: unknown): void => respond(response, status, "application/json", JSON.stringify(value));
 
 export function createLiveHandlers(runtime: ServerRuntime, live: { bus: LiveBus; workspaceRevision: WorkspaceRevision; chatProjectOf: (projects: string[]) => string | null | undefined;
-  /** One account's sidebar snapshot for one scope (serve.ts projectSummaryFor); null: gone, or the scope moved. */
+  /** One account's sidebar snapshot for one scope, then a newline and its Needs-you count (serve.ts projectSummaryFor);
+   * null: gone, or the scope moved. */
   projectSummaryFor: (account: string, scope: string) => string | null;
   /** What one account may see now (serve.ts projectScopeFor); null: no such account. */
   projectScopeFor: (account: string) => string | null }) {
@@ -179,10 +187,12 @@ export function createLiveHandlers(runtime: ServerRuntime, live: { bus: LiveBus;
   // one, one a newcomer would be handed on joining) never reaches a narrowed reader: it hears `gone` instead. Reads
   // settle: a burst of writes is one read, while every signal still re-proves at once.
   const summaryKey = (account: string, scope: string) => JSON.stringify([account, scope]);
+  // The fingerprint is the snapshot and, after a newline (JSON never holds a raw one), every project's Needs-you count:
+  // the frame carries them apart (`at`, `needsYou`), so a page keeps its badge current without reading a list again.
   const summaryRooms = createLiveRooms<string, Viewer>(key => {
     const [account, scope] = JSON.parse(key) as [string, string];
     return live.projectSummaryFor(account, scope);
-  }, null, { bus: live.bus, minIntervalMs: WORKSPACE_SETTLE_MS, readSettleMs: WORKSPACE_SETTLE_MS });
+  }, null, { bus: live.bus, minIntervalMs: WORKSPACE_SETTLE_MS, readSettleMs: WORKSPACE_SETTLE_MS, frame: summaryFrame });
   // A team audience is per actor (and per token): its key carries who reads, the room keeps how to read as them.
   const teamActors = new Map<string, TeamActor>();
   const teamRooms = createLiveRooms<string, Viewer>(key => {

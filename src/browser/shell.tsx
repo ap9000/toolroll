@@ -28,9 +28,10 @@ export function needsOf(workspace: BrowserWorkspace): Needs {
 }
 
 /**
- * The one Needs-you count, kept current on every page (UI revamp wave B): the page's own read sets it, and when work
- * moves (the summary room's change) or the dock's list is read, the count is read again from the very list it opens
- * (`href`, the same scope), so the rail, the dock, its sheet and the tab title never disagree or go stale. A sensitive
+ * The one Needs-you count, kept current on every page (UI revamp wave B): the page's own read sets it, a page that
+ * re-reads its workspace sets it again, and when work moves the summary room's snapshot carries the same count (the
+ * Tasks list's own figure: every project's in `needsYou`, each project's on its row), so the rail, the dock, its sheet
+ * and the tab title never disagree or go stale, and no page reads a whole list again just for its number. A sensitive
  * page holds no live connection, so there it changes only with the page.
  */
 const shared = { from: undefined as unknown, value: null as Needs | null, listeners: new Set<() => void>() };
@@ -49,28 +50,14 @@ export function useNeeds(workspace: BrowserWorkspace): Needs {
   }, []);
   return shared.value ?? needsOf(workspace);
 }
-/** Read the count again from the list it opens (the Tasks list's own Needs-you figure for that scope). */
-export async function refreshNeeds(href: string): Promise<void> {
-  try {
-    const url = new URL(href, window.location.origin);
-    url.searchParams.set("format", "workspace");
-    const response = await fetch(url.pathname + url.search, { credentials: "same-origin", cache: "no-store", headers: { accept: "application/json" }, signal: AbortSignal.timeout(12_000) });
-    if (!response.ok || response.redirected) return;
-    const data = await response.json() as { view?: BrowserTasksView | BrowserWorkView | null };
-    const list = data.view?.kind === "work" ? data.view.list : data.view?.kind === "tasks" ? data.view : null;
-    if (list !== null && typeof list.needsYou === "number") publish(href, list.needsYou);
-  } catch { /* the count stays as the page read it; the next change asks again */ }
-}
-/** Work moved (the summary room said so after the page's own read): read the one count again, once things settle. */
-export function useNeedsRefresh(workspace: BrowserWorkspace, states: unknown): void {
-  const first = useRef(true);
-  useEffect(() => {
-    if (first.current) { first.current = false; return; }
-    if (workspace.sensitive || states === null) return;
-    const href = (shared.value ?? needsOf(workspace)).href;
-    const timer = window.setTimeout(() => { void refreshNeeds(href); }, 400);
-    return () => window.clearTimeout(timer);
-  }, [states]);
+/** Work moved (a summary snapshot): the count for the list the badge opens, from the snapshot's own figures. Its
+ * scope is every project (`total`, null when the snapshot has none) or one project (that project's row); a figure the
+ * snapshot doesn't carry leaves the count as the page read it. */
+export function publishNeeds(states: readonly BrowserProjectState[], total: number | null): void {
+  const value = shared.value;
+  if (value === null) return;
+  const count = value.scope === null ? total : states.find(one => one.path === value.scope && one.others !== true)?.needsYou ?? null;
+  if (count !== null) publish(value.href, count);
 }
 
 const NAV_ICONS: Record<string, KitIcon> = { Work: "tasks", Home: "home", Tasks: "tasks", Flows: "flows", Agents: "agents", Projects: "projects", Settings: "settings" };
@@ -95,12 +82,13 @@ function Destinations({ workspace, needs }: { workspace: BrowserWorkspace; needs
 /** The projects in view, each with what needs this person there (the live project summary, when the page has it), each
  * filtering Work to that project; and Manage projects, always (adding and opening projects live there). */
 function RailProjects({ workspace, states, current }: { workspace: BrowserWorkspace; states: BrowserProjectState[] | null; current: string | null }) {
+  // Each project's figure is only ever the one Needs-you count for that project (never the summary's own sum): the
+  // live snapshot's when it carries one, else the page's.
+  const pageNeeds = (path: string) => workspace.needsYouByProject?.find(one => one.path === path)?.count ?? 0;
   const rows = states !== null && states.length > 0
-    ? states.filter(one => one.path !== null && !one.others).map(one => ({ key: one.path!, name: one.name, href: workHrefOf(one.path!), needs: 0 }))
-    : workspace.projects.map(one => ({ key: one.path, name: one.name, href: workHrefOf(one.path), needs: 0 }));
+    ? states.filter(one => one.path !== null && !one.others).map(one => ({ key: one.path!, name: one.name, href: workHrefOf(one.path!), needs: one.needsYou ?? pageNeeds(one.path!) }))
+    : workspace.projects.map(one => ({ key: one.path, name: one.name, href: workHrefOf(one.path), needs: pageNeeds(one.path) }));
   const managing = new URL(workspace.path, "http://local").pathname.startsWith("/projects");
-  // Each project's figure is only ever the one Needs-you count for that project (never the summary's own sum).
-  for (const row of rows) row.needs = workspace.needsYouByProject?.find(one => one.path === row.key)?.count ?? 0;
   return <nav aria-label="Projects" className="so-rail-projects" data-live data-sidebar-slot="projects">
     <p className="so-rail-h">Projects</p>
     {rows.map(row => <a key={row.key} className="so-nav so-nav-sub" href={row.href} aria-current={row.key === current ? "true" : undefined} title={row.name}>
