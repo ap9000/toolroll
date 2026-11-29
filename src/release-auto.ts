@@ -17,7 +17,7 @@ import { assignmentOf } from "./assignment.js";
 import { fullCheckProblem, projectGitDir } from "./check-report.js";
 import { sealedRun } from "./release-recheck.js";
 import { runCheckLevel } from "./check-levels.js";
-import { readVerifiedCommit, verifiedBlobs, verifiedTreeDiff, verifiedTreeEntries } from "./commit-extract.js";
+import { readVerifiedCommit, verifiedView, type VerifiedView } from "./commit-extract.js";
 import { EVAL_HOOK_FILES, evalHookProblem, LEARNING_HOOK_FILES, learningHookProblem, storeRewriteProblem } from "./eval-hooks.js";
 import { isTestPath, mightName, testImportProblem, testInfrastructure, type TestInfrastructure } from "./test-infra.js";
 import { chatControlHref } from "./chat-controls.js";
@@ -280,12 +280,12 @@ function withoutVersion(path: string, bytes: Buffer | undefined): string | null 
 }
 
 /** The test infrastructure of one verified tree: its source files under src/ and test/ and its vitest configs, scanned. */
-function infrastructureAt(gitDir: string, tree: string): TestInfrastructure | null {
-  const entries = verifiedTreeEntries(gitDir, tree);
+function infrastructureAt(git: VerifiedView, tree: string): TestInfrastructure | null {
+  const entries = git.treeEntries(tree);
   if (!entries.ok) return null;
   const files = entries.value.filter(one => one.mode === "100644" || one.mode === "100755");
   const paths = files.filter(one => (/\.(?:[cm]?[jt]sx?)$/.test(one.path) && !one.path.startsWith("node_modules/")) || one.path === "tsconfig.json" || one.path === "package.json").map(one => one.path);
-  const blobs = verifiedBlobs(gitDir, tree, paths);
+  const blobs = git.blobs(tree, paths);
   if (!blobs.ok) return null;
   try { return testInfrastructure(new Map([...blobs.value].map(([path, blob]) => [path, blob.bytes.toString("utf8")])), new Set(entries.value.map(one => one.path))); }
   catch { return null; }
@@ -297,39 +297,44 @@ function changeProblem(repo: string, base: string | null, candidate: string): st
   const gitDir = projectGitDir(repo);
   if (gitDir === null) return "the project's Git directory can't be read";
   if (base === null || !/^[0-9a-f]{40}$/.test(base)) return "no base was recorded to compare with";
-  const before = readVerifiedCommit(gitDir, base), after = readVerifiedCommit(gitDir, candidate);
+  // One verified reader for this one call (commit-extract.ts verifiedView): each object read and each tree walked once,
+  // every object still hashed against its id. It lives only for this call: never across calls, candidates or seals.
+  const view = verifiedView(gitDir);
+  if (!view.ok) return "the candidate's commits can't be read";
+  const git = view.value;
+  const before = git.commit(base), after = git.commit(candidate);
   if (!before.ok || !after.ok) return "the candidate's commits can't be read";
-  const diff = verifiedTreeDiff(gitDir, before.value.tree, after.value.tree);
+  const diff = git.treeDiff(before.value.tree, after.value.tree);
   if (!diff.ok) return `the candidate's change can't be read: ${diff.message}`;
   // Test infrastructure found from the import graph (test-infra.ts), at the base — which the candidate can't rewrite —
   // and at the candidate (a new helper only tests import). Unreadable: refuse.
   const scans: TestInfrastructure[] = [];
   for (const tree of [before.value.tree, after.value.tree]) {
-    const found = infrastructureAt(gitDir, tree);
+    const found = infrastructureAt(git, tree);
     if (found === null) return "the tests' imports can't be read";
     scans.push(found);
   }
   const infra = new Set(scans.flatMap(one => [...one.infra]));
   // The eval and nightly enforcement calls the base holds must all still be in place at the candidate (eval-hooks.ts).
   // One verified read of every listed file per tree (an unreadable tree reads as every file missing: a person decides).
-  const blobAt = (tree: string) => { const blobs = verifiedBlobs(gitDir, tree, EVAL_HOOK_FILES); return (file: string): Buffer | null => blobs.ok ? blobs.value.get(file)?.bytes ?? null : null; };
+  const blobAt = (tree: string) => { const blobs = git.blobs(tree, EVAL_HOOK_FILES); return (file: string): Buffer | null => blobs.ok ? blobs.value.get(file)?.bytes ?? null : null; };
   const hooks = evalHookProblem(blobAt(after.value.tree), blobAt(before.value.tree));
   if (hooks !== null) return `${hooks}: a person decides`;
   // No changed file may write over a pinned Store method from outside store.ts (eval-hooks.ts storeRewriteProblem).
   const changed = diff.value.filter(change => change.after !== null).map(change => change.path);
   // A failed read is no reader at all (a person decides), never files that read as absent.
-  const changedAt = (tree: string) => { const blobs = verifiedBlobs(gitDir, tree, changed); return blobs.ok ? (file: string): Buffer | null => blobs.value.get(file)?.bytes ?? null : null; };
+  const changedAt = (tree: string) => { const blobs = git.blobs(tree, changed); return blobs.ok ? (file: string): Buffer | null => blobs.value.get(file)?.bytes ?? null : null; };
   const rewrites = storeRewriteProblem(changed, changedAt(after.value.tree), changedAt(before.value.tree));
   if (rewrites !== null) return `${rewrites}: a person decides`;
   // Results routing (route-hooks.ts): its required calls and pinned bodies the base holds, and no changed file writing
   // its rows (or the Models rows) from anywhere but their writers.
-  const routingAt = (tree: string) => { const blobs = verifiedBlobs(gitDir, tree, ROUTING_HOOK_FILES); return (file: string): Buffer | null => blobs.ok ? blobs.value.get(file)?.bytes ?? null : null; };
+  const routingAt = (tree: string) => { const blobs = git.blobs(tree, ROUTING_HOOK_FILES); return (file: string): Buffer | null => blobs.ok ? blobs.value.get(file)?.bytes ?? null : null; };
   const routing = routingHookProblem({ candidate: routingAt(after.value.tree), base: routingAt(before.value.tree) },
     { paths: changed, candidate: changedAt(after.value.tree), base: changedAt(before.value.tree) });
   if (routing !== null) return `${routing}: a person decides`;
   // Learning loops (eval-hooks.ts learningHookProblem): the calls that record a check's facts, the strictly pinned
   // memory and check bodies the base holds, and no changed file writing a learning-loops table outside its writers.
-  const learningAt = (tree: string) => { const blobs = verifiedBlobs(gitDir, tree, LEARNING_HOOK_FILES); return (file: string): Buffer | null => blobs.ok ? blobs.value.get(file)?.bytes ?? null : null; };
+  const learningAt = (tree: string) => { const blobs = git.blobs(tree, LEARNING_HOOK_FILES); return (file: string): Buffer | null => blobs.ok ? blobs.value.get(file)?.bytes ?? null : null; };
   const learning = learningHookProblem({ candidate: learningAt(after.value.tree), base: learningAt(before.value.tree) },
     { paths: changed, candidate: changedAt(after.value.tree), base: changedAt(before.value.tree) });
   if (learning !== null) return `${learning}: a person decides`;
@@ -344,7 +349,7 @@ function changeProblem(repo: string, base: string | null, candidate: string): st
     // A new test may not reach into another: it would run that file's code, and its mocks, here. From the verified tree.
     // Any test extension: `src/` passes autoPathProblem whatever the file is called, so `.test.ts` alone would miss `.test.tsx`.
     if (change.kind === "added" && isTestPath(rulePath(change.path))) {
-      const read = verifiedBlobs(gitDir, after.value.tree, [change.path]);
+      const read = git.blobs(after.value.tree, [change.path]);
       const bytes = read.ok ? read.value.get(change.path)?.bytes : undefined;
       const why = bytes === undefined ? `${change.path}'s test code couldn't be read` : testImportProblem(change.path, bytes.toString("utf8"));
       if (why !== null) return `${why} (a person decides)`;
@@ -359,7 +364,7 @@ function changeProblem(repo: string, base: string | null, candidate: string): st
     }
     const normal = rulePath(change.path);
     if (normal === "package.json" || normal === "package-lock.json") {
-      const read = (tree: string) => { const blobs = verifiedBlobs(gitDir, tree, [change.path]); return blobs.ok ? withoutVersion(normal, blobs.value.get(change.path)?.bytes) : undefined; };
+      const read = (tree: string) => { const blobs = git.blobs(tree, [change.path]); return blobs.ok ? withoutVersion(normal, blobs.value.get(change.path)?.bytes) : undefined; };
       const was = read(before.value.tree), now = read(after.value.tree);
       if (was === undefined || now === undefined || was !== now) return `${change.path} changed beyond its version (dependencies or scripts need a person)`;
     }
