@@ -37,10 +37,17 @@ public final class CanvasImageCache: @unchecked Sendable {
         lock.withLock { generation }
     }
 
+    /// One pairing scope's folder: every image of one Mac's pairing lives under it, so removing that Mac removes them
+    /// and nothing else. The name never carries the Mac's words.
+    func folder(scope: String) -> URL {
+        let digest = SHA256.hash(data: Data("canvas-scope\u{0}\(scope)".utf8))
+        return directory.appendingPathComponent("scope-" + digest.prefix(12).map { String(format: "%02x", $0) }.joined(), isDirectory: true)
+    }
+
     /// The file for one capture of one project in one pairing scope; the name never carries the Mac's words.
     func url(scope: String, project: String, key: String, kind: Kind) -> URL {
         let digest = SHA256.hash(data: Data("\(scope)\u{0}\(project)\u{0}\(key)\u{0}\(kind.rawValue)".utf8))
-        return directory.appendingPathComponent("img-" + digest.prefix(16).map { String(format: "%02x", $0) }.joined())
+        return folder(scope: scope).appendingPathComponent("img-" + digest.prefix(16).map { String(format: "%02x", $0) }.joined())
     }
 
     public func load(scope: String, project: String, key: String, kind: Kind) -> CanvasImageData? {
@@ -58,7 +65,7 @@ public final class CanvasImageCache: @unchecked Sendable {
         let written: Bool = lock.withLock {
             guard ticket == generation else { return false }
             do {
-                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                try FileManager.default.createDirectory(at: folder(scope: scope), withIntermediateDirectories: true)
                 var target = url(scope: scope, project: project, key: image.key, kind: kind)
                 #if os(iOS)
                 try image.data.write(to: target, options: [.atomic, .completeFileProtection])
@@ -80,7 +87,12 @@ public final class CanvasImageCache: @unchecked Sendable {
     /// Drops the least recently used files until the folder is under the limit.
     public func trim() {
         let keys: [URLResourceKey] = [.contentModificationDateKey, .fileSizeKey]
-        guard let files = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: keys) else { return }
+        guard let top = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: keys) else { return }
+        // One level of scope folders (and any file an older build left at the top).
+        let files = top.flatMap { item -> [URL] in
+            guard item.lastPathComponent.hasPrefix("scope-") else { return [item] }
+            return (try? FileManager.default.contentsOfDirectory(at: item, includingPropertiesForKeys: keys)) ?? []
+        }
         var entries = files.filter { $0.lastPathComponent.hasPrefix("img-") }.compactMap { file -> (URL, Date, Int)? in
             guard let values = try? file.resourceValues(forKeys: Set(keys)) else { return nil }
             return (file, values.contentModificationDate ?? .distantPast, values.fileSize ?? 0)
@@ -91,6 +103,15 @@ public final class CanvasImageCache: @unchecked Sendable {
         for (file, _, size) in entries where total > limitBytes {
             try? FileManager.default.removeItem(at: file)
             total -= size
+        }
+    }
+
+    /// Deletes one pairing scope's images and starts a new generation (reads begun before can't write back; another
+    /// scope's read in flight only misses its cache write).
+    public func delete(scope: String) {
+        lock.withLock {
+            generation &+= 1
+            try? FileManager.default.removeItem(at: folder(scope: scope))
         }
     }
 

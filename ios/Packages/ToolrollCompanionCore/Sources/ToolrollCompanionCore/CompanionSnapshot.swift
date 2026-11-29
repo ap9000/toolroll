@@ -109,6 +109,11 @@ public struct CompanionSnapshotStore: Sendable {
         return snapshot
     }
 
+    /// Removes one pairing's snapshot (the other Macs' stay).
+    public func delete(machineId: String, deviceId: String) {
+        try? FileManager.default.removeItem(at: url(machineId: machineId, deviceId: deviceId))
+    }
+
     /// Removes every snapshot (any pairing).
     public func deleteAll() {
         guard let names = try? FileManager.default.contentsOfDirectory(atPath: directory.path) else { return }

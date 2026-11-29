@@ -439,3 +439,27 @@ func unlockParamsEncoding() throws {
     let decoded = try JSONDecoder().decode(ApprovalsUnlockResponse.self, from: body)
     #expect(decoded.unlocked == true && decoded.minutes == 15 && decoded.windowMinutes == 60)
 }
+
+// MARK: - Several Macs
+
+@Test("An approval kept for a retry on Mac A is never re-sent to Mac B, even for a task with the same id there")
+@MainActor
+func approvalsNeverCrossMacs() async {
+    var n = 0
+    let ledgers = ApprovalKeyLedgers { ApprovalKeyLedger { n += 1; return "key-\(n)" } }
+    // Mac A's send times out: its challenge and assertion are kept for a retry under its key.
+    let macA = ScriptedApprovals(submits: [.failure(CompanionConnectionError.closed)])
+    #expect(await attempt(macA, ledgers.ledger(for: "aaaa")) is CompanionConnectionError)
+    #expect(ledgers.ledger(for: "aaaa").pendingKey(for: intent) == "key-1")
+
+    // The same intent (same task id) on Mac B starts from B's own challenge, under B's own key.
+    let macB = ScriptedApprovals(submits: [.success(())])
+    #expect(await attempt(macB, ledgers.ledger(for: "bbbb")) == nil)
+    #expect(macB.sent.map(\.method) == ["approval.challenge", "task.approve"])
+    #expect(macB.submittedChallenges == ["challenge-1"])
+    #expect(macB.sent.last?.key == "key-2")
+    // A's kept submission is untouched by B, and forgetting B (removed) leaves it for A's retry.
+    ledgers.remove("bbbb")
+    #expect(ledgers.ledger(for: "aaaa").pendingSubmission(for: intent)?.key == "key-1")
+    #expect(macA.submittedChallenges == ["challenge-1"])
+}

@@ -196,6 +196,9 @@ public actor CompanionRelayClient {
     private struct EmptyParams: Encodable, Sendable {}
 
     private let socketFactory: CompanionSocketFactory
+    /// The one Mac this client may ever connect to (nil: unpinned, used only for pairing). A pinned client refuses any
+    /// other Mac's record before opening a socket, and never pairs.
+    public nonisolated let pin: CompanionMacPin?
     private let healthProbe: CompanionHealthProbe
     private let discover: CompanionDirectDiscovery?
     private let sleep: CompanionSleep
@@ -242,19 +245,28 @@ public actor CompanionRelayClient {
     public private(set) var clockOffset: TimeInterval = 0
 
     public init(
+        pinnedTo pin: CompanionMacPin? = nil,
         timing: Timing = Timing(),
         healthProbe: @escaping CompanionHealthProbe = URLSessionHealthProbe.probe,
         discover: CompanionDirectDiscovery? = nil,
-        sleep: @escaping CompanionSleep = { try await Task.sleep(for: $0) },
+        sleep: @escaping CompanionSleep = CompanionRelayClient.defaultSleep,
         now: @escaping CompanionNow = { Date() },
         socketFactory: @escaping CompanionSocketFactory = { URLSessionCompanionSocket(request: $0) }
     ) {
+        self.pin = pin
         self.timing = timing
         self.healthProbe = healthProbe
         self.discover = discover
         self.sleep = sleep
         self.now = now
         self.socketFactory = socketFactory
+    }
+
+    /// `Task.sleep`, as a named function. Callers pass their own timer (the app passes `Task.sleep` explicitly): debug
+    /// test builds were seen aborting in the task allocator inside the probe race with the default one, depending on
+    /// what else was linked.
+    @Sendable public static func defaultSleep(_ duration: Duration) async throws {
+        try await Task.sleep(for: duration)
     }
 
     /// Called once per confirmed session when it ends on its own (not for `disconnect()`): lost, rekey or refused.
@@ -283,6 +295,7 @@ public actor CompanionRelayClient {
         onCodeReady: @Sendable (String) async -> Void,
         persist: @Sendable (CompanionPairingKeys) async throws -> Void
     ) async throws -> CompanionPairingCompletion {
+        guard pin == nil else { throw CompanionMacRoutingError.pinned }
         try qr.validate(now: now())
         guard let macStaticPub = CompanionRelayAuth.base64UrlDecode(qr.macStaticPub),
               let pairPsk = CompanionRelayAuth.base64UrlDecode(qr.pairPsk)
@@ -515,6 +528,8 @@ public actor CompanionRelayClient {
         phoneNoisePriv: Data,
         deviceRelayPriv: Data
     ) async throws -> CompanionConnectResult {
+        // Checked before anything else: another Mac's record never disturbs this client's session or opens a socket.
+        if let pin, pin != CompanionMacPin(record: record) { throw CompanionMacRoutingError.otherMac }
         teardown(CompanionConnectionError.closed)
         dialEpoch &+= 1
         let epoch = dialEpoch

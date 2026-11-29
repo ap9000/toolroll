@@ -130,6 +130,11 @@ public struct CompanionChatBookStore: Sendable {
         return book
     }
 
+    /// Removes one pairing's book: its drafts, sends and cached conversations (the other Macs' stay).
+    public func delete(machineId: String, deviceId: String) {
+        try? FileManager.default.removeItem(at: url(machineId: machineId, deviceId: deviceId))
+    }
+
     /// Removes every book (any pairing).
     public func deleteAll() {
         guard let names = try? FileManager.default.contentsOfDirectory(atPath: directory.path) else { return }
