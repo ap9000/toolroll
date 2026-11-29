@@ -51,6 +51,33 @@ them. A large file arrives in parts as you read.
 
 Notifications aren't built yet. Open the app to check what needs you.
 
+## On iPad
+
+The same app runs on iPad. In a full-screen window, a Stage Manager window or the wider side of Split View, Work and
+your Lead conversations sit in a sidebar, and the task, its changes or the conversation open beside them. In Slide
+Over or a narrow split it looks like the iPhone. Everything works as on the iPhone; only the layout differs.
+
+With a keyboard: **⌘N** new task, **⌘K** jump to a task, conversation or Mac, **⌘1**–**⌘4** Needs you, Running, Done,
+All, **⇧⌘L** the Lead, **⇧⌘M** All Macs, **⌘R** refresh, **⌘,** Settings, and **⌘↵** sends a message. Drag photos or
+files onto the conversation to attach them; they go through the same checks as **+**, and nothing is sent until you
+tap Send.
+
+## Several Macs
+
+You can pair the app with more than one Mac (up to 8): **Settings → Pair another Mac**, or the Mac's name at the top
+of Work. Each Mac keeps its own keys, saved work, drafts, attachments and passkey, and the app talks to one Mac at a
+time: whatever you approve, send or attach goes to the Mac on screen, never another. Switching Macs locks approvals on
+the Mac you left.
+
+- **Switch** from the Mac's name at the top of Work (or the iPad's sidebar).
+- **All Macs** shows how many things need you on each Mac and what they are. It only reads: tapping a task switches to
+  its Mac and opens it there.
+- **Remove** one Mac in Settings → Macs (**…**). Only that Mac's keys and saved work leave this iPhone; the others stay
+  paired.
+
+Pairing a Mac you already paired replaces that Mac's pairing. If you used the app before it could keep several Macs,
+your pairing carries over by itself.
+
 ## Widgets, the Live Activity, Siri and Control Center
 
 These show what the app last saw and open the app. None of them approves, sends or changes anything, and none of
@@ -69,7 +96,8 @@ app behind its unlock.
   Lock Screen button.
 
 **Show task titles** (Settings → Widgets and Live Activity) is off by default, so anyone holding your iPhone sees
-counts only, and your Mac's name shows as "Your Mac". Turned on, titles, project names and the Mac's name appear on
+counts only, and your Mac's name shows as "Your Mac" ("2 Macs" with two; their counts add up, and a tap opens the
+task on its own Mac). Turned on, titles, project names and the Mac's name appear on
 these surfaces (hidden on the Lock Screen while the iPhone is locked, and Siri says counts only until you unlock);
 anything that looks like a password or key is hidden whole, the same rule your Mac uses for messages. Removing the
 phone clears all of it; if the iPhone can't update or remove that copy, widgets and Siri show nothing and Settings
