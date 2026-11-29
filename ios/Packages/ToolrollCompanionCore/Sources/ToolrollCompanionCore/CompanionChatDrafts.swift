@@ -138,3 +138,60 @@ public struct CompanionChatBookStore: Sendable {
         }
     }
 }
+
+// MARK: - Access refusals (review round 2)
+
+/// What an authorization refusal from the Mac takes away. A refused thread's words must not stay on screen or on disk:
+/// not after a delayed read that started before the refusal, and not on the next offline launch.
+public enum ChatAccessRefusal: Equatable, Sendable {
+    /// The account is a viewer now: every conversation goes.
+    case notApprover
+    /// This conversation is gone for this account (`not_found` from a read, or a watch the Mac ended with `not_found`
+    /// or `denied` because access changed).
+    case thread
+
+    /// The refusal a read or watch error code means, or nil for anything that isn't one (offline, a timeout…).
+    public static func of(code: String) -> ChatAccessRefusal? {
+        switch code {
+        case ChatErrorCode.notApprover: return .notApprover
+        case ChatErrorCode.notFound, ChatErrorCode.denied: return .thread
+        default: return nil
+        }
+    }
+}
+
+extension ChatErrorCode {
+    /// A watch the Mac ended because the account lost sight of it (it sends `not_found` today; `denied` is accepted too).
+    public static let denied = "denied"
+}
+
+extension CompanionChatBook {
+    /// Removes what a refusal takes away: the cached conversations (all of them, or the thread's under each key it was
+    /// known by), those threads in the recent list, and any send still retrying there — it stops and says why. Drafts stay:
+    /// they are the person's own words and never leave the phone without a tap.
+    public mutating func forget(_ refusal: ChatAccessRefusal, threadKeys: Set<String>) {
+        let reason = refusal == .notApprover
+            ? "The lead talks with approvers. Ask an approver to change your role."
+            : "This conversation isn't available to you any more."
+        let gone: (String) -> Bool = { refusal == .notApprover || threadKeys.contains($0) }
+        chats = chats.filter { !gone($0.key) }
+        recents.removeAll { gone($0.thread.key) }
+        for index in outbox.indices where gone(outbox[index].threadKey) && outbox[index].state == .sending {
+            outbox[index].state = .notSent(reason: reason)
+        }
+    }
+}
+
+/// Which reads may still land: every read takes a ticket; a refusal (or a thread switch) invalidates every ticket
+/// taken before it, so a read that was already in flight can't put refused content back.
+public struct ChatReadGate: Equatable, Sendable {
+    public private(set) var generation = 0
+
+    public init() {}
+
+    public func ticket() -> Int { generation }
+
+    public mutating func invalidate() { generation += 1 }
+
+    public func admits(_ ticket: Int) -> Bool { ticket == generation }
+}

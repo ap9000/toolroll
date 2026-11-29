@@ -64,8 +64,8 @@ final class LeadChatModel {
     @ObservationIgnored private var inFlight: Set<String> = []
     @ObservationIgnored private var visible = false
     @ObservationIgnored private var tokenTurn: Int?
-    /// Bumped whenever the shown thread changes: anything started for an older one is discarded.
-    @ObservationIgnored private var generation = 0
+    /// Invalidated whenever the shown thread changes or the Mac refuses access: anything started before is discarded.
+    @ObservationIgnored private var readGate = ChatReadGate()
 
     func attach(_ app: CompanionAppState) {
         self.app = app
@@ -143,7 +143,7 @@ final class LeadChatModel {
         let resolvedTitle = title ?? (target == .lead ? "Lead" : book.recents.first { $0.thread == target }?.title ?? target.taskId ?? "Task")
         if target != .lead { book.noteOpened(target, title: resolvedTitle, at: Date()); scheduleSave() }
         guard target != thread || chat == nil else { return }
-        generation += 1
+        readGate.invalidate()
         thread = target
         threadTitle = resolvedTitle
         stream.switchThread(to: target.key)
@@ -200,7 +200,7 @@ final class LeadChatModel {
         saveTask?.cancel()
         saveTask = nil
         store.deleteAll()
-        generation += 1
+        readGate.invalidate()
         bookIdentity = nil
         book = CompanionChatBook(machineId: "", deviceId: "")
         chat = nil
@@ -220,7 +220,7 @@ final class LeadChatModel {
 
     private func restart() {
         stopWatch()
-        let gen = generation
+        let gen = readGate.ticket()
         watchTask = Task { [weak self] in
             guard let self else { return }
             await self.refresh(gen: gen)
@@ -235,7 +235,7 @@ final class LeadChatModel {
 
     /// Reads the shown thread again.
     func refresh() async {
-        await refresh(gen: generation)
+        await refresh(gen: readGate.ticket())
     }
 
     private func refresh(gen: Int) async {
@@ -249,10 +249,10 @@ final class LeadChatModel {
         let target = thread
         do {
             let read = try await app.chatFetch { try await $0.chatRead(thread: target) }
-            guard gen == generation else { return }
+            guard readGate.admits(gen) else { return }
             apply(read)
         } catch {
-            guard gen == generation, !Task.isCancelled else { return }
+            guard readGate.admits(gen), !Task.isCancelled else { return }
             readFailed(error)
         }
     }
@@ -285,19 +285,13 @@ final class LeadChatModel {
 
     private func readFailed(_ error: Error) {
         if let rpc = error as? CompanionRPCError {
-            switch rpc.code {
-            case ChatErrorCode.notApprover:
-                phase = .notApprover
-                chat = nil
+            if let refusal = ChatAccessRefusal.of(code: rpc.code) {
+                refuse(refusal)
                 return
-            case ChatErrorCode.notFound:
-                phase = .failed("This task isn't on your Mac any more, or you can't see it.")
-                return
-            case "route_not_allowed":
+            }
+            if rpc.code == "route_not_allowed" {
                 phase = .unsupported
                 return
-            default:
-                break
             }
         }
         if chat != nil {
@@ -306,6 +300,26 @@ final class LeadChatModel {
         } else {
             phase = .failed(loadFailureMessage(error))
         }
+    }
+
+    /// The Mac refused access (review round 2): every read and watch started before this is void, watching and retries
+    /// stop, and the refused conversation leaves the screen, memory and disk — a delayed read can't put it back, and an
+    /// offline launch won't show it.
+    private func refuse(_ refusal: ChatAccessRefusal) {
+        readGate.invalidate()
+        stopWatch()
+        retryTask?.cancel()
+        retryTask = nil
+        book.forget(refusal, threadKeys: threadKeys)
+        chat = nil
+        live = nil
+        stream.clearLive()
+        tokenTurn = nil
+        stale = false
+        savedAt = nil
+        phase = refusal == .notApprover ? .notApprover : .failed("This conversation isn't available to you any more.")
+        errorCount += 1
+        flushSave()
     }
 
     private func showCached() {
@@ -323,7 +337,7 @@ final class LeadChatModel {
 
     private func watchLoop(gen: Int) async {
         var polling = false
-        while !Task.isCancelled, gen == generation, visible {
+        while !Task.isCancelled, readGate.admits(gen), visible {
             guard let app else { return }
             guard app.canRunActions, phase == .loaded else {
                 try? await Task.sleep(for: .seconds(3))
@@ -331,7 +345,7 @@ final class LeadChatModel {
             }
             if polling {
                 try? await Task.sleep(for: .seconds(4))
-                guard !Task.isCancelled, gen == generation else { return }
+                guard !Task.isCancelled, readGate.admits(gen) else { return }
                 await refresh(gen: gen)
                 continue
             }
@@ -340,22 +354,26 @@ final class LeadChatModel {
                 let records = try await app.chatFetch { try await $0.watchChat(thread: target) }
                 stream.newStream()
                 for try await record in records {
-                    guard !Task.isCancelled, gen == generation else { return }
+                    guard !Task.isCancelled, readGate.admits(gen) else { return }
                     handle(record, gen: gen)
                 }
             } catch let error as CompanionRPCError where error.code == CompanionRPCError.tooManyStreams {
                 // Both live views are open (a run is being watched too): read now and then instead.
                 polling = true
                 continue
-            } catch let error as CompanionRPCError where error.code == "denied" || error.code == ChatErrorCode.standingRevoked {
+            } catch let error as CompanionRPCError where ChatAccessRefusal.of(code: error.code) != nil {
+                // The Mac ended or refused the watch because this account lost sight of the thread.
+                if readGate.admits(gen) { refuse(ChatAccessRefusal.of(code: error.code)!) }
+                return
+            } catch let error as CompanionRPCError where error.code == ChatErrorCode.standingRevoked {
                 stale = true
                 return
             } catch {
-                if Task.isCancelled || gen != generation { return }
+                if Task.isCancelled || !readGate.admits(gen) { return }
             }
             // The stream ended (the Mac restarted it, the socket dropped): read again, then watch again.
             try? await Task.sleep(for: .seconds(2))
-            guard !Task.isCancelled, gen == generation else { return }
+            guard !Task.isCancelled, readGate.admits(gen) else { return }
             await refresh(gen: gen)
         }
     }
@@ -503,7 +521,7 @@ final class LeadChatModel {
         bookIdentity = identity
         if switching {
             // Another pairing (or the demo) took over: nothing of the old one stays on screen.
-            generation += 1
+            readGate.invalidate()
             chat = nil
             live = nil
             phase = .idle

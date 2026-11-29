@@ -265,3 +265,52 @@ func splitsReplyMarkdown() {
         .code(language: nil, text: "half"),
     ])
 }
+
+// MARK: Access refusals (review round 2)
+
+@Test("Refusal codes: a viewer is every conversation, a read's not_found and a watch's not_found or denied are the thread")
+func refusalCodes() {
+    #expect(ChatAccessRefusal.of(code: "not_approver") == .notApprover)
+    #expect(ChatAccessRefusal.of(code: "not_found") == .thread)
+    #expect(ChatAccessRefusal.of(code: "denied") == .thread)
+    for code in ["deadline_exceeded", "standing_revoked", "rate_limited", "handler_error"] { #expect(ChatAccessRefusal.of(code: code) == nil) }
+}
+
+@Test("A read already in flight when the Mac refuses can't land: its ticket is void after the refusal")
+func refusalVoidsReadsInFlight() {
+    var gate = ChatReadGate()
+    let inFlight = gate.ticket()
+    #expect(gate.admits(inFlight))
+    gate.invalidate() // the refusal
+    #expect(!gate.admits(inFlight)) // the delayed successful read is dropped, never applied
+    #expect(gate.admits(gate.ticket()))
+}
+
+@Test("A refused thread leaves memory and disk: an offline reopen shows nothing of it; drafts stay, retries stop")
+func refusalForgetsThread() throws {
+    let store = temporaryStore()
+    defer { try? FileManager.default.removeItem(at: store.directory) }
+    var book = CompanionChatBook(machineId: "m", deviceId: "d")
+    let at = Date(timeIntervalSince1970: 7)
+    book.cache(PhoneChat(key: "task:root", thread: PhoneChatThreadInfo(kind: "task", task: "root")), for: "task:child", at: at)
+    book.cache(PhoneChat(key: "task:root", thread: PhoneChatThreadInfo(kind: "task", task: "root")), for: "task:root", at: at)
+    book.cache(PhoneChat(key: "lead", thread: PhoneChatThreadInfo(kind: "lead")), for: "lead", at: at)
+    book.noteOpened(.task("child"), title: "A task", at: at)
+    book.setDraft("my own words", for: "task:child")
+    book.outbox.append(ChatOutboxEntry(key: "K", threadKey: "task:root", text: "hi", createdAt: at))
+    try store.save(book)
+
+    book.forget(.thread, threadKeys: ["task:child", "task:root"])
+    try store.save(book)
+    let reopened = store.load(machineId: "m", deviceId: "d")
+    #expect(reopened.chats["task:child"] == nil)
+    #expect(reopened.chats["task:root"] == nil)
+    #expect(reopened.chats["lead"] != nil)
+    #expect(reopened.recents.isEmpty)
+    #expect(reopened.drafts["task:child"] == "my own words")
+    guard case .notSent = reopened.outbox.first?.state else { Issue.record("a send to a refused thread must stop retrying"); return }
+
+    var viewer = reopened
+    viewer.forget(.notApprover, threadKeys: [])
+    #expect(viewer.chats.isEmpty)
+}
