@@ -1,11 +1,13 @@
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { acquireIfReady, finalize } from "./claim.js";
 import {
+  builderReadyFor,
   diagnoseTaskDispatch,
   diagnosisIsDispatchable,
   taskReadinessBlocker,
   withDispatchDiagnoses,
   retryWhenWords,
+  watchStalledProjects,
 } from "./dispatch.js";
 import { register } from "./runner.js";
 import { addApprover, approve } from "./scope.js";
@@ -198,6 +200,49 @@ describe("Never Stuck dispatch diagnosis", () => {
     const complete = diagnoseTaskDispatch(store, "t-review-won", T0);
     expect(complete).toMatchObject({ condition: "terminal", code: "complete", summary: "Ready", action: "open-result", review: { state: "succeeded", attempt: 2, retriesUsed: 1, retriesRemaining: 0 } });
     expect(complete?.detail).toContain("succeeded on attempt 2 of 3");
+  });
+
+  test("a builder that checks in while its loop for the project stopped is never 'ready' (self-healing)", () => {
+    file(store, "t-stalled");
+    enroll(store);
+    const at = (ms: number) => new Date(T0.getTime() + ms);
+    // A cron builder never watched the project: free as before.
+    expect(diagnoseTaskDispatch(store, "t-stalled", T0)).toMatchObject({ code: "ready" });
+    store.acquireWatchLease("worker", REPO, "inc-a", 60_000, T0);
+    expect(diagnoseTaskDispatch(store, "t-stalled", at(10_000))).toMatchObject({ code: "ready" });
+    expect(builderReadyFor(store, REPO, at(10_000))).toBe(true);
+    // Its lease lapsed while the builder still checks in (its other projects' loops keep it fresh): not free here.
+    store.touchRunner("worker", at(61_000));
+    expect(diagnoseTaskDispatch(store, "t-stalled", at(61_000))).toMatchObject({
+      code: "watch-stalled", condition: "waiting", summary: "Builder restarting", detail: "This project's builder stopped; Toolroll is restarting it.",
+    });
+    expect(diagnosisIsDispatchable(diagnoseTaskDispatch(store, "t-stalled", at(61_000)))).toBe(false);
+    expect(builderReadyFor(store, REPO, at(61_000))).toBe(false);
+    // The Tasks list reads the same: a wait on Toolroll, never a person's need.
+    const row = workIndexTask(store, "t-stalled", at(61_000), { principal: "operator", repos: null, includeUnplaced: true });
+    expect(row?.status.detail).toBe("Waiting: this project's builder stopped, and Toolroll is restarting it.");
+    expect(row?.ask).toBeNull();
+    expect(row?.status.views).not.toContain("needs-you");
+    // The loop is back (a takeover or a late renewal): ready again.
+    store.acquireWatchLease("worker", REPO, "inc-b", 60_000, at(62_000));
+    expect(diagnoseTaskDispatch(store, "t-stalled", at(63_000))).toMatchObject({ code: "ready" });
+    expect(workIndexTask(store, "t-stalled", at(63_000), { principal: "operator", repos: null, includeUnplaced: true })?.status.detail).not.toMatch(/restarting/);
+  });
+
+  test("the queue against the builders' live watch leases: a stalled project is listed with its ready tasks, nothing else (doctor)", () => {
+    file(store, "t-a");
+    file(store, "t-b");
+    enroll(store);
+    const at = (ms: number) => new Date(T0.getTime() + ms);
+    // A builder that never watched (cron): nothing stalled.
+    expect(watchStalledProjects(store, T0)).toEqual([]);
+    store.acquireWatchLease("worker", REPO, "inc-a", 60_000, T0);
+    expect(watchStalledProjects(store, at(10_000))).toEqual([]);
+    // Lapsed while the builder still checks in: both queued tasks wait on it.
+    store.touchRunner("worker", at(61_000));
+    expect(watchStalledProjects(store, at(61_000))).toEqual([{ repo: REPO, ready: 2 }]);
+    // The builder itself stopped checking in: that is "disconnected", not a stalled loop.
+    expect(watchStalledProjects(store, at(61_000 + 120_000))).toEqual([]);
   });
 
   test("a cancelled dependency is a repair, never a calm wait or a claim", () => {

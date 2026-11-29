@@ -48,7 +48,10 @@ import { noteReleaseReady, noteReleaseStopped, recordReleaseCi } from "./release
 import { recordVerifiedRelease } from "./release-card.js";
 export { failedBeforeTests, type JobRecord } from "./github-jobs.js";
 import { extractCommit } from "./commit-extract.js";
-import { teardownGit, refusal as gitRefusal } from "./teardown-git.js";
+import { checkoutBusy, teardownGit, refusal as gitRefusal } from "./teardown-git.js";
+import { CheckoutBusy } from "./git-views.js";
+import { NotYetPublished } from "./release-stops.js";
+import { supersedeReleaseTask } from "./release-supersede.js";
 import { RELEASE_REMOTE, releaseConfigProblem, releaseGitArgs, releaseGitEnv, releaseRemote, releaseTools, type ReleaseRepo, type ReleaseTools } from "./release-git.js";
 import { ciEnv, exec, githubReads, type Exec } from "./github-read.js";
 export { exec, githubReads, type Exec } from "./github-read.js";
@@ -306,6 +309,9 @@ export function releaseAdapters(options: AdapterOptions): ReleaseAdapters {
           return { ...result, timedOut: result.code === 124, notFound: result.code === 127 };
         }, { repo: repo.checkout }, Math.max(0, left()), tools.git);
         const result = await viewed(repo.checkout, full.slice(2));
+        // Toolroll's own git on this checkout still holds its lock (a check's build, say): not a config refusal, so never
+        // "remove it from the Git config". The release reads it as still waiting (release.ts waitFor).
+        if (checkoutBusy(result)) throw new CheckoutBusy();
         const why = gitRefusal(result);
         if (why !== null) throw stop(why);
         return result;
@@ -583,6 +589,7 @@ export function releaseAdapters(options: AdapterOptions): ReleaseAdapters {
       async mainHead(repo) { return readMainHead(reads, ciGh, repo); },
       async contains(repo, sha, ancestor) { return readContains(reads, ciGh, repo, sha, ancestor); },
       async updateBranch(repo, pr, expectedHead) { return updatePullRequestBranch(reads, ciGh, repo, pr, expectedHead); },
+      async rerun(repo, id) { return rerunWorkflowRun(run, ciGh, repo, id); },
       async upToDateRequired(repo) { return readMainProtection(reads, ciGh, repo); },
       async merge(repo, pr, head, message) {
         // The squash commit's message lists every commit that landed after the approval (release-once.md). Never asked
@@ -602,7 +609,9 @@ export function releaseAdapters(options: AdapterOptions): ReleaseAdapters {
       },
       async tag(repo, tag) { return readTag(repo, tag); },
       async createTag(repo, tag, sha) {
-        await writeWithRecheck(`creating ${tag}`, net, {
+        // Asked once (Codex final review, finding 1): a lost answer is read back from GitHub, never pushed again here; the
+        // release decides on GitHub's record (release.ts writeTruth) and stops as write-unknown when it doesn't prove it.
+        await writeWithRecheck(`creating ${tag}`, { ...net, maxAttempts: 1 }, {
           write: remaining => ghWrite(remaining, "api", "-X", "POST", `repos/${repo}/git/refs`, "-f", `ref=refs/tags/${tag}`, "-f", `sha=${sha}`),
           accept: () => undefined,
           refuse: result => { throw failed(result, `creating ${tag}`); },
@@ -669,6 +678,8 @@ export function releaseAdapters(options: AdapterOptions): ReleaseAdapters {
       async propose(version) {
         const tarball = `https://registry.npmjs.org/toolroll/-/toolroll-${version}.tgz`;
         const response = await get(tarball, { signal: AbortSignal.timeout(60_000) });
+        // npm lists the version before its CDN serves the tarball: nothing is written yet, and the change waits for it.
+        if (response.status === 404) throw new NotYetPublished(`npm doesn't serve ${tarball} yet`);
         if (!response.ok) throw new Error(`downloading ${tarball} answered ${response.status}`);
         const sha256 = createHash("sha256").update(Buffer.from(await response.arrayBuffer())).digest("hex");
         const base = await defaultBranch();
@@ -954,9 +965,10 @@ export function storeReleaseAdapter(open: () => Store, done: (store: Store) => v
     async start(operation, epoch) { return withStore(store => runReleaseOperation(store, operation, epoch, now())); },
     async finish(operation, outcome, facts, epoch) { return withStore(store => finishReleaseOperation(store, operation, outcome, facts, now(), epoch)); },
     async needsApproval(authority, reason, epoch) { return withStore(store => requireFreshReleaseApproval(store, authority, reason, epoch, now())); },
+    async supersede(input) { return withStore(store => supersedeReleaseTask(store, input, now())); },
     async operations(authority) {
       return withStore(store => releaseOperations(store, authority).map(op => ({ id: op.id, kind: op.kind, state: op.state, candidate: op.candidate, externalRef: op.externalRef, reservedAt: op.reservedAt,
-        direct: op.direct, issuerGone: releaseIssuerGone(op), stage: op.stage })));
+        direct: op.direct, issuerGone: releaseIssuerGone(op), issuedHere: op.issuer !== null && op.issuer.pid === process.pid && !releaseIssuerGone(op), stage: op.stage })));
     },
   };
 }
@@ -1059,7 +1071,7 @@ export async function readCheckRuns(run: Exec, gh: string, repo: string, sha: st
   // Which workflow each check suite is a run of (GitHub's workflow-run API): a newer run of a workflow supersedes its
   // older runs on this commit (release.ts prChecksVerdict).
   const flows = await must(run(gh, ["api", "--hostname", "github.com", "--paginate", `repos/${repo}/actions/runs?head_sha=${sha}&per_page=100`,
-    "--jq", ".workflow_runs[] | {suite: .check_suite_id, workflow: .workflow_id, path: .path, head: .head_sha, event: .event, branch: .head_branch, bases: [(.pull_requests // [])[] | .base.ref], prs: [(.pull_requests // [])[] | {number, repo: .base.repo.url}]}"], { cwd: "/", env: ciEnv() }), "gh api actions/runs");
+    "--jq", ".workflow_runs[] | {run: .id, suite: .check_suite_id, workflow: .workflow_id, path: .path, head: .head_sha, event: .event, branch: .head_branch, repo: .repository.full_name, headRepo: .head_repository.full_name, bases: [(.pull_requests // [])[] | .base.ref], prs: [(.pull_requests // [])[] | {number, repo: .base.repo.url}]}"], { cwd: "/", env: ciEnv() }), "gh api actions/runs");
   // A pull request's base can be edited after its runs: a run counts only if no pull request it belongs to ever had its
   // base changed, so a run made against another base can't later read as a run into main. Both GitHub's timeline and its
   // issue events are read (GitHub documents `base_ref_changed` for the events, not the timeline), and an automatic
@@ -1079,7 +1091,36 @@ export async function readCheckRuns(run: Exec, gh: string, repo: string, sha: st
     retargeted.set(pr, changed);
     return changed;
   };
+  /**
+   * GitHub empties a run's pull_requests once its pull request merged (scripts/release-proof.mjs onlyPullFrom): such a
+   * run is bound only when its branch, in this repository, has had exactly one pull request ever, from this repository,
+   * and that pull request is merged into main, never retargeted, with its head at exactly the commit the run tested
+   * (GitHub's own record of the pull request, not the branch name alone: a branch reused or moved since binds nothing).
+   * Several, a fork's, another base, closed without merging, another head, a retarget or a read that fails: not bound.
+   */
+  const onlyPull = new Map<string, boolean>();
+  const onlyPullFrom = async (branch: string): Promise<boolean> => {
+    const known = onlyPull.get(branch);
+    if (known !== undefined) return known;
+    let bound = false;
+    try {
+      if (/^[A-Za-z0-9._/-]+$/.test(branch) && !branch.includes("..")) {
+        const owner = repo.split("/")[0]!;
+        const listed = await run(gh, ["api", "--hostname", "github.com", "--paginate", `repos/${repo}/pulls?state=all&head=${encodeURIComponent(`${owner}:${branch}`)}&per_page=100`,
+          "--jq", ".[] | {number, state, merged: (.merged_at != null), base: .base.ref, baseRepo: .base.repo.full_name, head: .head.ref, headRepo: .head.repo.full_name, headSha: .head.sha}"], { cwd: "/", env: ciEnv() });
+        const pulls = listed.code !== 0 ? null : listed.stdout.split("\n").filter(Boolean).map(line => object(JSON.parse(line)));
+        const only = pulls !== null && pulls.length === 1 ? pulls[0]! : null;
+        bound = only !== null && Number.isSafeInteger(only["number"]) && only["state"] === "closed" && only["merged"] === true
+          && only["base"] === "main" && only["baseRepo"] === repo && only["head"] === branch && only["headRepo"] === repo && only["headSha"] === sha
+          && !await everRetargeted(Number(only["number"]));
+      }
+    } catch { bound = false; }
+    onlyPull.set(branch, bound);
+    return bound;
+  };
   const workflowOf = new Map<number, number>();
+  // Each suite's workflow run (its id: what a rerun names; GitHub keeps a run's re-runs in its one suite).
+  const runOf = new Map<number, number>();
   // Each suite's workflow file: a required check counts only from the workflow that defines it (release.ts).
   const pathOf = new Map<number, string>();
   for (const line of flows.split("\n").filter(Boolean)) {
@@ -1088,6 +1129,7 @@ export async function readCheckRuns(run: Exec, gh: string, repo: string, sha: st
     const known = workflowOf.get(Number(one["suite"]));
     if (known !== undefined && (known !== Number(one["workflow"]) || pathOf.get(Number(one["suite"])) !== one["path"])) throw new Error("GitHub named two workflows for one check suite");
     workflowOf.set(Number(one["suite"]), Number(one["workflow"]));
+    if (Number.isSafeInteger(one["run"]) && Number(one["run"]) > 0) runOf.set(Number(one["suite"]), Number(one["run"]));
     // Only a run on a pull request into main, or a push to main, binds its workflow file: a pull request into another
     // branch reads that branch's workflow and join verifier, which the candidate may control (security scan of the
     // join). Any other run keeps no path, so no required check counts from it.
@@ -1096,14 +1138,19 @@ export async function readCheckRuns(run: Exec, gh: string, repo: string, sha: st
     const prs = (Array.isArray(one["prs"]) ? one["prs"] : []).map(pr => (pr !== null && typeof pr === "object" ? pr as Record<string, unknown> : {}));
     const ours = prs.length > 0 && prs.every(pr => Number.isSafeInteger(pr["number"]) && pr["repo"] === `https://api.github.com/repos/${repo}`);
     const untouched = one["event"] !== "pull_request" || (ours && !(await Promise.all(prs.map(pr => everRetargeted(Number(pr["number"]))))).some(Boolean));
-    if ((options.tag === undefined ? mainTriggered(one) : tagTriggered(one, options.tag)) && untouched) pathOf.set(Number(one["suite"]), String(one["path"]));
+    // A pull request run whose binding GitHub emptied after the merge: bound only by its branch's one pull request.
+    const emptied = options.tag === undefined && one["event"] === "pull_request" && prs.length === 0 && one["repo"] === repo && one["headRepo"] === repo
+      && typeof one["branch"] === "string" && await onlyPullFrom(one["branch"]);
+    if (((options.tag === undefined ? mainTriggered(one) : tagTriggered(one, options.tag)) && untouched) || emptied) pathOf.set(Number(one["suite"]), String(one["path"]));
   }
   const runs = out.split("\n").filter(Boolean).map(line => {
     const one = object(JSON.parse(line));
     if (!Number.isSafeInteger(one["id"]) || typeof one["name"] !== "string" || typeof one["status"] !== "string") throw new Error("GitHub answered a check run this can't read");
     const suite = Number.isSafeInteger(one["suite"]) ? Number(one["suite"]) : null;
     return { id: Number(one["id"]), name: one["name"], status: one["status"], conclusion: textOr(one["conclusion"]), app: textOr(one["app"]),
-      suite, head: textOr(one["head"]), workflow: suite === null ? null : workflowOf.get(suite) ?? null, workflowPath: suite === null ? null : pathOf.get(suite) ?? null } satisfies CheckRun;
+      suite, head: textOr(one["head"]), workflow: suite === null ? null : workflowOf.get(suite) ?? null, workflowPath: suite === null ? null : pathOf.get(suite) ?? null,
+      // Its workflow run, when GitHub named it: what a whole-workflow rerun names (release.ts ciRed).
+      ...(suite !== null && runOf.has(suite) ? { workflowRun: runOf.get(suite)! } : {}) } satisfies CheckRun;
   });
   if (new Set(runs.map(one => one.id)).size !== runs.length) throw new Error("GitHub answered the same check run twice");
   // Each unsuccessful GitHub Actions attempt: whether GitHub's own job record (a check run's id is its job's) shows it
@@ -1480,4 +1527,15 @@ export async function readMainVersion(run: Exec, gh: string, repo: string): Prom
     const version = object(JSON.parse(Buffer.from(out.stdout.replace(/\\n|\s/g, ""), "base64").toString("utf8")))["version"];
     return typeof version === "string" && /^\d+\.\d+\.\d+$/.test(version) ? version : null;
   } catch { return null; }
+}
+
+/**
+ * Run one whole workflow run again (GitHub's `rerun`): every job, so the passing required jobs are in the new attempt
+ * too (`rerun-failed-jobs` leaves them out, and the release then waits on checks that never come). A write: asked once,
+ * never retried here.
+ */
+export async function rerunWorkflowRun(run: Exec, gh: string, repo: string, id: number): Promise<{ ok: true } | { ok: false; why: string }> {
+  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo) || !Number.isSafeInteger(id) || id < 1) return { ok: false, why: "not a workflow run GitHub can be asked to run again" };
+  const ran = await run(gh, ["api", "--hostname", "github.com", "--method", "POST", `repos/${repo}/actions/runs/${id}/rerun`], { cwd: "/", env: ciEnv() });
+  return ran.code === 0 ? { ok: true } : { ok: false, why: (ran.stderr.trim().split("\n")[0] ?? "").slice(0, 200) || `gh exited ${ran.code}` };
 }

@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { openStore, type Store } from "./store.js";
 import { createDecisionServer } from "./serve.js";
 import { mintApiToken } from "./api-tokens.js";
-import { ReadExecutor, ReadExecutorError, attachReadExecutor, readExecutorOf } from "./read-executor.js";
+import { ReadExecutor, ReadExecutorError, attachReadExecutor, proveReadOnly, readExecutorOf } from "./read-executor.js";
 import { workCountsByProject, workIndexPage, WorkIndexCursorError } from "./work-index.js";
 import { projectSummaryOf } from "./console-chrome.js";
 import { addApprover } from "./scope.js";
@@ -164,11 +164,12 @@ test.each(["session ended", "account revoked", "project access removed", "consol
   let release!: () => void;
   try {
     const reads = readExecutorOf(store)!;
-    const read = reads.projectSummary.bind(reads);
+    // The page visit's chrome is one snapshot read on the worker (work-snapshots.ts): hold it there.
+    const read = reads.snapshot.bind(reads);
     let entered!: () => void;
     const held = new Promise<void>(resolve => { entered = resolve; });
     const resume = new Promise<void>(resolve => { release = resolve; });
-    reads.projectSummary = async (...args) => { const value = await read(...args); entered(); await resume; return value; };
+    reads.snapshot = async (...args) => { const value = await read(...args); entered(); await resume; return value; };
     const response = serverRequest(server, "/t/read-task-1?format=workspace", { cookie: `${SESSION_COOKIE}=${sessionId}` });
     await Promise.race([held, response.then(result => { throw new Error(`answered before prefetch: ${result.status} ${result.body}`); })]);
     if (change === "session ended") store.dropWebSession(PersistentSessions.hash(sessionId));
@@ -194,17 +195,15 @@ test("chrome completed before another worker job is revalidated at render after 
   let release!: () => void;
   try {
     const reads = readExecutorOf(store)!;
-    const count = reads.workCounts.bind(reads), summary = reads.projectSummary.bind(reads);
-    let countEntered!: () => void, summaryReturned!: () => void;
-    const waiting = new Promise<void>(resolve => { countEntered = resolve; });
-    const summaryReady = new Promise<void>(resolve => { summaryReturned = resolve; });
+    // The visit's chrome is one snapshot read on a worker (work-snapshots.ts): the first one read is held until the
+    // approval states below changed; any newer one reads at once.
+    const snapshot = reads.snapshot.bind(reads);
+    let entered!: () => void, first = true;
+    const waiting = new Promise<void>(resolve => { entered = resolve; });
     const resume = new Promise<void>(resolve => { release = resolve; });
-    reads.workCounts = async (...args) => { const value = await count(...args); countEntered(); await resume; return value; };
-    reads.projectSummary = async (...args) => { const value = await summary(...args); summaryReturned(); return value; };
+    reads.snapshot = async (...args) => { const value = await snapshot(...args); if (first) { first = false; entered(); await resume; } return value; };
     const response = serverRequest(server, `/?project=${encodeURIComponent(project)}&view=board&format=workspace`, { cookie: `${SESSION_COOKIE}=${sessionId}` });
-    await Promise.race([Promise.all([waiting, summaryReady]), response.then(result => { throw new Error(`answered before prefetch: ${result.status}`); })]);
-    // Let the resolved summary finish filling while counts remain outstanding; this is an event boundary, not a delay.
-    await new Promise<void>(resolve => setImmediate(resolve));
+    await Promise.race([waiting, response.then(result => { throw new Error(`answered before prefetch: ${result.status}`); })]);
     // Cancel the tasks whose unapproved plans contribute Needs you. The next page must not retain their old asks.
     for (let i = 10; i < 60; i++) expect(store.cancelTask(`read-task-${i}`, now).ok).toBe(true);
     release();
@@ -250,4 +249,73 @@ test("read cache isolates different project scopes, clones results, and invalida
     const b2 = await reads.workIndexPage(now, scopeB, { limit: 100 });
     expect(b2.items[0]!.title).toBe("Fresh after commit");
   } finally { await reads.close(); }
+});
+
+test("a worker connection must refuse writes: a read-only one passes, a writable one is refused (and nothing is written)", async () => {
+  const { openStoreReadOnly } = await import("./store.js");
+  const readOnly = openStoreReadOnly(file)!;
+  try { expect(() => proveReadOnly(readOnly.handle)).not.toThrow(); } finally { readOnly.close(); }
+  expect(() => proveReadOnly(store.handle)).toThrow(/not proved read-only/);
+  // A writable database the probe can't even address (no service_cursor) is refused too: only SQLITE_READONLY proves it.
+  const { DatabaseSync } = await import("node:sqlite");
+  const bare = new DatabaseSync(join(dir, "bare.db"));
+  try { expect(() => proveReadOnly(bare as unknown as Parameters<typeof proveReadOnly>[0])).toThrow(/not proved read-only/); } finally { bare.close(); }
+});
+
+/** A browser session for alex on `project`, and a server with one read worker on this store, its clock `clock`. */
+function snapshotServer(clock: () => Date) {
+  const added = addApprover(store, "alex", now);
+  if (!added.ok) throw new Error("account fixture");
+  const sessionId = "a".repeat(64), at = Date.now();
+  store.saveWebSession({ idHash: PersistentSessions.hash(sessionId), account: "alex", csrf: "b".repeat(64), role: "approver",
+    generation: store.approverGeneration("alex")!, createdAt: at, lastSeen: at, project, projectRevision: 0, ssoAt: null, agent: null, address: null, authority: "full", localGeneration: null, keyEpoch: null, keyHash: null });
+  const server = createDecisionServer({ store, evidenceRoot: join(dir, "evidence"), repos: [project], allowedHosts: ["127.0.0.1:4180"], readWorkers: 1, clock });
+  return { server, cookie: `${SESSION_COOKIE}=${sessionId}` };
+}
+
+test("a chat validator issued over a snapshot one revision behind is never a 304 at the newer revision", async () => {
+  const { server, cookie } = snapshotServer(() => new Date());
+  let release!: () => void;
+  try {
+    const reads = readExecutorOf(store)!, read = reads.snapshot.bind(reads);
+    let hold = false;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    reads.snapshot = async job => { if (hold) await held; return await read(job); };
+    // Teach /chat its pages and keep a snapshot at this revision; every later worker read then waits.
+    // (Its pages settle over the first visits: what one visit reads through the chrome cache, the next learns.)
+    for (let i = 0; i < 4; i++) expect((await serverRequest(server, "/chat?format=workspace", { cookie })).status).toBe(200);
+    hold = true;
+    // An ordinary write (no task moved between projects): the kept snapshot is one revision behind and may serve.
+    store.recordAction({ at: new Date().toISOString(), actor: "alex", repo: project, taskId: null, runId: null, action: "test note", outcome: "ok", source: "work" });
+    const lagged = await Promise.race([serverRequest(server, "/chat?format=workspace", { cookie }),
+      new Promise<never>((_, reject) => setTimeout(() => reject(new Error("the visit waited for a held worker read instead of the kept snapshot")), 5_000))]); // guard: bound fails fast instead of hanging on the held read; the answer is the fact
+    expect(lagged.status).toBe(200);
+    const again = await serverRequest(server, "/chat?format=workspace", { cookie, "if-none-match": lagged.headers.get("etag")! });
+    expect(again.status).toBe(200);
+  } finally { release?.(); await new Promise<void>(resolve => server.close(() => resolve())); }
+});
+
+test("Home's early validator never outlives a hold that began while its snapshot was read", async () => {
+  let at = Date.now();
+  const { server, cookie } = snapshotServer(() => new Date(at));
+  try {
+    const reads = readExecutorOf(store)!, read = reads.snapshot.bind(reads);
+    let armed = false, until = 0;
+    // The next worker read starts after a short hold on a queued task commits (the revision and the boundary move).
+    reads.snapshot = async job => {
+      if (armed) { armed = false; until = at + 5_000; store.hold(store.lookupRef("read-task-20")!.id, "Back in five seconds", new Date(until), new Date(at)); }
+      return await read(job);
+    };
+    const HOME = `/?project=${encodeURIComponent(project)}&view=all&format=workspace`;
+    for (let i = 0; i < 2; i++) expect((await serverRequest(server, HOME, { cookie })).status).toBe(200);
+    // The kept snapshot ages out, so this visit waits for a worker read, during which the hold begins.
+    at += 6_000; armed = true;
+    const during = await serverRequest(server, HOME, { cookie });
+    expect(during.status).toBe(200);
+    expect(until).toBeGreaterThan(0);
+    // Past the hold's end its rows read again (the hold is gone), never a 304 holding the held page.
+    at = until + 1;
+    const after = await serverRequest(server, HOME, { cookie, "if-none-match": during.headers.get("etag")! });
+    expect(after.status).toBe(200);
+  } finally { await new Promise<void>(resolve => server.close(() => resolve())); }
 });

@@ -22,14 +22,16 @@ afterEach(() => rmSync(dir, { recursive: true, force: true }));
 const FIRST = fakePid(1), SECOND = fakePid(2), THIRD = fakePid(3);
 
 describe("the run lock", () => {
-  test("two coordinators: the second waits, naming the first, and stops at its limit", async () => {
+  test("two coordinators: the second follows (waits for) the first, naming it, and ends at its limit having changed nothing", async () => {
     const first = await takeReleaseRun(dir, "rel", () => {}, { host: "one", pid: FIRST, alive: () => true });
     expect(first.ok).toBe(true);
     const said: string[] = [];
     let clock = 0;
     const second = await takeReleaseRun(dir, "rel", line => said.push(line), { host: "one", pid: SECOND, alive: () => true, sleep: async () => { clock += 10; }, now: () => clock, waitMs: 25 });
     expect(second).toEqual({ ok: false, holder: { host: "one", pid: FIRST } });
-    expect(said).toEqual([`Waiting: another release of rel is running on one (process ${FIRST}).`]);
+    // It follows the running release, never refuses it: one line, naming who runs it.
+    expect(said).toHaveLength(1);
+    expect(said[0]).toMatch(new RegExp(`^Following: the release of rel is already being run by one \\(process ${FIRST}\\)`));
   });
 
   test("it goes on when the first finishes, and a process proved gone holds nothing", async () => {

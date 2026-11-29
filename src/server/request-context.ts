@@ -39,6 +39,8 @@ export type RequestFacts = {
   chromeReads?: Map<string, unknown>;
   lens?: string | null;
   workspaceValidator?: { key: string; revision: string; expiresAt: number; etag: string };
+  /** A non-chat re-read's early validator (serve.ts EARLY_PAGES): stored with the body's content validator after a 200. */
+  earlyValidator?: { key: string; revision: string; expiresAt: number };
   /** Passwordless is on and this is a signed-in browser: ceremony password fields render as nothing (html.ts reauth). */
   passwordless?: boolean;
   /** Settings → Advanced: false when the signed-in person's pages leave out advanced entry points (advanced.ts). Absent:

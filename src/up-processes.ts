@@ -83,7 +83,13 @@ export type RoleToParent =
   | { type: "failed"; reason: "port-busy" | "start"; detail: string }
   | { type: "fatal"; detail: string }
   | { type: "sign-in-link"; id: number; link: string | null }
-  | { type: "closed"; problem: string | null };
+  | { type: "closed"; problem: string | null }
+  /** Self-healing, item 6: the worker's word every few seconds that its event loop runs, with each project loop's
+   * state. `up`'s watchdog restarts a worker that stops saying it (a blocked event loop), or whose stop overruns. */
+  | { type: "alive"; stopping: boolean; repos: WorkerLoopHealth[]; liveBuilds: number };
+
+/** One project loop's state, as the worker reports it to `up` (RoleToParent "alive"). */
+export type WorkerLoopHealth = { repo: string; leaseLive: boolean; lastPassAt: string | null; stopping: boolean; cleanup: string | null };
 
 /** One role's side of the channel: the same shape over IPC (a child process) and in memory (one process). */
 export type RolePort = {
@@ -91,6 +97,9 @@ export type RolePort = {
   onMessage: (handler: (message: ParentToRole) => void) => void;
   /** First call: drain. Every later call: stop now (the second signal's hard stop). */
   onStop: (handler: (hard: boolean) => void) => void;
+  /** End this process now with `code` (self-healing, item 6: a stop that overran its deadline, after its own builds
+   * were proved stopped). Only a role in a process of its own has it; a role sharing `up`'s process never exits it. */
+  exit?: (code: number) => void;
 };
 
 const MAX_TEXT = 16_384;
@@ -138,6 +147,16 @@ export function roleMessage(value: unknown, role: UpRoleName): RoleToParent | nu
     case "fatal": return text(value["detail"]) ? { type: "fatal", detail: value["detail"] } : null;
     case "sign-in-link": return role === "console" && whole(value["id"]) && orNull(value["link"], (one): one is string => nonEmpty(one, 2_048)) ? { type: "sign-in-link", id: value["id"], link: value["link"] as string | null } : null;
     case "closed": return orNull(value["problem"], (one): one is string => text(one)) ? { type: "closed", problem: value["problem"] as string | null } : null;
+    case "alive": {
+      if (role !== "worker" || typeof value["stopping"] !== "boolean" || !Array.isArray(value["repos"]) || value["repos"].length > MAX_LIST || !whole(value["liveBuilds"], 0, 1_000_000)) return null;
+      const repos: WorkerLoopHealth[] = [];
+      for (const one of value["repos"]) {
+        if (!isObject(one) || !nonEmpty(one["repo"]) || typeof one["leaseLive"] !== "boolean" || typeof one["stopping"] !== "boolean" ||
+          !orNull(one["lastPassAt"], (at): at is string => nonEmpty(at, 64)) || !orNull(one["cleanup"], (stage): stage is string => nonEmpty(stage, 256))) return null;
+        repos.push({ repo: one["repo"], leaseLive: one["leaseLive"], lastPassAt: one["lastPassAt"] as string | null, stopping: one["stopping"], cleanup: one["cleanup"] as string | null });
+      }
+      return { type: "alive", stopping: value["stopping"], repos, liveBuilds: value["liveBuilds"] };
+    }
     default: return null;
   }
 }
@@ -199,16 +218,19 @@ export function buildIdentity(version: string, moduleFile: string): string {
   return `${version}+${digest}`;
 }
 
-/** How many replacements in a row may end before becoming ready, with no refusal said, before `up` stops. */
+/** How many replacements in a row may end before becoming ready, with no refusal said, before `up` says the role is
+ * still restarting (self-healing, item 6: it keeps trying, at the supervisor's capped backoff, never stops for it). */
 export const ROLE_NOT_READY_REPLACEMENTS = 3;
 
 /**
  * One supervised role's generations (Codex review round 1, finding 5): readiness is per generation, not for the role's
  * whole life. When a generation ends, the verdict is:
  * - `fail-start`: the role never became ready at all; the start fails as one, as before the split;
- * - `restart`: this generation was ready and crashed afterwards (the supervisor starts it again);
+ * - `restart`: this generation was ready and crashed afterwards, or a replacement ended before readiness with no
+ *   refusal said (a transient start failure): the supervisor starts it again, at its capped backoff. Past
+ *   ROLE_NOT_READY_REPLACEMENTS of those in a row, `struggling()` says so, for a truthful "still restarting";
  * - `end`: a replacement refused to start (another build, another database, a start refused) — permanent, so the whole
- *   `up` stops rather than loop — or ROLE_NOT_READY_REPLACEMENTS replacements in a row ended before readiness.
+ *   `up` stops rather than loop.
  */
 export class RoleGenerations {
   private everReady = false;
@@ -225,12 +247,18 @@ export class RoleGenerations {
   refusedWith(): string | null { return this.refusal; }
   /** Whether any generation ever became ready. */
   wasReady(): boolean { return this.everReady; }
+  /** Whether the current generation became ready. */
+  current(): boolean { return this.generationReady; }
   /** This generation ended (not stopped by `up`): what happens next. */
   ended(): "fail-start" | "restart" | "end" {
     if (!this.everReady) return "fail-start";
     if (this.refusal !== null) return "end";
     if (this.generationReady) { this.notReadyStreak = 0; return "restart"; }
     this.notReadyStreak += 1;
-    return this.notReadyStreak >= ROLE_NOT_READY_REPLACEMENTS ? "end" : "restart";
+    return "restart";
   }
+  /** How many replacements in a row ended before readiness. */
+  notReady(): number { return this.notReadyStreak; }
+  /** Replacements keep ending before readiness: still restarting, not restarted. */
+  struggling(): boolean { return this.notReadyStreak >= ROLE_NOT_READY_REPLACEMENTS; }
 }

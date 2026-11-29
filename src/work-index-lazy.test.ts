@@ -1,0 +1,128 @@
+/**
+ * The work projection computes its dispatch facts (authority seals, sign-in pauses, builders, capabilities, blockers,
+ * scope validity) only for versions that can still read them: a settled version (done, cancelled, failed) is classified
+ * before the first branch that does (work-index.ts LAZY). Each case here puts one task in the one state those facts
+ * decide, moves it through every settled state and back, and reads the same row again: a fact computed for the wrong
+ * states (or not computed where a row needs it) changes a row here. Read through a request's kept copy and bare.
+ */
+import { afterEach, expect, test } from "vitest";
+import { resolve } from "node:path";
+import { register } from "./runner.js";
+import { addApprover, approve } from "./scope.js";
+import { openStore, type Store, type TaskState } from "./store.js";
+import { workIndexPage, workIndexTask, type WorkIndexItem } from "./work-index.js";
+import { withWorkReads } from "./work-reads.js";
+import type { WorkSummaryAccess } from "./work-summary.js";
+
+const T0 = new Date("2026-09-08T16:00:00.000Z");
+const REPO = resolve("lazy-facts-test-repo");
+const operator: WorkSummaryAccess = { principal: "operator", repos: null, includeUnplaced: true };
+let store: Store;
+afterEach(() => store?.close());
+
+/** A placed task with approved terms (as dispatch.test.ts files one); with no models chosen, unapproved. */
+function setup(models = true): string {
+  store = openStore(":memory:");
+  if (models) for (const phase of ["build", "plan", "review"] as const) store.setPhaseConfig("installation", phase, "claude", "sonnet", "test", T0);
+  const added = addApprover(store, "operator", T0);
+  if (!added.ok) throw new Error("approver bootstrap refused");
+  for (const id of ["t-blocker", "t-lazy"]) {
+    store.createTask({ id, title: id }, T0);
+    store.placeTask(store.refFor("built-in", id).id, REPO);
+    store.saveScope({ taskId: id, goal: `finish ${id}`, outOfScope: null, touches: [], acceptance: [], proposedAt: T0.toISOString(), digest: `digest-${id}`, approvedAt: null, approvedBy: null, approvedDigest: null });
+    if (!models) continue; // no models chosen: nothing can be approved (the no-agent case plans first)
+    const signed = approve(store, id, "operator", T0, store.getScope(id)?.digest ?? "", added.token);
+    if (!signed.ok) throw new Error(`approval refused: ${signed.reason}`);
+  }
+  return "t-lazy";
+}
+const enroll = (at = T0) => register(store, { name: "worker", host: "test", capacity: 1, repos: [REPO], now: at, newToken: () => "runner-token" });
+const setState = (id: string, state: TaskState) => store.raw().prepare("UPDATE task SET state = ? WHERE id = ?").run(state, id);
+/** The task's row as the list, the task page and a request's kept copy read it (all three must agree). */
+function rowOf(id: string): WorkIndexItem {
+  const listed = workIndexPage(store, T0, operator, { limit: 100 }).items.find(one => one.activeTaskId === id);
+  if (listed === undefined) throw new Error(`${id} is not listed`);
+  expect(workIndexTask(store, id, T0, operator)).toEqual(listed);
+  expect(withWorkReads(() => workIndexPage(store, T0, operator, { limit: 100 }).items.find(one => one.activeTaskId === id))).toEqual(listed);
+  return listed;
+}
+/** The row in its active state (`act`: its primary action), then done, cancelled and failed, then active again, unchanged. */
+function cycles(id: string, act: string, detail?: RegExp): void {
+  const active = rowOf(id);
+  expect(active.primaryAction?.code, JSON.stringify(active.status)).toBe(act);
+  if (detail !== undefined) expect(active.status.detail).toMatch(detail);
+  for (const state of ["done", "cancelled", "failed"] as const) {
+    setState(id, state);
+    const settled = rowOf(id);
+    expect(settled.state).toBe(state);
+    expect(settled.primaryAction?.code).not.toBe(act);
+    if (state === "cancelled") expect(settled.status.label).toBe("Cancelled");
+    if (state === "done") expect(settled.assignmentState).toBe("needs-decision");
+  }
+  setState(id, "queued");
+  expect(rowOf(id)).toEqual(active);
+}
+
+test("worker_count: no builder connected", () => {
+  cycles(setup(), "start-worker", /No builder works on this project/);
+});
+
+test("online_count: the builder stopped checking in", () => {
+  const id = setup();
+  enroll(new Date(T0.getTime() - 3_600_000));
+  cycles(id, "start-worker");
+});
+
+test("dependency_id and dependency_state: a cancelled blocker, named on the row", () => {
+  const id = setup();
+  enroll();
+  expect(store.addEdge(id, "t-blocker")).toEqual({ ok: true });
+  expect(store.cancelTask("t-blocker", T0, "superseded")).toMatchObject({ ok: true });
+  cycles(id, "repair-dependency", /t-blocker was cancelled/);
+});
+
+test("scope_valid: terms this code never writes", () => {
+  const id = setup();
+  enroll();
+  store.raw().prepare("UPDATE task_scope SET touches = 'not a list' WHERE task_id = ?").run(id);
+  cycles(id, "write-scope");
+});
+
+test("dispatch_approval: approved terms whose authority no longer stands", () => {
+  const id = setup();
+  enroll();
+  store.raw().prepare("UPDATE task_scope SET approval_basis = NULL WHERE task_id = ?").run(id);
+  cycles(id, "approve-scope");
+});
+
+test("capability_gap: a requirement no verified capability meets", () => {
+  const id = setup();
+  enroll();
+  store.raw().prepare("UPDATE task_ref SET capability_requirements = ? WHERE external_id = ?").run(JSON.stringify(["tool:missing"]), id);
+  cycles(id, "repair-capability");
+});
+
+test("no_agent: a first run with no coding agent signed in on the builder", () => {
+  const id = setup(false);
+  enroll();
+  expect(store.requestPlan(store.refFor("built-in", id).id, T0).ok).toBe(true);
+  store.recordProviderReadiness("worker", [
+    { provider: "claude", state: "unavailable", reason: "`claude` is not installed on this runner's PATH", probe: "path" },
+    { provider: "codex", state: "unavailable", reason: "`codex` is not installed on this runner's PATH", probe: "path" },
+  ], T0);
+  cycles(id, "sign-in", /No coding agent is signed in/);
+});
+
+test("scope validity is remembered per connection by the terms' exact text: changed terms are validated again", () => {
+  const id = setup();
+  enroll();
+  const valid = rowOf(id);
+  expect(valid.primaryAction?.code).not.toBe("write-scope");
+  const touches = store.raw().prepare("SELECT touches FROM task_scope WHERE task_id = ?").get(id)?.["touches"];
+  for (let i = 0; i < 2; i++) {
+    store.raw().prepare("UPDATE task_scope SET touches = 'not a list' WHERE task_id = ?").run(id);
+    expect(rowOf(id).primaryAction?.code).toBe("write-scope");
+    store.raw().prepare("UPDATE task_scope SET touches = ? WHERE task_id = ?").run(touches as string, id);
+    expect(rowOf(id)).toEqual(valid);
+  }
+});

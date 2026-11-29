@@ -725,15 +725,18 @@ export async function invokeAgent(
       const control = await runCommand("git", gitArgs, probeOptions);
       if (control.code === 0) {
         const executable = attested !== null ? attested.executable : adapter.binary;
+        // The probes ask one question, whether the FILE fence lets git read its own data, so they run under the launch's
+        // exact file fence without its network (probeGrants): on Linux a network relay is a separate setup step whose
+        // start can time out under load, and its failure is no answer about git.
         const insideFence = (file: string, args: readonly string[]) => codexProfile
           ? runCommand(executable, ["sandbox", ...codexFenceArgv(fence, invocation.skipPermissions, grants),
             "-P", "standing-orders", "--", file, ...args], probeOptions)
           : runCommand(file, args, { ...probeOptions, fence: launchOptions.fence!, confinement: "required",
-            ...(launchOptions.fenceGrants === undefined ? {} : { fenceGrants: launchOptions.fenceGrants }) });
+            ...(launchOptions.fenceGrants === undefined ? {} : { fenceGrants: probeGrants(launchOptions.fenceGrants) }) });
         const check = await insideFence("git", gitArgs);
         if (check.code !== 0) {
           const trivial = await insideFence("true", []);
-          if (trivial.code === 0) return { kind: "refused", reason: "containment", providerVersion: attested?.version ?? null,
+          if (fenceBlocksGit(check, trivial)) return { kind: "refused", reason: "containment", providerVersion: attested?.version ?? null,
             diagnostic: "The build fence blocks this checkout's own Git data.\n\nDetails:\n" + check.stderr.slice(0, 2000) + "\nDenied paths:\n" + fence.join("\n").slice(0, 12000) };
         }
       }
@@ -1585,4 +1588,24 @@ export function keptCodexSessions(store: Store, taskRef: number): string | null 
     pruneCodexSessions(dirname(folder), new Set(open.map(row => codexSessionsName(identity.id, identity.recoveryGeneration, Number(row["ref"])))));
   });
   return folder;
+}
+
+/** The sandbox launch helper's word that it never started the command (sandbox-launch.ts: exit 126 and this line). */
+const SANDBOX_NOT_STARTED = "toolroll sandbox: nothing was started";
+
+/**
+ * Whether the git preflight proved that the build's fence blocks the checkout's own Git data: git failed inside the
+ * fence AND the sandbox itself started (a trivial command ran inside it). A git probe whose sandbox never started (the
+ * launch helper said so) proves nothing about the fence, whatever the trivial probe did afterwards: two launches are
+ * two setups, and a setup that failed once (a relay that didn't come up in time) is not the fence denying git.
+ */
+export function fenceBlocksGit(check: { code: number; stderr: string }, trivial: { code: number }): boolean {
+  if (check.code === 0 || trivial.code !== 0) return false;
+  return !(check.code === 126 && check.stderr.includes(SANDBOX_NOT_STARTED));
+}
+
+/** The grants a fence probe runs under: the launch's exact file fence, without its network (no relay to set up). */
+export function probeGrants(grants: FenceGrants): FenceGrants {
+  const { network: _network, ...files } = grants;
+  return files;
 }

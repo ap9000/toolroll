@@ -58,7 +58,7 @@ export async function lockCheckout(home: string, checkout: string, timeoutMs = 1
     for (;;) {
       try { db.exec("BEGIN IMMEDIATE"); break; }
       catch (error) { if (!/locked|busy/i.test(error instanceof Error ? error.message : String(error))) throw error; }
-      if (Date.now() > deadline) throw new Error("another of Toolroll's git commands on this checkout is still running");
+      if (Date.now() > deadline) throw new CheckoutBusy();
       await new Promise(done => setTimeout(done, 25));
     }
   } catch (error) { db.close(); throw error; }
@@ -88,4 +88,16 @@ export async function withCheckoutLock<T>(home: string, checkout: string, work: 
   const release = await lockCheckout(home, checkout, timeoutMs);
   const mine = { released: false };
   try { return await heldHere.run(new Map([...(held ?? new Map()), [checkout, mine]]), work); } finally { mine.released = true; release(); }
+}
+
+/**
+ * lockCheckout's own wait ran out: another of Toolroll's own git commands on this checkout still holds its lock. Not a
+ * refusal of the checkout (its config or contents): the same command can run once that one finishes. A release waiting
+ * on a step reads it as still waiting (release.ts); every other caller fails closed on it as before.
+ */
+export class CheckoutBusy extends Error {
+  constructor() {
+    super("another of Toolroll's git commands on this checkout is still running");
+    this.name = "CheckoutBusy";
+  }
 }

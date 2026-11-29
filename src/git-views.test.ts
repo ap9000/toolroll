@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { createHash } from "node:crypto";
-import { gitViewsRoot, lockCheckout, withCheckoutLock } from "./git-views.js";
+import { CheckoutBusy, gitViewsRoot, lockCheckout, withCheckoutLock } from "./git-views.js";
 
 let home: string;
 const children: ChildProcess[] = [];
@@ -18,7 +18,8 @@ beforeEach(() => { home = realpathSync(mkdtempSync(join(tmpdir(), "so-lock-")));
 afterEach(() => { for (const child of children.splice(0)) child.kill("SIGKILL"); rmSync(home, { recursive: true, force: true }); });
 
 const blocked = async (checkout: string): Promise<boolean> => {
-  try { (await lockCheckout(home, checkout, 150))(); return false; } catch (error) { expect(String(error)).toMatch(/still running/); return true; }
+  // Only ever its own typed error: Toolroll's own git still holding the checkout, never a refusal of the checkout.
+  try { (await lockCheckout(home, checkout, 150))(); return false; } catch (error) { expect(error).toBeInstanceOf(CheckoutBusy); expect(String(error)).toMatch(/still running/); return true; }
 };
 
 test("one holder at a time in this process; the next takes it once released", async () => {

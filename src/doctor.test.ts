@@ -12,6 +12,8 @@ import { auditServiceEnvironment, credentialNames, doctorLines, processCredentia
 import { planDaemon, planDesktopService, type SupervisorRunner } from "./daemon.js";
 import { run as runCommand } from "./exec.js";
 import { fakePid } from "../test/fake-pid.js";
+import { openStore } from "./store.js";
+import { register } from "./runner.js";
 
 const [PID_LAUNCHD, PID_RUNNING, PID_UNREAD, PID_PROC, PID_GONE] = [1, 2, 3, 4, 5].map(fakePid) as [number, number, number, number, number];
 
@@ -353,4 +355,27 @@ describe("macOS process environment boundaries", () => {
     expect(JSON.stringify(result)).not.toContain("ghp_");
     expect(JSON.stringify(result)).not.toContain(marker("embedded-assignment"));
   });
+
+  test("self-healing: a project whose builder checks in while its loop stopped is named, with the ready tasks waiting on it", async () => {
+    const file = join(home, "orders.db");
+    const repo = join(home, "shop");
+    const store = openStore(file);
+    try {
+      const now = new Date();
+      register(store, { name: "builder-1", host: "test", repos: [repo], now });
+      store.acquireWatchLease("builder-1", repo, "inc-a", 60_000, new Date(now.getTime() - 120_000));
+    } finally { store.close(); }
+    const { run } = supervisor((file, args) => args[0] === "getenv" ? { code: 0, stdout: "" } : args[0] === "print" ? { code: 113, stdout: "" } : undefined);
+    const lines: string[] = [];
+    await runDoctorCommand([], line => lines.push(line), { platform: "darwin", home, run, env: {}, databaseFile: file, agentProblems: async () => [], gitFloorProblem: null, processIdentityProblem: null });
+    expect(lines).toContain("Builder: shop's builder stopped; Toolroll is restarting it.");
+    const json: string[] = [];
+    await runDoctorCommand(["--json"], line => json.push(line), { platform: "darwin", home, run, env: {}, databaseFile: file, agentProblems: async () => [], gitFloorProblem: null, processIdentityProblem: null });
+    expect((JSON.parse(json[0]!) as { builders: unknown }).builders).toEqual([{ project: "shop", repo, ready: 0 }]);
+    // No database here: nothing is said about builders.
+    const none: string[] = [];
+    await runDoctorCommand(["--json"], line => none.push(line), { platform: "darwin", home, run, env: {}, databaseFile: join(home, "missing.db"), agentProblems: async () => [], gitFloorProblem: null, processIdentityProblem: null });
+    expect((JSON.parse(none[0]!) as { builders?: unknown }).builders).toBeUndefined();
+  });
+
 });

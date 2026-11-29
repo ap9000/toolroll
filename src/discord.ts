@@ -1,6 +1,6 @@
 /** A single leased Discord Gateway connection, hosted by the ordinary worker. */
 import { randomBytes } from "node:crypto";
-import { abortablePause, workChatQueue } from "./chat-follow.js";
+import { abortablePause, busyError, workChatQueue } from "./chat-follow.js";
 import {
   loadDiscordCredentials,
   discordApi,
@@ -79,8 +79,13 @@ export async function followDiscord(
     };
     options.signal.addEventListener("abort", stop, { once: true });
     const heartbeat = setInterval(() => {
-      if (!same() || !state.lease(credentials.installation, owner, new Date()))
-        stop();
+      // A busy database proves nothing (self-healing): this beat is skipped, never a stop and never a crash.
+      try {
+        if (!same() || !state.lease(credentials.installation, owner, new Date()))
+          stop();
+      } catch (error) {
+        if (!busyError(error)) stop();
+      }
     }, 10_000);
     const online = () => {
       if (!same() || !validated) return;

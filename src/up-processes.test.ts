@@ -37,6 +37,13 @@ describe("the messages between up and its two roles", () => {
     expect(roleMessage({ type: "sign-in-link", id: 1, link: "/login/once/x" }, "worker")).toBeNull();
     expect(roleMessage({ type: "repos", repos: ["/r"] }, "console")).toBeNull();
     expect(roleMessage({ type: "log", line: "x".repeat(20_000) }, "worker")).toBeNull();
+    // The worker's liveness word (self-healing): only from the worker, and only in its exact shape.
+    const health = { repo: "/r", leaseLive: true, lastPassAt: null, stopping: false, cleanup: null };
+    expect(roleMessage({ type: "alive", stopping: false, repos: [health], liveBuilds: 0 }, "worker")).toEqual({ type: "alive", stopping: false, repos: [health], liveBuilds: 0 });
+    expect(roleMessage({ type: "alive", stopping: false, repos: [health], liveBuilds: 0 }, "console")).toBeNull();
+    expect(roleMessage({ type: "alive", stopping: "no", repos: [], liveBuilds: 0 }, "worker")).toBeNull();
+    expect(roleMessage({ type: "alive", stopping: false, repos: [], liveBuilds: -1 }, "worker")).toBeNull();
+    expect(roleMessage({ type: "alive", stopping: false, repos: [{ ...health, leaseLive: "yes" }], liveBuilds: 0 }, "worker")).toBeNull();
     expect(parentMessage({ type: "repos", repos: ["/r"] })).toEqual({ type: "repos", repos: ["/r"] });
     expect(parentMessage({ type: "run-builds" })).toBeNull();
     expect(parentMessage({ type: "sign-in-link", id: -1, kind: "full", account: "a" })).toBeNull();
@@ -80,12 +87,16 @@ describe("a supervised role's generations (Codex review round 1, finding 5)", ()
     // A crash after each readiness keeps restarting.
     const crashy = new RoleGenerations();
     for (let at = 0; at < 10; at++) { crashy.spawned(); expect(crashy.ready()).toBe(at === 0); expect(crashy.ended()).toBe("restart"); }
-    // Replacements that keep ending before readiness, with nothing said, stop `up` after a bounded number.
+    // Replacements that keep ending before readiness, with nothing said, keep restarting (self-healing, item 6): past
+    // a bounded number they are "still restarting", never an end; one that becomes ready again clears it.
     const silent = new RoleGenerations();
     silent.spawned(); silent.ready(); silent.ended();
     const verdicts: string[] = [];
-    for (let at = 0; at < ROLE_NOT_READY_REPLACEMENTS; at++) { silent.spawned(); verdicts.push(silent.ended()); }
-    expect(verdicts).toEqual([...Array(ROLE_NOT_READY_REPLACEMENTS - 1).fill("restart"), "end"]);
+    for (let at = 0; at < ROLE_NOT_READY_REPLACEMENTS * 3; at++) { silent.spawned(); verdicts.push(silent.ended()); }
+    expect(verdicts).toEqual(Array(ROLE_NOT_READY_REPLACEMENTS * 3).fill("restart"));
+    expect(silent.struggling()).toBe(true);
+    silent.spawned(); silent.ready(); expect(silent.ended()).toBe("restart");
+    expect(silent.struggling()).toBe(false);
     // A refusal belongs to its generation: the next spawn starts clean.
     const clean = new RoleGenerations();
     clean.spawned(); clean.ready(); clean.refused("x"); clean.spawned();

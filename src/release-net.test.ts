@@ -199,7 +199,7 @@ describe("release network retries: writes learn whether they happened first", ()
     expect(calls).toBe(1);
   });
 
-  test("a tag whose creation answer was lost is read back: there at the commit is done, missing is asked again", async () => {
+  test("a tag whose creation answer was lost is read back: there at the commit is done, missing is never pushed again", async () => {
     let tagged: string | null = null, posts = 0;
     const run: Exec = async (_command, args) => {
       if (args.includes("POST")) { posts++; if (posts === 1) { tagged = MERGE; return fail("Recv failure: Operation timed out"); } return ok("{}"); }
@@ -207,11 +207,12 @@ describe("release network retries: writes learn whether they happened first", ()
     };
     await adapters(run).github.createTag("ap9000/toolroll", "v1.0.0", MERGE);
     expect(posts).toBe(1);
-    // Never written: asked again after reading that it isn't there.
+    // Not there when read back: the lost POST may still land, so it is never pushed a second time; the release decides
+    // from GitHub's record (write-unknown when it doesn't prove it).
     let second = 0;
     const missing: Exec = async (_command, args) => args.includes("POST") ? (++second === 1 ? fail("error connecting to api.github.com") : ok("{}")) : fail("gh: Not Found (HTTP 404)");
-    await adapters(missing).github.createTag("ap9000/toolroll", "v1.0.0", MERGE);
-    expect(second).toBe(2);
+    await expect(adapters(missing).github.createTag("ap9000/toolroll", "v1.0.0", MERGE)).rejects.toThrow(/error connecting to api\.github\.com/);
+    expect(second).toBe(1);
   });
 
   test("the release's git: ls-remote is asked again with the checkout's config re-read before every attempt; a push never is", async () => {

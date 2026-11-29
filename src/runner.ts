@@ -28,13 +28,14 @@ import { inspectAcpAgent, inspectionWords } from "./acp-inspect.js";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { resolve } from "node:path";
 import { canonicalProject } from "./project.js";
-import { lifecycleOf, reportLifecycle, type Store, type Mutation } from "./store.js";
+import { lifecycleOf, reportLifecycle, reviveWatchLease, watchLeaseRow, type Store, type Mutation } from "./store.js";
 import { ALL_CREDENTIAL_ENV, PROVIDER_IDS, inspectionOf, type ProviderId } from "./provider.js";
 import { attestationOf, versionInRange } from "./attest.js";
 import { IDENTITY_FAILED_PROBE, LOGIN_PROBE, PATH_PROBE, type ReadinessObservation } from "./phase-routing.js";
 import { homedir } from "node:os";
 import { readAuthMode, type AuthMode } from "./keys.js";
 import { signInFacts } from "./provider-connection.js";
+import { updateAdmissionPaused } from "./desktop-update-gate.js";
 
 /** A runner's repo binding, in the same canonical form task filing uses —
  * the claim gate compares these by equality, so both sides must resolve
@@ -677,4 +678,60 @@ export function drainOf(store: Store, runner: Runner, now: Date): { until: strin
   if (row.state === "stopped") return { until: row.changedAt, ended: true };
   if (row.state !== "draining" || row.drainUntil === null) return null;
   return { until: row.drainUntil, ended: Date.parse(row.drainUntil) <= now.getTime() };
+}
+
+// ---- self-healing: the late renewal (appended: src/password-freshness.test.ts pins ordinals) -------------------
+
+/** What one renewal proved. `lateMs` is how long the lease had lapsed when its own holder renewed it (0: on time). */
+export type WatchRenewal =
+  | { ok: true; lateMs: number }
+  | { ok: false; reason: "unknown" | "bad-token" | "retired" | "expired" | "unbound" | "taken" | "missing" | "paused" };
+/** Why a renewal was refused (WatchRenewal's refusals). */
+export type WatchRenewalRefusal = Extract<WatchRenewal, { ok: false }>["reason"];
+
+/**
+ * The renewal that tells "late" from "taken" (self-healing, item 1), decided in ONE transaction with the credential:
+ * - on time: extended, as heartbeatWatchLeaseAuthed;
+ * - lapsed but still this holder's (the same owner and generation: every acquirer rewrites the owner or bumps the
+ *   generation, so nobody acquired it in between): extended, and `lateMs` says by how much. Refused while an update or
+ *   a drain is in effect (someone may have counted the lapsed lease as "no worker here"), and once the project is
+ *   no longer bound to this runner;
+ * - another owner holds it, live or lapsed (`taken`), the row is gone (`missing`), or the credential fails: the caller
+ *   stops admitting work. A different owner always ends the old loop, even when both leases have lapsed.
+ * A SQLITE_BUSY thrown from here proves nothing either way: the caller treats custody as unknown, never as held.
+ * Task claims are never touched: a claim that lapsed or was recovered meanwhile stays released, and a spawn still needs
+ * its own live claim (store.proveRunnerCustodyForSpawn).
+ */
+export function renewWatchLeaseAuthed(
+  store: Store,
+  args: { runner: string; token: string; repo: string; owner: string; ttlMs: number },
+  now: Date,
+): WatchRenewal {
+  return store.transact(() => {
+    const auth = authenticate(store, args.runner, args.token);
+    if (!auth.ok) return { ok: false as const, reason: auth.reason };
+    if (store.heartbeatWatchLease(args.runner, args.repo, args.owner, args.ttlMs, now)) {
+      store.touchRunner(args.runner, now);
+      return { ok: true as const, lateMs: 0 };
+    }
+    const row = watchLeaseRow(store, args.runner, args.repo);
+    if (row === null) return { ok: false as const, reason: "missing" as const };
+    if (row.owner !== args.owner) return { ok: false as const, reason: "taken" as const };
+    if (!boundTo(auth.runner, args.repo)) return { ok: false as const, reason: "unbound" as const };
+    if (updateAdmissionPaused(store.raw()) || drainOf(store, auth.runner, now) !== null) return { ok: false as const, reason: "paused" as const };
+    if (!reviveWatchLease(store, args.runner, args.repo, args.owner, row.generation, args.ttlMs, now)) return { ok: false as const, reason: "taken" as const };
+    store.touchRunner(args.runner, now);
+    return { ok: true as const, lateMs: Math.max(0, now.getTime() - Date.parse(row.expiresAt)) };
+  });
+}
+
+/** Whether `repo` is still one of the runner's bound projects: its exact spelling first (a worker's loops use the path
+ * they bound), else its canonical path. A folder that can't be looked at now proves nothing: not bound. */
+function boundTo(runner: Runner, repo: string): boolean {
+  if (runner.repos.includes(repo)) return true;
+  try {
+    return runner.repos.includes(canonicalProject(repo) ?? resolve(repo));
+  } catch {
+    return false;
+  }
 }
