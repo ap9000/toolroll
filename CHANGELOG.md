@@ -6,10 +6,17 @@ tooling) go on the GitHub release, not here. Entries before 0.9.104 use the olde
 
 ## 0.9.130 — 2026-11-29
 
-`toolroll update` brings a background service that fell behind up to date, and Toolroll says when the two differ.
+Talk to the lead from your iPhone, see your Canvas there, pair and turn on approvals in one go, and a faster console.
+
+### New
+
+- **Lead tab on iPhone**: talk to the lead from your phone, in your main conversation or a task's own thread (Ask Lead on a task). Replies stream in as they're written; what you type while your Mac is out of reach is kept as a draft and only sends when you tap Send. A message from the phone can never approve anything on its own. Needs the Mac's chat on a Claude or Codex membership.
+- **Canvas on iPhone** (Work → Canvas): each project's Web and App · iPhone screens with their capture time, an out-of-date badge, full-screen zoom, light and dark, and pins linked to their tasks. View only for now.
 
 ### Changed
 
+- **Pair and turn on approvals in one go**: confirming the pairing code on your Mac also opens passkey setup for that phone, and the phone goes straight to Turn on approvals. A paired phone without a passkey says so instead of showing approve buttons that would fail.
+- **Faster console**: the app's script and styles are cached and compressed, so a repeat visit downloads almost nothing (Home about 2.0 s → 0.9 s, Settings 1.8 s → 0.6 s on a phone), and pages no longer re-download the whole work list just to update the Needs you count.
 - **Version drift is shown**: when the background service runs a different build from `toolroll`, the update preview, `toolroll status` and the console (Settings → Updates, General → Version) say which is newer and to run `toolroll update --yes`.
 
 ### Fixed
