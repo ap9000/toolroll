@@ -290,7 +290,7 @@ public enum ApprovalCopy {
         case noPasskey:
             return ApprovalFailure(kind: .failed, message: "Set up a passkey in Settings before approving from this iPhone.")
         case enrollmentClosed:
-            return ApprovalFailure(kind: .failed, message: "On your Mac, open Settings → Phone and choose Enable passkey on iPhone first.")
+            return ApprovalFailure(kind: .failed, message: "On your Mac, open Settings → Phone → Passkey approvals → Set up first.")
         case standingRevoked:
             return ApprovalFailure(kind: .failed, message: "This iPhone can't approve for your account anymore. Pair again from your Mac.")
         case notFound:

@@ -294,7 +294,7 @@ struct SettingsView: View {
         if !registered {
             return appState.passkeyStatus?.enrollmentOpen == true
                 ? "Your Mac is ready: set up a passkey below."
-                : "On your Mac, open Settings → Phone and choose Enable passkey on iPhone."
+                : "On your Mac, open Settings → Phone → Passkey approvals → Set up."
         }
         if appState.isOffline { return "Approvals are paused until your Mac is back." }
         if appState.alwaysAsk { return "Each approval asks for your passkey (Always ask is on)." }

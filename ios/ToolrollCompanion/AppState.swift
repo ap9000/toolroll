@@ -115,6 +115,11 @@ final class CompanionAppState {
     private(set) var signingWording: String?
     /// Demo only: tasks approved or accepted in this demo session (the fixtures don't change).
     private(set) var demoDoneTasks: Set<String> = []
+    /// The pairing flow's last step: the Mac opened passkey setup with its confirm, so this iPhone can turn on
+    /// approvals before landing in Work. Nil once done or skipped.
+    private(set) var approvalsSetup: ApprovalsSetupStep?
+    /// Bumped when approvals are turned on from the pairing flow (drives the success haptic).
+    private(set) var approvalsReadyCount = 0
 
     /// "Always ask on this iPhone": every approval asks for a live passkey, whatever the Mac's window allows.
     var alwaysAsk: Bool {
@@ -457,6 +462,13 @@ final class CompanionAppState {
             // first hello passed.
             if completion == .activated || ok { pairedCount += 1 }
             if ok { refreshTick += 1 }
+            // The Mac's confirm opened passkey setup for this iPhone (ADR 0005): finish it in the same flow.
+            if ok, pairingGate.owns(attempt) {
+                await refreshPasskeyStatus()
+                if pairingGate.owns(attempt), passkeyStatus?.enrollmentOpen == true, passkeyStatus?.registered == false {
+                    approvalsSetup = .offer
+                }
+            }
             pairingGate.end(attempt)
         } catch {
             // Cancelled by the person, or replaced by a newer scan: that one owns the UI now.
@@ -954,6 +966,7 @@ final class CompanionAppState {
         demoDoneTasks = []
         approvalsAccess = nil
         unlockProblem = nil
+        approvalsSetup = nil
     }
 
     @discardableResult
@@ -1030,6 +1043,36 @@ final class CompanionAppState {
             passkeyMessage = .init(isError: true, text: ApprovalCopy.failure(error, verb: .approve)?.message ?? "Couldn't lock approvals.")
             return false
         }
+    }
+
+    /// Paired and connected, but no passkey on the account: approvals can't work until one is set up.
+    var approvalsNeedPasskey: Bool {
+        !isDemoMode && isPaired && connection == .connected && passkeyStatus?.registered == false && approvalsSetup == nil
+    }
+
+    /// The pairing flow's last step: one passkey sheet registers this iPhone's passkey with the Mac. Cancel goes back
+    /// to the step; a failure stays on it with Try again.
+    func turnOnApprovals() async {
+        guard let step = approvalsSetup, step != .running else { return }
+        approvalsSetup = .running
+        let ok = await enrollPasskey()
+        guard approvalsSetup == .running else { return }
+        if ok {
+            approvalsSetup = nil
+            approvalsReadyCount += 1
+            refreshTick += 1
+        } else if let message = passkeyMessage, message.isError {
+            approvalsSetup = .failed(message.text)
+        } else {
+            approvalsSetup = .offer
+        }
+    }
+
+    /// "Not now": finish pairing without approvals (Work shows how to set them up later).
+    func skipApprovalsSetup() {
+        guard approvalsSetup != .running else { return }
+        approvalsSetup = nil
+        passkeyMessage = nil
     }
 
     /// Approve a plan or accept a result: one driver (ApprovalRunner), one idempotency key per intent, the task refreshed
@@ -1447,6 +1490,13 @@ final class CompanionAppState {
                     "accept": ["owed": "exception", "blockers": ["e2e · login-flow", "lint · 3 warnings as errors"], "needs": NSNull()],
                 ] as [String: Any]
             }
+        case "approvals-setup":
+            // approvals-setup[:failed] — the pairing flow's last step.
+            approvalsSetup = parts.count > 1 && parts[1] == "failed"
+                ? .failed("Your Mac couldn't verify that passkey. Try again, or add a new passkey in Settings.") : .offer
+        case "no-passkey":
+            // no-passkey[:open] — paired without a passkey; `open`: the Mac's setup window is open.
+            passkeyStatus = PasskeyStatus(registered: false, count: 0, enrollmentOpen: parts.count > 1 && parts[1] == "open", rpId: "toolroll.dev", windowMinutes: 15)
         case "outcome-unknown":
             outcomeUnknownMessage = "Your Mac didn't confirm whether that went through. Check the task before trying again."
         case "pairing-code":
@@ -1472,6 +1522,13 @@ final class CompanionAppState {
 }
 
 // MARK: - Approval notices
+
+/// The pairing flow's last step (turn on approvals with a passkey).
+enum ApprovalsSetupStep: Equatable {
+    case offer
+    case running
+    case failed(String)
+}
 
 /// What a task's dock says after an approval on it: one confirmation, or why nothing happened.
 struct TaskNotice: Equatable {

@@ -67,6 +67,7 @@ struct WorkInboxView: View {
                     if appState.isTerminal {
                         terminalCard
                     } else {
+                        if appState.approvalsNeedPasskey { ApprovalsNeedPasskeyCard(appState: appState) }
                         if !appState.isOffline { filterControl.padding(.bottom, 6) }
                         content
                     }
@@ -574,6 +575,59 @@ struct LocalNetworkCard: View {
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
         .card()
+    }
+}
+
+/// Paired, but the account has no passkey yet: approvals can't work until one is set up. Says how to finish, with the
+/// Set up act when the Mac's setup window is open for this iPhone. Shown in Work and in place of Approve / Accept.
+struct ApprovalsNeedPasskeyCard: View {
+    let appState: CompanionAppState
+
+    private var open: Bool { appState.passkeyStatus?.enrollmentOpen == true }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Approvals need a passkey")
+                .font(.headline)
+                .foregroundStyle(ToolrollTheme.ink)
+                .accessibilityAddTraits(.isHeader)
+            Text(open
+                ? "Your Mac is ready. Save a passkey on this iPhone to approve plans and accept results here."
+                : "On your Mac, open Settings → Phone → Passkey approvals → Set up.")
+                .font(.subheadline)
+                .foregroundStyle(ToolrollTheme.body)
+                .fixedSize(horizontal: false, vertical: true)
+            if open {
+                Button {
+                    Task { _ = await appState.enrollPasskey() }
+                } label: {
+                    if appState.actionInFlight {
+                        ProgressView().tint(ToolrollTheme.onInk)
+                    } else {
+                        Label("Set up passkey", systemImage: "faceid")
+                    }
+                }
+                .buttonStyle(SignalButtonStyle(compact: true))
+                .disabled(appState.actionInFlight || !appState.canRunActions)
+            }
+            if let message = appState.passkeyMessage, message.isError {
+                Text(message.text)
+                    .font(.footnote)
+                    .foregroundStyle(ToolrollTheme.danger)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .card()
+        // Learns when the Mac opens setup (the person clicks Set up there): checks every few seconds while shown.
+        .task(id: open) {
+            guard !open else { return }
+            while !Task.isCancelled {
+                if appState.canAutoRefresh { await appState.refreshPasskeyStatus() }
+                try? await Task.sleep(for: .seconds(5))
+            }
+        }
     }
 }
 

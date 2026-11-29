@@ -29,6 +29,8 @@ const engine = vi.hoisted(() => ({
   calls: [] as unknown[][],
   passkeys: [] as { account: string; row: { credentialId: string; label: string; createdAt: string; lastUsedAt: string | null; revokedAt: string | null } }[],
   window: 15 as 0 | 15 | 60,
+  enrollmentOpen: false,
+  setupOnPair: true,
 }));
 vi.mock("./phone-engine-api.js", () => ({
   pathStates: () => engine.paths!,
@@ -54,7 +56,14 @@ vi.mock("./phone-engine-api.js", () => ({
     return engine.phones.some(one => one.deviceId === deviceId && one.accountName === account && one.state !== "retired");
   },
   listPasskeys: (_store: unknown, account: string) => engine.passkeys.filter(one => one.account === account).map(one => one.row),
-  isPasskeyEnrollmentOpen: () => false,
+  isPasskeyEnrollmentOpen: () => engine.enrollmentOpen,
+  openPasskeySetupForPairedPhone: (_service: unknown, _store: unknown, account: string, generation: number, deviceId: string) => {
+    engine.calls.push(["passkey-setup-on-pair", account, generation, deviceId]);
+    if (!engine.setupOnPair) return null;
+    engine.enrollmentOpen = true;
+    return { expiresAtMs: NOW.getTime() + 300_000, windowId: "win-1" };
+  },
+  closePasskeySetup: (_service: unknown, account: string, windowId: string) => { engine.calls.push(["passkey-setup-closed", account, windowId]); engine.enrollmentOpen = false; },
   openPasskeyEnrollment: (_service: unknown, account: string) => { engine.calls.push(["passkey-enable", account]); return { expiresAtMs: Date.now() + 300_000 }; },
   revokePasskey: (_store: unknown, credentialId: string, account: string) => {
     engine.calls.push(["passkey-revoke", credentialId, account]);
@@ -107,6 +116,7 @@ beforeEach(() => {
   world = { on: true, service: SERVICE, hostedEnabled: false, hostedUrl: "wss://relay.toolroll.dev" };
   engine.paths = { direct: LISTENING, hosted: HOSTED_OFF };
   engine.views.clear(); engine.bindings.clear(); engine.phones = []; engine.calls = []; engine.passkeys = []; engine.window = 15;
+  engine.enrollmentOpen = false; engine.setupOnPair = true;
   engine.started = { ok: true, qr: { pairSessionId: "pair_aaaaaaaaaaaaaaaa", macStaticPub: "k", pairPsk: "secret-psk" }, expiresAtMs: NOW.getTime() + 300_000 };
   engine.confirmed = { ok: true, deviceId: "dev-1" };
 });
@@ -345,6 +355,75 @@ describe("pairing", () => {
     expect(failed.status).toBe(409);
     expect(failed.body).toContain("The phone left before it was saved.");
     expect(failed.body).not.toContain("Pairing didn't finish");
+  });
+
+  test("confirming opens passkey setup for the phone just paired, says so under the button, then shows the last step once and waits for it", async () => {
+    const call = handlers();
+    await call("settings.phone-pair", "/settings/phone/pair", { form: { password } });
+    const view: PairingView = { pairSessionId: "pair_aaaaaaaaaaaaaaaa", status: "awaiting_confirm", expiresAtMs: NOW.getTime() + 60_000, confirmCode: "ABC-123", deviceName: null, deviceId: null, error: null };
+    engine.views.set(view.pairSessionId, view);
+    const asking = await call("settings.phone", "/settings/phone");
+    expect(asking.body).toContain("Confirming also lets this iPhone set up its passkey for approvals in the next 5 minutes.");
+    const ok = await call("settings.phone-confirm", "/settings/phone/confirm", { form: { pairing: view.pairSessionId, setup: "1" } });
+    expect([ok.status, ok.location]).toEqual([303, "/settings/phone#phone-pair"]);
+    expect(engine.calls).toContainEqual(["passkey-setup-on-pair", "alex", store.accountOf("alex")!.generation, "dev-1"]);
+    // Finishing on the iPhone: the pairing script runs; the last step is drawn once, in Passkey approvals.
+    engine.phones = [{ deviceId: "dev-1", accountName: "alex", name: "iPhone", state: "finishing", pairedAt: NOW.toISOString(), lastSeenAt: null, retiredReason: null } as PhoneRow];
+    engine.views.set(view.pairSessionId, { ...view, status: "finishing", deviceId: "dev-1" });
+    const finishing = await call("settings.phone", "/settings/phone");
+    expect(finishing.body.match(/id="phone-passkey-wait"/g)).toHaveLength(1);
+    expect(finishing.screen?.functional?.script).toBe(PHONE_PAIRING_SCRIPT);
+    // Paired: the outcome carries the last step (said once), and the page keeps its script to reload when it's done.
+    engine.phones = [{ ...engine.phones[0]!, state: "active" } as PhoneRow];
+    engine.views.set(view.pairSessionId, { ...view, status: "paired", deviceId: "dev-1" });
+    const paired = await call("settings.phone", "/settings/phone");
+    expect(paired.body).toContain('<p class="k-notice info">Your iPhone is paired.</p><div id="phone-passkey-wait"><p class="k-notice info">Last step: on your iPhone, confirm with Face ID or your passcode to turn on approvals.</p></div>');
+    expect(paired.body.match(/Last step:/g)).toHaveLength(1);
+    expect(paired.screen?.functional).toEqual({ script: PHONE_PAIRING_SCRIPT, fetches: true });
+    // The passkey arrives: no last step, no script, and Set up stays for another passkey later.
+    engine.enrollmentOpen = false;
+    engine.passkeys = [{ account: "alex", row: { credentialId: "cred-alex", label: "iPhone", createdAt: NOW.toISOString(), lastUsedAt: null, revokedAt: null } }];
+    const done = await call("settings.phone", "/settings/phone");
+    expect(done.body).not.toContain("phone-passkey-wait");
+    expect(done.screen?.functional).toBeUndefined();
+    expect(done.body).toContain('action="/settings/phone/passkey/enable"');
+  });
+
+  test("with a passkey already active the confirm says nothing about setup; a pairing that didn't finish closes the setup it opened", async () => {
+    engine.passkeys = [{ account: "alex", row: { credentialId: "cred-alex", label: "iPhone", createdAt: NOW.toISOString(), lastUsedAt: null, revokedAt: null } }];
+    const call = handlers();
+    await call("settings.phone-pair", "/settings/phone/pair", { form: { password } });
+    const view: PairingView = { pairSessionId: "pair_aaaaaaaaaaaaaaaa", status: "awaiting_confirm", expiresAtMs: NOW.getTime() + 60_000, confirmCode: "ABC-123", deviceName: null, deviceId: null, error: null };
+    engine.views.set(view.pairSessionId, view);
+    expect((await call("settings.phone", "/settings/phone")).body).not.toContain("Confirming also lets this iPhone");
+    engine.passkeys = [];
+    await call("settings.phone-confirm", "/settings/phone/confirm", { form: { pairing: view.pairSessionId, setup: "1" } });
+    engine.views.set(view.pairSessionId, { ...view, status: "failed", deviceId: "dev-1" });
+    const failed = await call("settings.phone", "/settings/phone");
+    // Only the window this pairing's confirm opened is closed (by its id, never the account's newest).
+    expect(engine.calls).toContainEqual(["passkey-setup-closed", "alex", "win-1"]);
+    expect(failed.body).not.toContain("Last step:");
+    expect(failed.body).toContain("Pairing didn't finish. Pair again.");
+  });
+
+  test("confirm opens passkey setup only when the form it came from said so (a passkey revoked meanwhile widens nothing)", async () => {
+    engine.passkeys = [{ account: "alex", row: { credentialId: "cred-alex", label: "iPhone", createdAt: NOW.toISOString(), lastUsedAt: null, revokedAt: null } }];
+    const call = handlers();
+    const view: PairingView = { pairSessionId: "pair_aaaaaaaaaaaaaaaa", status: "awaiting_confirm", expiresAtMs: NOW.getTime() + 60_000, confirmCode: "ABC-123", deviceName: null, deviceId: null, error: null };
+    // Drawn with a passkey active: no line under the button, and the form carries no setup choice.
+    const drawn = await call("settings.phone-pair", "/settings/phone/pair", { form: { password } });
+    expect(drawn.body).not.toContain("Confirming also lets this iPhone");
+    expect(drawn.body).not.toContain('name="setup"');
+    engine.views.set(view.pairSessionId, view);
+    // The last passkey is revoked in another tab; the original form is submitted as drawn.
+    engine.passkeys = [];
+    await call("settings.phone-confirm", "/settings/phone/confirm", { form: { pairing: view.pairSessionId } });
+    expect(engine.calls.filter(one => one[0] === "passkey-setup-on-pair")).toEqual([]);
+    // A form drawn with the line carries the choice, and only then does confirm open setup.
+    const shown = await call("settings.phone", "/settings/phone");
+    expect(shown.body).toContain('<input type="hidden" name="setup" value="1">');
+    await call("settings.phone-confirm", "/settings/phone/confirm", { form: { pairing: view.pairSessionId, setup: "1" } });
+    expect(engine.calls.filter(one => one[0] === "passkey-setup-on-pair")).toHaveLength(1);
   });
 
   test("cancel lands on the pairing; another session's or an unknown pairing is refused", async () => {

@@ -12,6 +12,7 @@
  * Every paired-device call runs under `PairedDevicePrincipal` (`requestFromThisComputer === false`), never over loopback.
  */
 
+import { randomUUID } from "node:crypto";
 import { acceptAndCompleteAsOperator, acceptWindowCovers, assignmentOf } from "../assignment.js";
 import { land, readLanding } from "../local-landing.js";
 import { verifyApproverStanding, type VerifiedApprover } from "../principal.js";
@@ -109,12 +110,13 @@ export interface CompanionActionHandlers {
   taskShip: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => Promise<unknown> | unknown;
   /** `passkey.unlock`: one live passkey assertion opens this phone's approvals window (routine approve/accept only). */
   passkeyUnlock: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => Promise<unknown> | unknown;
-  /** Open a signed-in Mac consent window allowing an approver's iPhone to register a Passkey. */
-  openEnrollmentWindow: (accountName: string, deviceId?: string | null) => { expiresAtMs: number };
+  /** Open a signed-in Mac consent window allowing an approver's iPhone to register a Passkey (it replaces the account's
+   * open one). `windowId` names this window, so whoever opened it can close exactly it later. */
+  openEnrollmentWindow: (accountName: string, deviceId?: string | null) => { expiresAtMs: number; windowId: string };
   /** Check whether an enrollment window is currently open for an account/device. */
   isEnrollmentOpen: (accountName: string, deviceId?: string | null) => boolean;
-  /** Close any open enrollment window for an account. */
-  closeEnrollmentWindow: (accountName: string) => void;
+  /** Close the account's open enrollment window; with `windowId`, only while that very window is the open one. */
+  closeEnrollmentWindow: (accountName: string, windowId?: string) => void;
   /** End approvals windows (passkey revoke, window change, device removal, lock): delegates to the gate's registry. */
   clearFreshLeases: (accountName?: string, deviceId?: string) => void;
   /** Sweep expired challenges & bounded idempotency retention (called on daemon startup & hourly sweep). */
@@ -134,6 +136,8 @@ export interface CompanionActionDeps {
 }
 
 interface EnrollmentWindow {
+  /** This window's own id (a later window for the same account or device gets a new one). */
+  id: string;
   accountName: string;
   deviceId: string | null;
   expiresAtMs: number;
@@ -260,13 +264,15 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
     return win.deviceId === null || deviceId === null || win.deviceId === deviceId;
   }
 
-  function openEnrollmentWindow(accountName: string, deviceId: string | null = null): { expiresAtMs: number } {
+  function openEnrollmentWindow(accountName: string, deviceId: string | null = null): { expiresAtMs: number; windowId: string } {
     const expiresAtMs = now().getTime() + PASSKEY_ENROLLMENT_WINDOW_MS;
-    windows.set(accountName, { accountName, deviceId, expiresAtMs });
-    return { expiresAtMs };
+    const id = randomUUID();
+    windows.set(accountName, { id, accountName, deviceId, expiresAtMs });
+    return { expiresAtMs, windowId: id };
   }
 
-  function closeEnrollmentWindow(accountName: string): void {
+  function closeEnrollmentWindow(accountName: string, windowId?: string): void {
+    if (windowId !== undefined && windows.get(accountName)?.id !== windowId) return;
     windows.delete(accountName);
   }
 
@@ -377,7 +383,7 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
       if (!isEnrollmentOpen(accountName, principal.deviceId)) {
         throw new CompanionActionError(
           "enrollment_closed",
-          "Open Settings → Phone on your Mac and click Enable passkey on iPhone first.",
+          "On your Mac, open Settings → Phone → Passkey approvals → Set up first.",
         );
       }
       const identity = store.workspaceIdentity();
