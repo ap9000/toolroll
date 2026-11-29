@@ -1,6 +1,12 @@
 /** The loop every hosted chat connection (Slack, Discord, Teams) runs over its saved queue. */
 import { setTimeout as sleep } from "node:timers/promises";
 
+/** SQLITE_BUSY in its primary or any extended form (store.ts isDatabaseBusy): a lease beat that hits it proves nothing. */
+export const busyError = (error: unknown): boolean => {
+  const code = (error as { errcode?: unknown } | null)?.errcode;
+  return typeof code === "number" && (code & 0xff) === 5;
+};
+
 /** A pause that ends early, and quietly, when `signal` aborts. */
 export const abortablePause = (signal: AbortSignal) => async (ms: number): Promise<void> => {
   try {

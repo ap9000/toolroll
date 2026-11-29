@@ -4,7 +4,7 @@ import { adapterPolicy } from "./server/route-policy.js";
  * has no client-initiated socket, so inbound activities arrive over HTTPS
  * and everything else runs from the database like the other channels. */
 import { randomBytes } from "node:crypto";
-import { abortablePause, workChatQueue } from "./chat-follow.js";
+import { abortablePause, busyError, workChatQueue } from "./chat-follow.js";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { ChatState } from "./chat-delivery-state.js";
 import { chatObject as object } from "./chat-delivery.js";
@@ -78,7 +78,8 @@ export async function followTeams(
     const problem = (message: string) => state.setProblem(credentials.installation, owner, message);
     const stop = () => { alive = false; };
     options.signal.addEventListener("abort", stop, { once: true });
-    const heartbeat = setInterval(() => { if (!same() || !state.lease(credentials.installation, owner, new Date())) stop(); }, 10_000);
+    // A busy database proves nothing (self-healing): this beat is skipped, never a stop and never a crash.
+    const heartbeat = setInterval(() => { try { if (!same() || !state.lease(credentials.installation, owner, new Date())) stop(); } catch (error) { if (!busyError(error)) stop(); } }, 10_000);
     const chat: TeamsChatOptions = { ...options, identity: credentials, owner, api: teamsApi(credentials, options.fetcher), canNotify: options.notifications, current: same, liveReplies: true };
     try {
       // Connected means the app can sign in; inbound reachability is the operator's endpoint to verify.

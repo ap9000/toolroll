@@ -11,7 +11,7 @@ import { runLeadTurn, type LeadTurnInput, type LeadTurnOutcome } from "./lead.js
 import { PersonalQueue, type LeadQueueClaim, type LeadQueueContext, type LeadQueueRow } from "./lead-queue.js";
 import type { LeadProgress } from "./lead-progress.js";
 import { verifyApproverStanding } from "./principal.js";
-import type { ChatConfig, Store } from "./store.js";
+import { briefly, type ChatConfig, type Store } from "./store.js";
 import { updateAdmissionPaused } from "./desktop-update-gate.js";
 import { TURN_WALL_CLOCK_MS } from "./converse.js";
 import { withActor } from "./actor.js";
@@ -156,11 +156,15 @@ export function createPersonalQueueRuntime(options: PersonalQueueRuntimeOptions)
     if (closed || passing || store.isDemo()) return;
     passing = true;
     try {
-      queue.reconcile(clock(), TURN_WALL_CLOCK_MS + 60_000);
-      // Phone messages whose iPhone no longer stands end now, waiting or running (every road it lost standing by).
-      cancelFallenPhoneWork(store, clock());
+      // Timer-driven: a short wait at the lock (Store.briefly), so a busy database costs this pass, not fifteen seconds
+      // of the whole console (self-healing, item 5). A busy pass is simply tried again on the next beat.
+      briefly(store, () => {
+        queue.reconcile(clock(), TURN_WALL_CLOCK_MS + 60_000);
+        // Phone messages whose iPhone no longer stands end now, waiting or running (every road it lost standing by).
+        cancelFallenPhoneWork(store, clock());
+      });
       for (;;) {
-        const claim = queue.claimNext(runner, clock(), row => waiting.get(row.message) !== stamp(row));
+        const claim = briefly(store, () => queue.claimNext(runner, clock(), row => waiting.get(row.message) !== stamp(row)));
         if (claim === null) break;
         waiting.delete(claim.message);
         const work = run(claim);
@@ -177,7 +181,7 @@ export function createPersonalQueueRuntime(options: PersonalQueueRuntimeOptions)
     kick(): void {
       const scope = detached;
       if (scope === null || closed) return;
-      scope.runInAsyncScope(() => { setImmediate(() => { void pass(); }); });
+      scope.runInAsyncScope(() => { setImmediate(() => { void pass().catch(() => undefined); }); });
     },
     /** One pass now, finished: every message it claimed has run (or waits again). For a caller that must know the queue
      * looked (a phone's send answers after its message was offered to the queue) and for tests. */
@@ -188,7 +192,8 @@ export function createPersonalQueueRuntime(options: PersonalQueueRuntimeOptions)
     start(): void {
       if (timer !== null || closed) return;
       detached = new AsyncResource("lead-queue-runtime");
-      detached.runInAsyncScope(() => { timer = setInterval(() => { void pass(); }, options.everyMs ?? 2_000); timer.unref(); });
+      // A pass that fails (a busy database) is tried again on the next beat: a rejection from a timer would end the process.
+      detached.runInAsyncScope(() => { timer = setInterval(() => { void pass().catch(() => undefined); }, options.everyMs ?? 2_000); timer.unref(); });
     },
     async close(): Promise<void> { closed = true; if (timer !== null) clearInterval(timer); timer = null; await Promise.allSettled([...active]); },
   };

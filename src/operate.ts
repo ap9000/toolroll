@@ -383,12 +383,14 @@ import { installedGitFloorProblem } from "./git-floor.js";
 import { noticeGitIncidents } from "./git-incident.js";
 import { containmentNotice, containmentStatus, currentContainment, describeContainment, resolveContainment, type EffectiveContainment } from "./containment.js";
 import { readPulls } from "./pulls.js";
-import { startMaintenance } from "./maintenance.js";
+import { startMaintenance, busyRetryAfter } from "./maintenance.js";
 import { WakePoker, wakeHubFor } from "./wake-hub.js";
 import { livePin, modelWatchPass } from "./model-catalog.js";
 import { runModelsCommand } from "./models-cli.js";
 import { ALL_PROJECTS, chatApprovalSettings, chatApprovalWords, setChatApproval } from "./chat-approval.js";
 import { updateAdmissionPaused, UPDATE_PAUSED } from "./desktop-update-gate.js";
+import { abortablePause } from "./chat-follow.js";
+import { loopEndRecovery, relaunchAdmission, relaunchDelayMs, LOOP_STABLE_MS, RELAUNCH_WAIT_WORDS } from "./loop-recovery.js";
 import { beads } from "./beads.js";
 import { githubIssues } from "./issues.js";
 import { installationStatus, renderInstallationStatus, renderTaskWait, repairStaleStatuses, taskWaitSnapshot } from "./lead-status.js";
@@ -460,6 +462,8 @@ export type OperateOptions = {
   flowEveryMs?: number;
   /** Injected by tests: how often a watch renews its project lease (default WATCH_HEARTBEAT_MS). */
   watchHeartbeatMs?: number;
+  /** Injected by tests: the first wait before a stopped project loop is started again (default 1 s, doubling to 30 s). */
+  loopRelaunchMs?: number;
   /** Injected by tests: the operating system this runs on (check access: no sign-ins on Linux yet). */
   platform?: NodeJS.Platform;
   /** Injected by tests: whether this machine has an OS fence for checks (macOS sandbox or bubblewrap). */
@@ -1336,6 +1340,7 @@ async function dispatchOn(
       ...(options.flowStepIo === undefined ? {} : { flowStepIo: options.flowStepIo }),
       ...(options.flowEveryMs === undefined ? {} : { flowEveryMs: options.flowEveryMs }),
       ...(options.watchHeartbeatMs === undefined ? {} : { watchHeartbeatMs: options.watchHeartbeatMs }),
+      ...(options.loopRelaunchMs === undefined ? {} : { loopRelaunchMs: options.loopRelaunchMs }),
       ...(options.platform === undefined ? {} : { platform: options.platform }),
       ...(options.fenceAvailable === undefined ? {} : { fenceAvailable: options.fenceAvailable }),
       ...(options.flowFetch === undefined ? {} : { flowFetch: options.flowFetch }),
@@ -1509,6 +1514,8 @@ type Context = {
   flowEveryMs?: number;
   /** Injected by tests: how often a watch renews its project lease (default WATCH_HEARTBEAT_MS). */
   watchHeartbeatMs?: number;
+  /** Injected by tests: the first wait before a stopped project loop is started again (default 1 s, doubling to 30 s). */
+  loopRelaunchMs?: number;
   /** Injected by tests: the operating system this runs on (default process.platform). */
   platform?: NodeJS.Platform;
   /** Injected by tests: whether this machine has an OS fence for checks (default: probed). */
@@ -7003,7 +7010,9 @@ type WatchLoopResult =
   | { ok: true; ticks: number; built: number; broke: number; incarnation: string }
   | { ok: false; reason: "watch-busy" | "lease-lost" | "reconciliation-failed" | "loop-failed"; detail: string; ticks: number; built: number; broke: number;
       /** lease-lost: what the last renewal proved (runner.ts WatchRenewal), or "error" when it failed some other way. */
-      lost?: WatchRenewalRefusal | "error"; };
+      lost?: WatchRenewalRefusal | "error";
+      /** loop-failed / reconciliation-failed: the cause was the database being busy (a typed transient failure). */
+      busy?: boolean };
 
 /** The start repair runs once per process, not once per project loop. */
 /**
@@ -7168,7 +7177,7 @@ async function runWatchLoop(args: {
   const followController = new AbortController();
   // The process's one wake poller (wake-hub.ts) replaces every per-loop and per-lane 50 ms read of the wake counter.
   // It only says "look": every claim still re-proves its fences.
-  const hub = wakeHubFor(store);
+  const hub = wakeHubFor(store, read => briefly(store, read));
   const wakes = new WakePoker();
   args.onFollowController?.(followController);
   // The loop or a build lane failed (the store could not be read): everything stops, cleans up, and then the first
@@ -7246,26 +7255,26 @@ async function runWatchLoop(args: {
     ? null
     : startTelegramFollower({ context, publicUrl: text(flags, "public-url"), signal: followController.signal, progress, label: "watch: bridge", died: { prefix: "watch: ", then: "taps wait for the next watch" } });
 
-  const slackFollower = followSlack({store,dir:dirname(context.databaseFile),signal:followController.signal,
+  const slackFollower = superviseChatFollower("Slack", followController.signal, progress, () => followSlack({store,dir:dirname(context.databaseFile),signal:followController.signal,
     readProjects:telegramReadProjects(context),evidenceRoot:context.evidenceRoot,
     ...(context.leadSeams?.subscriptionRunner ? {subscriptionRunner:context.leadSeams.subscriptionRunner} : {}),
     origin:()=>phoneOrigin(process.env,dirname(context.databaseFile),{serverOrigin:text(flags,"public-url")??null}),
     notifications:()=>effectivePrimary(process.env,dirname(context.databaseFile),loadBotToken(process.env,context.telegramTokenFile)!==null).channel==="slack",
-  }).catch(()=>progress("watch: Slack stopped. Check Slack settings before reconnecting."));
+  }));
 
-  const teamsFollower = followTeams({store,dir:dirname(context.databaseFile),signal:followController.signal,
+  const teamsFollower = superviseChatFollower("Teams", followController.signal, progress, () => followTeams({store,dir:dirname(context.databaseFile),signal:followController.signal,
     readProjects:telegramReadProjects(context),evidenceRoot:context.evidenceRoot,
     ...(context.leadSeams?.subscriptionRunner ? {subscriptionRunner:context.leadSeams.subscriptionRunner} : {}),
     origin:()=>phoneOrigin(process.env,dirname(context.databaseFile),{serverOrigin:text(flags,"public-url")??null}),
     notifications:()=>effectivePrimary(process.env,dirname(context.databaseFile),loadBotToken(process.env,context.telegramTokenFile)!==null).channel==="teams",
-  }).catch(()=>progress("watch: Teams stopped. Check Teams settings before reconnecting."));
+  }));
 
-  const discordFollower = followDiscord({store,dir:dirname(context.databaseFile),signal:followController.signal,
+  const discordFollower = superviseChatFollower("Discord", followController.signal, progress, () => followDiscord({store,dir:dirname(context.databaseFile),signal:followController.signal,
     readProjects:telegramReadProjects(context),evidenceRoot:context.evidenceRoot,
     ...(context.leadSeams?.subscriptionRunner ? {subscriptionRunner:context.leadSeams.subscriptionRunner} : {}),
     origin:()=>phoneOrigin(process.env,dirname(context.databaseFile),{serverOrigin:text(flags,"public-url")??null}),
     notifications:()=>effectivePrimary(process.env,dirname(context.databaseFile),loadBotToken(process.env,context.telegramTokenFile)!==null).channel==="discord",
-  }).catch(()=>progress("watch: Discord stopped. Check Discord settings before reconnecting."));
+  }));
 
   // Passes reuse the tested commands with a quiet sink; watch narrates one
   // line per pass that did something instead of streaming their reports.
@@ -7280,6 +7289,7 @@ async function runWatchLoop(args: {
   };
   let reconciliationReady = false;
   let reconciliationFailure: string | null = null;
+  let reconciliationBusy = false;
   const paused = (): boolean => custodyUnknown || !reconciliationReady || updateAdmissionPaused(store.raw()) || context.shouldPauseAdmission?.() === true;
   const admissionStopped = (): boolean => stopping() || paused();
   const quietContext: Context = { ...context, write: sink, json: true, shouldStop: stopping, shouldPauseAdmission: paused };
@@ -7304,7 +7314,10 @@ async function runWatchLoop(args: {
       const detail = describe(error);
       if (detail !== reconciliationFailure) progress(`watch: reconciliation failed — ${detail}; new work is paused until a recovery pass succeeds`);
       reconciliationFailure = detail;
+      reconciliationBusy = busyFailure(error);
     },
+    // A busy database: try again in 5, 10 and 30 seconds before the ordinary cadence (self-healing, item 4).
+    retryAfter: (error, failuresInARow) => busyRetryAfter(busyFailure(error), failuresInARow),
     run: async () => {
       const maintenanceLines: string[] = [];
       const maintenanceContext: Context = { ...quietContext, ...(runFor === null ? { sweepOwner } : {}), write: line => maintenanceLines.push(line) };
@@ -7452,7 +7465,7 @@ async function runWatchLoop(args: {
 
   // The process's delivery and fast CI beats (live-wakeups.md): one set however many project loops run.
   // The fast CI pass runs only while this loop would admit work: not stopping, reconciled, and no update drain.
-  const leaveServiceBeats = joinServiceBeats({ context, progress, ciReady: () => !admissionStopped() });
+  const leaveServiceBeats = joinServiceBeats({ context, progress, ciReady: () => !admissionStopped(), stopping });
 
   // Parallel builds (project-concurrency.ts): this loop is the project's
   // first build lane and keeps every housekeeping duty; extra lanes, up to
@@ -7696,7 +7709,7 @@ async function runWatchLoop(args: {
     return { ok: false, reason: "lease-lost", lost: leaseLostReason ?? "error", detail: `the watch lease for ${runner} on ${repo} stopped renewing — ${renewalRefusedWords(leaseLostReason ?? "error")}`, ticks, built, broke: brokeCount };
   }
   if (reconciliationFailure !== null) {
-    return { ok: false, reason: "reconciliation-failed", detail: reconciliationFailure, ticks, built, broke: brokeCount };
+    return { ok: false, reason: "reconciliation-failed", detail: reconciliationFailure, ticks, built, broke: brokeCount, busy: reconciliationBusy };
   }
   return { ok: true, ticks, built, broke: brokeCount, incarnation };
 }
@@ -7760,7 +7773,7 @@ async function watchCommand(
     }
     stopping = true;
     followAbort?.abort();
-    wakeHubFor(context.store).poke();
+    wakeHubFor(context.store, read => briefly(context.store, read)).poke();
     graceTimer = setTimeout(hardStop, stopGraceMs);
   };
   process.on("SIGINT", stop);
@@ -8550,7 +8563,17 @@ async function upCommand(
   // A runner with no projects still stays visibly alive while the UI waits for the first addition; the worker's
   // loops also renew it with their leases. Across a worker restart this keeps the name held.
   const runnerHeartbeat = setInterval(() => {
-    const beat = heartbeatRunner(store, runnerName, runnerToken, clock());
+    let beat: ReturnType<typeof heartbeatRunner>;
+    try {
+      // A short wait at the lock (Store.briefly), and a busy database skips this beat (self-healing, item 4): a throw
+      // here, from a timer, used to end the whole controller.
+      beat = briefly(store, () => heartbeatRunner(store, runnerName, runnerToken, clock()));
+    } catch (error) {
+      if (isDatabaseBusy(error) || stopping) return;
+      fatal = `the builder's heartbeat could not be recorded (${describe(error)})`;
+      stop();
+      return;
+    }
     if (!beat.ok && !stopping) {
       fatal = `the builder identity changed (${beat.reason})`;
       stop();
@@ -13188,7 +13211,7 @@ function upNeedsOneProcess(options: OperateOptions): boolean {
   return options.openDatabase !== undefined || options.desktopIdentity !== undefined || options.additionalProjectRepos !== undefined ||
     options.agentRunner !== undefined || options.gitRunner !== undefined || options.telegramTransport !== undefined || options.telegramEnv !== undefined ||
     options.publishExec !== undefined || options.dispatchAdapter !== undefined || options.flowTriggerIo !== undefined || options.flowStepIo !== undefined ||
-    options.flowEveryMs !== undefined || options.watchHeartbeatMs !== undefined || options.platform !== undefined || options.fenceAvailable !== undefined || options.flowFetch !== undefined ||
+    options.flowEveryMs !== undefined || options.watchHeartbeatMs !== undefined || options.loopRelaunchMs !== undefined || options.platform !== undefined || options.fenceAvailable !== undefined || options.flowFetch !== undefined ||
     options.integrationIo !== undefined || options.shouldStop !== undefined || options.leadSeams !== undefined || options.waitSleep !== undefined ||
     options.releaseIo !== undefined || options.installBin !== undefined || options.tempRoots !== undefined || options.filingSizer !== undefined ||
     options.now !== undefined || options.folderLook !== undefined;
@@ -13575,7 +13598,7 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
     resolveStopped();
     for (const controller of followControllers) controller.abort();
     // Every project loop's doze ends now (wake-hub.ts), not at its next beat.
-    wakeHubFor(store).poke();
+    wakeHubFor(store, read => briefly(store, read)).poke();
     const building = store.liveClaimCount(runnerName, clock());
     if (building > 0) {
       progress(`Stopping: ${building} build(s) running. Waiting up to ${Math.round(config.stopGraceMs / 1000)}s for them to finish; any still running then is saved and resumes when the builder starts again.`);
@@ -13620,8 +13643,77 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
   // Projects removed while running: each one's watch stops admitting work, finishes what it holds, then lets go.
   const releasedRepos = new Set<string>();
 
-  const launchRepo = async (repo: string, bind: boolean, drain = false): Promise<void> => {
+  // Self-healing, item 3 (loop-recovery.ts): a project loop that stopped for a typed transient reason is started again
+  // here, one pending relaunch per project, each attempt waiting longer (1 s doubling to 30 s).
+  const relaunches = new Map<string, Promise<void>>();
+  const relaunchAttempts = new Map<string, number>();
+  const relaunchAbort = new AbortController();
+  followControllers.push(relaunchAbort);
+  const relaunchPause = (ms: number): Promise<void> => new Promise<void>(resolvePause => {
+    const timer = setTimeout(done, ms);
+    function done(): void { clearTimeout(timer); relaunchAbort.signal.removeEventListener("abort", done); resolvePause(); }
+    if (relaunchAbort.signal.aborted) done();
+    else relaunchAbort.signal.addEventListener("abort", done, { once: true });
+  });
+  const scheduleRelaunch = (repo: string, detail: string): void => {
+    if (relaunches.has(repo) || stopping) return;
+    const attempt = relaunchAttempts.get(repo) ?? 0;
+    relaunchAttempts.set(repo, attempt + 1);
+    const delay = relaunchDelayMs(attempt, context.loopRelaunchMs);
+    progress(`${prefix(repo)}this project's builder stopped (${detail}); Toolroll is restarting it in ${Math.max(1, Math.round(delay / 1000))}s`);
+    const pending = (async (): Promise<void> => {
+      await relaunchPause(delay);
+      let waited = 0;
+      let saidWaiting = false;
+      for (;;) {
+        if (stopping) return;
+        // Removed while it waited: the removal's own path decides (operate.ts round 1, finding 2), never a relaunch.
+        if (releasedRepos.has(repo)) {
+          fatal = `${prefix(repo)}${detail}`;
+          stop();
+          return;
+        }
+        if (!activeRepos.has(repo)) return;
+        let admission: ReturnType<typeof relaunchAdmission>;
+        try { admission = briefly(store, () => relaunchAdmission(store, runnerName, repo, clock())); } catch (error) {
+          // Busy proves nothing: look again shortly.
+          if (!isDatabaseBusy(error)) throw error;
+          await relaunchPause(relaunchDelayMs(waited++, context.loopRelaunchMs));
+          continue;
+        }
+        if (admission === "identity") {
+          fatal = `the builder identity changed while restarting ${projectName(repo)}`;
+          stop();
+          return;
+        }
+        if (admission === "gone") {
+          // No longer bound to this builder (removed elsewhere): nothing to restart, and the console stops listing it.
+          loopResults.delete(repo);
+          activeRepos.delete(repo);
+          reportRepos();
+          progress(`project removed — ${projectName(repo)} is no longer built here`);
+          return;
+        }
+        if (admission === "go") break;
+        if (!saidWaiting) progress(`${prefix(repo)}still restarting: waiting for ${RELAUNCH_WAIT_WORDS[admission]}`);
+        saidWaiting = true;
+        await relaunchPause(relaunchDelayMs(waited++, context.loopRelaunchMs));
+      }
+      // The stopped loop's cleanup finished before its result reached us: only now does a replacement start. This
+      // attempt is no longer pending once it launches, so the replacement's own end may schedule the next one.
+      loopResults.delete(repo);
+      relaunches.delete(repo);
+      await launchRepo(repo, false, false, true);
+    })().catch(error => {
+      fatal = `${prefix(repo)}the builder couldn't be restarted (${describe(error)})`;
+      stop();
+    }).finally(() => { if (relaunches.get(repo) === pending) relaunches.delete(repo); });
+    relaunches.set(repo, pending);
+  };
+
+  const launchRepo = async (repo: string, bind: boolean, drain = false, relaunching = false): Promise<void> => {
     if (loopResults.has(repo) || stopping) return;
+    let readyAt: number | null = null;
     // A predecessor's watch on a project this start doesn't name (it was being removed): take it over, recovering what
     // the predecessor held, and let it go (round 1, finding 2).
     if (drain) releasedRepos.add(repo);
@@ -13655,12 +13747,15 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
       leaseWaitMs: config.leaseWaitMs,
       ...(drain ? { leaseWaitStopping: () => stopping } : {}),
       onReady: () => {
+        readyAt = Date.now();
         markReady();
         if (bind) progress(`${prefix(repo)}builder connected — queued work can start`);
+        // Said only once the replacement holds its lease: recovery succeeded, not merely began.
+        if (relaunching) progress(`${prefix(repo)}builder restarted automatically — queued work can start`);
       },
     }).then(
       result => ({ repo, result }),
-      error => ({ repo, result: { ok: false as const, reason: "loop-failed" as const, detail: describe(error), ticks: 0, built: 0, broke: 0 } }),
+      error => ({ repo, result: { ok: false as const, reason: "loop-failed" as const, detail: describe(error), ticks: 0, built: 0, broke: 0, busy: isDatabaseBusy(error) } }),
     );
     loopResults.set(repo, loop);
     void loop.then(({ repo: endedRepo, result }) => {
@@ -13685,8 +13780,16 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
         markReady();
         return;
       }
-      // A loop that dies while its siblings live must not leave a partial cockpit standing silently (finding 5).
+      // A loop that dies while its siblings live must not leave a partial cockpit standing silently (finding 5). A typed
+      // transient stop (a lease a busy database let lapse, another owner, a busy failure) is restarted instead, while
+      // the project is still admitted and nothing stops, removes, updates or drains it (loop-recovery.ts).
       if (!result.ok && !stopping) {
+        if (readyAt !== null && Date.now() - readyAt >= LOOP_STABLE_MS) relaunchAttempts.delete(endedRepo);
+        if (loopEndRecovery(result, relaunching) === "relaunch" && activeRepos.has(endedRepo)) {
+          scheduleRelaunch(endedRepo, result.detail);
+          markReady();
+          return;
+        }
         fatal = `${prefix(endedRepo)}${result.detail}`;
         stop();
       }
@@ -13896,6 +13999,7 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
   await stopped;
   if (readinessTimer !== undefined) clearInterval(readinessTimer);
   await registrySupervisor;
+  await Promise.all([...relaunches.values()]);
   await Promise.all([...loopResults.values()]);
   await stopLiveBackups?.();
   // The follower was aborted with the stop. A send or a chat turn it is still finishing keeps its own durable record;
@@ -14957,6 +15061,9 @@ export type ServiceBeatMember = {
   progress: (line: string) => void;
   /** This loop's reconciliation stands and it is not stopping: the fast CI pass runs only while every member's does. */
   ciReady: () => boolean;
+  /** This loop is ending (its stop, a lost lease, a removal): it no longer holds the fast CI pass back for the others,
+   * whose own loops still stand (self-healing, item 4). The pass never runs with no standing member. */
+  stopping?: () => boolean;
 };
 
 type ServiceBeats = {
@@ -15072,9 +15179,10 @@ function startServiceBeats(store: Store): ServiceBeats {
     run: async () => {
       // Every project loop must still stand, read again before each revision, ready mark and merge: a stop, a lost
       // lease, a failed reconciliation or an update drain that arrives while GitHub answers ends the pass there.
-      const standing = (): boolean => !beats.stopped && beats.members.size > 0 && [...beats.members].every(one => one.ciReady());
+      const standingMembers = (): ServiceBeatMember[] => [...beats.members].filter(one => one.stopping?.() !== true);
+      const standing = (): boolean => { const members = standingMembers(); return !beats.stopped && members.length > 0 && members.every(one => one.ciReady()); };
       if (!standing()) return;
-      const { context, progress } = beats.members.values().next().value!;
+      const { context, progress } = standingMembers()[0]!;
       const now = context.clock();
       const waiting = fastCiWaiting(store, now, FAST_CI_LIMIT, attempted);
       if (waiting.length === 0) return;
@@ -15091,7 +15199,7 @@ function startServiceBeats(store: Store): ServiceBeats {
     },
   });
   const poker = new WakePoker();
-  const hub = wakeHubFor(store);
+  const hub = wakeHubFor(store, read => briefly(store, read));
   const beats: ServiceBeats = { members: new Set(), stopped: false, delivery, fastCi, poker, wakeLoop: Promise.resolve() };
   // A wake with new notifications sends them now, not at the next beat.
   beats.wakeLoop = (async () => {
@@ -16229,4 +16337,41 @@ function renewalRefusedWords(reason: WatchRenewalRefusal | "error"): string {
     case "error": return "the renewal failed";
     default: return `the builder's credential no longer holds (${reason})`;
   }
+}
+
+/** A chat follower failure that a person must fix (the service refused the app's sign-in or settings), as opposed to
+ * one that passes by itself (a busy database, the network). */
+const CHAT_CONFIG_FAILURE = /\b(invalid_auth|not_authed|account_inactive|token_revoked|unauthori[sz]ed|forbidden|401|403|missing_scope|invalid token|bad token)\b/i;
+
+/**
+ * Self-healing, item 4: a Slack, Teams or Discord follower that throws is started again with a backoff (1 s doubling
+ * to 30 s, from the start again after a minute up), as the service's Telegram follower is. "Check settings" is said
+ * only for a real configuration or sign-in cause; anything else says it reconnects by itself. Resolves when `signal`
+ * aborts (the loop's stop) or the follower returns.
+ */
+async function superviseChatFollower(name: string, signal: AbortSignal, progress: (line: string) => void, start: () => Promise<void>): Promise<void> {
+  const pause = abortablePause(signal);
+  let attempt = 0;
+  while (!signal.aborted) {
+    const began = Date.now();
+    try {
+      await start();
+      return;
+    } catch (error) {
+      if (signal.aborted) return;
+      if (Date.now() - began >= 60_000) attempt = 0;
+      const delay = Math.min(30_000, 1_000 * 2 ** Math.min(attempt++, 5));
+      const detail = describe(error);
+      progress(CHAT_CONFIG_FAILURE.test(detail)
+        ? `watch: ${name} stopped (${detail.slice(0, 160)}). Check ${name} settings; Toolroll tries again in ${Math.round(delay / 1000)}s.`
+        : `watch: ${name} stopped for a moment (${isDatabaseBusy(error) ? "the database was busy" : detail.slice(0, 160)}); reconnecting in ${Math.round(delay / 1000)}s.`);
+      await pause(delay);
+    }
+  }
+}
+
+/** A failure whose cause was the database being busy: SQLITE_BUSY itself, or a pass that reported it in words (a
+ * reconcile envelope keeps the reason, not the error object). */
+function busyFailure(error: unknown): boolean {
+  return isDatabaseBusy(error) || /\b(database[- ](is )?(locked|busy)|SQLITE_BUSY)\b/i.test(describe(error));
 }

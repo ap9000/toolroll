@@ -98,6 +98,33 @@ test("the fast beat reads waiting pull requests through the existing reader, onl
   expect(vi.getTimerCount()).toBe(0);
 });
 
+test("a loop that is stopping no longer holds the fast pass back for the loops that stand; none standing reads nothing (self-healing)", async () => {
+  vi.useFakeTimers({ now: T0, toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
+  opened(1, null);
+  const asked: string[] = [];
+  const exec: PublishExec = async (file, args) => {
+    if (file === "gh" && args[0] === "pr" && args[1] === "view") {
+      asked.push(String(args[2]));
+      return { code: 0, stdout: JSON.stringify({ statusCheckRollup: [{ status: "IN_PROGRESS" }], headRefOid: String(args[2]).padStart(40, "a"), state: "OPEN", mergeCommit: null }), stderr: "", timedOut: false, notFound: false };
+    }
+    return { code: 1, stdout: "", stderr: "unexpected", timedOut: false, notFound: false };
+  };
+  const lines: string[] = [];
+  let standingStops = false;
+  // A loop whose lease was lost: not ready, and stopping.
+  const ending = joinServiceBeats({ ...member(exec, () => false, lines), stopping: () => true });
+  const standing = joinServiceBeats({ ...member(exec, () => !standingStops, lines), stopping: () => standingStops });
+  try {
+    await vi.advanceTimersByTimeAsync(FAST_CI_EVERY_MS);
+    expect(asked).toEqual(["1"]);
+    // Every member stopping: nothing stands, nothing is read.
+    standingStops = true;
+    store.handle.prepare("UPDATE publication SET last_check_state = NULL, last_check_at = NULL").run();
+    await vi.advanceTimersByTimeAsync(FAST_CI_EVERY_MS * 2);
+    expect(asked).toEqual(["1"]);
+  } finally { await standing(); await ending(); }
+});
+
 test("a failed fast pass is skipped: it records nothing and says nothing", async () => {
   vi.useFakeTimers({ now: T0, toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
   const id = opened(1, null);

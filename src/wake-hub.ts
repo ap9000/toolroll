@@ -46,6 +46,8 @@ export type WakeWaiter = {
 export type WakeHubOptions = {
   /** How often the one timer reads the counter while something waits. */
   intervalMs?: number;
+  /** A read failure that only skips the beat (default: SQLITE_BUSY). */
+  transient?: (error: unknown) => boolean;
   now?: () => number;
   setTimer?: (fn: () => void, ms: number) => unknown;
   clearTimer?: (handle: unknown) => void;
@@ -63,9 +65,11 @@ export class WakeHub {
   private readonly setTimer: (fn: () => void, ms: number) => unknown;
   private readonly clearTimer: (handle: unknown) => void;
   private readsMade = 0;
+  private readonly transient: (error: unknown) => boolean;
 
   constructor(private readonly read: () => number, options: WakeHubOptions = {}) {
     this.intervalMs = options.intervalMs ?? WAKE_HUB_INTERVAL_MS;
+    this.transient = options.transient ?? sqliteBusy;
     this.now = options.now ?? Date.now;
     this.setTimer = options.setTimer ?? ((fn, ms) => setTimeout(fn, ms));
     this.clearTimer = options.clearTimer ?? (handle => clearTimeout(handle as ReturnType<typeof setTimeout>));
@@ -127,34 +131,47 @@ export class WakeHub {
   private beat(): void {
     this.timer = null;
     if (this.waiters.size === 0) return;
-    let seq: number;
+    let seq: number | null;
     try {
       this.readsMade++;
       seq = this.read();
     } catch (error) {
-      // A read that fails reaches every waiter, as the loops' own read used to: nothing is silently swallowed.
-      for (const entry of [...this.waiters]) entry.fail(error);
-      return;
+      // A busy database is not news (self-healing, item 4): this beat skips the counter, every waiter's stop and
+      // deadline are still honoured, and the next beat reads again. Any other failure reaches every waiter, as the
+      // loops' own read used to: nothing else is silently swallowed.
+      if (!this.transient(error)) {
+        for (const entry of [...this.waiters]) entry.fail(error);
+        return;
+      }
+      seq = null;
     }
     const now = this.now();
     for (const entry of [...this.waiters]) {
       let stop = false;
       try { stop = entry.until?.() === true; } catch (error) { entry.fail(error); continue; }
       if (stop) entry.settle("poke");
-      else if (seq !== entry.baseline) entry.settle("wake");
+      else if (seq !== null && seq !== entry.baseline) entry.settle("wake");
       else if (now >= entry.deadline) entry.settle("deadline");
     }
     this.arm();
   }
 }
 
+/** SQLITE_BUSY in its primary or any extended form (store.ts isDatabaseBusy; kept here so the hub needs no store). */
+function sqliteBusy(error: unknown): boolean {
+  const code = (error as { errcode?: unknown } | null)?.errcode;
+  return typeof code === "number" && (code & 0xff) === 5;
+}
+
 const hubs = new WeakMap<object, WakeHub>();
 
-/** The one hub for this store (one per process under `up`, which shares a store across project loops). */
-export function wakeHubFor(store: { wakeSeq(): number }): WakeHub {
+/** The one hub for this store (one per process under `up`, which shares a store across project loops). `brief`, when
+ * given, wraps each read in a short wait at the lock (store.ts briefly): a beat that can't read is skipped, never a
+ * fifteen-second stall. */
+export function wakeHubFor(store: { wakeSeq(): number }, brief?: (read: () => number) => number): WakeHub {
   let hub = hubs.get(store);
   if (hub === undefined) {
-    hub = new WakeHub(() => store.wakeSeq());
+    hub = new WakeHub(() => brief === undefined ? store.wakeSeq() : brief(() => store.wakeSeq()));
     hubs.set(store, hub);
   }
   return hub;

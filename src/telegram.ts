@@ -422,7 +422,8 @@ export async function bridgePass(
       // The queued turns, outside any transaction. A model turn can outlive
       // the poll lease, so the lease is renewed under the same owner while
       // they run — the follower's own fenced renewal, reused.
-      const renew = setInterval(() => { store.acquireBridgeLease(botId, owner, BRIDGE_LEASE_MS, clock()); }, 30_000);
+      // A renewal that fails (a busy database) is tried again on the next beat; a throw from a timer would end the process.
+      const renew = setInterval(() => { try { store.acquireBridgeLease(botId, owner, BRIDGE_LEASE_MS, clock()); } catch { /* the next beat renews */ } }, 30_000);
       renew.unref?.();
       try {
         await processConversations(store, botId, transport, owner, clock, report, options.readProjects, options.conversation);

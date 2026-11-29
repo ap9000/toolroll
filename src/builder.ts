@@ -69,6 +69,7 @@ import { witnessedRunner } from "./process-custody.js";
 import { runWithIsolatedDatabase } from "./child-database.js";
 import { recordWorktreeProcess, saveWorkPatch } from "./worktree.js";
 import type { Decision, RunCheckSuite, SteerNote, Store } from "./store.js";
+import { isDatabaseBusy } from "./store.js";
 import { launchSandboxOf, protectedChanges, protectedLinks } from "./agent-fence.js";
 import { fallbackBriefFor, pinnedEntryOf, ranOutOnChain } from "./fallback.js";
 import { approvalOf, digestOf, idleClock, isAcpProfile, LIVE_CHAIN_VERSION, liveChainFromJson, profileDigestOf, releaseCheckScope, routeParityProblem, watchdogsOf, type ExecutionProfile, type Scope } from "./scope.js";
@@ -1440,7 +1441,11 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
           store.touchRunner(runner, clock());
         }
         if (!answer.ok) fencedMidBuild = true;
-      } catch {
+      } catch (error) {
+        // A busy database proves nothing either way (self-healing, item 4): this beat is skipped and the next one
+        // proves the lease. Nothing commits on it: proveLeaseNow re-proves the lease synchronously after the agent,
+        // whatever the pulse said.
+        if (isDatabaseBusy(error)) return;
         // A pulse that cannot reach the database proves nothing about the
         // lease — but a build that cannot prove its lease must not commit.
         fencedMidBuild = true;

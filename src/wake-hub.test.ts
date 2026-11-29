@@ -94,6 +94,31 @@ test("a counter that can't be read reaches every waiter as the error", async () 
   expect(hub.running()).toBe(false);
 });
 
+test("a busy database skips the beat, never fails a waiter: stops and deadlines still land, and the next read wakes", async () => {
+  vi.useFakeTimers();
+  const wake = counter();
+  let busy = true;
+  const hub = new WakeHub(() => { if (busy) throw Object.assign(new Error("database is locked"), { errcode: 5 }); return wake.read(); });
+  const poker = new WakePoker();
+  const woken = hub.changed({ baseline: 0, deadline: Date.now() + 60_000 });
+  const poked = hub.changed({ baseline: 0, deadline: Date.now() + 60_000, poker });
+  const timedOut = hub.changed({ baseline: 0, deadline: Date.now() + 120 });
+  wake.bump();
+  await vi.advanceTimersByTimeAsync(200);
+  await expect(timedOut).resolves.toBe("deadline");
+  expect(hub.waiting()).toBe(2);
+  poker.poke();
+  await expect(poked).resolves.toBe("poke");
+  busy = false;
+  await vi.advanceTimersByTimeAsync(50);
+  await expect(woken).resolves.toBe("wake");
+  // An extended busy code (SQLITE_BUSY_SNAPSHOT, 517) is the same; any other failure still reaches every waiter.
+  const extended = new WakeHub(() => { throw Object.assign(new Error("busy snapshot"), { errcode: 517 }); });
+  const waiting = extended.changed({ baseline: 0, deadline: Date.now() + 100 });
+  await vi.advanceTimersByTimeAsync(150);
+  await expect(waiting).resolves.toBe("deadline");
+});
+
 test("one hub per store", () => {
   const store = { wakeSeq: () => 0 };
   expect(wakeHubFor(store)).toBe(wakeHubFor(store));

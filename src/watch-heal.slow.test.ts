@@ -18,6 +18,8 @@ import { openStore, watchLeaseRow } from "./store.js";
 import type { Runner } from "./builder.js";
 import { OK, AGENT_SAID, registerRunner, concludeDone } from "../test/tick-kit.js";
 import { termsArgs } from "../test/approval-terms.js";
+import { freePort } from "../test/free-port.js";
+import { installUpdateGate, removeUpdateGate } from "./desktop-update-gate.js";
 
 /** A second process that takes SQLite's write lock, applies `sql` inside it (the gap a busy storm leaves), and holds it
  * until its stdin closes: then it commits. Its "locked" line is the fact the test waits on. */
@@ -114,6 +116,34 @@ describe("self-healing: the watch survives a busy storm", () => {
     "--for", "120000", "--tick-every", "3600000", "--bridge-every", "3600000", "--reconcile-every", "3600000",
   ], line => lines.push(line), { databaseFile: db, agentRunner: agent, shouldStop: stop, watchHeartbeatMs: 200 });
 
+  test("a busy storm starves renewal past the lease: the builder keeps its project and the next task runs, no person act", async () => {
+    const { runnerToken, approverToken } = await setup();
+    const observer = openStore(db);
+    let stopNow = false;
+    const running = watch(runnerToken, () => stopNow || observer.getTask("t-1")?.state === "done");
+    try {
+      await until(() => observer.liveWatchLeaseOf("builder-1", new Date()) !== null);
+      // The storm: another process holds the write lock, and in the gap the lease runs out (90 s ago), as a renewal
+      // starved for longer than the lease would leave it.
+      const storm = lockHolder(db, "UPDATE watch_lease SET expires_at = ? WHERE runner = ?", [new Date(Date.now() - 90_000).toISOString(), "builder-1"]);
+      await storm.locked;
+      await until(() => lines.some(line => line.includes("can't prove it still holds the project")));
+      await storm.release();
+      await until(() => lines.some(line => /renewal late by \d+s/.test(line)));
+      expect(observer.liveWatchLeaseOf("builder-1", new Date())).toMatchObject({ repo });
+      // No person act beyond the ordinary approval of new work: the same watch builds it.
+      await approve("t-1", approverToken);
+      const code = await running;
+      expect(code).toBe(EXIT.ok);
+      expect(observer.getTask("t-1")?.state).toBe("done");
+      expect(lines.join("\n")).not.toMatch(/stopping without admitting more work/);
+    } finally {
+      stopNow = true;
+      await running.catch(() => EXIT.failed);
+      observer.close();
+    }
+  });
+
   test("a live winner took the project in the gap: the watch stops and never takes it back", async () => {
     const { runnerToken } = await setup();
     const observer = openStore(db);
@@ -137,3 +167,104 @@ describe("self-healing: the watch survives a busy storm", () => {
   });
 });
 
+/**
+ * Self-healing, item 3, over the real `up` (one process, a real store and git): a project loop that stopped for a
+ * typed transient reason is started again through the lease door. Each "no" case asserts recovery does NOT happen.
+ */
+describe("self-healing: up restarts a project loop that stopped", () => {
+  let base: string;
+  let repo: string;
+  let db: string;
+  let lines: string[] = [];
+
+  beforeEach(async () => {
+    base = realpathSync(await mkdtemp(join(tmpdir(), "so-up-heal-")));
+    repo = join(base, "project");
+    db = join(base, "orders.db");
+    await mkdir(repo, { recursive: true });
+    await exec("git", ["init", "-q", "-b", "main"], { cwd: repo });
+    await exec("git", ["config", "user.email", "test@example.com"], { cwd: repo });
+    await exec("git", ["config", "user.name", "Test"], { cwd: repo });
+    await writeFile(join(repo, "README.md"), "hello\n");
+    await exec("git", ["add", "."], { cwd: repo });
+    await exec("git", ["commit", "-qm", "first"], { cwd: repo });
+    lines = [];
+  });
+  afterEach(async () => {
+    await rm(base, { recursive: true, force: true });
+  });
+
+  const until = async (check: () => boolean): Promise<void> => {
+    while (!check()) await new Promise(resolve => setTimeout(resolve, 20));
+  };
+  const said = (pattern: RegExp): boolean => lines.some(line => pattern.test(line));
+  const up = async () => runOperate("up", ["--repo", repo, "--port", String(await freePort()), "--for", "120000"], line => lines.push(line), {
+    databaseFile: db, upSeams: { terminal: false, env: {} }, watchHeartbeatMs: 100, loopRelaunchMs: 50,
+  });
+  /** Starts `up`, waits for its project lease, and hands the live row to the test; always stops `up` after. */
+  const withUp = async (body: (observer: ReturnType<typeof openStore>, held: { runner: string; owner: string }, ended: () => boolean) => Promise<void>, expectCode: (code: number) => void) => {
+    let done = false;
+    const running = up().finally(() => { done = true; });
+    let observer: ReturnType<typeof openStore> | null = null;
+    try {
+      await until(() => { try { observer ??= openStore(db); return live(observer) !== null; } catch { return false; } });
+      await body(observer!, live(observer!)!, () => done);
+    } finally {
+      if (!done) process.emit("SIGINT");
+      expectCode(await running);
+      observer?.close();
+    }
+  };
+  const live = (store: ReturnType<typeof openStore>) =>
+    store.handle.prepare("SELECT runner, owner FROM watch_lease WHERE repo = ? AND expires_at > ?").get(repo, new Date().toISOString()) as { runner: string; owner: string } | undefined ?? null;
+
+  test("another owner took the project and died: the loop restarts through the lease door and recovers it", async () => {
+    await withUp(async (observer, held) => {
+      // One statement, as a takeover would leave the row (owner rewritten, generation bumped), its holder already gone.
+      observer.handle.prepare("UPDATE watch_lease SET owner = 'gone-owner', generation = generation + 1, expires_at = ? WHERE runner = ?")
+        .run(new Date(Date.now() - 1_000).toISOString(), held.runner);
+      await until(() => said(/builder restarted automatically/));
+      const now = live(observer);
+      expect(now).not.toBeNull();
+      expect([held.owner, "gone-owner"]).not.toContain(now!.owner);
+      expect(said(/Toolroll is restarting it in \d+s/)).toBe(true);
+    }, code => expect(code, lines.join("\n")).toBe(EXIT.ok));
+  });
+
+  test("a live winner holds the project: the relaunch waits and never takes it", async () => {
+    const winnerUntil = new Date(Date.now() + 90_000).toISOString();
+    await withUp(async observer => {
+      observer.handle.prepare("UPDATE watch_lease SET owner = 'the-winner', generation = generation + 1, expires_at = ? WHERE repo = ?").run(winnerUntil, repo);
+      // Several relaunches, each refused at the door while the winner's lease stands.
+      await until(() => lines.filter(line => /Toolroll is restarting it in/.test(line)).length >= 3);
+      expect(watchLeaseRow(observer, live(observer)!.runner, repo)).toMatchObject({ owner: "the-winner", expiresAt: winnerUntil });
+      expect(said(/builder restarted automatically/)).toBe(false);
+    }, code => expect(code, lines.join("\n")).toBe(EXIT.ok));
+  });
+
+  test("an app update holds admission: the relaunch waits, and restarts once the update lets go", async () => {
+    await withUp(async (observer, held) => {
+      installUpdateGate(observer.raw(), "00000000-0000-4000-8000-000000000003");
+      // The lease runs out while the update holds admission: its late renewal is refused, not revived.
+      observer.handle.prepare("UPDATE watch_lease SET expires_at = ? WHERE runner = ? AND repo = ?").run(new Date(Date.now() - 1_000).toISOString(), held.runner, repo);
+      await until(() => said(/still restarting: waiting for the app update to finish/));
+      expect(live(observer)).toBeNull();
+      expect(said(/builder restarted automatically/)).toBe(false);
+      removeUpdateGate(observer.raw(), "00000000-0000-4000-8000-000000000003");
+      await until(() => said(/builder restarted automatically/));
+      expect(live(observer)).not.toBeNull();
+    }, code => expect(code, lines.join("\n")).toBe(EXIT.ok));
+  });
+
+  test("a rotated credential is identity, not a transient stop: the worker stops and nothing restarts", async () => {
+    await withUp(async (observer, held, ended) => {
+      observer.handle.prepare("UPDATE runner SET credential_hash = 'rotated-elsewhere' WHERE name = ?").run(held.runner);
+      // `up` ends by itself: no person stops it, and no loop is started again.
+      await until(ended);
+      expect(said(/credential no longer holds \(bad-token\)/)).toBe(true);
+      expect(said(/Toolroll is restarting it/)).toBe(false);
+      expect(live(observer)).toBeNull();
+    }, () => { /* up reports this stop in words; its exit code is unchanged by this arc */ });
+    expect(said(/builder restarted automatically/)).toBe(false);
+  });
+});
