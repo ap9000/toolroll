@@ -401,6 +401,7 @@ final class LeadChatModel {
             if visible { restart() }
             scheduleRetries()
             resumeUploads()
+            attachmentLoader.macReachable()
         } else if chat != nil {
             stale = true
         }

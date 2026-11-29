@@ -51,6 +51,10 @@ final class ChatAttachmentLoader {
     @ObservationIgnored private var inFlight: [String: Task<Data?, Never>] = [:]
     /// Bumped when something new can be shown (views re-read).
     private(set) var tick = 0
+    /// Bumped when the Mac can be reached again: images that couldn't load try again.
+    private(set) var reachable = 0
+
+    func macReachable() { reachable += 1 }
 
     func attach(_ app: CompanionAppState) { self.app = app }
 
@@ -78,10 +82,14 @@ final class ChatAttachmentLoader {
         if let running = inFlight[key] { return await running.value }
         let id = attachment.id
         let task = Task<Data?, Never> {
-            try? await app.chatFetch { source in
-                try await ChatAttachmentDownload.read(id: id, variant: variant) { offset in
-                    try await source.chatAttachmentRead(id: id, offset: offset, variant: variant)
-                }.data
+            do {
+                return try await app.chatFetch { source in
+                    try await ChatAttachmentDownload.read(id: id, variant: variant) { offset in
+                        try await source.chatAttachmentRead(id: id, offset: offset, variant: variant)
+                    }.data
+                }
+            } catch {
+                return nil
             }
         }
         inFlight[key] = task
@@ -99,8 +107,15 @@ final class ChatAttachmentLoader {
         guard let bytes = await load(attachment, variant: .full) else { return nil }
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("ChatFiles", isDirectory: true)
             .appendingPathComponent(String(attachment.sha256.prefix(16)).isEmpty ? UUID().uuidString : String(attachment.sha256.prefix(16)), isDirectory: true)
-        let name = (attachment.filename as NSString).lastPathComponent
-        let url = folder.appendingPathComponent(name.isEmpty || name.hasPrefix(".") ? "Attachment" : name)
+        var name = (attachment.filename as NSString).lastPathComponent
+        if name.isEmpty || name.hasPrefix(".") { name = "Attachment" }
+        // Quick Look previews by extension: a text file under another one (a .log) is shown as the text it is.
+        let ext = (name as NSString).pathExtension.lowercased()
+        if attachment.mime.hasPrefix("text/") || attachment.mime == "application/json" {
+            let known = ["txt", "md", "markdown", "json"]
+            if !known.contains(ext) { name += ".txt" }
+        }
+        let url = folder.appendingPathComponent(name)
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             if !FileManager.default.fileExists(atPath: url.path) { try bytes.write(to: url, options: [.atomic, .completeFileProtection]) }
@@ -152,7 +167,7 @@ struct ChatAttachmentThumb: View {
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(ToolrollTheme.border, lineWidth: 0.5))
         .animation(.easeOut(duration: 0.18), value: image == nil)
-        .task(id: attachment.id) {
+        .task(id: "\(attachment.id)#\(loader.reachable)") {
             guard loader.image(attachment, variant: .thumb) == nil else { return }
             failed = await loader.load(attachment, variant: .thumb) == nil
         }

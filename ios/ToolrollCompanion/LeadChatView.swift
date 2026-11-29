@@ -105,6 +105,7 @@ struct LeadChatView: View {
         }
         .quickLookPreview($quickLookURL)
         .onChange(of: chat.timeline.count) { _, _ in debugOpenAttachments() }
+        .onChange(of: chat.savedAt) { _, _ in debugOpenAttachments() }
         .onChange(of: appState.connection) { _, _ in chat.connectionChanged() }
         .sensoryFeedback(.impact(weight: .light), trigger: chat.sentCount)
         .sensoryFeedback(.success, trigger: chat.firstTokenCount)
@@ -318,7 +319,10 @@ struct LeadChatView: View {
         if attachment.isImage {
             viewing = ViewerTarget(id: attachment.id, images: conversationImages)
         } else {
-            Task { quickLookURL = await chat.attachmentLoader.fileURL(attachment) }
+            Task {
+                if let url = await chat.attachmentLoader.fileURL(attachment) { quickLookURL = url }
+                else { chat.notice = "\(attachment.filename) couldn't be opened. Try again when your Mac is reachable." }
+            }
         }
     }
 
@@ -334,6 +338,7 @@ struct LeadChatView: View {
     /// DEBUG screenshots: `--lead-open-image` / `--lead-open-file` open the conversation's first image or file once.
     private func debugOpenAttachments() {
         #if DEBUG
+        guard !chat.stale, chat.phase == .loaded else { return }
         let all = chat.timeline.flatMap { item -> [PhoneChatAttachment] in
             if case .message(let message) = item { return message.attachments }
             return []
