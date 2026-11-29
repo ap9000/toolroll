@@ -1,4 +1,4 @@
-import { executeSharedAction, sharedActionPayload, sharedActionAllowsChallenge, sharedActionNeedsReview, startFromTerminalWords, typedStartOpens, type SharedActionOptions } from './chat-actions.js';
+import { executeSharedAction, sharedActionPayload, sharedActionAllowsChallenge, sharedActionNeedsReview, startFromTerminalWords, typedStartOpens, phoneSharedActionAllowed, PHONE_CARDS_LIVE, PHONE_CARDS_LATER, PHONE_NOT_CONFIRMABLE, type SharedActionOptions } from './chat-actions.js';
 import { TYPED_START_REFUSED, typedStartCard, typedStartOf } from "./typed-start.js";
 /**
  * The confirm doors (mate arc §2, ruling 7; v3 §9): a pending proposal —
@@ -93,8 +93,9 @@ export type DoorOptions = {
   typedStart?: { provider: string; event: string };
   /** Which surface answered — recorded on the decision, the stop and the
    * proposal's outcome. Named by the caller, never defaulted (v3 review,
-   * finding 1); `telegram` is the paired phone, never relabelled as the CLI. */
-  via: "web" | "cli" | "telegram" | "slack" | "discord" | "teams";
+   * finding 1); `telegram` is the paired phone, never relabelled as the CLI. `phone` is the Toolroll iPhone app (a
+   * paired device): never a person's session (no `person`, `typedStart` or `confirm`), and only phoneConfirmable cards. */
+  via: "web" | "cli" | "telegram" | "slack" | "discord" | "teams" | "phone";
   /**
    * A composing caller already inside a transaction (the Telegram bridge
    * applies a tap in the update's own transaction) hands the door its
@@ -134,6 +135,7 @@ function payloadPlanning(payload: Record<string, unknown>): "auto" | "required" 
  */
 const VIA_WORDS: Record<DoorOptions["via"], string> = {
   web: "From the lead chat", cli: "From the command line", telegram: "From Telegram", slack: "From Slack", discord: "From Discord", teams: "From Teams",
+  phone: "From the iPhone app",
 };
 const CARD_WORDS: Partial<Record<ProposalKind, string>> = {
   task: "New task", next: "Queue priority", reserve: "Worker assignment", hold: "Pause work", unhold: "Resume work",
@@ -219,6 +221,12 @@ export function confirmLeadProposal(store: Store, who: VerifiedApprover, proposa
       return { ok: false, kind: proposal.kind, reason: "not-confirmable", said: "Cancel from the task page." } as const;
     }
     if (proposal.kind === "control") return { ok: false, kind: proposal.kind, reason: "not-confirmable", said: "Open the linked control to complete this action." } as const;
+    // The iPhone app (ADR 0006), before the CAS: only an allowlisted card, never with a person's flags; the card stays
+    // pending for the person's own tap on the Mac.
+    if (options.via === "phone") {
+      const refusal = phoneDoorRefusal(proposal.kind, proposal.payload, options);
+      if (refusal !== null) return { ok: false, kind: proposal.kind, reason: "not-confirmable", said: refusal } as const;
+    }
     // A typed yes opens nothing but a Start card's own gate (checked with the action below): any other kind refuses.
     if (options.typedStart !== undefined && proposal.kind !== "action") return { ok: false, kind: proposal.kind, reason: "refused", said: TYPED_START_REFUSED } as const;
     if (proposal.kind === "action") {
@@ -232,7 +240,8 @@ export function confirmLeadProposal(store: Store, who: VerifiedApprover, proposa
       // card, and only while the message's unsettled record names this proposal. Any other use refuses, before the CAS.
       const typed = typedStartOpens(store, proposal.id, action, { via: options.via, ...(options.typedStart === undefined ? {} : { typedStart: options.typedStart }), authority: localDoor(options) ? "local-owner" : "full" });
       if (options.typedStart !== undefined && !typed) return { ok: false, kind: proposal.kind, reason: "refused", said: TYPED_START_REFUSED } as const;
-      const challenged = options.via !== "web" && options.via !== "cli" && ((options.confirm === true && sharedActionAllowsChallenge(action, options.via)) || typed);
+      // A paired iPhone never stands in for a chat app's explicit yes/cancel challenge.
+      const challenged = options.via !== "web" && options.via !== "cli" && options.via !== "phone" && ((options.confirm === true && sharedActionAllowsChallenge(action, options.via)) || typed);
       if (sharedActionNeedsReview(action) && !challenged && (options.via !== "web" || options.actionReview === undefined || options.confirm !== true)) return { ok: false, kind: proposal.kind, reason: "needs-confirm", said: "Review this action in the secure confirmation screen." } as const;
     }
     // Easy-start C1, before the CAS: a local owner confirms only a kind it may (LOCAL_OWNER_PROPOSALS) and, for an
@@ -402,6 +411,10 @@ export function confirmCoordinatorProposal(store: Store, who: VerifiedApprover, 
     if (proposal.kind === "cancel") {
       return { ok: false, kind: proposal.kind, reason: "not-confirmable", said: "Cancel from the task page." } as const;
     }
+    if (options.via === "phone") {
+      const refusal = phoneDoorRefusal(proposal.kind, proposal.payload, options);
+      if (refusal !== null) return { ok: false, kind: proposal.kind, reason: "not-confirmable", said: refusal } as const;
+    }
     const needsConfirm = proposal.kind === "answer" && proposal.payload["reversible"] === false && options.confirm !== true;
     if (needsConfirm) return { ok: false, kind: proposal.kind, reason: "needs-confirm", said: "an irreversible choice must be confirmed explicitly" } as const;
     if (!store.casCoordinatorProposal(proposalId, "pending", "confirming", who.name, null, now)) {
@@ -440,6 +453,11 @@ function executeProposal(
   options: DoorOptions & { scopeAuthor?: "mate" | "coordinator"; allowMode?: boolean; deferSignal: NonNullable<import("./task-control.js").StopRequest["deferSignal"]> },
 ): DoorOutcome {
   if (!isVerifiedApprover(actor) || !reproveApprover(store, actor).ok) return { ok: false, kind, reason: "standing", said: "Your sign-in changed. Sign in again." };
+  // The iPhone app, again at the shared executor (both doors reach it): the allowlist and the person's flags.
+  if (options.via === "phone") {
+    const refusal = phoneDoorRefusal(kind, payload, options);
+    if (refusal !== null) return { ok: false, kind, reason: "not-confirmable", said: refusal };
+  }
   // A chat app's yes on a solo install stands only from the owner's own paired chat identity: read here, inside the
   // confirmation's transaction (both doors reach this). A chat road with no binding names no identity, and refuses.
   if (options.via !== "web" && options.via !== "cli") {
@@ -505,6 +523,9 @@ function executeProposal(
       return refuse("stale", "this decision is no longer open — answer it on its own page if you still mean to");
     }
     if (!chosen.reversible && options.confirm !== true) return refuse("needs-confirm", "an irreversible choice must be confirmed explicitly");
+    // A phone answers only a reversible choice, decided from the live decision (and, until its record can name the
+    // phone, not at all: phoneDoorRefusal already refused above).
+    if (options.via === "phone") return refuse("not-confirmable", chosen.reversible ? PHONE_CARDS_LATER : PHONE_NOT_CONFIRMABLE);
     const answered = store.answerDecision({ id: decision.id, choice: chosen.id, by: actor.name, via: options.via }, now);
     // The same choice landed first from somewhere else: the decision keeps
     // its first answerer, and this card did not answer it (finding 5).
@@ -522,7 +543,7 @@ function executeProposal(
   if (kind === "task_action") {
     // A person's own surface (the console, the paired phone) honours the
     // operator's own automatic-approval mode; the CLI keeps its ceremony.
-    const result = applyChatTaskAction(store, actor, payload, now, options.via !== "cli", { deferSignal: options.deferSignal, via: options.via, person: options.via === "web" ? options.person === true : options.via !== "cli", ...(options.evidenceRoot === undefined ? {} : { evidenceRoot: options.evidenceRoot }), ...(options.binding === undefined ? {} : { binding: options.binding }) });
+    const result = applyChatTaskAction(store, actor, payload, now, options.via !== "cli", { deferSignal: options.deferSignal, via: options.via, person: doorPerson(options), ...(options.evidenceRoot === undefined ? {} : { evidenceRoot: options.evidenceRoot }), ...(options.binding === undefined ? {} : { binding: options.binding }) });
     return result.ok ? { ok: true, kind, taskId: result.taskId, said: result.said } : refuse("stale", result.message);
   }
 
@@ -844,4 +865,42 @@ export function confirmTypedStart(store: Store, who: VerifiedApprover | null, ty
     if (outcome.ok && outcome.taskId !== null) return settle("started", outcome.taskId, TYPED_START_STARTED);
     return settle("refused", null, outcome.ok ? TYPED_START_REFUSED : `${TYPED_START_REFUSED} (${outcome.said.replace(/\.$/, "")}.)`);
   });
+}
+
+// ---- the iPhone app's cards (docs/adr/0006-lead-chat-from-paired-devices.md) ------------------------------------------
+
+/** Card kinds a paired iPhone may ever confirm: reversible acts that approve nothing. Never unhold, scope, agents,
+ * review, repair, cancel or control. */
+const PHONE_CARD_KINDS: ReadonlySet<ProposalKind> = new Set<ProposalKind>(["task", "next", "reserve", "hold", "steer", "answer", "task_action", "action"]);
+/** Task actions a paired iPhone may confirm. Never `resume`: lifting a stop is an approval (passkey verbs only). */
+export const PHONE_TASK_ACTIONS: ReadonlySet<string> = new Set(["stop", "retry", "plan", "wait_for", "stop_waiting", "run_checks", "run_full_checks", "add_tests"]);
+
+/** The positive allowlist (ADR 0006): whether a card of this kind and payload may ever be confirmed from a paired iPhone.
+ * Everything else, approvals above all, goes through the passkey verbs or the Mac. */
+export function phoneConfirmable(kind: ProposalKind, payload: Record<string, unknown>): boolean {
+  if (!PHONE_CARD_KINDS.has(kind)) return false;
+  if (kind === "answer") return payload["reversible"] !== false;
+  if (kind === "task_action") return typeof payload["operation"] === "string" && PHONE_TASK_ACTIONS.has(payload["operation"]);
+  if (kind === "action") {
+    const action = sharedActionPayload(payload);
+    return action !== null && phoneSharedActionAllowed(action);
+  }
+  return true;
+}
+
+/** Why a paired iPhone may not confirm this card now, or null. A phone never carries a person's flags (`person`,
+ * `typedStart`), nor `confirm` except on a reversible answer; and until the cards ship (Slice 3) every card waits for
+ * the Mac. Checked before the CAS and again at the shared executors. */
+export function phoneDoorRefusal(kind: ProposalKind, payload: Record<string, unknown>, options: Pick<DoorOptions, "person" | "typedStart" | "confirm">): string | null {
+  if (options.person !== undefined || options.typedStart !== undefined) return PHONE_NOT_CONFIRMABLE;
+  if (options.confirm !== undefined && !(kind === "answer" && payload["reversible"] !== false)) return PHONE_NOT_CONFIRMABLE;
+  if (!phoneConfirmable(kind, payload)) return PHONE_NOT_CONFIRMABLE;
+  return PHONE_CARDS_LIVE ? null : PHONE_CARDS_LATER;
+}
+
+/** Whether a door's yes is a person's own (resuming lifts a stop only for one): the web's signed-in browser when it says
+ * so; a linked chat's tap; never the CLI, and never a paired iPhone (ADR 0006, F1) — whatever flags its call carries. */
+export function doorPerson(options: Pick<DoorOptions, "via" | "person">): boolean {
+  if (options.via === "web") return options.person === true;
+  return options.via !== "cli" && options.via !== "phone";
 }

@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { acquire, finalize } from "./claim.js";
 import { withActor } from "./actor.js";
 import { readCardSource } from "./card-sources.js";
-import { APPROVAL_ACTIONS, CHAT_ACTIONS, mintSharedActionReview, prepareSharedAction, type ChatAction } from "./chat-actions.js";
+import { APPROVAL_ACTIONS, CHAT_ACTIONS, mintSharedActionReview, PHONE_CARDS_LATER, PHONE_NOT_CONFIRMABLE, prepareSharedAction, type ChatAction } from "./chat-actions.js";
 import { chatControlHref } from "./chat-controls.js";
 import { findingFromWords, findingsInReach, findingSourceWords, findingsOfTask, getFinding, sendFinding } from "./findings.js";
 import { setChatApproval } from "./chat-approval.js";
@@ -530,5 +530,33 @@ describe("the new chat actions", () => {
       expect(yes(draft("task_resume", { task: "t-1", run }), via)).toMatchObject({ ok: true });
       expect(store.stopOf(run)?.resumedVia).toBe(via);
     });
+
+    // ADR 0006 (F1): a paired iPhone never resumes, whatever flags it forges; the card stays pending and nothing is written.
+    test.each([
+      ["no flags", {}], ["person", { person: true }], ["confirm", { confirm: true }],
+      ["typedStart", { typedStart: { provider: "telegram", event: "e-1" } }],
+    ] as const)("from the iPhone app, a resume card with %s is refused and the stop holds", (_label, flags) => {
+      const { run } = stopped();
+      const ledger = (store.handle.prepare("SELECT count(*) AS n FROM action_ledger").get() as { n: number }).n;
+      for (const id of [resumeCard(run), draft("task_resume", { task: "t-1", run })]) {
+        expect(confirmLeadProposal(store, who, id, now, { authority: "full", via: "phone", evidenceRoot: root, ...flags })).toMatchObject({ ok: false, reason: "not-confirmable" });
+        expect(store.getLeadProposal(id)?.state).toBe("pending");
+      }
+      expect(store.stopOf(run)?.resumedAt ?? null).toBeNull();
+      expect((store.handle.prepare("SELECT count(*) AS n FROM action_ledger").get() as { n: number }).n).toBe(ledger);
+    });
+  });
+
+  test("from the iPhone app, approvals and acceptance never run, and allowlisted cards wait for the Mac (ADR 0006, F1/F2)", () => {
+    for (const operation of ["task_archive", "lead_identity"] as const) {
+      const id = draft(operation, operation === "task_archive" ? { task: "t-1" } : { name: "Maya", persona: "Brief." });
+      expect(confirmLeadProposal(store, who, id, now, { authority: "full", via: "phone", evidenceRoot: root })).toMatchObject({ ok: false, said: PHONE_CARDS_LATER });
+      expect(store.getLeadProposal(id)?.state).toBe("pending");
+    }
+    // A card the phone may never confirm: the reason says so, whatever the gate.
+    const unhold = store.draftLeadProposal({ thread, turn: store.listLeadProposals(thread)[0]!.turn, kind: "unhold", payload: { task: "t-1", holdId: 1 }, ceilingDigest: who.ceilingDigest }, now)!;
+    store.handle.prepare("UPDATE lead_proposal SET state = 'pending' WHERE id = ?").run(unhold);
+    expect(confirmLeadProposal(store, who, unhold, now, { authority: "full", via: "phone", evidenceRoot: root })).toMatchObject({ ok: false, said: PHONE_NOT_CONFIRMABLE });
+    expect(store.getLeadProposal(unhold)?.state).toBe("pending");
   });
 });

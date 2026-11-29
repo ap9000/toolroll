@@ -1344,7 +1344,9 @@ export function mintSharedActionReview(
   return { payload: live, nonce };
 }
 export type SharedActionOptions = {
-  via: "web" | "cli" | "telegram" | "slack" | "discord" | "teams";
+  /** `phone`: the Toolroll iPhone app (a paired device, ADR 0006) — only phoneSharedActionAllowed operations, never with
+   * a person's flags, a review or a confirm. */
+  via: "web" | "cli" | "telegram" | "slack" | "discord" | "teams" | "phone";
   /** Easy-start C5: a laptop's local owner confirms (the door decided the operation is one of its acts). */
   authority?: Authority;
   root?: string;
@@ -1383,6 +1385,13 @@ export function executeSharedAction(
     said: string,
   ) => ({ ok: false as const, reason, said });
   if (store.isDemo()) return refuse("refused", "The demo authorizes nothing.");
+  // The iPhone app (ADR 0006): approvals, acceptance, credential acts and anything that needs the review screen never
+  // run from a paired device, whatever the card says; nor with a person's flags. Re-checked on the live action below.
+  if (options.via === "phone") {
+    if (options.person !== undefined || options.typedStart !== undefined || options.confirm !== undefined || options.review !== undefined || !phoneSharedActionAllowed(payload))
+      return refuse("refused", PHONE_NOT_CONFIRMABLE);
+    if (!PHONE_CARDS_LIVE) return refuse("refused", PHONE_CARDS_LATER);
+  }
   // Easy-start C1, a belt under the confirm door's own gate: a local owner runs only an operation that is one of its acts.
   if ((options.authority === "local-owner" || currentLocalOwner() !== null) && (!isChatAction(payload.operation) || CHAT_ACTION_LOCAL_ACTS[payload.operation] === null))
     return refuse("refused", "Set a password to do this.");
@@ -1418,6 +1427,7 @@ export function executeSharedAction(
   // The review nonce was minted against the saved proposal's stamp: it is checked against that, whoever reviews.
   const savedStamp = payload.stamp;
   payload = live;
+  if (options.via === "phone" && !phoneSharedActionAllowed(live)) return refuse("refused", PHONE_NOT_CONFIRMABLE);
   const config = CHAT_ACTIONS[live.operation],
     req = live.request;
   // A typed yes (C5) is checked on the live action and the live record; any use it doesn't open refuses.
@@ -1426,6 +1436,7 @@ export function executeSharedAction(
   const challenged =
     options.via !== "web" &&
     options.via !== "cli" &&
+    options.via !== "phone" &&
     ((options.confirm === true && sharedActionAllowsChallenge(payload, options.via)) || typed);
   if (APPROVAL_ACTIONS.has(live.operation) && machineActing()) return refuse("needs-confirm", "Only a person approves this.");
   // A lead's or remote token reaches the same web door: an approval needs a person's own session (or tap, above).
@@ -1859,6 +1870,8 @@ function approvalBy(store: Store, who: VerifiedApprover, repo: string, now: Date
   { ok: true; limits: ChatApprovalLimits; chat?: { modeDigest: string; shown: { expect: string; terms: string } } } | { ok: false; why: string } {
   if (options.authority === "local-owner") return { ok: true, limits: { fullAccess: true, capMicrousd: null } };
   if (options.via === "cli") return { ok: false, why: "Approve this in chat or in Toolroll." };
+  // Approvals never come from a paired iPhone's card (ADR 0006): the passkey verbs are its only road.
+  if (options.via === "phone") return { ok: false, why: PHONE_NOT_CONFIRMABLE };
   const shown = { expect: String(drafted.state["shown"] ?? ""), terms: drafted.terms.join("\n") };
   if (options.via === "web") {
     const allowed = effectiveChatApproval(store, repo, who.name);
@@ -2312,4 +2325,28 @@ function runParityAction(store: Store, who: VerifiedApprover, payload: SharedAct
     default:
       throw Error("Choose an available action.");
   }
+}
+
+// ---- the iPhone app (docs/adr/0006-lead-chat-from-paired-devices.md) --------------------------------------------------
+
+/** Shared actions a paired iPhone may ever confirm: each lowers authority or changes no one's reach, and none is
+ * protected, password-gated, a credential act, an approval or a challenge act (checked again in phoneSharedActionAllowed). */
+export const PHONE_SHARED_ACTIONS: ReadonlySet<ChatAction> = new Set<ChatAction>([
+  "finding_send", "finding_resend", "memory_decide", "lead_about_you", "lead_identity", "task_archive", "task_restore",
+  "suggestion_not_now", "trial_stop", "mode_revoke", "flow_unattended_off", "flow_browser_off", "flow_trigger_pause",
+  "flow_archive", "decision_record", "worker_note", "subagent_note", "subagent_ask", "subagent_answer",
+]);
+/** Slice 1 ships the phone's authority rules without its cards: every confirmation from a phone waits for the Mac until
+ * the cards ship (Slice 3). */
+export const PHONE_CARDS_LIVE: boolean = false;
+export const PHONE_CARDS_LATER = "Confirm this on your Mac. Cards can't be confirmed from the iPhone app yet.";
+export const PHONE_NOT_CONFIRMABLE = "This can't be confirmed from the iPhone app. Open it on your Mac.";
+
+/** Whether a paired iPhone may confirm this shared action: on the list, and never protected, password-gated, a
+ * credential act, an approval, a challenge act, or anything the review screen must show. */
+export function phoneSharedActionAllowed(action: SharedAction): boolean {
+  if (!isChatAction(action.operation) || !PHONE_SHARED_ACTIONS.has(action.operation)) return false;
+  const config = CHAT_ACTIONS[action.operation];
+  return !config.protected && !config.password && !CREDENTIAL_ACTIONS.has(action.operation) && !APPROVAL_ACTIONS.has(action.operation)
+    && !CHALLENGE_ACTIONS.has(action.operation) && !sharedActionNeedsReview(action);
 }
