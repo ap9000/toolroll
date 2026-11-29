@@ -22,6 +22,7 @@ import { approvalWindowCovers, approve } from "../scope.js";
 import { requestContext } from "../server/request-context.js";
 import { verifiedAuthor, type Store } from "../store.js";
 import { resumeBindingOf, resumeTaskStop } from "../task-control.js";
+import { isPhoneApprovalWindow, PHONE_APPROVAL_WINDOWS } from "../phone-approvals-schema.js";
 import type { CompanionReadRuntime } from "./reads.js";
 import type { PairedDevicePrincipal } from "./daemon.js";
 import {
@@ -63,7 +64,11 @@ import {
 import {
   activePasskeyLease,
   clearPasskeyLeases,
-  passkeyApprovalWindowMinutes,
+  deviceApprovalWindowMinutes,
+  phoneApprovalPolicyOf,
+  phoneApprovalWords,
+  loosens,
+  setPhoneApprovalPolicy,
   startPasskeyLease,
   verifyPasskeyAction,
   type PasskeyActionProof,
@@ -118,8 +123,10 @@ export interface CompanionActionHandlers {
   taskAccept: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => Promise<unknown> | unknown;
   taskLand: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => Promise<unknown> | unknown;
   taskShip: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => Promise<unknown> | unknown;
-  /** `task.resume`: lift exactly one stop with a live passkey (never the approvals window). */
+  /** `task.resume`: lift exactly one stop, inside this phone's approvals window or with a live passkey. */
   taskResume: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => Promise<unknown> | unknown;
+  /** `passkey.policy`: this phone's approvals setting. Tightening needs nothing; loosening takes a live passkey. */
+  passkeyPolicy: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => Promise<unknown> | unknown;
   /** `passkey.unlock`: one live passkey assertion opens this phone's approvals window (routine approve/accept only). */
   passkeyUnlock: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => Promise<unknown> | unknown;
   /** Open a signed-in Mac consent window allowing an approver's iPhone to register a Passkey (it replaces the account's
@@ -395,8 +402,10 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
         count: active.length,
         enrollmentOpen: isEnrollmentOpen(accountName, principal.deviceId),
         rpId,
-        windowMinutes: passkeyApprovalWindowMinutes(store),
+        windowMinutes: deviceApprovalWindowMinutes(store, principal.deviceId),
         freshUntil: windowUntil(principal),
+        // This phone's own approvals setting (v193), or the workspace's window for a pairing from before it.
+        policy: { ...phoneApprovalPolicyOf(store, principal.deviceId), words: phoneApprovalWords(deviceApprovalWindowMinutes(store, principal.deviceId)), choices: [...PHONE_APPROVAL_WINDOWS] },
       };
     },
 
@@ -532,8 +541,8 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
       }
 
       const verbRaw = requireString(params, "verb");
-      if (verbRaw !== "approve" && verbRaw !== "accept" && verbRaw !== "land" && verbRaw !== "ship" && verbRaw !== "unlock" && verbRaw !== "resume") {
-        throw new CompanionActionError("invalid_params", "verb must be approve, accept, land, ship, resume, or unlock");
+      if (verbRaw !== "approve" && verbRaw !== "accept" && verbRaw !== "land" && verbRaw !== "ship" && verbRaw !== "unlock" && verbRaw !== "resume" && verbRaw !== "policy") {
+        throw new CompanionActionError("invalid_params", "verb must be approve, accept, land, ship, resume, policy, or unlock");
       }
       const verb = verbRaw as PasskeyVerb;
       const forceFresh = params["forceFresh"] === true;
@@ -641,8 +650,14 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
         const bound = resumeBindingOf(store, taskId, runIdRaw, t);
         if (bound === null) throw new CompanionActionError("changed", "This stop changed since you looked. Nothing was resumed.");
         binding = bound;
+      } else if (verb === "policy") {
+        // Loosening this phone's approvals setting: a live passkey, bound to the exact setting asked for.
+        const minutes = params["minutes"];
+        if (!isPhoneApprovalWindow(minutes)) throw new CompanionActionError("invalid_params", "minutes must be 0, 15, 60 or 480");
+        binding = { verb: "policy", minutes };
+        wording = `Change approvals on ${deviceName} to: ${phoneApprovalWords(minutes)}`;
       } else {
-        const windowMinutes = passkeyApprovalWindowMinutes(store);
+        const windowMinutes = deviceApprovalWindowMinutes(store, principal.deviceId);
         if (windowMinutes <= 0) throw windowOff();
         const minutes = unlockMinutes(params, windowMinutes);
         binding = { verb: "unlock", minutes };
@@ -684,7 +699,7 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
     passkeyUnlock: async (principal, params) => {
       const { accountName } = standsApprover(principal);
       const proof = liveProofOf(principal, params);
-      const windowMinutes = passkeyApprovalWindowMinutes(store);
+      const windowMinutes = deviceApprovalWindowMinutes(store, principal.deviceId);
       if (windowMinutes <= 0) throw windowOff();
       const minutes = unlockMinutes(params, windowMinutes);
       store.transact(() => {
@@ -827,8 +842,9 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
       if (!TASK_ID.test(taskId)) throw new CompanionActionError("invalid_params", "Invalid task id.");
       const runIdRaw = params["runId"];
       if (typeof runIdRaw !== "number" || !Number.isInteger(runIdRaw) || runIdRaw <= 0) throw new CompanionActionError("invalid_params", "runId is required");
-      // Always a live assertion: `useFreshSession` is refused (proofOf with lease false).
-      const proof = proofOf(principal, params, false) as PasskeyAssertionProof;
+      // This phone's approvals window carries it (owner decision, 2026-11-29); otherwise a live assertion, which then opens
+      // the window.
+      const proof = proofOf(principal, params, true);
       return perform(principal, params, "task.resume", { taskId, runId: runIdRaw }, ({ accountName }) => {
         const family = requestContext.run({ csrf: "", returnTo: "/", actor: accountName }, () => runtime.familyOf(taskId));
         if (family === null || family.problem !== null || family.current.id !== taskId || !runtime.visible(family.current.repo) || !store.accountCanAccess(accountName, family.current.repo)) {
@@ -840,9 +856,29 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
           if (res.reason === "changed" || res.reason === "already-resumed" || res.reason === "superseded") throw new CompanionActionError("changed", res.reason === "changed" ? res.detail : "This stop changed since you looked. Nothing was resumed.");
           throw new CompanionActionError("refused", res.detail);
         }
-        // A resume never opens an approvals window.
-        return { ok: true, resumed: true, task: taskId, runId: runIdRaw, waiting: res.gate === null ? null : res.gate.condition, freshUntil: windowUntil(principal) };
+        return { ok: true, resumed: true, task: taskId, runId: runIdRaw, waiting: res.gate === null ? null : res.gate.condition, freshUntil: windowAfter(principal, proof) };
       });
+    },
+
+    passkeyPolicy: async (principal, params) => {
+      const minutes = params["minutes"];
+      if (!isPhoneApprovalWindow(minutes)) throw new CompanionActionError("invalid_params", "minutes must be 0, 15, 60 or 480");
+      for (const key of Object.keys(params)) if (!["minutes", "challenge", "assertion"].includes(key)) throw new CompanionActionError("invalid_params", `unknown parameter ${key}`);
+      const changed = store.transact(() => {
+        const { accountName } = standsApprover(principal);
+        const t = now();
+        const current = deviceApprovalWindowMinutes(store, principal.deviceId);
+        // Asking less often is a person's yes, proved now with a live passkey bound to exactly this setting; asking more
+        // often needs nothing. Decided and written in this one transaction.
+        if (loosens(current, minutes)) {
+          if (params["assertion"] === undefined) throw new CompanionActionError("passkey_step_up_required", "Confirm with your passkey to ask less often.");
+          const verified = verifyPasskeyAction(store, { accountName, repo: null, anyProject: true, verb: "policy", expectedBinding: { verb: "policy", minutes }, proof: liveProofOf(principal, params), now: t });
+          if (!verified.ok) throw new CompanionActionError("passkey_failed", verified.message);
+        }
+        return setPhoneApprovalPolicy(store, { deviceId: principal.deviceId, minutes, by: accountName, via: "phone", now: t });
+      });
+      deps.onMutated?.();
+      return { ok: true, policy: { minutes: changed.to, source: "phone", words: phoneApprovalWords(changed.to) }, freshUntil: null };
     },
   };
 }

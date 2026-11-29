@@ -1,7 +1,8 @@
 /**
  * `task.resume` (ADR 0005 Gate 2, ADR 0006 Slice 3): lifting a stop from the iPhone app takes a live passkey bound to the
- * exact task, stopped attempt and stop as it stands, verified and consumed in the same transaction as the resume. Never
- * the approvals window, never a card's tap, never under the lead's chain, never a stop that moved on.
+ * exact task, stopped attempt and stop as it stands, verified and consumed in the same transaction as the resume — or this
+ * phone's approvals window (owner decision, 2026-11-29), re-proved in that transaction. Never a card's tap, never under the
+ * lead's chain, never a stop that moved on.
  */
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
@@ -91,17 +92,23 @@ describe("task.resume: lifting a stop from the iPhone app", () => {
     const proof = ledger(RESUME_PROVED_ACTION);
     expect(proof).toHaveLength(1);
     expect(JSON.parse(String(proof[0]!["detail"]))).toMatchObject({ verb: "resume", digest: `${run}@${store.stopOf(run)!.requestedAt}`, dev: DEVICE });
-    // A resume never opens the approvals window.
-    expect(activePasskeyLease(store, DEVICE, "alex", now)).toBeNull();
+    // A live resume opens this phone's approvals window (owner decision, 2026-11-29), as a routine approval does.
+    expect(activePasskeyLease(store, DEVICE, "alex", now)).not.toBeNull();
     expect(await resume(run, asked.challenge, idempotencyKey)).toEqual(done);
     expect(ledger(RESUME_PROVED_ACTION)).toHaveLength(1);
   });
 
-  test("the approvals window never resumes: useFreshSession is refused before anything is read", async () => {
+  test("inside this phone's approvals window a resume needs no new passkey; without the window useFreshSession is refused", async () => {
     const run = stopped();
     await expect(Promise.resolve(actions.taskResume(principal, { task: "t-1", runId: run, useFreshSession: true, challenge: "", idempotencyKey: crypto.randomUUID() })))
-      .rejects.toMatchObject({ code: "passkey_step_up_required" });
+      .rejects.toMatchObject({ code: "passkey_failed" });
     expect(store.stopOf(run)?.resumedAt ?? null).toBeNull();
+    const unlock = await actions.approvalChallenge(principal, { verb: "unlock" }) as { challenge: string };
+    await actions.passkeyUnlock(principal, { challenge: unlock.challenge, assertion: assertionPayload(key, unlock.challenge, userHandle()) });
+    expect(await actions.taskResume(principal, { task: "t-1", runId: run, useFreshSession: true, challenge: "", idempotencyKey: crypto.randomUUID() }))
+      .toMatchObject({ ok: true, resumed: true });
+    expect(store.stopOf(run)).toMatchObject({ resumedVia: "phone" });
+    expect(ledger(RESUME_PROVED_ACTION)).toMatchObject([{ outcome: "passkey-fresh" }]);
   });
 
   test("an assertion for another verb (an approval) can't resume", async () => {

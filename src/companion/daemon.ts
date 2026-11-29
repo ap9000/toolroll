@@ -20,6 +20,8 @@
 
 import { randomUUID, timingSafeEqual } from "node:crypto";
 import type { Store } from "../store.js";
+import { setPhoneApprovalPolicy } from "./passkey-gate.js";
+import { DEFAULT_PHONE_APPROVAL_WINDOW } from "../phone-approvals-schema.js";
 import { pathsAllowed, type CompanionPath } from "./paths.js";
 import type { CompanionCanvasHandlers } from "./canvas.js";
 import {
@@ -147,6 +149,7 @@ export const PAIRED_DEVICE_GATE2_ROUTES = new Set<string>([
   "task.land",
   "task.ship",
   "task.resume",
+  "passkey.policy",
 ]);
 
 /** Lead chat from a paired iPhone (ADR 0006): approvers only (the handlers refuse anyone else), on only when the console
@@ -625,6 +628,9 @@ export class CompanionDaemonEngine {
       accountGeneration: p.accountGeneration,
       createdAt: new Date(now).toISOString(),
     });
+    // A new pairing starts with the default approvals setting (v193: ask once, then an hour), chosen on the Mac by the
+    // person who confirmed it; the phone's setup screen may keep it, tighten it, or loosen it with a passkey.
+    setPhoneApprovalPolicy(this.store, { deviceId, minutes: DEFAULT_PHONE_APPROVAL_WINDOW, by: p.accountName, via: "pairing", now: new Date(now) });
 
     let admissionError: string | null = null;
     try {
@@ -1426,6 +1432,9 @@ export class CompanionDaemonEngine {
           break;
         case "task.resume":
           result = await this.actions!.taskResume(principal, params);
+          break;
+        case "passkey.policy":
+          result = await this.actions!.passkeyPolicy(principal, params);
           break;
         case "chat.read":
           result = await this.chat!.chatRead(principal, params);

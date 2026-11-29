@@ -45,7 +45,7 @@ import { V174_OBJECTS, V174_SCHEMA, V174_STEPS } from "./flexible-everyday-schem
 import { V185_OBJECTS, V185_SCHEMA, V185_STEPS } from "./flexible-conversation-schema.js";
 import { V186_OBJECTS, V186_SCHEMA, V186_STEPS } from "./skill-library-schema.js";
 import { adoptChatAttachments, adoptCompanionChatOrigin, adoptLegacyCompanion, adoptPhoneVia, chatAttachmentShapeProblem, companionChatShapeProblem, companionPasskeyShapeProblem, companionShapeProblem, phoneViaShapeProblem, V187_STEPS, V188_SCHEMA, V188_STEPS, V189_STEPS, V191_STEPS, V192_STEPS } from "./companion/schema.js";
-import { passkeyResumeShapeProblem, V193_STEPS, widenForPasskeyResume } from "./passkey-resume-schema.js";
+import { adoptPhoneApprovals, phoneApprovalsShapeProblem, V193_STEPS } from "./phone-approvals-schema.js";
 import { endThreadAuthorityFor } from "./flexible-authority-end.js";
 import { relayCancel } from "./flexible-relay-cancel.js";
 import { endLapsedFlexible } from "./flexible.js";
@@ -1313,8 +1313,9 @@ export type SealedLedgerEntry = LedgerEntry & { seal: { prev: string; hash: stri
 // ways and the iPhone's resumable uploads. No saved row changes. V191_SCHEMA.
 // v192 (ADR 0006, Slice 3 / Wave 2) widens decision.answered_via and run_stop.requested_via/resumed_via to admit 'phone'.
 // No saved row changes.
-// v193 (ADR 0005 Gate 2, ADR 0006 Slice 3) widens passkey_challenges.kind to admit 'resume' (task.resume), in the stored
-// DDL (passkey-resume-schema.ts). No saved row changes. V193_WIDENED.
+// v193 (ADR 0005 Gate 2, ADR 0006 Slice 3): the iPhone's approvals, per phone (phone-approvals-schema.ts). CHECKs widen in
+// the stored DDL (passkey_challenges.kind 'resume' and 'policy'; run_pause and run_resume via 'phone'), and
+// companion_approval_policy is added (a phone with no row keeps the workspace window). No saved row changes. V193_SCHEMA.
 export const SCHEMA_VERSION = 193;
 export const V179_STEPS = Object.freeze(["antigravity-provider"] as const);
 
@@ -1468,7 +1469,7 @@ const V115_DROPPED_REFERENCES = /\s+REFERENCES (?:contestant|contest|tournament_
 // index; saved rows, IDs, identity and authority are unchanged.
 // v190 only adds two indexes and drops two duplicate ones; no table, column or saved row changes.
 // v191 only adds chat_attachment and companion_upload with their indexes; no saved row changes.
-// v193 only widens passkey_challenges.kind's CHECK in the stored DDL; no saved row, rowid or index changes.
+// v193 only widens CHECKs in the stored DDL and adds companion_approval_policy; no saved row, rowid or index changes.
 export const UPDATE_SAFE_MIGRATIONS: readonly number[] = Object.freeze([108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180, 181, 182, 183, 184, 185, 186, 187, 188, 189, 190, 191, 192, 193]);
 
 /** v119: the columns it adds, by table, with the value every row saved before it reads (toolroll-update's HISTORY_RULES). */
@@ -6147,7 +6148,7 @@ function initializeStore(db: Database, file: string, options: OpenOptions = {}):
   // runs. Everything below runs once, on the way up from an older version (a fresh file is at v107 by now).
   // A file from the first v155 builds (finding.source without 'lead') takes the v155 steps again, as a resumed epoch does.
   if (preflight === SCHEMA_VERSION && !findingSourcesStale(db)) {
-    const missing = codeMapShapeProblem(db) ?? viewPreferenceShapeProblem(db) ?? flexibleTermsShapeProblem(db) ?? flexibleThreadShapeProblem(db) ?? typedByPersonShapeProblem(db) ?? flexibleTurnsShapeProblem(db) ?? flexibleLaunchShapeProblem(db) ?? flexibleRelayShapeProblem(db) ?? flexibleAnswersShapeProblem(db) ?? flexibleShipShapeProblem(db) ?? taskSizingShapeProblem(db) ?? agentSaidShapeProblem(db) ?? flexibleSettingShapeProblem(db) ?? flexibleSignInShapeProblem(db) ?? planProblemsShapeProblem(db) ?? flexibleEverydayShapeProblem(db) ?? flexibleInteractiveShapeProblem(db) ?? subagentBackupShapeProblem(db) ?? workspaceIdentityShapeProblem(db) ?? pendingAgentChangeShapeProblem(db) ?? directChatShapeProblem(db) ?? directChatPhase1bShapeProblem(db) ?? directChatHardeningShapeProblem(db) ?? flexibleConversationShapeProblem(db) ?? skillLibraryShapeProblem(db) ?? companionShapeProblem(db) ?? companionPasskeyShapeProblem(db) ?? companionChatShapeProblem(db) ?? queryIndexShapeProblem(db) ?? chatAttachmentShapeProblem(db) ?? phoneViaShapeProblem(db) ?? passkeyResumeShapeProblem(db);
+    const missing = codeMapShapeProblem(db) ?? viewPreferenceShapeProblem(db) ?? flexibleTermsShapeProblem(db) ?? flexibleThreadShapeProblem(db) ?? typedByPersonShapeProblem(db) ?? flexibleTurnsShapeProblem(db) ?? flexibleLaunchShapeProblem(db) ?? flexibleRelayShapeProblem(db) ?? flexibleAnswersShapeProblem(db) ?? flexibleShipShapeProblem(db) ?? taskSizingShapeProblem(db) ?? agentSaidShapeProblem(db) ?? flexibleSettingShapeProblem(db) ?? flexibleSignInShapeProblem(db) ?? planProblemsShapeProblem(db) ?? flexibleEverydayShapeProblem(db) ?? flexibleInteractiveShapeProblem(db) ?? subagentBackupShapeProblem(db) ?? workspaceIdentityShapeProblem(db) ?? pendingAgentChangeShapeProblem(db) ?? directChatShapeProblem(db) ?? directChatPhase1bShapeProblem(db) ?? directChatHardeningShapeProblem(db) ?? flexibleConversationShapeProblem(db) ?? skillLibraryShapeProblem(db) ?? companionShapeProblem(db) ?? companionPasskeyShapeProblem(db) ?? companionChatShapeProblem(db) ?? queryIndexShapeProblem(db) ?? chatAttachmentShapeProblem(db) ?? phoneViaShapeProblem(db) ?? phoneApprovalsShapeProblem(db);
     if (missing !== null) throw new Error(`${file}: refusing to open — ${missing}, though the schema says v${SCHEMA_VERSION}`);
     db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
     return new Store(db);
@@ -6808,14 +6809,14 @@ CREATE INDEX IF NOT EXISTS run_checkpoint_by_task ON run_checkpoint (task_ref, i
   } finally {
     db.exec("PRAGMA foreign_keys = ON");
   }
-  // v193: a passkey challenge may be a resume (passkey-resume-schema.ts). The CHECK widened in the stored DDL, one
-  // transaction with the step seam inside it so an interrupted run rolls back whole.
+  // v193: the iPhone's approvals, per phone (phone-approvals-schema.ts): CHECKs widened in the stored DDL and the policy
+  // table, one transaction with the step seam inside it so an interrupted run rolls back whole.
   db.exec("BEGIN IMMEDIATE");
   try {
-    widenForPasskeyResume(db);
-    const resumeDamaged = passkeyResumeShapeProblem(db);
-    if (resumeDamaged !== null) throw new Error(`${file}: refusing to open — ${resumeDamaged}`);
-    step("passkey-resume");
+    adoptPhoneApprovals(db);
+    const approvalsDamaged = phoneApprovalsShapeProblem(db);
+    if (approvalsDamaged !== null) throw new Error(`${file}: refusing to open — ${approvalsDamaged}`);
+    step("phone-approvals");
     db.exec("COMMIT");
   } catch (error) {
     db.exec("ROLLBACK");
@@ -14264,6 +14265,8 @@ export class Store {
     /** A Retry pressed on a page: the build and plan the person saw (its latest build and the scope's digest), read
      * inside this transaction, whatever the task's state (a failed task as much as a finished one); "stale" otherwise. */
     pins?: { run: number; digest: string },
+    /** `renewsFastStart: false`: not a person's new act (a paired phone's retry), so a fast start's window stays as it is. */
+    options: { renewsFastStart?: boolean } = {},
   ):
     | { ok: true; resolvedIncidents: number; rejectedRun: number | null }
     | { ok: false; reason: "unknown-task" | "not-stalled" | "claimed" | "accepted-result" | "published" | "moved" | "archived" | "stale" } {
@@ -14289,7 +14292,7 @@ export class Store {
       this.resetStrikes(taskRef);
       clearRetryEpisode(this, taskRef);
       // A person's Retry is a new person act: a fast start gets a new start window. A machine's never does.
-      if (!machineActing()) this.db.prepare("UPDATE task_ref SET fast_start_until = ? WHERE id = ? AND fast_start_until IS NOT NULL").run(new Date(now.getTime() + 30 * 60_000).toISOString(), taskRef);
+      if (!machineActing() && options.renewsFastStart !== false) this.db.prepare("UPDATE task_ref SET fast_start_until = ? WHERE id = ? AND fast_start_until IS NOT NULL").run(new Date(now.getTime() + 30 * 60_000).toISOString(), taskRef);
       moveTask(this.db, taskId, "retry", now);
       // The stall's page is answered by the act itself.
       this.resolveEpisode(`stalled:${taskRef}`, now);

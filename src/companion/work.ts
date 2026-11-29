@@ -46,6 +46,7 @@ import { TASK_TEXT_LIMITS, validateTaskText } from "../task-text.js";
 import { canvasIdKey } from "./canvas.js";
 import type { PairedDevicePrincipal } from "./daemon.js";
 import { TokenBucket } from "./framing.js";
+import { verifyPasskeyLease } from "./passkey-gate.js";
 import { claimDeviceIdempotency, deviceAccountStands, DURABLE_RECEIPTS_PER_DEVICE, durableReceiptsOf, getDeviceIdempotency, getPairedDevice, settleDeviceIdempotency } from "./store.js";
 
 /** A refusal the phone sees as an RPC error code (daemon.ts sends `{code, message}`). */
@@ -154,6 +155,13 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
     if (device === null || device.revokedAt !== null || device.activatedAt === null || device.recoveryGeneration !== identity.recoveryGeneration
       || device.accountName !== principal.accountName || identity.recoveryGeneration !== principal.recoveryGeneration || identity.id !== principal.workspaceId) return false;
     return deviceAccountStands(device, store.accountOf(principal.accountName));
+  }
+
+  /** This phone's approvals are unlocked now (its own setting, or the workspace's): the Mac's in-memory window, re-proved
+   * with the account, device and project standing. Inside the write's transaction; anything else refuses. */
+  function unlockedOrRefuse(principal: PairedDevicePrincipal, accountName: string, repo: string | null, now: Date): void {
+    const leased = verifyPasskeyLease(store, { accountName, repo, proof: { kind: "lease", deviceId: principal.deviceId }, now });
+    if (!leased.ok) refuse("passkey_step_up_required", "Unlock approvals with your passkey, then try again.");
   }
 
   function admit(principal: PairedDevicePrincipal): void {
@@ -512,6 +520,9 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
         refuse("needs_confirm", `“${liveOption!.label}” can't be undone. Confirm it explicitly before answering.`);
       }
       const now = runtime.clock();
+      // A choice that can't be undone: the phone's confirm:true is only its screen's word. The person's proof is this
+      // phone's unlocked approvals, re-proved here, in the write (Codex Wave 2 #3; owner decision 2026-11-29).
+      if (!liveOption!.reversible) unlockedOrRefuse(principal, who.name, liveRef!.repo, now);
       const answered = store.answerDecisionLocked(
         { id: decisionId as number, choice, by: who.name, via: "phone", ...(cleanNote === null ? {} : { note: cleanNote }) },
         now,
@@ -537,11 +548,10 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
     const key = keyOf(params);
     const task = stringOf(params, "task", true)!;
     if (!TASK_ID.test(task)) refuse("invalid_params", "task is required");
+    // The exact hold the person saw (Codex Wave 2 #2): never "whatever holds it now".
     const holdRaw = params["hold"];
-    if (holdRaw !== undefined && holdRaw !== null && (typeof holdRaw !== "number" || !Number.isSafeInteger(holdRaw) || holdRaw < 1)) {
-      refuse("invalid_params", "hold must be a hold id");
-    }
-    const holdId = typeof holdRaw === "number" ? holdRaw : undefined;
+    if (typeof holdRaw !== "number" || !Number.isSafeInteger(holdRaw) || holdRaw < 1) refuse("invalid_params", "hold must be the hold id you saw");
+    const holdId = holdRaw as number;
 
     admit(principal);
     const who = approverOf(principal);
@@ -563,8 +573,10 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
       if (state === "cancelled") refuse("refused", "This task was cancelled, so there is nothing to resume.");
       if (state === "done") refuse("refused", "This task is finished, so there is nothing to resume.");
       const now = runtime.clock();
+      // Lifting a hold lets work run again: only while this phone's approvals are unlocked, re-proved here, in the write.
+      unlockedOrRefuse(principal, who.name, liveRef!.repo, now);
       const released = store.unhold(liveRef!.id, {}, now, holdId);
-      if (holdId !== undefined && !released) {
+      if (!released) {
         refuse("stale_hold", "This task's hold changed since you read it. Refresh before resuming.");
       }
       store.recordAction({ at: now.toISOString(), actor: who.name, repo: liveRef!.repo, taskId: task, runId: null, action: "unheld from iPhone", outcome: released ? "released" : "no-hold", source: "work", detail: `device ${principal.deviceId}` });
@@ -583,13 +595,11 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
     if (!TASK_ID.test(task)) refuse("invalid_params", "task is required");
     const runRaw = params["run"];
     const digestRaw = stringOf(params, "digest", false);
-    let pins: { run: number; digest: string } | undefined;
-    if (runRaw !== undefined && runRaw !== null || digestRaw !== null) {
-      if (typeof runRaw !== "number" || !Number.isSafeInteger(runRaw) || runRaw < 1 || digestRaw === null || !/^[a-f0-9]{32}$/.test(digestRaw)) {
-        refuse("invalid_params", "run and digest must be passed together");
-      }
-      pins = { run: runRaw as number, digest: digestRaw! };
+    // The exact build and plan the Retry was pressed on (Codex Wave 2 #4): never "whatever failed last".
+    if (typeof runRaw !== "number" || !Number.isSafeInteger(runRaw) || runRaw < 1 || digestRaw === null || !/^[a-f0-9]{32}$/.test(digestRaw)) {
+      refuse("invalid_params", "run and digest (the build and plan you saw) are required");
     }
+    const pins: { run: number; digest: string } | undefined = { run: runRaw as number, digest: digestRaw! };
     const noteRaw = stringOf(params, "note", false);
     const noteCheck = noteRaw === null || noteRaw.trim() === "" ? null : validateNote(noteRaw);
     if (noteCheck !== null && !noteCheck.ok) refuse("invalid_note", noteCheck.problem);
@@ -621,7 +631,9 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
         }
       }
       const now = runtime.clock();
-      const requeued = store.requeueTask(task, who.name, now, undefined, pins);
+      // A phone's retry is never a person's new act: it doesn't renew a fast start's window (only the person's own
+      // tap on their Mac or a linked chat does).
+      const requeued = store.requeueTask(task, who.name, now, undefined, pins, { renewsFastStart: false });
       if (!requeued.ok) {
         if (requeued.reason === "stale") refuse("stale_task", "This task changed since you read it. Refresh and try again.");
         refuse("refused", `Couldn't retry this task (${requeued.reason}).`);

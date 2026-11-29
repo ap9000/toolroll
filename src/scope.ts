@@ -22,7 +22,7 @@ import { parseLeadToken } from "./api-tokens.js";
 import { isAcpProfile, isAcpProvider, type AcpProviderId } from "./acp-agents.js";
 import { levelOfProfile } from "./policy.js";
 import { canonicalJson } from "./canonical-json.js";
-import { checkPasskeyAction, consumePasskeyAction, passkeyApprovalWindowMinutes, passkeyRequiredForApprovals, usesPasskeyLease, verifyPasskeyLease, type PasskeyActionProof, type PasskeyChecked, type PasskeyGateResult } from "./companion/passkey-gate.js";
+import { checkPasskeyAction, consumePasskeyAction, deviceApprovalWindowMinutes, passkeyRequiredForApprovals, usesPasskeyLease, verifyPasskeyLease, type PasskeyActionProof, type PasskeyChecked, type PasskeyGateResult } from "./companion/passkey-gate.js";
 import { passkeyProofDetail } from "./companion/webauthn.js";
 export { isAcpProfile };
 /**
@@ -1697,7 +1697,7 @@ export function approve(
     /** Consumes a live assertion with this yes (a routine seal may open the phone's approvals window once committed). */
     const consumePasskeyOrFail = (opensWindow: boolean): ApproveResult | null => {
       if (passkeyChecked === null) return null;
-      const consumed = consumePasskeyAction(store, passkeyChecked, { repo: repoNow, now, ...(opensWindow ? { startsLease: { minutes: passkeyApprovalWindowMinutes(store) } } : {}) });
+      const consumed = consumePasskeyAction(store, passkeyChecked, { repo: repoNow, now, ...(opensWindow ? { startsLease: { minutes: deviceApprovalWindowMinutes(store, passkeyChecked.deviceId) } } : {}) });
       if (!consumed.ok) return { ok: false as const, reason: "policy" as const, message: consumed.message };
       passkeyVerified = consumed;
       return null;

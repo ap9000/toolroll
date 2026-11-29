@@ -22,7 +22,7 @@
 
 import type { StopVia } from "./store.js";
 import { existsSync } from "node:fs";
-import { checkPasskeyAction, consumePasskeyAction, type PasskeyAssertionProof } from "./companion/passkey-gate.js";
+import { checkPasskeyAction, consumePasskeyAction, deviceApprovalWindowMinutes, usesPasskeyLease, verifyPasskeyLease, type PasskeyActionProof } from "./companion/passkey-gate.js";
 import { passkeyProofDetail, type VerbChallengeBinding } from "./companion/webauthn.js";
 import { machineActing } from "./scope.js";
 import { ownedProcessCount, runOwnerTag, terminateOwnedProcesses } from "./exec.js";
@@ -160,9 +160,10 @@ export type ResumeRequest = {
   runId: number;
   by: string;
   via: StopVia;
-  /** `phone` only (ADR 0005 and 0006, `task.resume`): a live passkey assertion for exactly this stop, verified against
-   * the stop as it stands and consumed in the same transaction as the resume. A phone without one never resumes. */
-  passkey?: { accountName: string; proof: PasskeyAssertionProof };
+  /** `phone` only (ADR 0005 and 0006, `task.resume`): this phone's approvals window, re-proved in the resume's own
+   * transaction, or a live passkey assertion for exactly this stop, verified against the stop as it stands and consumed
+   * in the same transaction (it then opens the window). A phone without either never resumes. */
+  passkey?: { accountName: string; proof: PasskeyActionProof };
   /** The workspace occupancy probe (the worktree pool's `inUse`): a
    * checkout some process still holds is not quiescent, whatever the
    * rows say — the concrete gate names the pid. */
@@ -309,7 +310,19 @@ function resumeWithPasskey(store: Store, request: ResumeRequest & { passkey: Non
     return store.transact(() => {
       const binding = resumeBindingOf(store, request.taskId, request.runId, now);
       if (binding === null) return { ok: false as const, reason: "changed" as const, detail: "This stop changed since you looked. Nothing was resumed." };
-      const checked = checkPasskeyAction(store, { accountName: request.passkey.accountName, repo: ref.repo, verb: "resume", expectedBinding: binding, proof: request.passkey.proof, now });
+      const proof = request.passkey.proof;
+      if (usesPasskeyLease(proof)) {
+        // The phone's approvals window (owner decision, 2026-11-29), looked up and re-proved here by the gate itself.
+        const leased = verifyPasskeyLease(store, { accountName: request.passkey.accountName, repo: ref.repo, proof, now });
+        if (!leased.ok) return { ok: false as const, reason: "passkey" as const, detail: leased.message };
+        const resumed = store.resumeRunStop({ runId: request.runId, taskRef: ref.id, by: request.by, via: "phone" }, now);
+        if (!resumed.ok) return resumed;
+        store.recordAction({ at: now.toISOString(), actor: request.passkey.accountName, repo: ref.repo, taskId: request.taskId, runId: request.runId, action: RESUME_PROVED_ACTION,
+          outcome: "passkey-fresh", source: "request", detail: passkeyProofDetail({ at: now, provedAtMs: leased.provedAtMs, generation: leased.accountGeneration,
+            digest: `${request.runId}@${binding.stopRequestedAt}`, verb: "resume", credentialId: leased.credentialId, pairedDeviceId: leased.deviceId, be: leased.be, bs: leased.bs }) });
+        return resumed;
+      }
+      const checked = checkPasskeyAction(store, { accountName: request.passkey.accountName, repo: ref.repo, verb: "resume", expectedBinding: binding, proof, now });
       if (!checked.ok) {
         return checked.code === "binding_mismatch"
           ? { ok: false as const, reason: "changed" as const, detail: "This stop changed since you looked. Nothing was resumed." }
@@ -318,7 +331,7 @@ function resumeWithPasskey(store: Store, request: ResumeRequest & { passkey: Non
       return store.savepoint(() => {
         const resumed = store.resumeRunStop({ runId: request.runId, taskRef: ref.id, by: request.by, via: "phone" }, now);
         if (!resumed.ok) return resumed;
-        const consumed = consumePasskeyAction(store, checked, { repo: ref.repo, now });
+        const consumed = consumePasskeyAction(store, checked, { repo: ref.repo, now, startsLease: { minutes: deviceApprovalWindowMinutes(store, checked.deviceId) } });
         if (!consumed.ok) { refused.result = { ok: false, reason: "passkey", detail: consumed.message }; throw refused; }
         store.recordAction({ at: now.toISOString(), actor: request.passkey.accountName, repo: ref.repo, taskId: request.taskId, runId: request.runId, action: RESUME_PROVED_ACTION,
           outcome: "passkey", source: "request", detail: passkeyProofDetail({ at: now, generation: consumed.accountGeneration, digest: `${request.runId}@${binding.stopRequestedAt}`, verb: "resume",

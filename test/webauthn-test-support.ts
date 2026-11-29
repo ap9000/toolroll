@@ -66,3 +66,21 @@ export function assertionPayload(key: SimulatedPasskey, challenge: string, userH
   return { credentialId: key.credentialId, clientDataJSON: clientRaw.toString("base64url"), authenticatorData: authData.toString("base64url"),
     signature: signature.toString("base64url"), userHandle: userHandle.toString("base64url") };
 }
+
+/** Pairs nothing: enrolls `key` for the principal's account through the real Gate 2 handlers (the Mac's consent window
+ * opened first), then unlocks this phone's approvals with one live assertion. For suites that need a phone whose
+ * approvals are unlocked (the window re-proved by every gated write). */
+export async function enrollAndUnlock(actions: {
+  openEnrollmentWindow: (account: string, deviceId?: string | null) => unknown;
+  passkeyRegisterBegin: (p: never, params: Record<string, unknown>) => unknown;
+  passkeyRegisterFinish: (p: never, params: Record<string, unknown>) => unknown;
+  approvalChallenge: (p: never, params: Record<string, unknown>) => unknown;
+  passkeyUnlock: (p: never, params: Record<string, unknown>) => unknown;
+}, principal: { deviceId: string; accountName: string; workspaceId: string }, key: SimulatedPasskey, userHandle: Buffer, options: { unlock?: boolean } = {}): Promise<void> {
+  actions.openEnrollmentWindow(principal.accountName, principal.deviceId);
+  const begin = await actions.passkeyRegisterBegin(principal as never, {}) as { challenge: string };
+  await actions.passkeyRegisterFinish(principal as never, { challenge: begin.challenge, ...registrationPayload(key, begin.challenge), label: "iPhone" });
+  if (options.unlock === false) return;
+  const asked = await actions.approvalChallenge(principal as never, { verb: "unlock" }) as { challenge: string };
+  await actions.passkeyUnlock(principal as never, { challenge: asked.challenge, assertion: assertionPayload(key, asked.challenge, userHandle) });
+}

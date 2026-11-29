@@ -367,7 +367,9 @@ describe("Gate 2: WebAuthn verifier, Passkey enrollment, per-verb transactions, 
       await enrollKey(key);
 
       const status = (await actions.passkeyStatus(principal)) as { registered: boolean; count: number; enrollmentOpen: boolean; rpId: string; windowMinutes: number; freshUntil: string | null };
-      expect(status).toEqual({ registered: true, count: 1, enrollmentOpen: false, rpId: PASSKEY_RP_ID, windowMinutes: 15, freshUntil: null });
+      expect(status).toEqual({ registered: true, count: 1, enrollmentOpen: false, rpId: PASSKEY_RP_ID, windowMinutes: 15, freshUntil: null,
+        // A pairing from before v193 keeps the workspace's window.
+        policy: { minutes: 15, source: "workspace", words: "Ask once every 15 minutes", choices: [0, 15, 60, 480] } });
 
       // Duplicate credentialId must be rejected even with a brand-new enrollment window.
       actions.openEnrollmentWindow("alex", principal.deviceId);

@@ -8,6 +8,7 @@
  */
 
 import type { Store } from "../store.js";
+import { isPhoneApprovalWindow, type PhoneApprovalWindow } from "../phone-approvals-schema.js";
 import {
   consumePasskeyChallenge,
   deviceAccountStands,
@@ -251,7 +252,7 @@ export function consumePasskeyAction(
     throw error;
   }
   const provedAtMs = input.now.getTime();
-  if (input.startsLease !== undefined && (checked.verb === "approve" || checked.verb === "accept" || checked.verb === "unlock")) {
+  if (input.startsLease !== undefined && (checked.verb === "approve" || checked.verb === "accept" || checked.verb === "unlock" || checked.verb === "resume")) {
     for (const [k, one] of pending) if (provedAtMs - one.provedAtMs > PASSKEY_CHALLENGE_TTL_MS) pending.delete(k);
     pending.set(checked.challenge, {
       deviceId: checked.deviceId,
@@ -295,6 +296,8 @@ interface PasskeyLease {
   accountGeneration: number;
   provedAtMs: number;
   expiresAtMs: number;
+  /** When a use last renewed it (a phone with its own setting only): it then runs a whole window from there. */
+  renewedAtMs?: number;
   be: boolean;
   bs: boolean;
 }
@@ -323,9 +326,11 @@ export function startPasskeyLease(store: Store, input: { deviceId: string; accou
   if (grant === undefined || grant.deviceId !== input.deviceId || grant.accountName !== input.accountName) return null;
   const row = getPasskeyChallenge(store.handle, input.challenge);
   if (row === null || row.consumedAt === null || row.deviceId !== input.deviceId || row.accountName !== input.accountName) return null;
-  const windowMinutes = passkeyApprovalWindowMinutes(store);
+  const windowMinutes = deviceApprovalWindowMinutes(store, input.deviceId);
   if (windowMinutes <= 0) return null;
-  const lease = { ...grant, expiresAtMs: Math.min(grant.expiresAtMs, grant.provedAtMs + windowMinutes * 60_000) };
+  // A phone with its own setting (v193) stays unlocked for its whole window; an older pairing keeps the grant's span.
+  const own = phoneApprovalPolicyOf(store, input.deviceId).source === "phone";
+  const lease = { ...grant, expiresAtMs: own ? grant.provedAtMs + windowMinutes * 60_000 : Math.min(grant.expiresAtMs, grant.provedAtMs + windowMinutes * 60_000) };
   registry(LEASES, store).set(leaseKey(input.deviceId, input.accountName), lease);
   return new Date(lease.expiresAtMs).toISOString();
 }
@@ -337,8 +342,8 @@ export function activePasskeyLease(store: Store, deviceId: string, accountName: 
   const key = leaseKey(deviceId, accountName);
   const lease = leases.get(key);
   if (lease === undefined) return null;
-  const windowMinutes = passkeyApprovalWindowMinutes(store);
-  const expiresAtMs = Math.min(lease.expiresAtMs, lease.provedAtMs + windowMinutes * 60_000);
+  const windowMinutes = deviceApprovalWindowMinutes(store, deviceId);
+  const expiresAtMs = Math.min(lease.expiresAtMs, (lease.renewedAtMs ?? lease.provedAtMs) + windowMinutes * 60_000);
   const standing = standingProblem(store, { accountName, repo: null, anyProject: true, deviceId, credentialId: lease.credentialId });
   if (
     windowMinutes <= 0 ||
@@ -361,6 +366,13 @@ export function verifyPasskeyLease(store: Store, input: { accountName: string; r
   }
   const standing = standingProblem(store, { accountName: input.accountName, repo: input.repo, deviceId: lease.deviceId, credentialId: lease.credentialId });
   if (!("account" in standing)) return { ok: false, ...standing };
+  // Renewed by use (owner decision, 2026-11-29), for a phone whose own setting asks once and then stays unlocked: the
+  // window runs again from this act. An older pairing (the workspace's window) keeps its fixed span.
+  const policy = phoneApprovalPolicyOf(store, lease.deviceId);
+  if (policy.source === "phone" && policy.minutes > 0) {
+    const stored = registry(LEASES, store).get(leaseKey(lease.deviceId, input.accountName));
+    if (stored !== undefined) { stored.renewedAtMs = input.now.getTime(); stored.expiresAtMs = input.now.getTime() + policy.minutes * 60_000; }
+  }
   return {
     ok: true,
     accountName: input.accountName,
@@ -445,4 +457,54 @@ export function setPasskeyApprovalWindowMinutes(store: Store, minutes: PasskeyWi
     `)
     .run(PASSKEY_REQUIRED_WORKSPACE_SCOPE, minutes);
   return before;
+}
+
+// ---- Each phone's own approvals setting (v193, owner decision 2026-11-29) ---------------------------------------------
+
+/** A phone's approvals setting: its own (chosen at setup, changed on the phone or the Mac), or the workspace's window
+ * for a pairing from before v193 (never loosened by the upgrade). `minutes` 0: a live passkey every time. */
+export function phoneApprovalPolicyOf(store: Store, deviceId: string): { minutes: number; source: "phone" | "workspace" } {
+  const row = store.handle.prepare("SELECT window_minutes FROM companion_approval_policy WHERE device_id = ?").get(deviceId);
+  if (row !== undefined) {
+    const minutes = Number(row["window_minutes"]);
+    if (isPhoneApprovalWindow(minutes)) return { minutes, source: "phone" };
+    return { minutes: 0, source: "phone" };
+  }
+  return { minutes: passkeyApprovalWindowMinutes(store), source: "workspace" };
+}
+
+/** How long this phone's approvals stay unlocked after a passkey (minutes; 0: every time). */
+export function deviceApprovalWindowMinutes(store: Store, deviceId: string): number {
+  return phoneApprovalPolicyOf(store, deviceId).minutes;
+}
+
+/**
+ * Sets a phone's approvals setting, inside the caller's transaction. A looser one than it has now (a longer window, or
+ * a window instead of every time) is the caller's to prove first (a live passkey from the phone, or the person's
+ * password on the Mac); a tighter one needs nothing. Any change ends the phone's open window, so a looser setting only
+ * applies from the next passkey. Recorded in the ledger (who, which phone, from what to what, from where).
+ */
+export function setPhoneApprovalPolicy(store: Store, input: { deviceId: string; minutes: PhoneApprovalWindow; by: string; via: "pairing" | "phone" | "mac"; now: Date }): { from: number; to: number } {
+  const before = phoneApprovalPolicyOf(store, input.deviceId);
+  store.handle.prepare(`INSERT INTO companion_approval_policy (device_id, window_minutes, updated_at, updated_by, updated_via) VALUES (?, ?, ?, ?, ?)
+    ON CONFLICT(device_id) DO UPDATE SET window_minutes = excluded.window_minutes, updated_at = excluded.updated_at, updated_by = excluded.updated_by, updated_via = excluded.updated_via`)
+    .run(input.deviceId, input.minutes, input.now.toISOString(), input.by, input.via);
+  store.recordAction({ at: input.now.toISOString(), actor: input.by, repo: null, taskId: null, runId: null, action: PHONE_APPROVALS_CHANGED, outcome: `${before.minutes}→${input.minutes}`,
+    source: "policy", detail: `device ${input.deviceId.slice(0, 40)} · ${input.via}` });
+  clearPasskeyLeases(store, undefined, input.deviceId);
+  return { from: before.minutes, to: input.minutes };
+}
+
+/** The ledger act a phone's approvals setting change writes. */
+export const PHONE_APPROVALS_CHANGED = "phone approvals changed";
+
+/** Whether `to` asks less often than `from` (0 is every time). */
+export const loosens = (from: number, to: number): boolean => from <= 0 ? to > 0 : to > from;
+
+/** How a phone's approvals setting reads ("Ask every time", "Ask once an hour"). */
+export function phoneApprovalWords(minutes: number): string {
+  if (minutes <= 0) return "Ask every time";
+  if (minutes === 60) return "Ask once an hour";
+  if (minutes === 480) return "Ask once every 8 hours";
+  return `Ask once every ${minutes} minutes`;
 }

@@ -156,7 +156,8 @@ describe("Wave 2 companion actions (v192)", () => {
     expect(replay).toMatchObject({ decision: decisionId, choice: "keep", replayed: true });
     expect(mutations).toBe(1);
 
-    // Irreversible choice WITH confirm: true succeeds on a fresh decision.
+    // Irreversible choice WITH confirm: true is still refused without this phone's unlocked approvals: the phone's word
+    // isn't a person's proof (Codex Wave 2 #3). The unlocked path: phone-approvals.test.ts.
     const { runId: run2 } = makeTaskAndRun("t-q2");
     const d2Id = store.saveDecision({
       run: run2,
@@ -169,14 +170,13 @@ describe("Wave 2 companion actions (v192)", () => {
         { id: "keep", label: "Keep it", consequence: "Takes disk space", reversible: true },
       ],
     }, clock());
-    const ans2 = await work.call(phone, "decision.answer", {
+    expect(await codeOf(() => work.call(phone, "decision.answer", {
       decision: d2Id, choice: "drop", confirm: true, idempotencyKey: KEY(4),
-    });
-    expect(ans2).toMatchObject({ decision: d2Id, choice: "drop", replayed: false });
-    expect(store.getDecision(d2Id)!.answeredVia).toBe("phone");
+    }))).toBe("passkey_step_up_required");
+    expect(store.getDecision(d2Id)!.state).toBe("open");
   });
 
-  test("task.unhold releases an active hold by id and refuses stale hold ids", async () => {
+  test("task.unhold needs the exact hold id and this phone's unlocked approvals (the unlocked path: phone-approvals.test.ts)", async () => {
     const work = workHarness();
     const phone = pairPhone("dev-2", "alex");
     const { refId } = makeTaskAndRun("t-hold");
@@ -184,14 +184,12 @@ describe("Wave 2 companion actions (v192)", () => {
     const holdId = store.activeHolds(refId, clock())[0]!.id;
 
     expect(await codeOf(() => work.call(phone, "task.unhold", {
-      task: "t-hold", hold: holdId + 999, idempotencyKey: KEY(10),
-    }))).toBe("stale_hold");
-
-    const res = await work.call(phone, "task.unhold", {
+      task: "t-hold", idempotencyKey: KEY(10),
+    }))).toBe("invalid_params");
+    expect(await codeOf(() => work.call(phone, "task.unhold", {
       task: "t-hold", hold: holdId, idempotencyKey: KEY(11),
-    });
-    expect(res).toMatchObject({ task: "t-hold", released: true, replayed: false });
-    expect(store.activeHolds(refId, clock())).toHaveLength(0);
+    }))).toBe("passkey_step_up_required");
+    expect(store.activeHolds(refId, clock())).toHaveLength(1);
   });
 
   test("task.requeue retries a failed task with an optional steering note", async () => {
@@ -203,7 +201,7 @@ describe("Wave 2 companion actions (v192)", () => {
     store.handle.prepare("UPDATE claim SET released_at = ? WHERE task_ref = ?").run(clock().toISOString(), refId);
 
     const res = await work.call(phone, "task.requeue", {
-      task: "t-fail", note: "Increase timeout to 30s", idempotencyKey: KEY(20),
+      task: "t-fail", run: runId, digest: store.getScope("t-fail")!.digest, note: "Increase timeout to 30s", idempotencyKey: KEY(20),
     });
     expect(res).toMatchObject({ task: "t-fail", requeued: true, noteFiled: true, replayed: false });
     expect(store.getTask("t-fail")!.state).toBe("queued");
