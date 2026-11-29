@@ -517,7 +517,36 @@ export function readVerifiedArtifact(
   root: string,
   artifact: Artifact,
 ): { ok: true; content: Buffer } | { ok: false; problem: string } {
-  return withArtifactFile(root, artifact, readAndHash);
+  return withArtifactFile(root, artifact, (fd, stat, memoKey) => {
+    // Bytes proved by an earlier read of this same file (same artifact row, device, inode, size, mtime and ctime on the
+    // descriptor just opened, after every path check above) are handed out again as a copy, never re-read and hashed.
+    const identity = fileIdentity(artifact, stat), kept = VERIFIED_BYTES.get(memoKey);
+    if (kept !== undefined && kept.identity === identity && VERIFIED_FILES.get(memoKey) === identity) return { ok: true, content: Buffer.from(kept.content) };
+    forgetBytes(memoKey);
+    const read = readAndHash(fd, stat, memoKey, artifact);
+    if (read.ok) keepBytes(memoKey, identity, read.content);
+    return read;
+  });
+}
+
+/** Bytes of files proved by a read, by artifact and resolved path, with the file identity they were proved for. A copy is
+ * kept and a copy handed out, so no caller can change another's bytes. Bounded by total bytes, oldest forgotten first;
+ * a failed read is never kept. */
+const VERIFIED_BYTES = new Map<string, { identity: string; content: Buffer }>();
+const VERIFIED_BYTES_LIMIT = 16 * 1024 * 1024;
+const VERIFIED_BYTES_ENTRY_MAX = 1024 * 1024;
+let verifiedBytesHeld = 0;
+function forgetBytes(memoKey: string): void {
+  const kept = VERIFIED_BYTES.get(memoKey);
+  if (kept === undefined) return;
+  verifiedBytesHeld -= kept.content.length;
+  VERIFIED_BYTES.delete(memoKey);
+}
+function keepBytes(memoKey: string, identity: string, content: Buffer): void {
+  if (content.length > VERIFIED_BYTES_ENTRY_MAX) return;
+  while (VERIFIED_BYTES.size > 0 && verifiedBytesHeld + content.length > VERIFIED_BYTES_LIMIT) forgetBytes(VERIFIED_BYTES.keys().next().value!);
+  VERIFIED_BYTES.set(memoKey, { identity, content: Buffer.from(content) });
+  verifiedBytesHeld += content.length;
 }
 
 /**

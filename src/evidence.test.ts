@@ -79,6 +79,30 @@ describe("reading evidence back, believing nothing", () => {
     expect(verifyArtifact(root, diff)).toMatchObject({ ok: false, problem: expect.stringMatching(/gone/) });
   });
 
+  test("remembered bytes are handed out as copies and never outlive a rewrite, a swap for a link or a removal", () => {
+    const content = Buffer.from("diff --git a/x b/x\n");
+    const key = writeEvidenceFile(root, 1, "diff.patch", content);
+    const diff = record(key, content);
+    const first = readVerifiedArtifact(root, diff);
+    if (!first.ok) throw new Error(first.problem);
+    first.content.fill(0);
+    expect(readVerifiedArtifact(root, diff)).toEqual({ ok: true, content });
+    // Rewritten in place with the same size and mtime: read and hashed again, refused.
+    const { mtime } = statSync(join(root, key));
+    writeFileSync(join(root, key), Buffer.from("diff --git a/y b/y\n"));
+    utimesSync(join(root, key), mtime, mtime);
+    expect(readVerifiedArtifact(root, diff)).toMatchObject({ ok: false, problem: expect.stringMatching(/hash/) });
+    // Restored: proved again. Then swapped for a link to identical bytes outside the root: every path check still runs.
+    writeFileSync(join(root, key), content);
+    expect(readVerifiedArtifact(root, diff)).toEqual({ ok: true, content });
+    writeFileSync(join(outside, "same.patch"), content);
+    rmSync(join(root, key));
+    symlinkSync(join(outside, "same.patch"), join(root, key));
+    expect(readVerifiedArtifact(root, diff)).toMatchObject({ ok: false });
+    rmSync(join(root, key));
+    expect(readVerifiedArtifact(root, diff)).toMatchObject({ ok: false, problem: expect.stringMatching(/gone/) });
+  });
+
   test("a traversal key never reaches the filesystem", () => {
     // The interesting failure is a *record* gone wrong — a row whose key
     // points outside the root must die on shape alone.
