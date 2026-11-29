@@ -1,0 +1,131 @@
+import ActivityKit
+import AppIntents
+import Foundation
+import Observation
+import ToolrollCompanionCore
+
+// Compiled into both the app and the widget extension (ToolrollWidgets). Everything here is display or navigation:
+// nothing approves, sends or changes work, and nothing opens a connection to the Mac.
+
+/// The App Group both targets share, named by the `TOOLROLL_APP_GROUP` build setting (through each Info.plist).
+enum ToolrollAppGroup {
+    static var identifier: String? { Bundle.main.object(forInfoDictionaryKey: "ToolrollAppGroup") as? String }
+    /// Nil in a build that isn't entitled to the group (an unsigned CI build): the surfaces then show nothing.
+    static var glanceStore: CompanionGlanceStore? { .appGroup(identifier) }
+    /// "Show nothing" while an old glance couldn't be replaced or removed (CompanionGlanceWriter).
+    static var scrubFlag: AppGroupScrubFlag? { identifier.flatMap(AppGroupScrubFlag.init(group:)) }
+
+    /// What a widget or intent may show: nothing while a scrub is pending, or without the group.
+    static func loadGlance() -> CompanionGlance? {
+        guard let store = glanceStore, let flag = scrubFlag else { return nil }
+        return CompanionGlanceWriter.read(files: store, flag: flag)
+    }
+}
+
+/// The scrub flag in the App Group's preferences: separate from the glance file, so it still works when that file
+/// can't be written or removed (a full disk).
+final class AppGroupScrubFlag: CompanionScrubFlag, @unchecked Sendable {
+    private static let key = "glance.scrubPending.v1"
+    private let defaults: UserDefaults
+
+    init?(group: String) {
+        guard !group.isEmpty, !group.hasPrefix("$("), let defaults = UserDefaults(suiteName: group) else { return nil }
+        self.defaults = defaults
+    }
+
+    var pending: Bool {
+        get { defaults.bool(forKey: Self.key) }
+        set { defaults.set(newValue, forKey: Self.key) }
+    }
+}
+
+/// The Live Activity for running work and what needs you. The content state is `CompanionActivityContent`, the same
+/// Codable shape a future ActivityKit push would carry, so remote updates plug in without a new model.
+struct ToolrollWorkAttributes: ActivityAttributes {
+    typealias ContentState = CompanionActivityContent
+    // Nothing fixed: even the workspace's name lives in the content, so turning titles off changes it.
+}
+
+/// Where the next system route goes inside the app. Set by deep links and App Intents running in the app; the app's
+/// tabs read it once they're on screen (so a route never skips the unlock cover).
+@MainActor
+@Observable
+final class SystemRouter {
+    static let shared = SystemRouter()
+
+    /// Routes not yet handled by the Work tab or the Lead tab, in order (bounded; drafts kept over navigation).
+    private(set) var pending = CompanionRouteQueue()
+    /// The last route asked for, kept after it's handled (which tab to show).
+    private(set) var latest: CompanionSystemRoute?
+    private(set) var generation = 0
+    /// "Ask the lead" text that didn't fit with the unsent draft, waiting for the person to choose (bounded).
+    var held = CompanionHeldDrafts()
+
+    /// Room for one more "Ask the lead" draft (queued or held).
+    var acceptsDraft: Bool { CompanionHeldDrafts.acceptsDraft(queue: pending, held: held) }
+
+    /// False when the route was refused (the queue is full of drafts): the caller says so.
+    @discardableResult
+    func route(_ route: CompanionSystemRoute) -> Bool {
+        guard pending.push(route) else { return false }
+        latest = route
+        generation += 1
+        return true
+    }
+
+    /// A `toolroll://` link. Unknown links are ignored.
+    @discardableResult
+    func open(_ url: URL) -> Bool {
+        guard let route = CompanionSystemRoute(url: url) else { return false }
+        self.route(route)
+        return true
+    }
+
+    /// Hands over every waiting route `accept` takes, oldest first.
+    func take(_ accept: (CompanionSystemRoute) -> Bool) -> [CompanionSystemRoute] {
+        pending.takeAll(accept)
+    }
+}
+
+/// The places "Open Toolroll" can land on (the Control Center control uses Needs you).
+enum ToolrollPlace: String, AppEnum {
+    case needsYou
+    case running
+    case lead
+
+    static let typeDisplayRepresentation: TypeDisplayRepresentation = "Toolroll place"
+    static let caseDisplayRepresentations: [ToolrollPlace: DisplayRepresentation] = [
+        .needsYou: DisplayRepresentation(title: "Needs you", image: .init(systemName: "tray.full")),
+        .running: DisplayRepresentation(title: "Running", image: .init(systemName: "circle.dashed")),
+        .lead: DisplayRepresentation(title: "Lead", image: .init(systemName: "bubble.left.and.bubble.right")),
+    ]
+
+    var route: CompanionSystemRoute {
+        switch self {
+        case .needsYou: return .needsYou
+        case .running: return .running
+        case .lead: return .lead(draft: nil)
+        }
+    }
+}
+
+/// Opens the app on a place. In both targets so the Control Center control can run it; it only navigates.
+struct OpenToolrollIntent: OpenIntent {
+    static let title: LocalizedStringResource = "Open Toolroll"
+    static let description = IntentDescription("Opens Toolroll on what needs you, what's running, or the Lead tab.")
+
+    @Parameter(title: "Place", default: .needsYou)
+    var target: ToolrollPlace
+
+    init() {}
+
+    init(target: ToolrollPlace) {
+        self.target = target
+    }
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        SystemRouter.shared.route(target.route)
+        return .result()
+    }
+}

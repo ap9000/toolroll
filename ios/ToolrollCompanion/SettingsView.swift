@@ -62,6 +62,8 @@ struct SettingsView: View {
                             .padding(.top, 2)
                     }
 
+                    if appState.pairedRecord != nil, !appState.isDemoMode { SystemSurfacesSettingsSection() }
+
                     section("Security and details") {
                         VStack(spacing: 0) {
                             NavigationLink {

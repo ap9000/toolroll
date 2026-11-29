@@ -422,6 +422,7 @@ final class CompanionAppState {
             snapshot.tasks[task] = .init(row: c.rows[task], steps: c.steps[task]?.value, diff: c.diffs[task]?.value, openedAt: opened)
         }
         snapshot.trimTasks()
+        SystemSurfaces.shared.publish(snapshot)
         let store = snapshots
         Task.detached(priority: .utility) { try? store.save(snapshot) }
     }
@@ -432,6 +433,7 @@ final class CompanionAppState {
         snapshotTask = nil
         snapshots.deleteAll()
         CanvasImageCache.standard().deleteAll()
+        SystemSurfaces.shared.clear()
     }
 
     // MARK: Pairing
