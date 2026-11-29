@@ -61,3 +61,14 @@ jobs:
           test -f "$app/PrivacyInfo.xcprivacy"
           # Every DEBUG-only launch argument is inside #if DEBUG and absent from the Release binary.
           ios/scripts/check-release-hooks.sh "$app"
+      - name: Build (Debug, iOS device, no software passkey)
+        run: |
+          xcodebuild build \
+            -project ios/ToolrollCompanion.xcodeproj \
+            -scheme ToolrollCompanion \
+            -configuration Debug \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/dd" \
+            CODE_SIGNING_ALLOWED=NO
+          # The UI tests' software passkey is Simulator-only: a Debug build for a device never contains it.
+          ios/scripts/check-release-hooks.sh --device-debug "$RUNNER_TEMP/dd/Build/Products/Debug-iphoneos/ToolrollCompanion.app"
