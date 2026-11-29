@@ -92,6 +92,9 @@ export type DispatchDiagnosisCode =
   | "missing-requirement"
   | "no-worker-registered"
   | "no-worker-online"
+  /** Self-healing: the builder checks in but its loop for this project stopped (no live watch lease); Toolroll is
+   * restarting it. Never "ready" without a live watch. */
+  | "watch-stalled"
   | "worker-at-capacity"
   | "provider-quota"
   /** The provider's sign-in stopped working; its dispatch is paused. */
@@ -299,16 +302,33 @@ function approvedProfile(scope: ReturnType<Store["getScope"]>): ExecutionProfile
 /** The builders that may take work in `repo`, as dispatch decides: registered and not retired (`all`), bound to the
  * project (`eligible`; only the assigned one when a task names one), and checking in now (`alive`). The first-run
  * "Builder connected" step reads the same answer, so it is done only when a task there could start. */
-export function buildersFor(store: Store, repo: string, now: Date, assignedRunner: string | null = null): { all: Runner[]; eligible: Runner[]; alive: Runner[] } {
+export function buildersFor(store: Store, repo: string, now: Date, assignedRunner: string | null = null): { all: Runner[]; eligible: Runner[]; alive: Runner[]; watching: Runner[] } {
   const all = store.listRunners().filter(one => one.retiredAt === null);
   const bound = all.filter(one => one.repos.includes(repo));
   const eligible = assignedRunner === null ? bound : bound.filter(one => one.name === assignedRunner);
-  return { all, eligible, alive: eligible.filter(one => isAlive(one, now)) };
+  const alive = eligible.filter(one => isAlive(one, now));
+  return { all, eligible, alive, watching: alive.filter(one => watchingProject(store, one.name, repo, now)) };
 }
 
-/** Whether a task in `repo` could start for want of nothing but a person: a live builder bound to it. */
+/**
+ * Whether a checking-in builder's loop for `repo` is running (self-healing, item 2): it holds a live watch lease there,
+ * or it never watched the project at all (a cron `tick` builder, which no watch lease describes). A builder whose
+ * lease for the project lapsed is not free for it, however recently the builder itself checked in: its other projects'
+ * loops keep its heartbeat fresh while this one is stopped.
+ */
+export function watchingProject(store: Store, runner: string, repo: string, now: Date): boolean {
+  const row = store.handle.prepare("SELECT MAX(expires_at) AS until FROM watch_lease WHERE runner = ? AND repo = ?").get(runner, repo);
+  const until = row?.["until"];
+  return until === null || until === undefined || String(until) > now.toISOString();
+}
+
+/** The words for a project whose builder checks in while its loop there stopped. */
+export const WATCH_STALLED_WORDS = "This project's builder stopped; Toolroll is restarting it.";
+
+/** Whether a task in `repo` could start for want of nothing but a person: a live builder bound to it, whose loop for
+ * the project is running. */
 export function builderReadyFor(store: Store, repo: string | null, now: Date): boolean {
-  return repo !== null && buildersFor(store, repo, now).alive.length > 0;
+  return repo !== null && buildersFor(store, repo, now).watching.length > 0;
 }
 
 /** The project the first-run "Builder connected" step speaks for, on Chat and the board alike: the open one; else the
@@ -446,7 +466,7 @@ export function diagnoseTaskDispatch(store: Store, taskId: string, now: Date, re
   const gap = missingCapability(store, ref.id, ref.repo, now);
   if (gap !== null) return answer("missing-requirement", "waiting", "Missing a requirement", gap, { action: "repair-capability", role });
 
-  const { all, eligible, alive } = buildersFor(store, ref.repo, now, ref.assignedRunner);
+  const { all, eligible, alive, watching } = buildersFor(store, ref.repo, now, ref.assignedRunner);
   if (eligible.length === 0) {
     const detail = ref.assignedRunner === null
       ? all.length === 0
@@ -464,7 +484,8 @@ export function diagnoseTaskDispatch(store: Store, taskId: string, now: Date, re
       { action: "start-worker", role },
     );
   }
-  const available = alive.filter(one => store.liveClaimCount(one.name, now) < one.capacity);
+  if (watching.length === 0) return answer("watch-stalled", "waiting", "Builder restarting", WATCH_STALLED_WORDS, { role });
+  const available = watching.filter(one => store.liveClaimCount(one.name, now) < one.capacity);
   if (available.length === 0) return answer("worker-at-capacity", "retrying", "Waiting its turn", "Builders are busy; it starts when one is free.", { role });
 
   const profile = approvedProfile(scope);

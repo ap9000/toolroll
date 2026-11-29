@@ -5883,11 +5883,16 @@ export type OpenOptions = {
 /** Every connection's wait at SQLite's lock boundary, in milliseconds. */
 export const CONCURRENT_WRITER_WAIT_MS = 15_000;
 
+/** The short wait briefly() gives main-thread, timer-driven statements: SQLITE_BUSY then means "try the next beat". */
+export const BRIEF_WRITER_WAIT_MS = 500;
+/** Each connection's wait while briefly() runs on it (read by Store.transact); absent: CONCURRENT_WRITER_WAIT_MS. */
+const briefBudgets = new WeakMap<object, number>();
+
 /** A brief competing CLI/worker write queues at SQLite's lock boundary.
  * This is per connection, including non-migrating desktop/MCP connections.
  * It does not replay a transaction body or conceal a persistent lock. */
-function waitForConcurrentWriter(db: Database): void {
-  db.exec(`PRAGMA busy_timeout = ${CONCURRENT_WRITER_WAIT_MS}`);
+function waitForConcurrentWriter(db: Database, waitMs: number = CONCURRENT_WRITER_WAIT_MS): void {
+  db.exec(`PRAGMA busy_timeout = ${waitMs}`);
 }
 
 /** How long one BEGIN IMMEDIATE attempt in beginWriteWithin sits in
@@ -5929,11 +5934,11 @@ export function isDatabaseBusy(error: unknown): boolean {
  * (the baseline, the per-version steps and table rebuilds) keep the plain busy_timeout
  * wait, which is still counted in nominal sleep.
  */
-function beginWriteWithin(db: Database, budgetMs: number): void {
-  measureWriteWait(db, () => beginWriteAttempt(db, budgetMs));
+function beginWriteWithin(db: Database, budgetMs: number, restoreMs: number = CONCURRENT_WRITER_WAIT_MS): void {
+  measureWriteWait(db, () => beginWriteAttempt(db, budgetMs, restoreMs));
 }
 
-function beginWriteAttempt(db: Database, budgetMs: number): void {
+function beginWriteAttempt(db: Database, budgetMs: number, restoreMs: number = CONCURRENT_WRITER_WAIT_MS): void {
   const deadline = performance.now() + budgetMs;
   db.exec(`PRAGMA busy_timeout = ${WRITE_WAIT_SLICE_MS}`);
   try {
@@ -5946,7 +5951,7 @@ function beginWriteAttempt(db: Database, budgetMs: number): void {
       }
     }
   } finally {
-    waitForConcurrentWriter(db);
+    waitForConcurrentWriter(db, restoreMs);
   }
 }
 
@@ -8735,7 +8740,9 @@ export class Store {
    */
   transact<T>(body: () => T): T {
     if (this.transacting) return body();
-    beginWriteWithin(this.db, CONCURRENT_WRITER_WAIT_MS);
+    // briefly(): a timer-driven write gives up after its short budget, and the connection keeps that wait inside.
+    const budget = briefBudgets.get(this.db) ?? CONCURRENT_WRITER_WAIT_MS;
+    beginWriteWithin(this.db, budget, budget);
     this.transacting = true;
     let result: T;
     try {
@@ -28571,4 +28578,45 @@ function queryIndexShapeProblem(db: Database): string | null {
     if (db.prepare("SELECT 1 FROM sqlite_master WHERE name = ?").get(name) !== undefined) return `the duplicate index ${name} is still here`;
   }
   return null;
+}
+
+// ---- self-healing: bounded waits for timer-driven work, and the late renewal (appended: ordinals are pinned) -------
+
+/**
+ * Run `body` with a short wait at SQLite's lock boundary: the store connection's busy_timeout and any transact() it
+ * opens give up after `budgetMs` instead of CONCURRENT_WRITER_WAIT_MS. For main-thread, timer-driven statements (a
+ * lease renewal, the wake read, a beat), where fifteen seconds blocked in SQLite starves every other timer of the
+ * process: the caller treats SQLITE_BUSY as "not this beat" and tries again. A person's CLI write keeps the long wait.
+ * Inside an open transaction, or nested, it only runs `body` (the outer caller owns the lock and its budget).
+ */
+export function briefly<T>(store: Store, body: () => T, budgetMs: number = BRIEF_WRITER_WAIT_MS): T {
+  const db = store.raw();
+  if (briefBudgets.has(db) || (db as { isTransaction?: unknown }).isTransaction === true) return body();
+  briefBudgets.set(db, budgetMs);
+  db.exec(`PRAGMA busy_timeout = ${budgetMs}`);
+  try {
+    return body();
+  } finally {
+    briefBudgets.delete(db);
+    waitForConcurrentWriter(db);
+  }
+}
+
+/** The watch lease row as it stands (who holds it, until when), or null when there is none (a removed project). */
+export function watchLeaseRow(store: Store, runner: string, repo: string): { owner: string; generation: number; expiresAt: string } | null {
+  const row = store.handle.prepare("SELECT owner, generation, expires_at FROM watch_lease WHERE runner = ? AND repo = ?").get(runner, repo);
+  return row === undefined ? null : { owner: String(row["owner"]), generation: Number(row["generation"]), expiresAt: String(row["expires_at"]) };
+}
+
+/**
+ * Extend a watch lease that lapsed while its own holder was still running, keyed to that exact owner and generation.
+ * Only the caller's transaction decides it may (runner.ts renewWatchLeaseAuthed: credential, binding, no update or
+ * drain, the owner unchanged); every acquirer rewrites the owner or bumps the generation, so a takeover in between
+ * makes this a no-op. Task claims are untouched: a claim that lapsed or was recovered stays as it is.
+ */
+export function reviveWatchLease(store: Store, runner: string, repo: string, owner: string, generation: number, ttlMs: number, now: Date): boolean {
+  const { changes } = store.handle
+    .prepare("UPDATE watch_lease SET expires_at = ?, heartbeat_at = ? WHERE runner = ? AND repo = ? AND owner = ? AND generation = ?")
+    .run(new Date(now.getTime() + Math.min(ttlMs, MAX_WATCH_LEASE_MS)).toISOString(), now.toISOString(), runner, repo, owner, generation);
+  return Number(changes) > 0;
 }

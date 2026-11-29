@@ -19,6 +19,7 @@ import { readInstance } from "./console-instance.js";
 import { shortTempDir } from "../test/short-temp.js";
 import { freePort, freePorts } from "../test/free-port.js";
 import { addRepos, updateRepos } from "./repos.js";
+import { installUpdateGate, removeUpdateGate } from "./desktop-update-gate.js";
 
 /** This test's own port, chosen at run time (test/free-port.ts). */
 let PORT: number;
@@ -82,11 +83,11 @@ const liveLease = () => {
   try { return store.handle.prepare("SELECT owner, generation, expires_at FROM watch_lease WHERE expires_at > ?").get(new Date().toISOString()) as { owner: string; generation: number; expires_at: string } | undefined; }
   finally { store.close(); }
 };
-const startUp = (port: number, extra: string[] = []) => {
+const startUp = (port: number, extra: string[] = [], seams: { watchdogSilenceMs?: number } = {}) => {
   let finished = false;
   // No terminal: the handoff and every role's log line come to `lines` (with --json they would go to stderr).
   const running = runOperate("up", ["--repo", repo, "--port", String(port), "--stop-grace", "2000", ...extra], line => lines.push(line),
-    { databaseFile: db, upSeams: { terminal: false } })
+    { databaseFile: db, upSeams: { terminal: false, ...seams } })
     .finally(() => { finished = true; });
   return { running, finished: () => finished };
 };
@@ -339,4 +340,55 @@ describe("toolroll up as two processes", () => {
     expect(refused.code).toBe(3);
     expect(refused.messages).toEqual([expect.objectContaining({ type: "failed", reason: "start", detail: expect.stringContaining("different build") })]);
   }, 60_000);
+
+  test("self-healing: a worker that stops answering is stopped through its own handle and started again", async () => {
+    const [p1] = await freePorts(1);
+    const up = startUp(p1, [], { watchdogSilenceMs: 3_000 });
+    try {
+      await started(up, p1);
+      const first = roles().worker!;
+      const before = await until("the first worker's lease", () => liveLease());
+      // Frozen (a blocked event loop can't run its own deadline), holding no write lock.
+      await stopBetweenWrites(first.pid);
+      await until("the watchdog", () => lines.some(line => /the worker hasn't answered for \d+s; stopping it and starting it again/.test(line)));
+      await until("the frozen worker to be gone", () => !alive(first.pid));
+      const second = await until("a new worker", () => { const next = roles().worker; return next !== undefined && next.pid !== first.pid ? next : null; });
+      // Its predecessor's lease lapses (as a minute would): the new worker takes the project over.
+      const lapse = openStore(db);
+      try { lapse.handle.prepare("UPDATE watch_lease SET expires_at = ? WHERE owner = ?").run(new Date(Date.now() - 1_000).toISOString(), before.owner); } finally { lapse.close(); }
+      await until("the takeover", () => { const lease = liveLease(); return lease !== undefined && lease.owner !== before.owner ? lease : null; });
+      expect(alive(second.pid)).toBe(true);
+      process.emit("SIGTERM");
+      expect(await up.running, lines.join("\n")).toBe(0);
+    } finally {
+      if (!up.finished()) process.emit("SIGTERM");
+      await up.running;
+    }
+  }, 90_000);
+
+  test("self-healing: while an app update holds admission, a silent worker is left to the update, never restarted", async () => {
+    const [p1] = await freePorts(1);
+    const up = startUp(p1, [], { watchdogSilenceMs: 3_000 });
+    const gate = "00000000-0000-4000-8000-000000000004";
+    let frozen: number | null = null;
+    try {
+      await started(up, p1);
+      const first = roles().worker!;
+      await until("the first worker's lease", () => liveLease());
+      const store = openStore(db);
+      try { installUpdateGate(store.raw(), gate); } finally { store.close(); }
+      await stopBetweenWrites(first.pid);
+      frozen = first.pid;
+      await until("the watchdog to leave it to the update", () => lines.some(line => line.includes("an update or restart is under way; leaving it to that")));
+      expect(alive(first.pid)).toBe(true);
+      expect(roles().worker?.pid).toBe(first.pid);
+      expect(lines.some(line => line.includes("stopping it and starting it again"))).toBe(false);
+    } finally {
+      if (frozen !== null) process.kill(frozen, "SIGCONT");
+      const store = openStore(db);
+      try { removeUpdateGate(store.raw(), gate); } finally { store.close(); }
+      if (!up.finished()) process.emit("SIGTERM");
+      await up.running;
+    }
+  }, 90_000);
 });

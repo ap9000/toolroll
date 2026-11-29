@@ -104,11 +104,11 @@ describe("severity", () => {
 describe("reading the existing projections", () => {
   const dispatchCodes = ["updating", "complete", "needs-verification", "proof-refuted", "review-pending", "reviewing", "review-failed", "review-exhausted", "cancelled", "failed",
     "running", "vanished-run", "retry-scheduled", "waiting-decision", "waiting-incident", "held", "stopped", "waiting-dependency", "terminal-dependency", "needs-project",
-    "needs-scope", "needs-agent-profile", "needs-approval", "missing-requirement", "no-worker-registered", "no-worker-online", "worker-at-capacity", "provider-quota",
+    "needs-scope", "needs-agent-profile", "needs-approval", "missing-requirement", "no-worker-registered", "no-worker-online", "watch-stalled", "worker-at-capacity", "provider-quota",
     "signed-out", "planning-ready", "planner-source", "scouting-ready", "ready"];
   const indexCodes = ["history-problem", "earlier-active", "ready-to-check", "complete", "cancelled", "running", "waiting-decision", "decision-queue", "result-needs-attention",
     "process-needs-attention", "failed", "vanished-run", "stopping", "stopped", "held", "waiting-incident", "terminal-dependency", "waiting-dependency", "needs-project",
-    "needs-scope", "invalid-scope", "needs-agent-profile", "needs-approval", "missing-requirement", "no-worker-registered", "no-worker-online", "worker-at-capacity",
+    "needs-scope", "invalid-scope", "needs-agent-profile", "needs-approval", "missing-requirement", "no-worker-registered", "no-worker-online", "watch-stalled", "worker-at-capacity",
     "signed-out", "retry-scheduled", "updating", "planning-ready", "scouting-ready", "queued"];
 
   test("every dispatch and Tasks-list code has one of the eight headlines", () => {

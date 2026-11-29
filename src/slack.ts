@@ -1,6 +1,6 @@
 /** One leased Socket Mode connection, hosted by the ordinary worker. */
 import { randomBytes } from "node:crypto";
-import { abortablePause, workChatQueue } from "./chat-follow.js";
+import { abortablePause, busyError, workChatQueue } from "./chat-follow.js";
 import { loadSlackCredentials, slackApi } from "./slack-api.js";
 import { ChatState } from "./chat-delivery-state.js";
 import { runChatAcks } from "./chat-live.js";
@@ -83,8 +83,13 @@ export async function followSlack(
     };
     options.signal.addEventListener("abort", stop, { once: true });
     const heartbeat = setInterval(() => {
-      if (!same() || !state.lease(credentials.installation, owner, new Date()))
-        stop();
+      // A busy database proves nothing (self-healing): this beat is skipped, never a stop and never a crash.
+      try {
+        if (!same() || !state.lease(credentials.installation, owner, new Date()))
+          stop();
+      } catch (error) {
+        if (!busyError(error)) stop();
+      }
     }, 10_000);
     client.on("connected", () => {
       connected = true;
