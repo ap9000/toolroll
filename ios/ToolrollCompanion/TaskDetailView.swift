@@ -12,6 +12,7 @@ struct TaskDetailView: View {
     @State private var actionSuccessCount = 0
     @State private var showOpenOnMac = false
     @State private var exceptionTarget: ExceptionTarget?
+    @State private var finishItem: FinishSheetItem?
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     static let handoffActivity = "dev.toolroll.ios.task"
@@ -33,6 +34,8 @@ struct TaskDetailView: View {
     private var next: NextStep { NextStep(row: row, steps: steps.value, diff: diff.value) }
     private var notice: TaskNotice? { appState.notice(for: taskId) }
     private var isDemoDone: Bool { appState.demoDoneTasks.contains(taskId) }
+    /// Open pull request, Merge or Land: the console's next step once a result is ready or accepted (FinishViews.swift).
+    private var finishOffer: FinishOffer? { FinishOffer.from(steps.value?.finish, task: taskId, review: steps.value?.review) }
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -113,6 +116,10 @@ struct TaskDetailView: View {
                 appState.debugScreen = nil
                 if case .watchLive(let run) = next { liveSheet = LiveSheet(run: run) }
             }
+            if appState.debugScreen == "finish", case .act(_, let request, _, _)? = finishOffer {
+                appState.debugScreen = nil
+                finishItem = FinishSheetItem(request: request)
+            }
             if appState.debugScreen == "exception", let review = steps.value?.review {
                 appState.debugScreen = nil
                 exceptionTarget = ExceptionTarget(pin: PinnedResult(review))
@@ -143,6 +150,9 @@ struct TaskDetailView: View {
         }
         .sheet(item: $liveSheet) { sheet in
             LiveWatchView(appState: appState, run: sheet.run, title: title)
+        }
+        .sheet(item: $finishItem) { item in
+            FinishSheet(appState: appState, request: item.request, hasHandoff: handoffURL != nil) { showOpenOnMac = true }
         }
         .sheet(item: $exceptionTarget) { target in
             ExceptionAcceptSheet(
@@ -816,7 +826,7 @@ struct TaskDetailView: View {
 
     @ViewBuilder
     private func dock(proxy: ScrollViewProxy) -> some View {
-        if next != .none || notice != nil {
+        if next != .none || notice != nil || finishOffer != nil {
             VStack(spacing: 10) {
                 if let notice { NoticeView(notice: notice, verb: next == .reviewChanges ? .accept : .approve) }
                 switch next {
@@ -829,8 +839,11 @@ struct TaskDetailView: View {
                 case .reviewChanges:
                     reviewDock(proxy: proxy)
                 case .viewChanges:
-                    Button("View changes") { jumpToChanges(proxy) }
-                        .buttonStyle(OutlineButtonStyle())
+                    if let finishOffer { finishDock(finishOffer) }
+                    if !finishOffer.isAct {
+                        Button("View changes") { jumpToChanges(proxy) }
+                            .buttonStyle(OutlineButtonStyle())
+                    }
                 case .watchLive(let run):
                     Button {
                         liveSheet = LiveSheet(run: run)
@@ -842,7 +855,7 @@ struct TaskDetailView: View {
                     }
                     .buttonStyle(OutlineButtonStyle())
                 case .none:
-                    EmptyView()
+                    if let finishOffer { finishDock(finishOffer) }
                 }
             }
             .padding(.horizontal, 16)
@@ -953,8 +966,26 @@ struct TaskDetailView: View {
             }
         }
         .fixedSize(horizontal: false, vertical: true)
+        if !isDemoDone, !appState.isOffline, !setupFirst, case .act(let label, let request, _, _)? = finishOffer, case .openPullRequest = request {
+            Button { finishItem = FinishSheetItem(request: request) } label: { Text(label).lineLimit(1).minimumScaleFactor(0.85) }
+                .buttonStyle(OutlineButtonStyle(compact: true))
+                .disabled(appState.actionInFlight || !appState.canRunActions)
+        }
         if !isDemoDone, steps.value?.review != nil, !appState.isOffline, !setupFirst {
-            caption(alwaysAsks?.caption ?? "Marks the task Complete. Landing and shipping stay on your Mac.")
+            caption(alwaysAsks?.caption ?? "Marks the task Complete. Nothing is published or deployed.")
+        }
+    }
+
+    /// The finishing step: its act opens the confirmation sheet (always a live passkey); offline it pauses.
+    @ViewBuilder
+    private func finishDock(_ offer: FinishOffer) -> some View {
+        if offer.isAct, appState.isOffline {
+            pausedBar
+        } else if offer.isAct, needsPasskeySetup {
+            ApprovalsNeedPasskeyCard(appState: appState)
+        } else {
+            FinishDock(offer: offer, enabled: !appState.actionInFlight && appState.canRunActions, hasHandoff: handoffURL != nil,
+                       onAct: { finishItem = FinishSheetItem(request: $0) }, onOpenOnMac: { showOpenOnMac = true })
         }
     }
 

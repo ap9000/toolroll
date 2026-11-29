@@ -537,6 +537,9 @@ struct WorkInboxView: View {
         case "exception" where parts.count >= 2:
             path = [.task(parts[1])]
             appState.debugScreen = "exception"
+        case "finish" where parts.count >= 2:
+            path = [.task(parts[1])]
+            appState.debugScreen = "finish"
         case "live" where parts.count >= 2:
             path = [.task(parts[1])]
             appState.debugScreen = "openLive"

@@ -56,6 +56,15 @@ public protocol CompanionDataSource: Sendable {
         useFreshSession: Bool
     ) async throws -> TaskAcceptResponse
 
+    // MARK: Finishing from the phone (Open pull request, Land, Merge)
+    /// A live challenge for one finishing act, with the Mac's `binding` and `terms` (always `forceFresh`: these acts never
+    /// ride on the unlocked window).
+    func finishChallenge(_ request: FinishRequest) async throws -> ApprovalChallengeResponse
+    /// `task.land` for exactly the plan the challenge bound (`key`, `into`, `undo` from its binding).
+    func landTask(task: String, key: String, into: String?, undo: Bool, challenge: String, idempotencyKey: String, assertion: WebAuthnAssertion) async throws -> TaskLandResponse
+    /// `task.ship` (merge the result's pull request) for the run the challenge bound.
+    func shipTask(runId: Int, anyway: Bool, challenge: String, idempotencyKey: String, assertion: WebAuthnAssertion) async throws -> TaskShipResponse
+
     // MARK: App unlock ("Unlock approvals when I open Toolroll")
     /// Whether this source can run the unlock ceremony (the demo can't).
     var supportsApprovalsUnlock: Bool { get }
@@ -63,6 +72,21 @@ public protocol CompanionDataSource: Sendable {
     func approvalsUnlockChallenge(minutes: Int) async throws -> ApprovalChallengeResponse
     /// `passkey.unlock`: opens this iPhone's unlocked window with one live assertion.
     func approvalsUnlock(minutes: Int, challenge: String, assertion: WebAuthnAssertion) async throws -> ApprovalsUnlockResponse
+}
+
+/// A source that predates finishing from the phone (a test double) says so instead of failing to build.
+public extension CompanionDataSource {
+    func finishChallenge(_ request: FinishRequest) async throws -> ApprovalChallengeResponse {
+        throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Finish this on your Mac.")
+    }
+
+    func landTask(task: String, key: String, into: String?, undo: Bool, challenge: String, idempotencyKey: String, assertion: WebAuthnAssertion) async throws -> TaskLandResponse {
+        throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Land this on your Mac.")
+    }
+
+    func shipTask(runId: Int, anyway: Bool, challenge: String, idempotencyKey: String, assertion: WebAuthnAssertion) async throws -> TaskShipResponse {
+        throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Merge this on your Mac.")
+    }
 }
 
 // MARK: - Live (RPCs over the relay)
@@ -283,6 +307,69 @@ public struct LiveCompanionSource: CompanionDataSource {
         )
     }
 
+    private struct FinishChallengeParams: Encodable, Sendable {
+        let verb: String
+        let task: String?
+        let runId: Int?
+        let receiptDigest: String?
+        let publish: Bool?
+        let undo: Bool?
+        let anyway: Bool?
+        let forceFresh = true
+    }
+
+    private struct LandParams: Encodable, Sendable {
+        let task: String
+        let key: String
+        let into: String?
+        let undo: Bool
+        let challenge: String
+        let idempotencyKey: String
+        let assertion: WebAuthnAssertion
+    }
+
+    private struct ShipParams: Encodable, Sendable {
+        let runId: Int
+        let anyway: Bool
+        let challenge: String
+        let idempotencyKey: String
+        let assertion: WebAuthnAssertion
+    }
+
+    /// The `approval.challenge` params for one finishing act, exactly as sent (nil fields are omitted).
+    static func finishChallengeParams(_ request: FinishRequest) -> some Encodable & Sendable {
+        switch request {
+        case .openPullRequest(let task, let runId, let receiptDigest):
+            return FinishChallengeParams(verb: "accept", task: task, runId: runId, receiptDigest: receiptDigest, publish: true, undo: nil, anyway: nil)
+        case .land(let task, let undo):
+            return FinishChallengeParams(verb: "land", task: task, runId: nil, receiptDigest: nil, publish: nil, undo: undo ? true : nil, anyway: nil)
+        case .ship(_, let runId, let anyway):
+            return FinishChallengeParams(verb: "ship", task: nil, runId: runId, receiptDigest: nil, publish: nil, undo: nil, anyway: anyway ? true : nil)
+        }
+    }
+
+    /// The `task.land` params exactly as sent.
+    static func landParams(task: String, key: String, into: String?, undo: Bool, challenge: String, idempotencyKey: String, assertion: WebAuthnAssertion) -> some Encodable & Sendable {
+        LandParams(task: task, key: key, into: into, undo: undo, challenge: challenge, idempotencyKey: idempotencyKey, assertion: assertion)
+    }
+
+    /// The `task.ship` params exactly as sent.
+    static func shipParams(runId: Int, anyway: Bool, challenge: String, idempotencyKey: String, assertion: WebAuthnAssertion) -> some Encodable & Sendable {
+        ShipParams(runId: runId, anyway: anyway, challenge: challenge, idempotencyKey: idempotencyKey, assertion: assertion)
+    }
+
+    public func finishChallenge(_ request: FinishRequest) async throws -> ApprovalChallengeResponse {
+        try await client.call("approval.challenge", params: Self.finishChallengeParams(request))
+    }
+
+    public func landTask(task: String, key: String, into: String?, undo: Bool, challenge: String, idempotencyKey: String, assertion: WebAuthnAssertion) async throws -> TaskLandResponse {
+        try await client.call("task.land", params: Self.landParams(task: task, key: key, into: into, undo: undo, challenge: challenge, idempotencyKey: idempotencyKey, assertion: assertion))
+    }
+
+    public func shipTask(runId: Int, anyway: Bool, challenge: String, idempotencyKey: String, assertion: WebAuthnAssertion) async throws -> TaskShipResponse {
+        try await client.call("task.ship", params: Self.shipParams(runId: runId, anyway: anyway, challenge: challenge, idempotencyKey: idempotencyKey, assertion: assertion))
+    }
+
     /// The Mac answers `passkey.unlock`; an older Mac refuses the `unlock` verb (`invalid_params`) or the route, and the
     /// app then unlocks viewing only (AppLockPolicy.fallback).
     public var supportsApprovalsUnlock: Bool { true }
@@ -470,6 +557,53 @@ public struct DemoCompanionSource: CompanionDataSource {
     public func acceptTask(task: String, runId: Int?, receiptDigest: String, note: String?, publish: Bool, challenge: String, idempotencyKey: String, assertion: WebAuthnAssertion?, useFreshSession: Bool) async throws -> TaskAcceptResponse {
         try await Task.sleep(for: latency)
         return TaskAcceptResponse(ok: true, accepted: true, published: publish, freshUntil: ISO8601DateFormatter().string(from: Date().addingTimeInterval(900)))
+    }
+
+    /// The demo's finishing acts: the terms a real Mac would send, for the sample task's sample commit (nothing happens).
+    public func finishChallenge(_ request: FinishRequest) async throws -> ApprovalChallengeResponse {
+        try await Task.sleep(for: latency)
+        let expires = ISO8601DateFormatter().string(from: Date().addingTimeInterval(120))
+        let head = "3f2a1c9d8e7b6a5f4e3d2c1b0a9f8e7d6c5b4a39"
+        let binding: ChallengeBinding
+        let terms: FinishTerms
+        let wording: String
+        switch request {
+        case .openPullRequest(let task, let runId, let receipt):
+            binding = ChallengeBinding(verb: "accept", taskId: task, runId: runId, receiptDigest: receipt, publish: true)
+            terms = FinishTerms(kind: "open-pr", title: "Open pull request", lines: ["A pull request opens on acme/api-gateway into main from this exact commit."],
+                                target: "acme/api-gateway into main")
+            wording = "Accept task \(task) result (\(receipt.prefix(12))) and open pull request"
+        case .land(let task, let undo):
+            binding = ChallengeBinding(verb: "land", taskId: task, planKey: "0f1e2d3c4b5a6978", into: nil, undo: undo)
+            terms = FinishTerms(kind: undo ? "undo" : "land", title: undo ? "Undo landing" : "Land on main",
+                                lines: undo
+                                    ? ["Undo the landing of 3f2a1c9 on main (no folder has main checked out; only the branch moves).",
+                                       "A new commit reverts exactly what it changed; nothing is rewritten. No check runs on the undo."]
+                                    : ["Lands 1 commit on main: src/limits.ts (+12 −3).", "No folder has main checked out; only the branch moves."],
+                                branch: "main", commit: head, onto: "9c8b7a6f5e4d3c2b1a0f9e8d7c6b5a4f3e2d1c0b", checks: "passed", handoff: false, remembers: false)
+            wording = "\(undo ? "Undo landing" : "Land") task \(task) (0f1e2d3c4b5a6978)"
+        case .ship(let task, let runId, let anyway):
+            binding = ChallengeBinding(verb: "ship", taskId: task, runId: runId, prNumber: 42, headSha: head, method: "squash", anyway: anyway)
+            terms = FinishTerms(kind: "merge", title: "Merge pull request #42", lines: ["Squash-merges PR #42 into main and deletes its branch."],
+                                checks: "Ready to merge", checksDetail: "CI passed on GitHub.", pr: 42, url: "https://github.com/acme/api-gateway/pull/42",
+                                head: head, method: "squash", base: "main")
+            wording = "Merge PR #42 for task \(task) at \(head.prefix(10)) (squash)"
+        }
+        return ApprovalChallengeResponse(
+            challenge: "ZGVtby1maW5pc2g", rpId: "toolroll.dev", allowCredentials: [PasskeyCredentialDescriptor(id: "ZGVtby1jcmVk", type: "public-key")],
+            userVerification: "required", verb: binding.verb, wording: wording, expiresAt: expires, freshApproved: false, freshUntil: nil,
+            binding: binding, terms: terms
+        )
+    }
+
+    public func landTask(task: String, key: String, into: String?, undo: Bool, challenge: String, idempotencyKey: String, assertion: WebAuthnAssertion) async throws -> TaskLandResponse {
+        try await Task.sleep(for: latency)
+        return TaskLandResponse(ok: true, landed: true, replayed: false, branch: "main", commit: "3f2a1c9d8e7b6a5f4e3d2c1b0a9f8e7d6c5b4a39", mode: "ref")
+    }
+
+    public func shipTask(runId: Int, anyway: Bool, challenge: String, idempotencyKey: String, assertion: WebAuthnAssertion) async throws -> TaskShipResponse {
+        try await Task.sleep(for: latency)
+        return TaskShipResponse(ok: true, shipped: true, commit: "b1c2d3e4f5a6978877665544332211ffeeddccbb")
     }
 
     public var supportsApprovalsUnlock: Bool { false }

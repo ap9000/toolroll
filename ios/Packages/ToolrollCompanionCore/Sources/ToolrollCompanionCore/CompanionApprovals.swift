@@ -1,24 +1,40 @@
 import Foundation
 
-// MARK: - In-app approvals (Gate 2, ADR 0005): one driver for Approve and Accept
+// MARK: - In-app approvals (Gate 2, ADR 0005): one driver for Approve, Accept, Land and Merge
 
 /// One person's intent: what they tapped, bound to exactly what they saw. Two taps on the same thing are the same
 /// intent (so a retry reuses its idempotency key); anything that changes what is signed (a new plan digest, another
-/// result, another note) is a different intent.
+/// result, another note, another landing plan, another pull request head) is a different intent.
 public enum ApprovalIntent: Hashable, Sendable {
     case approve(task: String, digest: String)
     case accept(task: String, runId: Int?, receiptDigest: String, note: String?, publish: Bool)
+    /// Land (or undo) exactly the plan the Mac's challenge bound: its key, destination and direction.
+    case land(task: String, key: String, into: String?, undo: Bool)
+    /// Merge the run's pull request at exactly the head and method the Mac's challenge bound.
+    case ship(task: String, runId: Int, prNumber: Int, headSha: String, method: String, anyway: Bool)
 
     public var verb: PasskeyApprovalVerb {
         switch self {
         case .approve: return .approve
         case .accept: return .accept
+        case .land: return .land
+        case .ship: return .ship
         }
     }
 
     public var task: String {
         switch self {
-        case .approve(let task, _), .accept(let task, _, _, _, _): return task
+        case .approve(let task, _), .accept(let task, _, _, _, _), .land(let task, _, _, _), .ship(let task, _, _, _, _, _): return task
+        }
+    }
+
+    /// Landing, merging and publishing always take a live passkey (ADR 0005): never the unlocked window, and never a
+    /// challenge the phone fetched by itself after the person looked.
+    public var alwaysLive: Bool {
+        switch self {
+        case .approve: return false
+        case .accept(_, _, _, _, let publish): return publish
+        case .land, .ship: return true
         }
     }
 }
@@ -27,11 +43,14 @@ public enum ApprovalIntent: Hashable, Sendable {
 public enum ApprovalResult: Equatable, Sendable {
     case approved(TaskApproveResponse, usedPasskey: Bool)
     case accepted(TaskAcceptResponse, usedPasskey: Bool)
+    case landed(TaskLandResponse, undo: Bool)
+    case shipped(TaskShipResponse, prNumber: Int)
 
     /// A live passkey assertion confirmed it (false: inside the Mac's unlocked window).
     public var usedPasskey: Bool {
         switch self {
         case .approved(_, let used), .accepted(_, let used): return used
+        case .landed, .shipped: return true
         }
     }
 }
@@ -133,6 +152,10 @@ public enum ApprovalRunner {
         alwaysAsk: Bool,
         confirm: (ApprovalChallengeResponse) async throws -> WebAuthnAssertion
     ) async throws -> ApprovalResult {
+        // Landing and merging act only on terms the person looked at (runPrepared): never on a challenge fetched here.
+        if intent.verb == .land || intent.verb == .ship {
+            throw ApprovalLocalRefusal("Review it first, then confirm with your passkey.")
+        }
         // "Always ask" turned on since: a submission that used the window isn't sent again (the phone only tightens).
         if let kept = keys.pendingSubmission(for: intent), !(alwaysAsk && kept.assertion == nil) {
             do {
@@ -162,6 +185,8 @@ public enum ApprovalRunner {
     /// window it relied on closed): nothing was done, so a new ceremony may start. A stale plan or result is reported
     /// as is (a new challenge would be refused the same way), and so is every other answer.
     static func startsOver(_ rpc: CompanionRPCError, verb: PasskeyApprovalVerb) -> Bool {
+        // A landing or a merge never starts a new ceremony by itself: the person looks at the new terms first.
+        if verb == .land || verb == .ship { return false }
         switch rpc.code {
         case ApprovalCopy.stepUpRequired, ApprovalCopy.passkeyFailed: return true
         case ApprovalCopy.refused: return ApprovalCopy.failure(code: rpc.code, message: rpc.message, verb: verb).kind != .changed
@@ -191,6 +216,8 @@ public enum ApprovalRunner {
                 verb: .accept, task: task, digest: nil, runId: runId, receiptDigest: receipt, note: note, publish: publish,
                 forceFresh: forceFresh
             )
+        case .land, .ship:
+            throw ApprovalLocalRefusal("Review it first, then confirm with your passkey.")
         }
     }
 
@@ -210,6 +237,14 @@ public enum ApprovalRunner {
                 idempotencyKey: key, assertion: assertion, useFreshSession: fresh
             )
             return .accepted(result, usedPasskey: !fresh)
+        case .land(let task, let planKey, let into, let undo):
+            guard let assertion else { throw ApprovalLocalRefusal("Landing always asks for your passkey.") }
+            let result = try await source.landTask(task: task, key: planKey, into: into, undo: undo, challenge: challenge, idempotencyKey: key, assertion: assertion)
+            return .landed(result, undo: undo)
+        case .ship(_, let runId, let prNumber, _, _, let anyway):
+            guard let assertion else { throw ApprovalLocalRefusal("Merging always asks for your passkey.") }
+            let result = try await source.shipTask(runId: runId, anyway: anyway, challenge: challenge, idempotencyKey: key, assertion: assertion)
+            return .shipped(result, prNumber: prNumber)
         }
     }
 }
@@ -253,6 +288,8 @@ public enum ApprovalCopy {
     public static let unavailable = "unavailable"
     /// `passkey.unlock` / an unlock challenge: the Mac asks on every approval, so nothing can be unlocked.
     public static let windowOff = "approvals_window_off"
+    /// Land / Merge: what the phone showed (and the passkey signed) is no longer what would happen. Nothing was done.
+    public static let changed = "changed"
 
     /// `nil`: the person cancelled the passkey sheet — say nothing.
     public static func failure(_ error: Error, verb: PasskeyApprovalVerb) -> ApprovalFailure? {
@@ -270,6 +307,11 @@ public enum ApprovalCopy {
 
     public static func failure(code: String, message: String, verb: PasskeyApprovalVerb) -> ApprovalFailure {
         switch code {
+        case changed:
+            return ApprovalFailure(kind: .changed, message: changedMessage(verb))
+        case refused where verb == .land || verb == .ship:
+            // The Mac's own reason, already in plain words (checks failing, the branch moved, a release, not this account).
+            return ApprovalFailure(kind: .failed, message: message.isEmpty ? "Your Mac refused that." : message)
         case refused:
             // The Mac's stale-plan / stale-result refusals say "changed"; its other refusals are already plain words.
             if message.localizedCaseInsensitiveContains("changed") {
@@ -305,9 +347,12 @@ public enum ApprovalCopy {
     }
 
     public static func changedMessage(_ verb: PasskeyApprovalVerb) -> String {
-        verb == .approve
-            ? "Nothing was approved. Changes are highlighted above."
-            : "Nothing was accepted. Review the new result before accepting."
+        switch verb {
+        case .approve: return "Nothing was approved. Changes are highlighted above."
+        case .accept: return "Nothing was accepted. Review the new result before accepting."
+        case .land: return "Nothing landed. Review what would land now."
+        case .ship: return "Nothing merged. Review the pull request again."
+        }
     }
 
     /// The one confirmation after a successful approval.
@@ -323,7 +368,15 @@ public enum ApprovalCopy {
             return used ? "Approved with passkey · build started" : "Approved · build started"
         case .accepted(let response, let used):
             if let pr = response.prNumber { return "Accepted · opened PR #\(pr)" }
+            if response.published { return "Accepted · opening the pull request" }
             return used ? "Accepted with passkey · task complete" : "Accepted · task complete"
+        case .landed(let response, let undo):
+            let commit = response.commit.map { " · \(String($0.prefix(7)))" } ?? ""
+            let branch = response.branch ?? "the branch"
+            if response.mode == "handoff" { return "Landing commit\(commit.replacingOccurrences(of: " · ", with: " ")) is ready · bring it in on your Mac" }
+            return undo ? "Undone on \(branch)\(commit)" : "Landed on \(branch)\(commit)"
+        case .shipped(let response, let pr):
+            return "Merged PR #\(pr)\(response.commit.map { " · \(String($0.prefix(7)))" } ?? "")"
         }
     }
 }
