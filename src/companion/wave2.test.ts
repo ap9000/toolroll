@@ -107,7 +107,7 @@ afterEach(() => {
 
 describe("Wave 2 companion actions (v192)", () => {
   test("schema is v192 and admits via='phone' on decision and run_stop", () => {
-    expect(SCHEMA_VERSION).toBe(192);
+    expect(SCHEMA_VERSION).toBeGreaterThanOrEqual(192);
   });
 
   test("decision.answer answers reversible choices via='phone', gates irreversible ones behind confirm=true, and replays idempotently", async () => {

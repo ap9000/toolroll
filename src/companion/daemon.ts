@@ -146,6 +146,7 @@ export const PAIRED_DEVICE_GATE2_ROUTES = new Set<string>([
   "task.accept",
   "task.land",
   "task.ship",
+  "task.resume",
 ]);
 
 /** Lead chat from a paired iPhone (ADR 0006): approvers only (the handlers refuse anyone else), on only when the console
@@ -1422,6 +1423,9 @@ export class CompanionDaemonEngine {
           break;
         case "task.ship":
           result = await this.actions!.taskShip(principal, params);
+          break;
+        case "task.resume":
+          result = await this.actions!.taskResume(principal, params);
           break;
         case "chat.read":
           result = await this.chat!.chatRead(principal, params);

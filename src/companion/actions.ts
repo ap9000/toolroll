@@ -8,6 +8,7 @@
  *   - `task.accept`  → `src/assignment.ts:acceptAndCompleteAsOperator()` (+ `completeAndOpenPullRequest` when `publish`)
  *   - `task.land`    → `src/local-landing.ts:land()`
  *   - `task.ship`    → `src/pull-request-flow.ts:mergeAsPerson()`
+ *   - `task.resume`  → `src/task-control.ts:resumeTaskStop()` (the passkey verified and consumed with the resume)
  *
  * Every paired-device call runs under `PairedDevicePrincipal` (`requestFromThisComputer === false`), never over loopback.
  */
@@ -19,7 +20,8 @@ import { verifyApproverStanding, type VerifiedApprover } from "../principal.js";
 import { completeAndOpenPullRequest, mergeAsPerson, pullRequestOnGitHub, pullRequestViewOf } from "../pull-request-flow.js";
 import { approvalWindowCovers, approve } from "../scope.js";
 import { requestContext } from "../server/request-context.js";
-import type { Store } from "../store.js";
+import { verifiedAuthor, type Store } from "../store.js";
+import { resumeBindingOf, resumeTaskStop } from "../task-control.js";
 import type { CompanionReadRuntime } from "./reads.js";
 import type { PairedDevicePrincipal } from "./daemon.js";
 import {
@@ -116,6 +118,8 @@ export interface CompanionActionHandlers {
   taskAccept: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => Promise<unknown> | unknown;
   taskLand: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => Promise<unknown> | unknown;
   taskShip: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => Promise<unknown> | unknown;
+  /** `task.resume`: lift exactly one stop with a live passkey (never the approvals window). */
+  taskResume: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => Promise<unknown> | unknown;
   /** `passkey.unlock`: one live passkey assertion opens this phone's approvals window (routine approve/accept only). */
   passkeyUnlock: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => Promise<unknown> | unknown;
   /** Open a signed-in Mac consent window allowing an approver's iPhone to register a Passkey (it replaces the account's
@@ -528,8 +532,8 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
       }
 
       const verbRaw = requireString(params, "verb");
-      if (verbRaw !== "approve" && verbRaw !== "accept" && verbRaw !== "land" && verbRaw !== "ship" && verbRaw !== "unlock") {
-        throw new CompanionActionError("invalid_params", "verb must be approve, accept, land, ship, or unlock");
+      if (verbRaw !== "approve" && verbRaw !== "accept" && verbRaw !== "land" && verbRaw !== "ship" && verbRaw !== "unlock" && verbRaw !== "resume") {
+        throw new CompanionActionError("invalid_params", "verb must be approve, accept, land, ship, resume, or unlock");
       }
       const verb = verbRaw as PasskeyVerb;
       const forceFresh = params["forceFresh"] === true;
@@ -623,6 +627,20 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
         binding = { verb: "ship", runId: runIdRaw, taskId: taskRef.externalId, prNumber: publication.prNumber, headSha: publication.headSha, method, anyway,
           githubRepo: publication.githubRepo, base: seen.base };
         terms = mergeTerms(store, runIdRaw, binding);
+      } else if (verb === "resume") {
+        // Lifting a stop: the exact attempt the phone showed, the stop as it stands now. Always a live passkey (never the
+        // approvals window, which covers routine approvals and accepts only).
+        const taskId = requireString(params, "task");
+        if (!TASK_ID.test(taskId)) throw new CompanionActionError("invalid_params", "Invalid task id.");
+        const runIdRaw = params["runId"];
+        if (typeof runIdRaw !== "number" || !Number.isInteger(runIdRaw) || runIdRaw <= 0) throw new CompanionActionError("invalid_params", "runId is required");
+        const family = requestContext.run({ csrf: "", returnTo: "/", actor: accountName }, () => runtime.familyOf(taskId));
+        if (family === null || family.problem !== null || family.current.id !== taskId || !runtime.visible(family.current.repo) || !store.accountCanAccess(accountName, family.current.repo)) {
+          throw new CompanionActionError("not_found", "No such task.");
+        }
+        const bound = resumeBindingOf(store, taskId, runIdRaw, t);
+        if (bound === null) throw new CompanionActionError("changed", "This stop changed since you looked. Nothing was resumed.");
+        binding = bound;
       } else {
         const windowMinutes = passkeyApprovalWindowMinutes(store);
         if (windowMinutes <= 0) throw windowOff();
@@ -801,6 +819,29 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
           throw new CompanionActionError("refused", res.message);
         }
         return { ok: true, shipped: true, commit: res.commit, freshUntil: windowUntil(principal) };
+      });
+    },
+
+    taskResume: async (principal, params) => {
+      const taskId = requireString(params, "task");
+      if (!TASK_ID.test(taskId)) throw new CompanionActionError("invalid_params", "Invalid task id.");
+      const runIdRaw = params["runId"];
+      if (typeof runIdRaw !== "number" || !Number.isInteger(runIdRaw) || runIdRaw <= 0) throw new CompanionActionError("invalid_params", "runId is required");
+      // Always a live assertion: `useFreshSession` is refused (proofOf with lease false).
+      const proof = proofOf(principal, params, false) as PasskeyAssertionProof;
+      return perform(principal, params, "task.resume", { taskId, runId: runIdRaw }, ({ accountName }) => {
+        const family = requestContext.run({ csrf: "", returnTo: "/", actor: accountName }, () => runtime.familyOf(taskId));
+        if (family === null || family.problem !== null || family.current.id !== taskId || !runtime.visible(family.current.repo) || !store.accountCanAccess(accountName, family.current.repo)) {
+          throw new CompanionActionError("not_found", "No such task.");
+        }
+        const res = resumeTaskStop(store, { taskId, runId: runIdRaw, by: verifiedAuthor(accountName), via: "phone", passkey: { accountName, proof } }, now());
+        if (!res.ok) {
+          if (res.reason === "passkey") throw new CompanionActionError("passkey_failed", res.detail);
+          if (res.reason === "changed" || res.reason === "already-resumed" || res.reason === "superseded") throw new CompanionActionError("changed", res.reason === "changed" ? res.detail : "This stop changed since you looked. Nothing was resumed.");
+          throw new CompanionActionError("refused", res.detail);
+        }
+        // A resume never opens an approvals window.
+        return { ok: true, resumed: true, task: taskId, runId: runIdRaw, waiting: res.gate === null ? null : res.gate.condition, freshUntil: windowUntil(principal) };
       });
     },
   };

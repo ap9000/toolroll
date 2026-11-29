@@ -2,7 +2,8 @@
  * Test support for the Gate 2 passkey suites: a minimal CBOR encoder to build WebAuthn attestationObjects and COSE
  * keys. Test-only; production code only ever decodes CBOR (webauthn.ts).
  */
-import type { CborValue } from "../src/companion/webauthn.js";
+import { createHash, generateKeyPairSync, randomUUID, sign as cryptoSign, type KeyObject } from "node:crypto";
+import { PASSKEY_ORIGIN, PASSKEY_RP_ID, type CborValue, type WebAuthnAssertionPayload } from "../src/companion/webauthn.js";
 
 /** Minimal CBOR encoder for fixture attestationObjects / COSE keys. */
 export function encodeCbor(value: CborValue): Buffer {
@@ -31,4 +32,37 @@ export function encodeCbor(value: CborValue): Buffer {
   if (value === true) return Buffer.from([0xf5]);
   if (value === null) return Buffer.from([0xf6]);
   throw new Error("unsupported_cbor");
+}
+
+// ---- a simulated platform passkey (ES256), for suites that drive the Gate 2 verbs end to end ----------------------
+
+
+export interface SimulatedPasskey { credentialId: string; privateKey: KeyObject; x: Buffer; y: Buffer }
+
+export function simulatedPasskey(name = `cred-${randomUUID()}`): SimulatedPasskey {
+  const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
+  const jwk = publicKey.export({ format: "jwk" }) as { x: string; y: string };
+  return { credentialId: Buffer.from(name, "utf8").toString("base64url"), privateKey, x: Buffer.from(jwk.x, "base64url"), y: Buffer.from(jwk.y, "base64url") };
+}
+
+/** A `none`-attestation registration for `challenge` (UP, UV, BE, BS, AT; sign count 0). */
+export function registrationPayload(key: SimulatedPasskey, challenge: string): { credentialId: string; clientDataJSON: string; attestationObject: string } {
+  const rpHash = createHash("sha256").update(PASSKEY_RP_ID).digest();
+  const credId = Buffer.from(key.credentialId, "base64url");
+  const credLen = Buffer.alloc(2);
+  credLen.writeUInt16BE(credId.length, 0);
+  const cose = new Map<number, number | Buffer>([[1, 2], [3, -7], [-1, 1], [-2, key.x], [-3, key.y]]);
+  const authData = Buffer.concat([rpHash, Buffer.from([0x01 | 0x04 | 0x08 | 0x10 | 0x40]), Buffer.alloc(4), Buffer.alloc(16), credLen, credId, encodeCbor(cose)]);
+  const attestation = encodeCbor(new Map<string, string | Buffer | Map<string, never>>([["fmt", "none"], ["attStmt", new Map()], ["authData", authData]]));
+  const clientDataJSON = Buffer.from(JSON.stringify({ type: "webauthn.create", challenge, origin: PASSKEY_ORIGIN }), "utf8").toString("base64url");
+  return { credentialId: key.credentialId, clientDataJSON, attestationObject: attestation.toString("base64url") };
+}
+
+/** An assertion over `challenge` by `key` for `userHandle` (UP, UV, BE, BS; sign count 0, as Apple's synced passkeys). */
+export function assertionPayload(key: SimulatedPasskey, challenge: string, userHandle: Buffer): WebAuthnAssertionPayload {
+  const authData = Buffer.concat([createHash("sha256").update(PASSKEY_RP_ID).digest(), Buffer.from([0x01 | 0x04 | 0x08 | 0x10]), Buffer.alloc(4)]);
+  const clientRaw = Buffer.from(JSON.stringify({ type: "webauthn.get", challenge, origin: PASSKEY_ORIGIN }), "utf8");
+  const signature = cryptoSign("sha256", Buffer.concat([authData, createHash("sha256").update(clientRaw).digest()]), key.privateKey);
+  return { credentialId: key.credentialId, clientDataJSON: clientRaw.toString("base64url"), authenticatorData: authData.toString("base64url"),
+    signature: signature.toString("base64url"), userHandle: userHandle.toString("base64url") };
 }
