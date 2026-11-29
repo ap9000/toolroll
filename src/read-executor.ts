@@ -6,6 +6,7 @@ import { WorkIndexCursorError, type WorkIndexOptions, type WorkIndexPage, type W
 import type { BrowserProjectState } from './browser-workspace.js';
 import type { SidebarProject } from './console-chrome.js';
 import type { WorkSummaryAccess } from './work-summary.js';
+import type { SnapshotJob, WorkSnapshot } from './work-snapshots.js';
 
 /**
  * Heavy, read-only database work for the server, run on worker threads (docs/server-performance.md).
@@ -18,7 +19,8 @@ import type { WorkSummaryAccess } from './work-summary.js';
 export type ReadJob =
   | { kind: 'work-index-page'; now: string; access: WorkSummaryAccess; options: WorkIndexOptions }
   | { kind: 'work-counts'; now: string; access: WorkSummaryAccess }
-  | { kind: 'project-summary'; now: string; access: WorkSummaryAccess; actor: string; projects: SidebarProject[]; evidenceRoot: string | null };
+  | { kind: 'project-summary'; now: string; access: WorkSummaryAccess; actor: string; projects: SidebarProject[]; evidenceRoot: string | null }
+  | { kind: 'snapshot'; now: string; job: SnapshotJob };
 export type ReadReply = { id: number; ok: true; value: unknown } | { id: number; ok: false; error: { name: string; message: string } };
 
 /** More queued reads than this fail at once instead of growing without bound. */
@@ -56,6 +58,7 @@ function readCacheKey(job: ReadJob): string {
   if (job.kind === 'work-counts') {
     return JSON.stringify(['wc', secondBucket, canonicalAccess(job.access)]);
   }
+  if (job.kind === 'snapshot') throw new Error('Snapshots are never cached by data version.');
   return JSON.stringify(['ps', secondBucket, canonicalAccess(job.access), job.actor, job.projects, job.evidenceRoot]);
 }
 
@@ -121,9 +124,15 @@ export class ReadExecutor {
     return await this.#run({ kind: 'project-summary', now: now.toISOString(), access, actor, projects: projects.map(one => ({ path: one.path, name: one.name })), evidenceRoot: evidenceRoot ?? null }) as BrowserProjectState[];
   }
 
+  /** One visit's chrome and work index pages, read together on a worker (work-snapshots.ts readSnapshot). Never cached
+   * or coalesced here: work-snapshots.ts keeps them by revision. */
+  async snapshot(job: SnapshotJob): Promise<WorkSnapshot> {
+    return await this.#run({ kind: 'snapshot', now: job.now, job }) as WorkSnapshot;
+  }
+
   #run(job: ReadJob): Promise<unknown> {
     if (this.#closed) return Promise.reject(new ReadExecutorError('The server is closing.'));
-    const version = this.#dataVersion();
+    const version = job.kind === 'snapshot' ? null : this.#dataVersion();
     const key = version === null ? null : readCacheKey(job);
     const nowMs = Date.now();
     if (key !== null && version !== null) {
@@ -230,6 +239,14 @@ export class ReadExecutor {
  * and the rest stay with the event loop and local agents. Workers start only when reads arrive. */
 export function defaultReadWorkers(): number {
   return Math.max(1, Math.min(8, Math.floor(availableParallelism() / 2)));
+}
+
+/** Fail closed unless `db` refuses writes to its database: a write statement that matches no row (it changes nothing
+ * even where it runs) must be refused. */
+export function proveReadOnly(db: Database): void {
+  let granted = false;
+  try { db.exec('UPDATE main.service_cursor SET key = key WHERE 0'); granted = true; } catch { /* refused: read-only, as required */ }
+  if (granted) throw new ReadExecutorError('The read worker\'s connection accepts writes; it must be read-only.');
 }
 
 const attached = new WeakMap<Store, ReadExecutor>();

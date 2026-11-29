@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { openStore, type Store } from "./store.js";
 import { createDecisionServer } from "./serve.js";
 import { mintApiToken } from "./api-tokens.js";
-import { ReadExecutor, ReadExecutorError, attachReadExecutor, readExecutorOf } from "./read-executor.js";
+import { ReadExecutor, ReadExecutorError, attachReadExecutor, proveReadOnly, readExecutorOf } from "./read-executor.js";
 import { workCountsByProject, workIndexPage, WorkIndexCursorError } from "./work-index.js";
 import { projectSummaryOf } from "./console-chrome.js";
 import { addApprover } from "./scope.js";
@@ -164,11 +164,12 @@ test.each(["session ended", "account revoked", "project access removed", "consol
   let release!: () => void;
   try {
     const reads = readExecutorOf(store)!;
-    const read = reads.projectSummary.bind(reads);
+    // The page visit's chrome is one snapshot read on the worker (work-snapshots.ts): hold it there.
+    const read = reads.snapshot.bind(reads);
     let entered!: () => void;
     const held = new Promise<void>(resolve => { entered = resolve; });
     const resume = new Promise<void>(resolve => { release = resolve; });
-    reads.projectSummary = async (...args) => { const value = await read(...args); entered(); await resume; return value; };
+    reads.snapshot = async (...args) => { const value = await read(...args); entered(); await resume; return value; };
     const response = serverRequest(server, "/t/read-task-1?format=workspace", { cookie: `${SESSION_COOKIE}=${sessionId}` });
     await Promise.race([held, response.then(result => { throw new Error(`answered before prefetch: ${result.status} ${result.body}`); })]);
     if (change === "session ended") store.dropWebSession(PersistentSessions.hash(sessionId));
@@ -194,17 +195,15 @@ test("chrome completed before another worker job is revalidated at render after 
   let release!: () => void;
   try {
     const reads = readExecutorOf(store)!;
-    const count = reads.workCounts.bind(reads), summary = reads.projectSummary.bind(reads);
-    let countEntered!: () => void, summaryReturned!: () => void;
-    const waiting = new Promise<void>(resolve => { countEntered = resolve; });
-    const summaryReady = new Promise<void>(resolve => { summaryReturned = resolve; });
+    // The visit's chrome is one snapshot read on a worker (work-snapshots.ts): the first one read is held until the
+    // approval states below changed; any newer one reads at once.
+    const snapshot = reads.snapshot.bind(reads);
+    let entered!: () => void, first = true;
+    const waiting = new Promise<void>(resolve => { entered = resolve; });
     const resume = new Promise<void>(resolve => { release = resolve; });
-    reads.workCounts = async (...args) => { const value = await count(...args); countEntered(); await resume; return value; };
-    reads.projectSummary = async (...args) => { const value = await summary(...args); summaryReturned(); return value; };
+    reads.snapshot = async (...args) => { const value = await snapshot(...args); if (first) { first = false; entered(); await resume; } return value; };
     const response = serverRequest(server, `/?project=${encodeURIComponent(project)}&view=board&format=workspace`, { cookie: `${SESSION_COOKIE}=${sessionId}` });
-    await Promise.race([Promise.all([waiting, summaryReady]), response.then(result => { throw new Error(`answered before prefetch: ${result.status}`); })]);
-    // Let the resolved summary finish filling while counts remain outstanding; this is an event boundary, not a delay.
-    await new Promise<void>(resolve => setImmediate(resolve));
+    await Promise.race([waiting, response.then(result => { throw new Error(`answered before prefetch: ${result.status}`); })]);
     // Cancel the tasks whose unapproved plans contribute Needs you. The next page must not retain their old asks.
     for (let i = 10; i < 60; i++) expect(store.cancelTask(`read-task-${i}`, now).ok).toBe(true);
     release();
@@ -250,4 +249,11 @@ test("read cache isolates different project scopes, clones results, and invalida
     const b2 = await reads.workIndexPage(now, scopeB, { limit: 100 });
     expect(b2.items[0]!.title).toBe("Fresh after commit");
   } finally { await reads.close(); }
+});
+
+test("a worker connection must refuse writes: a read-only one passes, a writable one is refused (and nothing is written)", async () => {
+  const { openStoreReadOnly } = await import("./store.js");
+  const readOnly = openStoreReadOnly(file)!;
+  try { expect(() => proveReadOnly(readOnly.handle)).not.toThrow(); } finally { readOnly.close(); }
+  expect(() => proveReadOnly(store.handle)).toThrow(/must be read-only/);
 });

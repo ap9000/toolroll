@@ -72,7 +72,8 @@ import { createPersonalQueueRuntime } from './lead-queue-runtime.js';
 import type { LeadQueueRow } from './lead-queue.js';
 import { type ToolsView } from "./tools-ui.js";
 import { WORK_INDEX_MAX_LIMIT, workCountsByProject, workIndexPage, type WorkIndexOptions, type WorkIndexPage } from "./work-index.js";
-import { withWorkReads } from "./work-reads.js";
+import { askedPages, prefetchedPage, providePages, withWorkReads } from "./work-reads.js";
+import { WorkSnapshots, type SnapshotJob, type SnapshotPage } from "./work-snapshots.js";
 import { createEngineHandlers } from "./server/engine-api.js";
 import { enterRehearsal } from "./rehearsal.js";
 import type { WorkSummaryAccess } from "./work-summary.js";
@@ -340,6 +341,10 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   // The sidebar, the Tasks count and the crew: read at most once per workspace revision per reader's exact access
   // (console-chrome.ts), and filled from a read worker before a page renders when one is attached.
   const chromeReads = new RevisionCache(workspaceRevision, clock);
+  // One page visit's chrome and work index pages, read together on a read worker, kept by revision (work-snapshots.ts).
+  const snapshots = reads === null ? null : new WorkSnapshots(workspaceRevision, clock, job => reads.snapshot(job));
+  /** The work index pages each address asked for last time, by address and reader (work-snapshots.ts reads them ahead). */
+  const learnedPages = new Map<string, SnapshotPage[]>();
   const workspaceIncarnation = randomBytes(16).toString('hex');
   const workspaceValidators = new WorkspaceValidatorCache();
   const providerHome = options.connectionHome ?? homedir();
@@ -1086,8 +1091,27 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
             // no database row changed (for example an expired worker lease).
             facts.workspaceValidator = { key, revision, expiresAt,
               etag: '"' + createHash('sha256').update(`${key}:${revision}:${expiresAt}`).digest('hex') + '"' };
+          } else if (facts?.workspaceRead && who.via === 'cookie' && EARLY_PAGES.has(route.id) && facts.freshWork !== true) {
+            // Home's and Projects' re-reads: the body this exact session, address and form last received at this
+            // revision (its content validator) is still the body while the revision and the clock boundary stand, so
+            // it hears 304 before anything is built. Never across sessions, accounts, scopes or forms of the page: each
+            // is part of the key. The validator is stored only after a 200 (below), under the oldest revision its
+            // reads stood for.
+            const key = createHash('sha256').update(JSON.stringify([workspaceIncarnation, 'early', who.name,
+              who.session.generation, who.session.csrf, who.session.project, who.session.projectRevision,
+              admissionList(), url.pathname + url.search, localSignIn?.signedIn ?? null, facts.theme ?? null, facts.accent ?? null,
+              facts.updateSeen ?? null, facts.readPurpose ?? null, facts.appWork === true, facts.advanced ?? null, facts.passwordless ?? null])).digest('hex');
+            const revision = workspaceRevision.current(), now = clock();
+            const prior = workspaceValidators.get(key);
+            if (prior && prior.revision === revision && prior.expiresAt > now.getTime() && request.headers['if-none-match'] === prior.etag) {
+              response.setHeader('ETag', prior.etag);
+              return respond(response, 304, 'application/json; charset=utf-8', '');
+            }
+            facts.earlyValidator = { key, revision, expiresAt: Math.min(workspaceRevision.expiresAt(now), now.getTime() + EARLY_MAX_AGE_MS) };
           }
-          await prefetchChrome(route, url, who);
+          const ahead = await prefetchChrome(route, url, who);
+          // A page served from a snapshot one revision behind stands for that revision, not the one it started at.
+          if (ahead?.revision !== undefined && facts?.earlyValidator !== undefined) facts.earlyValidator.revision = ahead.revision;
           timeline.mark("chrome and worker reads");
           // The worker wait lets a sign-out, credential/access change or console ceiling change land. Prove the
           // cookie and route again before rendering protected content or answering with a content validator.
@@ -1102,7 +1126,14 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
           }
           // One read of the work projection and its rows' saved facts for the whole page (work-reads.ts): this request's
           // own, gone when it ends.
-          return withWorkReads(() => handleGet(route, url, who, request, response));
+          if (ahead === null) return withWorkReads(() => handleGet(route, url, who, request, response));
+          // The pages a worker read ahead serve this visit's own reads of them (the same reader and options only), and
+          // the pages it asks for are what the next visit to this address reads ahead.
+          return withWorkReads(async () => {
+            providePages(store, ahead.pages);
+            try { return await handleGet(route, url, who, request, response); }
+            finally { learnPages(ahead.learn, askedPages() as SnapshotPage[]); }
+          });
         }
         return handlePost(route, url, who, request, response, body!);
       };
@@ -1854,6 +1885,8 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
         if (status === 200 && validator === undefined && path.pathname !== '/chat') {
           const etag = '"w' + createHash('sha256').update(body).digest('base64url') + '"';
           response.setHeader('ETag', etag);
+          const early = requestFacts.earlyValidator;
+          if (early !== undefined) workspaceValidators.set(early.key, { etag, revision: early.revision, expiresAt: early.expiresAt });
           if (requestFacts.workspaceIfNoneMatch === etag) return respond(response, 304, 'application/json; charset=utf-8', '');
         }
         return respond(response, status, 'application/json; charset=utf-8', body);
@@ -1940,7 +1973,9 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     // Each project's Needs-you count, as the Tasks list counts it (the rail's figure; the badge's when it is scoped to
     // one project), so a live snapshot keeps them current. Orientation only: without them the rows are as ever.
     let counts: ReturnType<typeof projectCounts>;
-    try { counts = projectCounts(clock()); } catch { return rows; }
+    // Read from the same snapshot as the rows when a worker read both (work-snapshots.ts), so the two always agree.
+    const held = requestContext.getStore()?.chromeReads?.get(countsKey(access)) as ReturnType<typeof projectCounts> | undefined;
+    try { counts = held ?? projectCounts(clock()); } catch { return rows; }
     const needsOf = (path: string | null) => counts.find(one => one.repo === path)?.totals['needs-you'] ?? 0;
     return boundProjectSummary(rows.map(one => one.others === true ? one : { ...one, needsYou: needsOf(one.path) }));
   }
@@ -2060,6 +2095,9 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   function sharedIndexPage(access: WorkSummaryAccess, options: WorkIndexOptions): WorkIndexPage {
     // Receipt reconciliation, task and result reads always read work afresh (disk state included).
     if (requestContext.getStore()?.freshWork === true) return workIndexPage(store, clock(), access, options);
+    // A page a read worker read ahead for this visit (work-snapshots.ts); asking also teaches the address this page.
+    const ahead = prefetchedPage<WorkIndexPage>(store, access, options);
+    if (ahead !== undefined) return ahead;
     return chromeRead(indexKey(access, options), () => workIndexPage(store, clock(), access, options));
   }
   /** A chrome read for this request: what it already read (its prefetch included) stands for the whole request, else
@@ -2075,14 +2113,59 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   /** The chat landing's three whole views (chat.ts chatHomeOf), as it asks for them. */
   const chatHomeViews = (): WorkIndexOptions[] => (["all", "needs-you", "completed"] as const)
     .map(view => ({ view, limit: WORK_INDEX_MAX_LIMIT, ...(evidenceRoot === undefined ? {} : { root: evidenceRoot }) }));
+  /** Workspace re-reads answered 304 before building when nothing moved (see the GET path): pages whose every fact is
+   * in the database or bounded by the revision's clock boundary. Not chat (its own validator), not task, run, result
+   * or decision pages (they read saved evidence afresh), not Settings or Agents (provider probes, live processes). */
+  const EARLY_PAGES = new Set(["home", "projects.page"]);
+  /** An early validator stands at most this long, however far off its clock boundary is (relative words stay fresh). */
+  const EARLY_MAX_AGE_MS = 30_000;
+  /** More pages that wear the chrome, whose chrome is read in a visit's snapshot (work-snapshots.ts) — as is every
+   * Settings page's. */
+  const SNAPSHOT_PAGES = new Set(["spend", "people.page", "kit.page", "subagent.page", "routine.page", "sweep.page"]);
   /** Pages that wear the chrome (the sidebar's states and the Tasks count). */
   const CHROME_PAGES = new Set(["home", "work", "board", "agents", "agents.live", "task.page", "run.page", "chat.page", "review", "tasks", "inbox",
     "next", "done", "projects.page", "flows.page", "flow.page", "settings.page", "decision.page", "menu"]);
   /** Before a chromed page renders: its chrome reads (and the chat landing's views) run on a read worker, so the
    * request thread finds them cached instead of computing them. The reader is the one this request admitted; the keys
    * carry its exact access (console-chrome.ts). Without a worker, or when one fails, the page computes them as before. */
-  async function prefetchChrome(route: RouteDeclaration, url: URL, who: Who): Promise<void> {
-    if (reads === null || who.via !== "cookie" || !CHROME_PAGES.has(route.id)) return;
+  async function prefetchChrome(route: RouteDeclaration, url: URL, who: Who): Promise<{ pages: Map<string, unknown>; learn: string; revision?: string } | null> {
+    if (reads === null || who.via !== "cookie" || !(CHROME_PAGES.has(route.id) || SNAPSHOT_PAGES.has(route.id) || route.id.startsWith("settings."))) return null;
+    // One snapshot for the whole visit (work-snapshots.ts): the chrome and every page this address read last time.
+    // Receipt reconciliation, task and result reads read work afresh (and teach nothing).
+    if (snapshots !== null && requestContext.getStore()?.freshWork !== true) {
+      try {
+        const facts = requestContext.getStore();
+        const actor = facts?.actor ?? "";
+        const access = workAccess(), projects = sidebarProjects();
+        const query = new URLSearchParams(url.searchParams);
+        query.delete("format");
+        const learn = JSON.stringify([route.id, url.pathname, query.toString(), actor, accessKey(access)]);
+        const job: SnapshotJob = { now: clock().toISOString(), chrome: { access, actor, projects, evidenceRoot: evidenceRoot ?? null }, pages: learnedPages.get(learn) ?? [] };
+        const snapshot = await snapshots.take(job);
+        if (snapshot !== null && facts !== undefined) {
+          const taken = snapshot.revision;
+          const held = facts.chromeReads ??= new Map();
+          if (snapshot.counts !== null) held.set(countsKey(access), snapshot.counts);
+          if (snapshot.summary !== null) held.set(summaryKey(actor, access, projects), snapshot.summary);
+          const pages = new Map<string, unknown>();
+          snapshot.keys.forEach((one, at) => { const page = snapshot.pages[at]; if (page != null) pages.set(one, page); });
+          return { pages, learn, revision: taken };
+        }
+        return { pages: new Map(), learn };
+      } catch { /* the page computes what is missing */ }
+    }
+    await prefetchChromeEach(route, url, who);
+    return null;
+  }
+  /** What the next visit to an address reads ahead: the pages this one asked for (a few, the newest addresses kept). */
+  function learnPages(key: string, asked: SnapshotPage[]): void {
+    learnedPages.delete(key);
+    if (learnedPages.size >= 256) learnedPages.delete(learnedPages.keys().next().value!);
+    learnedPages.set(key, asked.slice(0, 16));
+  }
+  /** Without a snapshot: the chrome's reads on a worker each, into the revision cache. */
+  async function prefetchChromeEach(route: RouteDeclaration, url: URL, who: Who): Promise<void> {
+    if (reads === null) return;
     try {
       const actor = requestContext.getStore()?.actor ?? "";
       const access = workAccess(), projects = sidebarProjects(), now = clock();
@@ -2332,7 +2415,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     directChatHandlers.close();
     detachReads();
     liveFollower.close();
-    void Promise.all([closeCoding(), terminalClosing.close?.().then(problem => { terminalClosing.problem = problem; }), bounded(team.close()), bounded(personalQueue.close()), bounded(leadMaintenance?.stop()), bounded(backgroundChecks?.stop()), bounded(reads?.close()), bounded(engineHandlers.close()), bounded(phoneAccessRef?.stop())])
+    void Promise.all([closeCoding(), terminalClosing.close?.().then(problem => { terminalClosing.problem = problem; }), bounded(team.close()), bounded(personalQueue.close()), bounded(leadMaintenance?.stop()), bounded(backgroundChecks?.stop()), bounded((snapshots?.close(), reads?.close())), bounded(engineHandlers.close()), bounded(phoneAccessRef?.stop())])
       // The server always closes; a terminal whose processes couldn't be proved stopped is the close's error.
       .then(() => closeServer(error => callback?.(error ?? terminalClosing.problem ?? undefined))).catch(error => {
       if (callback) callback(error instanceof Error ? error : Error('Coding session shutdown failed.'));
