@@ -181,10 +181,16 @@ public struct ChallengeBinding: Codable, Equatable, Sendable {
     public let headSha: String?
     public let method: String?
     public let anyway: Bool?
+    /** Merge: the repository and the base branch the pull request targets on GitHub (read fresh by the Mac). */
+    public let githubRepo: String?
+    public let base: String?
+    /** Open pull request: exactly where it opens. */
+    public let destination: PublishDestination?
 
     public init(
         verb: String, taskId: String? = nil, runId: Int? = nil, receiptDigest: String? = nil, publish: Bool? = nil, planKey: String? = nil,
-        into: String? = nil, undo: Bool? = nil, prNumber: Int? = nil, headSha: String? = nil, method: String? = nil, anyway: Bool? = nil
+        into: String? = nil, undo: Bool? = nil, prNumber: Int? = nil, headSha: String? = nil, method: String? = nil, anyway: Bool? = nil,
+        githubRepo: String? = nil, base: String? = nil, destination: PublishDestination? = nil
     ) {
         self.verb = verb
         self.taskId = taskId
@@ -198,7 +204,31 @@ public struct ChallengeBinding: Codable, Equatable, Sendable {
         self.headSha = headSha
         self.method = method
         self.anyway = anyway
+        self.githubRepo = githubRepo
+        self.base = base
+        self.destination = destination
     }
+}
+
+/// Where a published result's pull request opens (webauthn.ts PublishDestination): bound into the Open pull request
+/// challenge, so the Mac refuses a publish anywhere else.
+public struct PublishDestination: Codable, Equatable, Hashable, Sendable {
+    public let githubRepo: String
+    public let remote: String
+    public let base: String
+    public let headPrefix: String
+    public let draft: Bool
+
+    public init(githubRepo: String, remote: String, base: String, headPrefix: String, draft: Bool) {
+        self.githubRepo = githubRepo
+        self.remote = remote
+        self.base = base
+        self.headPrefix = headPrefix
+        self.draft = draft
+    }
+
+    /// "owner/repo into main", as the sheet and the console say it.
+    public var target: String { "\(githubRepo) into \(base)" }
 }
 
 /// What the Mac says a publish, a landing or a merge will do (actions.ts FinishTerms), shown before the passkey.
@@ -228,11 +258,13 @@ public struct FinishTerms: Codable, Equatable, Sendable {
     public let method: String?
     public let base: String?
     public let anyway: String?
+    /// Merge: the pull request's repository.
+    public let githubRepo: String?
 
     public init(
         kind: String, title: String, lines: [String], target: String? = nil, branch: String? = nil, commit: String? = nil, onto: String? = nil,
         checks: String? = nil, checksDetail: String? = nil, handoff: Bool? = nil, remembers: Bool? = nil, pr: Int? = nil, url: String? = nil,
-        head: String? = nil, method: String? = nil, base: String? = nil, anyway: String? = nil
+        head: String? = nil, method: String? = nil, base: String? = nil, anyway: String? = nil, githubRepo: String? = nil
     ) {
         self.kind = kind
         self.title = title
@@ -251,6 +283,7 @@ public struct FinishTerms: Codable, Equatable, Sendable {
         self.method = method
         self.base = base
         self.anyway = anyway
+        self.githubRepo = githubRepo
     }
 
     public init(from decoder: Decoder) throws {
@@ -272,6 +305,7 @@ public struct FinishTerms: Codable, Equatable, Sendable {
         method = try? c.decodeIfPresent(String.self, forKey: .method)
         base = try? c.decodeIfPresent(String.self, forKey: .base)
         anyway = try? c.decodeIfPresent(String.self, forKey: .anyway)
+        githubRepo = try? c.decodeIfPresent(String.self, forKey: .githubRepo)
     }
 }
 

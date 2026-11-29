@@ -569,7 +569,8 @@ public struct DemoCompanionSource: CompanionDataSource {
         let wording: String
         switch request {
         case .openPullRequest(let task, let runId, let receipt):
-            binding = ChallengeBinding(verb: "accept", taskId: task, runId: runId, receiptDigest: receipt, publish: true)
+            binding = ChallengeBinding(verb: "accept", taskId: task, runId: runId, receiptDigest: receipt, publish: true,
+                                       destination: PublishDestination(githubRepo: "acme/api-gateway", remote: "origin", base: "main", headPrefix: "toolroll/", draft: false))
             terms = FinishTerms(kind: "open-pr", title: "Open pull request", lines: ["A pull request opens on acme/api-gateway into main from this exact commit."],
                                 target: "acme/api-gateway into main")
             wording = "Accept task \(task) result (\(receipt.prefix(12))) and open pull request"
@@ -583,10 +584,11 @@ public struct DemoCompanionSource: CompanionDataSource {
                                 branch: "main", commit: head, onto: "9c8b7a6f5e4d3c2b1a0f9e8d7c6b5a4f3e2d1c0b", checks: "passed", handoff: false, remembers: false)
             wording = "\(undo ? "Undo landing" : "Land") task \(task) (0f1e2d3c4b5a6978)"
         case .ship(let task, let runId, let anyway):
-            binding = ChallengeBinding(verb: "ship", taskId: task, runId: runId, prNumber: 42, headSha: head, method: "squash", anyway: anyway)
+            binding = ChallengeBinding(verb: "ship", taskId: task, runId: runId, prNumber: 42, headSha: head, method: "squash", anyway: anyway,
+                                       githubRepo: "acme/api-gateway", base: "main")
             terms = FinishTerms(kind: "merge", title: "Merge pull request #42", lines: ["Squash-merges PR #42 into main and deletes its branch."],
                                 checks: "Ready to merge", checksDetail: "CI passed on GitHub.", pr: 42, url: "https://github.com/acme/api-gateway/pull/42",
-                                head: head, method: "squash", base: "main")
+                                head: head, method: "squash", base: "main", githubRepo: "acme/api-gateway")
             wording = "Merge PR #42 for task \(task) at \(head.prefix(10)) (squash)"
         }
         return ApprovalChallengeResponse(

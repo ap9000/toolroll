@@ -211,6 +211,8 @@ struct FinishSheet: View {
             if let pr = terms.pr {
                 facts.append(Fact(label: "Pull request", value: "#\(pr)", mono: true, link: terms.url.flatMap(Self.safeURL)))
             }
+            // The repository and the base GitHub reports for the pull request now (what the passkey signs).
+            if let repo = terms.githubRepo { facts.append(Fact(label: "Repository", value: repo)) }
             facts.append(Fact(label: "Into", value: terms.base ?? "The base branch"))
             if let head = short(terms.head) { facts.append(Fact(label: "Head", value: head, mono: true)) }
             facts.append(Fact(label: "Method", value: Self.methodWords(terms.method)))

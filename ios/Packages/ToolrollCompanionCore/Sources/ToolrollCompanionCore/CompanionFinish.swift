@@ -60,17 +60,22 @@ public struct PreparedFinish: Equatable, Sendable {
         let intent: ApprovalIntent
         switch request {
         case .openPullRequest(let task, let runId, let receipt):
+            // Where it opens is bound, and the sheet shows exactly that place.
             guard binding.verb == "accept", binding.taskId == task, binding.publish == true, binding.receiptDigest == receipt,
-                  binding.runId == nil || binding.runId == runId, terms.kind == "open-pr" else { throw unreadable }
+                  binding.runId == nil || binding.runId == runId, terms.kind == "open-pr",
+                  let destination = binding.destination, terms.target == destination.target else { throw unreadable }
             intent = .accept(task: task, runId: runId, receiptDigest: receipt, note: nil, publish: true)
         case .land(let task, let undo):
             guard binding.verb == "land", binding.taskId == task, let key = binding.planKey, (binding.undo ?? false) == undo,
                   terms.kind == (undo ? "undo" : "land") else { throw unreadable }
             intent = .land(task: task, key: key, into: binding.into, undo: undo)
         case .ship(let task, let runId, let anyway):
+            // The pull request, head, method, repository and base the sheet shows are the ones the passkey signs.
             guard binding.verb == "ship", binding.runId == runId, let pr = binding.prNumber, let head = binding.headSha, let method = binding.method,
-                  (binding.anyway ?? false) == anyway, terms.kind == "merge" else { throw unreadable }
-            intent = .ship(task: binding.taskId ?? task, runId: runId, prNumber: pr, headSha: head, method: method, anyway: anyway)
+                  let base = binding.base, let repo = binding.githubRepo, (binding.anyway ?? false) == anyway, terms.kind == "merge",
+                  terms.pr == pr, terms.head == head, terms.method == method, terms.base == base, terms.githubRepo == nil || terms.githubRepo == repo
+            else { throw unreadable }
+            intent = .ship(task: binding.taskId ?? task, runId: runId, prNumber: pr, headSha: head, method: method, base: base, anyway: anyway)
         }
         return PreparedFinish(request: request, challenge: challenge, terms: terms, intent: intent)
     }

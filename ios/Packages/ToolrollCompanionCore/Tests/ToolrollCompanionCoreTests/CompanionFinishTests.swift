@@ -143,9 +143,25 @@ func preparedFinishValidation() throws {
     #expect(land.intent == .land(task: "t-1", key: "0f1e2d3c4b5a6978", into: nil, undo: false))
     #expect(land.intent.alwaysLive)
 
-    let shipBinding = ChallengeBinding(verb: "ship", taskId: "t-1", runId: 9, prNumber: 42, headSha: head, method: "squash", anyway: false)
+    let shipBinding = ChallengeBinding(verb: "ship", taskId: "t-1", runId: 9, prNumber: 42, headSha: head, method: "squash", anyway: false, githubRepo: "acme/api", base: "main")
     let ship = try PreparedFinish.make(.ship(task: "t-1", runId: 9, anyway: false), challenge: challenge(verb: "ship", binding: shipBinding, terms: mergeTerms))
-    #expect(ship.intent == .ship(task: "t-1", runId: 9, prNumber: 42, headSha: head, method: "squash", anyway: false))
+    #expect(ship.intent == .ship(task: "t-1", runId: 9, prNumber: 42, headSha: head, method: "squash", base: "main", anyway: false))
+    // Codex R1 #2: the base the sheet shows is the one signed; a binding without a base or repository can't be stood behind.
+    let otherBase = ChallengeBinding(verb: "ship", taskId: "t-1", runId: 9, prNumber: 42, headSha: head, method: "squash", anyway: false, githubRepo: "acme/api", base: "release")
+    #expect(throws: ApprovalLocalRefusal.self) { try PreparedFinish.make(.ship(task: "t-1", runId: 9, anyway: false), challenge: challenge(verb: "ship", binding: otherBase, terms: mergeTerms)) }
+    let baseless = ChallengeBinding(verb: "ship", taskId: "t-1", runId: 9, prNumber: 42, headSha: head, method: "squash", anyway: false)
+    #expect(throws: ApprovalLocalRefusal.self) { try PreparedFinish.make(.ship(task: "t-1", runId: 9, anyway: false), challenge: challenge(verb: "ship", binding: baseless, terms: mergeTerms)) }
+
+    // Codex R1 #1: Open pull request binds where it opens, and the sheet shows exactly that place.
+    let destination = PublishDestination(githubRepo: "acme/api", remote: "origin", base: "main", headPrefix: "toolroll/", draft: false)
+    let openTerms = FinishTerms(kind: "open-pr", title: "Open pull request", lines: [], target: "acme/api into main")
+    let openBinding = ChallengeBinding(verb: "accept", taskId: "t-1", runId: 7, receiptDigest: "r-1", publish: true, destination: destination)
+    let open = try PreparedFinish.make(.openPullRequest(task: "t-1", runId: 7, receiptDigest: "r-1"), challenge: challenge(verb: "accept", binding: openBinding, terms: openTerms))
+    #expect(open.intent == .accept(task: "t-1", runId: 7, receiptDigest: "r-1", note: nil, publish: true))
+    let unbound = ChallengeBinding(verb: "accept", taskId: "t-1", runId: 7, receiptDigest: "r-1", publish: true)
+    #expect(throws: ApprovalLocalRefusal.self) { try PreparedFinish.make(.openPullRequest(task: "t-1", runId: 7, receiptDigest: "r-1"), challenge: challenge(verb: "accept", binding: unbound, terms: openTerms)) }
+    let elsewhere = FinishTerms(kind: "open-pr", title: "Open pull request", lines: [], target: "acme/api into release")
+    #expect(throws: ApprovalLocalRefusal.self) { try PreparedFinish.make(.openPullRequest(task: "t-1", runId: 7, receiptDigest: "r-1"), challenge: challenge(verb: "accept", binding: openBinding, terms: elsewhere)) }
 
     // The unlocked window, an empty challenge, another task, another direction, a missing head, a different override.
     let landBinding = ChallengeBinding(verb: "land", taskId: "t-1", planKey: "k", into: nil, undo: false)
@@ -154,7 +170,7 @@ func preparedFinishValidation() throws {
     #expect(throws: ApprovalLocalRefusal.self) { try PreparedFinish.make(.land(task: "t-2", undo: false), challenge: challenge(verb: "land", binding: landBinding, terms: landTerms)) }
     #expect(throws: ApprovalLocalRefusal.self) { try PreparedFinish.make(.land(task: "t-1", undo: true), challenge: challenge(verb: "land", binding: landBinding, terms: landTerms)) }
     #expect(throws: ApprovalLocalRefusal.self) { try PreparedFinish.make(.land(task: "t-1", undo: false), challenge: challenge(verb: "land", binding: nil, terms: landTerms)) }
-    let headless = ChallengeBinding(verb: "ship", taskId: "t-1", runId: 9, prNumber: 42, headSha: nil, method: "squash", anyway: false)
+    let headless = ChallengeBinding(verb: "ship", taskId: "t-1", runId: 9, prNumber: 42, headSha: nil, method: "squash", anyway: false, githubRepo: "acme/api", base: "main")
     #expect(throws: ApprovalLocalRefusal.self) { try PreparedFinish.make(.ship(task: "t-1", runId: 9, anyway: false), challenge: challenge(verb: "ship", binding: headless, terms: mergeTerms)) }
     #expect(throws: ApprovalLocalRefusal.self) { try PreparedFinish.make(.ship(task: "t-1", runId: 9, anyway: true), challenge: challenge(verb: "ship", binding: shipBinding, terms: mergeTerms)) }
 
@@ -175,7 +191,7 @@ func bindingChangedIsReviewAgain() async throws {
     let error = try #require(await confirmOnce(prepared, source, keys, signed: &signed))
     let failure = try #require(ApprovalCopy.failure(error, verb: prepared.intent.verb))
     #expect(failure.kind == .changed)
-    #expect(failure.message == "Nothing landed. Review what would land now.")
+    #expect(failure.message == "What would land changed since you reviewed it. Nothing landed.")
     #expect(keys.pendingKey(for: prepared.intent) == nil)
     #expect(source.sent.filter { $0.method == "approval.challenge" }.isEmpty)
     #expect(source.sent.map(\.challenge) == ["c-1"])
@@ -202,7 +218,7 @@ func unknownOutcomeResendsSubmission() async throws {
 func landAndShipOnlyRunPrepared() async {
     let keys = counterLedger()
     let source = ScriptedFinish()
-    let intent = ApprovalIntent.ship(task: "t-1", runId: 9, prNumber: 42, headSha: head, method: "squash", anyway: false)
+    let intent = ApprovalIntent.ship(task: "t-1", runId: 9, prNumber: 42, headSha: head, method: "squash", base: "main", anyway: false)
     do {
         _ = try await ApprovalRunner.run(intent, source: source, keys: keys, alwaysAsk: false) { _ in assertion }
         Issue.record("run should refuse a merge")
@@ -266,12 +282,12 @@ func finishShapesDecode() throws {
     let body = Data("""
     {"challenge":"abc","rpId":"toolroll.dev","allowCredentials":[{"id":"Y3JlZA","type":"public-key"}],"userVerification":"required","verb":"ship",
      "wording":"Merge PR #42 for task t-1 at 3f2a1c9d8e (squash)","expiresAt":"2026-11-28T10:02:00.000Z","freshApproved":false,"freshUntil":null,
-     "binding":{"verb":"ship","runId":9,"taskId":"t-1","prNumber":42,"headSha":"\(head)","method":"squash","anyway":false},
+     "binding":{"verb":"ship","runId":9,"taskId":"t-1","prNumber":42,"headSha":"\(head)","method":"squash","anyway":false,"githubRepo":"acme/api","base":"main"},
      "terms":{"kind":"merge","title":"Merge pull request #42","pr":42,"url":"https://github.com/acme/api/pull/42","head":"\(head)","method":"squash",
               "base":"main","checks":"Ready to merge","checksDetail":"CI passed on GitHub.","anyway":null,"lines":["Squash-merges PR #42 into main and deletes its branch."]}}
     """.utf8)
     let decoded = try JSONDecoder().decode(ApprovalChallengeResponse.self, from: body)
-    #expect(decoded.binding?.headSha == head && decoded.binding?.prNumber == 42)
+    #expect(decoded.binding?.headSha == head && decoded.binding?.prNumber == 42 && decoded.binding?.base == "main" && decoded.binding?.githubRepo == "acme/api")
     #expect(decoded.terms?.title == "Merge pull request #42" && decoded.terms?.base == "main")
     // A terms shape this build can't read leaves terms out (the finish then refuses), never fails the challenge.
     let odd = Data(#"{"challenge":"abc","rpId":"toolroll.dev","allowCredentials":[],"userVerification":"required","verb":"land","wording":"w","expiresAt":"x","terms":{"kind":7}}"#.utf8)

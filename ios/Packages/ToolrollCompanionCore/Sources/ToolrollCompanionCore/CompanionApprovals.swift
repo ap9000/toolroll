@@ -10,8 +10,8 @@ public enum ApprovalIntent: Hashable, Sendable {
     case accept(task: String, runId: Int?, receiptDigest: String, note: String?, publish: Bool)
     /// Land (or undo) exactly the plan the Mac's challenge bound: its key, destination and direction.
     case land(task: String, key: String, into: String?, undo: Bool)
-    /// Merge the run's pull request at exactly the head and method the Mac's challenge bound.
-    case ship(task: String, runId: Int, prNumber: Int, headSha: String, method: String, anyway: Bool)
+    /// Merge the run's pull request at exactly the head, method and base the Mac's challenge bound.
+    case ship(task: String, runId: Int, prNumber: Int, headSha: String, method: String, base: String, anyway: Bool)
 
     public var verb: PasskeyApprovalVerb {
         switch self {
@@ -24,7 +24,7 @@ public enum ApprovalIntent: Hashable, Sendable {
 
     public var task: String {
         switch self {
-        case .approve(let task, _), .accept(let task, _, _, _, _), .land(let task, _, _, _), .ship(let task, _, _, _, _, _): return task
+        case .approve(let task, _), .accept(let task, _, _, _, _), .land(let task, _, _, _), .ship(let task, _, _, _, _, _, _): return task
         }
     }
 
@@ -241,7 +241,7 @@ public enum ApprovalRunner {
             guard let assertion else { throw ApprovalLocalRefusal("Landing always asks for your passkey.") }
             let result = try await source.landTask(task: task, key: planKey, into: into, undo: undo, challenge: challenge, idempotencyKey: key, assertion: assertion)
             return .landed(result, undo: undo)
-        case .ship(_, let runId, let prNumber, _, _, let anyway):
+        case .ship(_, let runId, let prNumber, _, _, _, let anyway):
             guard let assertion else { throw ApprovalLocalRefusal("Merging always asks for your passkey.") }
             let result = try await source.shipTask(runId: runId, anyway: anyway, challenge: challenge, idempotencyKey: key, assertion: assertion)
             return .shipped(result, prNumber: prNumber)
@@ -308,7 +308,8 @@ public enum ApprovalCopy {
     public static func failure(code: String, message: String, verb: PasskeyApprovalVerb) -> ApprovalFailure {
         switch code {
         case changed:
-            return ApprovalFailure(kind: .changed, message: changedMessage(verb))
+            // The Mac says what changed ("Where the pull request opens changed…"); nothing was done.
+            return ApprovalFailure(kind: .changed, message: message.isEmpty ? changedMessage(verb) : message)
         case refused where verb == .land || verb == .ship:
             // The Mac's own reason, already in plain words (checks failing, the branch moved, a release, not this account).
             return ApprovalFailure(kind: .failed, message: message.isEmpty ? "Your Mac refused that." : message)
