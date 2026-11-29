@@ -54,6 +54,7 @@ import { decodeRelayEnvelope, encodeRelayEnvelope, RelayOp, signRelayToken } fro
 import type { CompanionActionHandlers } from "./actions.js";
 import { cancelPhoneWork, PHONE_ORIGIN_GONE } from "./chat-origin.js";
 import type { CompanionChatHandlers } from "./chat.js";
+import type { CompanionWorkHandlers } from "./work.js";
 import {
   activatePendingDevice,
   deletePendingDevice,
@@ -167,6 +168,17 @@ export const PAIRED_DEVICE_CANVAS_ROUTES = new Set<string>([
   "canvas.screen.thumb",
   "canvas.screen.image",
   "canvas.pins",
+]);
+
+/** Starting work and sending a result back from the iPhone (companion/work.ts): approvers' Gate 1 acts that end at a
+ * person's approval (a filing or a revision waits for its plan's yes on the passkey verbs). Answered only while the
+ * console wires work handlers; device.hello then lists WORK_FEATURE. Nothing here approves, accepts, lands or ships. */
+export const WORK_FEATURE = "work.v1";
+export const PAIRED_DEVICE_WORK_ROUTES = new Set<string>([
+  "task.projects",
+  "task.link.read",
+  "task.create",
+  "task.revise",
 ]);
 
 export interface CompanionReadHandlers {
@@ -397,6 +409,8 @@ export interface CompanionDaemonOptions {
   actions?: CompanionActionHandlers;
   /** Lead chat (ADR 0006): PAIRED_DEVICE_CHAT_ROUTES answer only when these are given. */
   chat?: CompanionChatHandlers;
+  /** New task and send-back from the phone (companion/work.ts): PAIRED_DEVICE_WORK_ROUTES answer only when given. */
+  work?: CompanionWorkHandlers;
   /** The single relay link of a one-relay setup (tests, the reference relay). Links are otherwise passed per call. */
   sendToRelay?: (envelope: Buffer) => void;
   /** A pairing was confirmed and its PENDING row saved: every connected hosted relay must admit the phone before it is
@@ -423,6 +437,7 @@ export class CompanionDaemonEngine {
   private readonly handlers: CompanionReadHandlers;
   readonly actions: CompanionActionHandlers | null;
   private readonly chat: CompanionChatHandlers | null;
+  private readonly work: CompanionWorkHandlers | null;
   private readonly defaultLink: PeerLink | null;
   private readonly onDeviceRegistered: ((deviceId: string, deviceRelayPubB64: string) => Promise<void> | void) | undefined;
   private readonly onDeviceRevoked: ((deviceId: string) => Promise<void> | void) | undefined;
@@ -445,6 +460,7 @@ export class CompanionDaemonEngine {
     this.handlers = opts.handlers;
     this.actions = opts.actions ?? null;
     this.chat = opts.chat ?? null;
+    this.work = opts.work ?? null;
     this.defaultLink = opts.sendToRelay === undefined ? null : relayEnvelopeLink("relay", opts.sendToRelay);
     this.onDeviceRegistered = opts.onDeviceRegistered;
     this.onDeviceRevoked = opts.onDeviceRevoked;
@@ -1269,7 +1285,8 @@ export class CompanionDaemonEngine {
     const isGate2 = this.actions !== null && PAIRED_DEVICE_GATE2_ROUTES.has(method);
     const isChat = this.chat !== null && PAIRED_DEVICE_CHAT_ROUTES.has(method);
     const isCanvas = this.handlers.canvas !== undefined && PAIRED_DEVICE_CANVAS_ROUTES.has(method);
-    if (!isGate1 && !isGate2 && !isChat && !isCanvas) {
+    const isWork = this.work !== null && PAIRED_DEVICE_WORK_ROUTES.has(method);
+    if (!isGate1 && !isGate2 && !isChat && !isCanvas && !isWork) {
       this.sendRpcError(peer, frame.streamId, "route_not_allowed", `Method '${method}' is not on the paired-device allowlist`);
       return;
     }
@@ -1395,6 +1412,10 @@ export class CompanionDaemonEngine {
             result = await this.handlers.canvas.call(principal, method, params);
             break;
           }
+          if (this.work !== null && PAIRED_DEVICE_WORK_ROUTES.has(method)) {
+            result = await this.work.call(principal, method, params);
+            break;
+          }
           this.sendRpcError(peer, streamId, "route_not_allowed", "Not allowed");
           return;
       }
@@ -1416,6 +1437,7 @@ export class CompanionDaemonEngine {
     const features = Array.isArray(given) ? given.filter((one): one is string => typeof one === "string") : [];
     if (this.chat !== null && !features.includes(CHAT_FEATURE)) features.push(CHAT_FEATURE);
     if (this.handlers.canvas !== undefined && !features.includes(CANVAS_FEATURE)) features.push(CANVAS_FEATURE);
+    if (this.work !== null && !features.includes(WORK_FEATURE)) features.push(WORK_FEATURE);
     // Always listed (possibly empty) so a phone can tell a current Mac from an older one that sends none.
     return { features };
   }

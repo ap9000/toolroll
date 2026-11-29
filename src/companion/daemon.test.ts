@@ -12,7 +12,7 @@ import { addApprover } from "../scope.js";
 import { FrameType, TokenBucket } from "./framing.js";
 import { decodeRelayEnvelope, encodeRelayEnvelope, RelayOp } from "./relay-auth.js";
 import { CompanionChatError, type CompanionChatHandlers } from "./chat.js";
-import { CompanionDaemonEngine, MAX_PEERS_PER_RELAY_LINK, PAIRING_TERMINAL_KEEP_MS, PAIRING_TTL_MS, type CompanionReadHandlers, type PeerLink } from "./daemon.js";
+import { CompanionDaemonEngine, MAX_PEERS_PER_RELAY_LINK, PAIRED_DEVICE_WORK_ROUTES, WORK_FEATURE, PAIRING_TERMINAL_KEEP_MS, PAIRING_TTL_MS, type CompanionReadHandlers, type PeerLink } from "./daemon.js";
 import { EngineWire, PairingPhone, PhoneSession, WIRE, type PairedPhone } from "../../test/companion-phone.js";
 
 const dirs: string[] = [];
@@ -260,5 +260,27 @@ describe("the deadline sweep never takes the process down", () => {
     expect(() => vi.advanceTimersByTime(5_000)).not.toThrow();
     // And it fails closed: the phone whose standing can no longer be read is disconnected, not left on unchecked.
     expect(again.wire.closed).toBe(true);
+  });
+});
+
+describe("work routes (New task, send back: companion/work.ts)", () => {
+  test("off without work handlers; with them hello says work.v1, each route reaches them and a refusal keeps its code", async () => {
+    const off = engineOf();
+    const phoneOff = await off.pair();
+    const quiet = await PhoneSession.connect(phoneOff, EngineWire.open(off.engine, "device", phoneOff.deviceId));
+    expect(await quiet.call("device.hello")).toMatchObject({ ok: true, result: { features: [] } });
+    for (const method of PAIRED_DEVICE_WORK_ROUTES) expect(await quiet.call(method, {})).toMatchObject({ ok: false, code: "route_not_allowed" });
+    const seen: string[] = [];
+    const on = engineOf({}, { work: { call: async (principal, method) => {
+      seen.push(`${principal.accountName}:${method}`);
+      if (method === "task.create") throw Object.assign(new Error("Only approvers start or send back work."), { code: "not_approver" });
+      return { ok: method };
+    } } });
+    const phone = await on.pair();
+    const s = await PhoneSession.connect(phone, EngineWire.open(on.engine, "device", phone.deviceId));
+    expect(await s.call("device.hello")).toMatchObject({ ok: true, result: { features: [WORK_FEATURE] } });
+    expect(await s.call("task.projects", {})).toMatchObject({ ok: true, result: { ok: "task.projects" } });
+    expect(await s.call("task.create", {})).toMatchObject({ ok: false, code: "not_approver" });
+    expect(seen).toEqual(["owner:task.projects", "owner:task.create"]);
   });
 });

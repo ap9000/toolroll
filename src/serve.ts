@@ -203,6 +203,7 @@ import { createCompanionReads } from './companion/reads.js';
 import { withCompanionCanvas } from './companion/canvas.js';
 import { createCompanionActions } from './companion/actions.js';
 import { createCompanionChat } from './companion/chat.js';
+import { createCompanionWork } from './companion/work.js';
 import { createPeopleHandlers } from './server/people-tokens.js';
 import type { RouteDeclaration } from './server/route-table.js';
 import type { ServerRuntime } from './server/runtime.js';
@@ -2620,11 +2621,15 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   // follows the console's own live reply in its thread.
   const companionChat = createCompanionChat({ runtime: handlerRuntime, queue: personalQueue, liveTurns,
     subscribeBus: listener => liveBus.subscribe(() => listener()), demoLead: demoLeadHere });
+  // New task and send-back from the iPhone (companion/work.ts): filings and revisions that wait for a person's approval.
+  const companionWork = createCompanionWork({ runtime: handlerRuntime });
+  phoneWorkByServer.set(server, companionWork);
   const phoneAccess = createPhoneAccess({
     store,
     reads: companionReads,
     actions: companionActions,
     chat: companionChat,
+    work: companionWork,
     log: line => console.error(line),
     // Where a phone's Handoff opens this console on the Mac: its public address when it has one, else its own loopback.
     consoleUrl: () => publicOrigin !== null ? publicOrigin.origin : servedPort() === null ? null : `http://127.0.0.1:${servedPort()}`,
@@ -2774,6 +2779,11 @@ export { redactedPath,SHUTDOWN_WAIT_MS,type ServeOptions } from "./server/http.j
  * boundary, read in-process by its tests (companion/reads.test.ts) against a real console. Holds nothing a caller in
  * this process couldn't build itself. */
 const phoneReadsByServer = new WeakMap<object, import('./companion/daemon.js').CompanionReadHandlers>();
+const phoneWorkByServer = new WeakMap<object, import('./companion/work.js').CompanionWorkHandlers>();
+/** The iPhone's New task and send-back handlers of a console made by createDecisionServer (tests). */
+export function phoneWorkOf(server: object): import('./companion/work.js').CompanionWorkHandlers | undefined {
+  return phoneWorkByServer.get(server);
+}
 export function phoneReadsOf(server: object): import('./companion/daemon.js').CompanionReadHandlers | undefined {
   return phoneReadsByServer.get(server);
 }
