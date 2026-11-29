@@ -102,6 +102,20 @@ describe("red CI waits, and is rerun at most once", () => {
     expect(s.calls).toEqual([]);
   });
 
+  test("a runner failure beside a test failure in the same workflow is never rerun: a rerun would run the test again too", async () => {
+    const { s, adapters, reruns } = red(true);
+    // A job the release doesn't require, in the same workflow run, failed in its tests.
+    s.checks.set(SHA, [...s.checks.get(SHA)!, { name: "node 24 · shard 3/8", status: "completed", conclusion: "failure", beforeTests: false, workflowRun: 91 }]);
+    const { outcome } = await released(stateDir(), adapters);
+    expect(outcome).toMatchObject({ ok: false, step: "gate", reason: "ci-failed" });
+    expect(reruns).toEqual([]);
+    // Nor when that job's record can't be read.
+    const unread = red(true);
+    unread.s.checks.set(SHA, [...unread.s.checks.get(SHA)!, { name: "node 24 · shard 3/8", status: "completed", conclusion: "failure", beforeTests: null, workflowRun: 91 }]);
+    expect((await released(stateDir(), unread.adapters)).outcome).toMatchObject({ ok: false, reason: "ci-failed" });
+    expect(unread.reruns).toEqual([]);
+  });
+
   test("a runner failure that comes back after its one rerun is never rerun again", async () => {
     const { adapters, reruns } = red(true);
     const { outcome } = await released(stateDir(), adapters);
@@ -180,6 +194,20 @@ describe("what stays a person's never runs again by itself", () => {
     expect(s.tags.size).toBe(0);
   });
 
+  test("a tag whose answer was lost stays unknown while a publication hold arrives meanwhile, and the hold then stops it", async () => {
+    const { s, adapters } = releaseWorld();
+    let held: string | null = null, asked = 0;
+    adapters.release!.auto = { setting: async () => false, publishHeld: async () => held } as never;
+    adapters.github.createTag = async () => { asked++; throw new Error("creating v0.9.52: HTTP 502 Bad Gateway"); };
+    // While GitHub's record is read back, a person's hold lands.
+    s.onSleep.push(state => { if (state.step === "tag") held = "Pull request checks stopped passing after the merge"; });
+    const dir = stateDir();
+    expect((await released(dir, adapters)).outcome).toMatchObject({ ok: false, step: "tag", reason: "write-unknown" });
+    expect(await runRelease(options(dir), adapters)).toMatchObject({ ok: false, step: "tag", reason: "approval", message: expect.stringContaining("until a person lets it go on") });
+    expect(asked).toBe(1);
+    expect(s.tags.size).toBe(0);
+  });
+
   test("a publication held for a person stays held", async () => {
     const { s, adapters } = releaseWorld();
     adapters.release!.auto = { setting: async () => false, publishHeld: async () => "Pull request checks stopped passing after the merge" } as never;
@@ -238,6 +266,25 @@ describe("--new sets the earlier release aside, resumably", () => {
     expect(aside).toHaveLength(1);
     expect(readJournal(join(dir, "releases", aside[0]!))?.superseding).toMatchObject({ steps: ["held", "stop-requested", "cancelled", "approval-withdrawn", "authority-revoked", "archived"], done: expect.any(String) });
     expect([once(s, "fileGate"), once(s, "deploy"), once(s, "merge"), once(s, "createTag")]).toEqual([2, 1, 1, 1]);
+  });
+
+  test("another checkout's (or repository's) release of the same branch is never recovered or set aside", async () => {
+    const dir = stateDir();
+    const w = releaseWorld();
+    w.s.onSleep.unshift(state => { if (state.gate.approval !== null && state.gate.result === null) state.gate.result = { run: 2700, head: SHA, check: "failed", level: "full", receipt: "r-failed", worktree: "/w" }; });
+    expect(await runRelease(options(dir), w.adapters)).toMatchObject({ ok: false, reason: "check-failed" });
+    const asked: string[] = [];
+    w.adapters.release!.supersede = async input => { asked.push(input.taskId); return { state: "done", steps: [] }; };
+    // Project B, same state folder and branch name: its --new never touches project A's journaled task.
+    expect(await runRelease({ ...options(dir), checkout: "/other-project", fresh: true }, w.adapters)).toMatchObject({ ok: false, reason: "checkout" });
+    const github = w.adapters.repo.github;
+    w.adapters.repo.github = async () => "someone/else";
+    expect(await runRelease({ ...options(dir), fresh: true }, w.adapters)).toMatchObject({ ok: false, reason: "drift" });
+    w.adapters.repo.github = github;
+    expect(asked).toEqual([]);
+    // Project A's journal is exactly as A left it: not even B's stop is written into it.
+    expect(readJournal(journalFile(dir, BRANCH))).toMatchObject({ task: { id: "release-0.9.52-aaaaaaa" }, stopped: { reason: "check-failed" } });
+    expect(readJournal(journalFile(dir, BRANCH))?.superseding ?? null).toBeNull();
   });
 
   test("refused once the earlier release began merging: nothing new starts", async () => {

@@ -287,7 +287,7 @@ export type ReleaseAuthorityAdapter = {
   proofFailed?(input: { taskId: string; version: string; why: string }): Promise<void>;
   /** `--new`: the next steps of setting the earlier release task aside (release-supersede.ts), as far as is safe now.
    * Absent on an older plane: the earlier task is left as it is. */
-  supersede?(input: { taskId: string; authority: number | null; by: string }): Promise<{ state: "done"; steps: string[] } | { state: "stopping"; steps: string[]; why: string } | { state: "refused"; why: string; merging: boolean }>;
+  supersede?(input: { taskId: string; scopeDigest: string | null; authority: { id: number; generation: number } | null; by: string }): Promise<{ state: "done"; steps: string[] } | { state: "stopping"; steps: string[]; why: string } | { state: "refused"; why: string; merging: boolean }>;
 };
 
 /** What the coordinator tells the plane for a person's release (release-approval.ts). Ids and its own readings only. */
@@ -509,7 +509,9 @@ export type ReleaseJournal = {
   ciRerun?: { sha: string; runs: number[]; at: string } | null;
   /** `--new` is setting this release aside (release-supersede.ts): recorded before its first step, so a crash between
    * steps finishes it on the next run. Kept in the set-aside journal as the record of what was done. */
-  superseding?: { at: string; task: string; authority: number | null;
+  superseding?: { at: string; task: string;
+    /** The task as this journal bound it: every step proves it unchanged before it writes. */
+    scopeDigest: string | null; authority: { id: number; generation: number } | null;
     /** Whether its task is set aside (the new release won't use it again); null until its branch's head was read. */
     apart: boolean | null; steps: string[]; done: string | null } | null;
   createdAt: string;
@@ -731,7 +733,7 @@ export async function runRelease(options: ReleaseOptions, adapters: ReleaseAdapt
     // The intent first, with what is already known (a failed check, a CI failure after the deploy): a stop or crash from
     // here on finishes it on the next run, --new or not.
     if (old.superseding == null) {
-      old.superseding = { at: adapters.now().toISOString(), task: old.task.id, authority: old.authority?.id ?? null,
+      old.superseding = { at: adapters.now().toISOString(), task: old.task.id, scopeDigest: old.task.scopeDigest, authority: old.authority ?? null,
         apart: old.needsApproval === true || old.stopped?.reason === "check-failed" ? true : null, steps: [], done: null };
       keep();
     }
@@ -746,7 +748,7 @@ export async function runRelease(options: ReleaseOptions, adapters: ReleaseAdapt
     if (!record.apart) { record.done = adapters.now().toISOString(); keep(); return; }
     let why = "";
     const answer = await waitFor("quiet", `the earlier release task ${record.task} to stop`, async () => {
-      const step = await plane.supersede!({ taskId: record.task, authority: record.authority, by: "toolroll release --new" });
+      const step = await plane.supersede!({ taskId: record.task, scopeDigest: record.scopeDigest, authority: record.authority, by: "toolroll release --new" });
       if (step.state !== "refused" && step.steps.length > 0) { record.steps = [...new Set([...record.steps, ...step.steps])]; keep(); }
       if (step.state === "stopping") { why = step.why; return null; }
       return step;
@@ -770,6 +772,16 @@ export async function runRelease(options: ReleaseOptions, adapters: ReleaseAdapt
     // A start over the journal recorded but didn't finish (a crash between its steps) is finished first, whatever this
     // command asked: the person asked for it when it was recorded.
     if (journal !== null && (options.fresh === true || journal.superseding != null) && journal.step !== "done") {
+      // This journal must be this command's own release before anything is recovered or set aside (Codex final review,
+      // finding 2): journals are named by branch or version alone, so another checkout's release of the same name is
+      // never touched. The checkout, the mode, the release's own name and the recorded repository, read first.
+      // Another release's journal is left exactly as it is: not even this stop is written into it.
+      const theirs = journal;
+      const foreign = (stop: Stop): Stop => { journal = null; return stop; };
+      if (theirs.checkout !== options.checkout) throw foreign(new Stop("checkout", `This release runs in ${theirs.checkout}; nothing was set aside. Rerun with --repo ${theirs.checkout}.`));
+      if ((theirs.mode === "main") !== fromMain) throw foreign(new Stop("usage", `This journal is ${theirs.mode === "main" ? `the release of ${theirs.packageVersion} from main` : "a branch release"}; nothing was set aside.`));
+      if (fromMain ? theirs.packageVersion !== options.version : theirs.branch !== options.branch) throw foreign(new Stop("drift", `This journal is the release of ${fromMain ? theirs.packageVersion : theirs.branch}, not ${fromMain ? options.version : options.branch}; nothing was set aside.`));
+      if (await adapters.repo.github() !== theirs.github) throw foreign(new Stop("drift", `This journal's release is in ${theirs.github}, not this checkout's repository; nothing was set aside.`));
       // A release from main is past its point of no return once it began tagging: it finishes, never starts over.
       if (journal.mode === "main" && (journal.intents.tag !== undefined || journal.tagged !== null)) throw new Stop("tagging", `The release of ${journal.candidate.sha.slice(0, 7)} already began tagging ${journal.tag}; finish it with \`${resume}\` instead of starting over.`);
       if (journal.intents.merge !== undefined) throw new Stop("merging", `The release of ${journal.candidate.sha.slice(0, 7)} already began merging; finish it with \`${resume}\` instead of starting over.`);
@@ -943,9 +955,16 @@ export async function runRelease(options: ReleaseOptions, adapters: ReleaseAdapt
       const attempts = verdict.attempts ?? [];
       const runner = attempts.length > 0 && attempts.every(one => one.beforeTests === true && one.app === "github-actions" && typeof one.workflowRun === "number" && Number.isSafeInteger(one.workflowRun) && one.workflowRun > 0);
       const suites = new Set(attempts.map(one => one.suite));
-      const finished = runner && runs.filter(one => suites.has(one.suite)).every(one => one.status === "completed");
+      // A rerun runs every job of the workflow again (Codex final review, finding 4): every job in it, required or not,
+      // every attempt, must have finished, and every one that didn't pass must be GitHub's own record of the runner
+      // failing before its steps ran. A test failure beside the runner's, or a record that can't be read, reruns nothing.
+      const inRerun = runs.filter(one => suites.has(one.suite));
+      const finished = runner && inRerun.length > 0 && inRerun.every(one => one.status === "completed");
+      const onlyRunner = finished && inRerun.every(one => one.conclusion === "success" || one.conclusion === "skipped" || one.conclusion === "neutral"
+        || (one.beforeTests === true && one.app === "github-actions" && one.workflowRun === attempts.find(a => a.suite === one.suite)!.workflowRun));
+      const whole = onlyRunner && adapters.github.complete !== undefined && await adapters.github.complete(j.github, j.candidate.sha);
       const already = j.ciRerun?.sha === j.candidate.sha;
-      if (runner && finished && !already && adapters.github.rerun !== undefined) {
+      if (runner && whole && !already && adapters.github.rerun !== undefined) {
         const ids = [...new Set(attempts.map(one => one.workflowRun!))];
         // Recorded before it is asked: a crash or a lost answer never asks a second time for this commit.
         j.ciRerun = { sha: j.candidate.sha, runs: ids, at: adapters.now().toISOString() }; save();
