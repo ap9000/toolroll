@@ -16,7 +16,7 @@ import { randomUUID } from "node:crypto";
 import { acceptAndCompleteAsOperator, acceptWindowCovers, assignmentOf } from "../assignment.js";
 import { land, landingWords, readLanding, type LandingPlan } from "../local-landing.js";
 import { verifyApproverStanding, type VerifiedApprover } from "../principal.js";
-import { completeAndOpenPullRequest, mergeAsPerson, publishingOf, pullRequestViewOf } from "../pull-request-flow.js";
+import { completeAndOpenPullRequest, mergeAsPerson, pullRequestOnGitHub, pullRequestViewOf } from "../pull-request-flow.js";
 import { approvalWindowCovers, approve } from "../scope.js";
 import { requestContext } from "../server/request-context.js";
 import type { Store } from "../store.js";
@@ -45,6 +45,7 @@ import {
   minutesWords,
   normalizeAcceptNote,
   passkeyProofDetail,
+  publishDestinationForRun,
   PASSKEY_CHALLENGE_TTL_MS,
   PASSKEY_ORIGIN,
   PASSKEY_RP_ID,
@@ -53,6 +54,7 @@ import {
   sha256,
   verifyRegistrationResponse,
   type PasskeyVerb,
+  type PublishDestination,
   type VerbChallengeBinding,
   type WebAuthnAssertionPayload,
 } from "./webauthn.js";
@@ -188,10 +190,10 @@ function requireString(params: Record<string, unknown>, key: string): string {
 /** What the phone shows before it asks for the passkey on a publish, a landing or a merge (display only; the binding is
  * what is signed). `lines`: the console's own sentences for the act. */
 export type FinishTerms =
-  | { kind: "open-pr"; title: string; target: string | null; lines: string[] }
+  | { kind: "open-pr"; title: string; target: string | null; destination: PublishDestination | null; lines: string[] }
   | { kind: "land" | "undo"; title: string; branch: string; commit: string | null; onto: string; checks: "passed" | "none"; handoff: boolean;
       remembers: boolean; lines: string[] }
-  | { kind: "merge"; title: string; pr: number; url: string | null; head: string; method: string; base: string | null; checks: string | null;
+  | { kind: "merge"; title: string; pr: number; url: string | null; head: string; method: string; githubRepo: string; base: string; checks: string | null;
       checksDetail: string | null; anyway: string | null; lines: string[] };
 
 export function createCompanionActions(deps: CompanionActionDeps): CompanionActionHandlers {
@@ -562,8 +564,10 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
           throw new CompanionActionError("refused", "This result changed. Refresh before accepting.");
         }
         windowCovers = acceptWindowCovers(store, before, publish, runtime.evidenceRoot);
-        binding = acceptBindingOf({ taskId, runId, receiptDigest, note: params["note"], publish }, before.receipt.runId);
-        if (publish) terms = openPullRequestTerms(store, before.repo, before.state === "complete");
+        // Publishing binds where the pull request opens (the grant as it stands now), and the phone is shown exactly that.
+        const destination = publish ? publishDestinationForRun(store, before.receipt.runId) : undefined;
+        binding = acceptBindingOf({ taskId, runId, receiptDigest, note: params["note"], publish, destination }, before.receipt.runId);
+        if (publish) terms = openPullRequestTerms(destination ?? null, before.state === "complete");
       } else if (verb === "land") {
         const taskId = requireString(params, "task");
         if (!TASK_ID.test(taskId)) throw new CompanionActionError("invalid_params", "Invalid task id.");
@@ -598,8 +602,16 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
         }
         const method = grant?.mergeMethod ?? "squash";
         const anyway = params["anyway"] === true;
-        binding = { verb: "ship", runId: runIdRaw, taskId: taskRef.externalId, prNumber: publication.prNumber, headSha: publication.headSha, method, anyway };
-        terms = mergeTerms(store, runIdRaw, binding, grant?.base ?? null);
+        // The base the pull request targets on GitHub right now (it can be retargeted there): bound, and shown.
+        const seen = await pullRequestOnGitHub(publication, deps.publishExec);
+        if (seen === null || seen.base === null) throw new CompanionActionError("refused", "GitHub couldn't be read just now. Try again.");
+        if (seen.state !== "OPEN") throw new CompanionActionError("refused", seen.state === "MERGED" ? "This pull request is already merged." : "This pull request is closed on GitHub.");
+        if (seen.head !== publication.headSha) {
+          throw new CompanionActionError("refused", "The pull request has commits that weren't part of the completed result, so it won't be merged from here.");
+        }
+        binding = { verb: "ship", runId: runIdRaw, taskId: taskRef.externalId, prNumber: publication.prNumber, headSha: publication.headSha, method, anyway,
+          githubRepo: publication.githubRepo, base: seen.base };
+        terms = mergeTerms(store, runIdRaw, binding);
       } else {
         const windowMinutes = passkeyApprovalWindowMinutes(store);
         if (windowMinutes <= 0) throw windowOff();
@@ -684,6 +696,14 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
 
     taskAccept: async (principal, params) => {
       const taskId = requireString(params, "task");
+      /** Where the passkey's challenge said the pull request opens (a live publish only): compared again with the live
+       * grant right before the pull request is owed. */
+      const signedDestination = (challenge: unknown): PublishDestination | null | undefined => {
+        const row = typeof challenge === "string" ? getPasskeyChallenge(store.handle, challenge) : null;
+        if (row === null) return undefined;
+        const bound = (JSON.parse(row.bindingJson) as { destination?: PublishDestination | null }).destination;
+        return bound === undefined ? undefined : bound;
+      };
       const receiptDigest = requireString(params, "receiptDigest");
       const runId = typeof params["runId"] === "number" ? params["runId"] : null;
       const note = normalizeAcceptNote(params["note"]);
@@ -697,15 +717,21 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
           ? acceptAndCompleteAsOperator(store, taskId, { runId, receiptDigest, note, publish: true, passkey: proof }, who, now(), runtime.evidenceRoot, digest => {
             const targetRunId = runId ?? assignmentOf(store, taskId, now(), { principal: "operator", repos: who.repos }, runtime.evidenceRoot)?.receipt?.runId ?? null;
             if (targetRunId === null) return { ok: false, reason: "stale", message: "No result run found to publish." };
-            const pub = completeAndOpenPullRequest(store, { taskId, digest, runId: targetRunId, who, root: runtime.evidenceRoot }, now());
-            if (!pub.ok) return { ok: false, reason: "not-publishable", message: pub.message };
+            const destination = signedDestination(params["challenge"]);
+            const pub = completeAndOpenPullRequest(store, { taskId, digest, runId: targetRunId, who, root: runtime.evidenceRoot,
+              ...(destination === undefined ? {} : { destination }) }, now());
+            if (!pub.ok) return { ok: false, reason: pub.reason === "changed" ? "changed" : "not-publishable", message: pub.message };
             openedPrUrl = pub.publication.prUrl;
             openedPrNumber = pub.publication.prNumber;
             return { ok: true, digest };
           })
           : acceptAndCompleteAsOperator(store, taskId, { runId, receiptDigest, note, publish: false, passkey: proof }, who, now(), runtime.evidenceRoot);
         // Every refusal here rolled back whole (the pull request is only owed inside the same savepoint): a definite failure.
-        if (!done.ok) throw new CompanionActionError(done.reason === "step-up-required" ? "passkey_step_up_required" : "refused", done.message);
+        if (!done.ok) {
+          // Where it publishes changed since the challenge: nothing was accepted or published, and nothing consumed.
+          if (done.reason === "changed") throw new CompanionActionError("changed", "Where the pull request opens changed since you reviewed it. Nothing was accepted or published.");
+          throw new CompanionActionError(done.reason === "step-up-required" ? "passkey_step_up_required" : "refused", done.message);
+        }
         return { ok: true, accepted: true, published: publish, prUrl: openedPrUrl, prNumber: openedPrNumber, freshUntil: windowAfter(principal, proof) };
       });
     },
@@ -768,11 +794,10 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
 // Kept after createCompanionActions: src/password-freshness.test.ts pins this file's functions by position.
 
 /** Accept and open a pull request, or open one for a result already accepted (render-results.ts completionForm's words). */
-function openPullRequestTerms(store: Store, repo: string | null, accepted: boolean): FinishTerms {
-  const publishing = publishingOf(store, repo);
-  const target = publishing.on ? `${publishing.githubRepo} into ${publishing.base}` : null;
-  return { kind: "open-pr", title: accepted ? "Open pull request" : "Accept and open pull request", target,
-    lines: [`${accepted ? "" : "Finishes the task. "}A pull request opens${target === null ? "" : ` on ${target}`} from this exact commit.`] };
+function openPullRequestTerms(destination: PublishDestination | null, accepted: boolean): FinishTerms {
+  const target = destination === null ? null : `${destination.githubRepo} into ${destination.base}`;
+  return { kind: "open-pr", title: accepted ? "Open pull request" : "Accept and open pull request", target, destination,
+    lines: [`${accepted ? "" : "Finishes the task. "}A pull request opens${target === null ? "" : ` on ${target}`} from this exact commit${destination?.draft === true ? ", as a draft" : ""}.`] };
 }
 
 /** A landing's terms: the lines the console's Land page reads (local-landing.ts landingWords), and the facts they name. */
@@ -783,11 +808,12 @@ function landTerms(plan: LandingPlan): FinishTerms {
 }
 
 /** A merge's terms: the bound pull request, head and method, and its checks as the console's pull request card reads them. */
-function mergeTerms(store: Store, runId: number, binding: Extract<VerbChallengeBinding, { verb: "ship" }>, base: string | null): FinishTerms {
+function mergeTerms(store: Store, runId: number, binding: Extract<VerbChallengeBinding, { verb: "ship" }>): FinishTerms {
+  const base = binding.base;
   const view = pullRequestViewOf(store, runId);
   const how = binding.method === "squash" ? "Squash-merges" : binding.method === "rebase" ? "Rebase-merges" : "Merges";
   const anyway = view?.fullCheck == null ? null : view.fullCheck.message;
   return { kind: "merge", title: `Merge pull request #${binding.prNumber}`, pr: binding.prNumber, url: view?.prUrl ?? null, head: binding.headSha,
-    method: binding.method, base, checks: view?.label ?? null, checksDetail: view?.detail ?? null, anyway,
+    method: binding.method, githubRepo: binding.githubRepo, base, checks: view?.label ?? null, checksDetail: view?.detail ?? null, anyway,
     lines: [`${how} PR #${binding.prNumber} into ${base ?? "the base branch"} and deletes its branch.`] };
 }

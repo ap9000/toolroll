@@ -28,7 +28,7 @@ import { assignmentStageOf, checkBackingOf, completionBlockersOf, receiptChecksO
 import { releaseCoverageOf, type ReleaseCoverage, type ReleaseMemo } from "./release-coverage.js";
 import { leadClaimOf, type LeadClaim } from "./lead-voice.js";
 import { passkeyApprovalWindowMinutes, usesPasskeyLease, verifyPasskeyAction, verifyPasskeyLease, type PasskeyActionProof } from "./companion/passkey-gate.js";
-import { acceptBindingOf, passkeyProofDetail } from "./companion/webauthn.js";
+import { acceptBindingOf, passkeyProofDetail, publishDestinationForRun } from "./companion/webauthn.js";
 import { isProtectedWork, protectedChanges } from "./approval-policy.js";
 
 export type AssignmentAccess = WorkSummaryAccess;
@@ -724,12 +724,15 @@ export function acceptAndCompleteAsOperator(store: Store, taskId: string, input:
             accountName: who.name,
             repo: before.repo,
             verb: "accept",
-            expectedBinding: acceptBindingOf({ taskId, runId: input.runId, receiptDigest: input.receiptDigest, note: input.note, publish: input.publish === true }, receipt.runId),
+            // Publishing binds where the pull request opens, read from the live grant here, in this transaction.
+            expectedBinding: acceptBindingOf({ taskId, runId: input.runId, receiptDigest: input.receiptDigest, note: input.note, publish: input.publish === true,
+              destination: input.publish === true ? publishDestinationForRun(store, receipt.runId) : undefined }, receipt.runId),
             proof: input.passkey,
             now,
             ...(routine ? { startsLease: { minutes: passkeyApprovalWindowMinutes(store) } } : {}),
           });
-        if (!verified.ok) return { ok: false, reason: verified.code === "step_up_required" ? "step-up-required" : "unauthenticated", message: verified.message };
+        // A binding that no longer matches (where it publishes changed since the challenge) is a change, not a failed proof.
+        if (!verified.ok) return { ok: false, reason: verified.code === "step_up_required" ? "step-up-required" : verified.code === "binding_mismatch" ? "changed" : "unauthenticated", message: verified.message };
         passkeyProof = {
           outcome: lease ? "passkey-fresh" : "passkey",
           detail: passkeyProofDetail({ at: now, ...(lease ? { provedAtMs: verified.provedAtMs } : {}), generation: verified.accountGeneration, digest: receipt.digest, verb: "accept",

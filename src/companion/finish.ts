@@ -40,7 +40,8 @@ export function phoneFinishOf(store: Store, family: TaskFamily, viewer: string, 
   const view = newestPullRequestOf(store, family.versions.map(one => one.id));
   if (view !== null) {
     return { step: "merge", run: view.runId, pr: view.prNumber, url: view.prUrl, state: view.state, label: view.label, detail: view.detail,
-      method: view.mergeMethod, base: publishing.on ? publishing.base : null, canMerge: canAct && view.canMerge && view.prNumber !== null,
+      // The base the pull request was opened on (the sheet reads GitHub's current one before anything is signed).
+      method: view.mergeMethod, base: store.publicationForRun(view.runId)?.base ?? null, canMerge: canAct && view.canMerge && view.prNumber !== null,
       anyway: view.fullCheck === null ? null : view.fullCheck.message, mergeCommit: view.mergeCommit, canAct };
   }
 

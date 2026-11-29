@@ -34,7 +34,8 @@ import { belongsToRelease } from "./release-authority.js";
 import { autoReleaseSealed } from "./release-auto.js";
 import { fullCheckGate, requestFollowUpChecks, type FullCheckGate } from "./result-follow-ups.js";
 import { checkPasskeyAction, consumePasskeyAction, type PasskeyAssertionProof } from "./companion/passkey-gate.js";
-import { passkeyProofDetail } from "./companion/webauthn.js";
+import { getPasskeyChallenge } from "./companion/store.js";
+import { canonicalJson, passkeyProofDetail, publishDestinationForRun, type PublishDestination } from "./companion/webauthn.js";
 
 export type MergeMethod = "squash" | "merge" | "rebase";
 export const MERGE_METHODS: readonly MergeMethod[] = ["squash", "merge", "rebase"];
@@ -181,7 +182,10 @@ export function pullRequestBlocker(store: Store, runId: number): string | null {
  */
 export function completeAndOpenPullRequest(
   store: Store,
-  input: { taskId: string; digest: string; runId: number; who: VerifiedApprover; root: string },
+  input: { taskId: string; digest: string; runId: number; who: VerifiedApprover; root: string;
+    /** Where the person was shown it opens (a phone's passkey signed it): compared again with the live grant right
+     * before the pull request is owed, in this transaction; anything else is `changed` and opens nothing. */
+    destination?: PublishDestination | null },
   now: Date,
 ): Result<{ publication: Publication }> {
   return store.transact(() => {
@@ -198,6 +202,9 @@ export function completeAndOpenPullRequest(
     if (blocked !== null) return refuse("not-publishable", blocked);
     const run = store.getRun(input.runId)!;
     if (receipt.head !== null && receipt.head !== run.headRevision) return refuse("stale", "This result's commit changed. Open the current result first.");
+    if (input.destination !== undefined && canonicalJson(publishDestinationForRun(store, input.runId)) !== canonicalJson(input.destination)) {
+      return refuse("changed", "Where this pull request would open changed since you reviewed it. Nothing was published.");
+    }
     const completed = checkAssignmentAsOperator(store, input.taskId, input.digest, input.who, now, input.root);
     if (!completed.ok) return refuse(completed.reason, completed.message);
     return { ok: true, publication: owePullRequest(store, input.runId, input.who.name, null, now) };
@@ -428,26 +435,38 @@ export async function mergeAsPerson(
       return refuse("no-pr", "This result has no open pull request to merge.");
     }
     const method: MergeMethod = grant?.mergeMethod ?? "squash";
-    const expectedBinding = {
-      verb: "ship" as const,
-      runId: input.runId,
-      taskId: taskRef.externalId,
-      prNumber: publication.prNumber,
-      headSha: publication.headSha,
-      method,
-      anyway: input.anyway === true,
-    };
-    const checked = checkPasskeyAction(store, { accountName: input.name, repo, verb: "ship", expectedBinding, proof: input.passkey, now: clock() });
-    // The pull request, head or method the passkey signed is no longer this one: said as a change (the phone looks again).
-    if (!checked.ok) return refuse(checked.code === "binding_mismatch" ? "changed" : "password", checked.message);
+    const passkey = input.passkey;
+    const bindingOf = (base: string) => ({ verb: "ship" as const, runId: input.runId, taskId: taskRef.externalId, prNumber: publication.prNumber!,
+      headSha: publication.headSha, method, anyway: input.anyway === true, githubRepo: publication.githubRepo, base });
+    // The person's passkey, proved before anything else runs (a follow-up check request, a GitHub read): everything it
+    // signed but the base, which only GitHub's fresh read below can confirm.
+    const row = getPasskeyChallenge(store.handle, passkey.challenge);
+    const bound = row === null ? null : (JSON.parse(row.bindingJson) as { base?: unknown }).base;
+    const early = checkPasskeyAction(store, { accountName: input.name, repo, verb: "ship", expectedBinding: bindingOf(typeof bound === "string" ? bound : ""), proof: passkey, now: clock() });
+    if (!early.ok) return refuse(early.code === "binding_mismatch" ? "changed" : "password", early.message);
+    /** The base the passkey signed, once it was checked against GitHub's fresh read in the reservation. */
+    let signedBase: string | null = null;
     return mergePullRequest(store, {
       runId: input.runId,
       by: input.name,
       ...(input.anyway === true ? { anyway: true } : {}),
       ...(input.exec === undefined ? {} : { exec: input.exec }),
       ...(input.clock === undefined ? {} : { clock: input.clock }),
+      // After the merge: GitHub's own answer says where it landed. The merge endpoint can't be conditioned on the base
+      // (only on the head, --match-head-commit), so a base changed between the fresh read below and the merge is
+      // reported as merged elsewhere, never as this merge.
+      destination: seen => signedBase === null || seen.base === signedBase ? null
+        : `It merged into ${seen.base ?? "another branch"}, not ${signedBase}: the pull request's base changed on GitHub while it merged.`,
       beforeReserve: seen => {
         if (seen.head !== publication.headSha) return { ok: false, message: "The pull request head moved before merging." };
+        // The binding, from what GitHub said just now (the pull request's repository and base) and Toolroll's record
+        // (its number, head and the project's method): checked and consumed in the write that reserves the merge.
+        const expectedBinding = bindingOf(seen.base ?? "");
+        const checked = checkPasskeyAction(store, { accountName: input.name, repo, verb: "ship", expectedBinding, proof: passkey, now: clock() });
+        // The pull request, its base, head or method the passkey signed is no longer this one: a change (the phone looks
+        // again), and nothing is consumed.
+        if (!checked.ok) return { ok: false, message: checked.message, ...(checked.code === "binding_mismatch" ? { reason: "changed" } : {}) };
+        signedBase = expectedBinding.base;
         const now = clock();
         const consumed = consumePasskeyAction(store, checked, { repo, now });
         if (!consumed.ok) return { ok: false, message: consumed.message };
@@ -511,7 +530,7 @@ export async function mergePullRequest(
     destination?: (seen: PullRequestSeen) => string | null;
     /** ADR 0005: runs inside the reservation transaction right before `merge_in_flight` is inserted (atomically consumes
      * the single-use `ship` passkey challenge and writes the `merge proved` row). */
-    beforeReserve?: (seen: PullRequestSeen) => { ok: true } | { ok: false; message: string } },
+    beforeReserve?: (seen: PullRequestSeen) => { ok: true } | { ok: false; message: string; reason?: string } },
 ): Promise<Result<{ commit: string | null; seen?: PullRequestSeen }>> {
   const exec = input.exec ?? execRun;
   const clock = input.clock ?? (() => new Date());
@@ -601,6 +620,7 @@ export async function mergePullRequest(
   const token = randomUUID();
   let reserved: "ok" | "archived" | "merging" | "deleting" | "halted" | "recovery-held" | "passkey-refused";
   let passkeyRefusedMsg = "Passkey verification failed.";
+  let passkeyRefusedReason = "password";
   try { reserved = store.transact((): typeof reserved => {
     if (fullCheckGate(store, publication.run, clock()).state === "recovery-held") return "recovery-held";
     if (input.proceed?.({ base: before.base, url: before.url, head: before.head }) === false) return "halted";
@@ -614,7 +634,7 @@ export async function mergePullRequest(
     if (fullCheckGate(store, publication.run, reservedAt).state === "recovery-held") throw new RecoveryHeldReservation();
     if (input.beforeReserve !== undefined) {
       const check = input.beforeReserve({ base: before.base, url: before.url, head: before.head });
-      if (!check.ok) { passkeyRefusedMsg = check.message; return "passkey-refused"; }
+      if (!check.ok) { passkeyRefusedMsg = check.message; passkeyRefusedReason = check.reason ?? "password"; return "passkey-refused"; }
     }
     store.handle.prepare("INSERT OR REPLACE INTO merge_in_flight (publication, task_ref, token, by, at) VALUES (?, ?, ?, ?, ?)").run(publication.id, publication.taskRef, token, input.by, reservedAt.toISOString());
     return "ok";
@@ -622,7 +642,7 @@ export async function mergePullRequest(
     if (error instanceof RecoveryHeldReservation) return refuse("recovery-held", "Checks are on hold after recovery. Earlier execution is unverified.");
     throw error;
   }
-  if (reserved === "passkey-refused") return refuse("password", passkeyRefusedMsg);
+  if (reserved === "passkey-refused") return refuse(passkeyRefusedReason, passkeyRefusedMsg);
   if (reserved === "recovery-held") return refuse("recovery-held", "Checks are on hold after recovery. Earlier execution is unverified.");
   if (reserved === "halted") return refuse("halted", "The worker is stopping or paused, so this merge waits for its next pass.");
   if (reserved === "archived") return refuse("archived", "This task is put away. Restore it before merging.");
@@ -717,3 +737,18 @@ export const MERGE_NEEDS_PERSON = "Only a person can merge. Merge it on the task
 
 /** Roll back only unissued callback/reservation writes when final recovery reproof refuses. */
 class RecoveryHeldReservation extends Error {}
+
+/** The pull request as GitHub says it is now (its state, head, base and address), for a phone's Merge terms: the same
+ * `gh pr view` read mergePullRequest makes. Null when GitHub can't be read. Kept last: password-freshness.test.ts pins
+ * this file's functions by position. */
+export async function pullRequestOnGitHub(publication: { prNumber: number | null; githubRepo: string }, exec: PublishExec = execRun):
+  Promise<{ state: string; head: string | null; base: string | null; url: string | null } | null> {
+  if (publication.prNumber === null) return null;
+  const viewed = await exec("gh", ["pr", "view", String(publication.prNumber), "--repo", publication.githubRepo, "--json", "state,headRefOid,baseRefName,url"], { timeoutMs: EXEC_TIMEOUT_MS });
+  if (viewed.code !== 0) return null;
+  try {
+    const payload = JSON.parse(viewed.stdout) as { state?: unknown; headRefOid?: unknown; baseRefName?: unknown; url?: unknown };
+    return { state: String(payload.state ?? "").toUpperCase(), head: typeof payload.headRefOid === "string" ? payload.headRefOid : null,
+      base: typeof payload.baseRefName === "string" ? payload.baseRefName : null, url: typeof payload.url === "string" ? payload.url : null };
+  } catch { return null; }
+}

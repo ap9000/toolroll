@@ -1412,6 +1412,87 @@ describe("Gate 2: WebAuthn verifier, Passkey enrollment, per-verb transactions, 
       expect(getPasskeyChallenge(store.handle, ch.challenge)?.consumedAt).toBeNull();
     });
 
+    test("Codex R1 #1: a publish binds where it opens; a destination changed after the challenge is refused as changed, publishes nothing, consumes nothing", async () => {
+      const key = createSimulatedPasskey();
+      await enrollKey(key);
+      const { runId, receiptDigest } = seedReviewableResult("t-fin-pub");
+      const grant = (base: string, githubRepo = "ap9000/toolroll") => store.savePublicationGrant({ repo: REPO, githubRepo, remote: "origin", headPrefix: "toolroll/", base,
+        capabilities: ["push-branch", "open-pr"], selector: "all", draft: false, grantedBy: "alex", merge: false, mergeMethod: "squash", mergeDeleteBranch: true, publishOn: "complete" }, now);
+      grant("main");
+      const ch = (await actions.approvalChallenge(principal, { verb: "accept", task: "t-fin-pub", runId, receiptDigest, publish: true, forceFresh: true })) as {
+        challenge: string; binding: { destination: { githubRepo: string; base: string; remote: string } | null }; terms: { target: string; lines: string[] } };
+      expect(ch.binding.destination).toMatchObject({ githubRepo: "ap9000/toolroll", remote: "origin", base: "main" });
+      expect(ch.terms.target).toBe("ap9000/toolroll into main");
+      for (const moved of [() => grant("release"), () => grant("main", "someone-else/toolroll")]) {
+        moved();
+        await expect(actions.taskAccept(principal, { task: "t-fin-pub", runId, receiptDigest, publish: true, challenge: ch.challenge, idempotencyKey: randomUUID(),
+          assertion: buildAssertionPayload(key, ch.challenge, userHandle()) })).rejects.toMatchObject({ code: "changed" });
+        expect(store.publicationForRun(runId)).toBeNull();
+        expect(getPasskeyChallenge(store.handle, ch.challenge)?.consumedAt).toBeNull();
+        expect(assignmentOf(store, "t-fin-pub", now, { principal: "operator", repos: [REPO] }, evidenceRoot)?.state).toBe("ready-to-check");
+      }
+      // The same destination as shown publishes there.
+      grant("main");
+      const again = (await actions.approvalChallenge(principal, { verb: "accept", task: "t-fin-pub", runId, receiptDigest, publish: true, forceFresh: true })) as { challenge: string };
+      expect(await actions.taskAccept(principal, { task: "t-fin-pub", runId, receiptDigest, publish: true, challenge: again.challenge, idempotencyKey: randomUUID(),
+        assertion: buildAssertionPayload(key, again.challenge, userHandle()) })).toMatchObject({ accepted: true, published: true });
+      expect(store.publicationForRun(runId)).toMatchObject({ githubRepo: "ap9000/toolroll", base: "main" });
+    });
+
+    test("Codex R1 #2: a merge binds the pull request's base as GitHub reads it; a base retargeted after the challenge is refused as changed and merges nothing", async () => {
+      const key = createSimulatedPasskey();
+      await enrollKey(key);
+      const { runId, headSha } = seedReviewableResult("t-fin-base");
+      seedPullRequest("t-fin-base", runId, headSha);
+      let base = "develop";
+      const merges: string[] = [];
+      const exec: PublishExec = async (_cmd, args) => {
+        const joined = args.join(" ");
+        if (joined.includes("pr merge")) { merges.push(joined); return { ok: true, code: 0, stdout: "", stderr: "" }; }
+        return { ok: true, code: 0, stdout: JSON.stringify({ state: merges.length > 0 ? "MERGED" : "OPEN", isDraft: false, headRefOid: headSha, baseRefName: base,
+          url: "https://github.com/ap9000/toolroll/pull/42", mergeCommit: merges.length > 0 ? { oid: "c".repeat(40) } : null,
+          statusCheckRollup: [{ status: "COMPLETED", conclusion: "SUCCESS" }] }), stderr: "" };
+      };
+      const ship = createCompanionActions({ runtime, workspaceLabel: () => "Studio Mac", publishExec: exec });
+      // The base shown and signed is GitHub's (develop), not the one recorded when the pull request opened (main).
+      const ch = (await ship.approvalChallenge(principal, { verb: "ship", runId })) as { challenge: string; binding: { base: string; githubRepo: string }; terms: { base: string; lines: string[] } };
+      expect(ch.binding).toMatchObject({ base: "develop", githubRepo: "ap9000/toolroll" });
+      expect(ch.terms.base).toBe("develop");
+      expect(ch.terms.lines).toEqual(["Squash-merges PR #42 into develop and deletes its branch."]);
+      // Retargeted on GitHub after the person looked: refused as a change, nothing merges, nothing is consumed.
+      base = "main";
+      await expect(ship.taskShip(principal, { runId, challenge: ch.challenge, idempotencyKey: randomUUID(), assertion: buildAssertionPayload(key, ch.challenge, userHandle()) }))
+        .rejects.toMatchObject({ code: "changed" });
+      expect(merges).toEqual([]);
+      expect(getPasskeyChallenge(store.handle, ch.challenge)?.consumedAt).toBeNull();
+      // Read again, the new base is what is signed, and it merges.
+      const again = (await ship.approvalChallenge(principal, { verb: "ship", runId })) as { challenge: string; binding: { base: string } };
+      expect(again.binding.base).toBe("main");
+      expect(await ship.taskShip(principal, { runId, challenge: again.challenge, idempotencyKey: randomUUID(), assertion: buildAssertionPayload(key, again.challenge, userHandle()) }))
+        .toMatchObject({ shipped: true });
+      expect(merges).toHaveLength(1);
+      expect(merges[0]).toContain(`--match-head-commit ${headSha}`);
+    });
+
+    test("Codex R1 #2: a base GitHub changed between its fresh read and the merge is reported as merged elsewhere, never as this merge", async () => {
+      const key = createSimulatedPasskey();
+      await enrollKey(key);
+      const { runId, headSha } = seedReviewableResult("t-fin-race");
+      seedPullRequest("t-fin-race", runId, headSha);
+      let merged = false;
+      const exec: PublishExec = async (_cmd, args) => {
+        const joined = args.join(" ");
+        if (joined.includes("pr merge")) { merged = true; return { ok: true, code: 0, stdout: "", stderr: "" }; }
+        return { ok: true, code: 0, stdout: JSON.stringify({ state: merged ? "MERGED" : "OPEN", isDraft: false, headRefOid: headSha, baseRefName: merged ? "release" : "main",
+          url: "https://github.com/ap9000/toolroll/pull/42", mergeCommit: merged ? { oid: "c".repeat(40) } : null,
+          statusCheckRollup: [{ status: "COMPLETED", conclusion: "SUCCESS" }] }), stderr: "" };
+      };
+      const ship = createCompanionActions({ runtime, workspaceLabel: () => "Studio Mac", publishExec: exec });
+      const ch = (await ship.approvalChallenge(principal, { verb: "ship", runId })) as { challenge: string };
+      await expect(ship.taskShip(principal, { runId, challenge: ch.challenge, idempotencyKey: randomUUID(), assertion: buildAssertionPayload(key, ch.challenge, userHandle()) }))
+        .rejects.toMatchObject({ code: "refused", message: expect.stringContaining("It merged into release, not main") });
+    });
+
     test("an open approvals window never covers a landing, a merge or a publish, even for routine work", async () => {
       const key = createSimulatedPasskey();
       await enrollKey(key);
