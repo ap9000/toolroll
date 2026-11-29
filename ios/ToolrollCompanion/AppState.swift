@@ -276,6 +276,9 @@ final class CompanionAppState {
     var isDemoMode: Bool { connection == .demo }
     /// Reads come from the demo fixtures (the demo, or a DEBUG `--debug-state`).
     var usesDemoData: Bool { isDemoMode || isDebugFrozen }
+    /// What the Canvas's reads belong to: when it changes (another pairing, removed, refused, demo in or out), the
+    /// Canvas drops everything it read and closes (CanvasStore.swift).
+    var canvasSession: String { "\(epoch)|\(pairedRecord?.deviceId ?? "-")|\(isTerminal)|\(connection == .unpaired)|\(usesDemoData)" }
     var isPaired: Bool { pairedRecord != nil }
 
     /// Cached data is shown under a "Last updated" banner while the Mac can't be reached.

@@ -40,7 +40,8 @@ struct CanvasScreenViewer: View {
     }
 
     private var shown: UIImage? {
-        image ?? store.cachedImage(key: variant.key, kind: .full) ?? store.cachedImage(key: variant.key, kind: .thumb)
+        guard store.isCurrent else { return nil }
+        return image ?? store.cachedImage(key: variant.key, kind: .full) ?? store.cachedImage(key: variant.key, kind: .thumb)
     }
 
     var body: some View {

@@ -4,8 +4,11 @@ import Foundation
 /// Canvas images kept on the phone, keyed by the capture's key (the Mac changes it whenever the capture changes), so a
 /// screen opened again shows at once. Files are written atomically with complete file protection (unreadable while the
 /// iPhone is locked), excluded from backups, and the folder is held under `limitBytes`: the least recently used go first.
-/// `deleteAll()` runs when the pairing is removed, refused or damaged.
-public struct CanvasImageCache: Sendable {
+///
+/// `deleteAll()` runs when the pairing is removed, refused or damaged, and starts a new generation: a read that began
+/// before it (its `ticket()` is older) can never write its image back afterwards. The check and the write happen under
+/// one lock, so a deletion can't fall between them.
+public final class CanvasImageCache: @unchecked Sendable {
     public enum Kind: String, Sendable {
         case thumb
         case full
@@ -13,16 +16,25 @@ public struct CanvasImageCache: Sendable {
 
     public let directory: URL
     public let limitBytes: Int
+    private let lock = NSLock()
+    private var generation: UInt64 = 0
 
     public init(directory: URL, limitBytes: Int = 96 * 1024 * 1024) {
         self.directory = directory
         self.limitBytes = limitBytes
     }
 
-    /// `<Caches>/CanvasImages`.
-    public static func standard() -> CanvasImageCache {
+    /// The app's one cache, `<Caches>/CanvasImages` (shared, so a deletion and every read agree on the generation).
+    public static let shared: CanvasImageCache = {
         let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first ?? FileManager.default.temporaryDirectory
         return CanvasImageCache(directory: base.appendingPathComponent("CanvasImages", isDirectory: true))
+    }()
+
+    public static func standard() -> CanvasImageCache { shared }
+
+    /// Taken when a read starts; a save with an older ticket is dropped.
+    public func ticket() -> UInt64 {
+        lock.withLock { generation }
     }
 
     /// The file for one capture of one project in one pairing scope; the name never carries the Mac's words.
@@ -39,23 +51,30 @@ public struct CanvasImageCache: Sendable {
         return CanvasImageData(key: key, data: data)
     }
 
-    public func save(_ image: CanvasImageData, scope: String, project: String, kind: Kind) {
-        guard CanvasImageData.isImage(image.data), image.data.count <= limitBytes / 4 else { return }
-        do {
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            var target = url(scope: scope, project: project, key: image.key, kind: kind)
-            #if os(iOS)
-            try image.data.write(to: target, options: [.atomic, .completeFileProtection])
-            #else
-            try image.data.write(to: target, options: [.atomic])
-            #endif
-            var values = URLResourceValues()
-            values.isExcludedFromBackup = true
-            try? target.setResourceValues(values)
-            trim()
-        } catch {
-            return
+    /// Saves the image when `ticket` is still current (nothing was deleted since the read began). Returns whether it was.
+    @discardableResult
+    public func save(_ image: CanvasImageData, scope: String, project: String, kind: Kind, ticket: UInt64) -> Bool {
+        guard CanvasImageData.isImage(image.data), image.data.count <= limitBytes / 4 else { return false }
+        let written: Bool = lock.withLock {
+            guard ticket == generation else { return false }
+            do {
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                var target = url(scope: scope, project: project, key: image.key, kind: kind)
+                #if os(iOS)
+                try image.data.write(to: target, options: [.atomic, .completeFileProtection])
+                #else
+                try image.data.write(to: target, options: [.atomic])
+                #endif
+                var values = URLResourceValues()
+                values.isExcludedFromBackup = true
+                try? target.setResourceValues(values)
+                return true
+            } catch {
+                return false
+            }
         }
+        if written { trim() }
+        return written
     }
 
     /// Drops the least recently used files until the folder is under the limit.
@@ -75,7 +94,32 @@ public struct CanvasImageCache: Sendable {
         }
     }
 
+    /// Deletes every image and starts a new generation (reads begun before can't write back).
     public func deleteAll() {
-        try? FileManager.default.removeItem(at: directory)
+        lock.withLock {
+            generation &+= 1
+            try? FileManager.default.removeItem(at: directory)
+        }
+    }
+}
+
+/// Whether a Canvas read may still land: every read takes a ticket when it starts, and its result is used only while
+/// nothing invalidated the gate since (the pairing changed, was removed or refused, the app left or entered the demo).
+public final class CanvasResultGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var generation: UInt64 = 0
+
+    public init() {}
+
+    public func begin() -> UInt64 {
+        lock.withLock { generation }
+    }
+
+    public func isCurrent(_ ticket: UInt64) -> Bool {
+        lock.withLock { ticket == generation }
+    }
+
+    public func invalidate() {
+        lock.withLock { generation &+= 1 }
     }
 }

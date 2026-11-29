@@ -70,6 +70,11 @@ struct CanvasHomeView: View {
             }
         }
         .discardingLinks()
+        // Removed, refused, paired again, demo in or out: nothing read for the old session stays on screen.
+        .onChange(of: appState.canvasSession) { _, _ in
+            store.invalidate()
+            dismiss()
+        }
     }
 
     @ViewBuilder private var content: some View {
@@ -349,7 +354,7 @@ struct CanvasThumb: View {
     @State private var failed = false
 
     var body: some View {
-        let shown = image ?? store.cachedImage(key: variant.key, kind: .thumb)
+        let shown = store.isCurrent ? image ?? store.cachedImage(key: variant.key, kind: .thumb) : nil
         ZStack {
             ToolrollTheme.raised
             if let shown {

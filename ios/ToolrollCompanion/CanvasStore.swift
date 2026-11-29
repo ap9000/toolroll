@@ -69,6 +69,11 @@ actor CanvasImageGate {
 
 /// What the Canvas sheet has read: projects, each project's listing and pins, and images (memory, then the disk cache,
 /// then the Mac). Made per sheet; dropped when it closes.
+///
+/// Everything it holds belongs to one session of the app (`CompanionAppState.canvasSession`: this pairing, connected
+/// or not, demo or not). When that changes — the phone was removed, refused, paired again, or the demo began or ended —
+/// `invalidate()` drops every listing, pin and image, and no read begun before (a `CanvasResultGate` ticket, and the
+/// disk cache's own ticket) can bring any of it back: its result is dropped, never shown, never saved.
 @MainActor
 @Observable
 final class CanvasStore {
@@ -77,57 +82,96 @@ final class CanvasStore {
     private(set) var listings: [String: Loadable<CanvasListing>] = [:]
     private(set) var pins: [String: Loadable<CanvasPins>] = [:]
     @ObservationIgnored private let gate = CanvasImageGate()
+    @ObservationIgnored private let results = CanvasResultGate()
     @ObservationIgnored private let memory = NSCache<NSString, UIImage>()
-    @ObservationIgnored private let disk = CanvasImageCache.standard()
+    @ObservationIgnored private let disk = CanvasImageCache.shared
+    @ObservationIgnored private var session: String
+    @ObservationIgnored private var demoData: [String: Data] = [:]
 
     init(appState: CompanionAppState) {
         self.appState = appState
+        session = appState.canvasSession
         memory.totalCostLimit = 48 * 1024 * 1024
     }
 
-    func listing(_ project: String) -> Loadable<CanvasListing> { listings[project] ?? Loadable() }
-    func pinList(_ project: String) -> Loadable<CanvasPins> { pins[project] ?? Loadable() }
+    /// The session these reads belong to is still the app's.
+    var isCurrent: Bool { session == appState.canvasSession }
+
+    /// Drops everything read so far; reads still under way land nowhere.
+    func invalidate() {
+        results.invalidate()
+        session = appState.canvasSession
+        projects = Loadable()
+        listings = [:]
+        pins = [:]
+        memory.removeAllObjects()
+        demoData = [:]
+    }
+
+    /// A ticket for one read, or nil when the session already changed (the read isn't started).
+    private func begin() -> UInt64? {
+        if !isCurrent { invalidate() }
+        return results.begin()
+    }
+
+    /// The read's result may land: nothing invalidated the store and the session is still the one it began in.
+    private func lands(_ ticket: UInt64) -> Bool {
+        guard isCurrent else { invalidate(); return false }
+        return results.isCurrent(ticket)
+    }
+
+    func listing(_ project: String) -> Loadable<CanvasListing> { isCurrent ? listings[project] ?? Loadable() : Loadable() }
+    func pinList(_ project: String) -> Loadable<CanvasPins> { isCurrent ? pins[project] ?? Loadable() : Loadable() }
 
     func pins(project: String, screen: String) -> [CanvasPin] {
-        (pins[project]?.value?.pins ?? []).filter { $0.screen == screen }
+        guard isCurrent else { return [] }
+        return (pins[project]?.value?.pins ?? []).filter { $0.screen == screen }
     }
 
     func loadProjects(quiet: Bool = false) async {
+        guard let ticket = begin() else { return }
         if !quiet || projects.value == nil { projects.phase = .loading }
         do {
             let read = try await appState.canvasFetch { try await $0.projects() }
+            guard lands(ticket) else { return }
             projects = Loadable(value: read.projects, phase: .loaded)
         } catch {
+            guard lands(ticket) else { return }
             projects.phase = Self.failure(error, keeping: projects.value != nil)
         }
     }
 
     func loadProject(_ project: String, quiet: Bool = false) async {
+        guard let ticket = begin() else { return }
         if !quiet || listings[project]?.value == nil { listings[project, default: Loadable()].phase = .loading }
         async let listing = appState.canvasFetch { try await $0.listing(project: project) }
         async let pinRead = appState.canvasFetch { try await $0.pins(project: project, screen: nil) }
         do {
-            listings[project] = Loadable(value: try await listing, phase: .loaded)
+            let value = try await listing
+            if lands(ticket) { listings[project] = Loadable(value: value, phase: .loaded) }
         } catch {
-            listings[project]?.phase = Self.failure(error, keeping: listings[project]?.value != nil)
+            if lands(ticket) { listings[project]?.phase = Self.failure(error, keeping: listings[project]?.value != nil) }
         }
         do {
-            pins[project] = Loadable(value: try await pinRead, phase: .loaded)
+            let value = try await pinRead
+            if lands(ticket) { pins[project] = Loadable(value: value, phase: .loaded) }
         } catch {
-            pins[project, default: Loadable()].phase = Self.failure(error, keeping: pins[project]?.value != nil)
+            if lands(ticket) { pins[project, default: Loadable()].phase = Self.failure(error, keeping: pins[project]?.value != nil) }
         }
     }
 
     private static func failure(_ error: Error, keeping: Bool) -> LoadPhase {
         if error is CancellationError { return keeping ? .loaded : .idle }
         if let rpc = error as? CompanionRPCError, rpc.code == "route_not_allowed" { return .failed("Update Toolroll on your Mac to see the Canvas.") }
+        if let rpc = error as? CompanionRPCError, rpc.code == "busy" { return .failed("Your Mac is busy. Pull to try again.") }
         return .failed(loadFailureMessage(error))
     }
 
     // MARK: Images
 
     func cachedImage(key: String, kind: CanvasImageCache.Kind) -> UIImage? {
-        memory.object(forKey: "\(kind.rawValue):\(key)" as NSString)
+        guard isCurrent else { return nil }
+        return memory.object(forKey: "\(kind.rawValue):\(key)" as NSString)
     }
 
     /// A thumbnail: memory, disk, then the Mac.
@@ -140,19 +184,14 @@ final class CanvasStore {
         try await image(project: project, screen: screen, variant: variant, kind: .full)
     }
 
-    /// The bytes of a capture already read, for the share sheet.
-    func imageData(project: String, variant: CanvasScreenVariant) -> Data? {
-        guard let scope = appState.canvasCacheScope else { return demoData[variant.key] }
-        return disk.load(scope: scope, project: project, key: variant.key, kind: .full)?.data
-    }
-
-    @ObservationIgnored private var demoData: [String: Data] = [:]
-
     private func image(project: String, screen: String, variant: CanvasScreenVariant, kind: CanvasImageCache.Kind) async throws -> UIImage {
+        guard let ticket = begin() else { throw CancellationError() }
+        let diskTicket = disk.ticket()
         let memoryKey = "\(kind.rawValue):\(variant.key)" as NSString
         if let hit = memory.object(forKey: memoryKey) { return hit }
         let scope = appState.canvasCacheScope
         if let scope, let saved = disk.load(scope: scope, project: project, key: variant.key, kind: kind), let image = UIImage(data: saved.data) {
+            guard lands(ticket) else { throw CancellationError() }
             memory.setObject(image, forKey: memoryKey, cost: saved.data.count)
             return image
         }
@@ -169,10 +208,12 @@ final class CanvasStore {
             await gate.leave()
             throw error
         }
+        // A result that comes back after the session changed is dropped: never shown, never cached in memory or on disk.
+        guard lands(ticket) else { throw CancellationError() }
         guard CanvasImageData.isImage(read.data), let image = UIImage(data: read.data) else { throw CanvasImageError.malformed }
         memory.setObject(image, forKey: memoryKey, cost: read.data.count)
         if let scope {
-            disk.save(CanvasImageData(key: variant.key, data: read.data), scope: scope, project: project, kind: kind)
+            disk.save(CanvasImageData(key: variant.key, data: read.data), scope: scope, project: project, kind: kind, ticket: diskTicket)
         } else if kind == .full {
             demoData[variant.key] = read.data
         }

@@ -123,17 +123,47 @@ func imageCache() throws {
     defer { try? FileManager.default.removeItem(at: dir) }
     let cache = CanvasImageCache(directory: dir, limitBytes: 40_000)
     let first = CanvasImageData(key: "k1", data: fakePNG(9_000))
-    cache.save(first, scope: "pair", project: "p1", kind: .full)
+    #expect(cache.save(first, scope: "pair", project: "p1", kind: .full, ticket: cache.ticket()))
     #expect(cache.load(scope: "pair", project: "p1", key: "k1", kind: .full) == first)
     #expect(cache.load(scope: "pair", project: "p1", key: "k1", kind: .thumb) == nil)
     #expect(cache.load(scope: "other", project: "p1", key: "k1", kind: .full) == nil)
-    cache.save(CanvasImageData(key: "k2", data: Data("plain".utf8)), scope: "pair", project: "p1", kind: .full)
+    #expect(!cache.save(CanvasImageData(key: "k2", data: Data("plain".utf8)), scope: "pair", project: "p1", kind: .full, ticket: cache.ticket()))
     #expect(cache.load(scope: "pair", project: "p1", key: "k2", kind: .full) == nil)
     let old = cache.url(scope: "pair", project: "p1", key: "k1", kind: .full)
     try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -3600)], ofItemAtPath: old.path)
-    for n in 3...7 { cache.save(CanvasImageData(key: "k\(n)", data: fakePNG(9_000)), scope: "pair", project: "p1", kind: .full) }
+    for n in 3...7 { cache.save(CanvasImageData(key: "k\(n)", data: fakePNG(9_000)), scope: "pair", project: "p1", kind: .full, ticket: cache.ticket()) }
     #expect(!FileManager.default.fileExists(atPath: old.path))
     #expect(cache.load(scope: "pair", project: "p1", key: "k7", kind: .full) != nil)
     cache.deleteAll()
     #expect(cache.load(scope: "pair", project: "p1", key: "k7", kind: .full) == nil)
+}
+
+@Test("a read that began before the pairing was removed can't write its image back into the deleted cache")
+func lateSaveAfterDelete() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("canvas-cache-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let cache = CanvasImageCache(directory: dir)
+    let started = cache.ticket()
+    cache.deleteAll()
+    let late = CanvasImageData(key: "k1", data: fakePNG(2_000))
+    #expect(!cache.save(late, scope: "pair", project: "p1", kind: .thumb, ticket: started))
+    #expect(cache.load(scope: "pair", project: "p1", key: "k1", kind: .thumb) == nil)
+    #expect(!FileManager.default.fileExists(atPath: dir.path))
+    // A read begun after the deletion saves as usual.
+    #expect(cache.save(late, scope: "pair", project: "p1", kind: .thumb, ticket: cache.ticket()))
+    #expect(cache.load(scope: "pair", project: "p1", key: "k1", kind: .thumb) == late)
+}
+
+@Test("the result gate: a result begun before an invalidation never lands; one begun after does")
+func resultGate() {
+    let gate = CanvasResultGate()
+    let before = gate.begin()
+    #expect(gate.isCurrent(before))
+    gate.invalidate()
+    #expect(!gate.isCurrent(before))
+    let after = gate.begin()
+    #expect(gate.isCurrent(after))
+    gate.invalidate()
+    gate.invalidate()
+    #expect(!gate.isCurrent(after))
 }
