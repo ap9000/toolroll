@@ -100,6 +100,7 @@ struct WorkInboxView: View {
                     DiffFileView(appState: appState, route: diff)
                 }
             }
+            .systemInboxRoutes(filter: $filter, path: $path)
             .task(id: "\(filter.rawValue)#\(appState.refreshTick)#\(appState.isDemoMode)") {
                 await appState.loadInbox(filter.view)
                 if filter != .running {

@@ -77,6 +77,14 @@ func glanceTitlesOn() throws {
     #expect(glance.openableTasks.map(\.taskId) == ["t-1", "t-2", "t-3", "t-r", "t-d"])
 }
 
+@Test("Turning titles off scrubs a stored glance: no titles or projects remain")
+func glanceHidingTitles() throws {
+    let snap = snapshot(needs: [try row("t-1", "Rotate keys", rank: 0, label: "Plan ready")],
+                        running: [try row("t-2", "Speed up CI", rank: 1, label: "Building")], done: [try row("t-3", "Fix login", rank: 3, label: "Landed")])
+    let hidden = CompanionGlance(snapshot: snap, showTitles: true).hidingTitles()
+    #expect(hidden == CompanionGlance(snapshot: snap, showTitles: false))
+}
+
 @Test("A waiting ask names its task from the console href; unsafe ids never travel")
 func glanceTaskIds() throws {
     #expect(CompanionTaskId.fromHref("/t/abc_12-x#plan") == "abc_12-x")

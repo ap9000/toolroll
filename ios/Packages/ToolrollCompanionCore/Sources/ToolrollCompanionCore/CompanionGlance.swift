@@ -74,6 +74,22 @@ public struct CompanionGlance: Codable, Equatable, Sendable {
         needs.first { $0.taskId != nil } ?? running.first { $0.taskId != nil }
     }
 
+    /// The same glance with every title and project name removed ("Show task titles" turned off).
+    public func hidingTitles() -> CompanionGlance {
+        func strip(_ item: Item) -> Item {
+            var item = item
+            item.title = nil
+            item.project = nil
+            return item
+        }
+        var out = self
+        out.showsTitles = false
+        out.needs = needs.map(strip)
+        out.running = running.map(strip)
+        out.lastResult = lastResult.map(strip)
+        return out
+    }
+
     /// Every row that opens a task, once each (for the Shortcuts task picker).
     public var openableTasks: [Item] {
         var seen = Set<String>()
