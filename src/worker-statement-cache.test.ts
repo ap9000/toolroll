@@ -1,8 +1,11 @@
-/** The read worker's statement cache (statement-cache.ts): plain reads compile once; nothing else is kept, and no
+/** The read worker's statement cache (worker-statement-cache.ts): plain reads compile once; nothing else is kept, and no
  * caller's statement settings reach another caller. */
 import { expect, test } from "vitest";
 import { DatabaseSync } from "node:sqlite";
-import { STATEMENT_CACHE_MAX, cacheStatements, cacheableRead } from "./statement-cache.js";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { STATEMENT_CACHE_MAX, cacheStatements, cacheableRead } from "./worker-statement-cache.js";
 import type { Database } from "./store.js";
 
 function counted(): { db: Database; prepared: string[] } {
@@ -57,4 +60,22 @@ test("bounded: past the limit the oldest is compiled again", () => {
   expect(prepared.filter(sql => sql === `SELECT ${STATEMENT_CACHE_MAX} AS n`)).toHaveLength(1);
   db.prepare("SELECT 0 AS n").get();
   expect(prepared.filter(sql => sql === "SELECT 0 AS n")).toHaveLength(2);
+});
+
+test("a schema change by another connection is read at once: a kept SELECT * names the new column (Codex round 1, finding 3)", () => {
+  const dir = mkdtempSync(join(tmpdir(), "so-worker-statements-"));
+  try {
+    const file = join(dir, "orders.db");
+    const writer = new DatabaseSync(file);
+    writer.exec("PRAGMA journal_mode=WAL; CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT); INSERT INTO t (v) VALUES ('a')");
+    const reader = cacheStatements(new DatabaseSync(file, { readOnly: true }) as unknown as Database);
+    const held = reader.prepare("SELECT * FROM t");
+    expect(Object.keys(held.all()[0]!)).toEqual(["id", "v"]);
+    expect(Object.keys(reader.prepare("SELECT * FROM t").all()[0]!)).toEqual(["id", "v"]);
+    writer.exec("ALTER TABLE t ADD COLUMN w TEXT DEFAULT 'x'");
+    // A statement prepared now, and one a caller kept from before, both read the new shape.
+    expect(reader.prepare("SELECT * FROM t").all()[0]).toEqual({ id: 1, v: "a", w: "x" });
+    expect(held.all()[0]).toEqual({ id: 1, v: "a", w: "x" });
+    reader.close(); writer.close();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

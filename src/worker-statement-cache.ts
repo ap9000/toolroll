@@ -8,6 +8,11 @@
  * gets its own freshly compiled statement for good, so no caller's settings reach another's. Bounded by count and by
  * the total length of the texts kept, oldest dropped first. The read functions SQLite calls back (work-index.ts
  * registerValidators) never query, so no cached statement is ever run inside its own run.
+ *
+ * A schema change drops everything kept: before each use of a kept statement the database's schema_version is read (one
+ * PRAGMA), and when another connection (or this one) changed the schema, every kept statement is compiled again — a kept
+ * `SELECT *` would otherwise go on naming the old columns. Statements a caller already holds compile again too.
+ * Worker connections only (read-executor-worker.ts).
  */
 import type { Database, Statement } from './store.js';
 
@@ -25,8 +30,19 @@ export function cacheableRead(sql: string): boolean {
 /** `db` with its plain reads compiled once and kept (see above). Everything else passes through unchanged. */
 export function cacheStatements(db: Database): Database {
   const kept = new Map<string, Statement>();
-  let chars = 0;
+  let chars = 0, schema: unknown = undefined;
+  const version = db.prepare('PRAGMA schema_version');
+  /** Forget every kept statement when the schema moved since they were compiled. */
+  const fresh = (): void => {
+    const now = version.get()?.['schema_version'];
+    if (now === schema) return;
+    // The connection reloads its own copy of the schema only when a statement next reads the database; until then a new
+    // statement would still be compiled against the old one (and node:sqlite keeps the shape it was compiled with).
+    db.prepare('SELECT 1 AS loaded FROM sqlite_master LIMIT 1').get();
+    kept.clear(); chars = 0; schema = now;
+  };
   const compiled = (sql: string): Statement => {
+    fresh();
     const hit = kept.get(sql);
     if (hit !== undefined) { kept.delete(sql); kept.set(sql, hit); return hit; }
     const statement = db.prepare(sql);
@@ -43,9 +59,10 @@ export function cacheStatements(db: Database): Database {
   };
   const prepare = (sql: string): Statement => {
     if (!cacheableRead(sql)) return db.prepare(sql);
-    const shared = compiled(sql);
+    compiled(sql);
     let own: Statement | null = null;
-    const current = () => own ?? shared;
+    // The kept statement as it stands at each use (compiled again after a schema change).
+    const current = () => own ?? compiled(sql);
     const methods = {
       get: (...params: unknown[]) => current().get(...(params as Parameters<Statement['get']>)),
       all: (...params: unknown[]) => current().all(...(params as Parameters<Statement['all']>)),
@@ -65,6 +82,8 @@ export function cacheStatements(db: Database): Database {
   return new Proxy(db, {
     get(target, property) {
       if (property === 'prepare') return prepare;
+      // This connection's own schema change: nothing kept from before it stands.
+      if (property === 'exec') return (sql: string) => { try { return target.exec(sql); } finally { if (!/^\s*(?:SELECT|WITH|BEGIN|COMMIT|END|ROLLBACK|SAVEPOINT|RELEASE)\b/i.test(sql)) { kept.clear(); chars = 0; schema = undefined; } } };
       const value = Reflect.get(target, property, target) as unknown;
       return typeof value === 'function' ? (value as (...args: unknown[]) => unknown).bind(target) : value;
     },
