@@ -1067,7 +1067,7 @@ export async function readCheckRuns(run: Exec, gh: string, repo: string, sha: st
   // Which workflow each check suite is a run of (GitHub's workflow-run API): a newer run of a workflow supersedes its
   // older runs on this commit (release.ts prChecksVerdict).
   const flows = await must(run(gh, ["api", "--hostname", "github.com", "--paginate", `repos/${repo}/actions/runs?head_sha=${sha}&per_page=100`,
-    "--jq", ".workflow_runs[] | {run: .id, suite: .check_suite_id, workflow: .workflow_id, path: .path, head: .head_sha, event: .event, branch: .head_branch, bases: [(.pull_requests // [])[] | .base.ref], prs: [(.pull_requests // [])[] | {number, repo: .base.repo.url}]}"], { cwd: "/", env: ciEnv() }), "gh api actions/runs");
+    "--jq", ".workflow_runs[] | {run: .id, suite: .check_suite_id, workflow: .workflow_id, path: .path, head: .head_sha, event: .event, branch: .head_branch, repo: .repository.full_name, headRepo: .head_repository.full_name, bases: [(.pull_requests // [])[] | .base.ref], prs: [(.pull_requests // [])[] | {number, repo: .base.repo.url}]}"], { cwd: "/", env: ciEnv() }), "gh api actions/runs");
   // A pull request's base can be edited after its runs: a run counts only if no pull request it belongs to ever had its
   // base changed, so a run made against another base can't later read as a run into main. Both GitHub's timeline and its
   // issue events are read (GitHub documents `base_ref_changed` for the events, not the timeline), and an automatic
@@ -1086,6 +1086,30 @@ export async function readCheckRuns(run: Exec, gh: string, repo: string, sha: st
     } catch { changed = true; }
     retargeted.set(pr, changed);
     return changed;
+  };
+  /**
+   * GitHub empties a run's pull_requests once its pull request merged (scripts/release-proof.mjs onlyPullFrom): such a
+   * run is bound only when its branch, in this repository, has had exactly one pull request ever, into main, from this
+   * repository, never retargeted. Several, a fork's, another base, a retarget or a read that fails: not bound.
+   */
+  const onlyPull = new Map<string, boolean>();
+  const onlyPullFrom = async (branch: string): Promise<boolean> => {
+    const known = onlyPull.get(branch);
+    if (known !== undefined) return known;
+    let bound = false;
+    try {
+      if (/^[A-Za-z0-9._/-]+$/.test(branch) && !branch.includes("..")) {
+        const owner = repo.split("/")[0]!;
+        const listed = await run(gh, ["api", "--hostname", "github.com", "--paginate", `repos/${repo}/pulls?state=all&head=${encodeURIComponent(`${owner}:${branch}`)}&per_page=100`,
+          "--jq", ".[] | {number, base: .base.ref, baseRepo: .base.repo.full_name, head: .head.ref, headRepo: .head.repo.full_name}"], { cwd: "/", env: ciEnv() });
+        const pulls = listed.code !== 0 ? null : listed.stdout.split("\n").filter(Boolean).map(line => object(JSON.parse(line)));
+        const only = pulls !== null && pulls.length === 1 ? pulls[0]! : null;
+        bound = only !== null && Number.isSafeInteger(only["number"]) && only["base"] === "main" && only["baseRepo"] === repo && only["head"] === branch && only["headRepo"] === repo
+          && !await everRetargeted(Number(only["number"]));
+      }
+    } catch { bound = false; }
+    onlyPull.set(branch, bound);
+    return bound;
   };
   const workflowOf = new Map<number, number>();
   // Each suite's workflow run (its id: what a rerun names; GitHub keeps a run's re-runs in its one suite).
@@ -1107,7 +1131,10 @@ export async function readCheckRuns(run: Exec, gh: string, repo: string, sha: st
     const prs = (Array.isArray(one["prs"]) ? one["prs"] : []).map(pr => (pr !== null && typeof pr === "object" ? pr as Record<string, unknown> : {}));
     const ours = prs.length > 0 && prs.every(pr => Number.isSafeInteger(pr["number"]) && pr["repo"] === `https://api.github.com/repos/${repo}`);
     const untouched = one["event"] !== "pull_request" || (ours && !(await Promise.all(prs.map(pr => everRetargeted(Number(pr["number"]))))).some(Boolean));
-    if ((options.tag === undefined ? mainTriggered(one) : tagTriggered(one, options.tag)) && untouched) pathOf.set(Number(one["suite"]), String(one["path"]));
+    // A pull request run whose binding GitHub emptied after the merge: bound only by its branch's one pull request.
+    const emptied = options.tag === undefined && one["event"] === "pull_request" && prs.length === 0 && one["repo"] === repo && one["headRepo"] === repo
+      && typeof one["branch"] === "string" && await onlyPullFrom(one["branch"]);
+    if (((options.tag === undefined ? mainTriggered(one) : tagTriggered(one, options.tag)) && untouched) || emptied) pathOf.set(Number(one["suite"]), String(one["path"]));
   }
   const runs = out.split("\n").filter(Boolean).map(line => {
     const one = object(JSON.parse(line));
