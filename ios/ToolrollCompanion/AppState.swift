@@ -918,6 +918,19 @@ final class CompanionAppState {
         }
     }
 
+    /// Remote shared browser calls (`browser.v1`, ADR 0007), on the same session guarantees as `canvasRead`.
+    func browserRead<T: Sendable>(_ call: @escaping @Sendable (any BrowserDataSource) async throws -> T) async throws -> T {
+        guard let ticket = sessions.ticket(), let session = sessions.current(ticket) else { throw OfflineError() }
+        guard await reconnect(quiet: true), isCurrent(ticket, session) else { throw OfflineError() }
+        let live = LiveBrowserSource(client: session.client)
+        do {
+            return try await call(live)
+        } catch CompanionConnectionError.closed {
+            guard isActive, await reconnect(quiet: true), isCurrent(ticket, session) else { throw OfflineError() }
+            return try await call(live)
+        }
+    }
+
     /// What the Lead tab's drafts, sends and uploads belong to: the Mac on screen's pairing (as LeadChatModel keys its
     /// book), "demo" in the demo, or nil.
     var chatScope: String? {

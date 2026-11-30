@@ -24,6 +24,7 @@ import { clearPasskeyLeases, setPhoneApprovalPolicy } from "./passkey-gate.js";
 import { DEFAULT_PHONE_APPROVAL_WINDOW } from "../phone-approvals-schema.js";
 import { pathsAllowed, type CompanionPath } from "./paths.js";
 import type { CompanionCanvasHandlers } from "./canvas.js";
+import type { CompanionBrowserHandlers } from "./browser.js";
 import {
   buildPairingPrologue,
   buildSessionPrologue,
@@ -200,6 +201,16 @@ export const PAIRED_DEVICE_CANVAS_ROUTES = new Set<string>([
  * console wires work handlers; device.hello then lists WORK_FEATURE. Nothing here approves, accepts, lands or ships. */
 export const WORK_FEATURE = "work.v1";
 export const WORK_V2_FEATURE = "work.v2";
+export const BROWSER_FEATURE = "browser.v1";
+export const PAIRED_DEVICE_BROWSER_ROUTES = new Set<string>([
+  "browser.profiles",
+  "browser.open",
+  "browser.frame",
+  "browser.input",
+  "browser.takeover",
+  "browser.credentials",
+  "browser.credential.fill",
+]);
 export const PAIRED_DEVICE_WORK_ROUTES = new Set<string>([
   "task.projects",
   "task.link.read",
@@ -443,6 +454,8 @@ export interface CompanionDaemonOptions {
   chat?: CompanionChatHandlers;
   /** New task and send-back from the phone (companion/work.ts): PAIRED_DEVICE_WORK_ROUTES answer only when given. */
   work?: CompanionWorkHandlers;
+  /** Shared browser control & remote takeover (ADR 0007): PAIRED_DEVICE_BROWSER_ROUTES answer only when given. */
+  browser?: CompanionBrowserHandlers;
   /** The single relay link of a one-relay setup (tests, the reference relay). Links are otherwise passed per call. */
   sendToRelay?: (envelope: Buffer) => void;
   /** A pairing was confirmed and its PENDING row saved: every connected hosted relay must admit the phone before it is
@@ -477,6 +490,7 @@ export class CompanionDaemonEngine {
   readonly actions: CompanionActionHandlers | null;
   private readonly chat: CompanionChatHandlers | null;
   private readonly work: CompanionWorkHandlers | null;
+  private readonly browser: CompanionBrowserHandlers | null;
   private readonly defaultLink: PeerLink | null;
   private readonly onDeviceRegistered: ((deviceId: string, deviceRelayPubB64: string) => Promise<void> | void) | undefined;
   private readonly onDeviceRevoked: ((deviceId: string) => Promise<void> | void) | undefined;
@@ -504,6 +518,7 @@ export class CompanionDaemonEngine {
     this.actions = opts.actions ?? null;
     this.chat = opts.chat ?? null;
     this.work = opts.work ?? null;
+    this.browser = opts.browser ?? null;
     this.defaultLink = opts.sendToRelay === undefined ? null : relayEnvelopeLink("relay", opts.sendToRelay);
     this.onDeviceRegistered = opts.onDeviceRegistered;
     this.onDeviceRevoked = opts.onDeviceRevoked;
@@ -1339,7 +1354,8 @@ export class CompanionDaemonEngine {
     const isChat = this.chat !== null && (PAIRED_DEVICE_CHAT_ROUTES.has(method) || (this.chat.attachments !== undefined && PAIRED_DEVICE_CHAT_ATTACHMENT_ROUTES.has(method)));
     const isCanvas = this.handlers.canvas !== undefined && PAIRED_DEVICE_CANVAS_ROUTES.has(method);
     const isWork = this.work !== null && PAIRED_DEVICE_WORK_ROUTES.has(method);
-    if (!isGate1 && !isGate2 && !isChat && !isCanvas && !isWork) {
+    const isBrowser = this.browser !== null && PAIRED_DEVICE_BROWSER_ROUTES.has(method);
+    if (!isGate1 && !isGate2 && !isChat && !isCanvas && !isWork && !isBrowser) {
       this.sendRpcError(peer, frame.streamId, "route_not_allowed", `Method '${method}' is not on the paired-device allowlist`);
       return;
     }
@@ -1496,6 +1512,10 @@ export class CompanionDaemonEngine {
             result = await this.work.call(principal, method, params);
             break;
           }
+          if (this.browser !== null && PAIRED_DEVICE_BROWSER_ROUTES.has(method)) {
+            result = await this.browser.call(principal, method, params);
+            break;
+          }
           this.sendRpcError(peer, streamId, "route_not_allowed", "Not allowed");
           return;
       }
@@ -1522,6 +1542,7 @@ export class CompanionDaemonEngine {
     if (this.handlers.canvas !== undefined && !features.includes(CANVAS_WRITE_FEATURE)) features.push(CANVAS_WRITE_FEATURE);
     if (this.work !== null && !features.includes(WORK_FEATURE)) features.push(WORK_FEATURE);
     if (this.work !== null && !features.includes(WORK_V2_FEATURE)) features.push(WORK_V2_FEATURE);
+    if (this.browser !== null && !features.includes(BROWSER_FEATURE)) features.push(BROWSER_FEATURE);
     // Always listed (possibly empty) so a phone can tell a current Mac from an older one that sends none.
     return { features };
   }

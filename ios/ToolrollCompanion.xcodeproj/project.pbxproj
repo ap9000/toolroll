@@ -34,6 +34,7 @@
 		AACA00010000000000000001 /* CanvasStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBCA00010000000000000001 /* CanvasStore.swift */; };
 		AACA00020000000000000001 /* CanvasDemo.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBCA00020000000000000001 /* CanvasDemo.swift */; };
 		AACA00030000000000000001 /* CanvasViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBCA00030000000000000001 /* CanvasViews.swift */; };
+		AABR00010000000000000001 /* BrowserViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBBR00010000000000000001 /* BrowserViews.swift */; };
 		AACA00040000000000000001 /* CanvasViewer.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBCA00040000000000000001 /* CanvasViewer.swift */; };
 		AA0000080000000000000001 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = BB0000080000000000000001 /* Assets.xcassets */; };
 		AA00000E0000000000000001 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = BB00000E0000000000000001 /* PrivacyInfo.xcprivacy */; };
@@ -115,6 +116,7 @@
 		BBCA00010000000000000001 /* CanvasStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CanvasStore.swift; sourceTree = "<group>"; };
 		BBCA00020000000000000001 /* CanvasDemo.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CanvasDemo.swift; sourceTree = "<group>"; };
 		BBCA00030000000000000001 /* CanvasViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CanvasViews.swift; sourceTree = "<group>"; };
+		BBBR00010000000000000001 /* BrowserViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserViews.swift; sourceTree = "<group>"; };
 		BBCA00040000000000000001 /* CanvasViewer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CanvasViewer.swift; sourceTree = "<group>"; };
 		BB0000080000000000000001 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		BB00000E0000000000000001 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
@@ -209,6 +211,7 @@
 				BBCA00010000000000000001 /* CanvasStore.swift */,
 				BBCA00020000000000000001 /* CanvasDemo.swift */,
 				BBCA00030000000000000001 /* CanvasViews.swift */,
+				BBBR00010000000000000001 /* BrowserViews.swift */,
 				BBCA00040000000000000001 /* CanvasViewer.swift */,
 				BB0000080000000000000001 /* Assets.xcassets */,
 				BB00000E0000000000000001 /* PrivacyInfo.xcprivacy */,
@@ -422,6 +425,7 @@
 				AACA00010000000000000001 /* CanvasStore.swift in Sources */,
 				AACA00020000000000000001 /* CanvasDemo.swift in Sources */,
 				AACA00030000000000000001 /* CanvasViews.swift in Sources */,
+				AABR00010000000000000001 /* BrowserViews.swift in Sources */,
 				AACA00040000000000000001 /* CanvasViewer.swift in Sources */,
 				AA5Y00010000000000000001 /* ToolrollSystemShared.swift in Sources */,
 				AA5Y00020000000000000001 /* SystemIntents.swift in Sources */,

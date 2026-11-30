@@ -83,6 +83,7 @@ struct IPadRootView: View {
     @State private var showSettings = false
     @State private var showNewTask = false
     @State private var showCanvas = false
+    @State private var showBrowser = false
     @State private var showJump = false
     @State private var showScanner = false
     @State private var confirmRemove = false
@@ -99,7 +100,7 @@ struct IPadRootView: View {
         NavigationSplitView(columnVisibility: $columns) {
             IPadSidebar(
                 appState: appState, chat: chat, selection: $selection, filter: $filter,
-                newTask: { showNewTask = true }, canvas: { showCanvas = true }, settings: { showSettings = true },
+                newTask: { showNewTask = true }, canvas: { showCanvas = true }, browser: { showBrowser = true }, settings: { showSettings = true },
                 jump: { showJump = true }, pairAnother: { showScanner = true }, pairAgain: { showScanner = true },
                 remove: { confirmRemove = true }
             )
@@ -118,6 +119,7 @@ struct IPadRootView: View {
             }
         }
         .sheet(isPresented: $showCanvas) { CanvasHomeView(appState: appState, openProject: nil, openScreen: nil) }
+        .sheet(isPresented: $showBrowser) { BrowserHomeView(appState: appState) }
         .sheet(isPresented: $showJump) {
             JumpView(appState: appState, chat: chat) { target in
                 showJump = false
@@ -279,6 +281,7 @@ private struct IPadSidebar: View {
     @Binding var filter: WorkFilter
     let newTask: () -> Void
     let canvas: () -> Void
+    let browser: () -> Void
     let settings: () -> Void
     let jump: () -> Void
     let pairAnother: () -> Void
@@ -407,6 +410,7 @@ private struct IPadSidebar: View {
     private var tools: some View {
         iconButton("magnifyingglass", label: "Jump to", hint: "⌘K", action: jump)
         if !appState.isTerminal {
+            iconButton("globe", label: "Browser", hint: nil, action: browser)
             iconButton("square.grid.2x2", label: "Canvas", hint: nil, action: canvas)
         }
     }

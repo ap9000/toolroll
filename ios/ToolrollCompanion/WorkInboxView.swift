@@ -42,6 +42,7 @@ struct WorkInboxView: View {
     @State private var filter: WorkFilter = .needsYou
     @State private var showSettings = false
     @State private var showCanvas = false
+    @State private var showBrowser = false
     @State private var showNewTask = false
     /// DEBUG `--screen canvas:<project id>:<name>[:<screen id>[@dark][@pin]]` opens that project's screens (and one of them).
     @State private var canvasDebugProject: CanvasProject?
@@ -138,6 +139,9 @@ struct WorkInboxView: View {
             }
             .sheet(isPresented: $showCanvas) {
                 CanvasHomeView(appState: appState, openProject: canvasDebugProject, openScreen: canvasDebugScreen)
+            }
+            .sheet(isPresented: $showBrowser) {
+                BrowserHomeView(appState: appState)
             }
             .sheet(isPresented: $showScanner) {
                 PairingScannerSheet(deviceName: $appState.deviceName) { payload in
@@ -244,6 +248,15 @@ struct WorkInboxView: View {
                 .accessibilityLabel("New task")
             }
             if !appState.isTerminal {
+                Button {
+                    showBrowser = true
+                } label: {
+                    Image(systemName: "globe")
+                }
+                .buttonStyle(RoundIconButtonStyle())
+                .accessibilityLabel("Browser")
+                .accessibilityHint("Open or take over shared browser sessions on your Mac")
+
                 Button {
                     showCanvas = true
                 } label: {
