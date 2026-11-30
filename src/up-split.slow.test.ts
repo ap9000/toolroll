@@ -19,7 +19,7 @@ import { readInstance } from "./console-instance.js";
 import { shortTempDir } from "../test/short-temp.js";
 import { freePort, freePorts } from "../test/free-port.js";
 import { addRepos, updateRepos } from "./repos.js";
-import { installUpdateGate, removeUpdateGate } from "./desktop-update-gate.js";
+import { installUpdateGate, removeUpdateGate } from "./update-gate.js";
 
 /** This test's own port, chosen at run time (test/free-port.ts). */
 let PORT: number;

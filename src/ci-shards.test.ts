@@ -157,7 +157,7 @@ describe("ci-speed item 3: the macOS lane", () => {
     const native = all.filter(file => new RegExp(NATIVE_PROBES.darwin.source).test(readFileSync(join(REPO, file), "utf8")));
     expect(native.length).toBeGreaterThan(5);
     expect(native.filter(file => !lane.includes(file))).toEqual([]);
-    for (const file of ["src/agent-fence.slow.test.ts", "src/sandbox-launch.test.ts", "src/daemon.test.ts", "src/desktop-update.slow.test.ts", "src/link.test.ts", "src/install-method.test.ts",
+    for (const file of ["src/agent-fence.slow.test.ts", "src/sandbox-launch.test.ts", "src/daemon.test.ts", "src/toolroll-update.recovery.slow.test.ts", "src/link.test.ts", "src/install-method.test.ts",
       "src/up.slow.test.ts", "src/worktree.slow.test.ts", "src/teardown-git.test.ts", "src/toolroll-update.slow.test.ts", "test/attacks/fence-apple-events.test.ts", "test/attacks/fence-keychain.test.ts",
       "test/attacks/checkout-git-view-binding.test.ts", "test/attacks/release-carry.test.ts"]) expect(lane, file).toContain(file);
     // Every listed path and smoke file still names something here: a renamed file can't leave a dead entry behind.

@@ -11,7 +11,7 @@
  * By default `toolroll` is this checkout's dist/bin.js, handed the workbench as --tui-binary. With --toolroll (an
  * installed package's own dist/bin.js, scripts/tui-bundle-smoke.mjs) bare `toolroll` gets no --tui-binary, and
  * --expect says what must open: `bundled`, the binary that package ships (dist/tui/<platform>-<arch>/toolroll-tui, seen
- * running by its real path), or `classic`, the Ink screen with the launcher's one-line notice (its binary deleted).
+ * running by its real path), or `classic`, the unavailable notice and browser fallback (its binary deleted).
  * Only the model is scripted (scripts/fixtures/scripted-provider.mjs). A throwaway HOME under --out, the database in a
  * short folder of this checkout (a socket path must fit), a port of its own (--port, else one the system hands out;
  * never 4180), stand-ins for every agent CLI,
@@ -91,7 +91,7 @@ export function preflightOf(env, { bin, realHome, where = whereIn }) {
 }
 
 /** The launcher's line when the package's own binary is gone (tui-launch.ts, easy-start.ts openTui). */
-export const CLASSIC_NOTICE = /Opening the classic screen: the terminal workbench isn't installed on this computer\./;
+export const CLASSIC_NOTICE = /Terminal workbench unavailable: the terminal workbench isn't installed on this computer\./;
 
 /** Every outcome the run needs; any false one fails the run (exit 1). `expect`: flag (--tui-binary), bundled or classic. */
 export function requiredOf(report, { modelFree, browser, raw, failure, expect = "flag" }) {
@@ -276,21 +276,17 @@ async function main() {
   let failure = null;
   try {
     if (expect === "classic") {
-      // The package's binary is gone: the launcher says why in one line, and the classic (Ink) screen opens instead.
-      await waitFor(/Nothing needs you|n new task · w browser/, "the classic screen", 120_000);
+      // The package's binary is gone: the launcher prints its unavailable notice and falls back to the browser.
+      await waitFor(CLASSIC_NOTICE, "the unavailable workbench notice", 120_000);
       report.classic_screen = true;
-      // Never the workbench's own frame (its tabs, its footer); both screens draw with synchronized output, so that's no tell.
+      // Never the workbench's own frame (its tabs, its footer).
       report.workbench = /Live {2,}Steps {2,}Diff|: {2}all actions/.test(raw.replace(/\u001b\[[0-9;?]*[A-Za-z]/g, ""));
-      step("the classic screen", { notice: CLASSIC_NOTICE.test(raw.replace(/\u001b\[[0-9;?]*[A-Za-z]/g, "")) });
-      term.write("q");
-      await waitFor(/s stop · b background/, "the quit question", 10_000);
-      step("q: quit");
-      term.write("s");
+      step("unavailable fallback", { notice: CLASSIC_NOTICE.test(raw.replace(/\u001b\[[0-9;?]*[A-Za-z]/g, "")) });
       const until = Date.now() + 60_000;
       while (alive() && Date.now() < until) await sleep(200);
       pump();
       report.exit = alive() ? "still running" : "ended";
-      step("after quitting");
+      step("after fallback exit");
       return;
     }
     // 1. Bare `toolroll`: the console starts, the workbench opens signed in.

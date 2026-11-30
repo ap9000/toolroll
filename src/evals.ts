@@ -32,7 +32,7 @@ import { sameMachineHost } from "./machine-identity.js";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 import { readVerifiedCommit, verifiedBlobs } from "./commit-extract.js";
-import { updateAdmissionPaused } from "./desktop-update-gate.js";
+import { updateAdmissionPaused } from "./update-gate.js";
 import { EVAL_GATE_ENV, evalGateOverLimit, evalGateSlots, limiter, openEvalGate, readNoFollow } from "./eval-gate.js";
 import { runOracle, type OracleVerdict } from "./eval-oracle.js";
 import { personProof } from "./person-proof.js";

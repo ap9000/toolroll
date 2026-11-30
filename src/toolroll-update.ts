@@ -1,6 +1,6 @@
 /**
  * `toolroll update`: a verified, drained, undoable update of an npm-installed
- * Toolroll. It reuses the desktop update engine's pieces (desktop-update.ts):
+ * Toolroll. It reuses the update engine's primitives (update-primitives.ts, update-gate.ts):
  * the SQLite admission gate that lets running work finish, the verified
  * private backup (the coding catalog's inside the same reservation), the
  * durable journal written before every irreversible step, the OS lock that
@@ -32,8 +32,8 @@ import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { DatabaseSync } from "node:sqlite";
 import { createRequire } from "node:module";
-import { clearWords, durableJson, LINGERING_LIMIT_MS, lingeringRun, lingeringWords, settleLeftoverRecords, sqliteLock, lockHeld, desktopUpdateWaitingOf, stoppedWaitingWords, updateWaitingWords, verifiedDatabaseBackup, type UpdateWaiting } from "./desktop-update.js";
-import { activeUpdateWork, freezeUpdateGate, installUpdateGate, removeUpdateGate, updateAdmissionPaused, updateGateOwned } from "./desktop-update-gate.js";
+import { clearWords, durableJson, LINGERING_LIMIT_MS, lingeringRun, lingeringWords, settleLeftoverRecords, sqliteLock, lockHeld, stoppedWaitingWords, updateWaitingWords, verifiedDatabaseBackup, type UpdateWaiting } from "./update-primitives.js";
+import { activeUpdateWork, freezeUpdateGate, installUpdateGate, removeUpdateGate, updateAdmissionPaused, updateGateOwned } from "./update-gate.js";
 import { processMayBeAlive } from "./process-liveness.js";
 import { removeTerminalUpdateGate } from "./terminal-catalog.js";
 import { assertCodingUpdateStopped, backupCodingCatalog, codingCatalogExists, releaseStaleCodingOwner, removeCodingUpdateGate } from "./coding-update.js";
@@ -1328,12 +1328,12 @@ export function releaseStalledUpdate(stateDir: string, now: Date): string | null
   } finally { lock.close(); }
 }
 /** What `toolroll status` and the console show: a stalled `toolroll update` released first, then this installation's
- * waiting update, `toolroll update`'s or the desktop app's. */
-export function waitingUpdate(databaseFile: string, inTheWay: (run: number) => boolean, now: Date, desktopStates?: readonly string[]): UpdateWaiting | null {
+ * waiting update. */
+export function waitingUpdate(databaseFile: string, inTheWay: (run: number) => boolean, now: Date, _desktopStates?: readonly string[]): UpdateWaiting | null {
   const stateDir = dirname(databaseFile);
   // A page visit only reads (docs/plans/get-side-effects.md): the console's background pass releases a stalled update.
   if (!inReadOnlyRequest()) { try { releaseStalledUpdate(stateDir, now); } catch { /* an unreadable record is shown as it is */ } }
-  return updateWaitingOf(stateDir, inTheWay) ?? desktopUpdateWaitingOf(databaseFile, inTheWay, desktopStates);
+  return updateWaitingOf(stateDir, inTheWay);
 }
 export function markWhatsNewSeen(stateDir: string): void {
   const j = readRuntimeUpdate(stateDir);

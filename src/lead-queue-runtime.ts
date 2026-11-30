@@ -12,7 +12,7 @@ import { PersonalQueue, type LeadQueueClaim, type LeadQueueContext, type LeadQue
 import type { LeadProgress } from "./lead-progress.js";
 import { verifyApproverStanding } from "./principal.js";
 import { briefly, type ChatConfig, type Store } from "./store.js";
-import { updateAdmissionPaused } from "./desktop-update-gate.js";
+import { updateAdmissionPaused } from "./update-gate.js";
 import { TURN_WALL_CLOCK_MS } from "./converse.js";
 import { withActor } from "./actor.js";
 import { cancelFallenPhoneWork, PHONE_ORIGIN_GONE, phoneOriginStands } from "./companion/chat-origin.js";

@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { openStore, readSchemaVersion, SCHEMA_VERSION, UPDATE_SAFE_MIGRATIONS, updateSafeSchema, V115_DROPPED_TABLES, type Database } from "./store.js";
 import { LEDGER_COLUMNS, LEDGER_SCHEMA, LEDGER_V99_TABLE, installLedgerTriggers } from "./action-ledger.js";
-import { verifiedDatabaseBackup } from "./desktop-update.js";
+import { verifiedDatabaseBackup } from "./update-primitives.js";
 import { changedHistory, historySnapshot } from "./toolroll-update.js";
 import { baselineFile } from "../test/baseline.js";
 

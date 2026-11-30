@@ -21,7 +21,7 @@ import type { CheckRun, DeployStop, GateState, HomebrewState, Installed, MainAda
 import { PROTECTION_MINIMUM_CHECKS, PROTECTION_REPORT_ONLY_CHECKS, REQUIRED_PR_CHECKS_WORKFLOW } from "./release.js";
 import { bumpVersion, changelogHas, changelogWith, firstParentAfter, releaseBranchFor, type MainPull } from "./release-main.js";
 import { recordMainReleaseProof, recordMainReleaseProofFailure } from "./release-main-proof.js";
-import { activeUpdateWork } from "./desktop-update-gate.js";
+import { activeUpdateWork } from "./update-gate.js";
 import { BEFORE_SWAP, deployActionOf, stoppedWhereNothingChanged } from "./deploy-phase.js";
 import { gateOwner } from "./release-gate.js";
 import { findCliLinks, switchCliLinks } from "./release-links.js";
@@ -1397,11 +1397,11 @@ export function githubJson(run: Exec, gh: string): (path: string) => Promise<unk
   };
 }
 
-/** The proof publish.yml runs (scripts/release-proof.mjs, shipped beside dist/ in the package), loaded from this
+/** The proof publish.yml runs (scripts/release-verify.mjs, shipped beside dist/ in the package), loaded from this
  * runtime's own copy: never a checkout's. */
 type ProofModule = { proveRelease(input: { repo: string; sha: string; required: Record<string, string> }, api: (path: string) => Promise<unknown>):
   Promise<{ ok: true; pr: number; head: string; branch: string; tree: string } | { ok: false; why: string }> };
-const proofModule = (): Promise<ProofModule> => import(new URL("../scripts/release-proof.mjs", import.meta.url).href) as Promise<ProofModule>;
+const proofModule = (): Promise<ProofModule> => import(new URL("../scripts/release-verify.mjs", import.meta.url).href) as Promise<ProofModule>;
 
 /** How far back main's first-parent history is read for a release commit (500 commits). */
 export const FIRST_PARENT_PAGES = 5;

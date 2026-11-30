@@ -101,40 +101,6 @@ let workspaceImports = [];
   for (const view of Object.values(LAZY_VIEWS)) if (lazy[view] === undefined) throw new Error(`browser build: the ${view} view is not a chunk of its own`);
 }
 
-// The terminal UI (src/tui) is one self-contained Node bundle: Ink, React and yoga-layout (its wasm ships inlined as
-// base64 in yoga-layout's own ESM build) go in, so the package gains no runtime dependency. The CLI loads it only
-// through a dynamic import on the paths that show it.
-const tui = await build({
-  absWorkingDir: root,
-  entryPoints: ["src/tui/entry.tsx"],
-  outfile: join(root, "dist", "tui.js"),
-  bundle: true,
-  preserveSymlinks: true,
-  format: "esm",
-  platform: "node",
-  target: ["node22"],
-  jsx: "automatic",
-  tsconfig: "tsconfig.tui.json",
-  minify: mode.minify,
-  sourcemap: false,
-  charset: "utf8",
-  legalComments: "eof",
-  metafile: true,
-  define: mode.define,
-  // Bundled CommonJS (signal-exit, stack-utils) requires Node built-ins, which an ESM bundle has no `require` for.
-  banner: { js: 'import { createRequire as __tuiCreateRequire } from "node:module"; const require = __tuiCreateRequire(import.meta.url); /*! Third-party notices: browser/THIRD_PARTY_NOTICES.txt */' },
-  plugins: [{
-    // Ink imports React DevTools only when DEV=true; the bundle ships without it, so that import is an empty module
-    // (on Windows esbuild's resolveDir uses backslashes, so the match takes either separator).
-    name: "ink-no-devtools",
-    setup(builder) {
-      builder.onResolve({ filter: /^\.\/devtools\.js$/ }, args => /node_modules[\\/]ink[\\/]build$/.test(args.resolveDir) ? { path: "ink-devtools", namespace: "ink-no-devtools" } : undefined);
-      builder.onLoad({ filter: /.*/, namespace: "ink-no-devtools" }, () => ({ contents: "export {};", loader: "js" }));
-    },
-  }],
-  logLevel: "info",
-});
-
 // The workspace drawn on the server (src/browser/ssr.tsx): the same React tree as the workspace bundle, as one Node
 // bundle the console imports to put a page's first render in its document (src/workspace-ssr.ts). React and every
 // view go in, so the package gains no runtime dependency; stylesheets are the browser bundle's, so they are left out.
@@ -211,14 +177,14 @@ const ssr = await build({
 // otherwise be absent from the deployed dist. Include only packages actually
 // present in the bundle, in a stable order without machine-specific paths.
 const packageRoots = new Set();
-for (const input of [...Object.keys(result.metafile.inputs), ...Object.keys(terminalBuild.metafile.inputs), ...Object.keys(tui.metafile.inputs), ...Object.keys(ssr.metafile.inputs)]) {
+for (const input of [...Object.keys(result.metafile.inputs), ...Object.keys(terminalBuild.metafile.inputs), ...Object.keys(ssr.metafile.inputs)]) {
   const match = input.match(/^(.*node_modules\/(?:@[^/]+\/)?[^/]+)\//);
   if (match) packageRoots.add(match[1]);
 }
 const notices = [await readFile(join(root, "THIRD_PARTY_NOTICES.md"), "utf8")];
 // This release omits LICENSE from npm; its pinned upstream license is preserved
 // in the root notices above. Keep the exception version-specific.
-const recordedLicenses = new Set(["react-remove-scroll-bar@2.3.8", "yoga-layout@3.2.1"]);
+const recordedLicenses = new Set(["react-remove-scroll-bar@2.3.8"]);
 for (const packageRoot of [...packageRoots].sort()) {
   const directory = resolve(root, packageRoot);
   const pkg = JSON.parse(await readFile(join(directory, "package.json"), "utf8"));

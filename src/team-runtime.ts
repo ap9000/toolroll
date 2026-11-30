@@ -11,7 +11,7 @@ import { verifyApproverStanding } from './principal.js';
 import { credentialKeyOf, isDirectChatProvider, priceForConfig, subscriptionCredentialKey, leadWorstCaseForPrice } from './converse.js';
 import { runLeadTurn, type LeadTurnInput } from './lead.js';
 import { teamChatAuthorization, type TeamChatProviderResolver } from './team-chat-authorization.js';
-import { updateAdmissionPaused } from './desktop-update-gate.js';
+import { updateAdmissionPaused } from './update-gate.js';
 
 export type TeamRuntimeOptions = {
   store: Store; repos: () => readonly string[]; evidenceRoot: string;

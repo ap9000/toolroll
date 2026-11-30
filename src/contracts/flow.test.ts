@@ -142,7 +142,7 @@ describe("steps", () => {
 });
 
 describe("the flow file", () => {
-  it("holds: every exported template and gallery flow parses, docs/flow-file.schema.json is this schema, malformed files are refused by path", () => {
+  it("holds: every exported template and gallery flow parses, flowFileJsonSchema() is a valid JSON Schema for every zone and trigger kind, malformed files are refused by path", () => {
     expect(files.files.length).toBeGreaterThanOrEqual(30);
     const good = JSON.parse(files.files[0]!.json) as Record<string, unknown> & { zones: Record<string, unknown>[] };
     assertContract({
@@ -161,7 +161,13 @@ describe("the flow file", () => {
         { name: "a key the file doesn't have", input: { ...good, cards: [] }, paths: ["payload"] },
       ],
     });
-    expect(JSON.parse(readFileSync(new URL("../../docs/flow-file.schema.json", import.meta.url), "utf8"))).toEqual(flowFileJsonSchema());
+    const schema = flowFileJsonSchema();
+    expect(schema["$schema"]).toBe("https://json-schema.org/draft/2020-12/schema");
+    expect(schema["title"]).toBe("Toolroll flow file");
+    expect(JSON.parse(JSON.stringify(schema))).toEqual(schema);
+    const props = schema["properties"] as Record<string, { items?: { oneOf?: unknown[] } }>;
+    expect(props["zones"]?.items?.oneOf).toHaveLength(FLOW_STAGE_KINDS.length);
+    expect(props["triggers"]?.items?.oneOf).toHaveLength(FLOW_TRIGGER_KINDS.length - 2);
   });
 
 });

@@ -211,7 +211,7 @@ reminder, then anyone can decide), and Blank.
 ## Sharing a flow as a file
 
 A flow travels as one readable JSON file, `*.toolroll-flow.json`
-([schema](../flow-file.schema.json)): its zones in the lead's step words
+(schema via `npx tsx scripts/flow-file-schema.ts --stdout`): its zones in the lead's step words
 (titles, kinds, `next`/`ifFails`, instructions), its triggers' settings and
 the scripts it runs.
 

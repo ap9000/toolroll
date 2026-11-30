@@ -19,7 +19,7 @@ import type { Runner } from "./builder.js";
 import { OK, AGENT_SAID, registerRunner, concludeDone } from "../test/tick-kit.js";
 import { termsArgs } from "../test/approval-terms.js";
 import { freePort } from "../test/free-port.js";
-import { installUpdateGate, removeUpdateGate } from "./desktop-update-gate.js";
+import { installUpdateGate, removeUpdateGate } from "./update-gate.js";
 
 /** A second process that takes SQLite's write lock, applies `sql` inside it (the gap a busy storm leaves), and holds it
  * until its stdin closes: then it commits. Its "locked" line is the fact the test waits on. */

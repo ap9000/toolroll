@@ -9,12 +9,11 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import { probeDesktopProject } from "../../src/desktop-access.js";
 import { learningIdentity } from "../../src/project-learning.js";
 import { asReadOnlyRequest } from "../../src/read-only-request.js";
 import { gitIsAncestor } from "../../src/release-coverage.js";
 import { repositoryContextRead } from "../../src/repository-context.js";
-import { checkoutTop } from "../../src/teardown-git.js";
+import { checkoutGitSync, checkoutTop } from "../../src/teardown-git.js";
 
 const env = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
 const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "core.hooksPath=/dev/null", "-C", cwd, ...args], { env, stdio: "pipe", encoding: "utf8" }).trim();
@@ -114,9 +113,9 @@ describe.skipIf(process.platform === "win32")("an include naming a FIFO", () => 
     execFileSync("mkfifo", [join(project, "hang.fifo")]);
     git(project, "config", "include.path", join(project, "hang.fifo"));
   });
-  test("attack: the desktop probe ends with no access claimed", () => {
+  test("attack: a hardened git common-dir read ends with no access claimed", () => {
     const started = Date.now();
-    expect(probeDesktopProject(project).state).toBe("unavailable");
+    expect(() => checkoutGitSync(project, ["rev-parse", "--path-format=absolute", "--git-common-dir"], { timeoutMs: 4000, binding: { repo: project } })).toThrow(/includes another file/);
     expect(Date.now() - started).toBeLessThan(10_000);
   }, 20_000);
   test("attack: easy-start's folder discovery ends with no checkout", () => {

@@ -16,7 +16,7 @@ import { fetchOpenRouterModels, type OpenRouterModel } from "./openrouter-models
 import { codexModelSchema, codexModelsCacheSchema, npmLatestSchema } from "./contracts/model-catalog.js";
 import { readCappedBody } from "./converse.js";
 import { type ProviderId } from "./provider.js";
-import { activeUpdateWork } from "./desktop-update-gate.js";
+import { activeUpdateWork } from "./update-gate.js";
 
 export const MODELS_SCHEMA = `
 CREATE TABLE IF NOT EXISTS model_seen (

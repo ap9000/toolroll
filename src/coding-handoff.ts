@@ -4,7 +4,7 @@ import { lstatSync, realpathSync } from 'node:fs';
 import type { DatabaseSync } from 'node:sqlite';
 import { sqliteRuntime } from './sqlite-runtime.js';
 import { codingCatalogPath } from './coding-update.js';
-import { updateAdmissionPaused } from './desktop-update-gate.js';
+import { updateAdmissionPaused } from './update-gate.js';
 import { acceptedIdentities, learningIdentity, learningSha } from './project-learning.js';
 import { fileTaskProposal } from './proposal.js';
 import { parseAcceptanceCriteria, proposeGuarded } from './scope.js';

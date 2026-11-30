@@ -19,7 +19,7 @@ export type HealStop = { file: string; words: string; policy: HealPolicy; why: s
 /** The files whose words this inventory covers. */
 export const HEAL_STOP_FILES: readonly string[] = [
   "scripts/deploy-phases.mjs", "scripts/deploy-browser.mjs", "scripts/deploy-stop.mjs", "scripts/deploy-candidate.mjs", "scripts/deploy-check.mjs",
-  "scripts/deploy-recovery.mjs", "scripts/console-probe.mjs", "src/console-instance.ts", "src/desktop-update.ts", "src/desktop-update-recovery.ts",
+  "scripts/deploy-recovery.mjs", "scripts/console-probe.mjs", "src/console-instance.ts", "src/update-primitives.ts",
   "src/up-processes.ts", "src/builder-restart.ts", "src/laptop-background.ts", "src/release-adapters.ts", "src/deploy-rescue.ts", "src/release-gate.ts",
   "src/release-next.ts", "src/release-resume.ts", "src/builder-notice.ts", "src/release-quiet.ts",
 ];
@@ -46,10 +46,6 @@ export const HEAL_STOPS: readonly HealStop[] = [
   { file: "src/console-instance.ts", words: "${restart}", policy: "person",
     why: "typed by ATTACH_REFUSAL_POLICY: only damaged, untrusted, identity and build refusals say it; a busy console is asked again instead" },
   { file: "src/console-instance.ts", words: "const restart = \"stop it and run `toolroll up` again\"", policy: "person", why: "the words the person refusals above share" },
-  { file: "src/desktop-update-recovery.ts", words: "Retry from Update status", policy: "person",
-    why: "macOS refused to register the recovery job: Toolroll can't grant itself that, and nothing was bypassed" },
-  { file: "src/desktop-update-recovery.ts", words: "then retry safely", policy: "person",
-    why: "three automatic repairs failed: the budget ran out on purpose; the app and data are kept" },
   { file: "src/release-adapters.ts", words: "Remove it from the project's Git config, then rerun", policy: "person",
     why: "a security refusal: Toolroll won't run Git under a configuration that could redirect it" },
   { file: "src/release-adapters.ts", words: "let it finish, then rerun", policy: "deferred",

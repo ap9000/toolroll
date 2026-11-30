@@ -16,7 +16,7 @@ import { fakePid } from '../test/fake-pid.js';
 import { deploymentChild } from '../test/deploy-process.js';
 import { openStore } from './store.js';
 import { CodingWorkspace } from './coding-workspace.js';
-import { installUpdateGate, updateGateOwned } from './desktop-update-gate.js';
+import { installUpdateGate, updateGateOwned } from './update-gate.js';
 import { acquireDeploymentLock } from './deploy-lock.js';
 
 /** The effects a failed browser deployment may take, recorded in order. */
@@ -183,8 +183,8 @@ test.each([['SIGTERM', 143], ['SIGINT', 130], ['SIGHUP', 129]] as const)('%s dur
     import { acquireDeploymentLock } from ${module('../dist/deploy-lock.js')};
     import { browserDeployment } from ${module('../scripts/deploy-phases.mjs')};
     import { recoverOnExit } from ${module('../scripts/deploy-recovery.mjs')};
-    import * as gate from ${module('../dist/desktop-update-gate.js')};
-    import * as update from ${module('../dist/desktop-update.js')};
+    import * as gate from ${module('../dist/update-gate.js')};
+    import * as update from ${module('../dist/update-primitives.js')};
     import * as coding from ${module('../dist/coding-update.js')};
     const database = ${JSON.stringify(database)}, journalFile = ${JSON.stringify(journalFile)};
     const deploymentLock = acquireDeploymentLock(journalFile), cancellation = new AbortController();

@@ -6,7 +6,7 @@
  * off` and `stop` record that it should not, before they stop it. Nothing else writes that wish, and only a recorded
  * wish to run is ever acted on.
  */
-import { updateAdmissionPaused } from "./desktop-update-gate.js";
+import { updateAdmissionPaused } from "./update-gate.js";
 import { drainOf } from "./runner.js";
 import { readSchemaVersion, type Store } from "./store.js";
 

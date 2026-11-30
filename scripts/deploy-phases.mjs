@@ -108,7 +108,7 @@ export function codingBackupBeforeSwap(r, database) {
   return existsSync(`${database}.coding.sqlite`) ? undefined : null;
 }
 
-/** What is still running that a deployment must wait for, in words a person can act on (desktop-update-gate.ts
+/** What is still running that a deployment must wait for, in words a person can act on (update-gate.ts
  * activeUpdateWork's counts). */
 export function activeWorkWords(work) {
   const words = {

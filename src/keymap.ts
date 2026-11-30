@@ -33,6 +33,24 @@ export const SHORTCUTS: readonly Shortcut[] = [
 /** The keys typed, as the help list shows them: "g h" reads "g then h". */
 export const keyWords = (keys: string): string => keys.split(" ").join(" then ");
 
+/** The terminal keys as the help list shows them (shared between keymap and plain-words checks). */
+const TUI_SAYS: Readonly<Record<TuiShortcut, string>> = {
+  new: "new task", ink: "approve the plan (shows it in full first)", "send-back": "send the result back",
+  retry: "retry", plan: "ask for a plan", list: "back to the task list", help: "these keys",
+};
+export const HELP_LINES: readonly string[] = [
+  "j / k or ↑ / ↓   move",
+  "Enter            open the task",
+  // Keys that do the same thing here share one line ("g then h, g then t": both are this list).
+  ...[...SHORTCUTS.filter(one => typeof one.tui === "string").reduce((acts, one) => acts.set(one.tui as TuiShortcut, [...acts.get(one.tui as TuiShortcut) ?? [], keyWords(one.keys)]), new Map<TuiShortcut, string[]>())]
+    .flatMap(([tui, keys]) => [`${keys.join(", ").padEnd(15)}  ${TUI_SAYS[tui]}`, ...tui === "ink" ? ["c                accept the result (shows it first)"] : []]),
+  "s                stop the running attempt",
+  "1–9              answer the task's question",
+  "w                open in the browser",
+  "Esc              back",
+  "q                quit",
+];
+
 /**
  * The console's key routing, as an inline script (it runs inside chromeScript's closure, which defines `show` for the
  * jump-to palette, `toggleHelp`, `helpOpen`, `close` and `go`). Generated from SHORTCUTS, so the table is the only

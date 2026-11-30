@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { briefly, watchLeaseRow, CONCURRENT_WRITER_WAIT_MS, isDatabaseBusy, lifecycleOf, MAX_WATCH_LEASE_MS, openStore, type Store } from "./store.js";
-import { installUpdateGate, removeUpdateGate } from "./desktop-update-gate.js";
+import { installUpdateGate, removeUpdateGate } from "./update-gate.js";
 import {
   acquireWatchLeaseAuthed,
   authenticate,

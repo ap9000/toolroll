@@ -4,10 +4,9 @@
  * whose form isn't complete (an empty password) is never sent; nothing happens in text fields, with a modifier, or
  * while the list is open. The real-browser half is scripts/app-e2e.mjs ("Keyboard only: …"). */
 import { beforeAll, beforeEach, describe, expect, test } from "vitest";
-import { SHORTCUTS, keyWords } from "./keymap.js";
+import { HELP_LINES, SHORTCUTS, keyWords } from "./keymap.js";
 import { chromeScript, KBD_HELP } from "./server/chrome.js";
 import { htmlString } from "./html.js";
-import { HELP_LINES } from "./tui/app.js";
 
 describe("one table", () => {
   test("the plan's keys, each with a console act and a terminal act or a named gap", () => {

@@ -35,7 +35,7 @@ import { IDENTITY_FAILED_PROBE, LOGIN_PROBE, PATH_PROBE, type ReadinessObservati
 import { homedir } from "node:os";
 import { readAuthMode, type AuthMode } from "./keys.js";
 import { signInFacts } from "./provider-connection.js";
-import { updateAdmissionPaused } from "./desktop-update-gate.js";
+import { updateAdmissionPaused } from "./update-gate.js";
 
 /** A runner's repo binding, in the same canonical form task filing uses —
  * the claim gate compares these by equality, so both sides must resolve

@@ -390,7 +390,7 @@ describe("where freshness may be honoured", () => {
     // Passwordless: credential acts moved to authenticateCredential / credentialApprover / proveCredential (pinned below).
     // evals: starting an eval campaign spends money, and abandoning a stuck one ends it with its spending unknown, so a
     // person proves each inside its own transaction.
-    expect(hits["authenticateApprover()"]).toEqual({ "src/chat-actions.ts": 1, "src/control-setup.ts": 1, "src/desktop-host.ts": 5, "src/evals.ts": 2, "src/flexible-ship.ts": 1, "src/flows-cli.ts": 1, "src/nightly-check.ts": 1,
+    expect(hits["authenticateApprover()"]).toEqual({ "src/chat-actions.ts": 1, "src/control-setup.ts": 1, "src/evals.ts": 2, "src/flexible-ship.ts": 1, "src/flows-cli.ts": 1, "src/nightly-check.ts": 1,
       // nightly-github: turning GitHub's nightly on, a lane alias and a lane's retirement, each a person proved now.
       "src/nightly-github.ts": 1,
       // config show|clear flexible-sign-in: your own sign-in's status, and its removal, each a person proved now.
@@ -493,9 +493,6 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/chat-actions.ts#executeSharedAction@26": 1,
     "src/control-setup.ts#<module>": 2,
     "src/control-setup.ts#approveSetup@2>store.transact(_)@1": 1,
-    "src/desktop-host.ts#<module>": 2,
-    "src/desktop-host.ts#desktopMain@9": 2,
-    "src/desktop-host.ts#pairDesktopLogin@8": 3,
     "src/evals.ts#<module>": 2,
     "src/evals.ts#abandonEvalCampaign@36>store.transact(_)@1": 1,
     "src/evals.ts#admitEvalCampaign@11>store.transact(_)@1": 1,
@@ -911,10 +908,6 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/task-outcome-cli.ts#<module>": 2,
     "src/task-outcome-cli.ts#runTaskMergeCommand@2": 1,
   },
-  "pairDesktopLogin": {
-    "src/desktop-host.ts#desktopMain@9": 1,
-    "src/desktop-host.ts#pairDesktopLogin@8": 1,
-  },
   "passwordAt": {
     "src/scope.ts#<module>": 1,
     "src/scope.ts#freshnessFor@36": 1,
@@ -1173,7 +1166,7 @@ describe("the tripwire", () => {
   const WATCH = new Set(["fresh", "sso", ...WATCHED_CALLS, ...FACT_NAMES, "freshFacts", "FreshFacts", "ssoNow", "freshScope", "verifyCredential", "credentialHash",
     "scryptSync", "scrypt", "approverHash",
     // Exported wrappers that check a password themselves (each through the prover or the primitives above).
-    "verifyApproverByPassword", "pairDesktopLogin", "mergeAsPerson", "approveSetup"]);
+    "verifyApproverByPassword", "mergeAsPerson", "approveSetup"]);
   /** The watched name a node mentions: an identifier, a string or a one-piece template; any string naming the stored
    * password column counts as `credential_hash`. */
   const mentionOf = (one: Node): string | null => {

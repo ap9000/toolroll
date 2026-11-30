@@ -89,7 +89,7 @@ describe("the self-check and the package listing", () => {
   test("npm pack must list exactly the bundled binaries under dist/tui, each 0755", () => {
     const names = Object.keys(GOOD);
     const files = names.map(name => ({ path: `dist/tui/${name}/toolroll-tui`, mode: 0o755 }));
-    const other = [{ path: "dist/bin.js", mode: 0o755 }, { path: "dist/tui.js", mode: 0o644 }];
+    const other = [{ path: "dist/bin.js", mode: 0o755 }];
     expect(packProblems([...files, ...other], names)).toEqual([]);
     expect(packProblems([...files.slice(1), ...other], names)).toEqual(["the package doesn't hold dist/tui/darwin-arm64/toolroll-tui"]);
     expect(packProblems([{ ...files[0]!, mode: 0o644 }, ...files.slice(1)], names)).toEqual(["the package holds dist/tui/darwin-arm64/toolroll-tui as mode 644, not 755"]);

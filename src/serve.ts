@@ -141,7 +141,7 @@ priceForConfig,
 subscriptionCredentialKey
 } from "./converse.js";
 import { hasForbiddenControls } from "./decision.js";
-import { UPDATE_PAUSED,updateAdmissionPaused } from "./desktop-update-gate.js";
+import { UPDATE_PAUSED,updateAdmissionPaused } from "./update-gate.js";
 import { scanForSecrets } from "./evidence.js";
 import { run as execRun } from "./exec.js";
 import { findFirstTasks,firstRunSteps,signInCommandFor,type FirstRunStep,type FirstTaskSuggestion } from "./first-run.js";

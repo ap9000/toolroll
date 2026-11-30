@@ -20,7 +20,6 @@
 import { spawn } from "node:child_process";
 import { existsSync, realpathSync } from "node:fs";
 import { dirname, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
 import { instanceSocketTooLong, requestLocalLink, type AttachProof } from "./console-instance.js";
 import { backgroundInstalled, backgroundOn, startInstalledService } from "./laptop-background.js";
 import { proveConsoleReadOnly } from "./quick-start.js";
@@ -497,14 +496,9 @@ export function defaultEasyStartSeams(options: {
         else why = null;
         break;
       }
-      if (why !== null) options.write(`Opening the classic screen: ${why}.`);
-      const { createTuiSource } = await import("./tui-source.js");
-      const { runAsLocalOwner } = await import("./local-owner.js");
-      const source = createTuiSource({ databaseFile: file, ...(options.operate === undefined ? {} : { operate: options.operate }) });
-      try {
-        const tui = await loadTui();
-        return await runAsLocalOwner(() => tui.startTui(source, session));
-      } finally { source.close(); }
+      if (why !== null) options.write(`Terminal workbench unavailable: ${why}.`);
+      options.write("Run `toolroll --web` to open Toolroll in your browser.");
+      return "leave";
     },
     backgroundOn: async foreground => {
       const store = openStore(file);
@@ -537,14 +531,6 @@ export function defaultEasyStartSeams(options: {
     },
     admit: options.admit,
   };
-}
-
-/** The terminal UI bundle (dist/tui.js, built from src/tui/entry.tsx), loaded only when the screen opens. */
-async function loadTui(): Promise<{ startTui: (source: import("./tui-contract.js").TuiSource, session: TuiSession) => Promise<TuiExit> }> {
-  const bundled = new URL("./tui.js", import.meta.url);
-  if (existsSync(bundled)) return await import(bundled.href) as never;
-  // From source (`npm run dev`): the entry itself.
-  return await import(pathToFileURL(new URL("./tui/entry.tsx", import.meta.url).pathname).href) as never;
 }
 
 /** Local mode as saved, read only: "absent" with no database yet; "candidate" for one with no account of any kind and no

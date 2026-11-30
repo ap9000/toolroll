@@ -499,7 +499,7 @@ describe("release check speed without weakening checks", () => {
       expect(needsUpgrade([path]), path).toBe(true);
     expect(needsUpgrade(["package.json", "src/browser/app.tsx"], false, ["package.json"])).toBe(false);
     expect(needsUpgrade(["package.json"])).toBe(true);
-    for (const path of ["src/chat-migration.ts", "src/contracts/chat-tables.ts", "src/storage.ts", "src/spend.ts", "src/retention.ts", "src/action-ledger.ts", "src/coding-workspace.ts", "src/ledger-chain.ts", "src/policy.ts", "src/toolroll-update.ts", "src/desktop-update.ts", "src/new-module.ts", "scripts/suite-lifecycle.mjs", "scripts/upgrade-path.mjs"])
+    for (const path of ["src/chat-migration.ts", "src/contracts/chat-tables.ts", "src/storage.ts", "src/spend.ts", "src/retention.ts", "src/action-ledger.ts", "src/coding-workspace.ts", "src/ledger-chain.ts", "src/policy.ts", "src/toolroll-update.ts", "src/update-primitives.ts", "src/new-module.ts", "scripts/suite-lifecycle.mjs", "scripts/upgrade-path.mjs"])
       expect(needsUpgrade([path]), path).toBe(true);
     expect(needsUpgrade(["docs/TESTING.md", "src/browser/app.tsx", "src/server/console.css", "src/store.test.ts", "test/fixture.ts", "scripts/app-e2e.mjs"])).toBe(false);
     expect(needsUpgrade([])).toBe(false);
@@ -605,7 +605,7 @@ describe("release check speed without weakening checks", () => {
 
   test("CI reuse keeps native macOS tests including sandbox and browser coverage", () => {
     const files = macUnitFiles(resolve(import.meta.dirname));
-    for (const file of ["agent-fence.slow.test.ts", "boot-identity.test.ts", "scout-browser.test.ts", "desktop-update.recovery.slow.test.ts"])
+    for (const file of ["agent-fence.slow.test.ts", "boot-identity.test.ts", "scout-browser.test.ts"])
       expect(files).toContain(resolve(import.meta.dirname, file));
   });
 

@@ -40,8 +40,7 @@
  *     is unavailable rather than "ready to review".
  *
  * Build first (`npm run build`), then `node scripts/ui-polish-fixture.mjs`
- * prints one JSON line with the URL and login. `scripts/ui-polish-proof.mjs`
- * imports `startFixture` directly. */
+ * prints one JSON line with the URL and login. */
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';

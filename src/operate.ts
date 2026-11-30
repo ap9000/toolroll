@@ -393,7 +393,7 @@ import { WakePoker, wakeHubFor } from "./wake-hub.js";
 import { livePin, modelWatchPass } from "./model-catalog.js";
 import { runModelsCommand } from "./models-cli.js";
 import { ALL_PROJECTS, chatApprovalSettings, chatApprovalWords, setChatApproval } from "./chat-approval.js";
-import { updateAdmissionPaused, UPDATE_PAUSED } from "./desktop-update-gate.js";
+import { updateAdmissionPaused, UPDATE_PAUSED } from "./update-gate.js";
 import { abortablePause } from "./chat-follow.js";
 import { endAfterExitProof, watchdogVerdict } from "./shutdown-proof.js";
 import { loopEndRecovery, relaunchAdmission, relaunchDelayMs, LOOP_STABLE_MS, RELAUNCH_WAIT_WORDS } from "./loop-recovery.js";

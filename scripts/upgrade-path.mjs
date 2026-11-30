@@ -306,7 +306,7 @@ async function baseline({ candidateDist, file }) {
 /** Record an update to the candidate as `toolroll update` would, with the packed candidate staged as its runtime. */
 async function stage({ candidateDist, stateDir, databaseFile, from, version, tarball }) {
   const update = await load(candidateDist, "toolroll-update.js");
-  const { durableJson } = await load(candidateDist, "desktop-update.js");
+  const { durableJson } = await load(candidateDist, "update-primitives.js");
   // A candidate not yet bumped past the newest release still replaces that release's bytes: the same version is allowed.
   const j = update.prepareRuntimeUpdate({ stateDir, databaseFile, current: from, actor: "upgrade-path", version, when: "when-idle", at: null, allowDowngrade: from.version === version }, NOW());
   if ("refused" in j) throw Error(j.refused);

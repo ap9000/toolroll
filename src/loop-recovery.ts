@@ -9,7 +9,7 @@
  * finish (its lanes may still run), and a project being removed (operate.ts keeps its own path for that).
  */
 import { builderWish } from "./builder-restart.js";
-import { updateAdmissionPaused } from "./desktop-update-gate.js";
+import { updateAdmissionPaused } from "./update-gate.js";
 import { drainOf } from "./runner.js";
 import type { Store } from "./store.js";
 

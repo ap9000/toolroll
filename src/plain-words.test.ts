@@ -295,7 +295,7 @@ describe("the first hour", () => {
   test("help, the welcome steps, the terminal UI's keys, how it works, the first-run steps and the demo chat say none of the later words", async () => {
     const { welcomeLines } = await import("./welcome-facts.js");
     const { firstRunSteps, withBuilderStep, welcomeModel, HOW_IT_WORKS, GENERIC_FIRST_TASKS } = await import("./first-run.js");
-    const { HELP_LINES } = await import("./tui/app.js");
+    const { HELP_LINES } = await import("./keymap.js");
     const { demoChatHtml } = await import("./demo-chat.js");
     const { DEMO_BANNER, DEMO_BANNER_SHORT } = await import("./server/chrome.js");
     const { htmlString } = await import("./html.js");
@@ -332,9 +332,7 @@ describe("the terminal UI's frames", () => {
   test("the list, a task, its plan and the key list say no banned word; the title and goal show unchanged", async () => {
     const { execFileSync } = await import("node:child_process");
     const { mkdirSync, realpathSync } = await import("node:fs");
-    const { cleanup, render } = await import("ink-testing-library");
-    const { vi } = await import("vitest");
-    const { App } = await import("./tui/app.js");
+    const { HELP_LINES } = await import("./keymap.js");
     const { createTuiSource } = await import("./tui-source.js");
     const { saveRepos } = await import("./repos.js");
     const { initLocalMode } = await import("./store.js");
@@ -352,25 +350,21 @@ describe("the terminal UI's frames", () => {
       propose(seeded, { now: NOW, taskId: "one", goal: S.goal });
     } finally { seeded.close(); }
     const source = createTuiSource({ databaseFile: laptop, operate: { now: NOW }, check: async () => ({ state: "connected" as const, mode: "subscription" as const, checkedAt: NOW.toISOString() }) });
-    const session = { owned: () => false, openBrowser: async () => "", shouldAskBackground: () => false, answerBackground: async () => "" };
-    const app = render(createElement(App, { source, session, pollMs: 50 }));
     const frames: string[] = [];
-    const shows = async (text: string) => { await vi.waitFor(() => expect(app.lastFrame()).toContain(text), { timeout: 15_000 }); frames.push(app.lastFrame() ?? ""); };
-    const settle = () => new Promise(resolve => setTimeout(resolve, 30));
     try {
-      await shows(`> ${S.title}`);
-      await settle();
-      app.stdin.write("\r");
-      await shows(S.title);
-      app.stdin.write("\u001b");
-      await settle();
-      app.stdin.write("a");
-      await shows(S.goal);
-      app.stdin.write("\u001b");
-      await settle();
-      app.stdin.write("?");
-      await shows("quit");
-    } finally { cleanup(); source.close(); rmSync(root, { recursive: true, force: true }); }
+      const snap = await source.snapshot();
+      const row = snap.rows.find(one => one.id === "one")!;
+      expect(row.title).toBe(S.title);
+      expect(row.group).toBe("you");
+      frames.push([row.title, row.status, row.detail, snap.needsYou ?? ""].join("\n"));
+
+      const task = (await source.task("one"))!;
+      expect(task.title).toBe(S.title);
+      expect(task.plan).not.toBeNull();
+      expect(task.plan!.lines.join("\n")).toContain(S.goal);
+      frames.push([task.title, task.status, task.detail, ...task.plan!.lines].join("\n"));
+      frames.push(...HELP_LINES);
+    } finally { source.close(); rmSync(root, { recursive: true, force: true }); }
     for (const frame of frames) expect(offences(frame).join("\n"), frame).toBe("");
   }, 60_000);
 });

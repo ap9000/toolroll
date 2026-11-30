@@ -102,7 +102,7 @@ test("Check now posts: models, the newest release, storage, the GitHub list and 
 
 test("the follow pass settles a turn past its deadline even while an update drains (the update waits on it)", async () => {
   world = await openQuietWorld(what => seen.push(what));
-  const { installUpdateGate, removeUpdateGate } = await import("../desktop-update-gate.js");
+  const { installUpdateGate, removeUpdateGate } = await import("../update-gate.js");
   const { runLeadFollowPass } = await import("../lead-follow.js");
   installUpdateGate(world.store.raw(), "00000000-0000-4000-8000-000000000001");
   try {
@@ -112,7 +112,7 @@ test("the follow pass settles a turn past its deadline even while an update drai
 });
 
 test("the update status reads its lock without making or changing the file", async () => {
-  const { lockHeld, sqliteLock } = await import("../desktop-update.js");
+  const { lockHeld, sqliteLock } = await import("../update-primitives.js");
   const { mkdtempSync, existsSync, writeFileSync, symlinkSync, statSync, rmSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
   const { join } = await import("node:path");

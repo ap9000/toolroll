@@ -5,7 +5,7 @@ import * as projectSkills from "./project-skills.js";
  * a planner interrogates and drafts, the operator approves the proposed
  * scope, and only then does a builder spend — with the plan in its brief.
  *
- * Only the agent is a stub. The workspace-proof ordering (Codex planning
+ * Only the agent is a stub. The workspace ordering (Codex planning
  * review, finding 1) is exercised adversarially: a planner that touches the
  * tree gets nothing ingested, question included.
  */

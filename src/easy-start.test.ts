@@ -266,6 +266,27 @@ describe("bare toolroll at a terminal", () => {
       "Run `toolroll` to use it in this terminal. To use a browser, run `toolroll password set` and sign in with that password.",
     ]);
   });
+
+  test("unavailable terminal workbench fallback while owning `up`: prints `--web` guidance and stops `up` cleanly without opening a browser session", async () => {
+    const { seams, calls, lines, children } = scripted({ proofs: [NONE, NONE, LIVE], local: ["absent", "on"] });
+    const real = defaultEasyStartSeams({
+      databaseFile: seams.databaseFile,
+      write: line => lines.push(line),
+      build: "x",
+      cwd: seams.cwd,
+      admit: async () => 0,
+      screenReader: true,
+    });
+    expect(await runEasyStart("start", bare, { ...seams, openTui: real.openTui })).toBe(0);
+    expect(children[0]!.stopped).toBe(1);
+    expect(calls).toEqual(["spawn --laptop --no-open"]);
+    expect(calls).not.toContain("signed-in browser");
+    expect(calls.some(call => call.startsWith("browser "))).toBe(false);
+    expect(lines).toContain("Terminal workbench unavailable: it works with screen readers.");
+    expect(lines).toContain("Run `toolroll --web` to open Toolroll in your browser.");
+    expect(lines).toContain("Toolroll stopped.");
+    expect(lines.at(-1)).toBe("Reopen with: toolroll");
+  });
 });
 
 describe("the terminal UI's w (eight k1)", () => {

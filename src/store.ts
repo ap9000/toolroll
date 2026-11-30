@@ -1128,7 +1128,7 @@ export type SealedLedgerEntry = LedgerEntry & { seal: { prev: string; hash: stri
 // v117 (D5) names one AI concept, the lead: the mate's tables become the lead's (mate_* → lead_*), and teammates become
 // the lead's subagents (teammate* → subagent*, their rows' teammate column → subagent), with every row, id and link kept.
 // mate_turn (and chat_turn.mate_turn) keep their names this release: the update gate the previous build's updater lifts
-// names them byte for byte (desktop-update-gate.ts), so they move once every updater reads either name.
+// names them byte for byte (update-gate.ts), so they move once every updater reads either name.
 // v118 (D7) keeps every machine credential in one table, `credential`: a person's API tokens (so_…), the lead's tokens
 // (lt_…) and coordinators, each with its kind, read/act access, project limit, expiry, revocation and generation. Every
 // row moves with its id, hash and dates; the references to coordinators and API tokens point at it.

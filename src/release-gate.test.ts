@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, test } from "vitest";
-import { installUpdateGate, updateAdmissionPaused } from "./desktop-update-gate.js";
+import { installUpdateGate, updateAdmissionPaused } from "./update-gate.js";
 import { gateOwner, proveBeforeSwap, releaseGate, type GateReleaseWorld } from "./release-gate.js";
 import { openStore, SCHEMA_VERSION, type Database } from "./store.js";
 import { fakePid } from "../test/fake-pid.js";

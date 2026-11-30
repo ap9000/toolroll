@@ -3,7 +3,7 @@
  * GitHub shows) run, or report skipped, for a pull request, a release candidate, a push to main, the nightly schedule
  * and a release tag. `toolroll release` waits for REQUIRED_PR_CHECKS and RELEASE_TAG_CHECKS by exact name, and
  * publish.yml's release proof reads the same list, so a renamed, conditional or missing job fails here rather than at a
- * release. The documentation-only classifier (scripts/ci-scope.mjs) and the release proof (scripts/release-proof.mjs)
+ * release. The documentation-only classifier (scripts/ci-scope.mjs) and the release proof (scripts/release-verify.mjs)
  * are held here too: each way to get around them is one row.
  */
 import { spawnSync } from "node:child_process";
@@ -16,7 +16,7 @@ import { areaLanes, diffEntries, docsPath, parseNameStatus } from "../scripts/ci
 import { CI_REUSE_CHECKS } from "../scripts/ci-reuse.mjs";
 import { pullRequestChanges, upgradeScope } from "../scripts/ci-upgrade-scope.mjs";
 import { laneVerdict, NATIVE_JOBS, NATIVE_WORKFLOW, standingRun } from "../scripts/ci-native-wait.mjs";
-import { parseRequired, PROOF_EVENTS, proofProblem } from "../scripts/release-proof.mjs";
+import { parseRequired, PROOF_EVENTS, proofProblem } from "../scripts/release-verify.mjs";
 import { ADVISORY_PR_CHECKS, prChecksVerdict, RELEASE_TAG_CHECKS, REQUIRED_PR_CHECKS, REQUIRED_PR_CHECKS_WORKFLOW, type CheckRun } from "./release.js";
 import { GIT_FLOOR_WORDS } from "./git-floor.js";
 
@@ -443,7 +443,7 @@ describe("the CI workflows", () => {
     // The list the proof reads is exactly the release gate's, each name from the same workflow.
     expect(parseRequired(String(proof.env?.["REQUIRED_CHECKS"]))).toEqual({ ...REQUIRED_PR_CHECKS_WORKFLOW });
     expect(Object.keys(PROOF_EVENTS).sort()).toEqual([...new Set(Object.values(REQUIRED_PR_CHECKS_WORKFLOW))].sort());
-    expect(runsOf(proof).at(-1)).toBe(`node scripts/release-proof.mjs verify --repo "$GITHUB_REPOSITORY" --sha "$GITHUB_SHA" --required "$REQUIRED_CHECKS" --tag "$GITHUB_REF_NAME"`);
+    expect(runsOf(proof).at(-1)).toBe(`node scripts/release-verify.mjs verify --repo "$GITHUB_REPOSITORY" --sha "$GITHUB_SHA" --required "$REQUIRED_CHECKS" --tag "$GITHUB_REF_NAME"`);
     expect(proof.steps?.at(-1)?.env).toEqual({ GITHUB_TOKEN: "${{ github.token }}" });
     expect(runsOf(proof).some(run => run.includes(`git merge-base --is-ancestor "$GITHUB_SHA" origin/main`))).toBe(true);
     // Neither job nor any step may override failure, and the proof installs and runs nothing of the candidate's.
@@ -462,7 +462,7 @@ describe("the CI workflows", () => {
     expect((pkg as { with?: unknown }).with).toEqual({ ref: "${{ github.sha }}" });
     for (const job of [binary, assemble]) expect(job.steps?.find(step => step.uses?.startsWith("actions/checkout@"))?.with).toEqual({ ref: "${{ inputs.ref }}", "persist-credentials": false });
     const publishStep = publisher.steps?.find(step => /\bnpm publish\b/.test(step.run ?? ""));
-    const guard = `node scripts/release-proof.mjs tag --repo "$GITHUB_REPOSITORY" --sha "$GITHUB_SHA" --tag "$GITHUB_REF_NAME"`;
+    const guard = `node scripts/release-verify.mjs tag --repo "$GITHUB_REPOSITORY" --sha "$GITHUB_SHA" --tag "$GITHUB_REF_NAME"`;
     // The live tag is checked immediately before the write, which publishes exactly the checked tarball (trusted
     // publishing, with provenance, no lifecycle scripts).
     expect(publishStep?.run?.trim()).toBe(`${guard}\nnpm publish "$RUNNER_TEMP/package/$TARBALL" --access public --ignore-scripts --provenance`);
@@ -555,7 +555,7 @@ describe("the CI workflows", () => {
     expect(proof.permissions).toEqual({ contents: "read", actions: "read", "pull-requests": "read" });
     // The ci.yml part of the release gate's list.
     expect(parseRequired(String(proof.env?.["REQUIRED_CHECKS"]))).toEqual(Object.fromEntries(Object.entries(REQUIRED_PR_CHECKS_WORKFLOW).filter(([, file]) => file === CI)));
-    expect(runsOf(proof).at(-1)).toContain(`if node scripts/release-proof.mjs verify --repo "$GITHUB_REPOSITORY" --sha "$GITHUB_SHA" --required "$REQUIRED_CHECKS"; then`);
+    expect(runsOf(proof).at(-1)).toContain(`if node scripts/release-verify.mjs verify --repo "$GITHUB_REPOSITORY" --sha "$GITHUB_SHA" --required "$REQUIRED_CHECKS"; then`);
     expect(proof.outputs).toEqual({ proven: "${{ steps.prove.outputs.proven }}" });
   });
 
@@ -1078,7 +1078,7 @@ describe("test-matrix: the documentation-only classifier (scripts/ci-scope.mjs)"
   });
 });
 
-describe("test-matrix: the release proof (scripts/release-proof.mjs)", () => {
+describe("test-matrix: the release proof (scripts/release-verify.mjs)", () => {
   const REPO = "ap9000/toolroll", TAG = "a".repeat(40), HEAD = "b".repeat(40), TREE = "c".repeat(40), BRANCH = "release-0.9.80";
   const required = { ...REQUIRED_PR_CHECKS_WORKFLOW } as Record<string, string>;
   const binding = () => ({ number: 258, base: { ref: "main", repo: { url: `https://api.github.com/repos/${REPO}` } }, head: { sha: HEAD, ref: BRANCH, repo: { url: `https://api.github.com/repos/${REPO}` } } });
@@ -1204,7 +1204,7 @@ globalThis.fetch = async (url, options) => {
   if (reply.error) throw new Error(reply.error);
   return new Response(JSON.stringify(reply.body), { status: reply.status || 200, headers: { 'content-type': 'application/json' } });
 };`);
-    return spawnSync(process.execPath, ["--import", loader, "scripts/release-proof.mjs", command, "--repo", REPO, "--sha", TAG, "--required", JSON.stringify(required), ...extra], {
+    return spawnSync(process.execPath, ["--import", loader, "scripts/release-verify.mjs", command, "--repo", REPO, "--sha", TAG, "--required", JSON.stringify(required), ...extra], {
       cwd: join(import.meta.dirname, ".."), encoding: "utf8", env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin", HOME: apiScratch, XDG_CONFIG_HOME: apiScratch, PROOF_FIXTURE: fixture, GITHUB_TOKEN: "synthetic-token" },
     });
   };

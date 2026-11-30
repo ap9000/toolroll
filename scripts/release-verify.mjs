@@ -3,7 +3,7 @@
  * Independent proof that a commit on main was tested before it merged (docs/plans/test-matrix.md): publish.yml runs it
  * on a release tag before npm publication, and main-push.yml on each push to main before it skips the full CI run.
  *
- *   node scripts/release-proof.mjs verify --repo <owner/name> --sha <commit> --required <JSON {check name: workflow file}>
+ *   node scripts/release-verify.mjs verify --repo <owner/name> --sha <commit> --required <JSON {check name: workflow file}>
  *
  * The commit stands only when, read from GitHub's API with the workflow's own read-only GITHUB_TOKEN:
  * - it is the squash merge (one parent) of exactly one merged pull request into main, by GitHub's merge_commit_sha;
@@ -223,7 +223,7 @@ export async function proveRelease({ repo, sha, required }, api = fetchApi) {
 if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).href) {
   const [command, ...args] = process.argv.slice(2);
   try {
-    if (command !== "verify" && command !== "tag") { console.error("usage: release-proof.mjs verify|tag --repo <owner/name> --sha <commit> [--required <JSON>] [--tag <version>]"); process.exit(2); }
+    if (command !== "verify" && command !== "tag") { console.error("usage: release-verify.mjs verify|tag --repo <owner/name> --sha <commit> [--required <JSON>] [--tag <version>]"); process.exit(2); }
     const repo = flag(args, "repo") ?? "", sha = flag(args, "sha") ?? "", required = parseRequired(flag(args, "required") ?? "");
     if (!REPO.test(repo) || !SHA.test(sha)) throw new Error("--repo owner/name and --sha <40 hex> are required");
     if (command === "tag") {

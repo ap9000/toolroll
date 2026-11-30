@@ -13,7 +13,7 @@ import { acknowledgeLeadFollowDelivery, leadFollowInbox, type AssignmentDelivery
 import { sweepLine, sweepTable } from './lead-sweep.js';
 import { publicChatText } from './chat-display.js';
 import { runLeadTurn, type LeadTurnInput, type LeadTurnOutcome } from './lead.js';
-import { updateAdmissionPaused } from './desktop-update-gate.js';
+import { updateAdmissionPaused } from './update-gate.js';
 import { checkLeadCommitments } from './lead-commitments.js';
 import { sweepIfMoved } from './sweep-gate.js';
 
