@@ -172,7 +172,6 @@ public enum ToolrollPalette {
         })
     }
 
-    /// Customizable Signal accent (default Ink, matching Web `--so-signal` and iOS `ToolrollAppearance.signal`).
     public static var signal: Color {
         if let tokens = SignalAccent.tokens(for: WorkspaceThemeEngine.shared.config.accent) {
             return dynamicRGB(tokens.light.signal, tokens.dark.signal)
@@ -180,7 +179,6 @@ public enum ToolrollPalette {
         return ink
     }
 
-    /// Readable foreground on `signal`.
     public static var onSignal: Color {
         if let tokens = SignalAccent.tokens(for: WorkspaceThemeEngine.shared.config.accent) {
             return dynamicRGB(tokens.light.on, tokens.dark.on)
@@ -188,7 +186,6 @@ public enum ToolrollPalette {
         return inverseInk
     }
 
-    /// Soft wash derived from `signal`.
     public static var signalSoft: Color {
         if let tokens = SignalAccent.tokens(for: WorkspaceThemeEngine.shared.config.accent) {
             return dynamicRGB(tokens.light.soft, tokens.dark.soft)
@@ -196,7 +193,6 @@ public enum ToolrollPalette {
         return raised
     }
 
-    /// Needs-you / caution signal (One Signal Rule: zero amber/yellow in UI; uses Signal accent just like Web & iOS).
     public static var warning: Color {
         fromHex(custom?.warning) ?? signal
     }

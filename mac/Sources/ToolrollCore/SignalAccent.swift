@@ -1,8 +1,5 @@
 import Foundation
 
-/// Shared Signal Accent system mirroring Web (`src/accent-colors.ts`) and iOS (`SignalAccent.swift`).
-/// Default is Ink (`#171717`): monochrome graphite/paper with hue reserved for status, or any user-chosen color
-/// perceptually adjusted in OKLab so light mode meets 4.5:1 on its soft wash and dark mode meets 6:1 on dark paper.
 public struct SignalAccentPreset: Equatable, Hashable, Sendable, Identifiable {
     public let id: String
     public let name: String
@@ -45,7 +42,6 @@ public struct SignalAccentTokens: Equatable, Sendable {
 public enum SignalAccent {
     public static let defaultHex = "#171717"
 
-    /// Core curated presets identical across Web, Mac, and iOS (zero amber/yellow).
     public static let presets: [SignalAccentPreset] = [
         SignalAccentPreset(id: "ink", name: "Ink", hex: defaultHex),
         SignalAccentPreset(id: "signal-blue", name: "Signal blue", hex: "#3b82f6"),
