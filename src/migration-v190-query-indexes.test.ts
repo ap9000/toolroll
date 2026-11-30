@@ -5,14 +5,12 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { openStore, SCHEMA_VERSION, UPDATE_SAFE_MIGRATIONS, updateSafeSchema, V190_STEPS } from "./store.js";
+import { openStore, SCHEMA_VERSION, V190_STEPS } from "./store.js";
 import { V190_DROPPED_INDEXES, V190_INDEXES } from "./query-index-schema.js";
 import { TELEGRAM_UNSETTLED } from "./chat-messages.js";
-import { changedHistory, historySnapshot } from "./toolroll-update.js";
 
 const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
-const T0 = new Date("2026-11-29T00:00:00.000Z");
 function databaseFile(name: string): string {
   const dir = mkdtempSync(join(tmpdir(), "toolroll-v190-"));
   dirs.push(dir);
@@ -24,50 +22,16 @@ function indexNames(file: string): string[] {
   finally { raw.close(); }
 }
 const added = V190_INDEXES.map(([name]) => name);
-/** What a v189 file held: the duplicates, not the new indexes. */
-const PRE_V190_INDEXES = "CREATE INDEX claim_by_task ON claim (task_ref, lease_generation DESC); CREATE INDEX idx_direct_chat_ship_thread ON direct_chat_ship(thread_id, seq DESC);";
 
 describe("v190: query indexes", () => {
-  test("a new file has the added indexes and not the duplicates; the step is classed update-safe", () => {
+  test("a new file has the added indexes and not the duplicates", () => {
     expect(SCHEMA_VERSION).toBeGreaterThanOrEqual(190);
-    expect(UPDATE_SAFE_MIGRATIONS).toContain(190);
-    expect(updateSafeSchema(189)).toBe(true);
     expect(V190_STEPS).toEqual(["query-indexes"]);
     const file = databaseFile("fresh.db");
     openStore(file).close();
     const names = indexNames(file);
     for (const name of added) expect(names).toContain(name);
     for (const name of V190_DROPPED_INDEXES) expect(names).not.toContain(name);
-  });
-
-  test("upgrades a v189 file without changing history, and an interrupted step rolls back whole", () => {
-    const file = databaseFile("v189.db");
-    const made = openStore(file);
-    made.saveApprover("alex", "hash-a", T0);
-    made.createTask({ id: "t1", title: "kept" }, T0);
-    made.close();
-    const raw = new DatabaseSync(file);
-    for (const name of added) raw.exec(`DROP INDEX ${name}`);
-    raw.exec(PRE_V190_INDEXES);
-    raw.exec("UPDATE schema_version SET version = 189");
-    const before = historySnapshot(raw);
-    raw.close();
-
-    expect(() => openStore(file, { migrationStep: step => { if (step === "query-indexes") throw new Error("crash-v190"); } })).toThrow(/crash-v190/);
-    let names = indexNames(file);
-    for (const name of added) expect(names).not.toContain(name);
-    for (const name of V190_DROPPED_INDEXES) expect(names).toContain(name);
-
-    const upgraded = openStore(file);
-    try {
-      expect(upgraded.handle.prepare("SELECT version FROM schema_version").get()?.["version"]).toBe(SCHEMA_VERSION);
-      expect(upgraded.lookupRef("t1")).not.toBeNull();
-    } finally { upgraded.close(); }
-    names = indexNames(file);
-    for (const name of added) expect(names).toContain(name);
-    for (const name of V190_DROPPED_INDEXES) expect(names).not.toContain(name);
-    const after = new DatabaseSync(file, { readOnly: true });
-    try { expect(changedHistory(after, before)).toEqual([]); } finally { after.close(); }
   });
 
   test.each([

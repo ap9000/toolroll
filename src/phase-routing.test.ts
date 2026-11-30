@@ -6,7 +6,6 @@
  * read back exactly.
  */
 import { afterEach, describe, expect, test } from "vitest";
-import { DatabaseSync } from "node:sqlite";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -263,31 +262,6 @@ describe("route versions", () => {
 });
 
 describe("the store", () => {
-  test("an older file's strong-only tier table widens to take the light tier, keeping its rows", () => {
-    const dir = mkdtempSync(join(tmpdir(), "so-tier-"));
-    try {
-      const file = join(dir, "orders.db");
-      openStore(file).close();
-      const raw = new DatabaseSync(file);
-      raw.exec("DROP TABLE phase_tier_config");
-      raw.exec(`CREATE TABLE phase_tier_config (scope TEXT NOT NULL, phase TEXT NOT NULL CHECK (phase IN ('plan','build','repair','review')), tier TEXT NOT NULL CHECK (tier IN ('strong')),
-        provider TEXT NOT NULL CHECK (provider IN ('claude','codex','openrouter','gemini')), model TEXT, updated_at TEXT NOT NULL, updated_by TEXT NOT NULL, PRIMARY KEY (scope, phase, tier))`);
-      raw.prepare("INSERT INTO phase_tier_config VALUES ('installation', 'build', 'strong', 'claude', 'opus', ?, 'alex')").run(T0.toISOString());
-      raw.exec("UPDATE schema_version SET version = 113"); // an older build's file reads older (v114)
-      raw.close();
-      const store = openStore(file);
-      try {
-        expect(store.phaseTierConfig("installation", "build", "strong")).toMatchObject({ provider: "claude", model: "opus" });
-        store.setPhaseTierConfig("installation", "build", "light", "claude", "haiku", "alex", T0);
-        expect(store.listPhaseTierConfig("installation").map(one => [one.tier, one.model])).toEqual([["light", "haiku"], ["strong", "opus"]]);
-      } finally {
-        store.close();
-      }
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
   test("a filed scope seals the size and its route; the task records its tier; a person's size re-files and plans", () => {
     const store = openStore(":memory:");
     try {

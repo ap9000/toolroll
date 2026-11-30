@@ -43,7 +43,7 @@ import { acquire } from "./claim.js";
 import { runOperate, EXIT } from "./operate.js";
 import { saveRepos } from "./repos.js";
 import { run as exec } from "./exec.js";
-import { CONVERSATION_CLAIM_MS, NO_PHONE_LINK, NO_TASK_LINK, PART_RETRY_MS, TELEGRAM_ACTION_PARITY, mintCardTokens, parityGaps, proposalPreview, telegramRequestId, CONVERSATION_WAIT_MAX_AGE_MS } from "./telegram-lead.js";
+import { CONVERSATION_CLAIM_MS, NO_PHONE_LINK, NO_TASK_LINK, PART_RETRY_MS, TELEGRAM_ACTION_PARITY, mintCardTokens, parityGaps, proposalPreview, telegramRequestId, CONVERSATION_WAIT_MAX_AGE_MS } from "./telegram.js";
 import { saveConsoleUrl, CONSOLE_URL_ENV } from "./webhooks.js";
 import { modeDigestOf, modeTermsJson, presetTerms } from "./modes.js";
 import type { SubscriptionLeadRequest, SubscriptionLeadRunner } from "./subscription-chat.js";

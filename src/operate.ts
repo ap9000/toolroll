@@ -254,9 +254,9 @@ import {
   telegramHookSecret,
   telegramPushUrl,
   type FollowReport,
+  type TelegramConversationOptions,
   type TelegramTransport,
 } from "./telegram.js";
-import type { TelegramConversationOptions } from "./telegram-lead.js";
 import { projectIdentities, type ProjectIdentities } from "./project-identity.js";
 import { lookIdentities, type FolderLookOptions } from "./folder-look.js";
 import { scanRepo } from "./capscan.js";

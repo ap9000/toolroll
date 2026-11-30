@@ -25,7 +25,7 @@ import { checkedChunks, privateWords, projectName, safeLink, safeWords } from ".
 import { splitChatText } from "./chat-delivery.js";
 import { shapeReplyParts } from "./reply-shape.js";
 import { PLATFORM_LIMITS } from "./text-limits.js";
-import { PART_CAP as LEAD_PART_CAP } from "./telegram-lead.js";
+import { PART_CAP as LEAD_PART_CAP } from "./telegram.js";
 import { slackBlocks } from "./slack-chat.js";
 import { liveText } from "./chat-live.js";
 import { telegramDraftOf } from "./telegram-live.js";

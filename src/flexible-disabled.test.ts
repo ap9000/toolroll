@@ -247,9 +247,9 @@ describe("the switch can't become an override", () => {
     expect(own).not.toMatch(/process\.|import\s(?!type)|require\(|globalThis/);
     expect([...own.matchAll(/(?:FROM|INTO)\s+(\w+)/g)].map(match => match[1])).toEqual(["flexible_setting", "flexible_setting", "flexible_setting"]);
     const naming = product.filter(one => /flexible_setting\b/.test(code(one.text))).map(one => one.path).sort();
-    expect(naming).toEqual([join("src", "flexible-available.ts"), join("src", "flexible-setting-schema.ts"), join("src", "flexible-interactive-schema.ts"), join("src", "store.ts")].sort());
-    // v175 observes the switch only to end interactive authority; it never writes or overrides the switch.
-    expect(code(readFileSync("src/flexible-interactive-schema.ts", "utf8"))).not.toMatch(/(?:UPDATE|INSERT INTO|DELETE FROM) flexible_setting/);
+    expect(naming).toEqual([join("src", "flexible-available.ts"), join("src", "store-baseline.ts")].sort());
+    // Baseline schema observes the switch only via triggers; it never writes or overrides the switch.
+    expect(code(readFileSync("src/store-baseline.ts", "utf8"))).not.toMatch(/(?:UPDATE|INSERT INTO|DELETE FROM) flexible_setting/);
     for (const one of product) {
       expect(one.text, one.path).not.toMatch(/process\.env(?:\[["'`]|\.)[A-Z_]*FLEXIBLE/i);
       expect(one.text, one.path).not.toMatch(/vi\.mock\(["'][^"']*flexible-available/);

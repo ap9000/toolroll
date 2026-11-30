@@ -1,7 +1,8 @@
 /**
- * A database file at the v107 baseline: exactly what Toolroll 0.5.0 made for a new installation (store-baseline.ts),
- * stamped at `version`. The oldest shape this build upgrades, and a real one: no newer fields relabelled as older.
+ * A database file at the v193 baseline (store-baseline.ts), stamped at `version`.
+ * Seeds a fresh workspace_identity row so >= v177 identity invariants hold.
  */
+import { randomBytes, randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
 import { BASELINE_SCHEMA, BASELINE_SCHEMA_VERSION } from "../src/store-baseline.js";
 
@@ -12,6 +13,8 @@ export function baselineFile(file: string, version: number = BASELINE_SCHEMA_VER
   try {
     db.exec(BASELINE_SCHEMA);
     db.prepare("INSERT INTO schema_version (version) VALUES (?)").run(version);
+    db.prepare("INSERT INTO workspace_identity (singleton, workspace_id, recovery_generation, created_at) VALUES (1, ?, ?, ?)")
+      .run(randomUUID(), randomBytes(16).toString("hex"), new Date().toISOString());
   } finally {
     db.close();
   }

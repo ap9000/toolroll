@@ -32,6 +32,10 @@ const enumOf = (values: readonly string[]) => z.enum(values as [string, ...strin
 const text = (key: TextLimitKey) => z.string().max(TEXT_LIMITS[key]);
 const id = z.int().min(1);
 const offset = z.int().min(0);
+const planning = z.enum(["auto", "required", "skip"]);
+const dcChatId = z.string().min(1).max(80);
+const dcProvider = z.enum(["claude", "codex", "gemini"]);
+const dcEffort = z.enum(["low", "medium", "high", "xhigh", "max", "ultra"]);
 
 /** Text a model is told is "refused with its length, not cut": the refusal says how long it was. */
 function overBy(limit: number, input: unknown): string {
@@ -164,7 +168,7 @@ export const LEAD_TOOL_INPUTS = {
     repo: repoId, title: text("taskTitle"), goal: scopeText,
     // Exclusions left as null read as none, as they always have.
     not: scopeText.nullable().optional(), touches: touches.optional(), acceptance,
-    planning: z.enum(["auto", "required", "skip"]).optional(), report: z.boolean().optional(), checks: text("checksWords").optional(),
+    planning: planning.optional(), report: z.boolean().optional(), checks: text("checksWords").optional(),
   }),
   // One-step start from chat (docs/plans/one-step-chat.md C3): one small change the person asked to be done now.
   propose_start: z.strictObject({ repo: repoId, title: text("taskTitle") }),
@@ -222,19 +226,19 @@ export const LEAD_TOOL_INPUTS = {
     limit: z.int().min(1).max(40).optional(),
   }),
   get_direct_chat: z.strictObject({
-    chat: z.string().min(1).max(80),
+    chat: dcChatId,
     limit: z.int().min(1).max(30).optional(),
   }),
   get_direct_chat_diff: z.strictObject({
-    chat: z.string().min(1).max(80),
+    chat: dcChatId,
     max_patch_chars: z.int().min(200).max(20_000).optional(),
   }),
   manage_direct_chat: z.strictObject({
-    chat: z.string().min(1).max(80),
+    chat: dcChatId,
     operation: z.enum(["stop", "archive", "unarchive", "set_model", "rename"]),
-    provider: z.enum(["claude", "codex", "gemini"]).optional(),
+    provider: dcProvider.optional(),
     model: z.string().min(1).max(120).optional(),
-    effort: z.enum(["low", "medium", "high", "xhigh", "max", "ultra"]).nullable().optional(),
+    effort: dcEffort.nullable().optional(),
     title: z.string().min(1).max(160).optional(),
   }),
   get_usage_limits: z.strictObject({}),
@@ -248,20 +252,20 @@ export const LEAD_TOOL_INPUTS = {
   propose_direct_chat: z.strictObject({
     operation: z.enum(["start", "reply", "promote", "ship"]),
     repo: repoId.optional(),
-    chat: z.string().min(1).max(80).optional(),
+    chat: dcChatId.optional(),
     prompt: note.optional(),
-    provider: z.enum(["claude", "codex", "gemini"]).optional(),
+    provider: dcProvider.optional(),
     model: z.string().min(1).max(120).optional(),
-    effort: z.enum(["low", "medium", "high", "xhigh", "max", "ultra"]).nullable().optional(),
+    effort: dcEffort.nullable().optional(),
     mode: z.enum(["ship", "keep-branch"]).optional(),
     title: text("taskTitle").optional(),
     goal: scopeText.optional(),
-    planning: z.enum(["auto", "required", "skip"]).optional(),
+    planning: planning.optional(),
   }),
   propose_report_followups: z.strictObject({
     task: taskRef,
     indices: z.array(z.int().min(1).max(20)).min(1).max(5).optional(),
-    planning: z.enum(["auto", "required", "skip"]).optional(),
+    planning: planning.optional(),
   }),
 } as const;
 

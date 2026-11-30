@@ -22,7 +22,7 @@ describe("result words", () => {
   test("the typed list is exactly the fixed words the code writes, and no word is listed twice", () => {
     const listed = new Set<string>(CHAT_MESSAGE_OUTCOMES);
     expect(listed.size).toBe(CHAT_MESSAGE_OUTCOMES.length);
-    const written = new Set([...writtenWords(source("telegram-lead.ts")), ...writtenWords(source("chat-core.ts"))]);
+    const written = new Set([...writtenWords(source("telegram-chat.ts")), ...writtenWords(source("chat-delivery.ts")), ...writtenWords(source("chat-core.ts"))]);
     expect([...written].sort()).toEqual([...listed].sort());
   });
 

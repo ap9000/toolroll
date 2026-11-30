@@ -13,8 +13,7 @@ import { connect } from "node:net";
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
-import { openStore, V126_ADDED_COLUMNS, type Store } from "./store.js";
+import { openStore, type Store } from "./store.js";
 import { addApprover } from "./scope.js";
 import { flowFromSteps } from "./flows.js";
 import { addFlowTriggerTo, changeFlowHookSender, hookReady, readHookSecret, receiveFlowHook, renewFlowHook, saveHookSecret, saveSigningSecret, setFlowHookScope, setUpFlowHook, triggerConfigOf } from "./flow-triggers.js";
@@ -218,43 +217,6 @@ describe("changing who signs it", () => {
     expect(triggerConfigOf(trigger(id))).toMatchObject({ sender: "sentry", titleField: null, idField: null });
     expect(changeFlowHookSender(store, trigger(id), "fax", "alex", T0, dir)).toMatchObject({ ok: false });
   });
-});
-
-test("a database from before v126: its GitHub and Linear webhooks keep authenticating; a new secret makes the old one useless even when its file survives", () => {
-  const file = join(dir, "old.db");
-  const old = openStore(file);
-  const oldFlow = old.createFlow({ repo: REPO, name: "Intake", by: "alex", definitionJson: JSON.stringify(flowFromSteps([{ title: "Inbox", kind: "inbox" }], null)) }, T0);
-  const github = made(addFlowTriggerTo(old, old.getFlow(oldFlow)!, { kind: "github", repo: "acme/shop", watch: "issues", delivery: "webhook", from: "anyone" }, "alex", T0, dir, { ingress: "proved" }));
-  const linear = made(addFlowTriggerTo(old, old.getFlow(oldFlow)!, { kind: "linear", team: "ENG", delivery: "webhook" }, "alex", T0, dir, { ingress: "proved" }));
-  const linearSecret = "l".repeat(32);
-  saveHookSecret(dir, linear.id, linearSecret); // where a pre-v126 console pasted it
-  old.close();
-  // Back to v125's shape: no credential pointer, no receipt state.
-  const db = new DatabaseSync(file);
-  db.exec("DROP INDEX flow_trigger_event_accepted");
-  db.exec("DROP TABLE task_source");
-  for (const [table, columns] of Object.entries(V126_ADDED_COLUMNS)) for (const column of Object.keys(columns)) db.exec(`ALTER TABLE ${table} DROP COLUMN ${column}`);
-  db.prepare("UPDATE schema_version SET version = 125").run();
-  db.close();
-
-  store.close();
-  store = openStore(file);
-  expect(trigger(github.id).hookCredential).toBe("legacy");
-  const gh = tokenOf(github.reveal!.path), ln = tokenOf(linear.reveal!.path);
-  expect(deliver(gh, "{}", { "x-github-event": "ping", ...githubStyle(github.reveal!.secret!, "{}") })).toEqual({ status: 200, said: "Connected." });
-  const issue = JSON.stringify({ type: "Issue", action: "create", webhookTimestamp: T0.getTime(), data: {} });
-  const signedLinear = (secret: string) => deliver(ln, issue, { "linear-signature": createHmac("sha256", secret).update(issue).digest("hex") });
-  expect(signedLinear(linearSecret).status).toBe(202);
-
-  // GitHub's New address makes a new secret (as it always has); Linear's is pasted again. The legacy files survive.
-  const renewed = made(renewFlowHook(store, trigger(github.id), T0, dir));
-  saveHookSecret(dir, github.id, github.reveal!.secret!, "legacy");
-  const ping = (secret: string) => deliver(tokenOf(renewed.reveal!.path), "{}", { "x-github-event": "ping", ...githubStyle(secret, "{}") });
-  expect(ping(github.reveal!.secret!)).toEqual({ status: 401, said: "Signature doesn't match." });
-  expect(ping(renewed.reveal!.secret!)).toEqual({ status: 200, said: "Connected." });
-  made(saveSigningSecret(store, trigger(linear.id), "m".repeat(32), T0, dir));
-  saveHookSecret(dir, linear.id, linearSecret, "legacy");
-  expect(signedLinear(linearSecret)).toEqual({ status: 401, said: "Signature doesn't match." });
 });
 
 describe("export", () => {

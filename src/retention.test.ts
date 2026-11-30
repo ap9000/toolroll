@@ -233,36 +233,6 @@ test("a 1-day sweep never removes what a task still needs: Ready, unfinished, fa
   for (const kept of [ready, queued, failed, held, live, candidate]) expect(readVerifiedArtifact(root, store.artifactsFor(kept.run)[0]!).ok).toBe(true);
 });
 
-test("an older file's retention_setting (7 days or more) is rebuilt for 1 day, keeping every choice", () => {
-  const db = store.handle;
-  db.exec("DROP TABLE retention_setting");
-  db.exec(`CREATE TABLE retention_setting (
-  kind       TEXT PRIMARY KEY CHECK (kind IN ('evidence', 'checkouts', 'chat', 'notifications')),
-  days       INTEGER CHECK (days IS NULL OR (days >= 7 AND days <= 3650)),
-  updated_by TEXT NOT NULL,
-  updated_at TEXT NOT NULL
-)`);
-  const insert = db.prepare("INSERT INTO retention_setting (kind, days, updated_by, updated_at) VALUES (?, ?, 'alex', ?)");
-  insert.run("evidence", 30, OLD.toISOString());
-  insert.run("chat", null, OLD.toISOString());
-  insert.run("notifications", 365, OLD.toISOString());
-  expect(() => insert.run("checkouts", 1, OLD.toISOString())).toThrow();
-  const before = db.prepare("SELECT * FROM retention_setting ORDER BY kind").all();
-  // That build's file reads older than this one (every DDL change bumps the version since v114).
-  db.exec("UPDATE schema_version SET version = 113");
-  store.close();
-
-  store = openStore(file);
-  expect(store.handle.prepare("SELECT * FROM retention_setting ORDER BY kind").all()).toEqual(before);
-  expect(store.retentionPeriods()).toEqual({ evidence: 30, checkouts: null, chat: null, notifications: 365 });
-  store.setRetentionPeriod("evidence", 1, "alex", NOW);
-  expect(store.retentionPeriods().evidence).toBe(1);
-  // Opening again leaves the widened table as it is.
-  store.close();
-  store = openStore(file);
-  expect(store.retentionPeriods()).toEqual({ evidence: 1, checkouts: null, chat: null, notifications: 365 });
-});
-
 test("the command line shows periods, previews without deleting, and sets them for an instance operator", async () => {
   const alex = addApprover(store, "alex", NOW);
   if (!alex.ok) throw new Error("alex");

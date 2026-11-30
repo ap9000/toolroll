@@ -19,7 +19,7 @@ import { createLiveReply, createLiveSender, LIVE_STATUS, type LiveView } from ".
 import { privateValue, safeWords } from "./outbound-privacy.js";
 import { shapedWindow, telegramReply, type ShapeOptions, type TelegramEntity } from "./reply-shape.js";
 import type { Store } from "./store.js";
-import type { TelegramTransport } from "./telegram.js";
+import type { TelegramTransport } from "./telegram-api.js";
 
 /** The acknowledgement on the owner's message: "seen, working on it". Removed once the answer or the failure notice is
  * delivered; never replaced by a "done" mark (an answer isn't finished work). */

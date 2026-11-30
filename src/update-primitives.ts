@@ -3,8 +3,7 @@ import { closeSync, chmodSync, existsSync, fsyncSync, lstatSync, openSync, readF
 import { dirname } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { createRequire } from "node:module";
-import { readSchemaVersion, SCHEMA_VERSION, Store } from "./store.js";
-import { BASELINE_SCHEMA_VERSION } from "./store-baseline.js";
+import { MIN_COMPAT_SCHEMA_VERSION, readSchemaVersion, SCHEMA_VERSION, Store } from "./store.js";
 import { removeUpdateGate } from "./update-gate.js";
 
 /** Loaded on first use (as backup.ts and store.ts do), so modules that only import this one (the console,
@@ -43,7 +42,7 @@ function connect(file: string, readOnly = false, accepts: SchemaAccepted = curre
   const schema = readSchemaVersion(db);
   if (!schema.ok || !accepts(schema.version)) {
     db.close();
-    if (schema.ok && schema.version !== null && Math.abs(schema.version) < BASELINE_SCHEMA_VERSION) throw Error(`This database is schema v${Math.abs(schema.version)}, older than v${BASELINE_SCHEMA_VERSION}: update through 0.9.x first (Toolroll 0.9.54 brings it up to date). The installed app is unchanged.`);
+    if (schema.ok && schema.version !== null && Math.abs(schema.version) < MIN_COMPAT_SCHEMA_VERSION) throw Error(`This database is schema v${Math.abs(schema.version)}, older than v${MIN_COMPAT_SCHEMA_VERSION} (Toolroll 0.9.133): update through v0.9.133 first, then open it with this build. The installed app is unchanged.`);
     throw Error("This update needs the current database schema. Use the separate verified migration procedure; the installed app is unchanged.");
   }
   return db;
@@ -139,9 +138,7 @@ export function lockHeld(file: string): boolean {
 
 function snapshot(db: DatabaseSync): string {
   const result: Record<string, unknown> = {};
-  // The lead's messages were mate_message before v117 (D5); an update that never migrates reads whichever is here.
-  const messages = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'lead_message'").get() === undefined ? "mate_message" : "lead_message";
-  for (const table of ["task", "task_scope", "approver", "run", "artifact", messages, "project"]) {
+  for (const table of ["task", "task_scope", "approver", "run", "artifact", "lead_message", "project"]) {
     const rows = db.prepare(`SELECT * FROM "${table}" ORDER BY rowid`).all();
     result[table] = rows;
   }

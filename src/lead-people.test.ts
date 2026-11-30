@@ -129,21 +129,6 @@ describe("the lead knows you and the people you work with", () => {
     expect(store.leadAbout(who.name)).toEqual(["Keep copy terse.", "Mornings are best."]);
   });
 
-  test("c1: an older lead_config gains the note on open; its name and persona carry over", () => {
-    store.setLeadConfig(who.name, "Maya", "Short.", t0);
-    store.handle.exec("ALTER TABLE lead_config DROP COLUMN about_json");
-    store.handle.exec("UPDATE schema_version SET version = 113"); // an older build's file reads older (v114)
-    store.close();
-    store = openStore(join(root, "state.db"));
-    expect(store.leadAbout(who.name)).toEqual([]);
-    saveAboutYou(store, who.name, ["Keep copy terse."], t0);
-    expect(store.leadConfig(who.name)).toEqual({ name: "Maya", persona: "Short." });
-    expect(store.leadAbout(who.name)).toEqual(["Keep copy terse."]);
-    // Naming the lead later keeps the note.
-    store.setLeadConfig(who.name, "Rio", "Brief.", at(1));
-    expect(store.leadAbout(who.name)).toEqual(["Keep copy terse."]);
-  });
-
   test("c1: the note is short — at most 20 lines, each under 200 characters — and a guess-free plain text", () => {
     expect(checkAboutYou("- Keep copy terse.\n\n* I test myself.\nkeep copy terse.")).toEqual({ ok: true, lines: ["Keep copy terse.", "I test myself."] });
     expect(checkAboutYou("x".repeat(200))).toMatchObject({ ok: false, message: expect.stringContaining("under 200") });

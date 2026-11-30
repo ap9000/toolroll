@@ -13,7 +13,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { initLocalMode, openStore, SCHEMA_VERSION, UPDATE_SAFE_MIGRATIONS } from "./store.js";
+import { initLocalMode, openStore, SCHEMA_VERSION } from "./store.js";
 import { addApprover } from "./scope.js";
 import { register } from "./runner.js";
 import { deleteProject } from "./project-delete.js";
@@ -145,7 +145,6 @@ afterEach(async () => {
 describe("Skill Library (schema v186)", () => {
   test("schema v186 immutability triggers and project delete cleanup", async () => {
     expect(SCHEMA_VERSION).toBeGreaterThanOrEqual(186);
-    expect(UPDATE_SAFE_MIGRATIONS).toContain(186);
     const store = openStore(":memory:");
     cleanups.push(() => store.close());
     addApprover(store, "owner", now);

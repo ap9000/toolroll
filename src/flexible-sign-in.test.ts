@@ -18,7 +18,6 @@ import { chooseSecretStore, createSignInSecret, readHeldSecret, readSignInSecret
 import { activateFlexibleSignIn, flexibleSignInBilling, flexibleSignInStatus, removeFlexibleSignIn, saveFlexibleSignIn, setupTokenFromPaste, signInForTurn, stageFlexibleSignIn, tidyFlexibleSignIns,
   SIGN_IN_STAGE_MS, type StagedSignIn } from "./flexible-sign-in.js";
 import { onlineCopy, restoreDatabase } from "./backup.js";
-import { V172_ADDED_COLUMNS, V172_TABLES } from "./flexible-sign-in-schema.js";
 import { standInSignIn, standInToken } from "../test/flexible-sign-in-kit.js";
 import { recordFlexibleRuntime } from "./flexible.js";
 import { flexibleReadiness } from "./flexible-start.js";
@@ -425,20 +424,18 @@ describe("R5: a restore resets every sign-in before the restored database is put
     expect(files()).toEqual([]);
   });
 
-  test("R5 a restore from an older schema (v171, before sign-ins) is migrated and reset: no sign-in active, the replaced database's addresses retiring", async () => {
-    const backup = join(dir, "v171.db");
+  test("R5 a restore from an older supported schema (v190) is migrated and reset: no sign-in active, the replaced database's addresses retiring", async () => {
+    const backup = join(dir, "v190.db");
     await onlineCopy(file, backup);
     const old = new DatabaseSync(backup);
-    old.exec("DROP INDEX thread_relay_call_sign_in_refused");
-    for (const [table, columns] of Object.entries(V172_ADDED_COLUMNS)) for (const column of Object.keys(columns).reverse()) old.exec(`ALTER TABLE ${table} DROP COLUMN ${column}`);
-    for (const table of V172_TABLES) old.exec(`DROP TABLE ${table}`);
-    old.exec("UPDATE schema_version SET version = 171");
+    old.exec("DROP TABLE IF EXISTS chat_attachment; DROP TABLE IF EXISTS companion_upload; DROP TABLE IF EXISTS phone_approval_policy;");
+    old.exec("UPDATE schema_version SET version = 190");
     old.close();
     await save("alex", PASSWORD, standInToken());
     const g1 = active()!;
     store.close();
     const report = await restoreDatabase({ databaseFile: file, file: backup, dryRun: false, now: NOW });
-    expect(report).toMatchObject({ ok: true, schemaVersion: 171 });
+    expect(report).toMatchObject({ ok: true, schemaVersion: 190 });
     store = openStore(file);
     expect(rows()).toEqual([{ generation: g1, state: "retiring", save_op: null, proof: "restored" }]);
     // The restore's reset moved alex's removal epoch: no call of the replaced database's era counts.

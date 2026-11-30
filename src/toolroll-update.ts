@@ -42,16 +42,7 @@ import { LAPTOP_LABEL_DARWIN, LAPTOP_LABEL_LINUX, unitFlag } from "./laptop-serv
 import { processGone, readRunnerProcessRecord, realProcessProbe, recordStandsFor, RUNNER_PROCESS_DIR, type ProcessProbe, type RunnerProcess } from "./runner-process.js";
 import type { Runner } from "./runner.js";
 import { NAME } from "./names.js";
-import { V151_ADDED_COLUMNS } from "./storage.js";
-import { orphanKey, updateSafeSchema, V117_RENAMED_COLUMNS, V117_RENAMED_TABLES, V118_MERGED_TABLES, V119_ADDED_COLUMNS, V120_ADDED_COLUMNS, V121_ADDED_COLUMNS, V122_ADDED_COLUMNS, V123_ADDED_COLUMNS, V125_ADDED_COLUMNS, V126_ADDED_COLUMNS, V128_ADDED_COLUMNS, V129_ADDED_COLUMNS, V134_ADDED_COLUMNS, V135_ADDED_COLUMNS, V138_ADDED_COLUMNS, V143_ADDED_COLUMNS, V147_ADDED_COLUMNS, V148_ADDED_COLUMNS, V150_ADDED_COLUMNS } from "./store.js";
-import { V152_ADDED_COLUMNS } from "./code-map-store.js";
-import { V153_ADDED_COLUMNS } from "./plain-schema.js";
-import { V158_ADDED_COLUMNS } from "./lead-latency-schema.js";
-import { V169_ADDED_COLUMNS } from "./task-sizing-schema.js";
-import { V170_ADDED_COLUMNS } from "./agent-said-schema.js";
-import { V172_ADDED_COLUMNS } from "./flexible-sign-in-schema.js";
-import { V173_ADDED_COLUMNS } from "./plan-problems-schema.js";
-import { V159_ADDED_COLUMNS } from "./one-step-chat-schema.js";
+import { updateSafeSchema } from "./store.js";
 import { isNewer, REGISTRY } from "./releases.js";
 import { markNeverIndex } from "./never-index.js";
 import { protectTree } from "./trust-repair.js";
@@ -349,168 +340,16 @@ export function durableRename(temp: string, target: string): void {
 
 /** How a rehearsed migration may change each saved table. An unlisted table keeps every column, its row count and
  * its last rowid (a WITHOUT ROWID table, all small, keeps the hash of its rows). `appendOnly`: every row through the
- * last one before hashes the same, in rowid order; new rows may follow. `dropped`: columns the new schema may remove
- * only when every saved value is null, or, with `carried`, when the receiving table gained exactly one receipt under
- * that destination per row holding a value, and as many non-null values per column as the dropped columns held.
- * `receives`: the only rows the table may gain are those receipts. `compacted`: rows may go only into summary rows,
- * whose `sum` grows by exactly as many. `summarizes`: old summaries stay identical by run key; new ones account for
- * that run's compacted witnesses, even below the previous maximum key. `retired`: a removed feature's table, which may go whole. `fromRoutines`: rows
- * kept as they were, and the only rows the table may gain are one per saved routine, moved into a scheduled flow (its
- * flow, or its schedule trigger naming that routine) — on only when the routine was approved and running. `moved`:
- * the table may go only when every row it had (or the ones `rows` counts) arrived in `into`: the rows there that
- * `where` picks grew by exactly that many. */
-const LEGACY_DESTINATION = "legacy:single-destination";
-type Moved = { into: string; where: string; rows?: string };
-type HistoryRule = { appendOnly?: true; dropped?: string[]; discarded?: string[]; carried?: { into: string; destination: string }; receives?: string; compacted?: { into: string; sum: string }; summarizes?: string;
-  retired?: true; fromRoutines?: "flow" | "trigger"; moved?: Moved; renamed?: Record<string, string>; added?: Record<string, string> };
-/** v116: every old per-app chat table into the shared chat tables, keyed by provider (chat-migration.ts). Several old
- * tables fan into one shared table; each picks out only its own rows there, so every count is checked on its own. */
-const TELEGRAM_MOVES: Record<string, Moved> = {
-  telegram_binding: { into: "chat_binding", where: "1" },
-  telegram_pairing: { into: "chat_pair", where: "1" },
-  telegram_team_chat: { into: "chat_room", where: "1" },
-  // An applied update is a receipt; a pushed one still waiting is queued (one already applied was spent with it).
-  telegram_update: { into: "chat_event", where: "kind = 'update' AND state = 'done'" },
-  telegram_inbox: { into: "chat_event", where: "kind = 'update' AND state = 'queued'", rows: "update_id NOT IN (SELECT update_id FROM telegram_update)" },
-  telegram_conversation: { into: "chat_event", where: "kind = 'message'" },
-  telegram_conversation_part: { into: "chat_part", where: "1" },
-  telegram_proposal_action: { into: "chat_action", where: "proposal IS NOT NULL" },
-  telegram_action: { into: "chat_action", where: "decision IS NOT NULL" },
-  telegram_flow_action: { into: "chat_flow_action", where: "action IN ('approve','edit','send-back')" },
-  telegram_flow_confirm: { into: "chat_flow_action", where: "action IN ('yes','cancel')" },
-  telegram_flow_choice: { into: "chat_flow_choice", where: "1" },
-  telegram_flow_prompt: { into: "chat_flow_prompt", where: "1" },
-  telegram_question_action: { into: "chat_question_action", where: "1" },
-  telegram_question_prompt: { into: "chat_question_prompt", where: "1" },
-  telegram_decision_message: { into: "chat_message_ref", where: "kind = 'decision'" },
-  telegram_task_message: { into: "chat_message_ref", where: "kind = 'task'" },
-  telegram_outbound_message: { into: "chat_message_ref", where: "kind = 'notification'" },
-  telegram_note_draft: { into: "chat_note_draft", where: "1" },
-  // A bot's lease and its rate-limit wait share its one runtime row.
-  bridge_lease: { into: "chat_runtime", where: "lease_until IS NOT NULL" },
-  telegram_retry: { into: "chat_runtime", where: "retry_at IS NOT NULL" },
-  telegram_digest: { into: "chat_digest", where: "1", rows: "id = 1" },
-};
-const APP_TABLES = ["binding", "pair", "event", "part", "action", "progress", "runtime", "room", "meta",
-  "flow_action", "flow_prompt", "flow_choice", "flow_note", "question_action", "question_prompt", "ask_action"];
-export const CHAT_MOVES: Record<string, Moved> = {
-  ...Object.fromEntries(Object.entries(TELEGRAM_MOVES).map(([table, move]) => [table, { ...move, where: `provider = 'telegram' AND (${move.where})` }])),
-  ...Object.fromEntries(["slack", "discord", "teams"].flatMap(app => APP_TABLES.map(suffix => [`${app}_${suffix}`, { into: `chat_${suffix}`, where: `provider = '${app}'` }]))),
-};
-/** Each table's added columns across versions, merged: a table two versions both extend keeps every column. */
-function addedColumns(...versions: Readonly<Record<string, Readonly<Record<string, { saved: string }>>>>[]): Record<string, HistoryRule> {
-  const rules: Record<string, HistoryRule> = {};
-  for (const version of versions) {
-    for (const [table, columns] of Object.entries(version)) {
-      rules[table] = { added: { ...rules[table]?.added, ...Object.fromEntries(Object.entries(columns).map(([column, { saved }]) => [column, saved])) } };
-    }
-  }
-  return rules;
-}
-/** Rules on tables that later gained declared columns (addedColumns merges into these instead of replacing them). */
-const EARLIER_RULES: Record<string, HistoryRule> = { flow_trigger: { fromRoutines: "trigger" },
-  // v114: a finished run whose process witnesses have all exited keeps one summary row in place of them (v150 adds
-  // their machine id).
-  run_process: { compacted: { into: "run_process_summary", sum: "witnesses" } } };
+ * last one before hashes the same, in rowid order; new rows may follow. */
+type HistoryRule = { appendOnly?: true };
 const HISTORY_RULES: Record<string, HistoryRule> = {
-  ...Object.fromEntries(Object.entries(CHAT_MOVES).map(([table, moved]) => [table, { moved }])),
-  action_ledger: { appendOnly: true }, ledger_seal: { appendOnly: true }, ledger_checkpoint: { appendOnly: true },
-  // v114: a finished run whose process witnesses have all exited keeps one summary row in place of them (the
-  // run_process rule is in EARLIER_RULES, under its v150 column).
-  run_process: EARLIER_RULES["run_process"]!, run_process_summary: { summarizes: "run_process" },
-  // v114: single-destination delivery columns may be dropped only once their values are legacy receipts.
-  notification: { dropped: ["attempts", "last_attempt_at", "last_error", "delivered_at", "receipt", "claim_owner", "claim_expires_at"], carried: { into: "notification_delivery", destination: LEGACY_DESTINATION } },
-  notification_delivery: { receives: LEGACY_DESTINATION },
-  // v115: contests, held sessions, fallback chains and routines are removed; their tables go whole.
-  tournament_terms: { retired: true }, contest: { retired: true }, contestant: { retired: true },
-  routine: { retired: true }, routine_fire: { retired: true },
-  attended_authorization: { retired: true }, session_turn: { retired: true }, held_session: { retired: true },
-  fallback_config: { retired: true }, fallback_cycle: { retired: true }, fallback_transition: { retired: true },
-  // v115: each routine becomes one scheduled flow and its schedule trigger.
-  flow: { fromRoutines: "flow" }, flow_trigger: { fromRoutines: "trigger" },
-  // v117 (D5): the lead's and the subagents' tables keep every row under their new names (mate_* → lead_*, teammate* →
-  // subagent*); a column renamed in a table that keeps its name keeps its values under the new one.
-  ...Object.fromEntries(Object.entries(V117_RENAMED_TABLES).map(([old, now]) => [old, { moved: { into: now, where: "1" } }])),
-  ...Object.fromEntries(V117_RENAMED_COLUMNS.filter(([table]) => !Object.values(V117_RENAMED_TABLES).includes(table)).map(([table, from, to]) => [table, { renamed: { [from]: to } }])),
-  // v118 (D7): every API token, coordinator and lead token arrives in the one credential table under its kind.
-  ...Object.fromEntries(Object.entries(V118_MERGED_TABLES).map(([table, kind]) => [table, { moved: { into: "credential", where: `kind = '${kind}'` } }])),
-  // v119: planning generations and a question's closure reason are new columns; every row saved before them reads
-  // the declared value (generation 0, no closure reason).
-  // v120: a steering note's mailing and acknowledgement, and a run's steering folder, are new columns; every row
-  // saved before them reads none.
-  // v121: live steering's columns and a run's attempt key read none, and no sends, the same way.
-  // v122: a project's recorded remote reads none the same way.
-  // v123: a plan authorization's basis reads the operating mode, and a trigger firing reads not on time and no script ran.
-  // v126: a receipt's state, acceptance time and held item, a trigger's credential generation and turned-away count,
-  // and who made a card read none, 0, or none. A table with an earlier rule (flow_trigger's v115 move) keeps it too.
-  // v128: a lead message's pending flag reads waiting exactly for a team queue's unadmitted operator message.
-  // v147: an account's password flag reads set (1), a browser session reads full with no local binding or key, and the
-  // console record reads no key epoch.
-  // v148: a run's execution class and a revision's origin read none (NULL), and a project's suggestion switch reads on.
-  // v149 adds tables only (the learning-loops records): no saved row changes, so no rule is needed for it.
-  // v150: a saved process witness reads no machine id (NULL), and is matched by host name as before.
-  // v151: a saved cleanup setting's idle limit reads none (NULL): the default.
-  // v152: a saved project's code map reads on, with no enrollment yet; the code map's tables are new.
-  // v153: a saved task reads no fast start and a saved project no fast-start setting (NULL); its tables are new.
-  // v154 adds a table only (check_stamp): no saved row changes, so no rule is needed for it.
-  // v155 adds tables only (fleet-schema.ts): no saved row changes, so no rule is needed for it.
-  // v156 adds tables only (fallback chains): likewise.
-  // v158 (after v157's chat-app tables): a saved lead step reads no tool names and no failure detail, and a saved reply no route and no failure detail
-  // (NULL); the quick-answer switch is a new table.
-  // v159: a saved fast-start preview reads no lead turn (NULL); a typed yes's record is a new table.
-  // v160 adds a table only (view_preference, with ON rows for the accounts present then): no saved row changes.
-  // v161 adds a table only (flexible_terms): no saved row changes, so no rule is needed for it.
-  // v162 adds a table only (flexible_thread): likewise.
-  // v163 adds a table only (typed_by_person): likewise.
-  // v164 adds tables only (thread_turn, flexible_installation_caps): likewise.
-  // v165 adds tables only (flexible_thread_launch, flexible_relay_grant, flexible_thread_level): likewise.
-  // v166 adds tables only (thread_relay_call, thread_relay_pending): likewise.
-  // v167 adds a table only (thread_decision): likewise.
-  // v168 adds tables only (flexible_ship, flexible_ref_snapshot): likewise.
-  // v169: a saved task's size reads no classifier name (NULL); task sizing's switch is a new table.
-  // v170: a saved run reads nothing the agent said (NULL).
-  // v171 adds a table only (flexible_setting, interactive agent threads' switch; no row reads off): no rule is needed.
-  // v172: a saved relay call or reservation reads no sign-in (NULL); people's sign-ins are a new table.
-  // v174 adds tables only (flexible_stop_request, flexible_turn_dispatch, flexible_thread_meta, flexible_ship_laptop): no rule is needed.
-  // v180 adds a table only (pending_agent_change, a task's pending model change): no rule is needed.
-  // v185 adds a table only (flexible_turn_said, what was said in a Flexible thread): no rule is needed.
-  // v186 adds tables only (skill_library_change, skill_project_opt_out, skill_bundle, skill_local_sync): no rule is needed.
-  // v187 adopts the unreleased phone companion's ad hoc tables (companion/schema.ts): every row carried, rowids kept;
-  // the push and idempotency tables nothing read retire whole, and columns no code ever read (a relay URL written once,
-  // PSK rotation never built) are discarded whatever they held.
-  companion_push_token: { retired: true }, companion_idempotency: { retired: true },
-  companion_host_keys: { discarded: ["relay_url"] }, companion_paired_device: { discarded: ["next_device_psk", "psk_version"] },
-  ...Object.fromEntries(Object.entries(addedColumns(V119_ADDED_COLUMNS, V120_ADDED_COLUMNS, V121_ADDED_COLUMNS, V122_ADDED_COLUMNS, V123_ADDED_COLUMNS, V125_ADDED_COLUMNS, V126_ADDED_COLUMNS, V128_ADDED_COLUMNS, V129_ADDED_COLUMNS, V134_ADDED_COLUMNS, V135_ADDED_COLUMNS, V138_ADDED_COLUMNS, V143_ADDED_COLUMNS, V147_ADDED_COLUMNS, V148_ADDED_COLUMNS, V150_ADDED_COLUMNS, V151_ADDED_COLUMNS, V152_ADDED_COLUMNS, V153_ADDED_COLUMNS, V158_ADDED_COLUMNS, V159_ADDED_COLUMNS, V169_ADDED_COLUMNS, V170_ADDED_COLUMNS, V172_ADDED_COLUMNS, V173_ADDED_COLUMNS))
-    .map(([table, rule]) => [table, { ...EARLIER_RULES[table], ...rule }])),
+  action_ledger: { appendOnly: true },
+  ledger_seal: { appendOnly: true },
+  ledger_checkpoint: { appendOnly: true },
 };
-/** The tables a migration may remove whole (v115's removed features). */
-export const RETIRED_TABLES: readonly string[] = Object.freeze(Object.keys(HISTORY_RULES).filter(name => HISTORY_RULES[name]!.retired));
-/** A saved routine, as its move into a scheduled flow must account for it. */
-type RoutineDigest = { id: number; repo: string; name: string; live: boolean };
-export type TableDigest = { name: string; columns: string[]; rowid: boolean; count: number; last: number; hash?: string; summed?: number; nonNull?: Record<string, number>; carry?: number;
-  received?: { count: number; nonNull: Record<string, number> }; routines?: RoutineDigest[]; moved?: { rows: number; found: number };
-  compactedRuns?: { run: number; count: number }[]; summaries?: { run: number; hash: string }[] };
+export type TableDigest = { name: string; columns: string[]; rowid: boolean; count: number; last: number; hash?: string };
 const tableColumns = (db: DatabaseSync, name: string) => db.prepare("PRAGMA table_info(" + quote(name) + ")").all().map(r => String(r["name"]));
 const plainValue = (_: string, v: unknown) => v instanceof Uint8Array ? Buffer.from(v).toString("hex") : typeof v === "bigint" ? String(v) : v;
-const rowHash = (row: Record<string, unknown>) => createHash("sha256").update(JSON.stringify(Object.values(row), plainValue)).digest("hex");
-const summaryRows = (db: DatabaseSync, name: string, columns: string[]) =>
-  db.prepare("SELECT " + columns.map(quote).join(",") + " FROM " + quote(name) + " ORDER BY run").iterate();
-/** Keep every saved summary byte-identical. A new key must replace all witnesses saved for that same run. */
-function keptSummaries(db: DatabaseSync, name: string, before: TableDigest | undefined, source: TableDigest | undefined): boolean {
-  const saved = new Map(before?.summaries?.map(row => [row.run, row.hash]));
-  const witnesses = new Map(source?.compactedRuns?.map(row => [row.run, row.count]));
-  const from = HISTORY_RULES[name]!.summarizes!, sum = HISTORY_RULES[from]!.compacted!.sum;
-  const remaining = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(from)
-    ? db.prepare("SELECT 1 FROM " + quote(from) + " WHERE run = ? LIMIT 1") : undefined;
-  for (const row of summaryRows(db, name, before?.columns ?? tableColumns(db, name))) {
-    const run = Number(row["run"]), hash = saved.get(run);
-    if (hash !== undefined) {
-      if (rowHash(row) !== hash) return false;
-      saved.delete(run);
-    } else if (!witnesses.has(run) || Number(row[sum]) !== witnesses.get(run) || !remaining || remaining.get(run)) return false;
-  }
-  return saved.size === 0;
-}
 /** Rows streamed into a sha256, never held together: through a rowid in rowid order, or a WITHOUT ROWID table whole. */
 function rowsHash(db: DatabaseSync, name: string, columns: string[], through?: number): { count: number; hash: string } {
   const select = "SELECT " + (through === undefined ? "" : 'rowid AS "rowid:", ') + columns.map(quote).join(",") + " FROM " + quote(name);
@@ -520,16 +359,6 @@ function rowsHash(db: DatabaseSync, name: string, columns: string[], through?: n
   for (const row of rows) { hash.update(JSON.stringify(Object.values(row), plainValue) + "\n"); count++; }
   return { count, hash: hash.digest("hex") };
 }
-/** Rows under one receipt destination, and each column's non-null values among them: counted, never read. */
-function receipts(db: DatabaseSync, name: string, destination: string, columns: string[]): { count: number; nonNull: Record<string, number> } {
-  const r = db.prepare("SELECT count(*) AS n" + columns.map(column => ",count(" + quote(column) + ") AS " + quote(column)).join("") + " FROM " + quote(name) + " WHERE destination = ?").get(destination)!;
-  return { count: Number(r["n"]), nonNull: Object.fromEntries(columns.map(column => [column, Number(r[column])])) };
-}
-/** The rows a moved table's rule picks out in its destination (none while there is no such table). */
-const arrived = (db: DatabaseSync, move: Moved) =>
-  db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(move.into) ? Number(db.prepare("SELECT count(*) AS n FROM " + quote(move.into) + " WHERE " + move.where).get()!["n"]) : 0;
-const summed = (db: DatabaseSync, into: { into: string; sum: string }) =>
-  db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(into.into) ? Number(db.prepare("SELECT coalesce(sum(" + quote(into.sum) + "),0) AS n FROM " + quote(into.into)).get()!["n"]) : 0;
 /** Each saved table's columns, row count and last rowid; the append-only ones hashed (deploy-browser's rehearsal check).
  * Bounded: only the ledger and small tables are read row by row. */
 export function historySnapshot(db: DatabaseSync): TableDigest[] {
@@ -539,102 +368,21 @@ export function historySnapshot(db: DatabaseSync): TableDigest[] {
       if (!rowid) return { name, columns, rowid, last: 0, ...rowsHash(db, name, columns) };
       const r = db.prepare("SELECT count(*) AS n, coalesce(max(rowid),0) AS last FROM " + quote(name)).get()!;
       const t: TableDigest = { name, columns, rowid, count: Number(r["n"]), last: Number(r["last"]) };
-      const droppable = columns.filter(column => rule?.dropped?.includes(column));
-      if (droppable.length > 0) {
-        const occupancy = db.prepare("SELECT " + droppable.map(column => "count(" + quote(column) + ") AS " + quote(column)).join(",") + " FROM " + quote(name)).get()!;
-        t.nonNull = Object.fromEntries(droppable.map(column => [column, Number(occupancy[column])]));
-        t.carry = Number(db.prepare("SELECT count(*) AS n FROM " + quote(name) + " WHERE " + droppable.map(column => quote(column) + " IS NOT NULL").join(" OR ")).get()!["n"]);
-      }
-      if (rule?.receives) t.received = receipts(db, name, rule.receives, columns.filter(column => column !== "notification" && column !== "destination"));
-      if (rule?.appendOnly || rule?.fromRoutines) t.hash = rowsHash(db, name, columns, t.last).hash;
-      if (rule?.compacted) {
-        t.summed = summed(db, rule.compacted);
-        t.compactedRuns = db.prepare("SELECT run, count(*) AS n FROM " + quote(name) + " GROUP BY run ORDER BY run").all()
-          .map(r => ({ run: Number(r["run"]), count: Number(r["n"]) }));
-      }
-      if (rule?.summarizes) t.summaries = [...summaryRows(db, name, columns)].map(row => ({ run: Number(row["run"]), hash: rowHash(row) }));
-      if (rule?.fromRoutines) t.routines = savedRoutines(db);
-      if (rule?.moved) t.moved = { found: arrived(db, rule.moved),
-        rows: rule.moved.rows === undefined ? t.count : Number(db.prepare("SELECT count(*) AS n FROM " + quote(name) + " WHERE " + rule.moved.rows).get()!["n"]) };
+      if (rule?.appendOnly) t.hash = rowsHash(db, name, columns, t.last).hash;
       return t;
     });
-}
-/** Each saved routine (none when the table is gone or was never made), and whether it was approved and running. */
-function savedRoutines(db: DatabaseSync): RoutineDigest[] {
-  if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='routine'").get()) return [];
-  const columns = new Set(tableColumns(db, "routine"));
-  const live = ["approved_at", "approved_digest", "digest", "paused", "approved_profile_json", "approved_route_json"].every(c => columns.has(c))
-    ? "(approved_at IS NOT NULL AND approved_digest = digest AND approved_profile_json IS NOT NULL AND approved_route_json IS NOT NULL AND paused = 0)" : "0";
-  return db.prepare("SELECT id, repo, name, " + live + " AS live FROM routine ORDER BY id").all()
-    .map(r => ({ id: Number(r["id"]), repo: String(r["repo"]), name: String(r["name"]), live: Number(r["live"]) === 1 }));
-}
-/** Whether a table's rows past its saved last rowid are exactly the flows (or schedule triggers) its saved routines became. */
-function movedRoutines(db: DatabaseSync, t: TableDigest, before: TableDigest[]): boolean {
-  const routines = t.routines ?? [];
-  if (HISTORY_RULES[t.name]!.fromRoutines === "flow") {
-    const added = db.prepare("SELECT repo, name, state FROM flow WHERE rowid > ? ORDER BY rowid").all(t.last);
-    const key = (repo: unknown, name: unknown) => JSON.stringify([String(repo), String(name)]);
-    return added.length === routines.length && added.every(r => r["state"] === "active")
-      && JSON.stringify(added.map(r => key(r["repo"], r["name"])).sort()) === JSON.stringify(routines.map(r => key(r.repo, r.name)).sort());
-  }
-  // A trigger names its routine in its order, and belongs to a flow the move added for that same routine.
-  const flows = before.find(one => one.name === "flow");
-  if (flows === undefined) return false;
-  const added = db.prepare(`SELECT t.kind, t.state, json_extract(t.config_json, '$.order.routine') AS routine, f.id AS flow, f.repo, f.name FROM flow_trigger t
-    LEFT JOIN flow f ON f.id = t.flow AND f.rowid > ? WHERE t.rowid > ? ORDER BY t.rowid`).all(flows.last, t.last);
-  const byId = new Map(routines.map(r => [r.id, r]));
-  const seen = new Set<number>();
-  return added.length === routines.length && added.every(r => {
-    const routine = byId.get(Number(r["routine"]));
-    if (r["kind"] !== "schedule" || routine === undefined || seen.has(routine.id) || r["flow"] === null) return false;
-    seen.add(routine.id);
-    return r["repo"] === routine.repo && r["name"] === routine.name && (r["state"] === "paused" || (r["state"] === "active" && routine.live));
-  });
 }
 /** The tables whose saved history the migration changed beyond what HISTORY_RULES declares. */
 export function changedHistory(db: DatabaseSync, before: TableDigest[]): string[] {
   const tables = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map(r => String(r["name"])));
-  // Receipts each receiving table gained, and the dropped values a carrying table owes it.
-  const gained = new Map<string, { count: number; nonNull: Record<string, number> }>(), owed = new Map<string, { count: number; nonNull: Record<string, number> }>();
-  for (const t of before) {
-    if (t.received && tables.has(t.name)) {
-      const after = receipts(db, t.name, HISTORY_RULES[t.name]!.receives!, Object.keys(t.received.nonNull));
-      gained.set(t.name, { count: after.count - t.received.count, nonNull: Object.fromEntries(Object.entries(after.nonNull).map(([c, n]) => [c, n - (t.received!.nonNull[c] ?? 0)])) });
-    }
-    const carried = HISTORY_RULES[t.name]?.carried;
-    if (carried && t.carry && tables.has(t.name)) {
-      const present = new Set(tableColumns(db, t.name)), lost = t.columns.filter(c => !present.has(c) && HISTORY_RULES[t.name]!.dropped!.includes(c));
-      if (lost.length > 0) owed.set(carried.into, { count: t.carry, nonNull: Object.fromEntries(lost.map(c => [c, t.nonNull![c]!])) });
-    }
-  }
-  const accounted = (rule: HistoryRule | undefined, t: TableDigest) => {
-    if (!rule?.carried) return false;
-    const got = gained.get(rule.carried.into), want = owed.get(rule.carried.into);
-    return got !== undefined && want !== undefined && got.count === want.count && Object.entries(want.nonNull).every(([c, n]) => got.nonNull[c] === n) && t.carry === want.count;
-  };
   return before.filter(t => {
-    if (!tables.has(t.name)) {
-      const rule = HISTORY_RULES[t.name];
-      if (rule?.retired === true) return false;
-      const move = rule?.moved;
-      return move === undefined || t.moved === undefined || arrived(db, move) - t.moved.found !== t.moved.rows;
-    }
+    if (!tables.has(t.name)) return true;
     const rule = HISTORY_RULES[t.name], present = new Set(tableColumns(db, t.name));
-    const kept = (c: string) => present.has(c) || (rule?.renamed?.[c] !== undefined && present.has(rule.renamed[c]!)) || rule?.discarded?.includes(c) === true;
-    if (t.columns.some(c => !kept(c) && (!rule?.dropped?.includes(c) || (t.nonNull?.[c] !== 0 && !accounted(rule, t))))) return true;
+    if (t.columns.some(c => !present.has(c))) return true;
     const columns = t.columns.filter(c => present.has(c));
-    // A declared new column: every row saved before it reads its declared value.
-    const added = Object.entries(rule?.added ?? {}).filter(([c]) => !t.columns.includes(c) && present.has(c));
-    if (t.rowid && added.some(([c, saved]) => Number(db.prepare("SELECT count(*) AS n FROM " + quote(t.name) + " WHERE rowid <= ? AND " + quote(c) + " IS NOT " + saved).get(t.last)!["n"]) > 0)) return true;
     if (!t.rowid) { const after = rowsHash(db, t.name, columns); return after.count !== t.count || after.hash !== t.hash; }
-    if (rule?.fromRoutines) { const kept = rowsHash(db, t.name, columns, t.last); return kept.count !== t.count || kept.hash !== t.hash || !movedRoutines(db, t, before); }
     if (rule?.appendOnly) { const after = rowsHash(db, t.name, columns, t.last); return after.count !== t.count || after.hash !== t.hash; }
-    if (rule?.summarizes) return !keptSummaries(db, t.name, t, before.find(one => one.name === rule.summarizes));
     const r = db.prepare("SELECT count(*) AS n, coalesce(max(rowid),0) AS last FROM " + quote(t.name)).get()!, count = Number(r["n"]), last = Number(r["last"]);
-    if (rule?.compacted) return count > t.count || last > t.last || t.count - count !== summed(db, rule.compacted) - (t.summed ?? 0)
-      // A newly created summary table has no digest of its own; check its keys here too.
-      || (!before.some(one => one.name === rule.compacted!.into) && tables.has(rule.compacted.into) && !keptSummaries(db, rule.compacted.into, undefined, t));
-    if (rule?.receives) { const added = gained.get(t.name)?.count ?? 0; return count - t.count !== added || (added > 0 && added !== owed.get(t.name)?.count) || last < t.last; }
     return count !== t.count || last !== t.last;
   }).map(t => t.name);
 }
@@ -644,9 +392,7 @@ async function rehearse(j: RuntimeUpdateJournal, system: UpdateSystem, source: s
   copyFileSync(source, copy); chmodSync(copy, 0o600);
   try {
     let db = new (sqlite().DatabaseSync)(copy, { readOnly: true });
-    // Rows already pointing nowhere before the update are the install's own; only ones the migration makes refuse. (By
-    // today's table names: a renamed table's old orphan is the same row under its new name, orphanKey.)
-    const orphans = (): Set<string> => new Set([...db.prepare("PRAGMA foreign_key_check").iterate()].map(row => orphanKey(row)));
+    const orphans = (): Set<string> => new Set([...db.prepare("PRAGMA foreign_key_check").iterate()].map(row => JSON.stringify({ table: row["table"], rowid: row["rowid"], parent: row["parent"], fkid: row["fkid"] })));
     const before = historySnapshot(db), orphaned = orphans(); db.close();
     await system.rehearse(j.to.dist, copy);
     db = new (sqlite().DatabaseSync)(copy, { readOnly: true });

@@ -425,7 +425,7 @@ describe("where freshness may be honoured", () => {
     expect(hits["proveAccountNow()"]).toEqual({ "src/device-pair.ts": 1, "src/scope.ts": 1, "src/server/people-tokens.ts": 1, "src/server/remote.ts": 1 });
     // The two known empty-password branches: starting chat stands on the signed-in session's standing by design (no
     // password stand-in), and a Telegram log redaction. Anything new that branches on one must be reviewed.
-    expect(using(/(typed|token|password)\s*===\s*""\s*\?/)).toEqual(["src/server/chat.ts", "src/telegram.ts"]);
+    expect(using(/(typed|token|password)\s*===\s*""\s*\?/)).toEqual(["src/server/chat.ts", "src/telegram-api.ts"]);
     expect(using(/SSO_NOW_MS|FRESH_WINDOW_MS/)).toEqual(["src/scope.ts", "src/serve.ts"]);
   });
 });
@@ -490,7 +490,7 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/flexible-ship.ts#<module>": 2,
     "src/flexible-ship.ts#shipProofNow@7": 1,
     "src/chat-actions.ts#<module>": 2,
-    "src/chat-actions.ts#executeSharedAction@26": 1,
+    "src/chat-actions.ts#executeSharedAction@177": 1,
     "src/control-setup.ts#<module>": 2,
     "src/control-setup.ts#approveSetup@2>store.transact(_)@1": 1,
     "src/evals.ts#<module>": 2,
@@ -701,48 +701,46 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/runner.ts#registerRunnerIfIdle@10": 1,
     "src/scope.ts#authenticateAccount@32": 1,
     "src/server/people-tokens.ts#createPeopleHandlers@2>joinSend@17": 1,
-    "src/store.ts#Store.accountOf@148": 2,
-    "src/store.ts#Store.bootstrapApproverIfNone@878": 1,
-    "src/store.ts#Store.bootstrapApproverIfNone@878>transact(_)@1": 1,
-    "src/store.ts#Store.consumeInviteAndCreateAccount@202": 1,
-    "src/store.ts#Store.consumeInviteAndCreateAccount@202>transact(_)@1": 1,
-    "src/store.ts#Store.getRunner@235": 2,
-    "src/store.ts#Store.saveApprover@147": 1,
-    "src/store.ts#Store.saveApprover@147>once(mutation,saveApprover,_)@1>transact(_)@1": 1,
-    "src/store.ts#Store.saveRunner@232": 1,
-    "src/store.ts#Store.saveRunner@232>once(mutation,saveRunner,_)@1>transact(_)@1": 1,
+    "src/store.ts#Store.accountOf@128": 2,
+    "src/store.ts#Store.bootstrapApproverIfNone@837": 1,
+    "src/store.ts#Store.bootstrapApproverIfNone@837>transact(_)@1": 1,
+    "src/store.ts#Store.consumeInviteAndCreateAccount@182": 1,
+    "src/store.ts#Store.consumeInviteAndCreateAccount@182>transact(_)@1": 1,
+    "src/store.ts#Store.getRunner@215": 2,
+    "src/store.ts#Store.saveApprover@127": 1,
+    "src/store.ts#Store.saveApprover@127>once(mutation,saveApprover,_)@1>transact(_)@1": 1,
+    "src/store.ts#Store.saveRunner@212": 1,
+    "src/store.ts#Store.saveRunner@212>once(mutation,saveRunner,_)@1>transact(_)@1": 1,
     // Easy-start C4: the local owner's first password, written with password_set 1 in the one enrollment transaction
     // (its preconditions re-read there); the caller hashes it. It authenticates no one itself.
-    "src/store.ts#enrollOwnerPassword@1174": 1,
-    "src/store.ts#enrollOwnerPassword@1174>store.transact(_)@1": 1,
+    "src/store.ts#enrollOwnerPassword@1127": 1,
+    "src/store.ts#enrollOwnerPassword@1127>store.transact(_)@1": 1,
     // `toolroll password reset`: the new hash for an account that already signs in with a password (eight pw).
-    "src/store.ts#resetAccountPassword@1220": 1,
-    "src/store.ts#resetAccountPassword@1220>store.transact(_)@1": 1,
-    "src/toolroll-update.ts#systemdLaptopService@117>recorded@3": 1,
+    "src/store.ts#resetAccountPassword@1170": 1,
+    "src/store.ts#resetAccountPassword@1170>store.transact(_)@1": 1,
+    "src/toolroll-update.ts#systemdLaptopService@99>recorded@3": 1,
   },
   "credential_hash": {
     "src/export.ts#<module>": 2,
     "src/store-baseline.ts#<module>": 1,
-    "src/store.ts#<module>": 1,
-    "src/store.ts#Store.accountOf@148": 2,
-    "src/store.ts#Store.approverHash@157": 2,
-    "src/store.ts#Store.bootstrapApproverIfNone@878>transact(_)@1": 1,
-    "src/store.ts#Store.consumeInviteAndCreateAccount@202>transact(_)@1": 1,
-    "src/store.ts#Store.getRunner@235": 1,
-    "src/store.ts#Store.saveApprover@147>once(mutation,saveApprover,_)@1>transact(_)@1": 1,
-    "src/store.ts#Store.saveRunner@232>once(mutation,saveRunner,_)@1>transact(_)@1": 1,
-    "src/store.ts#Store.signInWithSso@226>transact(_)@1": 1,
+    "src/store.ts#Store.accountOf@128": 2,
+    "src/store.ts#Store.approverHash@137": 2,
+    "src/store.ts#Store.bootstrapApproverIfNone@837>transact(_)@1": 1,
+    "src/store.ts#Store.consumeInviteAndCreateAccount@182>transact(_)@1": 1,
+    "src/store.ts#Store.getRunner@215": 1,
+    "src/store.ts#Store.saveApprover@127>once(mutation,saveApprover,_)@1>transact(_)@1": 1,
+    "src/store.ts#Store.saveRunner@212>once(mutation,saveRunner,_)@1>transact(_)@1": 1,
+    "src/store.ts#Store.signInWithSso@206>transact(_)@1": 1,
     // Easy-start F and C4: the laptop owner's unusable hash (random bytes thrown away, password_set 0) and enrollment.
-    "src/store.ts#enrollOwnerPassword@1174>store.transact(_)@1": 1,
-    "src/store.ts#initLocalMode@1173>store.transact(_)@1": 1,
-    "src/store.ts#mergeCredentialsForV118@61": 1,
+    "src/store.ts#enrollOwnerPassword@1127>store.transact(_)@1": 1,
+    "src/store.ts#initLocalMode@1126>store.transact(_)@1": 1,
     // Eight pw: `toolroll password reset` proves the account has a password of its own (not an identity-provider-only
     // placeholder) and writes the new hash guarded by it; the sign-in footer asks only whether any password exists.
-    "src/store.ts#passwordResetRefusal@1219": 2,
-    "src/store.ts#resetAccountPassword@1220>store.transact(_)@1": 1,
+    "src/store.ts#passwordResetRefusal@1169": 2,
+    "src/store.ts#resetAccountPassword@1170>store.transact(_)@1": 1,
     "src/server/login-help.ts#anyPasswordSet@4": 1,
     // Easy-start D: the Linux update reads a runner's stored hash to authenticate its process record (never a password).
-    "src/toolroll-update.ts#systemdLaptopService@117>recorded@3": 2,
+    "src/toolroll-update.ts#systemdLaptopService@99>recorded@3": 2,
   },
   "fresh": {
     "src/acp-check.ts#settleChecks@2": 4,
@@ -764,7 +762,8 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/budget-alerts.ts#budgetAlertPass@1": 2,
     "src/chat-decide.ts#decideOfferUnchecked@18": 5,
     "src/chat-decide.ts#staleWhy@41": 6,
-    "src/chat-flow.ts#answerChatFlowPrompt@18>store.transact(_)@1": 2,
+    "src/chat-flow.ts#answerChatFlowPrompt@19>store.transact(_)@1": 2,
+    "src/chat-flow.ts#applyFlowReply@34": 3,
     "src/checkout-cleanup.ts#cleanCheckouts@18>wanted@4": 3,
     "src/checkout-cleanup.ts#slimKeptCheckouts@19>wanted@3": 2,
     "src/discord-chat.ts#deliverDiscordPart@8": 3,
@@ -827,14 +826,11 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/shared-deps.ts#pruneUnusedShared@29": 7,
     "src/shared-deps.ts#pruneUnusedShared@29>finish@2": 2,
     "src/slack-chat.ts#deliverSlackPart@12": 3,
-    "src/store.ts#Store.ledgerChain@176": 1,
-    "src/store.ts#Store.ledgerChain@176>recent@1": 2,
-    "src/store.ts#Store.recordApprovalVote@171": 2,
-    "src/store.ts#Store.seedPushPairs@1009": 2,
-    "src/store.ts#initializeStore@41": 3,
-    "src/telegram-flow.ts#applyFlowReply@16": 3,
-    "src/telegram-lead.ts#applyProposalTap@8": 2,
-    "src/telegram.ts#applyCallback@54": 3,
+    "src/store.ts#Store.ledgerChain@156": 1,
+    "src/store.ts#Store.ledgerChain@156>recent@1": 2,
+    "src/store.ts#Store.recordApprovalVote@151": 2,
+    "src/store.ts#Store.seedPushPairs@954": 2,
+    "src/telegram-chat.ts#applyCallback@46": 3,
     "src/token-notices.ts#tokenNoticePass@1": 2,
     "src/worktree.ts#WorktreePool.discardChanges@36": 4,
     "src/worktree.ts#WorktreePool.freshen@23": 4,
@@ -883,7 +879,6 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/scope.ts#withFreshness@34": 1,
   },
   "freshnessFor": {
-    "src/chat-actions.ts#<module>": 2,
     "src/scope.ts#freshnessFor@36": 1,
     "src/scope.ts#proveAccountNow@38": 1,
     "src/server/chat.ts#<module>": 2,
@@ -939,7 +934,7 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
   },
   "spendingOnlyOnSuccess": {
     "src/chat-actions.ts#<module>": 2,
-    "src/chat-actions.ts#executeSharedAction@26": 1,
+    "src/chat-actions.ts#executeSharedAction@177": 1,
     "src/scope.ts#spendingOnlyOnSuccess@33": 1,
     "src/server/chat.ts#<module>": 2,
     "src/server/chat.ts#createChatHandlers@1>chatProposalAct@22><anonymous>@1": 1,
@@ -968,7 +963,6 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/server/settings.ts#createSettingsHandlers@1>forgetPassword@41": 1,
   },
   "ssoNowAvailable": {
-    "src/chat-actions.ts#<module>": 2,
     "src/scope.ts#proveAccountNow@38": 1,
     "src/scope.ts#ssoNowAvailable@37": 1,
     "src/serve.ts#<module>": 2,
@@ -1022,7 +1016,7 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
   },
   "withFreshness": {
     "src/chat-actions.ts#<module>": 2,
-    "src/chat-actions.ts#executeSharedAction@26>act@2>store.savepoint(_)@1": 1,
+    "src/chat-actions.ts#ACTION_HANDLERS.scope_approve.run@149": 1,
     "src/scope.ts#withFreshness@34": 1,
     "src/server/chat.ts#<module>": 2,
     "src/server/chat.ts#createChatHandlers@1>chatSend@24>opened:spendingOnlyOnSuccess(_,_)@9": 1,
@@ -1037,7 +1031,7 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/server/tasks.ts#createTasksHandlers@2>taskMutation@40": 1,
     "src/server/tasks.ts#createTasksHandlers@2>taskMutation@40>approved:spendingOnlyOnSuccess(_,_)@16": 1,
     // Lead sweeps (docs/plans/lead-fan-out.md): reviewed new sites — one approval per child, as the ordinary approval.
-    "src/chat-actions.ts#fileSweep@34": 1,
+    "src/chat-actions.ts#fileSweep@185": 1,
     // Everyday 9 A6, Codex round 1 finding 3 (reviewed): Send back and build tries the Approve button's empty-field proofs.
     "src/server/send-back-build.ts#<module>": 2,
     "src/server/send-back-build.ts#sessionYesPossible@1": 1,
@@ -1123,7 +1117,7 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
   proveCredential: {
     // Solo or team (Codex round 2): a credential-class shared action's secure screen takes a credential proof.
     "src/chat-actions.ts#<module>": 2,
-    "src/chat-actions.ts#executeSharedAction@26": 1,
+    "src/chat-actions.ts#executeSharedAction@177": 1,
     // Your own Claude sign-in for threads (flexible-sign-in.ts): a credential proof in transaction A, and again in B.
     "src/flexible-sign-in.ts#<module>": 2,
     "src/flexible-sign-in.ts#activateFlexibleSignIn@13>store.transact(_)@1": 1,
@@ -1138,7 +1132,6 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/release-cli.ts#runAuthorityCommand@10": 1,
   },
   passwordlessSessionFor: {
-    "src/chat-actions.ts#<module>": 2,
     "src/scope.ts#passwordlessSessionFor@39": 1,
     "src/server/tasks.ts#<module>": 2,
     "src/server/tasks.ts#createTasksHandlers@2>fastPasswordFacts@61": 1,

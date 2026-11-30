@@ -10,18 +10,15 @@
  *   stood on the old state, once.
  */
 import { afterEach, describe, expect, test } from "vitest";
-import { copyFileSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import { addApprover, authenticateAccount, authenticateApprover, hashPassword, proveAccountNow, proveCredential } from "./scope.js";
 import { setPasswordless, passwordlessOn } from "./passwordless.js";
 import { PersistentSessions } from "./server/session.js";
 import {
-  enrollOwnerPassword, initLocalMode, installationCreatedBy, localModeOf, localOwnerBinding, openStore, SCHEMA_VERSION, setLocalModeOff, UPDATE_SAFE_MIGRATIONS,
-  updateSafeSchema, V147_ADDED_COLUMNS, V147_STEPS, type MigrationStep, type Store,
+  enrollOwnerPassword, initLocalMode, installationCreatedBy, localModeOf, localOwnerBinding, openStore, setLocalModeOff, type Store,
 } from "./store.js";
-import { changedHistory, historySnapshot } from "./toolroll-update.js";
 
 let dir: string | undefined;
 const open: Store[] = [];
@@ -30,88 +27,6 @@ const opened = (store: Store): Store => { open.push(store); return store; };
 const NOW = new Date("2026-11-03T12:00:00.000Z");
 const session = (idHash: string, account: string, generation: number) => ({ idHash, account, csrf: "c".repeat(64), role: "approver" as const, generation, createdAt: NOW.getTime(), lastSeen: NOW.getTime(),
   project: null, projectRevision: 1, ssoAt: null, agent: null, address: null, authority: "full" as const, localGeneration: null, keyEpoch: null, keyHash: null });
-
-/** A v146 database with every kind of account: an operator, a viewer, a revoked one, an SSO-only one; Passwordless on;
- * a kept browser session and a console record. Returns its path. */
-function v146Fixture(version: 146 | -146): string {
-  dir ??= mkdtempSync(join(tmpdir(), "so-v147-"));
-  const file = join(dir, `v146-${version < 0 ? "mid" : "at"}.db`);
-  const first = openStore(file);
-  const alex = addApprover(first, "alex", NOW);
-  const robin = addApprover(first, "robin", NOW, alex.ok ? { name: "alex", token: alex.token } : undefined);
-  const carol = addApprover(first, "carol", NOW, alex.ok ? { name: "alex", token: alex.token } : undefined);
-  if (!alex.ok || !robin.ok || !carol.ok) throw new Error("fixture accounts");
-  first.handle.prepare("UPDATE approver SET role = 'viewer' WHERE name = 'robin'").run();
-  first.handle.prepare("UPDATE approver SET revoked_at = ?, revoked_by = 'alex' WHERE name = 'carol'").run(NOW.toISOString());
-  first.handle.prepare("INSERT INTO approver (name, credential_hash, added_at, generation) VALUES ('dana', 'sso-only$x', ?, 1)").run(NOW.toISOString());
-  setPasswordless(first, true, "alex", NOW);
-  first.saveWebSession(session("a".repeat(64), "alex", 1));
-  first.handle.prepare("INSERT INTO console_instance (id, secret, pid, port, build, socket, started_at) VALUES (1, ?, 1, 4180, 'b', 'abcdef0123456789.sock', ?)").run("f".repeat(64), NOW.toISOString());
-  first.sealLedger();
-  first.close();
-  // The v146 shape: no local_mode table, none of the v147 columns.
-  const db = new DatabaseSync(file);
-  db.exec("DROP TABLE local_mode");
-  for (const [table, columns] of Object.entries(V147_ADDED_COLUMNS)) for (const column of Object.keys(columns)) db.exec(`ALTER TABLE ${table} DROP COLUMN ${column}`);
-  db.prepare("UPDATE schema_version SET version = ?").run(version);
-  db.close();
-  return file;
-}
-const rowsOf = (store: Store) => Object.fromEntries(["approver", "web_session", "console_instance", "local_mode", "installation_fact"].map(table =>
-  [table, store.handle.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all().map(row => ({ ...row }))]));
-
-describe("the v147 migration", () => {
-  test.each([146, -146] as const)("v%s: local mode and the new columns arrive; every saved row reads its declared value and nothing else changes", version => {
-    const file = v146Fixture(version);
-    const db = new DatabaseSync(file);
-    const before = historySnapshot(db);
-    db.close();
-    expect(updateSafeSchema(146)).toBe(true);
-    expect(UPDATE_SAFE_MIGRATIONS).toContain(147);
-    const store = opened(openStore(file));
-    expect(store.handle.prepare("SELECT version FROM schema_version").get()?.["version"]).toBe(SCHEMA_VERSION);
-    // Every account has a password, whatever its role or standing (the SSO-only one's hash still never matches).
-    expect(store.handle.prepare("SELECT name, password_set FROM approver ORDER BY name").all().map(row => ({ ...row }))).toEqual(
-      ["alex", "carol", "dana", "robin"].map(name => ({ name, password_set: 1 })));
-    expect(store.accountOf("dana")?.passwordSet).toBe(true);
-    // A kept session is full, with no local binding and no key (its next mutation asks to reconnect: 1c).
-    expect({ ...store.handle.prepare("SELECT authority, local_generation, key_epoch, key_hash FROM web_session").get() }).toEqual({ authority: "full", local_generation: null, key_epoch: null, key_hash: null });
-    expect(store.webSession("a".repeat(64))).toMatchObject({ authority: "full", localGeneration: null, keyEpoch: null, keyHash: null });
-    expect({ ...store.handle.prepare("SELECT key_epoch FROM console_instance").get() }).toEqual({ key_epoch: null });
-    // No local mode, Passwordless unchanged, and a migration never initializes local mode.
-    expect(localModeOf(store)).toBeNull();
-    expect(installationCreatedBy(store)).toBeNull();
-    expect(passwordlessOn(store)).toBe(true);
-    // Eight W2: initialisation no longer reads the creator fact; an upgraded install with accounts is refused for them.
-    expect(initLocalMode(store, { owner: "alex", fenceAvailable: true, now: NOW })).toEqual({ ok: false, reason: "has-accounts" });
-    // The new shapes refuse what they can't name.
-    expect(() => store.handle.prepare("UPDATE approver SET password_set = 2").run()).toThrow();
-    expect(() => store.handle.prepare("UPDATE web_session SET authority = 'root'").run()).toThrow();
-    expect(() => store.handle.prepare("UPDATE web_session SET local_generation = 0").run()).toThrow();
-    expect(() => store.handle.prepare("INSERT INTO local_mode (id, owner, generation, enabled, initialized_at, changed_at) VALUES (2, 'alex', 1, 1, 't', 't')").run()).toThrow();
-    expect(() => store.handle.prepare("INSERT INTO local_mode (id, owner, generation, enabled, initialized_at, changed_at) VALUES (1, 'nobody', 1, 1, 't', 't')").run()).toThrow();
-    expect(store.handle.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
-    store.close();
-    open.length = 0;
-    const after = new DatabaseSync(file, { readOnly: true });
-    try { expect(changedHistory(after, before)).toEqual([]); } finally { after.close(); }
-  });
-
-  test.each(V147_STEPS.map(step => [step]))("a crash after %s resumes on the next open, to exactly the rows an uninterrupted migration makes", (step: MigrationStep) => {
-    const fixture = v146Fixture(146);
-    const reference = join(dir!, "reference.db"), crashed = join(dir!, "crashed.db");
-    copyFileSync(fixture, reference);
-    copyFileSync(fixture, crashed);
-    const whole = opened(openStore(reference));
-    expect(() => openStore(crashed, { migrationStep: at => { if (at === step) throw new Error(`crash after ${at}`); } })).toThrow(`crash after ${step}`);
-    // Mid-flight: the epoch sentinel stays, so no reader takes the half-made shape for v146 or v147.
-    const peek = new DatabaseSync(crashed, { readOnly: true });
-    try { expect(peek.prepare("SELECT version FROM schema_version").get()?.["version"]).toBe(-146); } finally { peek.close(); }
-    const resumed = opened(openStore(crashed));
-    expect(resumed.handle.prepare("SELECT version FROM schema_version").get()?.["version"]).toBe(SCHEMA_VERSION);
-    expect(rowsOf(resumed)).toEqual(rowsOf(whole));
-  });
-});
 
 describe("local mode's initialization", () => {
   test("created-by laptop is written with installed-at, only for a new database", () => {

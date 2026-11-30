@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createRequire } from "node:module";
-import { CREDENTIAL_TABLE, openStore, openStoreNoMigrate, readSchemaVersion, SCHEMA_VERSION, Store, type Database } from "./store.js";
+import { openStore, openStoreNoMigrate, readSchemaVersion, SCHEMA_VERSION, Store, type Database } from "./store.js";
 import { mintCoordinator } from "./coordinator.js";
 import { MODERN, serveMcp } from "./mcp.js";
 import { baselineFile } from "../test/baseline.js";
@@ -45,11 +45,10 @@ describe("the non-migrating door", () => {
     expect(opened.store.schemaCurrent()).toBe(true);
     opened.store.close();
 
-    // A real predecessor shape (the v107 baseline, as 0.5.0 made it) with a
-    // committed epoch, as left by a migrator that died before its first DDL.
-    // No newer fields are relabeled as an older schema.
+    // A real predecessor shape (v190) with a committed epoch, as left by a
+    // migrator that died before its first DDL.
     const interrupted = join(dir, "interrupted.db");
-    baselineFile(interrupted, -107);
+    baselineFile(interrupted, -190);
     const prior = new Store(new DatabaseSync(interrupted));
     expect(prior.schemaCurrent()).toBe(false);
     prior.close();
@@ -69,20 +68,17 @@ describe("the non-migrating door", () => {
   test.each(["status", "file_proposal"])("MCP %s refuses while the real migrator is paused after its first DDL", tool => {
     const dir = scratch();
     const file = join(dir, "orders.db");
-    baselineFile(file);
-    // Model the already-running 0.5.0 build's version constant (v107),
-    // keeping the real strict reader, MCP dispatcher, credential
-    // verification, and SQL connection. Production gains no
-    // version-override or test hook.
-    class V107Reader extends Store {
+    baselineFile(file, 190);
+    // Model an already-running v190 build's version constant, keeping the
+    // real strict reader, MCP dispatcher, credential verification, and SQL
+    // connection. Production gains no version-override or test hook.
+    class V190Reader extends Store {
       override schemaCurrent(): boolean {
         const version = readSchemaVersion(this.handle);
-        return version.ok && version.version === 107;
+        return version.ok && version.version === 190;
       }
     }
-    const reader = new V107Reader(new DatabaseSync(file));
-    // This build's coordinator door reads the one credential table (v118); the reader's file has it beside its own.
-    reader.handle.exec(CREDENTIAL_TABLE);
+    const reader = new V190Reader(new DatabaseSync(file));
     let migrated: Store | undefined;
     try {
       const now = new Date("2026-09-17T12:00:00Z");
@@ -114,7 +110,7 @@ describe("the non-migrating door", () => {
               paused = true;
               // Independent connection: the marker must already be
               // committed while the migrator has completed just one DDL.
-              expect(readSchemaVersion(reader.handle)).toMatchObject({ ok: true, version: -107 });
+              expect(readSchemaVersion(reader.handle)).toMatchObject({ ok: true, version: -190 });
               receive(JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: {
                 _meta: meta, name: tool, arguments: tool === "status" ? {} : {
                   repo: "/repo/app", title: "Must not file during migration", idempotency_key: "epoch-file-refused",
