@@ -82,34 +82,95 @@ struct SettingsView: View {
                     }
 
                     section("Appearance") {
-                        HStack {
-                            Text("Theme").font(.system(size: 15)).foregroundStyle(ToolrollTheme.ink)
-                            Spacer(minLength: 12)
-                            HStack(spacing: 0) {
-                                ForEach(AppearanceScheme.allCases) { item in
-                                    let selected = appearance.scheme == item
-                                    Button {
-                                        withAnimation(.easeOut(duration: 0.16)) { appearance.scheme = item }
-                                    } label: {
-                                        Text(item.title)
-                                            .font(.footnote.weight(selected ? .semibold : .medium))
-                                            .foregroundStyle(selected ? ToolrollTheme.ink : ToolrollTheme.body)
-                                            .padding(.horizontal, 12)
-                                            .frame(minHeight: 32)
-                                            .background {
-                                                if selected { RoundedRectangle(cornerRadius: 8, style: .continuous).fill(ToolrollTheme.surface) }
-                                            }
-                                            .contentShape(Rectangle())
+                        VStack(spacing: 0) {
+                            HStack {
+                                Text("Theme").font(.system(size: 15)).foregroundStyle(ToolrollTheme.ink)
+                                Spacer(minLength: 12)
+                                HStack(spacing: 0) {
+                                    ForEach(AppearanceScheme.allCases) { item in
+                                        let selected = appearance.scheme == item
+                                        Button {
+                                            withAnimation(.easeOut(duration: 0.16)) { appearance.scheme = item }
+                                        } label: {
+                                            Text(item.title)
+                                                .font(.footnote.weight(selected ? .semibold : .medium))
+                                                .foregroundStyle(selected ? ToolrollTheme.ink : ToolrollTheme.body)
+                                                .padding(.horizontal, 12)
+                                                .frame(minHeight: 32)
+                                                .background {
+                                                    if selected { RoundedRectangle(cornerRadius: 8, style: .continuous).fill(ToolrollTheme.surface) }
+                                                }
+                                                .contentShape(Rectangle())
+                                        }
+                                        .buttonStyle(.plain)
+                                        .accessibilityAddTraits(selected ? .isSelected : [])
                                     }
-                                    .buttonStyle(.plain)
-                                    .accessibilityAddTraits(selected ? .isSelected : [])
+                                }
+                                .padding(3)
+                                .background(ToolrollTheme.raised, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            }
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 12)
+
+                            divider
+
+                            VStack(alignment: .leading, spacing: 10) {
+                                HStack {
+                                    Text("Accent").font(.system(size: 15)).foregroundStyle(ToolrollTheme.ink)
+                                    Spacer(minLength: 8)
+                                    Text(appearance.accentLabel)
+                                        .font(.footnote)
+                                        .foregroundStyle(ToolrollTheme.muted)
+                                }
+                                HStack(spacing: 10) {
+                                    ForEach(SignalAccent.presets) { preset in
+                                        let selected = appearance.accentHex == preset.hex
+                                        let swatch: Color = {
+                                            if SignalAccent.isDefaultInk(preset.hex) { return ToolrollTheme.ink }
+                                            if let rgb = SignalAccent.parseRGB(preset.hex) { return Color(red: rgb.r, green: rgb.g, blue: rgb.b) }
+                                            return ToolrollTheme.ink
+                                        }()
+                                        Button {
+                                            withAnimation(.easeOut(duration: 0.16)) { appearance.accentHex = preset.hex }
+                                        } label: {
+                                            ZStack {
+                                                Circle()
+                                                    .fill(swatch)
+                                                    .frame(width: 28, height: 28)
+                                                if selected {
+                                                    Image(systemName: "checkmark")
+                                                        .font(.caption2.weight(.bold))
+                                                        .foregroundStyle(SignalAccent.isDefaultInk(preset.hex) ? ToolrollTheme.onInk : .white)
+                                                }
+                                            }
+                                            .frame(width: 36, height: 36)
+                                            .overlay {
+                                                if selected {
+                                                    Circle().strokeBorder(swatch, lineWidth: 2)
+                                                }
+                                            }
+                                            .contentShape(Circle())
+                                        }
+                                        .buttonStyle(.plain)
+                                        .accessibilityLabel(preset.name)
+                                        .accessibilityAddTraits(selected ? .isSelected : [])
+                                    }
+                                    Spacer(minLength: 4)
+                                    ColorPicker("Custom accent", selection: Binding(
+                                        get: { appearance.swatchColor },
+                                        set: { chosen in
+                                            if let hex = ToolrollAppearance.hexString(from: chosen) {
+                                                appearance.accentHex = hex
+                                            }
+                                        }
+                                    ), supportsOpacity: false)
+                                    .labelsHidden()
+                                    .accessibilityLabel("Pick custom accent color")
                                 }
                             }
-                            .padding(3)
-                            .background(ToolrollTheme.raised, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 12)
                         }
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 12)
                     }
 
                     if !appState.isDemoMode && appState.pairedRecord != nil {
@@ -150,11 +211,12 @@ struct SettingsView: View {
                     Button("Done") { dismiss() }
                         .fontWeight(.semibold)
                         .buttonStyle(.borderedProminent)
-                        .tint(ToolrollTheme.ink)
-                        .foregroundStyle(ToolrollTheme.onInk)
+                        .tint(appearance.signal)
+                        .foregroundStyle(appearance.onSignal)
                 }
             }
             .sensoryFeedback(.selection, trigger: appearance.scheme)
+            .sensoryFeedback(.selection, trigger: appearance.accentHex)
             .task {
                 await appState.refreshPasskeyStatus()
             }
@@ -239,7 +301,7 @@ struct SettingsView: View {
                 Toggle(isOn: $appState.unlockOnOpen) {
                     labelStack("Unlock approvals when I open Toolroll", "One \(DeviceUnlockName.current) when you open the app covers routine approvals")
                 }
-                .tint(ToolrollTheme.toggleOn)
+                .tint(appearance.toggleTint)
                 .padding(.horizontal, 16)
                 .padding(.vertical, 14)
                 if appState.unlockOnOpen, let macWindow, macWindow > 0 {
@@ -265,7 +327,7 @@ struct SettingsView: View {
                 Toggle(isOn: $appState.alwaysAsk) {
                     labelStack("Always ask on this \(CompanionDeviceName.current)", "\(DeviceUnlockName.current) for every approval, whatever the Mac allows")
                 }
-                .tint(ToolrollTheme.toggleOn)
+                .tint(appearance.toggleTint)
                 .padding(.horizontal, 16)
                 .padding(.vertical, 14)
                 divider

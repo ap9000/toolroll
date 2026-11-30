@@ -17,6 +17,14 @@ enum WidgetPalette {
 
     static let paper = dynamic(0xFFFFFF, 0x18181B)
     static let ink = dynamic(0x111113, 0xEDEDEA)
+    /// Signal accent synced via App Group from the app (defaults to Ink).
+    static var signal: Color {
+        guard let tokens = SignalAccent.tokens(for: ToolrollAppGroup.loadSharedAccent()) else { return ink }
+        return Color(uiColor: UIColor { traits in
+            let c = traits.userInterfaceStyle == .dark ? tokens.dark.signal : tokens.light.signal
+            return UIColor(red: c.r, green: c.g, blue: c.b, alpha: 1)
+        })
+    }
     static let body = dynamic(0x3B3B38, 0xC9C9C4)
     static let muted = dynamic(0x5F5F5B, 0xA1A19B)
     static let hairline = dynamic(0xE4E4E0, 0x2A2A2E)

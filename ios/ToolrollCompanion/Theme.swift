@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 import ToolrollCompanionCore
+import WidgetKit
 
 /// Appearance preference persisted per device (`UserDefaults`), mirroring `so-theme` on Web & Desktop.
 enum AppearanceScheme: String, CaseIterable, Identifiable {
@@ -27,12 +28,14 @@ enum AppearanceScheme: String, CaseIterable, Identifiable {
     }
 }
 
-/// The theme choice (System / Light / Dark). Signal has one accent, ink, for every act and everything that waits on a
-/// person; colour is kept for status (blue = running, green = success, red = problem). No custom accents.
+/// Theme (System / Light / Dark) and customizable Signal Accent (default Ink, or any color perceptually adjusted for
+/// WCAG contrast in both Light and Dark modes — identical to Web `src/accent-colors.ts` and Mac `SignalAccent`).
+/// Status hues stay reserved: blue = running, green = success, red = problem. Zero amber anywhere.
 @Observable
 final class ToolrollAppearance: @unchecked Sendable {
     static let shared = ToolrollAppearance()
     static let themeStorageKey = "appearance.theme.v1"
+    static let accentStorageKey = "appearance.accentHex.v1"
 
     var scheme: AppearanceScheme {
         didSet {
@@ -40,19 +43,79 @@ final class ToolrollAppearance: @unchecked Sendable {
         }
     }
 
+    var accentHex: String {
+        didSet {
+            let clean = SignalAccent.normalHex(accentHex) ?? SignalAccent.defaultHex
+            if accentHex != clean {
+                accentHex = clean
+                return
+            }
+            UserDefaults.standard.set(clean, forKey: Self.accentStorageKey)
+            ToolrollAppGroup.saveSharedAccent(clean)
+            WidgetCenter.shared.reloadAllTimelines()
+        }
+    }
+
     init() {
         let savedScheme = UserDefaults.standard.string(forKey: Self.themeStorageKey)
         scheme = savedScheme.flatMap(AppearanceScheme.init(rawValue:)) ?? .system
-        // The old accent picker's choice no longer applies.
-        UserDefaults.standard.removeObject(forKey: "appearance.accentHex.v1")
+        let savedAccent = SignalAccent.normalHex(UserDefaults.standard.string(forKey: Self.accentStorageKey)) ?? SignalAccent.defaultHex
+        accentHex = savedAccent
+        ToolrollAppGroup.saveSharedAccent(savedAccent)
     }
 
-    /// Primary button fill: ink.
-    var signal: Color { ToolrollTheme.ink }
-    /// Text on an ink fill.
-    var onSignal: Color { ToolrollTheme.onInk }
-    /// Act-coloured text on paper: ink.
-    var signalText: Color { ToolrollTheme.ink }
+    var isDefaultInk: Bool { SignalAccent.isDefaultInk(accentHex) }
+
+    var accentLabel: String { SignalAccent.label(for: accentHex) }
+
+    private var derived: SignalAccentTokens? { SignalAccent.tokens(for: accentHex) }
+
+    private static func dynamicColor(_ light: SignalAccentRGB, _ dark: SignalAccentRGB) -> Color {
+        Color(uiColor: UIColor { traits in
+            let c = traits.userInterfaceStyle == .dark ? dark : light
+            return UIColor(red: c.r, green: c.g, blue: c.b, alpha: 1)
+        })
+    }
+
+    /// Primary button & Needs-you fill: Ink by default, or the user's contrast-safe Signal accent.
+    var signal: Color {
+        guard let d = derived else { return ToolrollTheme.ink }
+        return Self.dynamicColor(d.light.signal, d.dark.signal)
+    }
+
+    /// Readable label color over `signal`.
+    var onSignal: Color {
+        guard let d = derived else { return ToolrollTheme.onInk }
+        return Self.dynamicColor(d.light.on, d.dark.on)
+    }
+
+    /// Accent text on paper.
+    var signalText: Color { signal }
+
+    /// Soft tinted wash behind accent callouts.
+    var signalSoft: Color {
+        guard let d = derived else { return ToolrollTheme.raised }
+        return Self.dynamicColor(d.light.soft, d.dark.soft)
+    }
+
+    /// Switch tint: ink/green for default Ink, or the chosen Signal accent.
+    var toggleTint: Color {
+        isDefaultInk ? ToolrollTheme.toggleOn : signal
+    }
+
+    /// Converts a SwiftUI `Color` from `ColorPicker` into normalized `#rrggbb`.
+    static func hexString(from color: Color) -> String? {
+        let ui = UIColor(color)
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        guard ui.getRed(&r, green: &g, blue: &b, alpha: &a) else { return nil }
+        return SignalAccentRGB(r: Double(r), g: Double(g), b: Double(b)).hex
+    }
+
+    /// Swatch color for the raw chosen hex (used by the picker UI).
+    var swatchColor: Color {
+        guard let rgb = SignalAccent.parseRGB(accentHex) else { return ToolrollTheme.ink }
+        return Color(red: rgb.r, green: rgb.g, blue: rgb.b)
+    }
 }
 
 extension EnvironmentValues {
@@ -63,7 +126,7 @@ extension EnvironmentValues {
 }
 
 /// Unified Signal Design Language for iOS: calm graphite/paper neutrals, machined 1px hairlines with dark top-edge
-/// light catch, one ink accent for human acts, dedicated dark terminal surface, and semantic status hues.
+/// light catch, one customizable Signal accent (Ink by default), dedicated dark terminal surface, and semantic status hues.
 /// No amber or yellow anywhere.
 enum ToolrollTheme {
     private static func dynamic(light: UIColor, dark: UIColor) -> Color {
@@ -136,7 +199,7 @@ enum ToolrollTheme {
     static let terminalRed = Color(uiColor: hex(0xFF977D))
 }
 
-/// The one state tone a row or task carries. What waits on a person is ink; only running/live is blue.
+/// The one state tone a row or task carries. What waits on a person uses the Signal accent; only running/live is blue.
 enum StateTone {
     case needs
     case live
@@ -144,7 +207,15 @@ enum StateTone {
     case failed
     case neutral
 
-    func hue(appearance: ToolrollAppearance) -> Color { hue }
+    func hue(appearance: ToolrollAppearance) -> Color {
+        switch self {
+        case .needs: return appearance.signal
+        case .live: return ToolrollTheme.info
+        case .done: return ToolrollTheme.success
+        case .failed: return ToolrollTheme.danger
+        case .neutral: return ToolrollTheme.muted
+        }
+    }
 
     var hue: Color {
         switch self {
@@ -157,26 +228,27 @@ enum StateTone {
     }
 }
 
-/// What waits on a person: a solid ink chip ("Approve plan", "Review result"). Outlined when the data is saved, not live.
+/// What waits on a person: a solid Signal chip ("Approve plan", "Review result"). Outlined when the data is saved, not live.
 struct InkChip: View {
     let text: String
     var outlined = false
     @Environment(\.showsStaleData) private var stale
+    @Environment(\.toolrollAppearance) private var appearance
 
     var body: some View {
         let hollow = outlined || stale
         Text(text)
             .font(.caption.weight(.semibold))
-            .foregroundStyle(hollow ? ToolrollTheme.ink : ToolrollTheme.onInk)
+            .foregroundStyle(hollow ? appearance.signalText : appearance.onSignal)
             .padding(.horizontal, 8)
             .padding(.vertical, 3)
             .background {
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(hollow ? Color.clear : ToolrollTheme.ink)
+                    .fill(hollow ? Color.clear : appearance.signal)
             }
             .overlay {
                 if hollow {
-                    RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(ToolrollTheme.ink, lineWidth: 1)
+                    RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(appearance.signal, lineWidth: 1)
                 }
             }
     }
@@ -218,7 +290,7 @@ struct StatusDotLabel: View {
     @Environment(\.showsStaleData) private var stale
 
     var body: some View {
-        let color = tone.hue
+        let color = tone.hue(appearance: appearance)
         HStack(spacing: 6) {
             Circle()
                 .fill(color)
@@ -368,38 +440,40 @@ extension View {
     }
 }
 
-/// Primary act: an ink fill, 52pt tall (44 compact), 12pt corners.
+/// Primary act: Signal accent fill (Ink by default), 52pt tall (44 compact), 12pt corners.
 struct SignalButtonStyle: ButtonStyle {
     var compact = false
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.toolrollAppearance) private var appearance
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(compact ? .subheadline.weight(.semibold) : .body.weight(.semibold))
             .frame(maxWidth: .infinity, minHeight: compact ? 44 : 52)
             .padding(.horizontal, 16)
-            .foregroundStyle(isEnabled ? ToolrollTheme.onInk : ToolrollTheme.muted)
-            .background(isEnabled ? ToolrollTheme.ink : ToolrollTheme.disabledFill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .foregroundStyle(isEnabled ? appearance.onSignal : ToolrollTheme.muted)
+            .background(isEnabled ? appearance.signal : ToolrollTheme.disabledFill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             .scaleEffect(configuration.isPressed ? 0.98 : 1.0)
             .opacity(configuration.isPressed ? 0.88 : 1)
             .animation(.easeOut(duration: 0.14), value: configuration.isPressed)
     }
 }
 
-/// A deliberate act that always asks for the passkey (protected work, exceptions): an ink outline, not a fill, so the
+/// A deliberate act that always asks for the passkey (protected work, exceptions): a Signal outline, not a fill, so the
 /// hand slows down.
 struct DeliberateButtonStyle: ButtonStyle {
     var compact = false
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.toolrollAppearance) private var appearance
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(compact ? .subheadline.weight(.semibold) : .body.weight(.semibold))
             .frame(maxWidth: .infinity, minHeight: compact ? 44 : 52)
             .padding(.horizontal, 12)
-            .foregroundStyle(isEnabled ? ToolrollTheme.ink : ToolrollTheme.subtle)
+            .foregroundStyle(isEnabled ? appearance.signalText : ToolrollTheme.subtle)
             .background(ToolrollTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(isEnabled ? ToolrollTheme.ink : ToolrollTheme.controlLine, lineWidth: 2))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(isEnabled ? appearance.signal : ToolrollTheme.controlLine, lineWidth: 2))
             .scaleEffect(configuration.isPressed ? 0.98 : 1.0)
             .opacity(configuration.isPressed ? 0.84 : 1)
             .animation(.easeOut(duration: 0.14), value: configuration.isPressed)
@@ -428,14 +502,15 @@ struct OutlineButtonStyle: ButtonStyle {
 /// A small pill button ("Lock now", "Paste", "Done").
 struct PillButtonStyle: ButtonStyle {
     var filled = false
+    @Environment(\.toolrollAppearance) private var appearance
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.subheadline.weight(filled ? .semibold : .medium))
             .padding(.horizontal, 14)
             .frame(minHeight: 34)
-            .foregroundStyle(filled ? ToolrollTheme.onInk : ToolrollTheme.ink)
-            .background(Capsule().fill(filled ? ToolrollTheme.ink : ToolrollTheme.surface))
+            .foregroundStyle(filled ? appearance.onSignal : ToolrollTheme.ink)
+            .background(Capsule().fill(filled ? appearance.signal : ToolrollTheme.surface))
             .overlay { if !filled { Capsule().strokeBorder(ToolrollTheme.controlLine, lineWidth: 1) } }
             .opacity(configuration.isPressed ? 0.8 : 1)
             .contentShape(Capsule())

@@ -3,12 +3,17 @@ import Foundation
 
 // MARK: - Canvas reads (src/companion/canvas.ts, src/canvas-reads.ts)
 
-/// `device.hello`'s feature word for the Canvas reads. A Mac that doesn't send it is older: the app says to update it.
+/// `device.hello`'s feature words for Canvas reads (`canvas.v1`) and interactive pins/tasks (`canvas.v2`).
 public enum CanvasFeature {
     public static let word = "canvas.v1"
+    public static let writeWord = "canvas.v2"
 
     public static func supported(_ features: [String]?) -> Bool {
         features?.contains(word) ?? false
+    }
+
+    public static func supportsWrites(_ features: [String]?) -> Bool {
+        features?.contains(writeWord) ?? false
     }
 }
 
@@ -246,6 +251,17 @@ public struct CanvasPins: Codable, Equatable, Sendable {
         self.project = project
         self.pins = pins
         self.more = more
+    }
+}
+
+/// Answer to `canvas.pin.create`, `canvas.pin.task`, and `canvas.pin.status`.
+public struct CanvasPinActionResult: Codable, Equatable, Sendable {
+    public let pin: CanvasPin?
+    public let task: CanvasPinTask?
+
+    public init(pin: CanvasPin?, task: CanvasPinTask? = nil) {
+        self.pin = pin
+        self.task = task
     }
 }
 

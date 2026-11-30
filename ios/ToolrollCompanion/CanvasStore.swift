@@ -21,6 +21,12 @@ extension CompanionAppState {
         return CanvasFeature.supported(features) ? .yes : .macTooOld
     }
 
+    /// Whether the paired Mac supports dropping Canvas pins and creating tasks from them (`canvas.v2`).
+    var canWriteCanvas: Bool {
+        if usesDemoData { return true }
+        return CanvasFeature.supportsWrites(macFeatures)
+    }
+
     /// Where this pairing's Canvas images are cached on the phone (nil in the demo: nothing is written).
     var canvasCacheScope: String? {
         guard !usesDemoData, let record = pairedRecord else { return nil }
@@ -156,6 +162,62 @@ final class CanvasStore {
             if lands(ticket) { pins[project] = Loadable(value: value, phase: .loaded) }
         } catch {
             if lands(ticket) { pins[project, default: Loadable()].phase = Self.failure(error, keeping: pins[project]?.value != nil) }
+        }
+    }
+
+    // MARK: Pin writes (canvas.v2)
+
+    func createPin(
+        project: String,
+        screen: String,
+        variant: CanvasVariant?,
+        kind: CanvasPinKind,
+        body: String,
+        x: Double,
+        y: Double,
+        createTask: Bool
+    ) async throws -> CanvasPinActionResult {
+        guard let ticket = begin() else { throw CancellationError() }
+        let result = try await appState.canvasFetch {
+            try await $0.createPin(project: project, screen: screen, variant: variant, kind: kind, body: body, x: x, y: y, createTask: createTask)
+        }
+        guard lands(ticket) else { throw CancellationError() }
+        if let pin = result.pin { upsertLocalPin(pin, project: project) }
+        Task { await self.loadProject(project, quiet: true) }
+        return result
+    }
+
+    func createTaskFromPin(project: String, pin: String) async throws -> CanvasPinActionResult {
+        guard let ticket = begin() else { throw CancellationError() }
+        let result = try await appState.canvasFetch {
+            try await $0.createTaskFromPin(project: project, pin: pin)
+        }
+        guard lands(ticket) else { throw CancellationError() }
+        if let updated = result.pin { upsertLocalPin(updated, project: project) }
+        Task { await self.loadProject(project, quiet: true) }
+        return result
+    }
+
+    func setPinStatus(project: String, pin: String, status: String) async throws -> CanvasPinActionResult {
+        guard let ticket = begin() else { throw CancellationError() }
+        let result = try await appState.canvasFetch {
+            try await $0.setPinStatus(project: project, pin: pin, status: status)
+        }
+        guard lands(ticket) else { throw CancellationError() }
+        if let updated = result.pin { upsertLocalPin(updated, project: project) }
+        Task { await self.loadProject(project, quiet: true) }
+        return result
+    }
+
+    private func upsertLocalPin(_ pin: CanvasPin, project: String) {
+        if let existing = pins[project]?.value {
+            var next = existing.pins
+            if let idx = next.firstIndex(where: { $0.id == pin.id }) {
+                next[idx] = pin
+            } else {
+                next.append(pin)
+            }
+            pins[project] = Loadable(value: CanvasPins(project: existing.project, pins: next, more: existing.more), phase: .loaded)
         }
     }
 

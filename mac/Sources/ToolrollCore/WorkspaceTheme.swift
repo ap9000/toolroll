@@ -61,6 +61,7 @@ public struct CustomThemePalette: Sendable, Equatable, Identifiable {
 
 public struct WorkspaceAppearanceConfig: Sendable, Equatable {
     public var activeTheme: String
+    public var accent: String
     public var density: String
     public var listSide: String
     public var showCosts: Bool
@@ -75,6 +76,7 @@ public struct WorkspaceAppearanceConfig: Sendable, Equatable {
 
     public init(
         activeTheme: String = "signal",
+        accent: String = SignalAccent.defaultHex,
         density: String = "comfortable",
         listSide: String = "left",
         showCosts: Bool = true,
@@ -88,6 +90,7 @@ public struct WorkspaceAppearanceConfig: Sendable, Equatable {
         colorOverrides: CustomThemePalette? = nil
     ) {
         self.activeTheme = activeTheme
+        self.accent = SignalAccent.normalHex(accent) ?? SignalAccent.defaultHex
         self.density = density
         self.listSide = listSide
         self.showCosts = showCosts
@@ -180,6 +183,7 @@ public enum WorkspaceThemeStore {
             if section.isEmpty {
                 switch key {
                 case "theme": cfg.activeTheme = strVal
+                case "accent": if let norm = SignalAccent.normalHex(strVal) { cfg.accent = norm }
                 case "density": cfg.density = strVal
                 case "list_side": cfg.listSide = strVal
                 case "show_costs": cfg.showCosts = boolVal
@@ -216,6 +220,7 @@ public enum WorkspaceThemeStore {
 
     public static func savePreferences(
         theme: String? = nil,
+        accent: String? = nil,
         density: String? = nil,
         listSide: String? = nil,
         showCosts: Bool? = nil,
@@ -260,6 +265,7 @@ public enum WorkspaceThemeStore {
         }
 
         if let theme { upsertTopLevel("theme", value: "\"\(theme)\"") }
+        if let accent, let clean = SignalAccent.normalHex(accent) { upsertTopLevel("accent", value: "\"\(clean)\"") }
         if let density { upsertTopLevel("density", value: "\"\(density)\"") }
         if let listSide { upsertTopLevel("list_side", value: "\"\(listSide)\"") }
         if let showCosts { upsertTopLevel("show_costs", value: showCosts ? "true" : "false") }

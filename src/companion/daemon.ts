@@ -178,15 +178,19 @@ export const CHAT_FEATURE = "chat.v1";
 export const CHAT_ATTACH_FEATURE = "chat.attach.v1";
 export const CHAT_CARDS_FEATURE = "chat.cards.v1";
 
-/** Explicit static Canvas read allowlist (mobile Canvas, step 1; companion/canvas.ts): answered only while the read
- * handlers carry `canvas`, and device.hello then lists CANVAS_FEATURE. Read only: no pin, request or capture is written. */
+/** Explicit static Canvas allowlist (companion/canvas.ts): reads (`canvas.v1`) and interactive pin/task writes
+ * (`canvas.v2`, approvers only). Answered only while the read handlers carry `canvas`. */
 export const CANVAS_FEATURE = "canvas.v1";
+export const CANVAS_WRITE_FEATURE = "canvas.v2";
 export const PAIRED_DEVICE_CANVAS_ROUTES = new Set<string>([
   "canvas.projects",
   "canvas.list",
   "canvas.screen.thumb",
   "canvas.screen.image",
   "canvas.pins",
+  "canvas.pin.create",
+  "canvas.pin.task",
+  "canvas.pin.status",
 ]);
 
 /** Starting work and sending a result back from the iPhone (companion/work.ts): approvers' Gate 1 acts that end at a
@@ -1513,6 +1517,7 @@ export class CompanionDaemonEngine {
     if (this.chat !== null && !features.includes(CHAT_CARDS_FEATURE)) features.push(CHAT_CARDS_FEATURE);
     if (this.chat?.attachments !== undefined && !features.includes(CHAT_ATTACH_FEATURE)) features.push(CHAT_ATTACH_FEATURE);
     if (this.handlers.canvas !== undefined && !features.includes(CANVAS_FEATURE)) features.push(CANVAS_FEATURE);
+    if (this.handlers.canvas !== undefined && !features.includes(CANVAS_WRITE_FEATURE)) features.push(CANVAS_WRITE_FEATURE);
     if (this.work !== null && !features.includes(WORK_FEATURE)) features.push(WORK_FEATURE);
     if (this.work !== null && !features.includes(WORK_V2_FEATURE)) features.push(WORK_V2_FEATURE);
     // Always listed (possibly empty) so a phone can tell a current Mac from an older one that sends none.

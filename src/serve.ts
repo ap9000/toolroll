@@ -2631,9 +2631,10 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   const pagesHandlers = createPagesHandlers(handlerRuntime, { listFor: tasksHandlers.workListFor, showOrder: tasksHandlers.showOrder });
   // Phone access (the Toolroll iPhone app): off until an approver turns it on in Settings → Phone. Its reads are the
   // Engine API's own, for the paired device's account, in this process (companion/reads.ts).
-  // The Canvas reads (companion/canvas.ts) ride along: read only, under the same account checks.
+  // The Canvas reads & pin actions (companion/canvas.ts) ride along under the same account & approver checks.
   const companionReads = withCompanionCanvas(createCompanionReads({ runtime: handlerRuntime, readWorkRows: pagesHandlers.readWorkRows, subscribeBus: listener => liveBus.subscribe(() => listener()),
-    workspaceLabel: workspaceLabelOf, toolrollVersion: PACKAGE_VERSION }), { runtime: handlerRuntime });
+    workspaceLabel: workspaceLabelOf, toolrollVersion: PACKAGE_VERSION }), { runtime: handlerRuntime,
+    onMutated: () => liveBus.publish({ revision: `phone:${Date.now()}` }) });
   const companionActions = createCompanionActions({ runtime: handlerRuntime, workspaceLabel: workspaceLabelOf,
     onMutated: () => liveBus.publish({ revision: `phone:${Date.now()}` }) });
   phoneReadsByServer.set(server, companionReads);

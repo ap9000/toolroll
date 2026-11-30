@@ -128,6 +128,6 @@ export function pinnedAccent(cookieHeader: string | undefined): string | null {
 /** The token overrides for a chosen colour, light and dark, for the page head. */
 export function accentStyle(hex: string): string {
   const { light, dark } = accentTokens(hex);
-  const block = (t: AccentTokens) => `--so-signal:${t.signal};--so-signal-hover:${t.hover};--so-on-signal:${t.on};--so-signal-soft:${t.soft};--so-selection:${t.selection}`;
+  const block = (t: AccentTokens) => `--so-signal:${t.signal};--so-signal-hover:${t.hover};--so-on-signal:${t.on};--so-signal-soft:${t.soft};--so-accent:${t.signal};--so-accent-hover:${t.hover};--so-on-accent:${t.on};--so-accent-text:${t.signal};--so-selection:${t.selection}`;
   return `:root{${block(light)}}@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){${block(dark)}}}:root[data-theme="dark"]{${block(dark)}}`;
 }

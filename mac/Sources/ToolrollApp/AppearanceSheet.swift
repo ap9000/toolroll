@@ -81,6 +81,69 @@ struct AppearanceSheet: View {
                         }
                     }
 
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            sectionHeader("SIGNAL ACCENT")
+                            Spacer()
+                            Text(SignalAccent.label(for: cfg.accent))
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundStyle(ToolrollPalette.muted)
+                        }
+                        HStack(spacing: 10) {
+                            ForEach(SignalAccent.presets) { preset in
+                                let selected = cfg.accent == preset.hex
+                                let swatch: Color = {
+                                    if SignalAccent.isDefaultInk(preset.hex) { return ToolrollPalette.ink }
+                                    if let rgb = SignalAccent.parseRGB(preset.hex) { return Color(red: rgb.r, green: rgb.g, blue: rgb.b) }
+                                    return ToolrollPalette.ink
+                                }()
+                                Button {
+                                    themeEngine.apply(accent: preset.hex)
+                                } label: {
+                                    ZStack {
+                                        Circle()
+                                            .fill(swatch)
+                                            .frame(width: 22, height: 22)
+                                        if selected {
+                                            Image(systemName: "checkmark")
+                                                .font(.system(size: 10, weight: .bold))
+                                                .foregroundStyle(SignalAccent.isDefaultInk(preset.hex) ? ToolrollPalette.inverseInk : .white)
+                                        }
+                                    }
+                                    .frame(width: 28, height: 28)
+                                    .overlay {
+                                        if selected {
+                                            Circle().strokeBorder(swatch, lineWidth: 1.5)
+                                        }
+                                    }
+                                    .contentShape(Circle())
+                                }
+                                .buttonStyle(.plain)
+                                .help(preset.name)
+                            }
+                            Spacer(minLength: 4)
+                            ColorPicker("Custom", selection: Binding(
+                                get: {
+                                    if let rgb = SignalAccent.parseRGB(cfg.accent) {
+                                        return Color(red: rgb.r, green: rgb.g, blue: rgb.b)
+                                    }
+                                    return ToolrollPalette.ink
+                                },
+                                set: { chosen in
+                                    if let ns = NSColor(chosen).usingColorSpace(.sRGB) {
+                                        let hex = SignalAccentRGB(r: Double(ns.redComponent), g: Double(ns.greenComponent), b: Double(ns.blueComponent)).hex
+                                        themeEngine.apply(accent: hex)
+                                    }
+                                }
+                            ), supportsOpacity: false)
+                            .labelsHidden()
+                            .help("Pick any custom accent color")
+                        }
+                        Text("Used for primary actions and what waits on you — contrast-adjusted for Light and Dark.")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(ToolrollPalette.muted)
+                    }
+
                     if !savedCustomThemes.isEmpty {
                         VStack(alignment: .leading, spacing: 8) {
                             sectionHeader("LEAD & CUSTOM SAVED THEMES (\(savedCustomThemes.count))")
@@ -102,7 +165,7 @@ struct AppearanceSheet: View {
                     VStack(alignment: .leading, spacing: 8) {
                         sectionHeader("CUSTOMIZE WITH LEAD AGENT")
                         HStack(spacing: 8) {
-                            TextField("e.g. Warm Kyoto paper theme with amber accents, or dark slate with mint highlights…", text: $leadStylePrompt)
+                            TextField("e.g. Warm Kyoto paper theme with indigo ink, or dark slate with mint highlights…", text: $leadStylePrompt)
                                 .textFieldStyle(.plain)
                                 .font(.system(size: 12.5))
                                 .padding(9)

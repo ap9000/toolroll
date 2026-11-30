@@ -20,6 +20,21 @@ enum ToolrollAppGroup {
         guard let store = glanceStore, let flag = scrubFlag else { return nil }
         return CompanionGlanceWriter.read(files: store, flag: flag)
     }
+
+    static let accentStorageKey = "appearance.accentHex.v1"
+
+    static var sharedDefaults: UserDefaults? {
+        guard let group = identifier, !group.isEmpty, !group.hasPrefix("$(") else { return nil }
+        return UserDefaults(suiteName: group)
+    }
+
+    static func saveSharedAccent(_ hex: String) {
+        sharedDefaults?.set(hex, forKey: accentStorageKey)
+    }
+
+    static func loadSharedAccent() -> String {
+        SignalAccent.normalHex(sharedDefaults?.string(forKey: accentStorageKey)) ?? SignalAccent.defaultHex
+    }
 }
 
 /// The scrub flag in the App Group's preferences: separate from the glance file, so it still works when that file
