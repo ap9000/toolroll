@@ -106,4 +106,13 @@ describe("a phone that leaves without locking (killed, crashed) has its approval
     time.advance(LEAVE_LOCK_GRACE_MS * 2);
     expect(mine()).toEqual([]);
   });
+
+  test("stopping the engine cancels pending leave-lock timers so a replacement engine's window isn't wiped", async () => {
+    const { engine, time, connect, mine } = await harness();
+    await connect();
+    engine.handleRelayDisconnected();
+    expect(time.pending()).toBe(0);
+    time.advance(LEAVE_LOCK_GRACE_MS * 2);
+    expect(mine()).toEqual([]);
+  });
 });

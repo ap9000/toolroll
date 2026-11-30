@@ -63,7 +63,7 @@ extension EnvironmentValues {
 }
 
 /// Unified Signal Design Language for iOS: calm graphite/paper neutrals, machined 1px hairlines with dark top-edge
-/// light catch, one customizable Signal accent (3% discipline), dedicated dark terminal surface, and semantic status hues.
+/// light catch, one ink accent for human acts, dedicated dark terminal surface, and semantic status hues.
 /// No amber or yellow anywhere.
 enum ToolrollTheme {
     private static func dynamic(light: UIColor, dark: UIColor) -> Color {

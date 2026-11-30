@@ -554,11 +554,19 @@ public enum ApprovalsAccess: Equatable, Sendable {
 
 public enum AppLockPolicy {
     /// The unlock lengths offered, capped by the Mac's window.
-    public static let lengths = [5, 15, 30, 60]
+    public static let lengths = [5, 15, 30, 60, 480]
 
     public static func lengths(macWindow: Int?) -> [Int] {
         guard let macWindow, macWindow > 0 else { return [] }
         return lengths.filter { $0 <= macWindow }
+    }
+
+    public static func durationWords(_ minutes: Int) -> String {
+        switch minutes {
+        case 60: return "1 hour"
+        case 480: return "8 hours"
+        default: return "\(minutes) min"
+        }
     }
 
     /// The length to ask for: the person's choice if the Mac still allows it, else the Mac's window.

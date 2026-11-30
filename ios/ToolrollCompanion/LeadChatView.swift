@@ -227,7 +227,7 @@ struct LeadChatView: View {
                     .buttonStyle(OutlineButtonStyle(compact: true))
                     .frame(maxWidth: 200)
             }
-        case .idle, .loading where chat.chat == nil:
+        case .idle where chat.chat == nil, .loading where chat.chat == nil:
             if appState.isOffline || (!appState.isDemoMode && appState.connection != .connected && chat.phase == .idle) {
                 EmptyChatState(symbol: "wifi.slash", title: "Can't reach your Mac",
                                message: "The conversation shows here once your Mac is back. You can write a draft now.")

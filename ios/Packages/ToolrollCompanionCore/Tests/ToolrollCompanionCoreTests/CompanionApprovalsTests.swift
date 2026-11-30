@@ -411,9 +411,14 @@ func appLockMethod() {
 func unlockLengths() {
     #expect(AppLockPolicy.lengths(macWindow: 15) == [5, 15])
     #expect(AppLockPolicy.lengths(macWindow: 60) == [5, 15, 30, 60])
+    #expect(AppLockPolicy.lengths(macWindow: 480) == [5, 15, 30, 60, 480])
     #expect(AppLockPolicy.lengths(macWindow: 0) == [])
     #expect(AppLockPolicy.minutes(chosen: nil, macWindow: 60) == 60)
+    #expect(AppLockPolicy.minutes(chosen: nil, macWindow: 480) == 480)
     #expect(AppLockPolicy.minutes(chosen: 5, macWindow: 60) == 5)
+    #expect(AppLockPolicy.durationWords(15) == "15 min")
+    #expect(AppLockPolicy.durationWords(60) == "1 hour")
+    #expect(AppLockPolicy.durationWords(480) == "8 hours")
 }
 
 @Test("a failed unlock falls back to viewing only for known reasons, and stays covered otherwise")

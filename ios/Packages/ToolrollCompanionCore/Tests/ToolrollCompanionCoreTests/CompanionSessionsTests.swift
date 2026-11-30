@@ -127,8 +127,8 @@ func newSessionsOweALockPaidOnce() async {
     let second = Task { @MainActor in await all.payOwedLock(session) { _ in sent += 1; return true } }
     await Task.yield()
     await gate.release()
-    await first.value
-    await second.value
+    _ = await first.value
+    _ = await second.value
     #expect(sent == 1)
     #expect(!session.lockOwed)
     // The same Mac's session is reused, not owed again.
@@ -151,8 +151,8 @@ func lockOwedAgainMidFlightIsSentAgain() async {
     await Task.yield()
     #expect(session.lockOwed)
     await gate.release()
-    await first.value
-    await second.value
+    _ = await first.value
+    _ = await second.value
     #expect(sent == 2)
     #expect(!session.lockOwed)
 }

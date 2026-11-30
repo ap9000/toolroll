@@ -245,14 +245,14 @@ struct SettingsView: View {
                 if appState.unlockOnOpen, let macWindow, macWindow > 0 {
                     divider
                     HStack(spacing: 12) {
-                        labelStack("Unlock lasts", "Up to \(macWindow) min, the most your Mac allows")
+                        labelStack("Unlock lasts", "Up to \(AppLockPolicy.durationWords(macWindow)), the most your Mac allows")
                         Spacer(minLength: 8)
                         Picker("Unlock lasts", selection: Binding(
                             get: { AppLockPolicy.minutes(chosen: appState.unlockMinutes, macWindow: macWindow) },
                             set: { appState.unlockMinutes = $0 }
                         )) {
                             ForEach(AppLockPolicy.lengths(macWindow: macWindow), id: \.self) { minutes in
-                                Text("\(minutes) min").tag(minutes)
+                                Text(AppLockPolicy.durationWords(minutes)).tag(minutes)
                             }
                         }
                         .pickerStyle(.menu)
@@ -339,7 +339,11 @@ struct SettingsView: View {
         }
         if appState.isOffline { return "Approvals are paused until your Mac is back." }
         if appState.alwaysAsk { return "Each approval asks for your passkey (Always ask is on)." }
-        if macWindow == 0 { return "Each approval asks for your passkey (set on your Mac)." }
+        if macWindow == 0 {
+            return appState.passkeyStatus?.policy?.source == "phone"
+                ? "Each approval asks for your passkey."
+                : "Each approval asks for your passkey (set on your Mac)."
+        }
         return "The next approval asks for your passkey."
     }
 
@@ -387,6 +391,7 @@ struct SettingsView: View {
         switch mins {
         case 0: return "Every approval"
         case 60: return "Once per hour"
+        case 480: return "Once every 8 hours"
         default: return "Once per \(mins) min"
         }
     }

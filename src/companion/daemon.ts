@@ -785,6 +785,8 @@ export class CompanionDaemonEngine {
     for (const p of this.pairings.values()) {
       if (!TERMINAL.has(p.status) && p.status !== "finishing") this.endPairing(p, "failed", "Phone access restarted. Pair again.");
     }
+    for (const cancel of this.leaveLocks.values()) cancel();
+    this.leaveLocks.clear();
     if (this.sweepTimer !== null) clearInterval(this.sweepTimer);
     this.sweepTimer = null;
   }

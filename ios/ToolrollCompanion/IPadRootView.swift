@@ -137,7 +137,7 @@ struct IPadRootView: View {
         .confirmationDialog("Remove from this \(CompanionDeviceName.current)?", isPresented: $confirmRemove, titleVisibility: .visible) {
             Button("Remove", role: .destructive) { Task { await appState.unpairThisPhone() } }
         } message: {
-            Text("This iPad forgets the pairing and its keys. Your Mac already removed it.")
+            Text("This \(CompanionDeviceName.current) forgets the pairing and its keys. Your Mac already removed it.")
         }
         .onChange(of: commands.generation) { _, _ in handle(commands.last) }
         .onChange(of: router.generation) { _, _ in takeRoutes() }
