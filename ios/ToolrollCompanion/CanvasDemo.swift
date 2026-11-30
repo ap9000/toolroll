@@ -139,6 +139,21 @@ struct DemoCanvasSource: CanvasDataSource {
         return await pinStore.setStatus(pinId: pin, status: status)
     }
 
+    func startCapture(project: String, target: String, surface: String?) async throws -> CanvasCaptureResponse {
+        try await Task.sleep(for: .milliseconds(450))
+        return CanvasCaptureResponse(status: CanvasCaptureStatus(
+            project: project, state: .done, progress: "Captured sample screens", capturedCount: 4,
+            capabilities: CanvasCaptureCapabilities(web: true, app: ["ios"])
+        ))
+    }
+
+    func captureStatus(project: String) async throws -> CanvasCaptureResponse {
+        CanvasCaptureResponse(status: CanvasCaptureStatus(
+            project: project, state: .idle,
+            capabilities: CanvasCaptureCapabilities(web: true, app: project == Self.project.id ? ["ios"] : [])
+        ))
+    }
+
     func thumbnail(project: String, screen: String, variant: CanvasVariant, key: String?) async throws -> CanvasImageData {
         try await Task.sleep(for: .milliseconds(60))
         return try render(screen: screen, variant: variant, scale: 1)

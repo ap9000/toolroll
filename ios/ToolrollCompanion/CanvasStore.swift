@@ -83,6 +83,9 @@ final class CanvasStore {
     private(set) var projects = Loadable<[CanvasProject]>()
     private(set) var listings: [String: Loadable<CanvasListing>] = [:]
     private(set) var pins: [String: Loadable<CanvasPins>] = [:]
+    private(set) var captures: [String: CanvasCaptureStatus] = [:]
+    private(set) var captureErrors: [String: String] = [:]
+    @ObservationIgnored private var capturePollers: [String: Task<Void, Never>] = [:]
     /// Retired for good: views showing anything of it clear it and close.
     private(set) var isRetired = false
     @ObservationIgnored private let gate = CanvasImageGate()
@@ -106,9 +109,13 @@ final class CanvasStore {
     func retire() {
         results.retire()
         isRetired = true
+        for task in capturePollers.values { task.cancel() }
+        capturePollers = [:]
         projects = Loadable()
         listings = [:]
         pins = [:]
+        captures = [:]
+        captureErrors = [:]
         memory.removeAllObjects()
         demoData = [:]
     }
@@ -127,6 +134,8 @@ final class CanvasStore {
 
     func listing(_ project: String) -> Loadable<CanvasListing> { isCurrent ? listings[project] ?? Loadable() : Loadable() }
     func pinList(_ project: String) -> Loadable<CanvasPins> { isCurrent ? pins[project] ?? Loadable() : Loadable() }
+    func captureStatus(_ project: String) -> CanvasCaptureStatus? { isCurrent ? captures[project] : nil }
+    func captureError(_ project: String) -> String? { isCurrent ? captureErrors[project] : nil }
 
     func pins(project: String, screen: String) -> [CanvasPin] {
         guard isCurrent else { return [] }
@@ -226,6 +235,76 @@ final class CanvasStore {
         if let rpc = error as? CompanionRPCError, rpc.code == "route_not_allowed" { return .failed("Update Toolroll on your Mac to see the Canvas.") }
         if let rpc = error as? CompanionRPCError, rpc.code == "busy" { return .failed("Your Mac is busy. Pull to try again.") }
         return .failed(loadFailureMessage(error))
+    }
+
+    // MARK: Remote Capture (canvas.v2)
+
+    func loadCaptureStatus(_ project: String) async {
+        guard appState.canWriteCanvas, let ticket = begin() else { return }
+        do {
+            let answer = try await appState.canvasFetch { try await $0.captureStatus(project: project) }
+            guard lands(ticket) else { return }
+            captures[project] = answer.status
+            if answer.status.state == .running {
+                startPollingCapture(project)
+            }
+        } catch {
+            // Older Mac or offline: capture status stays optional.
+        }
+    }
+
+    func startCapture(project: String, target: String = "all", surface: String? = nil) async {
+        guard let ticket = begin() else { return }
+        captureErrors[project] = nil
+        captures[project] = CanvasCaptureStatus(
+            project: project, state: .running, progress: "Starting capture on your Mac…",
+            capabilities: captures[project]?.capabilities ?? CanvasCaptureCapabilities(web: true, app: [])
+        )
+        do {
+            let answer = try await appState.canvasFetch { try await $0.startCapture(project: project, target: target, surface: surface) }
+            guard lands(ticket) else { return }
+            captures[project] = answer.status
+            if answer.status.state == .running {
+                startPollingCapture(project)
+            } else if answer.status.state == .done {
+                await loadProject(project, quiet: true)
+                await loadProjects(quiet: true)
+            }
+        } catch {
+            guard lands(ticket) else { return }
+            captureErrors[project] = loadFailureMessage(error)
+            captures[project] = CanvasCaptureStatus(
+                project: project, state: .failed, error: loadFailureMessage(error),
+                capabilities: captures[project]?.capabilities ?? CanvasCaptureCapabilities(web: false, app: [])
+            )
+        }
+    }
+
+    private func startPollingCapture(_ project: String) {
+        capturePollers[project]?.cancel()
+        capturePollers[project] = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1.5))
+                guard let self, self.isCurrent, !Task.isCancelled else { return }
+                guard let ticket = self.begin() else { return }
+                do {
+                    let answer = try await self.appState.canvasFetch { try await $0.captureStatus(project: project) }
+                    guard self.lands(ticket) else { return }
+                    self.captures[project] = answer.status
+                    if answer.status.state != .running {
+                        if answer.status.state == .done {
+                            await self.loadProject(project, quiet: true)
+                            await self.loadProjects(quiet: true)
+                        }
+                        self.capturePollers[project] = nil
+                        return
+                    }
+                } catch {
+                    // Transient poll failure: keep polling while connected; stop if retired.
+                    if !self.isCurrent { return }
+                }
+            }
+        }
     }
 
     // MARK: Images

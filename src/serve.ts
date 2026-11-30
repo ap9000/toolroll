@@ -2634,7 +2634,8 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   // The Canvas reads & pin actions (companion/canvas.ts) ride along under the same account & approver checks.
   const companionReads = withCompanionCanvas(createCompanionReads({ runtime: handlerRuntime, readWorkRows: pagesHandlers.readWorkRows, subscribeBus: listener => liveBus.subscribe(() => listener()),
     workspaceLabel: workspaceLabelOf, toolrollVersion: PACKAGE_VERSION }), { runtime: handlerRuntime,
-    onMutated: () => liveBus.publish({ revision: `phone:${Date.now()}` }) });
+    onMutated: () => liveBus.publish({ revision: `phone:${Date.now()}` }),
+    capture: { consoleUrl: () => servedPort() === null ? null : `http://127.0.0.1:${servedPort()}` } });
   const companionActions = createCompanionActions({ runtime: handlerRuntime, workspaceLabel: workspaceLabelOf,
     onMutated: () => liveBus.publish({ revision: `phone:${Date.now()}` }) });
   phoneReadsByServer.set(server, companionReads);

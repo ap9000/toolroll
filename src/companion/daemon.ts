@@ -191,6 +191,8 @@ export const PAIRED_DEVICE_CANVAS_ROUTES = new Set<string>([
   "canvas.pin.create",
   "canvas.pin.task",
   "canvas.pin.status",
+  "canvas.capture.start",
+  "canvas.capture.status",
 ]);
 
 /** Starting work and sending a result back from the iPhone (companion/work.ts): approvers' Gate 1 acts that end at a

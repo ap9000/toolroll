@@ -240,6 +240,43 @@ describe("over the daemon's wire", () => {
     expect(oneResult.pin.status).toBe("filed");
     expect(oneResult.pin.task.id).toBe(oneResult.task.id);
   });
+
+  test("canvas.v2: approvers can remotely start and poll a Canvas capture job for any visible project", async () => {
+    let releaseCapture!: () => void;
+    const canvas = createCompanionCanvas({
+      runtime: { store, visible: () => true, managedRepos: () => [mine.repo], familyOf: () => null, clock: () => T0 },
+      reads: { home: () => mine.home },
+      capture: {
+        execute: async (_input, progress) => {
+          progress("Capturing /work (1 of 2)…");
+          await new Promise<void>(resolve => { releaseCapture = resolve; });
+          return 2;
+        },
+      },
+    });
+    const { canvas: _canvas, ...plain } = reads;
+    const { s } = await phoneFor({ ...plain, canvas });
+    const project = idOf(mine.repo);
+
+    const before = await s.call("canvas.capture.status", { project });
+    expect(before).toMatchObject({ ok: true, result: { status: { project, state: "idle", capturedCount: 0 } } });
+
+    const started = await s.call("canvas.capture.start", { project, target: "all" });
+    expect(started).toMatchObject({ ok: true, result: { status: { project, state: "running" } } });
+
+    // Wait a tick for progress callback
+    await new Promise(r => setImmediate(r));
+    const mid = await s.call("canvas.capture.status", { project });
+    expect(mid).toMatchObject({ ok: true, result: { status: { project, state: "running", progress: "Capturing /work (1 of 2)…" } } });
+
+    releaseCapture();
+    await new Promise(r => setImmediate(r));
+    const after = await s.call("canvas.capture.status", { project });
+    expect(after).toMatchObject({ ok: true, result: { status: { project, state: "done", capturedCount: 2 } } });
+
+    // Hidden project is refused as not_found
+    expect(await s.call("canvas.capture.start", { project: idOf(hidden.repo) })).toEqual({ ok: false, code: "not_found" });
+  });
 });
 
 describe("the work a phone can cause is bounded", () => {

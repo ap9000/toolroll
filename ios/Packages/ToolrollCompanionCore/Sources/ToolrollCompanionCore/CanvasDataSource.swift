@@ -15,6 +15,10 @@ public protocol CanvasDataSource: Sendable {
     func createTaskFromPin(project: String, pin: String) async throws -> CanvasPinActionResult
     /// Marks a pin addressed (done) or reopens it (`canvas.v2`).
     func setPinStatus(project: String, pin: String, status: String) async throws -> CanvasPinActionResult
+    /// Starts a remote Canvas screen capture on the Mac (`canvas.v2`).
+    func startCapture(project: String, target: String, surface: String?) async throws -> CanvasCaptureResponse
+    /// Reads the current remote Canvas capture status & project capabilities (`canvas.v2`).
+    func captureStatus(project: String) async throws -> CanvasCaptureResponse
 }
 
 public extension CanvasDataSource {
@@ -28,6 +32,14 @@ public extension CanvasDataSource {
 
     func setPinStatus(project: String, pin: String, status: String) async throws -> CanvasPinActionResult {
         throw CompanionRPCError(code: CompanionRPCError.routeNotAllowed, message: "Update Toolroll on your Mac to update Canvas pins.")
+    }
+
+    func startCapture(project: String, target: String, surface: String?) async throws -> CanvasCaptureResponse {
+        throw CompanionRPCError(code: CompanionRPCError.routeNotAllowed, message: "Update Toolroll on your Mac to capture Canvas screens remotely.")
+    }
+
+    func captureStatus(project: String) async throws -> CanvasCaptureResponse {
+        throw CompanionRPCError(code: CompanionRPCError.routeNotAllowed, message: "Update Toolroll on your Mac to check Canvas capture status.")
     }
 }
 
@@ -118,8 +130,22 @@ public struct LiveCanvasSource: CanvasDataSource {
         try await client.call("canvas.pin.task", params: PinTaskParams(project: project, pin: pin))
     }
 
+    struct CaptureStartParams: Encodable, Sendable {
+        let project: String
+        let target: String
+        let surface: String?
+    }
+
     public func setPinStatus(project: String, pin: String, status: String) async throws -> CanvasPinActionResult {
         try await client.call("canvas.pin.status", params: PinStatusParams(project: project, pin: pin, status: status))
+    }
+
+    public func startCapture(project: String, target: String, surface: String?) async throws -> CanvasCaptureResponse {
+        try await client.call("canvas.capture.start", params: CaptureStartParams(project: project, target: target, surface: surface))
+    }
+
+    public func captureStatus(project: String) async throws -> CanvasCaptureResponse {
+        try await client.call("canvas.capture.status", params: ProjectParams(project: project))
     }
 
     public func image(project: String, screen: String, variant: CanvasVariant, key: String?) async throws -> CanvasImageData {

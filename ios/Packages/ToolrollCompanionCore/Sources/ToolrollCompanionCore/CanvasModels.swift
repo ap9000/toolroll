@@ -265,6 +265,59 @@ public struct CanvasPinActionResult: Codable, Equatable, Sendable {
     }
 }
 
+public enum CanvasCaptureState: String, CompanionOpenEnum {
+    case idle, running, done, failed, other
+}
+
+public struct CanvasCaptureCapabilities: Codable, Equatable, Sendable {
+    public let web: Bool
+    public let app: [String]
+
+    public init(web: Bool, app: [String]) {
+        self.web = web
+        self.app = app
+    }
+}
+
+public struct CanvasCaptureStatus: Codable, Equatable, Sendable {
+    public let project: String
+    public let state: CanvasCaptureState
+    public let progress: String?
+    public let capturedCount: Int
+    public let error: String?
+    public let startedAt: String?
+    public let finishedAt: String?
+    public let capabilities: CanvasCaptureCapabilities
+
+    public init(
+        project: String,
+        state: CanvasCaptureState,
+        progress: String? = nil,
+        capturedCount: Int = 0,
+        error: String? = nil,
+        startedAt: String? = nil,
+        finishedAt: String? = nil,
+        capabilities: CanvasCaptureCapabilities = CanvasCaptureCapabilities(web: false, app: [])
+    ) {
+        self.project = project
+        self.state = state
+        self.progress = progress
+        self.capturedCount = capturedCount
+        self.error = error
+        self.startedAt = startedAt
+        self.finishedAt = finishedAt
+        self.capabilities = capabilities
+    }
+}
+
+public struct CanvasCaptureResponse: Codable, Equatable, Sendable {
+    public let status: CanvasCaptureStatus
+
+    public init(status: CanvasCaptureStatus) {
+        self.status = status
+    }
+}
+
 /// `canvas.screen.thumb`: one small image, base64.
 public struct CanvasThumb: Codable, Equatable, Sendable {
     public let key: String

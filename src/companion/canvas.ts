@@ -27,6 +27,7 @@ import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readSy
 import { basename, join } from "node:path";
 import { MAX_LOGICAL_UNARY_RESPONSE_BYTES } from "./framing.js";
 import { canvasImagePiece, canvasList, canvasPins, canvasProjects, CanvasReadError, canvasScreenThumb, resolveCanvasProject, type CanvasPin, type CanvasReadDeps, type CanvasScope } from "../canvas-reads.js";
+import { CanvasCaptureManager, type CanvasCaptureRunnerDeps } from "../canvas-capture.js";
 import { storedTaskStatus } from "../flow-card-task.js";
 import { STATUS_OF_HEADLINE } from "../youiyoux-intake.js";
 import { REQUEST_ID } from "../contracts/youiyoux-request.js";
@@ -66,6 +67,7 @@ export interface CompanionCanvasDeps {
   limits?: Partial<CanvasLimits>;
   nowMs?: () => number;
   onMutated?: () => void;
+  capture?: CanvasCaptureRunnerDeps;
 }
 
 const standingRevoked = (): Error => Object.assign(new Error("This iPhone is no longer paired."), { code: "standing_revoked" });
@@ -122,6 +124,14 @@ export function createCompanionCanvas(deps: CompanionCanvasDeps): CompanionCanva
   const { runtime } = deps;
   const store: Store = runtime.store;
   const limiter = new CanvasLimiter(deps.limits, deps.nowMs);
+  const captures = new CanvasCaptureManager({
+    ...(deps.reads?.home !== undefined ? { home: deps.reads.home } : {}),
+    ...(deps.capture ?? {}),
+    onUpdated: () => {
+      deps.capture?.onUpdated?.();
+      deps.onMutated?.();
+    },
+  });
 
   function stands(principal: PairedDevicePrincipal): boolean {
     const device = getPairedDevice(store.handle, principal.deviceId);
@@ -429,6 +439,28 @@ export function createCompanionCanvas(deps: CompanionCanvasDeps): CompanionCanva
         deps.onMutated?.();
         const updated = pinById(reads, scope, params["project"], undefined, pinId);
         return { pin: updated };
+      }
+      case "canvas.capture.status": {
+        const repo = resolveCanvasProject(scope, params["project"]);
+        if (!scope.canSee(repo)) throw new CanvasReadError("not_found", "No such project.");
+        return { status: captures.status(String(params["project"]), repo) };
+      }
+      case "canvas.capture.start": {
+        approverOf(principal);
+        const repo = resolveCanvasProject(scope, params["project"]);
+        if (!scope.canSee(repo)) throw new CanvasReadError("not_found", "No such project.");
+        const targetRaw = params["target"];
+        const target = targetRaw === undefined || targetRaw === null || targetRaw === "all" ? "all"
+          : targetRaw === "web" || targetRaw === "app" ? targetRaw : null;
+        if (target === null) throw new CanvasReadError("invalid_params", "target must be all, web, or app");
+        const surfaceRaw = params["surface"];
+        const surface = typeof surfaceRaw === "string" && /^[a-z0-9-]{1,40}$/.test(surfaceRaw) ? surfaceRaw : undefined;
+        const status = captures.start({ projectId: String(params["project"]), repo, target, ...(surface !== undefined ? { surface } : {}) });
+        store.recordAction({
+          at: runtime.clock().toISOString(), actor: principal.accountName, repo, taskId: null, runId: null,
+          action: "canvas capture started from iPhone", outcome: "started", source: "work", detail: `target=${target} · device ${principal.deviceId}`,
+        });
+        return { status };
       }
       default:
         throw new CanvasReadError("invalid_params", "Unknown Canvas read.");
