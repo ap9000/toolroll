@@ -4,90 +4,16 @@
 //! - Single-home pipeline strip (Goal-Gradient + Prägnanz, preserving Question chips mid-build)
 //! - Von Restorff / One Signal Rule (top-bar mode flags never steal solid ink from "Needs you"; clickable chip)
 //! - Context-ranked command palette (state-valid actions surface first)
-#[path = "common/pairs.rs"]
-mod pairs;
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
-use ratatui::backend::TestBackend;
+mod common;
+use common::{answer, code, draw_checked as draw, key, parse};
+use crossterm::event::{KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::style::Modifier;
-use ratatui::Terminal;
-use serde_json::Value;
 use toolroll_fake_engine as fake;
 use toolroll_tui::app::{App, Effect, Focus, Mode, Msg, Tab};
 use toolroll_tui::keys::Action;
 use toolroll_tui::palette::{self, Pick};
 
 const NOW: i64 = 1_794_657_852;
-
-fn parse<T: serde::de::DeserializeOwned>(v: Value) -> T {
-    serde_json::from_value(v).expect("fixture shape")
-}
-fn key(c: char) -> KeyEvent {
-    KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE)
-}
-fn code(c: KeyCode) -> KeyEvent {
-    KeyEvent::new(c, KeyModifiers::NONE)
-}
-
-fn answer(app: &mut App, fx: Vec<Effect>) {
-    let state = fake::scenario();
-    let mut todo = fx;
-    for _ in 0..8 {
-        let mut next = vec![];
-        for e in todo.drain(..) {
-            match e {
-                Effect::FetchSteps(task) => {
-                    if let Some(steps) = state.steps.get(&task) {
-                        next.extend(app.update(Msg::Steps(task, Ok(parse(steps.clone())))));
-                    }
-                }
-                Effect::FetchLive {
-                    run,
-                    file,
-                    cursor: None,
-                } => {
-                    let records = if file == "main" {
-                        state.live.get(&run).map(|(r, _)| r.clone())
-                    } else {
-                        state.sub.get(&run).cloned()
-                    };
-                    if let Some(records) = records {
-                        let window = serde_json::json!({
-                            "version": 1,
-                            "session": { "kind": "run", "id": run, "task": null },
-                            "room": format!("agent:{run}"),
-                            "live": true,
-                            "file": file,
-                            "window": {
-                                "ok": true, "records": records, "cursor": "c1",
-                                "restarted": false, "earlier": false,
-                                "quarantined": 0, "skipped": 0, "more": false
-                            }
-                        });
-                        next.extend(app.update(Msg::Live(run, file, Ok(parse(window)))));
-                    }
-                }
-                Effect::FetchDiff(ask) => {
-                    if let Some(diff) = state.diffs.get(&ask.task) {
-                        next.extend(app.update(Msg::Diff(ask, Ok(parse(diff.clone())))));
-                    }
-                }
-                Effect::FetchDiffFile(ask) => {
-                    if let Some(file) = state.diff_files.get(&format!("{}:{}", ask.task, ask.file))
-                    {
-                        let mut file = file.clone();
-                        file["run"] = ask.run.into();
-                        next.extend(app.update(Msg::DiffFile(ask, Ok(parse(file)))));
-                    }
-                }
-                _ => {}
-            }
-        }
-        if next.is_empty() {
-            return;
-        }
-        todo = next;
-    }
-}
 
 fn on(select: &str) -> App {
     let mut app = App::new(false, Some("/home/me/shop".into()));
@@ -101,13 +27,6 @@ fn on(select: &str) -> App {
         }
     }
     app
-}
-
-fn draw(app: &mut App, w: u16, h: u16) -> Terminal<TestBackend> {
-    let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
-    term.draw(|f| toolroll_tui::view::draw(f, app)).unwrap();
-    pairs::check(app, w, h);
-    term
 }
 
 #[test]

@@ -2,12 +2,10 @@
 //! scenario: unified and side by side, word-level emphasis, syntax colours, revealed context, notes and the batch that
 //! carries them, what accepting means, and the narrow fallback. Each state is an insta snapshot; the styled ones are
 //! dumped with their colours so a colour change is a snapshot change.
-#[path = "common/pairs.rs"]
-mod pairs;
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
-use ratatui::backend::TestBackend;
+mod common;
+use common::{code, draw_no_amber as draw, key, parse};
+use crossterm::event::{KeyCode, KeyModifiers, MouseEvent, MouseEventKind};
 use ratatui::style::{Color, Modifier};
-use ratatui::Terminal;
 use serde_json::{json, Value};
 use toolroll_api::*;
 use toolroll_fake_engine as fake;
@@ -15,16 +13,6 @@ use toolroll_tui::app::{App, ContextAsk, Effect, Mode, Msg, SendAct, Tab, RESULT
 use toolroll_tui::review::Row;
 
 const NOW: i64 = 1_794_657_852;
-
-fn parse<T: serde::de::DeserializeOwned>(v: Value) -> T {
-    serde_json::from_value(v).expect("fixture shape")
-}
-fn key(c: char) -> KeyEvent {
-    KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE)
-}
-fn code(c: KeyCode) -> KeyEvent {
-    KeyEvent::new(c, KeyModifiers::NONE)
-}
 
 /// A Rust file with two hunks: a renamed function (word-level), an added line, and a changed body.
 pub fn cart_file(run: i64) -> Value {
@@ -122,23 +110,6 @@ fn context_ask(fx: &[Effect]) -> ContextAsk {
             _ => None,
         })
         .unwrap_or_else(|| panic!("no context read in {fx:?}"))
-}
-
-fn draw(app: &mut App, w: u16, h: u16) -> Terminal<TestBackend> {
-    let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
-    term.draw(|f| toolroll_tui::view::draw(f, app)).unwrap();
-    pairs::check(app, w, h);
-    for cell in term.backend().buffer().content() {
-        assert!(
-            !matches!(
-                cell.fg,
-                Color::Yellow | Color::LightYellow | Color::Rgb(245, 165, 36)
-            ),
-            "amber at {:?}",
-            cell.symbol()
-        );
-    }
-    term
 }
 
 fn screen(app: &mut App, w: u16, h: u16) -> String {

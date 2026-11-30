@@ -204,7 +204,7 @@ function place(name, from, to, { mustSign }) {
 }
 
 function bundle({ targets, profile, dir, reports }) {
-  const contract = JSON.parse(readFileSync(join(root, "test", "fixtures", "engine-api", "schemas.json"), "utf8")).digest;
+  const contract = readFileSync(join(root, "tui", "crates", "toolroll-api", "src", "contract-digest.txt"), "utf8").trim();
   let failed = false;
   for (const name of targets) {
     const started = Date.now();

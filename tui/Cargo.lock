@@ -2613,14 +2613,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "toolroll-registry-io"
-version = "0.1.0"
-dependencies = [
- "libc",
- "tempfile",
-]
-
-[[package]]
 name = "toolroll-tui"
 version = "0.1.0"
 dependencies = [
@@ -2637,7 +2629,6 @@ dependencies = [
  "tokio",
  "toolroll-api",
  "toolroll-fake-engine",
- "toolroll-vt100",
  "unicode-width",
  "url",
  "vt100",
@@ -2658,15 +2649,6 @@ dependencies = [
  "toolroll-fake-engine",
  "toolroll-tui",
  "vt100",
-]
-
-[[package]]
-name = "toolroll-vt100"
-version = "0.16.2"
-dependencies = [
- "itoa",
- "unicode-width",
- "vte",
 ]
 
 [[package]]

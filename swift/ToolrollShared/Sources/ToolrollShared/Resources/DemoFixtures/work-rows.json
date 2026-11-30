@@ -1,0 +1,59 @@
+{
+  "version": 1, "project": null, "projectName": "All projects", "needsCount": 2,
+  "groups": [
+    {"key": "decide", "label": "Decide", "count": 1},
+    {"key": "review", "label": "Review", "count": 1},
+    {"key": "building", "label": "Building", "count": 1},
+    {"key": "rest", "label": "Everything else", "count": 1}
+  ],
+  "rows": [
+    {
+      "id": "t-auth-refresh", "title": "Make the refresh cookie strict", "href": "/t/t-auth-refresh",
+      "project": "api-gateway", "age": "4m ago",
+      "status": {"label": "Needs you", "tone": "attention", "token": "assignment-needs-decision"},
+      "word": {"word": "Plan", "tone": "ask"}, "ask": "decide", "chip": "Plan", "group": "decide", "rank": 0,
+      "detail": "A plan is ready for your approval.", "problem": null,
+      "need": {
+        "id": "t-auth-refresh", "title": "Make the refresh cookie strict", "href": "/t/t-auth-refresh",
+        "project": "api-gateway", "age": "4m ago", "state": "needs", "ask": "approve", "group": "decide",
+        "reason": null, "line": "Approve the plan so the build can start.",
+        "action": {"label": "Approve", "href": "/t/t-auth-refresh"}, "question": null
+      },
+      "waiting": null
+    },
+    {
+      "id": "t-frame-limits", "title": "Cap message size and pace large replies", "href": "/t/t-frame-limits",
+      "project": "toolroll", "age": "12m ago",
+      "status": {"label": "Needs you", "tone": "attention", "token": "assignment-needs-decision"},
+      "word": {"word": "Result", "tone": "ask"}, "ask": "review", "chip": "Result", "group": "review", "rank": 0,
+      "detail": "All 42 checks passed.", "problem": null,
+      "need": {
+        "id": "t-frame-limits", "title": "Cap message size and pace large replies", "href": "/t/t-frame-limits",
+        "project": "toolroll", "age": "12m ago", "state": "needs", "ask": "review", "group": "review",
+        "reason": null, "line": "The result is ready. All 42 checks passed.",
+        "action": {"label": "Open result", "href": "/t/t-frame-limits?tab=result&run=38"}, "question": null
+      },
+      "waiting": null
+    },
+    {
+      "id": "t-live-watch", "title": "Show live output for a running build", "href": "/t/t-live-watch",
+      "project": "toolroll", "age": "2m ago",
+      "status": {"label": "Building", "tone": "live", "token": "assignment-working"},
+      "word": {"word": "Building", "tone": "live"}, "ask": null, "chip": null, "group": "building", "rank": 1,
+      "detail": "An agent is running the tests.", "problem": null, "need": null, "waiting": null
+    },
+    {
+      "id": "t-restore-wipe", "title": "Remove paired phones after a backup restore", "href": "/t/t-restore-wipe",
+      "project": "toolroll", "age": "1h ago",
+      "status": {"label": "Done", "tone": "done", "token": "assignment-complete"},
+      "word": {"word": "Done", "tone": "done"}, "ask": null, "chip": null, "group": "rest", "rank": 3,
+      "landed": "Landed on main (4a8d91e)",
+      "detail": "Accepted.", "problem": null, "need": null, "waiting": null
+    }
+  ],
+  "needs": [
+    {"key": "decide", "label": "Decide", "count": 1, "rows": []},
+    {"key": "review", "label": "Review", "count": 1, "rows": []}
+  ],
+  "next": null, "room": "workspace", "spend": null, "limits": null
+}

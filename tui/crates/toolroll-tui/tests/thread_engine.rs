@@ -3,21 +3,15 @@
 //! picks an option, and the act the console receives carries exactly the request, the card digest and the choice the
 //! screen showed, with the session's credentials. With Flexible off (as this build ships), nothing is listed and a new
 //! thread is refused in the console's words.
-#[path = "common/pairs.rs"]
-mod pairs;
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+mod common;
+use common::{code, key, pairs};
+use crossterm::event::KeyCode;
 use ratatui::backend::TestBackend;
 use ratatui::Terminal;
 use toolroll_api::{redeem, Client};
 use toolroll_fake_engine::{scenario, scenario_with_threads, FakeEngine, THREAD};
 use toolroll_tui::app::{App, Effect, Msg, Tone};
 
-fn key(c: char) -> KeyEvent {
-    KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE)
-}
-fn code(c: KeyCode) -> KeyEvent {
-    KeyEvent::new(c, KeyModifiers::NONE)
-}
 fn screen(app: &mut App) -> String {
     let mut term = Terminal::new(TestBackend::new(120, 30)).unwrap();
     term.draw(|f| toolroll_tui::view::draw(f, app)).unwrap();

@@ -2,29 +2,14 @@
 //! back with the task page's own feedback prefilled and posts exactly the task page's Send back (POST /r/<build>/comment
 //! intent=revise, the build and source its step cards offer); the next attempt starts with main merged in. Without the
 //! offer, r says there's nothing waiting, as before.
-#[path = "common/pairs.rs"]
-mod pairs;
+mod common;
+use common::{key, parse, screen};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ratatui::backend::TestBackend;
-use ratatui::Terminal;
 use serde_json::{json, Value};
 use toolroll_fake_engine as fake;
 use toolroll_tui::app::{App, Effect, Mode, Msg};
 
 const NOTE: &str = "main moved on since this work started. Make sure the work still fits with main's newer changes.";
-
-fn parse<T: serde::de::DeserializeOwned>(v: Value) -> T {
-    serde_json::from_value(v).expect("fixture shape")
-}
-fn screen(app: &mut App, w: u16, h: u16) -> String {
-    let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
-    term.draw(|f| toolroll_tui::view::draw(f, app)).unwrap();
-    pairs::check(app, w, h);
-    term.backend().to_string()
-}
-fn key(c: char) -> KeyEvent {
-    KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE)
-}
 
 /// t-old, Complete, with or without the step cards' behind-main offer.
 fn on(offer: Option<Value>) -> App {

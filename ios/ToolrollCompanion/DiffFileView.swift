@@ -1,5 +1,6 @@
 import SwiftUI
 import ToolrollCompanionCore
+import ToolrollSharedUI
 
 /// Colours for code in a diff: muted, in both schemes, so changes (the green and vermilion fills) still lead.
 enum DiffCodeColors {

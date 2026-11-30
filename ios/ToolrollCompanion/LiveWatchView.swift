@@ -1,5 +1,6 @@
 import SwiftUI
 import ToolrollCompanionCore
+import ToolrollSharedUI
 
 /// Watches a running build in a dedicated dark terminal sheet: paired command/output blocks,
 /// deduplicated timestamps, and a live pulse indicator.

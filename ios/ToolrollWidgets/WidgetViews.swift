@@ -1,5 +1,6 @@
 import SwiftUI
 import ToolrollCompanionCore
+import ToolrollSharedUI
 import UIKit
 import WidgetKit
 
@@ -7,33 +8,21 @@ import WidgetKit
 // green only for a finished result. Numbers are accentable so tinted and clear Home Screens keep them legible.
 
 enum WidgetPalette {
-    private static func dynamic(_ light: UInt32, _ dark: UInt32) -> Color {
-        Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? hex(dark) : hex(light) })
-    }
-
-    private static func hex(_ value: UInt32) -> UIColor {
-        UIColor(red: CGFloat((value >> 16) & 0xff) / 255, green: CGFloat((value >> 8) & 0xff) / 255, blue: CGFloat(value & 0xff) / 255, alpha: 1)
-    }
-
-    static let paper = dynamic(0xFFFFFF, 0x18181B)
-    static let ink = dynamic(0x111113, 0xEDEDEA)
+    static let paper = ToolrollColor.dynamic(light: 0xFFFFFF, dark: 0x18181B)
+    static let ink = ToolrollColor.dynamic(light: 0x111113, dark: 0xEDEDEA)
     /// Signal accent synced via App Group from the app (defaults to Ink).
     static var signal: Color {
-        guard let tokens = SignalAccent.tokens(for: ToolrollAppGroup.loadSharedAccent()) else { return ink }
-        return Color(uiColor: UIColor { traits in
-            let c = traits.userInterfaceStyle == .dark ? tokens.dark.signal : tokens.light.signal
-            return UIColor(red: c.r, green: c.g, blue: c.b, alpha: 1)
-        })
+        ToolrollColor.signal(for: ToolrollAppGroup.loadSharedAccent(), fallback: ink)
     }
-    static let body = dynamic(0x3B3B38, 0xC9C9C4)
-    static let muted = dynamic(0x5F5F5B, 0xA1A19B)
-    static let hairline = dynamic(0xE4E4E0, 0x2A2A2E)
-    static let info = dynamic(0x1D5FD1, 0x6EA2FF)
-    static let success = dynamic(0x1A7348, 0x3DD68C)
+    static let body = ToolrollColor.dynamic(light: 0x3B3B38, dark: 0xC9C9C4)
+    static let muted = ToolrollColor.dynamic(light: 0x5F5F5B, dark: 0xA1A19B)
+    static let hairline = ToolrollColor.dynamic(light: 0xE4E4E0, dark: 0x2A2A2E)
+    static let info = ToolrollColor.dynamic(light: 0x1D5FD1, dark: 0x6EA2FF)
+    static let success = ToolrollColor.dynamic(light: 0x1A7348, dark: 0x3DD68C)
     /// The Dynamic Island is always dark.
-    static let islandInk = Color(uiColor: hex(0xEDEDEA))
-    static let islandMuted = Color(uiColor: hex(0xA1A19B))
-    static let islandInfo = Color(uiColor: hex(0x6EA2FF))
+    static let islandInk = ToolrollColor.hex(0xEDEDEA)
+    static let islandMuted = ToolrollColor.hex(0xA1A19B)
+    static let islandInfo = ToolrollColor.hex(0x6EA2FF)
 }
 
 /// The Toolroll mark at widget size: three slanted bars on ink.
@@ -42,25 +31,12 @@ struct MiniMark: View {
     var onDark = false
 
     var body: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: size * 0.26, style: .continuous)
-                .fill(onDark ? Color.white.opacity(0.14) : WidgetPalette.ink)
-            HStack(spacing: size * 0.075) {
-                bar(size * 0.30)
-                bar(size * 0.48)
-                bar(size * 0.30)
-            }
-            .transformEffect(CGAffineTransform(a: 1, b: 0, c: -0.18, d: 1, tx: size * 0.04, ty: 0))
-        }
-        .frame(width: size, height: size)
+        ToolrollBrandTile(
+            size: size,
+            background: onDark ? Color.white.opacity(0.14) : WidgetPalette.ink,
+            foreground: onDark ? WidgetPalette.islandInk : Color(uiColor: .systemBackground)
+        )
         .widgetAccentable()
-        .accessibilityHidden(true)
-    }
-
-    private func bar(_ height: CGFloat) -> some View {
-        RoundedRectangle(cornerRadius: size * 0.03)
-            .fill(onDark ? WidgetPalette.islandInk : Color(uiColor: .systemBackground))
-            .frame(width: size * 0.085, height: height)
     }
 }
 

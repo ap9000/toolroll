@@ -1,12 +1,10 @@
 //! "attempt N" counts every build of the task, its revisions' included (stranger 17): sent back twice, the third build is
 //! attempt 3 in the head and the Accept dialog, as the task page numbers its results, though its own version built once.
+mod common;
+use common::parse;
 use serde_json::{json, Value};
 use toolroll_api::StepCards;
 use toolroll_fake_engine as fake;
-
-fn parse<T: serde::de::DeserializeOwned>(v: Value) -> T {
-    serde_json::from_value(v).expect("fixture shape")
-}
 
 fn sent_back_twice(family: Option<Value>) -> StepCards {
     let mut steps = fake::steps_for("t-old", "Old work", None, None);

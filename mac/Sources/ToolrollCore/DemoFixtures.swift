@@ -376,7 +376,7 @@ public enum DemoFixtures {
                     artifacts: [
                         DirectChatArtifact(
                             id: "b2c3d4e5f64789abcd0123456789abcd",
-                            kind: "output",
+                            kind: .output,
                             filename: "diff-header-preview.png",
                             mimeType: "image/png",
                             byteSize: 89,

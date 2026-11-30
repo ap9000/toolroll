@@ -400,7 +400,7 @@ struct ScreenFocusLightboxView: View {
                         .scaleEffect(scale, anchor: .topLeading)
                         .frame(width: renderW, height: renderH, alignment: .topLeading)
                         .clipped()
-                    } else if let imgPath = board.latestImagePath, let img = CanvasImageCache.shared.image(atPath: imgPath, maxPixelDimension: 2160) {
+                    } else if let imgPath = board.latestImagePath, let img = CanvasThumbnailCache.shared.image(atPath: imgPath, maxPixelDimension: 2160) {
                         Image(nsImage: img)
                             .resizable()
                             .aspectRatio(contentMode: .fit)
@@ -975,19 +975,19 @@ struct ScreenFocusLightboxView: View {
                 return (refImg, tweaked, referenceCompareLabel, "LIVE TWEAKS")
             }
             if let currentPath = board.latestImagePath ?? board.baselineImagePath,
-               let currentImg = CanvasImageCache.shared.image(atPath: currentPath, maxPixelDimension: 2160) {
+               let currentImg = CanvasThumbnailCache.shared.image(atPath: currentPath, maxPixelDimension: 2160) {
                 return (refImg, currentImg, referenceCompareLabel, "CURRENT")
             }
         }
         if let tweaked = liveTweakSnapshot,
            let basePath = board.latestImagePath ?? board.baselineImagePath,
-           let orig = CanvasImageCache.shared.image(atPath: basePath, maxPixelDimension: 2160) {
+           let orig = CanvasThumbnailCache.shared.image(atPath: basePath, maxPixelDimension: 2160) {
             return (orig, tweaked, "ORIGINAL", "LIVE TWEAKS")
         }
         if let basePath = board.baselineImagePath,
            let latestPath = board.latestImagePath,
-           let baseImg = CanvasImageCache.shared.image(atPath: basePath, maxPixelDimension: 2160),
-           let latestImg = CanvasImageCache.shared.image(atPath: latestPath, maxPixelDimension: 2160) {
+           let baseImg = CanvasThumbnailCache.shared.image(atPath: basePath, maxPixelDimension: 2160),
+           let latestImg = CanvasThumbnailCache.shared.image(atPath: latestPath, maxPixelDimension: 2160) {
             return (baseImg, latestImg, "BEFORE", "AFTER")
         }
         return nil
@@ -1948,7 +1948,7 @@ struct ScreenFocusLightboxView: View {
 
             if let shotRel = pin.screenshotPath,
                let root = store.canvasProjectRoot,
-               let thumb = CanvasImageCache.shared.image(atPath: "\(root)/\(shotRel)", maxPixelDimension: 420) {
+               let thumb = CanvasThumbnailCache.shared.image(atPath: "\(root)/\(shotRel)", maxPixelDimension: 420) {
                 Image(nsImage: thumb)
                     .resizable()
                     .aspectRatio(contentMode: .fit)

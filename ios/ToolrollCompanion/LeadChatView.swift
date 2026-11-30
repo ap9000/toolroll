@@ -3,6 +3,7 @@ import QuickLook
 import SwiftUI
 import UniformTypeIdentifiers
 import ToolrollCompanionCore
+import ToolrollSharedUI
 
 /// Work and Lead, side by side.
 struct RootTabs: View {

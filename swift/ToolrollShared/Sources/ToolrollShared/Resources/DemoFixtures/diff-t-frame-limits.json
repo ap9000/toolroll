@@ -1,0 +1,10 @@
+{
+  "version": 1, "task": "t-frame-limits", "run": 38,
+  "totals": {"files": 3, "additions": 22, "deletions": 4, "binary": 0, "filesTruncated": false},
+  "files": [
+    {"file": 0, "path": "src/companion/framing.ts", "oldPath": "src/companion/framing.ts", "additions": 8, "deletions": 2, "binary": false, "hunks": 1},
+    {"file": 1, "path": "ios/Packages/ToolrollCompanionCore/Sources/ToolrollCompanionCore/CompanionFraming.swift", "oldPath": "ios/Packages/ToolrollCompanionCore/Sources/ToolrollCompanionCore/CompanionFraming.swift", "additions": 4, "deletions": 1, "binary": false, "hunks": 1},
+    {"file": 2, "path": "src/companion/framing.test.ts", "oldPath": "src/companion/framing.test.ts", "additions": 10, "deletions": 1, "binary": false, "hunks": 1}
+  ],
+  "patchTruncated": false, "problem": null
+}

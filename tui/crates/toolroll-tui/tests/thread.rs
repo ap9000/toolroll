@@ -1,11 +1,9 @@
 //! A Flexible thread as one more live session (F3), drawn from the contract's fixtures: listed with the work, its panel
 //! (transcript, questions, the turn's level and cost) in each answer state, and the answer flow: `1-9` pins the
 //! question shown, Enter posts exactly what was pinned, and a question that changed meanwhile is refused.
-#[path = "common/pairs.rs"]
-mod pairs;
+mod common;
+use common::{key, parse, screen};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ratatui::backend::TestBackend;
-use ratatui::Terminal;
 use serde_json::{json, Value};
 use toolroll_api::*;
 use toolroll_fake_engine as fake;
@@ -17,23 +15,11 @@ use toolroll_tui::thread::{
 const NOW: i64 = 1_794_657_852;
 const PERMISSION: &str = "c0ffee00c0ffee00c0ffee00c0ffee02";
 
-fn parse<T: serde::de::DeserializeOwned>(v: Value) -> T {
-    serde_json::from_value(v).expect("fixture shape")
-}
-fn key(c: char) -> KeyEvent {
-    KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE)
-}
 fn enter() -> KeyEvent {
     KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)
 }
 fn window() -> Value {
     fake::fixture("live-session-window-thread.json")
-}
-fn screen(app: &mut App, w: u16, h: u16) -> String {
-    let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
-    term.draw(|f| toolroll_tui::view::draw(f, app)).unwrap();
-    pairs::check(app, w, h);
-    term.backend().to_string()
 }
 
 /// An app that read the scenario's work and the threads list, with the thread selected and its window read.

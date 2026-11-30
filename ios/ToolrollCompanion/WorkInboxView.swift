@@ -1,5 +1,6 @@
 import SwiftUI
 import ToolrollCompanionCore
+import ToolrollSharedUI
 
 enum WorkFilter: String, CaseIterable, Identifiable {
     case needsYou

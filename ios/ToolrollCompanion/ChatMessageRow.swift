@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 import ToolrollCompanionCore
+import ToolrollSharedUI
 
 /// One message: the person's in a filled bubble on the right with how it's doing, the lead's as plain text across the
 /// width with its cards. Long-press: Copy, Share, Select text.

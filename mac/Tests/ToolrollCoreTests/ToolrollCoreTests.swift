@@ -582,7 +582,7 @@ struct ToolrollCoreTests {
         let liveClient = ToolrollClient(localSession: liveCreds)
         let state = try await liveClient.fetchTerminals()
         #expect(state.available == true)
-        let projects = state.projects ?? []
+        let projects = state.projects
         #expect(!projects.isEmpty)
         let term = try await liveClient.startOrReuseTerminal(
             taskId: "smoke-test",

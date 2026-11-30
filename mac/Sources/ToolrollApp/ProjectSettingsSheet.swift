@@ -30,10 +30,10 @@ public struct ProjectSettingsSheet: View {
 
     private var activeRepoPath: String? {
         store.localFolderPath(for: selectedProjectName)
-            ?? store.terminalsResponse?.projects?.first(where: {
+            ?? store.terminalsResponse?.projects.first(where: {
                 $0.name.caseInsensitiveCompare(selectedProjectName) == .orderedSame
             })?.path
-            ?? store.terminalsResponse?.projects?.first?.path
+            ?? store.terminalsResponse?.projects.first?.path
     }
 
     public var body: some View {

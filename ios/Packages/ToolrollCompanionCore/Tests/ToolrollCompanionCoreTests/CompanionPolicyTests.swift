@@ -75,7 +75,7 @@ private func row(_ id: String) -> WorkRow {
 }
 
 private func page(_ ids: [String], next: String?) -> WorkRows {
-    WorkRows(version: 1, project: nil, projectName: "p", needsCount: 0, groups: nil, rows: ids.map(row), needs: [], next: next, room: nil)
+    WorkRows(version: 1, project: nil, projectName: "p", needsCount: 0, groups: nil, rows: ids.map(row), needs: [], next: next, room: "workspace")
 }
 
 @Test("With only page 1 loaded a refresh replaces it")

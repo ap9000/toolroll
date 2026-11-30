@@ -39,6 +39,8 @@
 		AA0000080000000000000001 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = BB0000080000000000000001 /* Assets.xcassets */; };
 		AA00000E0000000000000001 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = BB00000E0000000000000001 /* PrivacyInfo.xcprivacy */; };
 		AA0000090000000000000001 /* ToolrollCompanionCore in Frameworks */ = {isa = PBXBuildFile; productRef = PP0000010000000000000001 /* ToolrollCompanionCore */; };
+		AA00000A0000000000000001 /* ToolrollShared in Frameworks */ = {isa = PBXBuildFile; productRef = PP0000020000000000000001 /* ToolrollShared */; };
+		AA00000B0000000000000002 /* ToolrollSharedUI in Frameworks */ = {isa = PBXBuildFile; productRef = PP0000030000000000000001 /* ToolrollSharedUI */; };
 		AA5Y00010000000000000001 /* ToolrollSystemShared.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB5Y00010000000000000001 /* ToolrollSystemShared.swift */; };
 		AA5Y00020000000000000001 /* SystemIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB5Y00020000000000000001 /* SystemIntents.swift */; };
 		AA5Y00030000000000000001 /* SystemSurfaces.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB5Y00030000000000000001 /* SystemSurfaces.swift */; };
@@ -48,6 +50,8 @@
 		AA5Y00070000000000000001 /* WidgetViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB5Y00060000000000000001 /* WidgetViews.swift */; };
 		AA5Y00080000000000000001 /* WorkLiveActivity.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB5Y00070000000000000001 /* WorkLiveActivity.swift */; };
 		AA5Y00090000000000000001 /* ToolrollCompanionCore in Frameworks */ = {isa = PBXBuildFile; productRef = PP5Y00010000000000000001 /* ToolrollCompanionCore */; };
+		AA5Y000A0000000000000001 /* ToolrollShared in Frameworks */ = {isa = PBXBuildFile; productRef = PP5Y00020000000000000001 /* ToolrollShared */; };
+		AA5Y000B0000000000000001 /* ToolrollSharedUI in Frameworks */ = {isa = PBXBuildFile; productRef = PP5Y00030000000000000001 /* ToolrollSharedUI */; };
 		AA5Y00100000000000000001 /* ToolrollWidgets.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = BB5Y00200000000000000001 /* ToolrollWidgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		AAUI00010000000000000001 /* SmokeUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBUI00010000000000000001 /* SmokeUITests.swift */; };
 		AA0000E10000000000000001 /* DebugSoftPasskey.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000E10000000000000001 /* DebugSoftPasskey.swift */; };
@@ -148,6 +152,8 @@
 			buildActionMask = 2147483647;
 			files = (
 				AA0000090000000000000001 /* ToolrollCompanionCore in Frameworks */,
+				AA00000A0000000000000001 /* ToolrollShared in Frameworks */,
+				AA00000B0000000000000002 /* ToolrollSharedUI in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -156,6 +162,8 @@
 			buildActionMask = 2147483647;
 			files = (
 				AA5Y00090000000000000001 /* ToolrollCompanionCore in Frameworks */,
+				AA5Y000A0000000000000001 /* ToolrollShared in Frameworks */,
+				AA5Y000B0000000000000001 /* ToolrollSharedUI in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -286,6 +294,8 @@
 			name = ToolrollCompanion;
 			packageProductDependencies = (
 				PP0000010000000000000001 /* ToolrollCompanionCore */,
+				PP0000020000000000000001 /* ToolrollShared */,
+				PP0000030000000000000001 /* ToolrollSharedUI */,
 			);
 			productName = ToolrollCompanion;
 			productReference = BB0000200000000000000001 /* ToolrollCompanion.app */;
@@ -306,6 +316,8 @@
 			name = ToolrollWidgets;
 			packageProductDependencies = (
 				PP5Y00010000000000000001 /* ToolrollCompanionCore */,
+				PP5Y00020000000000000001 /* ToolrollShared */,
+				PP5Y00030000000000000001 /* ToolrollSharedUI */,
 			);
 			productName = ToolrollWidgets;
 			productReference = BB5Y00200000000000000001 /* ToolrollWidgets.appex */;
@@ -361,6 +373,7 @@
 			mainGroup = GG0000010000000000000001;
 			packageReferences = (
 				PK0000010000000000000001 /* XCLocalSwiftPackageReference "Packages/ToolrollCompanionCore" */,
+				PK0000020000000000000001 /* XCLocalSwiftPackageReference "../swift/ToolrollShared" */,
 			);
 			productRefGroup = GG0000040000000000000001 /* Products */;
 			projectDirPath = "";
@@ -671,6 +684,10 @@
 			isa = XCLocalSwiftPackageReference;
 			relativePath = Packages/ToolrollCompanionCore;
 		};
+		PK0000020000000000000001 /* XCLocalSwiftPackageReference "../swift/ToolrollShared" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = ../swift/ToolrollShared;
+		};
 /* End XCLocalSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
@@ -679,10 +696,30 @@
 			package = PK0000010000000000000001 /* XCLocalSwiftPackageReference "Packages/ToolrollCompanionCore" */;
 			productName = ToolrollCompanionCore;
 		};
+		PP0000020000000000000001 /* ToolrollShared */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = PK0000020000000000000001 /* XCLocalSwiftPackageReference "../swift/ToolrollShared" */;
+			productName = ToolrollShared;
+		};
+		PP0000030000000000000001 /* ToolrollSharedUI */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = PK0000020000000000000001 /* XCLocalSwiftPackageReference "../swift/ToolrollShared" */;
+			productName = ToolrollSharedUI;
+		};
 		PP5Y00010000000000000001 /* ToolrollCompanionCore */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = PK0000010000000000000001 /* XCLocalSwiftPackageReference "Packages/ToolrollCompanionCore" */;
 			productName = ToolrollCompanionCore;
+		};
+		PP5Y00020000000000000001 /* ToolrollShared */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = PK0000020000000000000001 /* XCLocalSwiftPackageReference "../swift/ToolrollShared" */;
+			productName = ToolrollShared;
+		};
+		PP5Y00030000000000000001 /* ToolrollSharedUI */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = PK0000020000000000000001 /* XCLocalSwiftPackageReference "../swift/ToolrollShared" */;
+			productName = ToolrollSharedUI;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

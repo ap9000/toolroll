@@ -18,7 +18,7 @@ public enum WorkLimits {
     /// Comments one send-back carries.
     public static let comments = 50
     /// Lines one "show more" asks for (DIFF_CONTEXT_MAX).
-    public static let contextLines = 100
+    public static let contextLines = EngineAPIConstants.diffContextMax
 }
 
 public struct WorkProject: Codable, Equatable, Hashable, Sendable, Identifiable {

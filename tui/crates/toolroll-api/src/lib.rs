@@ -1,6 +1,7 @@
 //! Toolroll's engine API, typed: the client the terminal workbench reads and acts through (src/contracts/engine-api.ts).
 pub mod client;
 pub mod connection;
+pub mod model_helpers;
 pub mod models;
 pub mod sse;
 pub mod task_builder;
@@ -19,5 +20,6 @@ pub use connection::{
     ConnectionError, ConnectionRefusal, ConnectionRole, DisabledConnection, RemoteCapabilities,
     RemoteConnection, CONNECTION_PROTOCOL, MAX_CONNECTION_METADATA_BYTES, REMOTE_TUI_COMMANDS,
 };
+pub use model_helpers::*;
 pub use models::*;
 pub use term::{Chunk, Held, TermEvent, TermSend, OUTPUT_BUDGET};

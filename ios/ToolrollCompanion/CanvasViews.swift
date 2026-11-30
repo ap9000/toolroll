@@ -1,5 +1,6 @@
 import SwiftUI
 import ToolrollCompanionCore
+import ToolrollSharedUI
 
 /// Where the Canvas sheet navigates: a project's screens, or a task a pin became.
 enum CanvasRoute: Hashable {

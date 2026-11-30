@@ -3,6 +3,7 @@ import ImageIO
 import Observation
 import SwiftUI
 import ToolrollCore
+import ToolrollSharedUI
 
 @MainActor
 @Observable
@@ -108,14 +109,7 @@ public final class WorkspaceThemeEngine {
 @MainActor
 public enum ToolrollPalette {
     private static func dynamic(light: UInt32, dark: UInt32) -> Color {
-        Color(nsColor: NSColor(name: nil) { appearance in
-            let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            let hex = isDark ? dark : light
-            let r = CGFloat((hex >> 16) & 0xFF) / 255.0
-            let g = CGFloat((hex >> 8) & 0xFF) / 255.0
-            let b = CGFloat(hex & 0xFF) / 255.0
-            return NSColor(srgbRed: r, green: g, blue: b, alpha: 1.0)
-        })
+        ToolrollColor.dynamic(light: light, dark: dark)
     }
 
     private static func fromHex(_ raw: String?) -> Color? {
@@ -164,33 +158,16 @@ public enum ToolrollPalette {
     public static var danger: Color {
         fromHex(custom?.danger) ?? dynamic(light: 0xC4320A, dark: 0xFF977D)
     }
-    private static func dynamicRGB(_ light: SignalAccentRGB, _ dark: SignalAccentRGB) -> Color {
-        Color(nsColor: NSColor(name: nil) { appearance in
-            let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            let c = isDark ? dark : light
-            return NSColor(srgbRed: c.r, green: c.g, blue: c.b, alpha: 1.0)
-        })
-    }
-
     public static var signal: Color {
-        if let tokens = SignalAccent.tokens(for: WorkspaceThemeEngine.shared.config.accent) {
-            return dynamicRGB(tokens.light.signal, tokens.dark.signal)
-        }
-        return ink
+        ToolrollColor.signal(for: WorkspaceThemeEngine.shared.config.accent, fallback: ink)
     }
 
     public static var onSignal: Color {
-        if let tokens = SignalAccent.tokens(for: WorkspaceThemeEngine.shared.config.accent) {
-            return dynamicRGB(tokens.light.on, tokens.dark.on)
-        }
-        return inverseInk
+        ToolrollColor.onSignal(for: WorkspaceThemeEngine.shared.config.accent, fallback: inverseInk)
     }
 
     public static var signalSoft: Color {
-        if let tokens = SignalAccent.tokens(for: WorkspaceThemeEngine.shared.config.accent) {
-            return dynamicRGB(tokens.light.soft, tokens.dark.soft)
-        }
-        return raised
+        ToolrollColor.signalSoft(for: WorkspaceThemeEngine.shared.config.accent, fallback: raised)
     }
 
     public static var warning: Color {
@@ -209,13 +186,6 @@ public enum ToolrollPalette {
         return dynamic(light: 0xE5E5E5, dark: 0x262626)
     }
 
-    private static func relativeLuminance(_ rgb: (r: Double, g: Double, b: Double)) -> Double {
-        func linear(_ c: Double) -> Double {
-            c <= 0.04045 ? (c / 12.92) : pow((c + 0.055) / 1.055, 2.4)
-        }
-        return 0.2126 * linear(rgb.r) + 0.7152 * linear(rgb.g) + 0.0722 * linear(rgb.b)
-    }
-
     public static var chatBubble: Color {
         fromHex(custom?.chatBubble) ?? raised
     }
@@ -225,7 +195,7 @@ public enum ToolrollPalette {
             return explicit
         }
         if let rgb = WorkspaceThemeStore.parseHex(custom?.chatBubble) {
-            let lum = relativeLuminance(rgb)
+            let lum = ToolrollColor.relativeLuminance(r: rgb.r, g: rgb.g, b: rgb.b)
             return lum > 0.28
                 ? Color(red: 0x17 / 255.0, green: 0x17 / 255.0, blue: 0x17 / 255.0)
                 : Color(red: 0xEF / 255.0, green: 0xEF / 255.0, blue: 0xF1 / 255.0)
@@ -247,9 +217,7 @@ public struct HairlineDivider: View {
         self.vertical = vertical
     }
     public var body: some View {
-        Rectangle()
-            .fill(ToolrollPalette.line)
-            .frame(width: vertical ? 1 : nil, height: vertical ? nil : 1)
+        ToolrollSharedUI.HairlineDivider(vertical: vertical, color: ToolrollPalette.line)
     }
 }
 
@@ -401,8 +369,8 @@ private struct KitButtonBody: View {
 }
 
 @MainActor
-public final class CanvasImageCache {
-    public static let shared = CanvasImageCache()
+public final class CanvasThumbnailCache {
+    public static let shared = CanvasThumbnailCache()
     private let cache = NSCache<NSString, NSImage>()
 
     private init() {

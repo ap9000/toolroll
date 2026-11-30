@@ -1,0 +1,102 @@
+import SwiftUI
+import ToolrollShared
+#if canImport(AppKit)
+import AppKit
+#endif
+#if canImport(UIKit)
+import UIKit
+#endif
+
+public enum ToolrollColor {
+    public static func dynamic(light: UInt32, dark: UInt32, lightAlpha: Double = 1, darkAlpha: Double = 1) -> Color {
+        #if canImport(AppKit)
+        return Color(nsColor: NSColor(name: nil) { appearance in
+            let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            let hex = isDark ? dark : light
+            let alpha = isDark ? darkAlpha : lightAlpha
+            return NSColor(
+                srgbRed: CGFloat((hex >> 16) & 0xff) / 255.0,
+                green: CGFloat((hex >> 8) & 0xff) / 255.0,
+                blue: CGFloat(hex & 0xff) / 255.0,
+                alpha: alpha
+            )
+        })
+        #elseif canImport(UIKit)
+        return Color(uiColor: UIColor { traits in
+            let isDark = traits.userInterfaceStyle == .dark
+            let hex = isDark ? dark : light
+            let alpha = isDark ? darkAlpha : lightAlpha
+            return UIColor(
+                red: CGFloat((hex >> 16) & 0xff) / 255.0,
+                green: CGFloat((hex >> 8) & 0xff) / 255.0,
+                blue: CGFloat(hex & 0xff) / 255.0,
+                alpha: alpha
+            )
+        })
+        #else
+        return hex(light, alpha: lightAlpha)
+        #endif
+    }
+
+    public static func dynamicRGB(_ light: SignalAccentRGB, _ dark: SignalAccentRGB) -> Color {
+        #if canImport(AppKit)
+        return Color(nsColor: NSColor(name: nil) { appearance in
+            let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            let c = isDark ? dark : light
+            return NSColor(srgbRed: c.r, green: c.g, blue: c.b, alpha: 1.0)
+        })
+        #elseif canImport(UIKit)
+        return Color(uiColor: UIColor { traits in
+            let c = traits.userInterfaceStyle == .dark ? dark : light
+            return UIColor(red: c.r, green: c.g, blue: c.b, alpha: 1.0)
+        })
+        #else
+        return Color(red: light.r, green: light.g, blue: light.b)
+        #endif
+    }
+
+    public static func hex(_ value: UInt32, alpha: Double = 1) -> Color {
+        Color(
+            red: Double((value >> 16) & 0xff) / 255.0,
+            green: Double((value >> 8) & 0xff) / 255.0,
+            blue: Double(value & 0xff) / 255.0,
+            opacity: alpha
+        )
+    }
+
+    public static func relativeLuminance(r: Double, g: Double, b: Double) -> Double {
+        func linear(_ c: Double) -> Double {
+            c <= 0.04045 ? (c / 12.92) : pow((c + 0.055) / 1.055, 2.4)
+        }
+        return 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+    }
+
+    public static func signal(for accentHex: String?, fallback: Color) -> Color {
+        guard let tokens = SignalAccent.tokens(for: accentHex) else { return fallback }
+        return dynamicRGB(tokens.light.signal, tokens.dark.signal)
+    }
+
+    public static func onSignal(for accentHex: String?, fallback: Color) -> Color {
+        guard let tokens = SignalAccent.tokens(for: accentHex) else { return fallback }
+        return dynamicRGB(tokens.light.on, tokens.dark.on)
+    }
+
+    public static func signalSoft(for accentHex: String?, fallback: Color) -> Color {
+        guard let tokens = SignalAccent.tokens(for: accentHex) else { return fallback }
+        return dynamicRGB(tokens.light.soft, tokens.dark.soft)
+    }
+}
+
+public extension EnvironmentValues {
+    @Entry var toolrollLineColor: Color = ToolrollColor.dynamic(light: 0xE6E6E6, dark: 0x262626)
+}
+
+public func markdownText(_ string: String) -> Text {
+    Text(CompanionText.inlineMarkdown(string))
+}
+
+public extension View {
+    func discardingLinks() -> some View {
+        environment(\.openURL, OpenURLAction { _ in .discarded })
+    }
+}

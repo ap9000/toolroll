@@ -551,11 +551,8 @@ limitations under the License.
 
 ## vt100 0.16.2 (Rust crate) — MIT
 
-The terminal workbench's Terminal tab (the `toolroll-tui` binary) draws a take-over terminal through a vendored,
-modified copy of vt100 0.16.2 by Jesse Luehrs (https://github.com/doy/vt100-rust), kept in `tui/vendor/vt100`. It
-diverges from upstream in `grid.rs`, `row.rs` and `screen.rs` only: rows that scroll are reused and cleared only as
-far as they were written, and one-row and one-column screens no longer overflow. `tui/vendor/vt100/README` lists the
-exact changes.
+The terminal workbench's Terminal tab (the `toolroll-tui` binary) draws a take-over terminal through
+vt100 0.16.2 by Jesse Luehrs (https://github.com/doy/vt100-rust).
 
 The MIT License (MIT)
 

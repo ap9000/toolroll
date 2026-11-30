@@ -1,5 +1,6 @@
 import SwiftUI
 import ToolrollCompanionCore
+import ToolrollSharedUI
 
 /// One of the lead's proposals: its terms in full, one primary act and Dismiss (ADR 0006 Slice 3).
 ///

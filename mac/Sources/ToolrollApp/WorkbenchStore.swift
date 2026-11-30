@@ -1339,7 +1339,7 @@ public final class WorkbenchStore {
 
         let resolvedProject = localFolderPath(for: projName)
             ?? projectsRead?.projects.first(where: { $0.name.caseInsensitiveCompare(projName) == .orderedSame })?.path
-            ?? terminalsResponse?.projects?.first(where: { $0.name.caseInsensitiveCompare(projName) == .orderedSame })?.path
+            ?? terminalsResponse?.projects.first(where: { $0.name.caseInsensitiveCompare(projName) == .orderedSame })?.path
             ?? projName
 
         let composed = ComposerAttachmentStore.composeSubmission(text: trimmed, attachments: attachments)

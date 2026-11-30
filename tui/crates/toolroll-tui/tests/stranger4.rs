@@ -1,72 +1,17 @@
 //! The stranger test's third round (0.9.112): Stop retrying shows it worked and can be resumed; one build number and
 //! one clock on a screen; a status line about an old state goes; the cancel dialog says the real state; a cancelled
 //! task keeps its history; an agent's error shows on Live; what the agent said shows while it waits.
-#[path = "common/pairs.rs"]
-mod pairs;
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ratatui::backend::TestBackend;
-use ratatui::Terminal;
+mod common;
+use common::{app_on, code, key, parse, screen, select, status};
+use crossterm::event::KeyCode;
 use serde_json::{json, Value};
 use toolroll_api::*;
 use toolroll_fake_engine as fake;
-use toolroll_tui::app::{App, Effect, Mode, Msg, HOLD_REASON, NOTHING_CHANGED, STATUS_HOLD};
-
-/// 2026-11-14T12:04:12Z.
-const NOW: i64 = 1_794_657_852;
-
-fn parse<T: serde::de::DeserializeOwned>(v: Value) -> T {
-    serde_json::from_value(v).expect("fixture shape")
-}
-fn key(c: char) -> KeyEvent {
-    KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE)
-}
-fn code(c: KeyCode) -> KeyEvent {
-    KeyEvent::new(c, KeyModifiers::NONE)
-}
-fn screen(app: &mut App, w: u16, h: u16) -> String {
-    let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
-    term.draw(|f| toolroll_tui::view::draw(f, app)).unwrap();
-    pairs::check(app, w, h);
-    term.backend().to_string()
-}
-fn status(app: &App) -> String {
-    app.status
-        .as_ref()
-        .map(|(_, w)| w.clone())
-        .unwrap_or_default()
-}
-fn app_on(work: Value) -> App {
-    let mut app = App::new(false, Some("/work/proj".into()));
-    app.now = NOW;
-    app.update(Msg::Work(Ok(parse(work))));
-    app
-}
-fn select(app: &mut App, id: &str) {
-    let at = app.items.iter().position(|i| i.id == id).expect("listed");
-    while app.selected < at {
-        app.key(key('j'));
-    }
-    while app.selected > at {
-        app.key(key('k'));
-    }
-}
+use toolroll_tui::app::{App, Effect, Mode, Msg, NOTHING_CHANGED, STATUS_HOLD};
 
 /// t-retry's steps: queued; its build #9 (after #5 and #3) started 12:02:32 and stopped 12:03:32.
 fn steps(state: &str) -> Value {
-    let mut s = fake::steps_for("t-retry", "Rename the config loader", None, None);
-    s["task"]["state"] = json!(state);
-    for card in s["cards"].as_array_mut().unwrap() {
-        if card["key"] == "build" {
-            card["state"] = json!(if state == "failed" { "stuck" } else { "todo" });
-            card["mark"] = json!(if state == "failed" { "stuck" } else { "todo" });
-            card["sentence"] = json!("Stopped");
-            card["startedAt"] = json!("2026-11-14T11:30:00.000Z");
-            card["latestStartedAt"] = json!("2026-11-14T12:02:32.000Z");
-            card["finishedAt"] = json!("2026-11-14T12:03:32.000Z");
-            card["runs"] = json!([9, 5, 3]);
-        }
-    }
-    s
+    common::retry_steps(state, "Stopped", state == "failed")
 }
 fn waiting_steps() -> Value {
     let mut s = steps("queued");
@@ -75,9 +20,7 @@ fn waiting_steps() -> Value {
     s
 }
 fn held_steps(hold: i64) -> Value {
-    let mut s = steps("queued");
-    s["held"] = json!({ "id": hold, "reason": HOLD_REASON, "lastFailure": "The agent stopped with an error" });
-    s
+    common::held_retry_steps(steps("queued"), hold)
 }
 fn on(steps: Value) -> App {
     let mut app = app_on(fake::fixture("work-rows-every-kind.json"));

@@ -1,0 +1,153 @@
+use crate::models::{ApprovalCard, LinkRedemption, LiveRecord, StepWaiting, Waiting};
+use serde::{Deserialize, Serialize};
+use std::fmt;
+
+pub(crate) fn build_attempt() -> String {
+    "build".into()
+}
+
+/// `true` and nothing else (a discriminant the JSON carries).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "bool", into = "bool")]
+pub struct TrueOnly;
+
+impl TryFrom<bool> for TrueOnly {
+    type Error = &'static str;
+    fn try_from(b: bool) -> Result<Self, Self::Error> {
+        b.then_some(TrueOnly).ok_or("expected true")
+    }
+}
+
+impl From<TrueOnly> for bool {
+    fn from(_: TrueOnly) -> bool {
+        true
+    }
+}
+
+/// `false` and nothing else.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "bool", into = "bool")]
+pub struct FalseOnly;
+
+impl TryFrom<bool> for FalseOnly {
+    type Error = &'static str;
+    fn try_from(b: bool) -> Result<Self, Self::Error> {
+        (!b).then_some(FalseOnly).ok_or("expected false")
+    }
+}
+
+impl From<FalseOnly> for bool {
+    fn from(_: FalseOnly) -> bool {
+        false
+    }
+}
+
+/// A live reply snapshot carried on `GET /live?room=chat` as `event: turn`.
+/// When no turn is running, the server sends `{"room":"chat","state":"idle"}`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveTurn {
+    #[serde(default)]
+    pub state: Option<String>,
+    #[serde(default)]
+    pub steps: Vec<LiveTurnStep>,
+    #[serde(default)]
+    pub phase: String,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub done: bool,
+    #[serde(default)]
+    pub ok: bool,
+}
+
+impl LiveTurn {
+    /// True when the server sent `{"state":"idle"}` (no active turn).
+    pub fn is_idle(&self) -> bool {
+        self.state.as_deref() == Some("idle")
+            || (!self.done
+                && self.phase.is_empty()
+                && self.status.is_empty()
+                && self.text.is_empty()
+                && self.steps.is_empty())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveTurnStep {
+    #[serde(default)]
+    pub tools: Vec<String>,
+    #[serde(default)]
+    pub tool_calls: Vec<LiveTurnTool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveTurnTool {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub state: String,
+    #[serde(default)]
+    pub summary: Option<String>,
+}
+
+impl LiveRecord {
+    /// The subagent stream a record belongs to (None: the run's own).
+    pub fn stream(&self) -> Option<i64> {
+        match self {
+            LiveRecord::Open { s, .. }
+            | LiveRecord::Start { s, .. }
+            | LiveRecord::Say { s, .. }
+            | LiveRecord::Step { s, .. }
+            | LiveRecord::Done { s, .. }
+            | LiveRecord::Cut { s, .. }
+            | LiveRecord::Cap { s, .. } => *s,
+            LiveRecord::Child { s, .. } | LiveRecord::End { s, .. } => Some(*s),
+            LiveRecord::Over {} | LiveRecord::You { .. } => None,
+        }
+    }
+}
+
+impl StepWaiting {
+    /// As a Work row says it.
+    pub fn facts(&self) -> Waiting {
+        Waiting {
+            retry_at: self.retry_at.clone(),
+            last_failure: self.last_failure.clone(),
+            attempt: self.attempt.clone(),
+        }
+    }
+}
+
+impl fmt::Debug for ApprovalCard {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // The nonce is a single-use form token: never printed.
+        f.debug_struct("ApprovalCard")
+            .field("task", &self.task)
+            .field("key", &self.key)
+            .field("digest", &self.digest)
+            .field("nonce", &self.nonce.as_ref().map(|_| "<held>"))
+            .field("terms", &self.terms.len())
+            .field("problem", &self.problem)
+            .finish()
+    }
+}
+
+impl fmt::Debug for LinkRedemption {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "LinkRedemption {{ version: {}, account: {:?}, cookie: <{} chars>, csrf: <held>, key: <held>, epoch: <{} chars> }}",
+            self.version,
+            self.account,
+            self.cookie.value.len(),
+            self.epoch.len()
+        )
+    }
+}

@@ -1,0 +1,46 @@
+{
+  "version": 1,
+  "task": {"id": "t-auth-refresh", "root": "t-auth-refresh", "title": "Make the refresh cookie strict", "state": "queued", "project": "/Users/someone/api-gateway"},
+  "chain": "plan-first", "headline": "Needs you", "liveRun": null, "latestRun": 36, "models": null,
+  "cards": [
+    {"key": "plan", "label": "Plan", "state": "done", "mark": "done",
+     "sentence": "Set `SameSite=Strict` on the refresh cookie, keep the old cookie readable for 24 hours so signed-in phones stay signed in, and add tests for the rotation.",
+     "at": "2026-11-27T09:12:00.000Z", "needsYou": false, "inChain": true,
+     "agent": {"provider": "claude", "model": "claude-sonnet-5-5"},
+     "startedAt": "2026-11-27T09:10:40.000Z", "latestStartedAt": "2026-11-27T09:10:40.000Z", "finishedAt": "2026-11-27T09:12:00.000Z",
+     "costUsd": 0.38, "runs": [36]},
+    {"key": "approve", "label": "Approval", "state": "current", "mark": "needs", "sentence": "",
+     "at": null, "needsYou": true, "inChain": true, "agent": null,
+     "startedAt": null, "latestStartedAt": null, "finishedAt": null, "costUsd": null, "runs": [],
+     "terms": {
+       "key": "7a4e91c0b2f38411aa02c9d1e4f50b77", "revision": null,
+       "rows": [
+         {"label": "Goal", "words": "Make the refresh cookie strict without signing anyone out", "lines": []},
+         {"label": "Done when", "words": "The cookie is strict, old sessions keep working for 24 hours, and the project's checks pass", "lines": []},
+         {"label": "Agent", "words": "Claude Sonnet 5.5 plans; Claude Opus 5.5 builds", "lines": []},
+         {"label": "Files", "words": "two files and one new test", "lines": ["src/auth/cookies.ts", "src/auth/refresh.ts", "test/auth-rotation.test.ts"]},
+         {"label": "Network", "words": "the agent's provider and npm only", "lines": []},
+         {"label": "Tools", "words": "file edits and routine commands; anything risky stops", "lines": []},
+         {"label": "May cost", "words": "Up to $2.00 · stops after 20 min without progress", "lines": []}
+       ],
+       "warnings": [],
+       "usualLabel": "Your usual project settings",
+       "usual": [
+         {"label": "Writes", "words": "only its own copy of the project"},
+         {"label": "Project checks", "words": "sandboxed"}
+       ]
+     }},
+    {"key": "build", "label": "Build", "state": "todo", "mark": "todo", "sentence": "Starts when you approve",
+     "at": null, "needsYou": false, "inChain": true, "agent": {"provider": "claude", "model": "claude-opus-5-5"},
+     "startedAt": null, "latestStartedAt": null, "finishedAt": null, "costUsd": null, "runs": []},
+    {"key": "checks", "label": "Checks", "state": "todo", "mark": "todo", "sentence": "Runs `npm test -- auth-rotation` on the result",
+     "at": null, "needsYou": false, "inChain": true, "agent": null,
+     "startedAt": null, "latestStartedAt": null, "finishedAt": null, "costUsd": null, "runs": []},
+    {"key": "ready", "label": "Ready", "state": "todo", "mark": "todo", "sentence": "A result for you to review",
+     "at": null, "needsYou": false, "inChain": true, "agent": null,
+     "startedAt": null, "latestStartedAt": null, "finishedAt": null, "costUsd": null, "runs": []}
+  ],
+  "review": null, "shell": null, "failure": null, "waiting": null, "held": null, "retry": null,
+  "approval": null, "room": "task:t-auth-refresh", "landing": null, "planStopped": null, "plan": null,
+  "planQueued": false, "scopeDigest": null, "agentChoices": null, "pendingAgentChange": null
+}

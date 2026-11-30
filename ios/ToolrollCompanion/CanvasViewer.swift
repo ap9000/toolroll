@@ -1,5 +1,6 @@
 import SwiftUI
 import ToolrollCompanionCore
+import ToolrollSharedUI
 
 /// One screen full size: pinch to zoom, double-tap to zoom in or out, drag to pan, swipe down to close. Light/Dark (or
 /// Desktop/Mobile) when both were captured, the share sheet, and the pins left on it.

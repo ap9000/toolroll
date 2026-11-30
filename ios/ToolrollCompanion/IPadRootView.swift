@@ -1,5 +1,6 @@
 import SwiftUI
 import ToolrollCompanionCore
+import ToolrollSharedUI
 import UniformTypeIdentifiers
 
 // The iPad (and any regular-width window: full screen, Stage Manager, the wider side of Split View): a sidebar with the

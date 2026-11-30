@@ -1,7 +1,11 @@
 import SwiftUI
 import UIKit
 import ToolrollCompanionCore
+import ToolrollShared
+import ToolrollSharedUI
 import WidgetKit
+
+typealias RelativeTime = ToolrollShared.RelativeTime
 
 /// Appearance preference persisted per device (`UserDefaults`), mirroring `so-theme` on Web & Desktop.
 enum AppearanceScheme: String, CaseIterable, Identifiable {
@@ -68,25 +72,13 @@ final class ToolrollAppearance: @unchecked Sendable {
 
     var accentLabel: String { SignalAccent.label(for: accentHex) }
 
-    private var derived: SignalAccentTokens? { SignalAccent.tokens(for: accentHex) }
-
-    private static func dynamicColor(_ light: SignalAccentRGB, _ dark: SignalAccentRGB) -> Color {
-        Color(uiColor: UIColor { traits in
-            let c = traits.userInterfaceStyle == .dark ? dark : light
-            return UIColor(red: c.r, green: c.g, blue: c.b, alpha: 1)
-        })
-    }
-
-    /// Primary button & Needs-you fill: Ink by default, or the user's contrast-safe Signal accent.
     var signal: Color {
-        guard let d = derived else { return ToolrollTheme.ink }
-        return Self.dynamicColor(d.light.signal, d.dark.signal)
+        ToolrollColor.signal(for: accentHex, fallback: ToolrollTheme.ink)
     }
 
     /// Readable label color over `signal`.
     var onSignal: Color {
-        guard let d = derived else { return ToolrollTheme.onInk }
-        return Self.dynamicColor(d.light.on, d.dark.on)
+        ToolrollColor.onSignal(for: accentHex, fallback: ToolrollTheme.onInk)
     }
 
     /// Accent text on paper.
@@ -94,8 +86,7 @@ final class ToolrollAppearance: @unchecked Sendable {
 
     /// Soft tinted wash behind accent callouts.
     var signalSoft: Color {
-        guard let d = derived else { return ToolrollTheme.raised }
-        return Self.dynamicColor(d.light.soft, d.dark.soft)
+        ToolrollColor.signalSoft(for: accentHex, fallback: ToolrollTheme.raised)
     }
 
     /// Switch tint: ink/green for default Ink, or the chosen Signal accent.
@@ -129,74 +120,65 @@ extension EnvironmentValues {
 /// light catch, one customizable Signal accent (Ink by default), dedicated dark terminal surface, and semantic status hues.
 /// No amber or yellow anywhere.
 enum ToolrollTheme {
-    private static func dynamic(light: UIColor, dark: UIColor) -> Color {
-        Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? dark : light })
-    }
-
-    private static func hex(_ value: UInt32, alpha: CGFloat = 1) -> UIColor {
-        UIColor(
-            red: CGFloat((value >> 16) & 0xff) / 255,
-            green: CGFloat((value >> 8) & 0xff) / 255,
-            blue: CGFloat(value & 0xff) / 255,
-            alpha: alpha
-        )
+    private static func dynamic(_ light: UInt32, _ dark: UInt32, lightAlpha: Double = 1, darkAlpha: Double = 1) -> Color {
+        ToolrollColor.dynamic(light: light, dark: dark, lightAlpha: lightAlpha, darkAlpha: darkAlpha)
     }
 
     /// Canvas (Light #F5F5F3 / Dark #0E0E10).
-    static let paper = dynamic(light: hex(0xF5F5F3), dark: hex(0x0E0E10))
+    static let paper = dynamic(0xF5F5F3, 0x0E0E10)
     /// Card / sheet surface (Light #FFFFFF / Dark #18181B).
-    static let surface = dynamic(light: hex(0xFFFFFF), dark: hex(0x18181B))
+    static let surface = dynamic(0xFFFFFF, 0x18181B)
     /// Raised well / segmented track / hunk header.
-    static let raised = dynamic(light: hex(0xEFEFEC), dark: hex(0x222226))
+    static let raised = dynamic(0xEFEFEC, 0x222226)
     static let subtleFill = raised
     /// Card border (Light #E4E4E0 / Dark #2A2A2E).
-    static let border = dynamic(light: hex(0xE4E4E0), dark: hex(0x2A2A2E))
+    static let border = dynamic(0xE4E4E0, 0x2A2A2E)
     /// Row divider inside a card.
-    static let hairline = dynamic(light: hex(0xEFEFEC), dark: hex(0x242428))
+    static let hairline = dynamic(0xEFEFEC, 0x242428)
     /// Outline of a secondary control (Light #CFCFCA / Dark #3A3A3F).
-    static let controlLine = dynamic(light: hex(0xCFCFCA), dark: hex(0x3A3A3F))
-    static let topHighlight = dynamic(light: hex(0xFFFFFF, alpha: 0.0), dark: hex(0xFFFFFF, alpha: 0.06))
+    static let controlLine = dynamic(0xCFCFCA, 0x3A3A3F)
+    static let topHighlight = dynamic(0xFFFFFF, 0xFFFFFF, lightAlpha: 0.0, darkAlpha: 0.06)
 
-    static let ink = dynamic(light: hex(0x111113), dark: hex(0xEDEDEA))
-    static let onInk = dynamic(light: hex(0xFFFFFF), dark: hex(0x0E0E10))
+    static let ink = dynamic(0x111113, 0xEDEDEA)
+    static let onInk = dynamic(0xFFFFFF, 0x0E0E10)
     /// Body text a step down from ink.
-    static let body = dynamic(light: hex(0x3B3B38), dark: hex(0xC9C9C4))
-    static let muted = dynamic(light: hex(0x5F5F5B), dark: hex(0xA1A19B))
-    static let subtle = dynamic(light: hex(0x8A8A86), dark: hex(0x76767A))
+    static let body = dynamic(0x3B3B38, 0xC9C9C4)
+    static let muted = dynamic(0x5F5F5B, 0xA1A19B)
+    static let subtle = dynamic(0x8A8A86, 0x76767A)
     /// A switch that's on: ink on paper; in dark, green (a light knob on a light track would vanish).
-    static let toggleOn = dynamic(light: hex(0x111113), dark: hex(0x2FB574))
+    static let toggleOn = dynamic(0x111113, 0x2FB574)
     /// A disabled primary button.
-    static let disabledFill = dynamic(light: hex(0xD9D9D5), dark: hex(0x2C2C30))
+    static let disabledFill = dynamic(0xD9D9D5, 0x2C2C30)
 
-    static let neutralInk = dynamic(light: hex(0x525257), dark: hex(0xB4B4BC))
-    static let neutralSoft = dynamic(light: hex(0xEFEFEC), dark: hex(0x222226))
+    static let neutralInk = dynamic(0x525257, 0xB4B4BC)
+    static let neutralSoft = dynamic(0xEFEFEC, 0x222226)
     /// A highlight behind changed words (stale plan).
-    static let changedMark = dynamic(light: hex(0xE6E6E1), dark: hex(0x34343A))
+    static let changedMark = dynamic(0xE6E6E1, 0x34343A)
 
-    static let danger = dynamic(light: hex(0xB42318), dark: hex(0xFF8A7A))
-    static let dangerSoft = dynamic(light: hex(0xFBEAE8), dark: hex(0xFF8A7A, alpha: 0.14))
-    static let dangerInk = dynamic(light: hex(0x7A1A12), dark: hex(0xFFB4A8))
-    static let success = dynamic(light: hex(0x1A7348), dark: hex(0x3DD68C))
-    static let successSoft = dynamic(light: hex(0xE7F3EC), dark: hex(0x3DD68C, alpha: 0.13))
-    static let successInk = dynamic(light: hex(0x14583A), dark: hex(0x8BE5B6))
+    static let danger = dynamic(0xB42318, 0xFF8A7A)
+    static let dangerSoft = dynamic(0xFBEAE8, 0xFF8A7A, darkAlpha: 0.14)
+    static let dangerInk = dynamic(0x7A1A12, 0xFFB4A8)
+    static let success = dynamic(0x1A7348, 0x3DD68C)
+    static let successSoft = dynamic(0xE7F3EC, 0x3DD68C, darkAlpha: 0.13)
+    static let successInk = dynamic(0x14583A, 0x8BE5B6)
     /// Running / live only.
-    static let info = dynamic(light: hex(0x1D5FD1), dark: hex(0x6EA2FF))
-    static let infoSoft = dynamic(light: hex(0xDCE7FA), dark: hex(0x6EA2FF, alpha: 0.18))
+    static let info = dynamic(0x1D5FD1, 0x6EA2FF)
+    static let infoSoft = dynamic(0xDCE7FA, 0x6EA2FF, darkAlpha: 0.18)
 
     // Diff line backgrounds calibrated for crisp light & dark readability.
-    static let diffAddFill = dynamic(light: hex(0xEBF9F0), dark: hex(0x3DD68C, alpha: 0.13))
-    static let diffDelFill = dynamic(light: hex(0xFEF0EE), dark: hex(0xFF977D, alpha: 0.13))
+    static let diffAddFill = dynamic(0xEBF9F0, 0x3DD68C, darkAlpha: 0.13)
+    static let diffDelFill = dynamic(0xFEF0EE, 0xFF977D, darkAlpha: 0.13)
 
     // Dedicated dark terminal / agent output palette (consistent across light & dark system schemes).
-    static let terminalBg = dynamic(light: hex(0x111113), dark: hex(0x09090B))
-    static let terminalSurface = dynamic(light: hex(0x1A1A1D), dark: hex(0x141417))
-    static let terminalBorder = dynamic(light: hex(0xFFFFFF, alpha: 0.10), dark: hex(0xFFFFFF, alpha: 0.09))
+    static let terminalBg = dynamic(0x111113, 0x09090B)
+    static let terminalSurface = dynamic(0x1A1A1D, 0x141417)
+    static let terminalBorder = dynamic(0xFFFFFF, 0xFFFFFF, lightAlpha: 0.10, darkAlpha: 0.09)
     static let terminalHighlight = Color.white.opacity(0.09)
-    static let terminalInk = Color(uiColor: hex(0xEDEDEA))
-    static let terminalMuted = Color(uiColor: hex(0x9A9A95))
-    static let terminalBlue = Color(uiColor: hex(0x8FB4F5))
-    static let terminalGreen = Color(uiColor: hex(0x3DD68C))
-    static let terminalRed = Color(uiColor: hex(0xFF977D))
+    static let terminalInk = ToolrollColor.hex(0xEDEDEA)
+    static let terminalMuted = ToolrollColor.hex(0x9A9A95)
+    static let terminalBlue = ToolrollColor.hex(0x8FB4F5)
+    static let terminalGreen = ToolrollColor.hex(0x3DD68C)
+    static let terminalRed = ToolrollColor.hex(0xFF977D)
 }
 
 /// The one state tone a row or task carries. What waits on a person uses the Signal accent; only running/live is blue.
@@ -301,70 +283,6 @@ struct StatusDotLabel: View {
                 .foregroundStyle(tone == .neutral ? ToolrollTheme.muted : color)
         }
         .opacity(stale ? 0.6 : 1)
-    }
-}
-
-/// Toolroll's one Signature Detail: three skewed brand bars gently pulsing in Live Blue when an agent is actively running.
-struct LivePulseBars: View {
-    var color: Color = ToolrollTheme.terminalBlue
-    var height: CGFloat = 11
-    var animate: Bool = true
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var pulse = false
-
-    var body: some View {
-        let shouldAnimate = animate && !reduceMotion
-        HStack(alignment: .bottom, spacing: 2.5) {
-            bar(scale: shouldAnimate && pulse ? 0.62 : 1.0, opacity: shouldAnimate && pulse ? 0.55 : 1.0, delay: 0.0)
-            bar(scale: shouldAnimate && pulse ? 1.0 : 0.68, opacity: shouldAnimate && pulse ? 1.0 : 0.62, delay: 0.16)
-            bar(scale: shouldAnimate && pulse ? 0.70 : 0.96, opacity: shouldAnimate && pulse ? 0.58 : 0.95, delay: 0.32)
-        }
-        .frame(height: height)
-        .accessibilityHidden(true)
-        .onAppear {
-            guard shouldAnimate else { return }
-            withAnimation(.easeInOut(duration: 0.95).repeatForever(autoreverses: true)) {
-                pulse = true
-            }
-        }
-    }
-
-    private func bar(scale: CGFloat, opacity: Double, delay: Double) -> some View {
-        RoundedRectangle(cornerRadius: 1, style: .continuous)
-            .fill(color.opacity(opacity))
-            .frame(width: 2.5, height: height)
-            .scaleEffect(x: 1, y: scale, anchor: .bottom)
-            .transformEffect(CGAffineTransform(a: 1, b: 0, c: -0.22, d: 1, tx: 1.5, ty: 0))
-            .animation(animate && !reduceMotion ? .easeInOut(duration: 0.95).repeatForever(autoreverses: true).delay(delay) : nil, value: pulse)
-    }
-}
-
-/// Data-made micro-pop: 5-pip proportional green/vermilion diff bar beside +N -M counts.
-struct DiffStatPips: View {
-    let additions: Int
-    let deletions: Int
-
-    private var pipColors: [Color] {
-        let add = max(0, additions)
-        let del = max(0, deletions)
-        let total = add + del
-        guard total > 0 else { return Array(repeating: ToolrollTheme.hairline, count: 5) }
-        var greenCount = Int(round((Double(add) / Double(total)) * 5.0))
-        var redCount = 5 - greenCount
-        if add > 0 && greenCount == 0 { greenCount = 1; redCount = 4 }
-        if del > 0 && redCount == 0 { redCount = 1; greenCount = 4 }
-        return Array(repeating: ToolrollTheme.success, count: greenCount) + Array(repeating: ToolrollTheme.danger, count: redCount)
-    }
-
-    var body: some View {
-        HStack(spacing: 2) {
-            ForEach(0..<5, id: \.self) { idx in
-                RoundedRectangle(cornerRadius: 1.5, style: .continuous)
-                    .fill(pipColors[idx])
-                    .frame(width: 5, height: 5)
-            }
-        }
-        .accessibilityHidden(true)
     }
 }
 
@@ -540,74 +458,12 @@ struct BrandMark: View {
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: size * 0.26, style: .continuous)
-                .fill(colorScheme == .dark ? Color(uiColor: UIColor(white: 0.12, alpha: 1)) : ToolrollTheme.ink)
-                .overlay(
-                    RoundedRectangle(cornerRadius: size * 0.26, style: .continuous)
-                        .strokeBorder(
-                            LinearGradient(
-                                colors: colorScheme == .dark
-                                    ? [Color.white.opacity(0.18), Color.white.opacity(0.06)]
-                                    : [Color.clear, Color.clear],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            ),
-                            lineWidth: 1
-                        )
-                )
-            HStack(alignment: .center, spacing: size * 0.075) {
-                bar(height: size * 0.30)
-                bar(height: size * 0.48)
-                bar(height: size * 0.30)
-            }
-            .transformEffect(CGAffineTransform(a: 1, b: 0, c: -0.18, d: 1, tx: size * 0.04, ty: 0))
-        }
-        .frame(width: size, height: size)
-        .accessibilityHidden(true)
-    }
-
-    private func bar(height: CGFloat) -> some View {
-        RoundedRectangle(cornerRadius: size * 0.03)
-            .fill(colorScheme == .dark ? Color(uiColor: UIColor(white: 0.94, alpha: 1)) : ToolrollTheme.onInk)
-            .frame(width: size * 0.085, height: height)
-    }
-}
-
-/// Renders an agent's sentence with `code`, **bold** and *italic*. Links are stripped (CompanionText), so agent
-/// text is never tappable; screens showing it also discard any URL open.
-func markdownText(_ string: String) -> Text {
-    Text(CompanionText.inlineMarkdown(string))
-}
-
-extension View {
-    /// Nothing in agent- or server-written text opens a URL.
-    func discardingLinks() -> some View {
-        environment(\.openURL, OpenURLAction { _ in .discarded })
-    }
-}
-
-enum RelativeTime {
-    // Made once: these formatters are costly to build and are thread-safe once configured (never mutated after).
-    nonisolated(unsafe) private static let fractional: ISO8601DateFormatter = {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return formatter
-    }()
-    nonisolated(unsafe) private static let whole = ISO8601DateFormatter()
-    nonisolated(unsafe) private static let relative: RelativeDateTimeFormatter = {
-        let formatter = RelativeDateTimeFormatter()
-        formatter.unitsStyle = .short
-        return formatter
-    }()
-
-    static func date(_ string: String?) -> Date? {
-        guard let string else { return nil }
-        return fractional.date(from: string) ?? whole.date(from: string)
-    }
-
-    static func ago(_ date: Date, now: Date = Date()) -> String {
-        if now.timeIntervalSince(date) < 60 { return "just now" }
-        return relative.localizedString(for: date, relativeTo: now)
+        ToolrollBrandTile(
+            size: size,
+            background: colorScheme == .dark ? Color(uiColor: UIColor(white: 0.12, alpha: 1)) : ToolrollTheme.ink,
+            foreground: colorScheme == .dark ? Color(uiColor: UIColor(white: 0.94, alpha: 1)) : ToolrollTheme.onInk,
+            borderTopOpacity: colorScheme == .dark ? 0.18 : 0,
+            borderBottomOpacity: colorScheme == .dark ? 0.06 : 0
+        )
     }
 }

@@ -1,0 +1,22 @@
+{
+  "version": 1, "task": "t-frame-limits", "run": 38,
+  "file": {
+    "file": 1, "path": "ios/Packages/ToolrollCompanionCore/Sources/ToolrollCompanionCore/CompanionFraming.swift",
+    "oldPath": "ios/Packages/ToolrollCompanionCore/Sources/ToolrollCompanionCore/CompanionFraming.swift",
+    "meta": [],
+    "hunks": [
+      {"header": "@@ -18,7 +18,10 @@ public enum CompanionFramingConstants {", "lines": [
+        {"kind": "context", "text": "public enum CompanionFramingConstants {", "oldLine": 18, "newLine": 18},
+        {"kind": "context", "text": "    public static let headerBytes = 13", "oldLine": 19, "newLine": 19},
+        {"kind": "deletion", "text": "    public static let maxFramePayloadBytes = 65_000", "oldLine": 20, "newLine": null},
+        {"kind": "addition", "text": "    public static let maxFramePayloadBytes = 60_000", "oldLine": null, "newLine": 20},
+        {"kind": "addition", "text": "    public static let maxLogicalUnaryResponseBytes = 1024 * 1024", "oldLine": null, "newLine": 21},
+        {"kind": "addition", "text": "    public static let initialStreamCredit: UInt32 = 16", "oldLine": null, "newLine": 22},
+        {"kind": "addition", "text": "    public static let maxRequestChunks = 5", "oldLine": null, "newLine": 23},
+        {"kind": "context", "text": "}", "oldLine": 21, "newLine": 24}
+      ]}
+    ],
+    "lineCount": null
+  },
+  "linesTruncated": false
+}

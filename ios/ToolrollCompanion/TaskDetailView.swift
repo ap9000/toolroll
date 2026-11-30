@@ -1,5 +1,6 @@
 import SwiftUI
 import ToolrollCompanionCore
+import ToolrollSharedUI
 
 struct TaskDetailView: View {
     let appState: CompanionAppState

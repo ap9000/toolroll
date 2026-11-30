@@ -1,4 +1,5 @@
 import Foundation
+import ToolrollShared
 
 public struct ConnectionProfile: Codable, Sendable, Equatable, Identifiable {
     public var id: String { name }
@@ -242,36 +243,12 @@ public struct WorkRow: Codable, Sendable, Equatable, Identifiable {
     }
 }
 
-public struct SpendSummary: Codable, Sendable, Equatable {
-    public let todayUsd: Double
-    public let planPercent: Int?
-
-    public init(todayUsd: Double, planPercent: Int? = nil) {
-        self.todayUsd = todayUsd
-        self.planPercent = planPercent
-    }
-}
-
-public struct ProviderLimit: Codable, Sendable, Equatable {
-    public let provider: String
-    public let plan: String?
-    public let window: String
-    public let usedPercent: Double
-    public let reached: Bool
-    public let resetsAt: String?
-    public let observedAt: String
-
-    public init(provider: String, plan: String? = nil, window: String, usedPercent: Double, reached: Bool, resetsAt: String? = nil, observedAt: String = "") {
-        self.provider = provider
-        self.plan = plan
-        self.window = window
-        self.usedPercent = usedPercent
-        self.reached = reached
-        self.resetsAt = resetsAt
-        self.observedAt = observedAt
+public extension ProviderLimit {
+    init(provider: String, plan: String? = nil, window: String, usedPercent: Double, reached: Bool, resetsAt: String? = nil) {
+        self.init(provider: provider, plan: plan, window: window, usedPercent: usedPercent, reached: reached, resetsAt: resetsAt, observedAt: "")
     }
 
-    public var providerLabel: String {
+    var providerLabel: String {
         switch provider.lowercased() {
         case "claude": return "Claude"
         case "codex": return "Codex"
@@ -280,7 +257,7 @@ public struct ProviderLimit: Codable, Sendable, Equatable {
         }
     }
 
-    public var windowLabel: String {
+    var windowLabel: String {
         switch window.lowercased() {
         case "seven_day", "weekly", "week": return "Weekly"
         case "five_hour", "5h": return "5-hour"
@@ -292,39 +269,31 @@ public struct ProviderLimit: Codable, Sendable, Equatable {
         }
     }
 
-    public var planLabel: String? {
+    var planLabel: String? {
         guard let plan, !plan.isEmpty else { return nil }
         return plan.prefix(1).uppercased() + plan.dropFirst()
     }
 
-    public enum ResetState: Equatable, Sendable {
+    enum ResetState: Equatable, Sendable {
         case upcoming(Date)
         case passed(Date)
         case unknown
     }
 
-    public func resetState(now: Date = Date()) -> ResetState {
-        guard let resetsAt, let date = Self.parseDate(resetsAt) else { return .unknown }
+    func resetState(now: Date = Date()) -> ResetState {
+        guard let resetsAt, let date = RelativeTime.date(resetsAt) else { return .unknown }
         return date > now ? .upcoming(date) : .passed(date)
     }
 
-    public func isReachedNow(now: Date = Date()) -> Bool {
+    func isReachedNow(now: Date = Date()) -> Bool {
         guard reached else { return false }
         if case .passed = resetState(now: now) { return false }
         return true
     }
 
-    public var observedDate: Date? { Self.parseDate(observedAt) }
+    var observedDate: Date? { RelativeTime.date(observedAt) }
 
-    static func parseDate(_ iso: String) -> Date? {
-        let plain = ISO8601DateFormatter()
-        if let date = plain.date(from: iso) { return date }
-        let fractional = ISO8601DateFormatter()
-        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return fractional.date(from: iso)
-    }
-
-    public static func tightestPerProvider(_ all: [ProviderLimit]) -> [ProviderLimit] {
+    static func tightestPerProvider(_ all: [ProviderLimit]) -> [ProviderLimit] {
         var best: [String: ProviderLimit] = [:]
         for one in all {
             if let current = best[one.provider], (current.reached ? 101 : current.usedPercent) >= (one.reached ? 101 : one.usedPercent) { continue }
@@ -465,11 +434,8 @@ public struct WorkRowsResponse: Codable, Sendable, Equatable {
     }
 }
 
-public struct StepAgent: Codable, Sendable, Equatable {
-    public let provider: String
-    public let model: String?
-
-    public var displayLabel: String {
+public extension StepAgent {
+    var displayLabel: String {
         if let model, !model.isEmpty {
             return "\(provider) · \(model)"
         }
@@ -477,49 +443,27 @@ public struct StepAgent: Codable, Sendable, Equatable {
     }
 }
 
-public struct TaskStepModel: Codable, Sendable, Equatable {
-    public let phase: String
-    public let provider: String
-    public let model: String
-    public let chosen: String
-
-    public init(phase: String, provider: String, model: String, chosen: String) {
-        self.phase = phase
-        self.provider = provider
-        self.model = model
-        self.chosen = chosen
-    }
-
-    public var displayLabel: String { "\(provider) · \(model)" }
+public extension StepModel {
+    var displayLabel: String { "\(provider) · \(model)" }
 }
 
-public struct TaskAgentChoice: Codable, Sendable, Equatable, Hashable {
-    public let provider: String
-    public let model: String
+extension TaskAgentChoice: @retroactive Hashable {
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(provider)
+        hasher.combine(model)
+    }
+
     public var formValue: String { "\(provider)|\(model)" }
 }
 
-public struct TaskAgentChoices: Codable, Sendable, Equatable {
-    public let plan: [TaskAgentChoice]
-    public let build: [TaskAgentChoice]
-
-    public func forRole(_ role: String) -> [TaskAgentChoice] {
+public extension TaskAgentChoices {
+    func forRole(_ role: String) -> [TaskAgentChoice] {
         switch role {
         case "plan": return plan
         case "build": return build
         default: return plan.filter { build.contains($0) }
         }
     }
-}
-
-public struct PendingAgentChange: Codable, Sendable, Equatable {
-    public let phase: String
-    public let provider: String
-    public let model: String
-    public let when: String
-    public let by: String?
-    public let at: String?
-    public let problem: String?
 }
 
 public struct StepTermsRow: Codable, Sendable, Equatable {
@@ -642,45 +586,6 @@ public struct StepTaskSummary: Codable, Sendable, Equatable {
     public let title: String
     public let project: String?
     public let state: String?
-}
-
-public struct ApprovalTerm: Codable, Sendable, Equatable, Identifiable {
-    public var id: String { "\(label)-\(words)" }
-    public let label: String
-    public let words: String
-
-    public init(label: String, words: String) {
-        self.label = label
-        self.words = words
-    }
-}
-
-public struct ApprovalCard: Codable, Sendable, Equatable {
-    public let version: Int
-    public let task: String
-    public let key: String?
-    public let digest: String?
-    public let nonce: String?
-    public let terms: [ApprovalTerm]
-    public let problem: String?
-
-    public init(
-        version: Int = 1,
-        task: String,
-        key: String? = nil,
-        digest: String? = nil,
-        nonce: String? = nil,
-        terms: [ApprovalTerm] = [],
-        problem: String? = nil
-    ) {
-        self.version = version
-        self.task = task
-        self.key = key
-        self.digest = digest
-        self.nonce = nonce
-        self.terms = terms
-        self.problem = problem
-    }
 }
 
 public struct ApprovalPlanDigest: Sendable, Equatable {
@@ -871,11 +776,6 @@ public struct TaskFailure: Codable, Sendable, Equatable {
     }
 }
 
-public struct PlanAsk: Codable, Sendable, Equatable {
-    public let source: String
-    public init(source: String) { self.source = source }
-}
-
 public struct PlanStopped: Codable, Sendable, Equatable {
     public let incident: Int
     public let kind: String
@@ -891,23 +791,6 @@ public struct PlanStopped: Codable, Sendable, Equatable {
         self.problems = problems
         self.agentSaid = agentSaid
         self.again = again
-    }
-}
-
-public struct RetryPins: Codable, Sendable, Equatable {
-    public let run: Int
-    public let digest: String
-    public init(run: Int, digest: String) { self.run = run; self.digest = digest }
-}
-
-public struct TaskHold: Codable, Sendable, Equatable {
-    public let id: Int
-    public let reason: String
-    public let lastFailure: String?
-    public init(id: Int, reason: String, lastFailure: String? = nil) {
-        self.id = id
-        self.reason = reason
-        self.lastFailure = lastFailure
     }
 }
 
@@ -1004,195 +887,6 @@ public struct StepCardsResponse: Codable, Sendable, Equatable {
 
     public var shownRunForCancel: Int? {
         latestRun ?? (cards.flatMap(\.runs) + [liveRun].compactMap { $0 }).max()
-    }
-}
-
-public struct TaskResultReportItem: Codable, Sendable, Equatable, Identifiable {
-    public var id: String { "\(title)-\(url)" }
-    public let title: String
-    public let why: String
-    public let url: String
-    public let image: String?
-
-    public init(title: String, why: String, url: String, image: String? = nil) {
-        self.title = title
-        self.why = why
-        self.url = url
-        self.image = image
-    }
-}
-
-public struct TaskResultReportFollowUp: Codable, Sendable, Equatable, Identifiable {
-    public var id: String { title }
-    public let title: String
-    public let goal: String
-
-    public init(title: String, goal: String) {
-        self.title = title
-        self.goal = goal
-    }
-}
-
-public struct TaskResultReportShot: Codable, Sendable, Equatable, Identifiable {
-    public var id: String { file }
-    public let file: String
-    public let caption: String
-    public let url: String
-    public let artifactUrl: String?
-    public let problem: String?
-
-    public init(file: String, caption: String, url: String, artifactUrl: String? = nil, problem: String? = nil) {
-        self.file = file
-        self.caption = caption
-        self.url = url
-        self.artifactUrl = artifactUrl
-        self.problem = problem
-    }
-}
-
-public struct TaskResultReport: Codable, Sendable, Equatable {
-    public let ok: Bool
-    public let title: String?
-    public let summary: String?
-    public let document: String?
-    public let truncated: Bool
-    public let items: [TaskResultReportItem]
-    public let followUps: [TaskResultReportFollowUp]
-    public let shots: [TaskResultReportShot]
-    public let problem: String?
-
-    public init(
-        ok: Bool,
-        title: String? = nil,
-        summary: String? = nil,
-        document: String? = nil,
-        truncated: Bool = false,
-        items: [TaskResultReportItem] = [],
-        followUps: [TaskResultReportFollowUp] = [],
-        shots: [TaskResultReportShot] = [],
-        problem: String? = nil
-    ) {
-        self.ok = ok
-        self.title = title
-        self.summary = summary
-        self.document = document
-        self.truncated = truncated
-        self.items = items
-        self.followUps = followUps
-        self.shots = shots
-        self.problem = problem
-    }
-
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        ok = try c.decodeIfPresent(Bool.self, forKey: .ok) ?? false
-        title = try c.decodeIfPresent(String.self, forKey: .title)
-        summary = try c.decodeIfPresent(String.self, forKey: .summary)
-        document = try c.decodeIfPresent(String.self, forKey: .document)
-        truncated = try c.decodeIfPresent(Bool.self, forKey: .truncated) ?? false
-        items = try c.decodeIfPresent([TaskResultReportItem].self, forKey: .items) ?? []
-        followUps = try c.decodeIfPresent([TaskResultReportFollowUp].self, forKey: .followUps) ?? []
-        shots = try c.decodeIfPresent([TaskResultReportShot].self, forKey: .shots) ?? []
-        problem = try c.decodeIfPresent(String.self, forKey: .problem)
-    }
-}
-
-public struct TaskResultHandoff: Codable, Sendable, Equatable {
-    public let conclusion: String
-    public let changes: [String]
-    public let verification: [String]
-    public let followUps: [String]
-    public let decisions: [String]
-    public let assumptions: [String]
-    public let notDone: [String]
-    public let risks: [String]
-
-    public init(
-        conclusion: String,
-        changes: [String] = [],
-        verification: [String] = [],
-        followUps: [String] = [],
-        decisions: [String] = [],
-        assumptions: [String] = [],
-        notDone: [String] = [],
-        risks: [String] = []
-    ) {
-        self.conclusion = conclusion
-        self.changes = changes
-        self.verification = verification
-        self.followUps = followUps
-        self.decisions = decisions
-        self.assumptions = assumptions
-        self.notDone = notDone
-        self.risks = risks
-    }
-}
-
-public struct TaskResultScreenshot: Codable, Sendable, Equatable, Identifiable {
-    public var id: String { url }
-    public let caption: String
-    public let path: String
-    public let url: String
-
-    public init(caption: String, path: String, url: String) {
-        self.caption = caption
-        self.path = path
-        self.url = url
-    }
-}
-
-public struct TaskResultResponse: Codable, Sendable, Equatable {
-    public let version: Int
-    public let task: String
-    public let deliverable: String
-    public let run: Int?
-    public let role: String?
-    public let outcome: String?
-    public let verdict: String?
-    public let summary: String?
-    public let report: TaskResultReport?
-    public let handoff: TaskResultHandoff?
-    public let screenshots: [TaskResultScreenshot]
-
-    public init(
-        version: Int = 1,
-        task: String,
-        deliverable: String = "code",
-        run: Int? = nil,
-        role: String? = nil,
-        outcome: String? = nil,
-        verdict: String? = nil,
-        summary: String? = nil,
-        report: TaskResultReport? = nil,
-        handoff: TaskResultHandoff? = nil,
-        screenshots: [TaskResultScreenshot] = []
-    ) {
-        self.version = version
-        self.task = task
-        self.deliverable = deliverable
-        self.run = run
-        self.role = role
-        self.outcome = outcome
-        self.verdict = verdict
-        self.summary = summary
-        self.report = report
-        self.handoff = handoff
-        self.screenshots = screenshots
-    }
-
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        version = try c.decodeIfPresent(Int.self, forKey: .version) ?? 1
-        task = try c.decodeIfPresent(String.self, forKey: .task) ?? ""
-        deliverable = try c.decodeIfPresent(String.self, forKey: .deliverable) ?? "code"
-        run = try c.decodeIfPresent(Int.self, forKey: .run)
-        role = try c.decodeIfPresent(String.self, forKey: .role)
-        outcome = try c.decodeIfPresent(String.self, forKey: .outcome)
-        verdict = try c.decodeIfPresent(String.self, forKey: .verdict)
-        summary = try c.decodeIfPresent(String.self, forKey: .summary)
-        report = try c.decodeIfPresent(TaskResultReport.self, forKey: .report)
-        handoff = try c.decodeIfPresent(TaskResultHandoff.self, forKey: .handoff)
-        screenshots = try c.decodeIfPresent([TaskResultScreenshot].self, forKey: .screenshots) ?? []
     }
 }
 
@@ -1450,54 +1144,6 @@ public struct DiffFileEntry: Codable, Sendable, Equatable, Identifiable {
     }
 }
 
-public struct DiffLine: Codable, Sendable, Equatable, Identifiable {
-    public let id = UUID()
-    public let kind: String
-    public let text: String
-    public let oldLine: Int?
-    public let newLine: Int?
-
-    enum CodingKeys: String, CodingKey {
-        case kind, text, oldLine, newLine
-    }
-
-    public init(kind: String, text: String, oldLine: Int? = nil, newLine: Int? = nil) {
-        self.kind = kind
-        self.text = text
-        self.oldLine = oldLine
-        self.newLine = newLine
-    }
-
-    public var isAddition: Bool {
-        let k = kind.lowercased()
-        return k == "addition" || k == "add" || k == "+"
-    }
-
-    public var isDeletion: Bool {
-        let k = kind.lowercased()
-        return k == "deletion" || k == "del" || k == "-"
-    }
-
-    public var isMeta: Bool {
-        kind.lowercased() == "meta"
-    }
-}
-
-public struct DiffHunk: Codable, Sendable, Equatable, Identifiable {
-    public let id = UUID()
-    public let header: String
-    public let lines: [DiffLine]
-
-    enum CodingKeys: String, CodingKey {
-        case header, lines
-    }
-
-    public init(header: String, lines: [DiffLine]) {
-        self.header = header
-        self.lines = lines
-    }
-}
-
 public struct ResultDiffResponse: Codable, Sendable, Equatable {
     public let version: Int
     public let task: String
@@ -1552,50 +1198,6 @@ public struct ResultDiffFileResponse: Codable, Sendable, Equatable {
     }
 }
 
-public struct TerminalSummary: Codable, Sendable, Equatable, Identifiable {
-    public let id: String
-    public let repo: String
-    public let project: String
-    public let program: String
-    public let branch: String
-    public let startedAt: String
-    public let endedAt: String?
-    public let task: String?
-    public let run: Int?
-}
-
-public struct TermProjectSummary: Codable, Sendable, Equatable {
-    public let path: String
-    public let name: String
-
-    public init(path: String, name: String) {
-        self.path = path
-        self.name = name
-    }
-}
-
-public struct TermStateResponse: Codable, Sendable, Equatable {
-    public let available: Bool
-    public let problem: String?
-    public let programs: [String]
-    public let projects: [TermProjectSummary]?
-    public let sessions: [TerminalSummary]
-
-    public init(
-        available: Bool,
-        problem: String? = nil,
-        programs: [String] = [],
-        projects: [TermProjectSummary]? = nil,
-        sessions: [TerminalSummary] = []
-    ) {
-        self.available = available
-        self.problem = problem
-        self.programs = programs
-        self.projects = projects
-        self.sessions = sessions
-    }
-}
-
 public struct StartRemoteTerminalResponse: Codable, Sendable, Equatable {
     public let ok: Bool
     public let id: String
@@ -1613,60 +1215,6 @@ public struct StartRemoteTerminalResponse: Codable, Sendable, Equatable {
         self.reused = reused
         self.scratch = scratch
         self.note = note
-    }
-}
-
-public struct LeadChatLink: Codable, Sendable, Equatable, Identifiable {
-    public var id: String { "\(label)|\(href)" }
-    public let label: String
-    public let href: String
-    public let task: String?
-    public let tab: String?
-
-    public init(label: String, href: String, task: String? = nil, tab: String? = nil) {
-        self.label = label
-        self.href = href
-        self.task = task
-        self.tab = tab
-    }
-}
-
-public struct LeadCardPrimary: Codable, Sendable, Equatable {
-    public let kind: String
-    public let label: String
-    public let irreversible: Bool
-    public let native: Bool
-    public let href: String?
-    public let task: String?
-    public let tab: String?
-
-    public init(
-        kind: String,
-        label: String,
-        irreversible: Bool = false,
-        native: Bool = false,
-        href: String? = nil,
-        task: String? = nil,
-        tab: String? = nil
-    ) {
-        self.kind = kind
-        self.label = label
-        self.irreversible = irreversible
-        self.native = native
-        self.href = href
-        self.task = task
-        self.tab = tab
-    }
-
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        kind = try c.decode(String.self, forKey: .kind)
-        label = try c.decode(String.self, forKey: .label)
-        irreversible = (try? c.decodeIfPresent(Bool.self, forKey: .irreversible)) ?? false
-        native = (try? c.decodeIfPresent(Bool.self, forKey: .native)) ?? false
-        href = try? c.decodeIfPresent(String.self, forKey: .href)
-        task = try? c.decodeIfPresent(String.self, forKey: .task)
-        tab = try? c.decodeIfPresent(String.self, forKey: .tab)
     }
 }
 
@@ -1722,36 +1270,6 @@ public struct LeadChatCard: Codable, Sendable, Equatable, Identifiable {
         primary = try? c.decodeIfPresent(LeadCardPrimary.self, forKey: .primary)
         dismissable = try c.decodeIfPresent(Bool.self, forKey: .dismissable) ?? false
         links = (try? c.decodeIfPresent([LeadChatLink].self, forKey: .links)) ?? []
-    }
-}
-
-public struct LeadChatAsk: Codable, Sendable, Equatable {
-    public let turn: Int
-    public let question: String
-    public let options: [String]
-    public let open: Bool
-    public let stale: Bool
-
-    public init(turn: Int, question: String, options: [String], open: Bool = true, stale: Bool = false) {
-        self.turn = turn
-        self.question = question
-        self.options = options
-        self.open = open
-        self.stale = stale
-    }
-}
-
-public struct LeadQueuedMessage: Codable, Sendable, Equatable, Identifiable {
-    public let id: Int
-    public let text: String
-    public let status: String
-    public let detail: String?
-
-    public init(id: Int, text: String, status: String, detail: String? = nil) {
-        self.id = id
-        self.text = text
-        self.status = status
-        self.detail = detail
     }
 }
 
@@ -1974,12 +1492,6 @@ public struct AgentRow: Codable, Sendable, Equatable, Identifiable {
     }
 }
 
-public struct FirstTaskAgent: Codable, Sendable, Equatable {
-    public let id: String
-    public let name: String
-    public init(id: String, name: String) { self.id = id; self.name = name }
-}
-
 public struct AgentsReadResponse: Codable, Sendable, Equatable {
     public let version: Int
     public let checkedAt: String?
@@ -2005,46 +1517,11 @@ public struct AgentsReadResponse: Codable, Sendable, Equatable {
     }
 }
 
-public struct ModelOption: Codable, Sendable, Equatable, Identifiable {
+extension ModelOption: @retroactive Identifiable {
     public var id: String { value }
-    public let value: String
-    public let label: String
-
-    public init(value: String, label: String) {
-        self.value = value
-        self.label = label
-    }
 
     public func formValue(forProvider provider: String) -> String {
         value.contains("|") ? value : "\(provider)|\(value)"
-    }
-}
-
-public struct ModelChoice: Codable, Sendable, Equatable, Identifiable {
-    public var id: String { provider }
-    public let provider: String
-    public let label: String
-    public let models: [ModelOption]
-
-    public init(provider: String, label: String, models: [ModelOption] = []) {
-        self.provider = provider
-        self.label = label
-        self.models = models
-    }
-}
-
-public struct AgentPreset: Codable, Sendable, Equatable, Identifiable {
-    public var id: String { agent }
-    public let agent: String
-    public let name: String
-    public let words: String
-    public let fields: [String: String]
-
-    public init(agent: String, name: String, words: String, fields: [String: String] = [:]) {
-        self.agent = agent
-        self.name = name
-        self.words = words
-        self.fields = fields
     }
 }
 
@@ -2203,54 +1680,6 @@ public struct LiveRunWindowResponse: Codable, Sendable, Equatable {
     }
 }
 
-public struct InlineDiffComment: Sendable, Equatable, Identifiable {
-    public let id: UUID
-    public let path: String
-    public let line: Int
-    public let endLine: Int?
-    public let snippet: String?
-    public let text: String
-
-    public init(
-        id: UUID = UUID(),
-        path: String,
-        line: Int,
-        endLine: Int? = nil,
-        snippet: String? = nil,
-        text: String
-    ) {
-        self.id = id
-        self.path = path
-        if let endLine, endLine < line {
-            self.line = endLine
-            self.endLine = line
-        } else {
-            self.line = line
-            self.endLine = (endLine != nil && endLine != line) ? endLine : nil
-        }
-        self.snippet = snippet
-        self.text = text
-    }
-
-    public var lineRangeLabel: String {
-        if let endLine, endLine != line {
-            return "\(line)-\(endLine)"
-        }
-        return "\(line)"
-    }
-
-    public var locationLabel: String {
-        "\(path):\(lineRangeLabel)"
-    }
-
-    public func covers(line target: Int) -> Bool {
-        if let endLine {
-            return target >= line && target <= endLine
-        }
-        return target == line
-    }
-}
-
 public enum LiveSignal: Sendable, Equatable {
     case change(room: String)
     case turn(room: String)
@@ -2258,15 +1687,11 @@ public enum LiveSignal: Sendable, Equatable {
     case ended
 }
 
-public struct ProjectRef: Codable, Hashable, Sendable, Identifiable {
-    public let name: String
-    public let path: String
+extension NamedPath: @retroactive Identifiable, @retroactive Hashable {
     public var id: String { path }
-}
 
-public struct ProjectsResponse: Codable, Sendable {
-    public let version: Int
-    public let canAdd: Bool
-    public let projects: [ProjectRef]
-    public let found: [ProjectRef]
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(name)
+        hasher.combine(path)
+    }
 }

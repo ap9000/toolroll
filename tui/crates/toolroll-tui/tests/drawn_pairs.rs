@@ -2,75 +2,15 @@
 //! screen also calls): here every item on every tab, every layout (list full, rail, hidden; one, two and four panels;
 //! zoomed; the list on the right; no key bar; compact), toasts, and dialogs, each at three sizes. Every pair found must
 //! be one theme::DRAWN_PAIRS (or CODE_ACCENT_ON, SAME_ROLE_DRAWN) lists, and a colour that is no role fails.
-#[path = "common/pairs.rs"]
-mod pairs;
+mod common;
+use common::{answer, key, pairs, parse};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use serde_json::Value;
 use std::collections::BTreeSet;
 use toolroll_fake_engine as fake;
-use toolroll_tui::app::{App, Effect, Msg, Tab, Tone};
+use toolroll_tui::app::{App, Msg, Tab, Tone};
 use toolroll_tui::theme::{self, Depth, Paint, Role, Theme, ThemeName};
 
 const NOW: i64 = 1_794_657_852;
-
-fn parse<T: serde::de::DeserializeOwned>(v: Value) -> T {
-    serde_json::from_value(v).expect("fixture shape")
-}
-fn key(c: char) -> KeyEvent {
-    KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE)
-}
-
-/// Answer the reads an update asked for from the scenario (steps, live windows, a diff and its first file).
-fn answer(app: &mut App, fx: Vec<Effect>) {
-    let state = fake::scenario();
-    let mut todo = fx;
-    for _ in 0..8 {
-        let mut next = vec![];
-        for e in todo.drain(..) {
-            match e {
-                Effect::FetchSteps(task) => {
-                    if let Some(steps) = state.steps.get(&task) {
-                        next.extend(app.update(Msg::Steps(task, Ok(parse(steps.clone())))));
-                    }
-                }
-                Effect::FetchLive {
-                    run,
-                    file,
-                    cursor: None,
-                } => {
-                    let records = if file == "main" {
-                        state.live.get(&run).map(|(r, _)| r.clone())
-                    } else {
-                        state.sub.get(&run).cloned()
-                    };
-                    if let Some(records) = records {
-                        let window = serde_json::json!({ "version": 1, "session": { "kind": "run", "id": run, "task": null }, "room": format!("agent:{run}"), "live": true, "file": file,
-                            "window": { "ok": true, "records": records, "cursor": "c1", "restarted": false, "earlier": false, "quarantined": 0, "skipped": 0, "more": false } });
-                        next.extend(app.update(Msg::Live(run, file, Ok(parse(window)))));
-                    }
-                }
-                Effect::FetchDiff(ask) => {
-                    if let Some(diff) = state.diffs.get(&ask.task) {
-                        next.extend(app.update(Msg::Diff(ask, Ok(parse(diff.clone())))));
-                    }
-                }
-                Effect::FetchDiffFile(ask) => {
-                    if let Some(file) = state.diff_files.get(&format!("{}:{}", ask.task, ask.file))
-                    {
-                        let mut file = file.clone();
-                        file["run"] = ask.run.into();
-                        next.extend(app.update(Msg::DiffFile(ask, Ok(parse(file)))));
-                    }
-                }
-                _ => {}
-            }
-        }
-        if next.is_empty() {
-            return;
-        }
-        todo = next;
-    }
-}
 
 const SIZES: [(u16, u16); 3] = [(160, 44), (100, 30), (60, 20)];
 

@@ -1,4 +1,5 @@
 import Foundation
+import ToolrollShared
 
 public enum ToolrollClientError: Error, LocalizedError, Sendable, Equatable {
     case invalidOrigin(String)

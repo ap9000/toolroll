@@ -1,11 +1,9 @@
 //! The stranger test's second round (0.9.111): a waiting or retrying task can be stopped or cancelled, its wait is
 //! explained from the engine's own due time, what the agent said is shown, build numbers and durations are the current
 //! build's, the Build card folds its usual settings, the palette matches words, and the new-thread composer says where.
-#[path = "common/pairs.rs"]
-mod pairs;
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ratatui::backend::TestBackend;
-use ratatui::Terminal;
+mod common;
+use common::{app_on, code, key, parse, screen, select, status};
+use crossterm::event::KeyCode;
 use serde_json::{json, Value};
 use toolroll_api::*;
 use toolroll_fake_engine as fake;
@@ -15,43 +13,6 @@ use toolroll_tui::palette::score;
 
 /// 2026-11-14T12:04:12Z.
 const NOW: i64 = 1_794_657_852;
-
-fn parse<T: serde::de::DeserializeOwned>(v: Value) -> T {
-    serde_json::from_value(v).expect("fixture shape")
-}
-fn key(c: char) -> KeyEvent {
-    KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE)
-}
-fn code(c: KeyCode) -> KeyEvent {
-    KeyEvent::new(c, KeyModifiers::NONE)
-}
-fn screen(app: &mut App, w: u16, h: u16) -> String {
-    let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
-    term.draw(|f| toolroll_tui::view::draw(f, app)).unwrap();
-    pairs::check(app, w, h);
-    term.backend().to_string()
-}
-fn status(app: &App) -> String {
-    app.status
-        .as_ref()
-        .map(|(_, w)| w.clone())
-        .unwrap_or_default()
-}
-fn app_on(work: Value) -> App {
-    let mut app = App::new(false, Some("/work/proj".into()));
-    app.now = NOW;
-    app.update(Msg::Work(Ok(parse(work))));
-    app
-}
-fn select(app: &mut App, id: &str) {
-    let at = app.items.iter().position(|i| i.id == id).expect("listed");
-    while app.selected < at {
-        app.key(key('j'));
-    }
-    while app.selected > at {
-        app.key(key('k'));
-    }
-}
 
 /// t-retry's steps: queued, its third build failed 40 s ago, the next try due in 1m 40s.
 fn waiting_steps() -> Value {

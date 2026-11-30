@@ -1,9 +1,9 @@
 //! The Agents screen (agents.rs), drawn on ratatui's TestBackend from the contract's fixtures: each state held as a
 //! snapshot (and at 16 colours and with colour off), what each key asks the console to do, and what never happens:
 //! an install without its confirm, a models change without its confirm, a sign-in that isn't the agent's own.
-#[path = "common/pairs.rs"]
-mod pairs;
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+mod common;
+use common::{code, key, pairs, parse};
+use crossterm::event::{KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::backend::TestBackend;
 use ratatui::style::{Color, Modifier};
 use ratatui::Terminal;
@@ -16,16 +16,6 @@ use toolroll_tui::settings::{FileState, Prefs, Settings};
 use toolroll_tui::theme::{Depth, ThemeName};
 
 const NOW: i64 = 1_794_657_852;
-
-fn parse<T: serde::de::DeserializeOwned>(v: Value) -> T {
-    serde_json::from_value(v).expect("fixture shape")
-}
-fn key(c: char) -> KeyEvent {
-    KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE)
-}
-fn code(c: KeyCode) -> KeyEvent {
-    KeyEvent::new(c, KeyModifiers::NONE)
-}
 
 fn screen(app: &mut App, w: u16, h: u16) -> String {
     let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();

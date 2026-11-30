@@ -1,15 +1,13 @@
 //! Take over (solo-workbench T4): the Terminal tab's terminal and the Steps tab's live cards, drawn on ratatui's
 //! TestBackend from the fake console's scenario and held as insta snapshots; what each key sends, and to which
 //! terminal; and the emulator's rule that nothing a program writes reaches the real terminal as bytes.
-#[path = "common/pairs.rs"]
-mod pairs;
+mod common;
+use common::{ctrl, key, parse, screen};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
-use ratatui::backend::{Backend, CrosstermBackend, TestBackend};
+use ratatui::backend::{Backend, CrosstermBackend};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
-use ratatui::Terminal;
-use serde_json::Value;
 use toolroll_api::*;
 use toolroll_fake_engine as fake;
 use toolroll_tui::app::{
@@ -21,16 +19,6 @@ use toolroll_tui::term::{Link, Pane};
 /// 4 min 12 s after the fixtures' builds started.
 const NOW: i64 = 1_794_657_852;
 const ID: &str = fake::TERM_ID;
-
-fn parse<T: serde::de::DeserializeOwned>(v: Value) -> T {
-    serde_json::from_value(v).expect("fixture shape")
-}
-fn key(c: char) -> KeyEvent {
-    KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE)
-}
-fn ctrl(c: char) -> KeyEvent {
-    KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL)
-}
 
 fn app_on(select: &str) -> App {
     let state = fake::scenario();
@@ -46,13 +34,6 @@ fn app_on(select: &str) -> App {
         Ok(parse(state.steps[select].clone())),
     ));
     app
-}
-
-fn screen(app: &mut App, w: u16, h: u16) -> String {
-    let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
-    term.draw(|f| toolroll_tui::view::draw(f, app)).unwrap();
-    pairs::check(app, w, h);
-    term.backend().to_string()
 }
 
 fn link() -> TermLink {

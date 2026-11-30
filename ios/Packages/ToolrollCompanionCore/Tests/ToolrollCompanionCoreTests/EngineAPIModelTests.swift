@@ -3,8 +3,7 @@ import Testing
 @testable import ToolrollCompanionCore
 
 private func fixture(_ name: String) throws -> Data {
-    let url = try #require(Bundle.module.url(forResource: name, withExtension: "json", subdirectory: "Fixtures"))
-    return try Data(contentsOf: url)
+    try repoFixture("engine-api/\(name).json")
 }
 
 private func decode<T: Decodable>(_ name: String, as: T.Type) throws -> T {

@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "task": {"id": "t-restore-wipe", "root": "t-restore-wipe", "title": "Remove paired phones after a backup restore", "state": "done", "project": "/Users/someone/toolroll"},
+  "chain": "plan-first", "headline": "Done", "liveRun": null, "latestRun": 33, "models": null,
+  "cards": [
+    {"key": "plan", "label": "Plan", "state": "done", "mark": "done", "sentence": "Plan written by Claude",
+     "at": "2026-11-27T07:30:00.000Z", "needsYou": false, "inChain": true,
+     "agent": {"provider": "claude", "model": "claude-sonnet-5-5"},
+     "startedAt": "2026-11-27T07:28:00.000Z", "latestStartedAt": "2026-11-27T07:28:00.000Z", "finishedAt": "2026-11-27T07:30:00.000Z",
+     "costUsd": 0.17, "runs": [32]},
+    {"key": "approve", "label": "Approval", "state": "done", "mark": "done", "sentence": "Approved by you",
+     "at": "2026-11-27T07:33:00.000Z", "needsYou": false, "inChain": true, "agent": null,
+     "startedAt": null, "latestStartedAt": null, "finishedAt": null, "costUsd": null, "runs": []},
+    {"key": "build", "label": "Build", "state": "done", "mark": "done", "sentence": "The build finished",
+     "at": "2026-11-27T07:51:00.000Z", "needsYou": false, "inChain": true,
+     "agent": {"provider": "claude", "model": "claude-opus-5-5"},
+     "startedAt": "2026-11-27T07:33:20.000Z", "latestStartedAt": "2026-11-27T07:33:20.000Z", "finishedAt": "2026-11-27T07:51:00.000Z",
+     "costUsd": 0.71, "runs": [33]},
+    {"key": "checks", "label": "Checks", "state": "done", "mark": "done", "sentence": "All 454 quick checks passed",
+     "at": "2026-11-27T07:55:00.000Z", "needsYou": false, "inChain": true, "agent": null,
+     "startedAt": null, "latestStartedAt": null, "finishedAt": null, "costUsd": null, "runs": [33]},
+    {"key": "ready", "label": "Ready", "state": "done", "mark": "done", "sentence": "Accepted by you",
+     "at": "2026-11-27T08:02:00.000Z", "needsYou": false, "inChain": true, "agent": null,
+     "startedAt": null, "latestStartedAt": null, "finishedAt": null, "costUsd": null, "runs": [33]}
+  ],
+  "review": null, "shell": {"run": 33, "why": null}, "failure": null, "waiting": null, "held": null, "retry": null,
+  "approval": {"by": "you", "you": true, "automatic": false},
+  "room": "task:t-restore-wipe", "landing": {"words": "Landed on main (4a8d91e)", "reverted": false},
+  "planStopped": null, "plan": null, "planQueued": false,
+  "scopeDigest": null, "agentChoices": null, "pendingAgentChange": null,
+  "finish": {"step": "land", "branch": "main", "landed": "Landed on main (4a8d91e)", "canLand": false, "canUndo": true, "kept": null, "canAct": true}
+}

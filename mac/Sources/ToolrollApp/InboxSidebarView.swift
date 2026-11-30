@@ -1,5 +1,6 @@
 import SwiftUI
 import ToolrollCore
+import ToolrollSharedUI
 
 public struct InboxSidebarView: View {
     @Bindable var store: WorkbenchStore
@@ -762,17 +763,7 @@ struct ToolrollBrandMark: View {
     var height: CGFloat = 17
 
     var body: some View {
-        let scale = height / 20
-        HStack(alignment: .center, spacing: 3 * scale) {
-            ForEach(0..<3, id: \.self) { index in
-                RoundedRectangle(cornerRadius: 1 * scale)
-                    .fill(ToolrollPalette.ink)
-                    .frame(width: 3.5 * scale, height: (index == 1 ? 20 : 13) * scale)
-            }
-        }
-        .frame(width: 16 * scale, height: height)
-        .transformEffect(CGAffineTransform(a: 1, b: tan(-10 * .pi / 180), c: 0, d: 1, tx: 0, ty: 8 * scale * tan(10 * .pi / 180)))
-        .accessibilityHidden(true)
+        ToolrollSharedUI.ToolrollBrandMark(height: height, color: ToolrollPalette.ink)
     }
 }
 

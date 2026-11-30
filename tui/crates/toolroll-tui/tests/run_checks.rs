@@ -2,27 +2,15 @@
 //! palette's "Run checks again" posts exactly the task page's own Run checks (POST /r/<build>/checks, its level and
 //! return), the build and level its step cards offer; the console decides who may. The list says the check fact on the
 //! row, and an out-of-date check is never read as a failure.
-#[path = "common/pairs.rs"]
-mod pairs;
+mod common;
+use common::{parse, screen};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ratatui::backend::TestBackend;
-use ratatui::Terminal;
 use serde_json::{json, Value};
 use toolroll_fake_engine as fake;
 use toolroll_tui::app::{App, Effect, Msg};
 use toolroll_tui::keys::Action;
 use toolroll_tui::palette::{self, Pick};
 use toolroll_tui::review::Checks;
-
-fn parse<T: serde::de::DeserializeOwned>(v: Value) -> T {
-    serde_json::from_value(v).expect("fixture shape")
-}
-fn screen(app: &mut App, w: u16, h: u16) -> String {
-    let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
-    term.draw(|f| toolroll_tui::view::draw(f, app)).unwrap();
-    pairs::check(app, w, h);
-    term.backend().to_string()
-}
 
 /// t-old, Complete, with its check fact on the list row and the step cards' own check and offer.
 fn on(check: &str, offer: Option<Value>) -> App {

@@ -13,8 +13,8 @@ use crate::connection::{
     parse_connection_refusal, parse_remote_connection, ConnectionAccess, ConnectionBinding,
     ConnectionRefusal, ConnectionRole, RemoteCapabilities,
 };
-use crate::models::*;
 use crate::sse::{SseEvent, SseParser};
+use crate::{model_helpers::*, models::*};
 use futures_util::StreamExt;
 use serde::de::DeserializeOwned;
 use std::fmt;

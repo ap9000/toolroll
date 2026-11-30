@@ -1,4 +1,5 @@
 import Foundation
+import ToolrollShared
 
 public struct CustomThemePalette: Sendable, Equatable, Identifiable {
     public var id: String { name }
