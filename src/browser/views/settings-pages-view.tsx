@@ -15,6 +15,7 @@ import {
   KFacts,
   KField,
   KFormRow,
+  KIcon,
   KInfoLine,
   KInput,
   KLinkButton,
@@ -35,10 +36,12 @@ import {
   KSettingsSection,
   SettingsAnswer,
   SettingsProjectPicker,
+  SettingsRadios,
   SettingsSectionBlockView,
   SettingsSectionForm,
 } from "./settings-form.js";
 import { StandingDirectionsSection } from "./standing-directions-section.js";
+import { ProjectSkillsSection } from "./project-skills-view.js";
 import type {
   CapsViewData,
   ChatAppViewData,
@@ -47,11 +50,9 @@ import type {
   OpenRouterModelsData,
   PhoneViewData,
   ProviderKeyRow,
-  RequestBudgetData,
   SettingsBrowserView,
   SettingsProjectChoice,
   SkillLibraryViewData,
-  SpendViewData,
   UpdateJournalData,
 } from "./settings-types.js";
 
@@ -91,178 +92,6 @@ export function SettingsAreaPageView({ view }: { view: Extract<SettingsBrowserVi
   );
 }
 
-export function SpendPageView({
-  view,
-  projects,
-  requestBudget,
-  said,
-  problem,
-}: {
-  view: SpendViewData;
-  projects: readonly SettingsProjectChoice[];
-  requestBudget: RequestBudgetData | null;
-  said: string | null;
-  problem: string | null;
-}): React.ReactElement {
-  const totalMicrousd = view.report.totals.apiMicrousd;
-  const overallBudget = view.budgets?.find((b) => b.scope === "installation") ?? view.budgets?.[0] ?? null;
-
-  return (
-    <KSettingsShell group="spend" title="Spend" lead={`Monthly API limits and spend for ${view.month}.`}>
-      <SettingsAnswer said={said} problem={problem} />
-      <SettingsProjectPicker action="/spend" projects={projects} chosen={view.repo ?? ""} evenOne />
-      <KActs>
-        <KLinkButton href={`/spend?month=${encodeURIComponent(view.previous)}`} variant="ghost" sm label={`Previous (${view.previous})`} />
-        {view.next ? <KLinkButton href={`/spend?month=${encodeURIComponent(view.next)}`} variant="ghost" sm label={`Next (${view.next})`} /> : null}
-      </KActs>
-
-      <KSettingsSection id="spend-summary" title="This month">
-        <KFacts
-          rows={[
-            ["Month", view.month],
-            [
-              "Total API spend",
-              <span data-amount-kind="api" data-microusd={totalMicrousd}>
-                {money(totalMicrousd)}
-              </span>,
-            ],
-            ...(overallBudget ? [["Monthly cap", money(overallBudget.limitMicrousd)] as const, ["Used", `${overallBudget.percent}%`] as const] : []),
-          ]}
-        />
-      </KSettingsSection>
-
-      {view.report.byProject.length > 0 ? (
-        <KSettingsSection id="spend-projects" title="By project">
-          <div className="k-srecs">
-            {view.report.byProject.map((row) => (
-              <KSettingsRecord
-                key={row.key}
-                title={row.key}
-                sub={`${row.count} run${row.count === 1 ? "" : "s"}`}
-                action={<span className="k-mono">{money(row.apiMicrousd)}</span>}
-              />
-            ))}
-          </div>
-        </KSettingsSection>
-      ) : null}
-
-      {view.budgets && view.budgets.length > 0 ? (
-        <KSettingsSection id="spend-budgets" title="Configured budgets">
-          <div className="k-srecs">
-            {view.budgets.map((b) => {
-              const target = b.scope === "installation" ? "installation" : `${b.scope}:${b.key}`;
-              return (
-                <KSettingsRecord
-                  key={b.id}
-                  title={b.scope === "installation" ? "Installation" : `${b.scope}: ${b.key}`}
-                  sub={`${money(b.spentMicrousd)} of ${money(b.limitMicrousd)} (${b.percent}%)${b.hardStop ? " · hard stop" : ""}`}
-                  action={
-                    <SettingsSectionForm
-                      form={{
-                        id: `budget-remove-${b.id}`,
-                        proof: "spend-budget",
-                        action: "/spend/budget",
-                        hidden: { action: "remove", target },
-                        save: { label: "Remove", variant: "ghost", sm: true },
-                        confirm: `Remove budget for ${target}`,
-                        fields: [],
-                      }}
-                    />
-                  }
-                />
-              );
-            })}
-          </div>
-        </KSettingsSection>
-      ) : null}
-
-      {view.edit ? (
-        <KSettingsSection id="spend-cap" title="Monthly limit">
-          <SettingsSectionForm
-            form={{
-              id: "spend-cap-form",
-              proof: "spend-budget",
-              action: "/spend/budget",
-              gate: true,
-              problem: view.edit.problem ?? view.edit.fieldError ?? null,
-              hidden: { action: "save" },
-              save: { label: "Save limit" },
-              fields: [
-                {
-                  kind: "select",
-                  id: "cap-target",
-                  name: "target",
-                  label: "For",
-                  current: view.edit.target,
-                  items: [
-                    ...(view.unlimited ?? []).map((u) => [u.target, u.label] as const),
-                    ...(view.targets ?? []).map((t) => [t.value, `${t.group}: ${t.label}`] as const),
-                    ...(!(
-                      (view.unlimited ?? []).some((u) => u.target === view.edit!.target) || (view.targets ?? []).some((t) => t.value === view.edit!.target)
-                    ) && view.edit.target !== "new"
-                      ? [[view.edit.target, view.edit.target] as const]
-                      : []),
-                  ],
-                },
-                {
-                  kind: "input",
-                  id: "cap-usd",
-                  name: "usd",
-                  type: "number",
-                  label: "Monthly cap (USD)",
-                  hint: "Whole dollars, at least $1.",
-                  value: view.edit.usd ?? (overallBudget ? (overallBudget.limitMicrousd / 1_000_000).toFixed(0) : ""),
-                  min: 1,
-                  step: "1",
-                },
-                {
-                  kind: "checkboxes",
-                  name: "stop",
-                  label: "At the limit",
-                  items: [{ value: "1", label: "Pause new API work at the limit", sub: "Unchecked sends an alert only.", checked: view.edit.stop === true }],
-                },
-              ],
-            }}
-          />
-        </KSettingsSection>
-      ) : (
-        <KSettingsSection id="spend-cap" title="Monthly limit">
-          <KActs>
-            <KLinkButton sm href="/spend?edit=new" label="Add a limit" />
-          </KActs>
-        </KSettingsSection>
-      )}
-
-      {requestBudget ? (
-        <KSettingsSection id="request-budget" title="Request budget">
-          <KFacts
-            rows={[
-              ["Spent today", requestBudget.spentTodayUsd],
-              ...(requestBudget.remainingTodayUsd ? [["Remaining today", requestBudget.remainingTodayUsd] as const] : []),
-            ]}
-          />
-          {requestBudget.notes.map((n, idx) => (
-            <KNote key={idx}>{n}</KNote>
-          ))}
-          <SettingsSectionForm
-            form={{
-              id: "request-budget-form",
-              proof: "request-limits",
-              action: "/settings/request-limits",
-              gate: true,
-              hidden: { target: "*", action: "set" },
-              save: { label: "Save request limits" },
-              fields: [
-                { kind: "input", id: "per-minute", name: "per-minute", type: "number", label: "Max per minute", value: requestBudget.maxPerTaskUsd, min: 1 },
-                { kind: "input", id: "per-day", name: "per-day", type: "number", label: "Max per day", value: requestBudget.maxPerDayUsd, min: 1 },
-              ],
-            }}
-          />
-        </KSettingsSection>
-      ) : null}
-    </KSettingsShell>
-  );
-}
 
 export function ModePageReactView({ view }: { view: ModePageView }): React.ReactElement {
   const [preset, setPreset] = useState("standard");
@@ -659,7 +488,7 @@ export function ModelsPageView({
   return (
     <KSettingsShell group="agents" title="Models" lead="Which model plans, builds and reviews." sub back="/settings/agents">
       <div className="models">
-        <SettingsAnswer said={said ?? view.said} problem={problem ?? view.problem} />
+        {(problem ?? view.problem) !== null ? <KNotice>{problem ?? view.problem}</KNotice> : (said ?? view.said) !== null ? <p className="k-note" role="status">{said ?? view.said}</p> : null}
         <SettingsProjectPicker action="/settings/models" projects={projects} chosen={repo} evenOne />
 
         {manage && preview !== null ? (
@@ -1173,6 +1002,8 @@ export function ToolsPageView({
               return (
                 <KSettingsRecord
                   key={tool.name}
+                  id={`tool-${tool.name}`}
+                  data-ready={String(standing.ready)}
                   title={
                     <>
                       <span>{tool.name}</span> <KChip word={standing.words} tone={standing.ready ? "done" : ""} />
@@ -1195,7 +1026,7 @@ export function ToolsPageView({
                     ) : null
                   }
                 >
-                  <div id={`tool-${tool.name}`} data-ready={String(standing.ready)}>
+                  <>
                     {tool.lastTest !== null && !tool.lastTest.ok ? <KNotice>{tool.lastTest.problem ?? "The last test failed."}</KNotice> : null}
                     {research !== null ? (
                       <>
@@ -1269,7 +1100,7 @@ export function ToolsPageView({
                     {manage ? (
                       <PostButton action="/settings/tools/change" fields={{ ...base, action: "remove", name: tool.name }} variant="danger" label={`Remove from ${view.project}`} acts />
                     ) : null}
-                  </div>
+                  </>
                 </KSettingsRecord>
               );
             })}
@@ -1287,12 +1118,14 @@ export function ToolsPageView({
           <div className="k-srecs">
             {ordered.map((conn) => {
               const connected = conn.state === "connected";
-              if (conn.state === "taken") { return <KSettingsRecord key={conn.id} title={conn.label} sub="Added another way" />; }
+              if (conn.state === "taken") { return <KSettingsRecord key={conn.id} id={`connect-${conn.id}`} data-state={conn.state} title={conn.label} sub="Added another way" />; }
               const label = connected ? (conn.local ? "Connect again" : "Sign in again") : "Connect";
               const confirm = connected && !conn.local ? `Sign in to ${conn.label} again for ${view.project}` : `Connect ${conn.label}${to}`;
               return (
                 <KSettingsRecord
                   key={conn.id}
+                  id={`connect-${conn.id}`}
+                  data-state={conn.state}
                   title={
                     <>
                       <span>{conn.label}</span> {connected ? <KChip word="Connected" tone="done" /> : null}
@@ -1315,8 +1148,8 @@ export function ToolsPageView({
                   }
                 >
                   {conn.id === view.wanted && atButton ? (
-                    <p className="k-notice" id="connect-problem" role="alert" tabIndex={-1}>
-                      <span>{problem}</span>
+                    <p className="k-notice" id="connect-problem" role="alert" tabIndex={-1} autoFocus>
+                      <KIcon name="alert" small /><span>{problem}</span>
                     </p>
                   ) : null}
                 </KSettingsRecord>
@@ -2349,6 +2182,53 @@ export function ProjectPickerPageView({
   );
 }
 
+/** A project's separation of duties (approval-policy.ts): who may approve, and what is protected. The page's answer
+ * (?said= / ?problem=) is said beside its Save. */
+function ApprovalRulesSection({ rules: view, said, problem }: { rules: ApprovalRulesView; said: string | null; problem: string | null }): React.ReactElement {
+  const changed = view.rules.updatedBy === null ? "" : ` · changed by ${view.rules.updatedBy} on ${(view.rules.updatedAt ?? "").slice(0, 10)}`;
+  if (!view.canChange) {
+    return <KSettingsSection id="rules" title={`Approval rules · ${view.name}`} state={changed}><KNote>{view.summary}</KNote><KNote>An instance operator sets these.</KNote></KSettingsSection>;
+  }
+  const protect = view.rules.protectProject ? "project" : view.rules.protectedPaths.length > 0 ? "paths" : "none";
+  return (
+    <KSettingsSection id="rules" title={`Approval rules · ${view.name}`} state={changed} lead={view.summary}>
+      <SettingsSectionForm form={{ id: "rules-form", proof: "approval", action: "/settings/approval", gate: true, hidden: { repo: view.repo }, confirm: "Change approval rules", said, problem, fields: [] }}>
+        <KFormRow label="Someone other than the requester" hint="The person who filed a task, or asked for a revision, can’t approve it. Operating modes stop approving their signer’s own filings here." variant="inline">
+          <KSwitchInput id="rules-not-requester" name="not_requester" label="Required" defaultChecked={view.rules.notRequester} value="1" aria-label="Someone other than the requester" />
+        </KFormRow>
+        <KFormRow label="Protected work" hint="Changes here always wait for two people, never a subagent or an operating mode." variant="wide">
+          <SettingsRadios name="protect" legend="Protected work" initial={protect} items={[
+            { value: "none", label: "Nothing protected", text: "One approval is enough." },
+            { value: "project", label: "The whole project", text: "Every task needs two different people to approve the same scope." },
+            { value: "paths", label: "Only these paths", text: "Tasks that touch them, or don’t say what they touch, need two people." },
+          ]} />
+        </KFormRow>
+        <KFormRow label="Protected paths" hint="One per line. Used when “Only these paths” is chosen." variant="top">
+          <KTextarea id="rules-paths" name="paths" defaultValue={view.rules.protectedPaths.join("\n")} rows={3} spellCheck={false} placeholder={"infra/**\nmigrations/**"} aria-label="Protected paths" />
+        </KFormRow>
+        {view.approvers < 2 ? <KNote>{`Only ${view.approvers === 1 ? "one person" : "no one"} can approve on this project, so protected work would wait for a second approver. Add one in People first.`}</KNote> : null}
+      </SettingsSectionForm>
+    </KSettingsSection>
+  );
+}
+
+/** Settings → Approval rules → Releases (docs/plans/auto-approve-green.md): who approves this project's releases. */
+function ReleaseApprovalSection({ release: view }: { release: ReleaseApprovalView }): React.ReactElement {
+  const since = view.setBy === null ? "" : ` · changed by ${view.setBy} on ${(view.at ?? "").slice(0, 10)}`;
+  const current = view.auto ? "Releases approve themselves once the pull request’s CI and the release check pass on the exact commit. Anything red still asks you." : "Every release waits for your approval.";
+  if (!view.canChange) return <KSettingsSection id="release-approval" title="Releases" state={since}><KNote>{current}</KNote><KNote>An approver of this project sets this.</KNote></KSettingsSection>;
+  return (
+    <KSettingsSection id="release-approval" title="Releases" state={since} lead={current}>
+      <SettingsSectionForm form={{ id: "release-form", proof: "release-approval", action: "/settings/release-approval", gate: true, hidden: { repo: view.repo }, proofWhen: ["action", "auto"], confirm: "Approve releases automatically", fields: [
+        { kind: "radios", name: "action", legend: "Releases", hint: "Turning this on asks for your password, every time, even with Passwordless on.", current: view.auto ? "auto" : "ask", items: [
+          { value: "ask", label: "Ask me", text: "A release deploys only after you approve it." },
+          { value: "auto", label: "Approve automatically when checks pass", text: "You’re told when a release approves itself. A failed check, red CI or a CI failure after the deploy still stops and asks you." },
+        ] },
+      ] }} />
+    </KSettingsSection>
+  );
+}
+
 export function ApprovalPageView({
   facts,
   projects,
@@ -2372,7 +2252,7 @@ export function ApprovalPageView({
 }): React.ReactElement {
   return (
     <KSettingsShell group="approval" title="Approvals and safety" lead="How much runs without asking, and who approves the rest.">
-      <SettingsAnswer said={said ?? facts.said} problem={problem ?? facts.problem} />
+      <SettingsAnswer said={facts.said} problem={facts.problem} />
       {facts.permission !== null || facts.quality !== null ? (
         <KSettingsSection id="defaults" title="Defaults for new tasks" lead="Approved tasks keep their own setting.">
           {facts.permission !== null ? (
@@ -2449,59 +2329,11 @@ export function ApprovalPageView({
           <KNote>Add a project to set its approval rules.</KNote>
         </KSettingsSection>
       ) : (
-        <KSettingsSection id="rules" title="Approval rules">
+        <>
           <SettingsProjectPicker action="/settings/approval" projects={projects} chosen={chosen} />
-          {rules.canChange ? (
-            <SettingsSectionForm
-              form={{
-                id: "rules-form",
-                proof: "approval",
-                action: "/settings/approval",
-                gate: true,
-                hidden: { repo: chosen },
-                save: { label: "Save rules" },
-                fields: [
-                  {
-                    kind: "checkboxes",
-                    name: "not_requester",
-                    label: "Two-person review",
-                    items: [{ value: "1", label: "The person who filed a task can’t approve it", checked: rules.rules.notRequester }],
-                  },
-                  {
-                    kind: "radios",
-                    name: "protect",
-                    legend: "Require two approvers",
-                    current: rules.rules.protectProject ? "project" : rules.rules.protectedPaths.length > 0 ? "paths" : "none",
-                    items: [
-                      { value: "none", label: "Only when rules above say so" },
-                      { value: "paths", label: "When a task touches protected paths" },
-                      { value: "project", label: "For every task in this project" },
-                    ],
-                  },
-                  {
-                    kind: "textarea",
-                    id: "rules-paths",
-                    name: "paths",
-                    label: "Protected paths",
-                    hint: "One glob per line (e.g. infra/**).",
-                    value: rules.rules.protectedPaths.join("\n"),
-                    rows: 4,
-                    mono: true,
-                  },
-                ],
-              }}
-            />
-          ) : (
-            <KFacts
-              rows={[
-                ["Protected paths", rules.rules.protectedPaths.length === 0 ? "None" : rules.rules.protectedPaths.join(", ")],
-                ["Two-person review", rules.rules.notRequester ? "Required (different approver)" : "Off"],
-                ["Protect project settings", rules.rules.protectProject ? "On" : "Off"],
-                ...(release ? [["Release approval", release.auto ? "Automatic" : "Ask an approver"] as const] : []),
-              ]}
-            />
-          )}
-        </KSettingsSection>
+          <ApprovalRulesSection rules={rules} said={said} problem={problem} />
+          {release !== null ? <ReleaseApprovalSection release={release} /> : null}
+        </>
       )}
 
       <KNote>
@@ -2746,7 +2578,8 @@ export function KnowledgePageView({ state }: { state: Extract<SettingsBrowserVie
   const v = state.view!;
   return (
     <KSettingsShell group="agents" title="Knowledge" lead={`What agents know about ${v.repoName}.`} sub back="/settings/agents">
-      <SettingsAnswer said={state.said} problem={state.problem} />
+      {/* Saving says so where a person (and a screen reader) is told: a status line. */}
+      {state.said && !state.problem ? <p role="status">{state.said}</p> : <SettingsAnswer said={state.said} problem={state.problem} />}
       {state.errorMessage ? <KNotice>{state.errorMessage}</KNotice> : null}
       <SettingsProjectPicker action="/settings/knowledge" projects={state.projects} chosen={v.repo} />
       {v.stale ? (
@@ -2766,21 +2599,23 @@ export function KnowledgePageView({ state }: { state: Extract<SettingsBrowserVie
         </KSettingsSection>
       ) : null}
 
-      <KSettingsSection id="knowledge-instructions" title="Project instructions">
-        <HiddenPostForm
-          action="/settings/knowledge/change"
-          hiddenFields={{ repo: v.repo, action: "instructions", identity: v.identity, revision: String(v.revision) }}
-        >
-          <KFormRow label="Instructions" variant="wide">
-            <KTextarea id="knowledge-instructions-input" name="instructions" defaultValue={state.draft?.instructions ?? v.instructions} rows={8} />
-          </KFormRow>
-          <KActs>
-            <KButton variant="primary" type="submit" label="Save instructions" />
-            {v.versionsCount > 0 ? (
-              <KLinkButton href={`/settings/knowledge?repo=${encodeURIComponent(v.repo)}&history=1`} variant="ghost" label={`History (${v.versionsCount})`} />
-            ) : null}
-          </KActs>
-        </HiddenPostForm>
+      <KSettingsSection id="instructions" title="Instructions" lead="What every task in this project reads first.">
+        <pre className="k-scode">{v.instructions || "No project instructions yet."}</pre>
+        <KDisclose summary={v.instructions ? "Edit instructions" : "Add instructions"} open={state.draft?.instructions !== undefined}>
+          <HiddenPostForm
+            action="/settings/knowledge/change"
+            hiddenFields={{ repo: v.repo, action: "instructions", identity: v.identity, revision: String(v.revision) }}
+          >
+            <KTextarea id="knowledge-instructions" name="instructions" defaultValue={state.draft?.instructions ?? v.instructions} rows={5}
+              aria-label="Project instructions" maxLength={4000} placeholder="Goals, preferences, and what good work looks like…" />
+            <KActs>
+              <KButton sm type="submit" label="Save instructions" />
+              {v.versionsCount > 0 ? (
+                <KLinkButton href={`/settings/knowledge?repo=${encodeURIComponent(v.repo)}&history=1`} variant="ghost" label={`History (${v.versionsCount})`} />
+              ) : null}
+            </KActs>
+          </HiddenPostForm>
+        </KDisclose>
       </KSettingsSection>
 
       <KSettingsSection id="knowledge-index" title="Relevant code" state={` · ${v.indexStatus}`}>
@@ -2948,15 +2783,12 @@ export function LearningPageView({ state }: { state: Extract<SettingsBrowserView
 
 export function LeadPageView({ data, said, problem }: { data: LeadViewData; said: string | null; problem: string | null }): React.ReactElement {
   const cur = data.current;
+  const returnTo = data.facts.returnTo;
+  // A save says so once, beside the Save of the form it was.
+  const savedLine = (which: string) => data.saved === which ? <span className="k-ssave-said" role="status">Saved.</span> : null;
   return (
-    <KSettingsShell
-      group="agents"
-      title={data.subagentMode ? "Subagents" : "Chat assistant"}
-      lead={data.subagentMode ? "Helpers the lead looks after." : "The assistant you chat with."}
-      sub
-      back="/settings/agents"
-    >
-      <SettingsAnswer said={said} problem={problem} />
+    <KSettingsShell group="agents" title={data.subagentMode ? "Subagents" : "Lead"} sub back="/settings/agents">
+      {problem ? <KNotice>{problem.charAt(0).toUpperCase() + problem.slice(1)}</KNotice> : said ? <p className="k-notice info" role="status">{said}</p> : null}
       {!data.subagentMode ? (
         cur === null ? (
           data.signedIn !== null ? (
@@ -2989,6 +2821,77 @@ export function LeadPageView({ data, said, problem }: { data: LeadViewData; said
           </KSettingsSection>
         )
       ) : null}
+
+      {data.identity !== undefined ? (
+        <KSettingsSection id="lead-identity" title="Name and persona">
+          <HiddenPostForm action="/settings/lead/identity" data-lead-identity="">
+            <KFormRow label="Name your lead">
+              <KInput id="lead-name" name="name" defaultValue={data.identity.name} maxLength={40} autoComplete="off" required aria-label="Name your lead" />
+            </KFormRow>
+            <KFormRow label="Persona" hint="How it talks to you." variant="top">
+              <KTextarea id="lead-persona" name="persona" rows={4} defaultValue={data.identity.persona} maxLength={600} aria-label="Persona" />
+            </KFormRow>
+            <div className="k-ssave">{savedLine("1")}<KButton sm type="submit" label="Save" /></div>
+          </HiddenPostForm>
+        </KSettingsSection>
+      ) : null}
+
+      {data.about !== undefined ? (
+        <KSettingsSection id="lead-about" title="What your lead knows about you">
+          <HiddenPostForm action="/settings/lead/about" data-lead-about="">
+            <KFormRow label="About you" hint="One per line, up to 20. Used in every project and every chat." variant="top">
+              <KTextarea id="lead-about-text" name="about" rows={Math.min(10, Math.max(4, data.about.length + 1))} defaultValue={data.about.join("\n")} maxLength={20 * 200}
+                placeholder={"Keep copy terse.\nI test changes myself."} aria-label="What your lead knows about you" />
+            </KFormRow>
+            <div className="k-ssave">{savedLine("about")}<KButton sm type="submit" label="Save" /></div>
+          </HiddenPostForm>
+        </KSettingsSection>
+      ) : null}
+
+      {data.quick !== undefined && cur !== null ? (
+        <KSettingsSection id="lead-quick" title="Quick answers"
+          lead={cur.provider === "claude-subscription"
+            ? `Short questions about what's going on, like "what's running?", are answered by ${data.quick.model}, a faster model. Anything that asks for a change still goes to the lead's main model.`
+            : "Short questions about what's going on can go to a faster model. This works only when the lead uses the Anthropic membership."}>
+          {data.quick.canChange ? (
+            <HiddenPostForm action="/settings/lead/quick" data-lead-quick="">
+              <KSwitchInput id="lead-quick" name="enabled" label="Quick answers use a faster model" defaultChecked={data.quick.on} />
+              <div className="k-ssave">{savedLine("quick")}<KButton sm type="submit" label="Save" /></div>
+            </HiddenPostForm>
+          ) : <KNote>{data.quick.on ? "On." : "Off."}</KNote>}
+        </KSettingsSection>
+      ) : null}
+
+      {(data.promises?.length ?? 0) > 0 ? (
+        <KSettingsSection id="lead-promises" title="Promises" lead="What the lead said it would follow up on. Each is reported once, then dropped after 7 days.">
+          {data.promises!.map((p) => (
+            <KSettingsRecord
+              key={p.id}
+              data-promise={p.id}
+              title={p.what}
+              sub={`${p.when.charAt(0).toUpperCase() + p.when.slice(1)}${p.until === undefined ? "" : ` · until ${new Date(p.until).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" })}`}`}
+              action={<PostButton action="/settings/lead/promise/cancel" fields={{ return: returnTo, promise: String(p.id) }} label="Cancel" />}
+            />
+          ))}
+        </KSettingsSection>
+      ) : null}
+
+      <KSettingsSection id="subagents" title="Subagents" right={<KLinkButton sm href="/settings/lead/subagents?add=1#add" data-add-subagent="" label="Add subagent" />}>
+        {data.subagents.length === 0 ? <KNote>None yet. Your lead can ask one for help once it's here.</KNote> : (
+          <div className="k-slinks">
+            {data.subagents.map((one) => (
+              <a key={one.id} className="k-slink noico" href={`/settings/lead/subagents/${one.id}`}>
+                <span className="k-sl"><span className="k-sl-t"><span>{one.name}</span></span><span className="k-sl-h">{`${one.role}${one.status === "Paused" ? " · Paused" : ""}`}</span></span>
+                <span className="k-slink-r" /><span className="k-chev" aria-hidden="true" />
+              </a>
+            ))}
+          </div>
+        )}
+      </KSettingsSection>
+
+      {!data.subagentMode ? <StandingDirectionsSection /> : null}
+
+      <KDisclose summary="Advanced">
       <KSettingsSection
         id="lead-config"
         title="Model and limits"
@@ -3058,42 +2961,29 @@ export function LeadPageView({ data, said, problem }: { data: LeadViewData; said
         />
       </KSettingsSection>
 
-      {!data.subagentMode ? <StandingDirectionsSection /> : null}
 
-      {(data.promises?.length ?? 0) > 0 ? (
-        <KSettingsSection id="lead-promises" title="Open promises">
-          <div className="k-srecs">
-            {data.promises!.map((p) => (
-              <KSettingsRecord
-                key={p.id}
-                title={p.what}
-                sub={p.when}
-                action={
-                  <PostButton action="/settings/lead/promise/cancel" fields={{ promise: String(p.id) }} label="Cancel" />
-                }
-              />
-            ))}
-          </div>
+        <KSettingsSection id="lead-key" title="The lead's own key"
+          lead="A direct API key the lead uses instead of a membership. A pasted key is kept in a file only this account can read, never in the database, and never shown again. ANTHROPIC_API_KEY or OPENROUTER_API_KEY in the environment always wins.">
+          {data.facts.keyFacts.map((one) => (
+            <KSettingsRecord
+              key={one.provider}
+              title={one.provider}
+              sub={one.state === "none" ? "No key yet" : one.state === "environment" ? "From the environment" : `stored ${one.tail ?? ""}`.trim()}
+              action={one.state !== "stored" ? undefined : (
+                <SettingsSectionForm form={{ id: `lead-forget-${one.provider}`, proof: "lead-config", action: "/chat/config", hidden: { return: returnTo, "forget-key": one.provider },
+                  save: { label: "Forget", variant: "danger" }, confirm: `Forget the lead's own ${one.provider} key`, fields: [] }} />
+              )}
+            />
+          ))}
         </KSettingsSection>
-      ) : null}
 
-      {data.subagents.length > 0 ? (
-        <KSettingsSection id="lead-subagents" title="Subagents">
-          <div className="k-srecs">
-            {data.subagents.map((sa) => (
-              <KSettingsRecord
-                key={sa.id}
-                title={
-                  <>
-                    {sa.name} <KChip word={sa.status} />
-                  </>
-                }
-                sub={`${sa.role} · ${sa.model}`}
-              />
-            ))}
-          </div>
-        </KSettingsSection>
-      ) : null}
+        {cur !== null ? (
+          <KSettingsSection id="lead-off" title="Turn the lead off">
+            <SettingsSectionForm form={{ id: "lead-off-form", proof: "lead-config", action: "/chat/config", hidden: { return: returnTo, off: "1" },
+              save: { label: "Turn the lead off", variant: "danger" }, confirm: "Turn the lead off", note: "The lead stops answering until you turn it on again.", fields: [] }} />
+          </KSettingsSection>
+        ) : null}
+      </KDisclose>
     </KSettingsShell>
   );
 }
@@ -3254,10 +3144,9 @@ export function SkillsPageView({ state }: { state: Extract<SettingsBrowserView, 
                 }
                 sub={`${sk.description} · ${sk.source}`}
                 action={
-                  <PostButton action="/settings/skills/change" fields={{
+                  <PostButton action="/settings/skills/library" fields={{ revision: String(lib.revision), repo: state.repo ?? "",
                       action: sk.enabled ? "disable-skill" : "enable-skill",
                       sha: sk.sha,
-                      revision: String(lib.revision),
                       ...(state.repo ? { repo: state.repo } : {}),
                     }} variant="outline" label={sk.enabled ? "Disable" : "Enable"} />
                 }
@@ -3266,16 +3155,17 @@ export function SkillsPageView({ state }: { state: Extract<SettingsBrowserView, 
           </div>
         )}
 
-        <KDisclose summary="Add a skill">
+        <KDisclose summary="Add a single skill to all projects">
           <HiddenPostForm
-            action="/settings/skills/change"
-            hiddenFields={{ action: "import-skill", method: "paste", ...(state.repo ? { repo: state.repo } : {}) }}
+            action="/settings/skills/library"
+            hiddenFields={{ action: "import-skill", method: "paste", repo: state.repo ?? "", revision: String(lib.revision) }}
           >
-            <KFormRow label="SKILL.md content" variant="wide">
-              <KTextarea id="skill-paste-content" name="content" defaultValue={state.pasteDraft ?? ""} rows={10} className="k-mono" />
+            <KFormRow label="SKILL.md" hint="Added to the global library and enabled across all projects unless opted out." variant="top">
+              <KTextarea id="global-skill-content" name="content" rows={6} required maxLength={24576}
+                placeholder={"---\nname: code-review\ndescription: Review changes for clarity and bugs.\n---\nWrite your instructions here."} aria-label="Global SKILL.md" />
             </KFormRow>
             <KActs>
-              <KButton type="submit" label="Add skill" />
+              <KButton sm type="submit" label="Add to global library" />
             </KActs>
           </HiddenPostForm>
         </KDisclose>
@@ -3314,7 +3204,7 @@ export function SkillsPageView({ state }: { state: Extract<SettingsBrowserView, 
                 title={b.repoLabel}
                 sub={`${b.skillCount} skills · ${b.pinnedCommit.slice(0, 12)}`}
                 action={
-                  <PostButton action="/settings/skills/change" fields={{
+                  <PostButton action="/settings/skills/library" fields={{ revision: String(lib.revision), repo: state.repo ?? "",
                       action: "sweep-bundle",
                       bundle: b.id,
                       ...(state.repo ? { repo: state.repo } : {}),
@@ -3335,7 +3225,7 @@ export function SkillsPageView({ state }: { state: Extract<SettingsBrowserView, 
                 title={ls.label}
                 sub={`${ls.targetDir}${ls.lastSynced ? ` · synced ${ls.lastSynced}` : ""}`}
                 action={
-                  <PostButton action="/settings/skills/change" fields={{
+                  <PostButton action="/settings/skills/library" fields={{ revision: String(lib.revision), repo: state.repo ?? "",
                       action: "local-sync",
                       tool: ls.tool,
                       enabled: ls.enabled ? "0" : "1",
@@ -3347,6 +3237,8 @@ export function SkillsPageView({ state }: { state: Extract<SettingsBrowserView, 
           </div>
         </KSettingsSection>
       ) : null}
+
+      {state.projectSkills == null ? <p>Add a project to manage project-specific skills.</p> : <ProjectSkillsSection data={state.projectSkills} />}
     </KSettingsShell>
   );
 }

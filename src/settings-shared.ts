@@ -67,6 +67,9 @@ export function needsByGroup(items: readonly NeedsItem[]): Record<string, number
 export const flagsOf = (counts: Record<string, number>): Record<string, boolean> =>
   Object.fromEntries(Object.keys(counts).map((key) => [key, true]));
 
+/** A limit Settings flags as Needs you: one that pauses work and is at or near its limit. */
+export const limitNeedsYou = (budget: { hardStop: boolean; percent: number }): boolean => budget.hardStop && budget.percent >= 90;
+
 export const money = (microusd: number): string =>
   microusd > 0 && microusd < 10_000
     ? "<$0.01"

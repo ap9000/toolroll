@@ -32,6 +32,9 @@ export type StepUpFieldProps = {
   hint?: string;
   error?: string | null;
   optional?: boolean;
+  /** The form asks for this in its own popover now that the app runs (settings-form.tsx): the field in the form is
+   * hidden, so it is never required there (a hidden required field blocks the post before Save is even pressed). */
+  askedElsewhere?: boolean;
   autoFocus?: boolean;
   placeholder?: string;
   className?: string;
@@ -62,6 +65,7 @@ export function StepUpField({
   hint,
   error,
   optional = false,
+  askedElsewhere = false,
   autoFocus = false,
   placeholder,
   className,
@@ -70,7 +74,7 @@ export function StepUpField({
   if (row.field === null || row.proof === "none") return null;
   const typedOnly = isTypedOnlyProof(row);
   const fieldName = row.field;
-  const required = !(optional && row.when !== undefined);
+  const required = !askedElsewhere && !(optional && row.when !== undefined);
 
   return (
     <ReauthProof kind={typedOnly ? "typed-password" : row.proof === "step-up" ? "step-up" : "credential"} field={fieldName}>

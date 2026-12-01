@@ -1,6 +1,8 @@
 import type { BrowserUpdates } from "../../browser-workspace.js";
+import type { SavingsReport, SavingsRow } from "../../route-savings.js";
 import type {
   ApprovalRulesView,
+  LimitRowView,
   LeadFormFacts,
   ModePageView,
   ModelsView,
@@ -31,6 +33,10 @@ export type SettingsFieldSpec =
       value?: string;
       placeholder?: string;
       required?: boolean;
+      pattern?: string;
+      spellCheck?: boolean;
+      autoComplete?: string;
+      ariaLabel?: string;
       min?: number;
       max?: number;
       step?: string;
@@ -96,6 +102,43 @@ export type SettingsFieldSpec =
       required?: boolean;
       placeholder?: string;
       layout?: "wide" | "inline";
+    }
+  | {
+      /** One choice made by pressing it: a row of submit buttons sharing a name (the pressed one is the current value). */
+      kind: "segment";
+      name: string;
+      label: string;
+      hint?: string | null;
+      current: string;
+      items: ReadonlyArray<readonly [string, string]>;
+    }
+  | {
+      kind: "color";
+      name: string;
+      label: string;
+      hint?: string | null;
+      value: string;
+      ariaLabel: string;
+    }
+  | {
+      /** How a destination is doing, in one line, beside its field (Settings → Monitoring). */
+      kind: "status";
+      sink: string;
+      state: "starting" | "failing" | "ok";
+      text: string;
+    }
+  | {
+      /** A row that only says something (a heading over the rows below it). */
+      kind: "row";
+      label: string;
+      hint?: string | null;
+      layout?: "wide" | "inline";
+    }
+  | {
+      /** Fields folded under a disclosure, inside the same form. */
+      kind: "disclose";
+      label: string;
+      fields: readonly SettingsFieldSpec[];
     }
   | {
       kind: "note";
@@ -184,7 +227,9 @@ export type SettingsBlockItem =
       }>;
     }
   | { type: "bullets"; title?: string; items: readonly string[] }
-  | { type: "code"; title?: string; code: string };
+  | { type: "code"; title?: string; code: string }
+  /** One line to copy (an address to register), in a labelled row. */
+  | { type: "code-line"; label: string; hint?: string; code: string };
 
 /** Declarative section block used for General, Computers, and simple subpages. */
 export type SettingsSectionBlock = {
@@ -192,15 +237,9 @@ export type SettingsSectionBlock = {
   title: string;
   state?: string;
   lead?: string;
+  /** What sits beside the heading (a switch's one button), in a span with this id when given. */
+  right?: { id?: string; items: readonly SettingsBlockItem[] };
   items: readonly SettingsBlockItem[];
-};
-
-export type RequestBudgetData = {
-  maxPerTaskUsd: string;
-  maxPerDayUsd: string;
-  spentTodayUsd: string;
-  remainingTodayUsd: string | null;
-  notes: readonly string[];
 };
 
 type ControlSetupData = {
@@ -406,6 +445,43 @@ export type ChatAppViewData = {
   notes: readonly string[];
 };
 
+/** A saved skill as the Skills page shows it (server/settings.ts skillCardOf). */
+export type SkillCardData = {
+  name: string;
+  sha: string;
+  description: string;
+  requirements: string | null;
+  warnings: readonly string[];
+  source: string;
+  /** Its files and size, in words ("2 files · 3 KB"). */
+  size: string;
+  skillMd: string;
+  files: readonly string[];
+};
+
+/** One version of a project's skill, with the one status new tasks in the project get from it. */
+export type ProjectSkillCard = SkillCardData & { enabled: boolean; replaced: boolean; status: { word: string; tone: "" | "done" }; /** The test form's one-time request id. */ nonce: string };
+
+/** A project's own skills (project-skills.ts skillsView), or why they can't be read. */
+export type ProjectSkillsData =
+  | { problem: string }
+  | {
+      problem: null;
+      repo: string;
+      identity: string;
+      revision: number;
+      canManage: boolean;
+      /** The version the address names (?skill=), opened for review. */
+      focus: string;
+      /** The report agent a test uses, in words. */
+      agent: string;
+      draft: Readonly<Record<string, string>>;
+      /** How many skills reach new tasks in this project. */
+      active: number;
+      groups: ReadonlyArray<{ name: string; query: string; primary: ProjectSkillCard; older: readonly ProjectSkillCard[] }>;
+      history: ReadonlyArray<{ revision: number; actor: string; at: string; current: boolean; enabled: string }>;
+    };
+
 export type SkillLibraryViewData = {
   revision: number;
   repo: string | null;
@@ -517,28 +593,28 @@ export type PhoneViewData = {
 
 export type SessionsViewData = {
   hasPassword: boolean;
-  canAct: boolean;
   everyone: boolean;
   canSeeEveryone: boolean;
   daysChoices: readonly number[];
-  limitsNote: string;
+  /** This person's own other signed-in browsers (Sign out everywhere else). */
+  others: number;
   sessions: ReadonlyArray<{
     idHash: string;
+    /** The record's data-session: the hash's first 12 characters. */
+    idShort: string;
     account: string;
-    current: boolean;
-    label: string;
-    created: string;
-    lastUsed: string;
+    here: boolean;
+    device: string;
+    sub: string;
+    when: string;
   }>;
+  /** Live tokens only (a revoked or expired one is gone from the list). */
   tokens: ReadonlyArray<{
     id: string;
     account: string;
     name: string;
-    access: string;
-    created: string;
-    expires: string;
-    lastUsed: string | null;
-    revoked: string | null;
+    sub: string;
+    when: string;
   }>;
   requestLimits?: {
     everyone: { readPerMinute: number | null; actPerMinute: number | null; perDay: number | null };
@@ -609,12 +685,30 @@ export type LeadViewData = {
     status: string;
   }>;
   subagentMode: boolean;
-  promises?: ReadonlyArray<{ id: number; what: string; when: string }>;
+  promises?: ReadonlyArray<{ id: number; what: string; when: string; until?: string }>;
+  /** The lead's name and persona for this person (lead-identity.ts). */
+  identity?: { name: string; persona: string };
+  /** Which form the last save was (?saved=1 identity, about, quick): its section says Saved. */
+  saved?: string | null;
+  /** What the lead knows about this person, one line each (lead-about.ts). */
+  about?: readonly string[];
+  /** Quick answers: on, the faster model's name, and whether this person may change it (an instance operator). */
+  quick?: { on: boolean; model: string; canChange: boolean };
 };
 
-export type SpendViewData = Omit<SpendView, "subagentNames"> & {
+/** A suggestion or rule on Spend, with its words drawn by the server (route-savings.ts). */
+export type SpendSavingsRow = SavingsRow & {
+  sides: { configured: { median: string; parts: string[] }; cheaper: { median: string; parts: string[] } };
+  notEnough: string;
+  pricesLine: string;
+};
+
+export type SpendViewData = Omit<SpendView, "subagentNames" | "savings"> & {
   subagentNames: ReadonlyArray<readonly [number, string]>;
   repo: string | null;
+  /** Every limit's row, in the page's order: the one that needs you first, the other saved ones, then those with none. */
+  limitRows: LimitRowView[];
+  savings?: (Omit<SavingsReport, "rows"> & { rows: SpendSavingsRow[] }) | { error: string } | null;
 };
 
 /** Union of all Settings, Phone, Sessions, People, and Caps BrowserView payloads. */
@@ -641,7 +735,6 @@ export type SettingsBrowserView =
       kind: "settings-spend";
       view: SpendViewData;
       projects: readonly SettingsProjectChoice[];
-      requestBudget: RequestBudgetData | null;
       said: string | null;
       problem: string | null;
     }
@@ -785,6 +878,8 @@ export type SettingsBrowserView =
       projectName: string | null;
       projects: readonly SettingsProjectChoice[];
       library?: SkillLibraryViewData;
+      /** This project's own skills, under the global library (null: no project). */
+      projectSkills?: ProjectSkillsData | null;
       revise?: {
         name: string;
         sha: string;

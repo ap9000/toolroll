@@ -303,19 +303,15 @@ function appearanceSection(): SectionImpl<SectionPrefs> {
               hidden: { return: back },
               fields: [
                 {
-                  kind: "radios",
+                  kind: "segment",
                   name: "theme",
-                  legend: "Theme",
+                  label: "Theme",
                   hint: "Light, dark, or whatever this device uses.",
                   current: prefs.theme,
-                  items: [
-                    { value: "system", label: "Match device" },
-                    { value: "light", label: "Light" },
-                    { value: "dark", label: "Dark" },
-                  ],
+                  items: [["system", "Match device"], ["light", "Light"], ["dark", "Dark"]],
                 },
               ],
-              save: { label: "Save theme", variant: "outline", sm: true },
+              save: null,
             },
           },
           {
@@ -350,6 +346,17 @@ function appearanceSection(): SectionImpl<SectionPrefs> {
               {
                 type: "form",
                 form: {
+                  id: "accent-picker",
+                  proof: "appearance",
+                  action: "/settings/appearance",
+                  gate: true,
+                  hidden: { return: back },
+                  fields: [{ kind: "color", name: "accent", label: "Colour picker", hint: "Pick any swatch for buttons, focus and what needs you.", value: prefs.accent, ariaLabel: "Pick a colour" }],
+                },
+              },
+              {
+                type: "form",
+                form: {
                   id: "accent-own",
                   proof: "appearance",
                   action: "/settings/appearance",
@@ -365,6 +372,10 @@ function appearanceSection(): SectionImpl<SectionPrefs> {
                       value: custom ?? "",
                       placeholder: "#3b82f6",
                       required: true,
+                      pattern: "#?[0-9a-fA-F]{6}",
+                      spellCheck: false,
+                      autoComplete: "off",
+                      ariaLabel: "Your own colour",
                     },
                   ],
                 },
@@ -470,20 +481,14 @@ function advancedSection(): SectionImpl<AdvancedSummary, readonly { title: strin
       title: "Show advanced features",
       state: summary.on ? " · on" : " · off",
       lead: "Flows, other computers, spend limits, operating modes and the rest, in your menus. They keep working either way.",
+      // `show-advanced`: the old page's switch keeps its id, for links and bookmarks.
+      right: {
+        id: "show-advanced",
+        items: summary.canSwitch
+          ? [{ type: "form" as const, form: { action: "/settings/advanced", hidden: { advanced: summary.on ? "off" : "on" }, save: { label: summary.on ? "Turn off" : "Turn on", sm: true }, fields: [] } }]
+          : [],
+      },
       items: [
-        ...(summary.canSwitch
-          ? [
-              {
-                type: "form" as const,
-                form: {
-                  action: "/settings/advanced",
-                  hidden: { advanced: summary.on ? "off" : "on" },
-                  save: { label: summary.on ? "Turn off" : "Turn on", sm: true },
-                  fields: [],
-                },
-              },
-            ]
-          : []),
         detail === null
           ? {
               type: "actions",

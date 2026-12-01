@@ -1,6 +1,7 @@
 import React from "react";
 import { PeopleView, SessionsView } from "./people-view.js";
 import { SettingsHomeView } from "./settings-home-view.js";
+import { SpendView } from "./spend-view.js";
 import {
   ApprovalPageView,
   CapsView,
@@ -18,7 +19,6 @@ import {
   ProjectSettingsPageView,
   SettingsAreaPageView,
   SkillsPageView,
-  SpendPageView,
   ToolsPageView,
   UpdatesPageView,
 } from "./settings-pages-view.js";
@@ -35,7 +35,7 @@ export function SettingsView({ view }: { view: SettingsBrowserView }): React.Rea
     case "settings-area":
       return <SettingsAreaPageView view={view} />;
     case "settings-spend":
-      return <SpendPageView view={view.view} projects={view.projects} requestBudget={view.requestBudget} said={view.said} problem={view.problem} />;
+      return <SpendView view={view.view} said={view.said} problem={view.problem} />;
     case "settings-mode":
       return <ModePageReactView view={view.view} />;
     case "settings-mode-confirm":

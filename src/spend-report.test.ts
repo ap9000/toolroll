@@ -15,7 +15,7 @@ import { spendReport, spendReportCsv, spendRows, type SpendRow } from "./spend-r
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { money } from "./settings-shared.js";
-import { SpendPageView } from "./browser/views/settings-pages-view.js";
+import { SpendView } from "./browser/views/spend-view.js";
 import type { Database } from "./store.js";
 
 let dir: string, store: Store, home: string | undefined;
@@ -234,10 +234,8 @@ test("the page never shows unknown cost or unreported plan usage as $0", () => {
   const csv = spendReportCsv(rows, new Map());
   expect(csv).toContain("unknown");
   expect(csv).toContain("subscription");
-  const page = renderToStaticMarkup(createElement(SpendPageView, {
-    view: { month: MONTH.name, previous: "2026-09", next: null, report, budgets: [], windows: null, subagentNames: [], repo: null },
-    projects: [],
-    requestBudget: null,
+  const page = renderToStaticMarkup(createElement(SpendView, {
+    view: { month: MONTH.name, previous: "2026-09", next: null, report, budgets: [], windows: null, subagentNames: [], repo: null, limitRows: [] },
     said: null,
     problem: null,
   }));
@@ -255,10 +253,8 @@ test("sub-cent plan usage and estimates show as under a cent on the page, in the
   expect(report.totals).toMatchObject({ usageMicrousd: 1_000, estimatedMicrousd: 1_000 });
   expect(money(report.totals.usageMicrousd)).toBe("<$0.01");
   expect(money(report.totals.estimatedMicrousd)).toBe("<$0.01");
-  const page = renderToStaticMarkup(createElement(SpendPageView, {
-    view: { month: MONTH.name, previous: "2026-09", next: null, report, budgets: [], windows: null, subagentNames: [], repo: null },
-    projects: [],
-    requestBudget: null,
+  const page = renderToStaticMarkup(createElement(SpendView, {
+    view: { month: MONTH.name, previous: "2026-09", next: null, report, budgets: [], windows: null, subagentNames: [], repo: null, limitRows: [] },
     said: null,
     problem: null,
   }));

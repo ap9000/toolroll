@@ -49,7 +49,7 @@ export type SavingsSide = {
 };
 
 type SavingsKind = "rule" | "trial" | "suggestion";
-type SavingsRow = {
+export type SavingsRow = {
   kind: SavingsKind; id: string; repo: string; project: string; size: "small" | "medium";
   state: string; status: string;
   /** The configured model's side (before, for a rule or trial) and the cheaper model's (after). */
@@ -128,14 +128,14 @@ export function sideWords(side: SavingsSide): { median: string; parts: string[] 
 }
 
 /** The listed prices in words, per million tokens. */
-function pricesWords(row: Pick<SavingsRow, "prices" | "pricesFrom" | "configured" | "cheaper">): string {
+export function pricesWords(row: Pick<SavingsRow, "prices" | "pricesFrom" | "configured" | "cheaper">): string {
   if (row.prices === null) return "Listed prices: not recorded.";
   const p = row.prices;
   return `${row.pricesFrom === "accepted" ? "Listed prices when accepted" : "Listed prices now"}, per million tokens in / out: ${row.cheaper.name} ${perMillion(p.model.in)} / ${perMillion(p.model.out)}, ${row.configured.name} ${perMillion(p.configured.in)} / ${perMillion(p.configured.out)}.`;
 }
 
 /** What not having enough priced results means, in words. */
-function notEnoughWords(row: Pick<SavingsRow, "configured" | "cheaper">): string {
+export function notEnoughWords(row: Pick<SavingsRow, "configured" | "cheaper">): string {
   return `Not enough priced results yet: ${row.cheaper.apiPriced} and ${row.configured.apiPriced}; ${SAVINGS_TERMS.minPriced} on each side are needed before a median shows.`;
 }
 
