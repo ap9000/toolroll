@@ -6,7 +6,7 @@
  */
 
 import { describe, test, expect, beforeEach, afterEach, vi } from "vitest";
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openStore, type Store } from "./store.js";
@@ -1458,7 +1458,7 @@ describe("free-text answers — a reply becomes the note, a tap remains the choi
     script.updates.push([]);
     await bridgePass(store, { readProjects, botId: BOT, transport: script.transport, clock: () => later(2_000) });
     const keyboardCall = script.calls.filter(one => one.method === "sendMessage").pop();
-    const keyboard = (keyboardCall?.params["reply_markup"] as { inline_keyboard: { callback_data: string }[][] }).inline_keyboard;
+    const keyboard = (keyboardCall!.params["reply_markup"] as { inline_keyboard: { callback_data: string }[][] }).inline_keyboard;
     const chooseOpen = keyboard[0]?.[0]?.callback_data as string;
     // The scripted transport minted message ids from 100; the LAST decision
     // part carried the keyboard.
@@ -1518,7 +1518,7 @@ describe("free-text answers — a reply becomes the note, a tap remains the choi
     ]);
     script.updates.push([]);
     await bridgePass(store, { readProjects, botId: BOT, transport: script.transport, clock: () => later(2_000) });
-    const keyboard = (script.calls.filter(one => one.method === "sendMessage").pop()?.params["reply_markup"] as { inline_keyboard: { callback_data: string }[][] }).inline_keyboard;
+    const keyboard = (script.calls.filter(one => one.method === "sendMessage").pop()!.params["reply_markup"] as { inline_keyboard: { callback_data: string }[][] }).inline_keyboard;
     const chooseDrop = keyboard[1]?.[0]?.callback_data as string;
     const sends = script.calls.filter(one => one.method === "sendMessage").length;
     const keyboardMessageId = 100 + sends - 1;
@@ -1530,7 +1530,7 @@ describe("free-text answers — a reply becomes the note, a tap remains the choi
     await bridgePass(store, { readProjects, botId: BOT, transport: script.transport, clock: () => later(4_000) });
     const armEdit = script.calls.filter(one => one.method === "editMessageText").pop();
     expect(String(armEdit?.params["text"])).toContain("| only the staging table");
-    const confirmKeyboard = (armEdit?.params["reply_markup"] as { inline_keyboard: { callback_data: string }[][] }).inline_keyboard;
+    const confirmKeyboard = (armEdit!.params["reply_markup"] as { inline_keyboard: { callback_data: string }[][] }).inline_keyboard;
     const confirmToken = confirmKeyboard[0]?.[0]?.callback_data as string;
 
     // A NEWER note lands while armed: the confirmation is stranded.

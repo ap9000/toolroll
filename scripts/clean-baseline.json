@@ -1,0 +1,48 @@
+{
+  "oxlint": {
+    "eslint(no-loss-of-precision)": 3,
+    "eslint(no-unneeded-ternary)": 1,
+    "eslint(no-unsafe-finally)": 2,
+    "eslint(no-unused-vars)": 191,
+    "eslint(no-useless-computed-key)": 2,
+    "eslint(no-useless-concat)": 10,
+    "eslint(no-useless-escape)": 6,
+    "eslint(no-useless-return)": 8,
+    "eslint(prefer-const)": 4,
+    "oxc(no-accumulating-spread)": 4,
+    "typescript(await-thenable)": 52,
+    "typescript(no-duplicate-type-constituents)": 1,
+    "typescript(no-empty-object-type)": 2,
+    "typescript(no-explicit-any)": 60,
+    "typescript(no-floating-promises)": 9,
+    "typescript(no-implied-eval)": 4,
+    "typescript(no-meaningless-void-operator)": 1,
+    "typescript(no-misused-promises)": 20,
+    "typescript(no-misused-spread)": 20,
+    "typescript(no-redundant-type-constituents)": 41,
+    "typescript(no-this-alias)": 13,
+    "typescript(no-unsafe-unary-minus)": 2,
+    "typescript(no-useless-default-assignment)": 5,
+    "typescript(only-throw-error)": 10,
+    "typescript(prefer-promise-reject-errors)": 12,
+    "typescript(require-array-sort-compare)": 80,
+    "typescript(switch-exhaustiveness-check)": 31,
+    "typescript(unbound-method)": 191,
+    "unicorn(no-new-array)": 2,
+    "unicorn(no-useless-fallback-in-spread)": 1,
+    "unicorn(prefer-array-flat-map)": 4,
+    "unicorn(prefer-array-some)": 5,
+    "unicorn(prefer-includes)": 9,
+    "unicorn(prefer-regexp-test)": 2,
+    "unicorn(prefer-string-starts-ends-with)": 10
+  },
+  "knip": {
+    "exports": 249,
+    "types": 56
+  },
+  "tsc": {
+    "type errors in attack tests": 38,
+    "type errors in tests": 32,
+    "unused locals and parameters in tests": 68
+  }
+}

@@ -10,10 +10,10 @@ import { attributes, html, joinHtml, scriptElement, styleElement, type Html, typ
 import { requestContext } from "./request-context.js";
 
 /** The brand, as the workspace sidebar shows it. */
-export const BRAND_HTML = html`<span class="so-brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>Toolroll`;
+const BRAND_HTML = html`<span class="so-brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>Toolroll`;
 
 /** The design contract every page carries (impeccable direction, 2026-09-27). */
-export const DESIGN_CONTRACT = html`<!-- THESIS: a control plane that stays quiet until a person is needed; it refuses the dashboard default of coloured status everywhere and an accent on every button.
+const DESIGN_CONTRACT = html`<!-- THESIS: a control plane that stays quiet until a person is needed; it refuses the dashboard default of coloured status everywhere and an accent on every button.
 OWN-WORLD: a neutral grey frame with paper sheets inset into it (Arc, Linear), Geist for words and Geist Mono for machine facts, ink for every act a person can take, one chart magenta only for what waits on a person plus focus and selection; hairlines and one soft sheet shadow, no glass, no gradients.
 STORY: glance, see the accent count, open the one thing that needs you, act with the one accent verb, leave.
 FIRST VIEWPORT: sidebar on the frame (accent mark, ink New task, the current page as a raised pill, the accent needs-you count); the main sheet with a 52px header over compact 13px rows; the Crew sheet beside it.
@@ -26,12 +26,12 @@ export function pinnedTheme(cookieHeader: string | undefined): "light" | "dark" 
   return value === "light" || value === "dark" ? value : null;
 }
 
-export function themeAttribute(): Html {
+function themeAttribute(): Html {
   return attributes({ "data-theme": requestContext.getStore()?.theme ?? null });
 }
 
 /** A chosen accent (Settings → Appearance) re-pigments the signal tokens only, after the shared stylesheet. */
-export function accentHead(): Html {
+function accentHead(): Html {
   const accent = requestContext.getStore()?.accent ?? null;
   return accent === null ? html`` : styleElement(accentStyle(accent), { "data-accent": accent });
 }

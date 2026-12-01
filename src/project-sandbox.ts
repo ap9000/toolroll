@@ -43,7 +43,7 @@ export function validMachLookup(one: string): boolean {
 }
 
 /** Entries as a setting keeps them: trimmed, distinct, sorted; refused whole when any is invalid or there are too many. */
-export function parseSandboxList(lines: readonly string[], valid: (one: string) => boolean, max: number): { ok: true; list: string[] } | { ok: false; problem: string } {
+function parseSandboxList(lines: readonly string[], valid: (one: string) => boolean, max: number): { ok: true; list: string[] } | { ok: false; problem: string } {
   const list = [...new Set(lines.map(one => one.trim()).filter(one => one !== ""))].sort();
   const bad = list.find(one => !valid(one));
   if (bad !== undefined) return { ok: false, problem: `“${bad.slice(0, 80)}” isn't a valid entry` };

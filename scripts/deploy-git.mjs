@@ -31,7 +31,7 @@ export const TRANSPORTS = ["file", "git", "ssh", "http", "https", "ext", "fd"];
 export const PINNED_PROTOCOLS = ["-c", "protocol.allow=never", ...TRANSPORTS.flatMap(name => ["-c", `protocol.${name}.allow=never`])];
 /** The empty tree's id, and the attribute isolation every read here also takes. */
 const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
-export const NO_ATTRIBUTES = [`--attr-source=${EMPTY_TREE}`, "-c", "core.attributesFile=/dev/null", "-c", "core.pager=cat", "-c", "diff.external=", "-c", "core.alternateRefsCommand="];
+const NO_ATTRIBUTES = [`--attr-source=${EMPTY_TREE}`, "-c", "core.attributesFile=/dev/null", "-c", "core.pager=cat", "-c", "diff.external=", "-c", "core.alternateRefsCommand="];
 export const SAFE_GIT_BASE = ["--no-replace-objects", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.commitGraph=false", ...PINNED_PROTOCOLS, ...NO_ATTRIBUTES];
 
 /** What one read may hold (src/commit-extract.ts EXTRACTION_LIMITS). */

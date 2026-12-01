@@ -24,7 +24,7 @@ export const MEMORY_CHARS = 300;
 /** Facts a subagent keeps on its own: past this, its oldest are forgotten. What people told it is never dropped this way. */
 export const MEMORY_CAP = 300;
 /** Approvals in a row of one action before the subagent suggests loosening its rule. */
-export const SUGGEST_AFTER = 5;
+const SUGGEST_AFTER = 5;
 export const ACCEPT = "accept", DISMISS = "dismiss";
 
 type Done = { ok: true; said: string } | { ok: false; said: string };
@@ -119,7 +119,7 @@ export function memoriesFor(store: Store, mate: SubagentRow, cardText: string, n
 const numberOf = (value: unknown): number | null => typeof value === "number" && Number.isFinite(value) ? value
   : typeof value === "string" && /^\s*\$?\d+(\.\d+)?\s*$/.test(value) ? Number(value.replace(/[$\s]/g, "")) : null;
 /** A limit a person would pick: rounded up to a round number. */
-export const roundUp = (value: number) => { const step = value < 20 ? 1 : value < 100 ? 5 : value < 1000 ? 25 : 100; return Math.ceil(value / step) * step; };
+const roundUp = (value: number) => { const step = value < 20 ? 1 : value < 100 ? 5 : value < 1000 ? 25 : 100; return Math.ceil(value / step) * step; };
 
 /**
  * After a person approves an ask-first call: when they have approved this

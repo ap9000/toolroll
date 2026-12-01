@@ -115,7 +115,7 @@ export function requestUndo(store: Store, mate: SubagentRow, id: number, by: str
 }
 
 /** Make a requested undo call; if the tool says it failed, the original call stands (and can be undone again). */
-export async function finishUndo(store: Store, id: number, io: ToolIo, now: Date): Promise<Done> {
+async function finishUndo(store: Store, id: number, io: ToolIo, now: Date): Promise<Done> {
   const pending = store.subagentCall(id);
   const mate = pending === null ? null : store.getSubagent(pending.subagent);
   if (pending === null || mate === null || pending.undoOf === null || pending.state !== "approved") return { ok: false, said: "That undo was already made." };

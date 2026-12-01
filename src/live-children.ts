@@ -19,13 +19,13 @@ import { createLiveRecorder, type KeyState, type LiveRecord, type LiveRecorder, 
 import { primaryResultEvent, topLevelEvent } from "./stream-scope.js";
 
 export const CHILD_STREAMS_CAP = 16;
-export const CHILD_DELEGATIONS_CAP = 32;
+const CHILD_DELEGATIONS_CAP = 32;
 export const CHILD_OPEN_STEPS_CAP = 32;
-export const CHILD_DEPTH_CAP = 2;
+const CHILD_DEPTH_CAP = 2;
 /** A checkpoint at least this often, in bytes of child records. */
-export const CHILD_CHECKPOINT_BYTES = 32 * 1024;
+const CHILD_CHECKPOINT_BYTES = 32 * 1024;
 
-export type ChildCheckpoint = { s: number; parent: string | null; via?: number; open: string[]; inKey: boolean; tail?: string; ended?: true;
+type ChildCheckpoint = { s: number; parent: string | null; via?: number; open: string[]; inKey: boolean; tail?: string; ended?: true;
   /** What the reader shows for a stream it first learns of here (a read that starts mid-file): its description, start,
    * open steps (as written, already redacted) and, once ended, when and how. Display only; never sealed in a cursor. */
   desc?: string; at?: string; steps?: { id: string; kind: string; target?: string }[]; endedAt?: string; ok?: boolean | null };
@@ -53,7 +53,7 @@ const DELEGATES = new Set(["Task", "Agent"]);
 const brief = (text: string): string => (text.length <= 60 ? text : `${text.slice(0, 59)}…`);
 /** At most about this many bytes of one event's records reach the file; past it words and one-off steps give way to one
  * `cut`, so a checkpoint (written between events) is never far behind any position. */
-export const CHILD_EVENT_WORDS_CAP = 64 * 1024;
+const CHILD_EVENT_WORDS_CAP = 64 * 1024;
 
 const delegationCalls = (content: unknown): Record<string, unknown>[] =>
   Array.isArray(content) ? content.map(object).filter((block): block is Record<string, unknown> => block !== null && block["type"] === "tool_use" && DELEGATES.has(String(block["name"]))) : [];

@@ -20,7 +20,7 @@ const link = z.strictObject({ label: z.string(), path: z.string() });
 export const CHAT_BUTTON_TOKEN = /^(?:[a-f0-9]{32}|d:[a-f0-9]{24})$/;
 
 /** One planned message part, as delivery reads it. */
-export const chatContentShape = {
+const chatContentShape = {
   text: z.string(),
   /** Where the part is sent when not the binding's own DM: a room's channel. */
   channel: z.string().optional(),
@@ -70,10 +70,10 @@ export const chatContentShape = {
   prompt: id.optional(),
 };
 
-export const chatContentSchema = z.strictObject(chatContentShape);
+const chatContentSchema = z.strictObject(chatContentShape);
 export type ChatContent = z.infer<typeof chatContentSchema>;
 
-export const CHAT_PART_VERSION = 1;
+const CHAT_PART_VERSION = 1;
 export const savedChatPartSchema = versioned(CHAT_PART_VERSION, chatContentShape);
 
 /** A saved body or part from before `version`, as version `version`: the fields its schema knows, nothing else. */
@@ -98,7 +98,7 @@ export function savedChatPart(content: ChatContent): string {
 
 // ---- event bodies ------------------------------------------------------------------------------------------------
 
-export const CHAT_EVENT_VERSION = 1;
+const CHAT_EVENT_VERSION = 1;
 
 /** `pair <code>`: only the code's hash is kept. */
 export const chatPairBodySchema = versioned(CHAT_EVENT_VERSION, { hash: z.string() });
@@ -126,7 +126,7 @@ export const chatMessageBodySchema = versioned(CHAT_EVENT_VERSION, {
  */
 export const chatTokenBodySchema = versioned(CHAT_EVENT_VERSION, { token: z.string().regex(CHAT_BUTTON_TOKEN, { error: "must be a Toolroll button token" }) });
 export const chatProblemBodySchema = versioned(CHAT_EVENT_VERSION, { problem: z.string().min(1) });
-export const chatActionBodySchema = z.union([chatTokenBodySchema, chatProblemBodySchema]);
+const chatActionBodySchema = z.union([chatTokenBodySchema, chatProblemBodySchema]);
 
 export type ChatPairBody = z.infer<typeof chatPairBodySchema>;
 export type ChatMessageBody = z.infer<typeof chatMessageBodySchema>;

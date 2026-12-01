@@ -11,7 +11,7 @@ import { expect, test } from "vitest";
 
 const root = resolve(import.meta.dirname, "..");
 const sources = ["scripts", "src"].flatMap(dir => readdirSync(join(root, dir), { recursive: true, encoding: "utf8" })
-  .filter(name => /\.(m?js|ts)$/.test(name) && !/\.test\.ts$/.test(name)).map(name => join(dir, name)));
+  .filter(name => /\.(m?js|ts)$/.test(name) && !name.endsWith(".test.ts")).map(name => join(dir, name)));
 
 test("no source points npm's user and global config at the same literal file", () => {
   const same: string[] = [];

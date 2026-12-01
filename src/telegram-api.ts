@@ -3,7 +3,6 @@ import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { chmodSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { NO_PHONE_LINK, NO_TASK_LINK, type PhoneLink } from "./chat-channel.js";
-import type { ChatIdentity } from "./chat-delivery-state.js";
 import type { TelegramCallbackButton } from "./contracts/telegram-callback.js";
 import { envValue } from "./names.js";
 import { guardTelegram } from "./outbound-privacy.js";
@@ -18,16 +17,9 @@ const TOKEN_SHAPE = /^(\d+):[A-Za-z0-9_-]{20,}$/;
 export const PAIRING_TTL_MS = 10 * 60_000;
 export const BRIDGE_LEASE_MS = 2 * 60_000;
 export const DELIVERY_CLAIM_MS = 2 * 60_000;
-export const TELEGRAM_HOOK_PATH = "/hooks/telegram";
+const TELEGRAM_HOOK_PATH = "/hooks/telegram";
 const HOOK_SECRET_FILE = "telegram-hook-secret";
 
-export const telegramIdentity = (botId: string): ChatIdentity => ({
-  installation: botId,
-  team: botId,
-  app: botId,
-  bot: botId,
-  workspace: "Telegram",
-});
 
 // ---- pushed updates (v98) ----------------------------------------------------
 
@@ -179,7 +171,7 @@ export function networkFenceLine(reason: string): string {
   return `Telegram: not connecting from here — this process runs inside ${reason}, which blocks its network. Replies and notifications go out from the Toolroll service.`;
 }
 
-export function transportError(error: unknown): string {
+function transportError(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error);
   const cause = error instanceof Error ? (error as { cause?: unknown }).cause : undefined;
   if (cause === undefined || cause === null) return message;

@@ -20,32 +20,8 @@ import type { AuthMode } from "./keys.js";
 /** Every sign-in message's dedupe key starts here: `signin:<kind>:<provider>:<ordinal>:<person>`.
  * Not a lifecycle (`life:`) key: those are progress chatter, and an undelivered
  * one stays out of the attention list — this one needs a person. */
-export const SIGN_IN_KEY_PREFIX = "signin:";
+const SIGN_IN_KEY_PREFIX = "signin:";
 
-export const PROVIDER_AUTH_SCHEMA = `
-CREATE TABLE IF NOT EXISTS provider_auth_pause (
-  id          INTEGER PRIMARY KEY AUTOINCREMENT,
-  provider    TEXT NOT NULL,
-  ordinal     INTEGER NOT NULL,
-  auth_mode   TEXT NOT NULL DEFAULT 'subscription' CHECK (auth_mode IN ('subscription', 'api-key', 'agent-login')),
-  opened_at   TEXT NOT NULL,
-  first_run   INTEGER,
-  task_ref    INTEGER,
-  runs        INTEGER NOT NULL DEFAULT 1,
-  -- 1 once a sign-in probe during this pause said the provider is signed out:
-  -- only a probe that then sees it signed in again may lift the pause.
-  probe_saw_out INTEGER NOT NULL DEFAULT 0,
-  lifted_at   TEXT,
-  lifted_by   TEXT,
-  lifted_how  TEXT CHECK (lifted_how IS NULL OR lifted_how IN ('run', 'probe', 'person')),
-  resumed     INTEGER,
-  -- The last task let through as a trial while paused: a sign-in check can
-  -- say "logged in" for a session that no longer works, so a real run decides.
-  last_trial_at TEXT,
-  UNIQUE (provider, ordinal)
-);
-CREATE UNIQUE INDEX IF NOT EXISTS provider_auth_pause_open ON provider_auth_pause (provider) WHERE lifted_at IS NULL;
-`;
 
 export type AuthPause = {
   id: number;

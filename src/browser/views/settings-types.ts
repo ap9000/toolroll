@@ -203,7 +203,7 @@ export type RequestBudgetData = {
   notes: readonly string[];
 };
 
-export type ControlSetupData = {
+type ControlSetupData = {
   repo: string;
   repoName: string;
   projects: readonly SettingsProjectChoice[];
@@ -221,14 +221,14 @@ export type ControlSetupData = {
   runners: ReadonlyArray<{ name: string; status: string; lastSeen: string | null }>;
 };
 
-export type ControlConnectionData = {
+type ControlConnectionData = {
   repo: string | null;
   providers: ReadonlyArray<{ id: string; name: string; status: string; detail: string }>;
   runners: ReadonlyArray<{ name: string; state: string; detail: string }>;
   summary: string;
 };
 
-export type ControlSetupPreviewData = {
+type ControlSetupPreviewData = {
   repo: string;
   inputs: { provider: string; model: string; command: string; seconds: string };
   fingerprint: string;
@@ -239,7 +239,7 @@ export type ControlSetupPreviewData = {
   } | null;
 };
 
-export type ControlInstructionsPreviewData = {
+type ControlInstructionsPreviewData = {
   repo: string;
   skillPath: string;
   content: string;
@@ -354,7 +354,7 @@ export type KnowledgeViewData = {
   } | null;
 };
 
-export type KnowledgeHistoryData = {
+type KnowledgeHistoryData = {
   repo: string;
   repoName: string;
   selected?: { revision: number; instructions: string } | null;
@@ -439,7 +439,7 @@ export type SkillLibraryViewData = {
   }>;
 };
 
-export type PhonePairingStatusData = {
+type PhonePairingStatusData = {
   pairSessionId: string;
   status: string;
   confirmCode: string | null;

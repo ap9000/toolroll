@@ -18,7 +18,7 @@ import { wasInterrupted } from "./run-ending.js";
 import type { Store } from "./store.js";
 import { runActivityOf } from "./task-activity.js";
 
-export const AGENT_GROUPS: readonly { key: AgentGroupKey; label: string }[] = [
+const AGENT_GROUPS: readonly { key: AgentGroupKey; label: string }[] = [
   { key: "needs-you", label: "Needs you" },
   { key: "working", label: "Working" },
   { key: "stuck", label: "Stuck" },
@@ -81,7 +81,7 @@ function readFacts(row: Row): AgentFacts {
  * those finished since $kept, one per task (its newest), never a scan of every run. A candidate a newer build of the
  * same task has replaced is dropped by an indexed probe, so the row is still the task's newest build.
  */
-export const BOARD_CANDIDATES = `WITH candidate AS (
+const BOARD_CANDIDATES = `WITH candidate AS (
     SELECT task_ref, id FROM run WHERE role = 'builder' AND outcome IS NULL
     UNION ALL
     SELECT task_ref, id FROM run WHERE role = 'builder' AND outcome IS NOT NULL AND finished_at >= $kept
@@ -168,7 +168,7 @@ export function sealedDiffOf(store: Store, root: string | undefined, run: number
 const files = (count: number) => `${count} ${count === 1 ? "file" : "files"}`;
 
 /** A row's diff size: the sealed stats once finished, the pulse's count while it runs. */
-export function diffWords(facts: AgentFacts, diff: DiffSummary | null): string | null {
+function diffWords(facts: AgentFacts, diff: DiffSummary | null): string | null {
   if (facts.outcome !== null) {
     if (diff === null) return null;
     if (diff.fileCount === 0) return "No changes";
@@ -239,7 +239,7 @@ export function agentRunFingerprint(store: Store, run: number): string | null {
 
 
 /** The timeline's windows, all rolling (so no server time zone decides what "today" means); two hours by default. */
-export const LANE_WINDOWS: readonly { key: AgentLaneWindow; label: string }[] = [{ key: "30m", label: "30m" }, { key: "2h", label: "2h" }, { key: "24h", label: "24h" }];
+const LANE_WINDOWS: readonly { key: AgentLaneWindow; label: string }[] = [{ key: "30m", label: "30m" }, { key: "2h", label: "2h" }, { key: "24h", label: "24h" }];
 /** Rows the timeline shows: twenty running tasks read as twelve rows and a count, not a wall. */
 export const LANE_ROWS = 12;
 /** Runs are found by their start back this far; a builder that finished in the window is also found by its finish
@@ -286,7 +286,7 @@ export function laneLiveRunsSql(): string {
     WHERE task_ref = $ref AND outcome IS NULL AND role IN ${LANE_ROLES}`;
 }
 /** Rows one task's lookups read at most, newest first: a task with thousands of runs costs the same as one with a few. */
-export const LANE_TASK_READ = 2000;
+const LANE_TASK_READ = 2000;
 /** One chosen task's runs that finished in the window: a seek on its own runs from its first finished run in the
  * window (lead_status_task_run), reading at most LANE_TASK_READ of its newest runs; the newest LANE_SEGMENTS. */
 export function laneRunsSql(): string {
@@ -297,7 +297,7 @@ export function laneRunsSql(): string {
 }
 /** A task's newest build, whenever it ran, among its newest 500 runs: the row's state comes from it even when it
  * finished before the window. A task with more runs than that since its last build reads as planning or idle. */
-export function laneNewestBuildSql(): string {
+function laneNewestBuildSql(): string {
   return `SELECT id FROM (SELECT id, role FROM run WHERE task_ref = $ref ORDER BY id DESC LIMIT 500) WHERE role = 'builder' LIMIT 1`;
 }
 

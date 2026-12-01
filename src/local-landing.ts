@@ -106,7 +106,7 @@ export type LandingPlan = {
   key: string;
 };
 export type Squash = { policy: "squash"; base: string | null; commit: string; tree: string; checkedTree: string; time: number; message: string; files: string[]; fileCount: number; added: number; removed: number };
-export type CheckBindings = { full: string | null; quick: string | null; setup: string | null; access: string };
+type CheckBindings = { full: string | null; quick: string | null; setup: string | null; access: string };
 /** The project's check command, quick command, setup and check access as they stand now. */
 function checkBindingsOf(store: Store, repo: string): CheckBindings {
   return { full: store.liveVerifyCommand(repo)?.digest ?? null, quick: store.liveVerifyCommand(quickVerifyKey(repo))?.digest ?? null,
@@ -118,7 +118,7 @@ export type LandingRead =
       /** A later commit on the branch exactly reverted it (revertedOnBranch): said as the task page says it. Display only. */
       reverted?: boolean } }
   | { ok: false; reason: LandRefusal; message: string };
-export type LandRefusal = "pull-requests" | "not-found" | "not-complete" | "checks" | "destination" | "moved" | "occupied" | "dirty" | "unsupported" | "git" | "busy" | "stale" | "authority" | "nothing";
+type LandRefusal = "pull-requests" | "not-found" | "not-complete" | "checks" | "destination" | "moved" | "occupied" | "dirty" | "unsupported" | "git" | "busy" | "stale" | "authority" | "nothing";
 export type LandResult =
   | { ok: true; replayed: boolean; kind: "land" | "undo"; ref: string; branch: string; commit: string; old: string; mode: "files" | "ref" | "handoff"; warning: string | null;
       /** handoff: where the commit is kept and the exact command that brings it onto the branch (null when the folder's
@@ -166,7 +166,7 @@ function rows(store: Store, where: string, args: (string | number)[]): LedgerRow
   });
 }
 /** The destination Toolroll recorded for this project (its newest), or null. */
-export function recordedDestination(store: Store, repo: string): { ref: string; common: string } | null {
+function recordedDestination(store: Store, repo: string): { ref: string; common: string } | null {
   const row = rows(store, "repo = ? AND action = ? AND source = 'request'", [repo, LAND_DESTINATION])[0];
   const ref = row?.detail["ref"], common = row?.detail["common"];
   return typeof ref === "string" && typeof common === "string" ? { ref, common } : null;
@@ -274,7 +274,7 @@ async function placeOf(git: Git, project: { repo: string; common: string }, ref:
 
 /** Where a task's landing commit is kept: refs/toolroll/land/<task>/<commit>, the id made ref-safe. One ref per distinct
  * commit, so a later handoff (other words, another destination) never displaces an earlier kept one. */
-export function handoffRefOf(taskId: string, commit: string): string {
+function handoffRefOf(taskId: string, commit: string): string {
   const safe = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/.test(taskId) && !taskId.includes("..") && !taskId.endsWith(".lock") && !taskId.endsWith(".") ? taskId
     : createHash("sha256").update(taskId).digest("hex").slice(0, 16);
   return `refs/toolroll/land/${safe}/${oidOrThrow(commit)}`;
@@ -401,7 +401,6 @@ async function destinationOf(store: Store, project: { repo: string; common: stri
   return { ok: true, ref, recorded: false };
 }
 
-// eslint-disable-next-line no-control-regex
 const UNSAFE_MESSAGE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u061c\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]+/g;
 /** The one landed commit's message: "<task title> (Toolroll task <id>)", one plain line. */
 function squashMessage(title: string | null, taskId: string): string {
@@ -519,7 +518,6 @@ function commitIdOf(body: string): string {
 
 /** Characters that could restyle, reorder or rewrite what a person reads before saying yes (terminal escapes, C0/C1
  * controls, DEL, line and paragraph separators, bidi and zero-width marks). */
-// eslint-disable-next-line no-control-regex
 const UNSAFE_SHOWN = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u061c\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff\\]/g;
 /** A file name or folder as the yes shows it: every such character (and the backslash) written as a visible escape, so
  * nothing in an agent-written name can spoof the screen. Display only: the key binds the raw names. */
@@ -840,7 +838,6 @@ function oidOrThrow(oid: string): string {
 // bidi marks, overrides and isolates, and zero-width and invisible characters. The workbench refuses exactly the same
 // set (tui/crates/toolroll-api/src/client.rs hidden_or_control; test/attacks/local-landing.slow.test.ts holds the two
 // together), so a command Toolroll writes is always one the workbench shows whole (everyday-9 C2).
-// eslint-disable-next-line no-control-regex
 const UNSAFE_IN_COMMAND = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/;
 /** Whether `text` holds a character no command a person copies may hold (UNSAFE_IN_COMMAND). */
 export const unsafeInCommand = (text: string): boolean => UNSAFE_IN_COMMAND.test(text);
@@ -953,12 +950,6 @@ async function revertCommit(git: Git, plan: LandingPlan, scratch?: string): Prom
 /** The page's bounded git read (task-base.ts readGit): its output, or null when git can't say. */
 type GitLook = (cwd: string, args: readonly string[]) => string | null;
 
-/** A recorded landing's words for a task page: "Landed on main (abc1234)", or null. A landing is history: it never says
- * its changes are on the branch now (everyday-9 #3). With `read`, a later commit on the branch that exactly reverted it
- * is said ("· a later commit reverted it", revertedOnBranch), and `reverted` says so for the page's Undo. */
-export function landedWords(store: Store, rootId: string, read?: GitLook): string | null {
-  return landedStanding(store, rootId, read)?.words ?? null;
-}
 export function landedStanding(store: Store, rootId: string, read?: GitLook): { words: string; reverted: boolean } | null {
   const landed = landingOf(store, rootId);
   if (landed === null) return null;

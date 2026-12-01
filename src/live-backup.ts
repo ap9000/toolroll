@@ -27,7 +27,7 @@ import { holdLiveBackup, liveBackupState, recordLiveBackup, releaseLiveBackup, t
 import { LIVE_FULL_CHECK_EVERY_MS, liveCheckOf, MARKER_SOURCE, markerOffThread, newLiveCopyMemory, QUICK_SUFFIX, type LiveCheck, type LiveCopyMemory } from "./live-backup-change.js";
 
 /** Daily copies are kept this many days besides the newest `keep`. */
-export const LIVE_DAILY_DAYS = 7;
+const LIVE_DAILY_DAYS = 7;
 /** How long one copy may hold the lease. */
 const LEASE_MS = 15 * 60_000;
 
@@ -149,7 +149,7 @@ type Copied = { ok: true; copy: Omit<LiveBackupCopy, "madeAt">; check: LiveCheck
 
 /** One copy on a worker thread: copied, checked (the full integrity check, or the quick check: its name says which),
  * hashed and renamed into place with its change marker, or a problem (nothing left behind). */
-export function copyOffThread(source: string, folder: string, tag: string, now: Date, check: LiveCheck = "integrity"): Promise<Copied> {
+function copyOffThread(source: string, folder: string, tag: string, now: Date, check: LiveCheck = "integrity"): Promise<Copied> {
   const stamp = stampOf(now), end = check === "quick" ? QUICK_SUFFIX : ".db";
   let name = `live-${tag}-${stamp}${end}`;
   for (let n = 2; (() => { try { lstatSync(join(folder, name)); return true; } catch { return false; } })(); n++) name = `live-${tag}-${stamp}-${n}${end}`;
@@ -168,7 +168,7 @@ export function copyOffThread(source: string, folder: string, tag: string, now: 
 
 /** Whether a pass is due: on, and the latest copy, the latest try and (this loop's) latest look for a change are all at
  * least the schedule old. */
-export function liveCopyDue(store: Store, now: Date, memory?: LiveCopyMemory): boolean {
+function liveCopyDue(store: Store, now: Date, memory?: LiveCopyMemory): boolean {
   const state = liveBackupState(store);
   if (!state.settings.enabled) return false;
   const every = state.settings.everyMinutes * 60_000;

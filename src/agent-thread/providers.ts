@@ -58,7 +58,7 @@ export function flexibleAgentLaunch(provider: FlexibleAgentProvider, level: Flex
   return { ok: true, spec: { file: "gemini", args: ["--output-format", "stream-json", "--approval-mode", "yolo", "-m", input.model], env: { GOOGLE_GEMINI_BASE_URL: input.relay.url, GEMINI_API_KEY: input.relay.token, GEMINI_CLI_HOME: input.configHome } } };
 }
 
-export type FlexibleTurnSeams = FlexibleThreadSpawnSeams & { exitSettled?: (launch: string, settled: SettleResult | FlexibleThreadRefusal | null) => void };
+type FlexibleTurnSeams = FlexibleThreadSpawnSeams & { exitSettled?: (launch: string, settled: SettleResult | FlexibleThreadRefusal | null) => void };
 export type FlexibleTurnStartInput = { turn: string; holder: string; clock?: FlexibleClock; network: { proxyPort: number; token: string; proxyEnv: Record<string, string>; close: () => void | Promise<void> }; relay: FlexibleRelay; storage: ProtectedStorage; proven?: FlexibleProvenMatrix; platform?: NodeJS.Platform; seams?: FlexibleTurnSeams };
 export type FlexibleTurnStarted = { ok: true; launched: "started"; launchId: string; pid: number; child: ChildProcess; stopWatching: () => void; skillsPrompt?: string };
 
@@ -178,7 +178,7 @@ export async function recoverFlexibleLaunchesOf(store: Store, input: { holder: s
 // 2. Direct Chat Subscription Catalog
 // ---------------------------------------------------------------------------
 export type DirectChatCatalogProvider = "claude" | "codex" | "gemini";
-export const DIRECT_CHAT_EFFORTS = Object.freeze(["low", "medium", "high", "xhigh", "max", "ultra"] as const);
+const DIRECT_CHAT_EFFORTS = Object.freeze(["low", "medium", "high", "xhigh", "max", "ultra"] as const);
 export type DirectChatEffort = (typeof DIRECT_CHAT_EFFORTS)[number];
 const CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const, CODEX_DEFAULT_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const, GEMINI_DEFAULT_EFFORTS = ["low", "medium", "high", "xhigh"] as const;
 export type DirectChatModelOption = { provider: DirectChatCatalogProvider; id: string; label: string; efforts: string[]; defaultEffort: string | null; contextWindow: number | null };
@@ -319,7 +319,7 @@ export const directChatPostureOf = (p: DirectChatProvider): DirectChatPosture =>
 export const defaultModelForProvider = (p: DirectChatProvider): string => p === "claude" ? "opus" : p === "codex" ? "gpt-6-astra" : "gemini-4-neon-high";
 
 export type DirectChatUsage = { inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheCreationTokens: number; thinkingTokens: number; contextTokens: number; contextWindow: number | null; costUsd: number | null };
-export type DirectChatToolRow = { id: string; ordinal: number; name: string; detail: string; status: DirectChatToolStatus; updatedAt: string };
+type DirectChatToolRow = { id: string; ordinal: number; name: string; detail: string; status: DirectChatToolStatus; updatedAt: string };
 export type DirectChatTurnRow = {
   id: string; threadId: string; seq: number; requestId: string | null; userPrompt: string; switchedFromProvider: DirectChatProvider | null;
   logPath: string; stderrPath: string; byteOffset: number; pid: number | null; startIdentity: string | null; pgid: number | null; bootId: string | null;
@@ -507,9 +507,9 @@ export function buildSanitizedChildEnv(provider: DirectChatProvider, baseEnv: No
 export type CodingCustody = { pid: number | null; group: boolean; descendants: { pid: number; group: boolean }[]; observationUnknown: boolean; observationFailures?: ProcessObservationFailure[]; host: string; bootId: string | null; machineId?: string | null; container?: { backend: string; id: string; identity?: string } };
 export type CodingProviderEvent = { kind: "notification"; method: string; params: Record<string, unknown> } | { kind: "request"; id: string | number; method: string; params: Record<string, unknown> } | { kind: "custody"; custody: CodingCustody } | { kind: "exit"; message: string };
 export interface CodingProvider { request(method: string, params: Record<string, unknown>): Promise<unknown>; respond(id: string | number, result: unknown): void; reject(id: string | number, code: number, message: string): void; subscribe(listener: (event: CodingProviderEvent) => void): () => void; processId(): number | null; custody(): CodingCustody; close(): Promise<void> }
-export class CodingProviderRequestError extends Error { readonly outcomeUnknown = false; constructor(readonly code: number, message: string, readonly data?: unknown) { super(message); this.name = "CodingProviderRequestError"; } }
-export class CodingProviderDisconnectedError extends Error { readonly outcomeUnknown = true; constructor(message = "Codex disconnected. The last request may have run; inspect the saved session before continuing.") { super(message); this.name = "CodingProviderDisconnectedError"; } }
-export class CodingProviderShutdownError extends Error { constructor() { super("Codex process cleanup could not be verified. Keep this session paused until its processes are confirmed stopped."); this.name = "CodingProviderShutdownError"; } }
+class CodingProviderRequestError extends Error { readonly outcomeUnknown = false; constructor(readonly code: number, message: string, readonly data?: unknown) { super(message); this.name = "CodingProviderRequestError"; } }
+class CodingProviderDisconnectedError extends Error { readonly outcomeUnknown = true; constructor(message = "Codex disconnected. The last request may have run; inspect the saved session before continuing.") { super(message); this.name = "CodingProviderDisconnectedError"; } }
+class CodingProviderShutdownError extends Error { constructor() { super("Codex process cleanup could not be verified. Keep this session paused until its processes are confirmed stopped."); this.name = "CodingProviderShutdownError"; } }
 
 const MAX_FRAME_BYTES = 16 * 1024 * 1024, MAX_PENDING_REQUESTS = 128, EXIT_GRACE_MS = 1_000;
 const ownProp = (o: Record<string, unknown>, k: string) => Object.prototype.hasOwnProperty.call(o, k);
@@ -518,7 +518,7 @@ const isReqId = (v: unknown): v is number | string => typeof v === "string" || (
 const INVOKING_CODEX_ENV = new Set(["CODEX_INTERNAL_ORIGINATOR_OVERRIDE", "CODEX_SESSION_ID", "CODEX_THREAD_ID", "CODEX_SHELL", "CODEX_CI", "CODEX_VERSION", "CODEX_SAGE_BACKFILL_TRACKER_TAB_REUSE"]);
 export function codingEnvironment(): NodeJS.ProcessEnv {
   const env = { ...process.env };
-  for (const k of Object.keys(env)) if (isOwnEnv(k) || isProtectedEnvName(k) || /^CODEX_APP_TOOLS_/.test(k) || INVOKING_CODEX_ENV.has(k) || k === "NODE_OPTIONS" || k === "NODE_PATH") delete env[k];
+  for (const k of Object.keys(env)) if (isOwnEnv(k) || isProtectedEnvName(k) || k.startsWith("CODEX_APP_TOOLS_") || INVOKING_CODEX_ENV.has(k) || k === "NODE_OPTIONS" || k === "NODE_PATH") delete env[k];
   return env;
 }
 

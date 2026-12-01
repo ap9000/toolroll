@@ -24,7 +24,7 @@ test("a due pass copies off the worker's thread, checks and hashes the copy, and
   const now = new Date("2026-10-29T12:00:00.000Z");
   const made = await liveBackupPass(store, file, "test-holder", () => [], () => now);
   expect(made).toMatchObject({ ok: true });
-  if (made === null || !made.ok) throw new Error("no copy");
+  if (made === null || !made.ok || made.unchanged) throw new Error("no copy");
   expect(made.copy.file.startsWith(join(dir, "backups", "live", `live-${databaseTag(file)}-2026-10-29-120000`))).toBe(true);
   expect(createHash("sha256").update(readFileSync(made.copy.file)).digest("hex")).toBe(made.copy.sha256);
   expect(made.copy.schemaVersion).toBe(SCHEMA_VERSION);
@@ -87,7 +87,7 @@ test("a deploy uses the latest copy only when fresh, unchanged, on its schema an
   store.createTask({ id: "t-1", title: "before the copy" }, new Date());
   register(store, { name: "w-1", host: "here", now: new Date() });
   const made = await liveBackupPass(store, file, "test-holder", () => []);
-  if (made === null || !made.ok) throw new Error("no copy");
+  if (made === null || !made.ok || made.unchanged) throw new Error("no copy");
   const madeAt = Date.parse(made.copy.madeAt);
   // The update pause is triggers on the live database: the copy gets the same ones.
   store.handle.exec("CREATE TRIGGER so_test_pause BEFORE INSERT ON task BEGIN SELECT RAISE(ABORT, 'paused'); END");

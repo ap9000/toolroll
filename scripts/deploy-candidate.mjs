@@ -1,5 +1,10 @@
 // Deployment uses a real passing project check and the lead/user's decision
 // about that exact result. It never schedules or depends on a model reviewer.
+/**
+ * @param {unknown} store
+ * @param {{ runId: number, head: string, evidenceRoot: string, now: Date, releaseFlow?: boolean, nightlyRefreshed?: boolean }} candidate
+ * @param {{ assignmentOf?: unknown, verificationEvidence?: unknown, installedScope?: unknown, installedNightly?: unknown }} installed the installed runtime's readers; one without the nightly hold has no installedNightly
+ */
 export function deploymentCandidate(store, { runId, head, evidenceRoot, now, releaseFlow = false, nightlyRefreshed = false }, { assignmentOf, verificationEvidence, installedScope, installedNightly }) {
   const requireFact = (value, message) => { if (!value) throw Error(message); };
   const run = store.getRun(runId);
@@ -143,7 +148,7 @@ export function reserveOnWritable(open, storeOf, { runId, taskRef, now }) {
  * For an installed runtime that predates release authority (src/scope.ts liveReleaseOf): a task the plane's records
  * tie to a release authority is refused with "update Toolroll first"; any other task isn't a release's.
  */
-export function releaseFromRecords(store, taskId) {
+function releaseFromRecords(store, taskId) {
   const db = store.handle;
   const table = db.prepare("SELECT 1 AS hit FROM sqlite_master WHERE type = 'table' AND name = 'release_authority'").get();
   if (table === undefined) return { applies: false };
@@ -155,7 +160,7 @@ export function releaseFromRecords(store, taskId) {
  * For an installed runtime that predates GitHub's nightly debt (src/nightly-github.ts): an open lane failure on record
  * for the project refuses with "update Toolroll first"; none (or no such table) holds nothing.
  */
-export function nightlyDebtFromRecords(store, repo) {
+function nightlyDebtFromRecords(store, repo) {
   const db = store.handle;
   const table = db.prepare("SELECT 1 AS hit FROM sqlite_master WHERE type = 'table' AND name = 'nightly_lane_failure'").get();
   if (table === undefined) return null;
@@ -187,7 +192,7 @@ function proofDigestOf(detail) {
  * with that approver's newest proof row for those bytes a person's. Anything else — a mode, a flow, a schedule, the
  * lead, no proof — is refused.
  */
-export function personApprovalFromRecords(store, taskId) {
+function personApprovalFromRecords(store, taskId) {
   const scope = store.getScope(taskId);
   if (!scope || scope.approvedAt == null || scope.approvedBy == null || scope.approvedDigest == null) return { ok: false, why: 'not approved yet' };
   if (scope.approvedDigest !== scope.digest) return { ok: false, why: 'the approval is for different scope text' };

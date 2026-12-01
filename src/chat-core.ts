@@ -42,14 +42,14 @@ export type PairingResult =
 export type LeaseResult = { ok: true; generation: number; cursor: number } | { ok: false; reason: "busy"; holder: string; until: string };
 
 export const chatHash = (text: string): string => createHash("sha256").update(text).digest("hex");
-export const PAIRING_CODE_TTL_MS = 10 * 60_000;
+const PAIRING_CODE_TTL_MS = 10 * 60_000;
 
 /** Tables whose rows carry a per-provider number the core assigns. */
 type Numbered = "chat_binding" | "chat_part" | "chat_room" | "chat_flow_prompt" | "chat_question_prompt" | "chat_note_draft";
 
 const str = (value: unknown): string | null => (value === null || value === undefined ? null : String(value));
 
-export function readChatBinding(row: Record<string, unknown>): ChatBinding {
+function readChatBinding(row: Record<string, unknown>): ChatBinding {
   return {
     provider: String(row["provider"]) as ChatProvider, id: Number(row["id"]), installation: String(row["installation"]),
     team: String(row["team"]), app: String(row["app"]), member: String(row["member"]), channel: String(row["channel"]),

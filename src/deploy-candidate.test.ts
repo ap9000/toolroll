@@ -3,9 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, test } from "vitest";
-// @ts-expect-error plain ESM script without declarations
 import { deploymentCandidate, reserveDeployment, reserveOnWritable } from "../scripts/deploy-candidate.mjs";
-// @ts-expect-error plain ESM script without declarations
 import { openDeploymentDatabase } from "../scripts/deploy-phases.mjs";
 import { provableCandidate } from "../test/deploy-candidate-fixture.js";
 import { assignmentOf } from "./assignment.js";

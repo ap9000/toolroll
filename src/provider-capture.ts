@@ -10,7 +10,7 @@ import { readingFleet } from "./fleet-schema.js";
 import { cleanFindingText } from "./findings.js";
 import type { Store } from "./store.js";
 
-export const CAPTURE_TEXT_LIMIT = 4_000;
+const CAPTURE_TEXT_LIMIT = 4_000;
 /** Kept per provider, newest first. A labelled capture is never pruned: it is the evidence a person kept. */
 const CAPTURES_KEPT = 40;
 /** Words worth a person's look. Only ever a sort key. */

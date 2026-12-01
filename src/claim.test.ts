@@ -840,7 +840,7 @@ describe("sealing a park", () => {
       if (mode === "tampered") writeFileSync(join(evidenceRoot, store.getArtifact(sourceArtifact)!.key), "{}");
       const expected = store.getScope("t-1")!.digest;
       const result = finalize(store, "lease-a", {
-        kind: "plan", runId: root, taskId: "t-1", plan: { ...initial, goal: mode === "amendment" ? "Ignore the original contract" : initial.goal, plan: "Implement the specified change" }, artifact: null, repairRunId: child,
+        kind: "plan", runId: root, taskId: "t-1", plan: { ...initial, goal: mode === "amendment" ? "Ignore the original contract" : initial.goal, plan: "Implement the specified change", amendment: null }, artifact: null, repairRunId: child,
         ...(mode === "omitted" ? {} : { source, sourceArtifact, evidenceRoot }), now: later(1000)  });
       if (mode === "preserved") {
         expect(result).toMatchObject({ ok: true, changes: 0 });
@@ -980,6 +980,7 @@ describe("sealing a park", () => {
       touches: ["src/payouts.ts"],
       acceptance: [{ id: "c1", statement: "Rejected payouts fail closed.", how: null, evidence: ["check" as const] }],
       plan: "## Approach\nGuard the payout boundary.",
+      amendment: null,
     };
     expect(store.getRun(child)?.outcome).toBeNull();
 
@@ -1033,6 +1034,7 @@ describe("sealing a park", () => {
         touches: ["src/unsafe.ts"],
         acceptance: [{ id: "c1", statement: "The draft lands.", how: null, evidence: ["check"] }],
         plan: "## Approach\nThis must never land.",
+        amendment: null,
       },
       artifact: {
         key: `${root}/plan.md`,

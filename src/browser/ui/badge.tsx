@@ -8,7 +8,7 @@ import { cva, type VariantProps } from "class-variance-authority";
 import type { ComponentProps } from "react";
 import { cn } from "./utils.js";
 
-export const badgeVariants = cva("inline-flex w-fit shrink-0 items-center whitespace-nowrap font-medium [&_svg]:size-3", {
+const badgeVariants = cva("inline-flex w-fit shrink-0 items-center whitespace-nowrap font-medium [&_svg]:size-3", {
   variants: {
     tone: {
       neutral: "bg-neutral-soft text-neutral-ink",

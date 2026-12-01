@@ -131,7 +131,7 @@ describe("2-developer end-to-end multiplayer workflow", () => {
       spawn: makeFakePtySpawn(),
       worktreeRoot: join(root, "live-worktrees"),
       closeGraceMs: 50,
-      processes: () => [],
+      processes: () => new Map(),
       programs: { shell: { file: "/bin/sh", args: [] } },
       env: () => ({ PATH: process.env["PATH"] ?? "", HOME: root }),
     });

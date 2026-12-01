@@ -23,12 +23,12 @@ import { NO_HOME_ASKS, releaseSheetHref, type HomeAskRow, type HomeAsks } from "
 export const HOME_NEEDS_SHOWN = 30;
 const HOME_RUNNING_SHOWN = 8;
 /** How many rows finished today Home lists; its figure counts them all. */
-export const HOME_DONE_SHOWN = 8;
+const HOME_DONE_SHOWN = 8;
 /** About one line of the lead's last message. */
 const LEAD_LINE_LIMIT = 160;
 
 /** Each group's heading, in the order Home shows them. */
-export const HOME_ASK_LABEL: Readonly<Record<BrowserHomeAsk, string>> = {
+const HOME_ASK_LABEL: Readonly<Record<BrowserHomeAsk, string>> = {
   release: "Approve a release", approve: "Approve a plan", answer: "Answer a question", flow: "Flow decisions", wrong: "Something went wrong",
   review: "Review results", setup: "Finish setting up", other: "Needs you",
 };
@@ -52,15 +52,15 @@ export type HomeFacts = {
   asks?: HomeAsks;
   /** Why this task's plan can't take a yes right now (render-tasks.ts consentDoorOf), or null when it can. */
   closedDoor: (taskId: string) => { title: string; why: string; road: "scope" | "agents" } | null;
-  /** The lead's last message in this person's main thread, already read through the chat's own access check
-   * (pages.ts leadLastMessage); null when there is none or this person may not read that thread. */
+  /** The lead's last message in this person's main thread, already read through the chat's own access check; null
+   * when there is none or this person may not read that thread. */
   leadMessage?: { text: string; at: string } | null;
 };
 
 /** "19 tasks need you", "3 tasks and 2 other things need you", "2 things need you": the heading, said once. Tasks
  * are the same total as the rail's count; `others` are the rows that aren't tasks (a held publication, a flow card, a
  * setup step). */
-export function homeSentence(needs: number, any: boolean, others = 0): string {
+function homeSentence(needs: number, any: boolean, others = 0): string {
   const tasks = needs === 1 ? "1 task" : `${needs} tasks`;
   if (others === 0) return !any ? "No tasks yet" : needs === 0 ? "Nothing needs you" : `${tasks} ${needs === 1 ? "needs" : "need"} you`;
   if (needs === 0) return others === 1 ? "1 thing needs you" : `${others} things need you`;
@@ -218,7 +218,7 @@ export function homeView(facts: HomeFacts): BrowserHomeView {
 export const WORK_GROUP_OF_ASK: Readonly<Record<BrowserHomeAsk, WorkNeedsGroup>> = {
   release: "decide", approve: "decide", answer: "decide", flow: "decide", review: "review", wrong: "unblock", setup: "unblock", other: "unblock",
 };
-export const WORK_GROUP_LABEL: Readonly<Record<WorkNeedsGroup, string>> = { decide: "Decide", review: "Review", unblock: "Unblock" };
+const WORK_GROUP_LABEL: Readonly<Record<WorkNeedsGroup, string>> = { decide: "Decide", review: "Review", unblock: "Unblock" };
 const WORK_GROUP_ORDER: readonly WorkNeedsGroup[] = ["decide", "review", "unblock"];
 
 /**

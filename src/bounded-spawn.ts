@@ -17,7 +17,7 @@ import { join, relative, isAbsolute } from "node:path";
 import { processGroupId, processGroupRss, processIdentity, sameProcess } from "./process-identity.js";
 import { createContainer, effectiveContainment, probeContainmentCapability, type Container, type EffectiveContainment } from "./containment.js";
 
-export type BoundedStart = { pid: number; pgid: number; startedAt: string | null };
+type BoundedStart = { pid: number; pgid: number; startedAt: string | null };
 export type BoundedOptions = {
   cwd: string;
   /** The child's whole environment. */

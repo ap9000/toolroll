@@ -47,7 +47,7 @@ const TASKPOLICY = "/usr/sbin/taskpolicy";
  * du, git) inherits the policy. Starting Node itself under it let a busy machine hold the child's start for as long
  * as anything else wanted the CPU, before it had done any of the work the policy is for.
  */
-export function sweepBackground(pid: number, platform: NodeJS.Platform = process.platform, exists: (path: string) => boolean = existsSync): { file: string; args: string[] } | null {
+function sweepBackground(pid: number, platform: NodeJS.Platform = process.platform, exists: (path: string) => boolean = existsSync): { file: string; args: string[] } | null {
   return platform === "darwin" && exists(TASKPOLICY) ? { file: TASKPOLICY, args: ["-b", "-p", String(pid)] } : null;
 }
 

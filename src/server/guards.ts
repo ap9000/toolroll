@@ -9,7 +9,6 @@ import { tokenLive,tokenProjects } from "../api-tokens.js";
 import { oauthProjects,oauthTokenAllowed } from "../mcp-oauth.js";
 import { REMOTE_MESSAGES,reproveRemote,type Principal } from "../operate-remote.js";
 import {
-canonicalProject,
 rowVisible
 } from "../project.js";
 import {

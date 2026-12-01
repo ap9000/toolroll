@@ -42,7 +42,7 @@ export const KNOWLEDGE_VERSION = 1;
 /** Knowledge as it is written. */
 export const knowledgeSchema = versioned(KNOWLEDGE_VERSION, knowledgeShape(written));
 /** Knowledge as it is read back. */
-export const savedKnowledgeSchema = versioned(KNOWLEDGE_VERSION, knowledgeShape(saved));
+const savedKnowledgeSchema = versioned(KNOWLEDGE_VERSION, knowledgeShape(saved));
 
 /** Knowledge as every reader returns it: the payload without its envelope. */
 export type Knowledge = Omit<z.infer<typeof knowledgeSchema>, "version">;
@@ -56,7 +56,7 @@ const REFERENCE_FIELDS = Object.keys(referenceShape(saved));
  * Knowledge saved before it carried `version` (through 0.9.36: `{instructions, references}`), as version 1. Its
  * readers took the fields they knew, so this keeps exactly those; values are never rewritten.
  */
-export function upgradeKnowledgeV0(body: Record<string, unknown>): Record<string, unknown> {
+function upgradeKnowledgeV0(body: Record<string, unknown>): Record<string, unknown> {
   const references = body["references"];
   return {
     version: KNOWLEDGE_VERSION,
@@ -65,7 +65,7 @@ export function upgradeKnowledgeV0(body: Record<string, unknown>): Record<string
   };
 }
 
-export const KNOWLEDGE_UPGRADES = { 0: upgradeKnowledgeV0 } as const;
+const KNOWLEDGE_UPGRADES = { 0: upgradeKnowledgeV0 } as const;
 
 /** Read saved knowledge: version 1 as itself, an unversioned one upgraded, a newer one refused plainly. */
 export function readKnowledge(input: unknown): ContractResult<Knowledge> {
@@ -76,7 +76,7 @@ export function readKnowledge(input: unknown): ContractResult<Knowledge> {
 }
 
 /** What a person drafts on the Knowledge page or the CLI; each action reads the fields it needs. */
-export const knowledgeDraftSchema = z.strictObject({
+const knowledgeDraftSchema = z.strictObject({
   instructions: z.string().optional(),
   title: z.string().optional(),
   content: z.string().optional(),
@@ -87,7 +87,7 @@ export const knowledgeDraftSchema = z.strictObject({
 export type KnowledgeDraft = z.infer<typeof knowledgeDraftSchema>;
 
 /** A source a run was not given, and why. */
-export const knowledgeOmissionSchema = z.strictObject({ title: z.string(), reason: z.string() });
+const knowledgeOmissionSchema = z.strictObject({ title: z.string(), reason: z.string() });
 
 const selectionShape = (text: Text) => ({
   revision: z.int().min(0),
@@ -109,7 +109,7 @@ export const KNOWLEDGE_SELECTION_VERSION = 2;
 /** The selection a run is given, as it is frozen. The keys are in the order a selection has always been written. */
 export const knowledgeSelectionSchema = versioned(KNOWLEDGE_SELECTION_VERSION, { ...selectionShape(written), capturedAt: z.string() });
 /** A frozen selection as it is read back: the version it was frozen under. */
-export const savedKnowledgeSelectionSchema = versioned(KNOWLEDGE_SELECTION_VERSION, { ...selectionShape(saved), capturedAt: z.string() });
+const savedKnowledgeSelectionSchema = versioned(KNOWLEDGE_SELECTION_VERSION, { ...selectionShape(saved), capturedAt: z.string() });
 export const savedKnowledgeSelectionV1Schema = versioned(1, selectionShape(saved));
 
 export type KnowledgeSelection = Omit<z.infer<typeof knowledgeSelectionSchema>, "repository" | "version" | "capturedAt"> & { version: 1 | 2; capturedAt?: string; repository?: RepositoryContext };

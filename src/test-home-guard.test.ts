@@ -7,7 +7,6 @@ import { gitIncidentRecord } from "./teardown-git.js";
 import { buildCacheFolder } from "./agent-fence.js";
 import { outsideTempDir } from "../test/short-temp.js";
 import tempRoot from "../test/temp-root.js";
-// @ts-expect-error plain ESM script without declarations
 import { AGENT_CLIS, APPROVED_TOOLS } from "../scripts/isolated-env.mjs";
 
 // 2026-11-14: a Flexible thread test's git incident landed in the person's real ~/.toolroll/git-incidents.jsonl. Every

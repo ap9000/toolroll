@@ -7,7 +7,7 @@
 import { TEMPLATES } from "./templates.js";
 import { describe, test, expect, beforeEach, afterEach, vi } from "vitest";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, readFileSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Server } from "node:http";
@@ -596,7 +596,7 @@ describe("the first run: three plain steps to a first result", () => {
 
   test("Chat and Home never wait on gh, git grep or a sign-in probe", async () => {
     register(store, { name: "builder-1", host: hostname(), capacity: 1, repos: ["/repo/main"], now: new Date(), newToken: () => "tok-builder-1" });
-    const never = vi.fn(() => new Promise<never>(() => {}));
+    const never = vi.fn((_file: string) => new Promise<never>(() => {}));
     await boot({ repo: "/repo/main", connectionProbe: never, firstTaskRunner: never });
     const cookie = await login();
     expect((await fetch(url("/"), { headers: { cookie }, signal: AbortSignal.timeout(3_000) })).status).toBe(200);
@@ -910,6 +910,7 @@ describe("the onboarding ceremony over real HTTP, and root-mode placement proofs
       expect(store.getTask("smuggled")).toBeNull();
       // A shipped template pre-fills the add page, as ?template= did on the old list.
       const lint = TEMPLATES.find(one => one.name === "lint-sweep")!;
+      if (lint.kind !== "task") throw new Error("lint-sweep is a task template");
       expect(await (await fetch(url("/tasks/new?template=lint-sweep"), { headers: { cookie } })).text()).toContain(lint.title);
     } finally {
       rmSync(outside, { recursive: true, force: true });

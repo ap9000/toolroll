@@ -11,9 +11,9 @@ import { envelopeJson } from './envelope.js';
 import { projectOutcomes } from './project-outcomes.js';
 import type { Store } from './store.js';
 
-export type ProjectProfile = { version: 1; repo: string; tokenFile: string | null };
+type ProjectProfile = { version: 1; repo: string; tokenFile: string | null };
 export const projectProfilePath = (databaseFile: string) => join(dirname(databaseFile), 'cli-project.json');
-export function readProjectProfile(databaseFile: string): ProjectProfile | null {
+function readProjectProfile(databaseFile: string): ProjectProfile | null {
   const file = projectProfilePath(databaseFile);
   const stat = lstatSync(file, { throwIfNoEntry: false });
   if (!stat) return null;

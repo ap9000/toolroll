@@ -8,7 +8,6 @@ import {
   KChip,
   KDisclose,
   KFacts,
-  KField,
   KFormRow,
   KInfoLine,
   KInput,
@@ -171,48 +170,9 @@ export function SettingsProjectPicker({
   );
 }
 
-/** Standalone secret input (for API tokens, webhook secrets, etc. — never for step-up reauth). */
-export function SecretInputField({
-  id,
-  name,
-  label,
-  hint,
-  required,
-  placeholder,
-}: {
-  id?: string;
-  name: string;
-  label: string;
-  hint?: string | null;
-  required?: boolean;
-  placeholder?: string;
-}): React.ReactElement {
-  return (
-    <KField label={label} {...(hint ? { hint } : {})}>
-      {(ids) => (
-        <input
-          className="k-input"
-          id={id ?? ids.id}
-          aria-describedby={ids.describedBy || undefined}
-          type="password"
-          name={name}
-          required={required}
-          placeholder={placeholder}
-          autoComplete="off"
-          data-so-secret=""
-          data-1p-ignore=""
-          data-lpignore="true"
-          data-bwignore=""
-          data-form-type="other"
-          aria-label={label}
-        />
-      )}
-    </KField>
-  );
-}
 
 /** Render a declarative field spec inside a form. */
-export function SettingsFieldView({ field }: { field: SettingsFieldSpec }): React.ReactElement {
+function SettingsFieldView({ field }: { field: SettingsFieldSpec }): React.ReactElement {
   if (field.kind === "note") {
     return (
       <KNote>
@@ -752,7 +712,7 @@ export function SettingsSectionForm({ form, children }: { form: SettingsFormSpec
 }
 
 /** Render declarative SettingsBlockItem list. */
-export function SettingsBlockItemsView({ items }: { items: readonly SettingsBlockItem[] }): React.ReactElement {
+function SettingsBlockItemsView({ items }: { items: readonly SettingsBlockItem[] }): React.ReactElement {
   return (
     <>
       {items.map((item, idx) => {

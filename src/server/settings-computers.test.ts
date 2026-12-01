@@ -50,13 +50,13 @@ const base = (person: SectionPerson, project: string | null = "/w/shop") => ({ p
 
 function spied(impls: SectionImpls) {
   const calls: Record<string, { summary: ReturnType<typeof vi.fn>; detail: ReturnType<typeof vi.fn> | null }> = {};
-  const out: Record<string, SectionImpl<unknown, unknown>> = {};
-  for (const [id, impl] of Object.entries(impls) as [string, SectionImpl<unknown, unknown>][]) {
+  const out: Record<string, SectionImpl<never, never>> = {};
+  for (const [id, impl] of Object.entries(impls)) {
     const summary = vi.fn(impl.loadSummary), detail = impl.loadDetail === undefined ? null : vi.fn(impl.loadDetail);
     calls[id] = { summary, detail };
     out[id] = { ...impl, loadSummary: summary, ...(detail === null ? {} : { loadDetail: detail }) };
   }
-  return { impls: out as unknown as SectionImpls, calls };
+  return { impls: out, calls };
 }
 
 describe("read admission runs before any loader: a denied section is never read", () => {

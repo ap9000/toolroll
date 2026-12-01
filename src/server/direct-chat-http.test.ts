@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
 import { createDemoSandbox } from "../demo.js";
-import type { CustodyIO, ProcessWitness, ProcRow } from "../agent-thread/custody.js";
+import type { CustodyIO, ProcessWitness, ProcRow, SignalResult } from "../agent-thread/custody.js";
 import { declareNewInstallSolo } from "../install-mode.js";
 import { addApprover } from "../scope.js";
 import { createDecisionServer } from "../serve.js";
@@ -23,6 +23,7 @@ const T0 = new Date("2026-10-27T12:00:00.000Z");
 class FakeCustody implements CustodyIO {
   readonly platform: NodeJS.Platform = "darwin";
   readonly self = 1;
+  readonly identityBound = false;
   readonly rows = new Map<number, ProcRow>();
   add(pid: number, pgid = pid, start = "s1764028800"): void {
     this.rows.set(pid, { pid, ppid: 1, pgid, uid: 501, start, zombie: false });
@@ -36,16 +37,19 @@ class FakeCustody implements CustodyIO {
   holdersOf(): number[] {
     return [];
   }
-  signal(targets: readonly ProcessWitness[]) {
-    const sent: ProcessWitness[] = [];
+  bootId(): string | null {
+    return null;
+  }
+  readonly sleep = async (): Promise<void> => {};
+  signal(targets: readonly ProcessWitness[]): Map<number, SignalResult> {
+    const result = new Map<number, SignalResult>();
     for (const t of targets) {
       const row = this.rows.get(t.pid);
-      if (row && row.start === t.start) {
-        this.rows.delete(t.pid);
-        sent.push(t);
-      }
+      if (!row) result.set(t.pid, "gone");
+      else if (row.start !== t.start) result.set(t.pid, "changed");
+      else { this.rows.delete(t.pid); result.set(t.pid, "sent"); }
     }
-    return { sent, gone: [], mismatched: [], refused: [], unsupported: false, bestEffort: true };
+    return result;
   }
 }
 

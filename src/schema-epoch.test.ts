@@ -9,7 +9,8 @@ import { MODERN, serveMcp } from "./mcp.js";
 import { baselineFile } from "../test/baseline.js";
 
 const require = createRequire(import.meta.url);
-const { DatabaseSync } = require("node:sqlite") as { DatabaseSync: new (path: string) => Database };
+type Defensive = Database & { enableDefensive(active: boolean): void };
+const { DatabaseSync } = require("node:sqlite") as { DatabaseSync: new (path: string) => Defensive };
 
 const directories: string[] = [];
 function scratch(): string {
@@ -97,7 +98,7 @@ describe("the non-migrating door", () => {
       expect(exitCode).toBeNull();
       const tasksBefore = reader.handle.prepare("SELECT COUNT(*) AS n FROM task").get();
       let paused = false;
-      migrated = openStore(file, { connect: path => {
+      migrated = openStore(file, { connect: (path): Defensive => {
         const real = new DatabaseSync(path);
         return {
           prepare: sql => real.prepare(sql), close: () => real.close(), enableDefensive: (on: boolean) => real.enableDefensive?.(on),

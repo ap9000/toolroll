@@ -55,7 +55,7 @@ export type WakeHubOptions = {
 
 type Entry = WakeWaiter & { settle: (why: WakeWhy) => void; fail: (error: unknown) => void };
 
-export const WAKE_HUB_INTERVAL_MS = 50;
+const WAKE_HUB_INTERVAL_MS = 50;
 
 export class WakeHub {
   private readonly waiters = new Set<Entry>();

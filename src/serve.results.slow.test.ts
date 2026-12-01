@@ -1,3 +1,4 @@
+import type { DatabaseSync } from "node:sqlite";
 import { readChatResult } from "./chat-review.js";
 import { createTestWorld } from "../test/test-world.js";
 import { dropFeedbackImage } from "./store.js";
@@ -26,7 +27,7 @@ import type { LeadProviderAnswer } from "./converse.js";
 import { resultFactsFromHtml, resultReturnTarget } from "./result-review.js";
 import { Window } from "happy-dom";
 import { validateTaskText, TASK_TEXT_LIMITS } from "./task-text.js";
-import { presented, T0, renderedHtmlOf, workspaceOf, workListOf, revisionIdOf, plannerKeptTerms, revisionFormOf } from "../test/serve-kit.js";
+import { presented, renderedHtmlOf, workspaceOf, workListOf, revisionIdOf, plannerKeptTerms, revisionFormOf } from "../test/serve-kit.js";
 import { handoffBytes } from "../test/handoff-fixture.js";
 import type { HandoffArtifact } from "./contracts/handoff.js";
 import { nativePage } from "../test/native-page.js";
@@ -95,7 +96,7 @@ describe("the review cockpit (Priority 5): a ranked, verified projection of comp
     ref: number,
     parts: {
       patch?: string;
-      stat?: { path: string; additions: number | null; deletions: number | null }[];
+      stat?: { path: string; additions: number | null; deletions: number | null }[] | undefined;
       handoff?: Partial<Omit<HandoffArtifact, "version" | "runId">>;
       proof?: Record<string, unknown>;
       checkLog?: string;
@@ -1592,7 +1593,7 @@ describe("the review cockpit (Priority 5): a ranked, verified projection of comp
     expect(store.revisionsFromRun(run)).toHaveLength(1);
     expect((await send({ ...combined, note: "Changed after submitting." })).status).toBe(409);
     // Reopening the old result can clear this exact acknowledged draft.
-    const recorded = /data-recorded-requests(?:="")?[^>]*value="([^"]*)"/.exec(await read())?.[1].split(",").sort();
+    const recorded = /data-recorded-requests(?:="")?[^>]*value="([^"]*)"/.exec(await read())?.[1]?.split(",").sort();
     expect(recorded).toEqual(["a".repeat(32), "b".repeat(32), "c".repeat(32)]);
   });
 
@@ -2208,7 +2209,7 @@ describe("the review cockpit (Priority 5): a ranked, verified projection of comp
     // Check and write together: the insert runs inside the same write transaction as the custody proof.
     const insert = store.addDiffComment.bind(store);
     const inTransaction: boolean[] = [];
-    store.addDiffComment = (args, now) => { inTransaction.push(store.handle.isTransaction); return insert(args, now); };
+    store.addDiffComment = (args, now) => { inTransaction.push((store.handle as DatabaseSync).isTransaction); return insert(args, now); };
     try {
       expect((await post(cookie, `/r/${run}/comment`, { csrf, note: "Give the phone heading more space.", image: JSON.stringify(image), request: "d".repeat(32), intent: "note", return: `/r/${run}` })).status).toBe(303);
     } finally { store.addDiffComment = insert; }

@@ -19,7 +19,6 @@ export function liveViewConsentDigest(repo: string): string {
   return createHash("sha256").update(JSON.stringify(["live-view", repo, "commands-on"])).digest("hex");
 }
 
-export type LiveDetailSetting = { repo: string; commands: boolean; updatedBy: string; updatedAt: string };
 
 /** Whether this project's live conversations show commands. Unknown or absent is off. */
 export function liveCommandsShown(store: Store, repo: string | null): boolean {

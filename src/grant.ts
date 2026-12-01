@@ -59,7 +59,7 @@ export const DEFAULT_MUTATIONS: readonly MutationClass[] = ["create", "transitio
  * was explicitly given — the design's default, and the one that keeps an
  * enrolment from becoming an amnesty over an entire backlog.
  */
-export type TaskSelector = "ours" | "all";
+type TaskSelector = "ours" | "all";
 
 export type BackendGrant = {
   repo: string;
@@ -106,7 +106,7 @@ export type WriteRequest = {
 export type Verdict = { ok: true } | { ok: false; reason: DenialReason; message: string };
 
 /** Stable tokens: an agent branches on these, a person reads the message. */
-export type DenialReason = "no-grant" | "mutation" | "selector" | "path";
+type DenialReason = "no-grant" | "mutation" | "selector" | "path";
 
 /**
  * Whether this write is inside the grant.

@@ -16,7 +16,7 @@ import { register } from "./runner.js";
 import { acquireIfReady } from "./claim.js";
 import { advanceFlows } from "./flow-engine.js";
 import { GALLERY, useGalleryTemplate } from "./flow-gallery.js";
-import { addFlowTriggerTo, hookReady, receiveFlowHook, renewFlowHook, setUpFlowHook, triggerConfigOf } from "./flow-triggers.js";
+import { addFlowTriggerTo, hookReady, receiveFlowHook, setUpFlowHook, triggerConfigOf } from "./flow-triggers.js";
 import { signUnattended } from "./flow-unattended.js";
 import { originOf } from "./task-source.js";
 

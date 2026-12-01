@@ -31,7 +31,7 @@ export function normalizedTreePath(path: string): boolean {
 }
 
 /** The object id Git gives `<type> <size>\0<bytes>` in this repository's object format. */
-export const objectIdOf = (format: "sha1" | "sha256", type: string, bytes: Buffer): string =>
+const objectIdOf = (format: "sha1" | "sha256", type: string, bytes: Buffer): string =>
   createHash(format).update(`${type} ${bytes.length}\0`).update(bytes).digest("hex");
 
 type TreeEntry = { mode: string; name: string; id: string };
@@ -381,11 +381,11 @@ function treeEntriesWith(reader: VerifiedReader, root: string, limits: Extractio
 }
 
 /** Whether bytes look binary: a NUL in the first 8000 bytes, as Git judges. */
-export const looksBinary = (bytes: Buffer): boolean => bytes.subarray(0, 8000).includes(0);
+const looksBinary = (bytes: Buffer): boolean => bytes.subarray(0, 8000).includes(0);
 
 /** The lines added and deleted from `before` to `after`, by the shortest edit (Myers): each counted once, stopped at
  * `cap` total edits (the counts then add up to more than `cap`, which every limit here refuses). */
-export function lineChanges(before: Buffer, after: Buffer, cap = 100_000): { added: number; deleted: number } {
+function lineChanges(before: Buffer, after: Buffer, cap = 100_000): { added: number; deleted: number } {
   const split = (bytes: Buffer) => { const text = bytes.toString("utf8"); if (text === "") return []; const lines = text.split("\n"); if (lines[lines.length - 1] === "") lines.pop(); return lines; };
   const a = split(before), b = split(after);
   // Trim the common start and end first: most changes are small.

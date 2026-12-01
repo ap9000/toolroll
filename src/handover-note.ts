@@ -17,7 +17,7 @@ import { taskWorkSummaryOf } from "./work-summary.js";
 const LIST_LIMIT = 8;
 const LINE_LIMIT = 400;
 
-export type VerificationLine = { run: number; revision: string | null; words: string; href: string };
+type VerificationLine = { run: number; revision: string | null; words: string; href: string };
 export type HandoverNote = {
   taskId: string; currentTask: string; asOf: string;
   revision: { head: string; branch: string | null; run: number } | null;

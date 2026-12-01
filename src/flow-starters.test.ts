@@ -61,7 +61,7 @@ describe("starter flows", () => {
     expect(switchOnStarter(store, starterOf("overnight")!, plain, "alex", T0, dir)).toMatchObject({ ok: true });
     // Only the plane review opens pull requests, and none merges.
     for (const starter of STARTER_FLOWS) expect(starter.steps.some(step => step.kind === "pull-request")).toBe(starter.id === "plane-review");
-    for (const starter of STARTER_FLOWS) expect([...starter.steps, ...starter.ownSteps ?? []].some(step => step.merge !== undefined)).toBe(false);
+    for (const starter of STARTER_FLOWS) expect([...starter.steps, ...starter.ownSteps ?? []].some(step => "merge" in step && step.merge !== undefined)).toBe(false);
   });
 
   test("c2: the Morning plane review switches on as a daily plane review, then research, a build, a pull request, and a holding zone for every failure", () => {

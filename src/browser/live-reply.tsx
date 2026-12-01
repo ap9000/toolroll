@@ -14,7 +14,7 @@ const record = (value: unknown): value is Record<string, unknown> => typeof valu
 
 /** Old snapshots have labels only. Neither later text nor turn completion
  * establishes what happened to an individual call. */
-export function readLiveReply(value: unknown): LiveReply | null {
+function readLiveReply(value: unknown): LiveReply | null {
   if (!record(value) || !Array.isArray(value.steps)) return null;
   const steps = value.steps.flatMap((step: unknown, index) => {
     if (!record(step) || !Array.isArray(step.tools)) return [];

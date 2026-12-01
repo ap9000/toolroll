@@ -121,7 +121,6 @@ export function testOrHarnessPath(path: string): boolean {
 }
 /** Text from a candidate, made safe to show: one line, clipped, control-free; anything secret-shaped is withheld. */
 function safeText(text: string, max: number): string {
-  // eslint-disable-next-line no-control-regex
   const line = text.replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, " ").trim();
   if (scanForSecrets(line).length > 0) return "(text withheld)";
   return line.length > max ? `${line.slice(0, max - 1)}…` : line;

@@ -12,10 +12,10 @@ import { AlertTriangle, Check, ChevronDown, ChevronRight } from "lucide-react";
 import { useContext, useState, type ComponentProps, type MouseEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { BrowserCheckItem, BrowserResultPanel, BrowserResultView } from "../../browser-workspace.js";
-import { Alert, Badge, Button, Input, cn } from "../ui/index.js";
+import { Alert, Badge, Button, cn } from "../ui/index.js";
 import { ACCEPT_NEEDS_REASON, acceptWithChecksOf, requirementsWordsOf, resultActsOf, type ResultActKind, type ResultActs } from "../../result-acts.js";
 import { toneOf } from "./tone.js";
-import { RecheckStoppedForm, HEADLINE_DOT, RebuildForm, StatusDetails, StatusHeadline, statusWhyLines } from "./status-summary.js";
+import { RecheckStoppedForm, RebuildForm, StatusDetails, StatusHeadline, statusWhyLines } from "./status-summary.js";
 import { ResultStatusAct, ResultStatusWarnings, RetryForm, threadWhen, whenTitle } from "./task-view.js";
 import { KButton, KInput, KLinkButton } from "../ui/kit/index.js";
 import { AgentReport } from "./agent-report.js";
@@ -311,7 +311,6 @@ function Decision({ selected, csrf, acts: chosen, decision, firstUnanswered, sta
   function act(kind: ResultActKind, ink: boolean, label?: string): ReactNode {
     const variant = ink ? "attention" as const : "outline" as const;
     const mark = { "data-act": kind, ...(ink ? { "data-ink-act": kind, "data-primary-action": "" } : {}) };
-    const wide = "min-h-11 phone:w-full";
     switch (kind) {
       case "retry":
         return selected.failure?.retry == null ? null : <RetryForm key={kind} action={selected.failure.retry.action} csrf={csrf} note={selected.failure.retry.note} pins={selected.failure.retry.pins} variant={variant === "attention" ? "attention" : "default"} />;
@@ -361,9 +360,9 @@ function Decision({ selected, csrf, acts: chosen, decision, firstUnanswered, sta
       case "request-changes":
         return <KLinkButton key={kind} variant={ink ? "primary" : "outline"} label="Send back" href="#request-changes" {...mark} />;
       case "rebuild":
-        return need?.rebuild == null ? null : <RebuildForm key={kind} action={need.rebuild.action} csrf={csrf} label={need.label} className="min-h-11" />;
+        return need?.rebuild == null ? null : <RebuildForm key={kind} action={need.rebuild.action} label={need.label} className="min-h-11" />;
       case "recheck-stopped":
-        return need?.confirm == null ? null : <RecheckStoppedForm key={kind} form={need.confirm} csrf={csrf} label={need.label} />;
+        return need?.confirm == null ? null : <RecheckStoppedForm key={kind} form={need.confirm} label={need.label} />;
       case "revise":
       case "draft-repair":
         return next === null ? null : <ResultNextControl key={kind} control={next.control} className="so-result-next phone:w-full" />;

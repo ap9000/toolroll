@@ -164,7 +164,7 @@ test("trigger add previews and adds every kind, schedule scripts included; pause
   const github = await flows(["trigger", "add", id, settings, "--yes", ...as()]);
   expect(github.body.applied).toBe(true);
   const asked: string[][] = [];
-  const checked = await flows(["trigger", "check", id, String(github.body.triggerId), ...as()], { flowTriggerIo: { gh: async (_file, args) => { asked.push([...args]); return { code: 0, stdout: "[]", stderr: "" }; } } });
+  const checked = await flows(["trigger", "check", id, String(github.body.triggerId), ...as()], { flowTriggerIo: { gh: async (_file, args) => { asked.push([...args]); return { code: 0, stdout: "[]", stderr: "", timedOut: false, notFound: false }; } } });
   expect(checked.body).toMatchObject({ ok: true, applied: true });
   expect(asked[0]).toContain("repos/acme/shop/pulls?state=open&sort=created&direction=desc&per_page=30");
   expect((await flows(["trigger", "check", id, trigger, ...as()])).body).toMatchObject({ ok: false, reason: "check-failed" });
@@ -316,7 +316,7 @@ test("a remote run's API token never counts as the person's proof for a trigger 
     const context = (token: string) => ({ store, write: (line: string) => { said.push(line); }, json: true, clock: () => NOW, credentials: { name: "alex", token }, projects: [repo],
       configDir: dir, evidenceRoot: dir, triggerIo: {} }) as unknown as Parameters<typeof runFlowsCommand>[2];
     const anyone = JSON.stringify({ kind: "github", repo: "example/shop", watch: "issues", from: "anyone" });
-    const yes = new Map<string, string | boolean>([["yes", true]]);
+    const yes = new Map<string, string | true>([["yes", true]]);
     // The remote token passes the approver check, but a trigger from anyone is refused and nothing is added.
     expect(await withRemote(run, () => runFlowsCommand(["trigger", "add", String(id), anyone], yes, context(run.secret)))).not.toBe(0);
     expect(said.at(-1)).toContain("takes your password");

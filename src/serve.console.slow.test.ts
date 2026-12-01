@@ -14,7 +14,7 @@ import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openStore, type Store } from "./store.js";
-import { acquire, release } from "./claim.js";
+import { acquire } from "./claim.js";
 import { register, hashToken } from "./runner.js";
 import { addApprover, approve, propose } from "./scope.js";
 import { parseExecutionPlanDocument, milestonesOf } from "./plan.js";
@@ -107,7 +107,7 @@ describe("the operations console", () => {
     const { propose } = await import("./scope.js");
     store.createTask({ id: "t-lim", title: "bounded work" }, T0);
     const ref = store.refFor("built-in", "t-lim").id;
-    propose(store, { taskId: "t-lim", goal: "fix the rounding", outOfScope: "authentication", touches: ["src/payments/"], acceptance: [{ id: "c1", statement: "The rounding is fixed.", evidence: ["check"] }], now: T0 });
+    propose(store, { taskId: "t-lim", goal: "fix the rounding", outOfScope: "authentication", touches: ["src/payments/"], acceptance: [{ id: "c1", statement: "The rounding is fixed.", evidence: ["check"], how: null }], now: T0 });
     sealScopeFixture(store, "t-lim", approverToken);
     const run = store.startRun({ taskRef: ref, leaseId: "l-lim", runner: "b-1", branch: "so/t-lim", worktree: "/w", now: T0, ...presented(store, ref, "builder") });
     store.stampRun(run, { scopeDigest: store.getScope("t-lim")!.digest });
@@ -163,7 +163,7 @@ describe("the operations console", () => {
       goal: "harden the payout guard",
       outOfScope: "authentication",
       touches: ["src/payments/"],
-      acceptance: [{ id: "c1", statement: "The guard refuses a negative payout.", evidence: ["check"] }, { id: "c2", statement: "The dashboard shows the refusal.", evidence: ["screenshot"] }],
+      acceptance: [{ id: "c1", statement: "The guard refuses a negative payout.", evidence: ["check"], how: null }, { id: "c2", statement: "The dashboard shows the refusal.", evidence: ["screenshot"], how: null }],
       budgetMicrousd: 2_000_000,
       qualityMode: "strict",
       permissionMode: "auto",
@@ -1383,6 +1383,7 @@ describe("the board — the pipeline as lanes, live in place", () => {
     store.createTask({ id: "t-ready", title: "all set" }, T0);
     store.placeTask(store.refFor("built-in", "t-ready").id, "/repo/main");
     store.saveScope({
+      budgetMicrousd: null,
       taskId: "t-ready", goal: "go", outOfScope: null, touches: [], acceptance: [],
       proposedAt: T0.toISOString(), digest: "d2",
       approvedAt: T0.toISOString(), approvedBy: "alex", approvedDigest: "d2",
@@ -1518,6 +1519,7 @@ describe("the board — the pipeline as lanes, live in place", () => {
     // The draft arrives: proposed scope + plan state; the board flips to
     // review, and the task screen shows the document with the approve card.
     store.saveScope({
+      budgetMicrousd: null,
       taskId: "t-plan", goal: "The negotiated goal", outOfScope: null, touches: [], acceptance: [],
       proposedAt: new Date().toISOString(), digest: "dg-negotiated",
       approvedAt: null, approvedBy: null, approvedDigest: null,
@@ -1582,6 +1584,7 @@ describe("the board — the pipeline as lanes, live in place", () => {
     const ref = store.refFor("built-in", "t-adapt").id;
     store.placeTask(ref, "/repo/main");
     store.saveScope({
+      budgetMicrousd: null,
       taskId: "t-adapt", goal: "ship the guarded change", outOfScope: null, touches: [], acceptance: [],
       proposedAt: T0.toISOString(), digest: "d-adapt",
       approvedAt: T0.toISOString(), approvedBy: "alex", approvedDigest: "d-adapt",
@@ -1732,6 +1735,7 @@ describe("the board — the pipeline as lanes, live in place", () => {
     const ref = store.refFor("built-in", "t-reject").id;
     store.placeTask(ref, "/repo/main");
     store.saveScope({
+      budgetMicrousd: null,
       taskId: "t-reject", goal: "ship it", outOfScope: null, touches: [], acceptance: [],
       proposedAt: T0.toISOString(), digest: "d-reject",
       approvedAt: T0.toISOString(), approvedBy: "alex", approvedDigest: "d-reject",
@@ -1859,6 +1863,7 @@ describe("the rolled-up board — every project, one ceiling", () => {
     store.addEdge("t-waiting", "t-secret");
     store.setTaskState("t-secret", "running", new Date());
     store.saveScope({
+      budgetMicrousd: null,
       taskId: "t-waiting", goal: "wait politely", outOfScope: null, touches: [], acceptance: [],
       proposedAt: T0.toISOString(), digest: "dg-w",
       approvedAt: T0.toISOString(), approvedBy: "alex", approvedDigest: "dg-w",
@@ -1948,6 +1953,7 @@ describe("Home — what waits on you, answered in place", () => {
     store.createTask({ id: "t-a", title: "needs a yes" }, T0);
     store.placeTask(store.refFor("built-in", "t-a").id, "/repo/main");
     store.saveScope({
+      budgetMicrousd: null,
       taskId: "t-a", goal: "do the thing", outOfScope: "not the other thing", touches: ["src/x.ts"], acceptance: [],
       proposedAt: T0.toISOString(), digest: "d".repeat(32),
       approvedAt: null, approvedBy: null, approvedDigest: null,
@@ -1957,8 +1963,9 @@ describe("Home — what waits on you, answered in place", () => {
     // The question sits on Home with its answers ON the row.
     const first = await (await fetch(url("/"), { headers: { cookie } })).text();
     const asked = homeRowOf(first, "t-q");
-    expect(asked?.question?.text).toBe("Per-user or global?");
-    expect(asked?.question?.options.map(one => one.id)).toEqual(["user", "global"]);
+    const question = asked !== null && "question" in asked ? asked.question : undefined;
+    expect(question?.text).toBe("Per-user or global?");
+    expect(question?.options.map(one => one.id)).toEqual(["user", "global"]);
     expect(first).not.toContain('name="nonce"');
     expect(first).not.toContain('type="password"');
     const csrf = workspaceOf(first).csrf as string;
@@ -1990,6 +1997,7 @@ describe("Home — what waits on you, answered in place", () => {
   test("an old set-aside link lands on Home and touches nothing", async () => {
     store.createTask({ id: "t-1", title: "one" }, T0);
     store.saveScope({
+      budgetMicrousd: null,
       taskId: "t-1", goal: "g", outOfScope: null, touches: [], acceptance: [],
       proposedAt: T0.toISOString(), digest: "a".repeat(32),
       approvedAt: null, approvedBy: null, approvedDigest: null,
@@ -2013,6 +2021,7 @@ describe("the roll-up Home — every project, one ceiling, links only", () => {
       store.createTask({ id, title: `work in ${repo}` }, T0);
       store.placeTask(store.refFor("built-in", id).id, repo);
       store.saveScope({
+        budgetMicrousd: null,
         taskId: id, goal: `goal of ${id}`, outOfScope: null, touches: [], acceptance: [],
         proposedAt: T0.toISOString(), digest: id.padEnd(32, "0").slice(0, 32),
         approvedAt: null, approvedBy: null, approvedDigest: null,
@@ -2023,6 +2032,7 @@ describe("the roll-up Home — every project, one ceiling, links only", () => {
     seed("t-secret", "/repo/secret"); // outside the ceiling
     store.createTask({ id: "t-free", title: "unplaced work" }, T0);
     store.saveScope({
+      budgetMicrousd: null,
       taskId: "t-free", goal: "anywhere", outOfScope: null, touches: [], acceptance: [],
       proposedAt: T0.toISOString(), digest: "f".repeat(32),
       approvedAt: null, approvedBy: null, approvedDigest: null,
@@ -2360,6 +2370,7 @@ describe("the fleet — runner lanes as the agents × projects surface", () => {
     );
     store.createTask({ id: "t-move", title: "movable" }, T0);
     store.saveScope({
+      budgetMicrousd: null,
       taskId: "t-move", goal: "go", outOfScope: null, touches: [], acceptance: [],
       proposedAt: T0.toISOString(), digest: "d", approvedAt: T0.toISOString(), approvedBy: "alex", approvedDigest: "d",
     });

@@ -39,7 +39,7 @@ export const CHECK_CONTEXT_CAPTURE = "release check context v1";
 export const CHECK_ARTIFACT_CAP = CHECK_REPORT_MAX_BYTES;
 
 /** Vitest's include globs (vitest.config.ts), as the plane reads them: a change to that file is a harness change. */
-export const UNIT_INCLUDE: readonly RegExp[] = Object.freeze([/^src\/.+\.test\.ts$/, /^test\/attacks\/.+\.test\.ts$/]);
+const UNIT_INCLUDE: readonly RegExp[] = Object.freeze([/^src\/.+\.test\.ts$/, /^test\/attacks\/.+\.test\.ts$/]);
 export const isUnitFile = (path: string): boolean => UNIT_INCLUDE.some(one => one.test(path));
 
 /** The project's own Git directory as Toolroll records it: `<realpath(repo)>/.git`, a real directory. */
@@ -60,7 +60,7 @@ export const payloadDigest = (value: unknown): string => sha256(JSON.stringify(v
  * (a `require`, a computed `import()`, a side-effect import, a `src/` helper, a config file) is inside this set, so a
  * change to it always changes the digest (fail closed).
  */
-export function inHarnessDigest(path: string): boolean {
+function inHarnessDigest(path: string): boolean {
   if (isUnitFile(path)) return false;
   if (path === "scripts/app-e2e.mjs" || path === "scripts/flows-e2e.mjs") return false;
   if (path.startsWith("docs/") || path.endsWith(".md")) return false;
@@ -95,7 +95,7 @@ export function checkContextOf(facts: TreeFacts, command: VerifyCommand, access:
 }
 
 /** Every part a check can have. */
-export const FULL_PARTS: readonly CheckPart[] = CHECK_PARTS;
+const FULL_PARTS: readonly CheckPart[] = CHECK_PARTS;
 
 /** Changes no test reads: the plane's copy of scripts/release-check.mjs NOTHING (check-report.test.ts holds them equal). */
 export const NOTHING_PATHS: readonly RegExp[] = Object.freeze([/\.md$/, /^docs\//, /^evidence\//, /^design\//, /^output\//, /^LICENSE$/, /\.png$/]);
@@ -109,10 +109,10 @@ export const MODEL_PATHS: readonly RegExp[] = Object.freeze([
 
 /** Whether a changed path can affect an upgrade: the plane's copy of scripts/release-check.mjs needsUpgrade. Its
  * version-only exception is decided apart, from verified blobs (versionOnlyChange), never from the path alone. */
-export function upgradeRelevant(file: string): boolean {
-  if (/^(docs|evidence|design|output)\//.test(file) || /\.md$/.test(file) || file === "LICENSE") return false;
-  if (/\.test\.[cm]?[jt]sx?$/.test(file) || /^test\//.test(file)) return false;
-  if (/^src\/(browser|design)\//.test(file) || /\.css$/.test(file)) return false;
+function upgradeRelevant(file: string): boolean {
+  if (/^(docs|evidence|design|output)\//.test(file) || file.endsWith(".md") || file === "LICENSE") return false;
+  if (/\.test\.[cm]?[jt]sx?$/.test(file) || file.startsWith("test/")) return false;
+  if (/^src\/(browser|design)\//.test(file) || file.endsWith(".css")) return false;
   if (/^scripts\/(app-e2e|flows-e2e|e2e-parallel)\.mjs$/.test(file)) return false;
   return true;
 }
@@ -161,7 +161,7 @@ export function fullObligationsOf(facts: TreeFacts, base: TreeFacts | null,
 /** What a check must account for, sealed before it runs: every unit file of the tree, whatever runs (a targeted
  * check accounts for the rest through its base), and the parts it owes (a full check's from fullObligationsOf), and
  * whether CI may stand in for its unit suite. */
-export function inventoryOf(facts: TreeFacts, plan: TargetedPlan | null, full: { owed: readonly CheckPart[]; release: boolean } = { owed: FULL_PARTS, release: true }): CheckInventory {
+function inventoryOf(facts: TreeFacts, plan: TargetedPlan | null, full: { owed: readonly CheckPart[]; release: boolean } = { owed: FULL_PARTS, release: true }): CheckInventory {
   if (plan !== null) return { version: 1, units: facts.units, parts: ["typecheck", "build", ...plan.parts.filter(one => one !== "typecheck" && one !== "build")] };
   return { version: 1, units: facts.units, parts: [...full.owed], ciSubstitute: !full.release, release: full.release };
 }
@@ -437,7 +437,7 @@ export function versionOnlyChange(path: string, before: Buffer | null, after: Bu
     const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
     const json = JSON.parse(text) as unknown;
     // Parsing is lossy for duplicate keys and rounded numbers. Such bytes never earn an exemption.
-    const tokens = (value: string) => JSON.stringify(value.match(/"(?:\\.|[^"\\])*"|[^\s"{}\[\]:,]+|[{}\[\]:,]/g));
+    const tokens = (value: string) => JSON.stringify(value.match(/"(?:\\.|[^"\\])*"|[^\s"{}[\]:,]+|[{}[\]:,]/g));
     if (tokens(text) !== tokens(JSON.stringify(json))) throw new Error("ambiguous JSON");
     if (json === null || typeof json !== "object" || Array.isArray(json)) throw new Error("not an object");
     const object = json as Record<string, unknown>;

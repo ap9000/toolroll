@@ -97,7 +97,7 @@ afterAll(() => { store.close(); rmSync(dir, { recursive: true, force: true }); }
 
 const LISTENING: DirectPathState = { state: "listening", port: 4199, error: null, tailscale: "found",
   addresses: [{ address: "192.168.1.20", kind: "lan", interface: "en0" }, { address: "100.101.102.103", kind: "tailnet", interface: "utun4" }] };
-const HOSTED_OFF: HostedPathState = { state: "off" };
+const HOSTED_OFF: HostedPathState = { state: "off", superseded: false };
 const SERVICE = { name: "service-1" };
 
 type World = { on: boolean; service: object | null; hostedEnabled: boolean; hostedUrl: string | null };
@@ -155,8 +155,8 @@ function handlers(platform: NodeJS.Platform = "darwin") {
     const rawBody = screen === null
       ? response.body
       : screen.s.workspace !== undefined
-        ? htmlString(drawView(screen.s.workspace.view, who.session.csrf, { zone: "UTC", locale: "en-US", width: 1280 }, NOW.getTime()) ?? screen.s.body)
-        : htmlString(screen.s.body);
+        ? htmlString(drawView(screen.s.workspace.view!, who.session.csrf, { zone: "UTC", locale: "en-US", width: 1280 }, NOW.getTime()) ?? screen.s.body!)
+        : htmlString(screen.s.body!);
     const body = rawBody.replace(/&#39;|&#x27;/g, "'");
     const location = (response.getHeader("location") as string | undefined) ?? null;
     const json = String(response.getHeader("content-type") ?? "").startsWith("application/json") ? JSON.parse(response.body) : null;
@@ -641,7 +641,7 @@ describe("passkey approvals", () => {
       expect(of(id), id).toMatchObject({ method: "POST", callers: ["cookie"], scope: "step-up", role: "approver", roleBrowser: true, limited: "self" });
     }
     expect(of("settings.phone-passkey-window")).toMatchObject({ method: "POST", callers: ["cookie"], scope: "step-up", role: "operator", roleBrowser: true, limited: "deny" });
-    expect(of("settings.phone-passkey-window").roleRefusal?.message).toBe("An instance operator sets the passkey prompt.");
+    expect(of("settings.phone-passkey-window").roleRefusal).toMatchObject({ message: "An instance operator sets the passkey prompt." });
   });
 });
 

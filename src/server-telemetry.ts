@@ -3,7 +3,7 @@ import { monitorEventLoopDelay, type ELDHistogram } from 'node:perf_hooks';
 import type { BudgetLimit } from './request-budget.js';
 import type { IncomingMessage, ServerResponse, OutgoingHttpHeaders, OutgoingHttpHeader } from 'node:http';
 
-export const TELEMETRY_WINDOW_MS = 300_000;
+const TELEMETRY_WINDOW_MS = 300_000;
 const SLICE_MS = 10_000;
 /** monitorEventLoopDelay samples by sleeping this long, so every raw sample includes it. */
 const EVENT_LOOP_RESOLUTION_MS = 20;

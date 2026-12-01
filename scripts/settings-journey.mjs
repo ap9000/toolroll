@@ -34,9 +34,9 @@ import { pathToFileURL } from "node:url";
 import { FIXTURE_KINDS, OWNER, ROOT, VIEWER, isolateEnvironment, startFixture } from "./settings-journey/fixture.mjs";
 import * as probes from "./settings-journey/probes.mjs";
 
-export const STEPS_DIR = join(ROOT, "scripts", "settings-journey");
-export const ALLOWLIST_FILE = join(STEPS_DIR, "allowlist.json");
-export const WIDTHS = { 1440: { width: 1440, height: 900 }, 390: { width: 390, height: 844 } };
+const STEPS_DIR = join(ROOT, "scripts", "settings-journey");
+const ALLOWLIST_FILE = join(STEPS_DIR, "allowlist.json");
+const WIDTHS = { 1440: { width: 1440, height: 900 }, 390: { width: 390, height: 844 } };
 const NOT_STEPS = new Set(["fixture", "probes"]);
 const ACCOUNTS = ["owner", "viewer", "anon"];
 const SLUG = /^[a-z0-9][a-z0-9-]{0,63}$/;
@@ -122,7 +122,7 @@ async function openProject(page, base) {
 
 /** Runs the journey and answers the report. `browser` is a launched Playwright browser; `root`/`liveDb` come from
  * isolateEnvironment, which must already have run. */
-export async function runJourney({ browser, root, liveDb, steps, widths = ["1440", "390"], only = null, out, allowlist = {} }) {
+async function runJourney({ browser, root, liveDb, steps, widths = ["1440", "390"], only = null, out, allowlist = {} }) {
   const findings = [], shots = [], pagesSeen = [], errors = [];
   const ran = new Set();
   for (const name of steps) {
@@ -261,7 +261,7 @@ if (isMain) {
     writeFileSync(join(out, "report.json"), JSON.stringify(report, null, 1));
     writeFileSync(join(out, "report.md"), markdown(report, out));
     if (args.includes("--write-allowlist")) {
-      const next = { ...Object.fromEntries(Object.entries(allowlist).filter(([key]) => !report.burned.includes(key))) };
+      const next = Object.fromEntries(Object.entries(allowlist).filter(([key]) => !report.burned.includes(key)));
       for (const one of report.fresh) next[findingKey(one)] ??= `known at S1 (${one.detail.slice(0, 100)})`;
       writeFileSync(ALLOWLIST_FILE, JSON.stringify(Object.fromEntries(Object.entries(next).sort(([a], [b]) => a.localeCompare(b))), null, 1) + "\n");
       console.log(`allowlist: ${Object.keys(next).length} line(s) written to ${relative(ROOT, ALLOWLIST_FILE)}`);

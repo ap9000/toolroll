@@ -188,7 +188,7 @@ const rowOf = async (id: string, view?: string) => (await mac.rows(view)).find(r
 beforeAll(async () => {
   world = await openLocalWorld({ browserKey: true,
     // A schedule's script never spawns here: each run prints one new item.
-    flowTriggerIo: { shell: async () => ({ code: 0, stdout: JSON.stringify([{ key: `item-${Date.now()}-${Math.random()}`, title: "Bump a dependency" }]), stderr: "" }) } });
+    flowTriggerIo: { shell: async () => ({ code: 0, stdout: JSON.stringify([{ key: `item-${Date.now()}-${Math.random()}`, title: "Bump a dependency" }]), stderr: "", timedOut: false, notFound: false }) } });
   if (NO_OS_FENCE) world.store.setUnfencedAgentsAllowed(true, "alex", now());
   register(world.store, { name: "mac-runner", host: "here", capacity: 16, repos: [world.repo], now: now(), newToken: () => "tok-mac-runner" });
   mac = await connect(world);
@@ -392,7 +392,7 @@ async function pick(m: Mac, id: string, phase: string, agent: string, when?: str
   return m.routeTask(steps.task.id, phase, agent, steps.scopeDigest ?? "", when);
 }
 const ledgerOf = (w: LocalWorld, id: string, action: string) =>
-  w.store.handle.prepare("SELECT actor, outcome, detail FROM action_ledger WHERE task_id = ? AND action = ? ORDER BY id").all(id, action).map(row => ({ ...row, detail: JSON.parse(String(row["detail"])) as Record<string, unknown> }));
+  w.store.handle.prepare("SELECT actor, outcome, detail FROM action_ledger WHERE task_id = ? AND action = ? ORDER BY id").all(id, action).map(row => ({ actor: row["actor"], outcome: row["outcome"], detail: JSON.parse(String(row["detail"])) as Record<string, unknown> }));
 
 test("MO1: the local owner changes a waiting task's planner and builder (agent=provider|model, sawDigest), no password, each read back", async () => {
   opusConfigured(world);

@@ -225,11 +225,11 @@ describe("CH2c independent recovery custody", () => {
   it("reproves before destructive Git launch when a read returns after a hold commits", async () => {
     const t = task("native-race"); mkdirSync(join(repo, ".git", "objects"), { recursive: true }); mkdirSync(join(repo, ".git", "refs"));
     writeFileSync(join(repo, ".git", "HEAD"), "ref: refs/heads/main\n"); writeFileSync(join(repo, ".git", "config"), "[core]\nrepositoryformatversion = 0\nbare = false\n");
-    const calls: string[][] = [];
-    const runner = vi.fn(async (_file: string, args: string[]) => {
+    const calls: (readonly string[])[] = [];
+    const runner = vi.fn(async (_file: string, args: readonly string[]) => {
       calls.push(args);
-      if (args.includes("rev-parse")) { hold(t); return { code: 0, stdout: ".git\n", stderr: "" }; }
-      return { code: 0, stdout: "", stderr: "" };
+      if (args.includes("rev-parse")) { hold(t); return { code: 0, stdout: ".git\n", stderr: "", timedOut: false, notFound: false }; }
+      return { code: 0, stdout: "", stderr: "", timedOut: false, notFound: false };
     });
     const result = await deleteProject(store, repo, { ...deleteOptions(), runner });
     expect(result).toMatchObject({ ok: false, reason: "recovery-held" });

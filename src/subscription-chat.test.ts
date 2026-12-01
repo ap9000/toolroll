@@ -175,7 +175,7 @@ describe("subscription chat's isolated harness adapter", () => {
   });
 
   test("Claude runs in safe print mode with an empty tool and MCP surface", async () => {
-    let seen: { args: readonly string[]; cwd: string } | null = null;
+    let seen = null as { args: readonly string[]; cwd: string } | null;
     const result = await performSubscriptionLeadRequest(request("claude-subscription"), async (_file, args, options) => {
       seen = { args, cwd: options?.cwd ?? "" };
       expect(options?.stdin).toContain("SYSTEM-CANARY");

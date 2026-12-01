@@ -17,13 +17,13 @@ export const T0 = new Date("2026-10-30T12:00:00.000Z");
 export const sha = (n: number): string => n.toString(16).padStart(40, "0");
 
 type Step = { number: number; name: string; status: string; conclusion: string | null };
-export type FakeJob = { id: number; name: string; status: string; conclusion: string | null; started_at: string | null; completed_at: string | null; head_sha: string; run_id: number; run_attempt: number; steps: Step[] | null };
+type FakeJob = { id: number; name: string; status: string; conclusion: string | null; started_at: string | null; completed_at: string | null; head_sha: string; run_id: number; run_attempt: number; steps: Step[] | null };
 export type FakeRun = { pull_requests?: unknown[]; id: number; path: string; head_branch: string; head_sha: string; event: string; status: string; run_attempt: number; created_at: string;
   repository: { full_name: string }; head_repository: { full_name: string }; attempts: FakeJob[][] };
 
 let nextJob = 1000;
 /** Steps of a job that ran its own steps and failed at `failedAt` (default a test step). */
-export const ranAndFailed = (failedAt = "Run the tests"): Step[] => [
+const ranAndFailed = (failedAt = "Run the tests"): Step[] => [
   { number: 1, name: "Set up job", status: "completed", conclusion: "success" },
   { number: 2, name: failedAt, status: "completed", conclusion: "failure" },
   { number: 3, name: "Complete job", status: "completed", conclusion: "success" },
@@ -39,7 +39,7 @@ export const aggregateSteps = (failed: "passed" | "covered"): Step[] => [
   { number: 5, name: "Complete job", status: "completed", conclusion: "success" },
 ];
 
-export class FakeGithub {
+class FakeGithub {
   runs = new Map<number, FakeRun>();
   calls: string[] = [];
   /** Answer a path with a failure instead (true), or change the world just before answering. */
@@ -132,7 +132,7 @@ export class FakeGithub {
 }
 
 /** Main as a list of commits, oldest first: a commit is on main when listed; a later one contains an earlier one. */
-export function mainLine(commits: string[]): MainHistory & { commits: string[] } {
+function mainLine(commits: string[]): MainHistory & { commits: string[] } {
   return {
     commits,
     onMain: one => commits.includes(one) ? "yes" : "no",
@@ -166,7 +166,6 @@ export function nightlyWorld(options: { main?: string[]; optIn?: boolean } = {})
 }
 
 export const LANE_UBUNTU = "nightly / node 24 · ubuntu-latest";
-export const LANE_MACOS = "nightly / node 24 · macos-latest";
 export const LANE_WINDOWS = "nightly / Windows Job Object containment";
 export const shardName = (n: number) => `nightly / node 24 · shard ${n}/4`;
 export const openLanes = (store: Store, repo: string): string[] =>

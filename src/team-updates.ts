@@ -5,7 +5,7 @@ import { TeamLeads } from './team-leads.js';
 import type { TeamActor } from './team-contract.js';
 import { ASSIGNMENT_STATUS_ACTION, LEAD_WAKE_STATES, parseAssignmentStatusEvent } from './assignment-status.js';
 
-export const teamUpdateCursor = (conversation: string) => `team-updates:${conversation}`;
+const teamUpdateCursor = (conversation: string) => `team-updates:${conversation}`;
 export function startTeamUpdates(store:Store,conversation:string,now:Date):void {
   // Enabling updates starts here. Past events remain available in task history.
   const latest=Number(store.handle.prepare('SELECT COALESCE(MAX(id),0) AS n FROM action_ledger').get()?.['n']??0);

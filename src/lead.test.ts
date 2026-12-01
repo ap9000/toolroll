@@ -144,7 +144,7 @@ describe("the lead's turn", () => {
     const live = session(5_000_000), script = scripted(Array.from({ length: 8 }, (_, i) => answer([{ type: "tool_use", id: `r${i}`, name: "list_repos", input: {} }])));
     const result = await turn("Catch me up", script.fetcher, { session: live, context: "Saved project context. ".repeat(500) });
     expect(result).toMatchObject({ ok: true, stoppedAtCap: true });
-    if (!result.ok) throw Error("turn refused");
+    if (!result.ok || result.replayed) throw Error("turn refused");
     expect(result.steps).toBeLessThan(8);
     expect(result.reply).toContain("remaining spending allows");
     expect(store.getLeadSession(live.id)!.ceilingMicrousd).toBe(5_000_000);
@@ -157,7 +157,7 @@ describe("the lead's turn", () => {
       store,
       who,
       now: clock(),
-      draft: (_kind: "task", payload: Record<string, unknown>) => {
+      draft: (_kind: unknown, payload: Record<string, unknown>) => {
         drafted.push(payload);
         return drafted.length;
       },
@@ -192,7 +192,7 @@ describe("the lead's turn", () => {
     const live = session();
     const outcome = await turn("how do things stand?", script.fetcher, { session: live });
     expect(outcome, JSON.stringify(outcome)).toMatchObject({ ok: true, steps: 3, proposals: 0, stoppedAtCap: false, activity: "read 3 · proposed 0 · 3 steps" });
-    if (!outcome.ok) throw new Error("unreachable");
+    if (!outcome.ok || outcome.replayed) throw new Error("unreachable");
     expect(outcome.settledMicrousd).toBe(3 * PER_STEP);
     expect(store.getLeadTurn(outcome.turn)).toMatchObject({ state: "answered", steps: 3, settledMicrousd: 3 * PER_STEP, tokensIn: 300, tokensOut: 60 });
     expect(store.getLeadSession(live.id)?.spentMicrousd).toBe(3 * PER_STEP);
@@ -258,7 +258,7 @@ describe("the lead's turn", () => {
     // The direct API path: the response body names the model; Anthropic reports no cost or turns, so those stay null.
     const direct = await turn("what needs me?", scripted([json({ type: "message", model: "claude-sonnet-5-20261001", content: [{ type: "text", text: "Quiet." }],
       usage: { input_tokens: 100, output_tokens: 20, cache_read_input_tokens: 50, cache_creation_input_tokens: 10 } })]).fetcher);
-    if (!direct.ok) throw new Error("turn refused");
+    if (!direct.ok || direct.replayed) throw new Error("turn refused");
     expect(rows(direct.turn)).toEqual([expect.objectContaining({ provider: "anthropic-api", modelReported: "claude-sonnet-5-20261001", providerTurns: null, reportedCostUsd: null,
       tokensIn: 160, cacheReadTokens: 50, cacheWriteTokens: 10, amount: { kind: "api", microusd: direct.settledMicrousd } })]);
 
@@ -269,7 +269,7 @@ describe("the lead's turn", () => {
       : { ok: true, answer: { text: "I will look.", calls: [{ id: "r1", name: "recap", args: {} }], tokensIn: 400, tokensOut: 20, reportedCostMicrousd: null,
           modelReported: "claude-sonnet-4-5-20250929", providerTurns: 2, reportedCostUsd: 0.0123, cacheReadTokens: 300, cacheWriteTokens: 40, billingReported: "subscription" } };
     const outcome = await runLeadTurn({ store, who, session: session(0, "alex", subscriptionCredentialKey("claude-subscription")), thread: thread(), config, key: null, message: "what needs me?", subscriptionRunner, clock });
-    if (!outcome.ok) throw new Error("turn refused");
+    if (!outcome.ok || outcome.replayed) throw new Error("turn refused");
     expect(rows(outcome.turn)).toEqual([
       expect.objectContaining({ provider: "claude-subscription", modelReported: "claude-sonnet-4-5-20250929", providerTurns: 2, reportedCostUsd: 0.0123, cacheReadTokens: 300, cacheWriteTokens: 40,
         amount: { kind: "subscription", reportedUsd: 0.0123 } }),
@@ -494,7 +494,7 @@ describe("the lead's turn", () => {
   test("chat task and scope rubrics enforce UTF-8 byte limits before drafting", () => {
     // The rubric is lead-tools' `acceptance` (the plan's criterion); its byte limits run after parsing, before a draft.
     const draft = vi.fn(() => 1);
-    const ctx = { store, who, now: clock(), draft };
+    const ctx = { store, who, now: clock(), draft, step: 1, readDecisions: new Map<number, number>() };
     const base = { repo: "r1", task: "in-1", title: "Task", goal: "valid" };
     const criterion = { id: "c1", statement: "Works", how: null, evidence: ["check"] };
     for (const tool of ["propose_task", "propose_scope"]) {
@@ -513,7 +513,7 @@ describe("the lead's turn", () => {
 
   test("chat task and scope tools share new-text limits and expose no inheritance option", () => {
     let drafts = 0;
-    const ctx = { store, who, now: clock(), draft: () => ++drafts };
+    const ctx = { store, who, now: clock(), draft: () => ++drafts, step: 1, readDecisions: new Map<number, number>() };
     const shared = { goal: "valid", acceptance: [{ id: "c1", statement: "Works", evidence: ["check"] }] };
     for (const tool of ["propose_task", "propose_scope"]) {
       // Each tool ignores keys outside its own arguments, as the older handlers did.
@@ -558,7 +558,7 @@ describe("the lead's turn", () => {
   });
 
   test("a proposal field that looks like a credential is refused before it is drafted, and the call never goes back out", async () => {
-    const ctx = { store, who, now: clock(), draft: () => 1 };
+    const ctx = { store, who, now: clock(), draft: () => 1, step: 1, readDecisions: new Map<number, number>() };
     expect(executeLeadTool(ctx, "propose_hold", { task: "in-1", reason: "use AKIAABCDEFGHIJKLMNOP" })).toMatchObject({ ok: false, message: expect.stringContaining("plain text") });
     expect(executeLeadTool(ctx, "propose_task", { repo: "r1", title: "t", goal: "token xoxb-1234567890-abcdef" })).toMatchObject({ ok: false });
     // In a turn, the model's own call carried the credential: the next body would repeat it, so the turn stops there.
@@ -681,7 +681,7 @@ describe("the lead's turn", () => {
       if (queued.kind !== "queued" || removed.kind !== "queued") throw new Error("unreachable");
       expect(queue.remove("alex", removed.row.message, clock())).toBe("removed");
       // Waiting and removed messages are out of the model's history.
-      expect(historyFor(store, where.id).map(one => one.text).join("|")).not.toMatch(/what changed|never mind/);
+      expect(historyFor(store, where.id).map(one => one.role === "tool" ? undefined : one.text).join("|")).not.toMatch(/what changed|never mind/);
       store.finalizeLeadTurn(first, store.getLeadTurn(first)!.generation, { state: "answered", settledMicrousd: 0, tokensIn: 0, tokensOut: 0, message: { text: "done", activity: "" } }, clock());
       const claim = queue.claimNext("runner-1", clock())!;
       const script = scripted([text("Here is what changed.")]);
@@ -697,7 +697,7 @@ describe("the lead's turn", () => {
       expect(queue.get(claim.message)).toMatchObject({ status: "running", turnId: outcome.turn });
       expect(queue.reconcile(clock(), 60_000)).toBeGreaterThanOrEqual(1);
       expect(queue.get(claim.message)).toMatchObject({ status: "answered" });
-      expect(historyFor(store, where.id).map(one => one.text)).toContain("what changed in the release?");
+      expect(historyFor(store, where.id).map(one => one.role === "tool" ? undefined : one.text)).toContain("what changed in the release?");
     });
 
     test("ending the session ends its waiting messages (Not sent, no words); retention never deletes a message still waiting", () => {
@@ -793,7 +793,7 @@ describe("the lead's turn", () => {
       const where = thread();
       store.appendLeadMessage({ thread: where.id, turn: null, role: "operator", text: "mirrored question from the phone" }, clock());
       store.appendLeadMessage({ thread: where.id, turn: null, role: "assistant", text: "mirrored answer" }, clock());
-      const texts = historyFor(store, where.id, 999_999, false).map(one => one.text);
+      const texts = historyFor(store, where.id, 999_999, false).map(one => one.role === "tool" ? undefined : one.text);
       expect(texts).toEqual(["mirrored question from the phone", "mirrored answer"]);
     });
 
@@ -913,7 +913,7 @@ describe("the lead's turn", () => {
       const outcome = await turn("hello", script.fetcher, { session: live });
       expect(script.bodies).toHaveLength(1);
       expect(outcome).toMatchObject({ ok: false, failed: "over-reservation", unknownSpend: true, message: LEAD_FAILURE_COPY.overReserved });
-      if (outcome.ok) throw new Error("unreachable");
+      if (outcome.ok || "refused" in outcome) throw new Error("unreachable");
       const row = store.getLeadTurn(outcome.turn)!;
       // Unknown cost settles the reservation itself: never more than it, never past the session's ceiling.
       expect(row.settledMicrousd).toBe(row.reservedMicrousd);
@@ -1418,7 +1418,7 @@ describe("the lead's turn", () => {
     const live = session(6_000_000, "alex", credentialKeyOf("openrouter-api", "or-key"));
     const outcome = await turn("what is queued?", script.fetcher, { session: live, config: { ...CONFIG, provider: "openrouter-api", model: "openai/gpt-5" }, key: "or-key" });
     expect(outcome).toMatchObject({ ok: true, steps: 2, activity: "read 1 · proposed 0 · 2 steps" });
-    if (!outcome.ok) throw new Error("unreachable");
+    if (!outcome.ok || outcome.replayed) throw new Error("unreachable");
     // The reported cost ($0.0009 = 900 µ$) is higher than the pinned 360 and wins, per step.
     expect(outcome.settledMicrousd).toBe(2 * 900);
     const second = JSON.parse(script.bodies[1]!) as { messages: { role: string; tool_call_id?: string; content?: unknown }[] };

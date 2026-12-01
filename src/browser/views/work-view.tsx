@@ -31,9 +31,9 @@ import { ON_SERVER, renderMatches, searchOf, useBrowserState, usePagePath } from
 const nudge = () => window.dispatchEvent(new CustomEvent(WORKSPACE_NUDGE));
 const matches = (query: string): boolean => renderMatches(query);
 /** One column: a row is a link to the task's own page. */
-export const WORK_ONE_COLUMN = "(max-width: 900px)";
+const WORK_ONE_COLUMN = "(max-width: 900px)";
 /** The panel opens as a drawer over the list. */
-export const WORK_DRAWER = "(max-width: 1149px)";
+const WORK_DRAWER = "(max-width: 1149px)";
 
 function useMedia(query: string): boolean {
   const [on, setOn] = useState(() => matches(query));
@@ -131,7 +131,7 @@ const REST: readonly { key: string; label: string; ranks: readonly number[]; act
 
 /** The sections this view shows: All leads with Needs you, then the rest; Needs you is its groups; any other view is
  * the list's own rows. */
-export function sectionsOf(view: BrowserWorkView, gone: ReadonlySet<string>): Section[] {
+function sectionsOf(view: BrowserWorkView, gone: ReadonlySet<string>): Section[] {
   const current = view.list.tabs.find(tab => tab.active)?.key ?? "all";
   // The specific chip each task row's source gave it (Plan didn't pass, No builder, Builder offline…).
   const chipOf = new Map(view.list.rows.map(row => [row.id, row.chip ?? null] as const));
@@ -412,10 +412,10 @@ function TaskPanel({ item, kicker, onDone, onSettled }: { item: Item; kicker: Re
 }
 
 /** More than this many caveats sit in one disclosure, open, so the act stays near. */
-export const CAVEATS_SHOWN = 4;
+const CAVEATS_SHOWN = 4;
 /** What the result and the task say before anyone decides: the problem, the report's disagreements (each, with the
  * changed lines it concerns), every attention line, every limit on what was saved, and a failure's line. */
-export function caveatsOf(view: BrowserTaskView): string[] {
+function caveatsOf(view: BrowserTaskView): string[] {
   const result = view.result?.current === true && view.historical == null ? view.result.selected : null;
   const mismatch = result?.mismatch ?? null;
   return [result?.problem ?? null, mismatch?.headline ?? null,
@@ -431,7 +431,7 @@ function toneOf(view: BrowserTaskView): "" | "needs" | "live" | "done" | "failed
 }
 
 /** The result's acts as the panel pins them: everything a press needs and everything the person read, from one read. */
-export type ResultSnapshot = {
+type ResultSnapshot = {
   taskId: string; run: number; revision: string;
   /** Accept (and finish): the task's complete route, the exact receipt read, and whether it also records the acceptance. */
   accept: { action: string; receipt: string; withAcceptance: boolean; label: string } | null;
@@ -450,7 +450,7 @@ const REQUEST = /^[0-9a-f]{32}$/;
  * is open, and the page asks no password. The routes must be exactly this task's and this run's: a read never chooses
  * where a press posts.
  */
-export function resultSnapshotOf(workspace: BrowserWorkspace | null): ResultSnapshot | null {
+function resultSnapshotOf(workspace: BrowserWorkspace | null): ResultSnapshot | null {
   const view = taskViewOf(workspace);
   const loaded = view?.result ?? null;
   if (view === null || loaded === null || !loaded.current || view.historical != null || workspace!.sensitive) return null;
@@ -474,7 +474,7 @@ export function resultSnapshotOf(workspace: BrowserWorkspace | null): ResultSnap
 }
 
 /** Whether two snapshots are the same terms: the same task, run, result and routes (the request token may be fresh). */
-export function sameTerms(a: ResultSnapshot, b: ResultSnapshot | null): boolean {
+function sameTerms(a: ResultSnapshot, b: ResultSnapshot | null): boolean {
   return b !== null && a.taskId === b.taskId && a.run === b.run && a.revision === b.revision
     && a.accept?.action === b.accept?.action && a.accept?.receipt === b.accept?.receipt && a.accept?.withAcceptance === b.accept?.withAcceptance
     && a.sendBack?.action === b.sendBack?.action && a.sendBack?.batch === b.sendBack?.batch && a.sendBack?.source === b.sendBack?.source
@@ -649,7 +649,7 @@ function ResultDecision({ item, workspace, again, onDone, onSettled }: { item: I
 
 /** Whether a read shows this very accept kept: the pinned run's result is the task's current one, and the task is
  * complete. A permission change (no read), a newer result or acts that merely went away are not that. */
-export function acceptedHere(workspace: BrowserWorkspace | null, shown: Pick<ResultSnapshot, "taskId" | "run">): boolean {
+function acceptedHere(workspace: BrowserWorkspace | null, shown: Pick<ResultSnapshot, "taskId" | "run">): boolean {
   const view = taskViewOf(workspace);
   if (view === null || view.id !== shown.taskId || view.result?.current !== true || view.historical != null) return false;
   return view.result.selected.build === shown.run && view.status?.status.headline === "Complete";
@@ -659,7 +659,7 @@ export function acceptedHere(workspace: BrowserWorkspace | null, shown: Pick<Res
  * token among them; never the form token). `in-flight` until its answer is in; `unconfirmed` for good when the answer
  * was lost, until the person checks the task or the act is resolved (a replay of the same request, or a read that shows
  * it kept). Kept for the page's life, and in this tab's storage across a reload. */
-export type PendingAct = { task: string; run: number; act: "accept" | "send"; action: string; fields: [string, string][]; state: "in-flight" | "unconfirmed" };
+type PendingAct = { task: string; run: number; act: "accept" | "send"; action: string; fields: [string, string][]; state: "in-flight" | "unconfirmed" };
 const PENDING_KEY = "toolroll.work.pending";
 const pendingActs = new Map<string, PendingAct>();
 const pendingListeners = new Set<() => void>();
@@ -679,11 +679,11 @@ function loadPending(): void {
   } catch { /* nothing kept: this document's own map is all there is */ }
 }
 /** The act this tab has pending for a task, or null. */
-export function pendingAct(task: string): PendingAct | null {
+function pendingAct(task: string): PendingAct | null {
   loadPending();
   return pendingActs.get(task) ?? null;
 }
-export function setPendingAct(task: string, act: PendingAct | null): void {
+function setPendingAct(task: string, act: PendingAct | null): void {
   loadPending();
   if (act === null) pendingActs.delete(task); else pendingActs.set(task, act);
   try { window.sessionStorage.setItem(PENDING_KEY, JSON.stringify([...pendingActs.values()])); } catch { /* kept in memory, for this document */ }

@@ -580,7 +580,7 @@ async function exercise(feature, context) {
       }
       break;
     }
-    case 'take-over': await ready(); shown = await press('t', / Open build shell /); await press('t', /back to the workbench/); term.send('printf \"VERIFY_TERMINAL_OK\\n\"\r'); await wait(/VERIFY_TERMINAL_OK/); term.send('\x1d'); await wait(/Toolroll/); break;
+    case 'take-over': await ready(); shown = await press('t', / Open build shell /); await press('t', /back to the workbench/); term.send('printf "VERIFY_TERMINAL_OK\\n"\r'); await wait(/VERIFY_TERMINAL_OK/); term.send('\x1d'); await wait(/Toolroll/); break;
     case 'send-back': {
       await ready(); await press('r', /Send back/); term.send('Please add a test for negative numbers.');
       shown = await press('enter', /Build #.*goes back/); await press('enter', /Sent back\. The revision is filed\./);

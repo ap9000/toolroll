@@ -80,11 +80,11 @@ import {
 
 export const PAIRING_TTL_MS = 5 * 60 * 1000;
 /** From a phone socket opening to its message 1. */
-export const DAEMON_HANDSHAKE_DEADLINE_MS = 5_000;
+const DAEMON_HANDSHAKE_DEADLINE_MS = 5_000;
 /** From message 2 to the pairing phone's `pair.ready`. */
-export const PAIR_READY_DEADLINE_MS = 10_000;
+const PAIR_READY_DEADLINE_MS = 10_000;
 /** From message 2 to the session phone's first transport message (device.hello). A refused phone waits the same. */
-export const HELLO_DEADLINE_MS = 10_000;
+const HELLO_DEADLINE_MS = 10_000;
 /** Every message 2 payload (pair and session, every status) is padded to exactly this many plaintext bytes. */
 export const MSG2_PLAINTEXT_BYTES = 160;
 /** How long a finished pairing is kept for Settings to read its outcome. */
@@ -92,9 +92,9 @@ export const PAIRING_TERMINAL_KEEP_MS = 60_000;
 /** Phone connections one relay link may carry at once (the relays allow 4; a link past this is misbehaving). */
 export const MAX_PEERS_PER_RELAY_LINK = 8;
 /** Message 1 replay cache: how long an ephemeral key is remembered, and how many (per pairing or device id, total). */
-export const MSG1_REPLAY_WINDOW_MS = 15 * 60 * 1000;
-export const MSG1_REPLAY_PER_ID = 64;
-export const MSG1_REPLAY_TOTAL = 4096;
+const MSG1_REPLAY_WINDOW_MS = 15 * 60 * 1000;
+const MSG1_REPLAY_PER_ID = 64;
+const MSG1_REPLAY_TOTAL = 4096;
 
 /** The relay's id grammar for pairing and device ids (protocol §3.3). */
 const PEER_ID = /^[A-Za-z0-9_-]{1,128}$/;
@@ -126,7 +126,7 @@ export interface PairedDevicePrincipal {
 }
 
 /** Explicit static Gate 1 Read-Only RPC allowlist (modeled on REMOTE_TUI_READ_ROUTES). */
-export const PAIRED_DEVICE_GATE1_ROUTES = new Set<string>([
+const PAIRED_DEVICE_GATE1_ROUTES = new Set<string>([
   "device.hello",
   "work.rows",
   "task.steps",
@@ -138,7 +138,7 @@ export const PAIRED_DEVICE_GATE1_ROUTES = new Set<string>([
 ]);
 
 /** Explicit static Gate 2 Passkey Approval RPC allowlist (ADR 0005). */
-export const PAIRED_DEVICE_GATE2_ROUTES = new Set<string>([
+const PAIRED_DEVICE_GATE2_ROUTES = new Set<string>([
   "passkey.status",
   "passkey.lock",
   "passkey.unlock",
@@ -155,7 +155,7 @@ export const PAIRED_DEVICE_GATE2_ROUTES = new Set<string>([
 
 /** Lead chat from a paired iPhone (ADR 0006): approvers only (the handlers refuse anyone else), on only when the console
  * wires chat handlers. Read, send (always queued, as the lead's own work) and watch; no card is confirmed here. */
-export const PAIRED_DEVICE_CHAT_ROUTES = new Set<string>([
+const PAIRED_DEVICE_CHAT_ROUTES = new Set<string>([
   "chat.read",
   "chat.send",
   "chat.card.confirm",
@@ -166,7 +166,7 @@ export const PAIRED_DEVICE_CHAT_ROUTES = new Set<string>([
 /** Lead chat attachments (ADR 0006, Slice 2): answered only while the chat handlers carry `attachments` (this Mac keeps
  * them), and device.hello then lists CHAT_ATTACH_FEATURE. Uploads are resumable and checked on the Mac before they can
  * be sent; a read goes through a row the account may see now. */
-export const PAIRED_DEVICE_CHAT_ATTACHMENT_ROUTES = new Set<string>([
+const PAIRED_DEVICE_CHAT_ATTACHMENT_ROUTES = new Set<string>([
   "chat.upload.begin",
   "chat.upload.part",
   "chat.upload.finish",
@@ -175,9 +175,9 @@ export const PAIRED_DEVICE_CHAT_ATTACHMENT_ROUTES = new Set<string>([
 ]);
 
 /** What device.hello says this Mac serves beyond protocol 1 (the phone hides what isn't listed). */
-export const CHAT_FEATURE = "chat.v1";
-export const CHAT_ATTACH_FEATURE = "chat.attach.v1";
-export const CHAT_CARDS_FEATURE = "chat.cards.v1";
+const CHAT_FEATURE = "chat.v1";
+const CHAT_ATTACH_FEATURE = "chat.attach.v1";
+const CHAT_CARDS_FEATURE = "chat.cards.v1";
 
 /** Explicit static Canvas allowlist (companion/canvas.ts): reads (`canvas.v1`) and interactive pin/task writes
  * (`canvas.v2`, approvers only). Answered only while the read handlers carry `canvas`. */
@@ -200,9 +200,9 @@ export const PAIRED_DEVICE_CANVAS_ROUTES = new Set<string>([
  * person's approval (a filing or a revision waits for its plan's yes on the passkey verbs). Answered only while the
  * console wires work handlers; device.hello then lists WORK_FEATURE. Nothing here approves, accepts, lands or ships. */
 export const WORK_FEATURE = "work.v1";
-export const WORK_V2_FEATURE = "work.v2";
+const WORK_V2_FEATURE = "work.v2";
 export const BROWSER_FEATURE = "browser.v1";
-export const PAIRED_DEVICE_BROWSER_ROUTES = new Set<string>([
+const PAIRED_DEVICE_BROWSER_ROUTES = new Set<string>([
   "browser.profiles",
   "browser.open",
   "browser.frame",
@@ -264,7 +264,7 @@ export interface PairingQrPayload {
   pairConnToken?: string;
 }
 
-export type PairingStatus = "awaiting_scan" | "awaiting_ready" | "awaiting_confirm" | "confirming" | "finishing" | "paired" | "cancelled" | "expired" | "contested" | "failed";
+type PairingStatus = "awaiting_scan" | "awaiting_ready" | "awaiting_confirm" | "confirming" | "finishing" | "paired" | "cancelled" | "expired" | "contested" | "failed";
 
 /** What Settings shows of one pairing (polled every second while it's open). */
 export interface PairingView {
@@ -396,7 +396,7 @@ const MAX_PING_PAYLOAD_BYTES = 64;
 const DEADLINE_SWEEP_MS = 1_000;
 
 /** A message 2 payload padded with `pad` to exactly MSG2_PLAINTEXT_BYTES, so every outcome is the same size. */
-export function paddedMsg2(fields: Record<string, unknown>): Buffer {
+function paddedMsg2(fields: Record<string, unknown>): Buffer {
   const unpadded = Buffer.byteLength(JSON.stringify({ ...fields, pad: "" }), "utf8");
   if (unpadded > MSG2_PLAINTEXT_BYTES) throw new Error("message 2 payload exceeds its padded size");
   return Buffer.from(JSON.stringify({ ...fields, pad: "0".repeat(MSG2_PLAINTEXT_BYTES - unpadded) }), "utf8");

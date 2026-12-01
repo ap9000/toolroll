@@ -13,13 +13,13 @@ import { effectiveSkillsForRepo, materializeProjectSkills } from "../project-ski
 import { formatSkillsBrief } from "../skill-library.js";
 import type { SkillsManifest } from "../skills-manifest.js";
 import type { Store } from "../store.js";
-import { captureNewWorkspaceArtifacts, extractBase64ImagesFromLine, getDirectChatArtifact, listArtifactsForThread, saveDirectChatArtifact, snapshotWorkspaceImages, type DirectChatArtifactRow, type WorkspaceImageSnapshot } from "./artifacts.js";
+import { captureNewWorkspaceArtifacts, extractBase64ImagesFromLine, getDirectChatArtifact, listArtifactsForThread, saveDirectChatArtifact, snapshotWorkspaceImages, type WorkspaceImageSnapshot } from "./artifacts.js";
 import { assessProcessCustody, defaultCustodyIO, lookupProcessSpawn, type CustodyIO, type ProcRow } from "./custody.js";
 import { directChatFence, type DirectChatFenceFn, type DirectChatTurnFence } from "./fence.js";
 import { applyMainDirtyPatch, assertManagedClonePath, assertTrustedCloneGit, cloneCommitIdentity, cloneIsolatedRepoAsync, cloneSafeNodeModulesAsync, pinnedConfigBackupPath, repairCloneGitBinding, runTrustedCloneGit, type ApplyMainDirtyPatchResult, type TrustedCloneBinding } from "./git-workspace.js";
-import { DIRECT_CHAT_PROVIDERS, buildProviderCommand, buildSanitizedChildEnv, defaultContextWindowFor, defaultModelForProvider, directChatPostureOf, emptyUsage, isDirectChatProvider, locateDirectChatBinary, normalizeDirectChatEffort, parseDirectChatLine, parseUsageJson, sanitizeDisplay, sanitizeLine, type DirectChatDiffSummary, type DirectChatNotification, type DirectChatPosture, type DirectChatProvider, type DirectChatStreamEvent, type DirectChatThreadRow, type DirectChatToolRow, type DirectChatToolStatus, type DirectChatTurnRow, type DirectChatTurnStatus, type DirectChatUsage } from "./providers.js";
+import { DIRECT_CHAT_PROVIDERS, buildProviderCommand, buildSanitizedChildEnv, defaultContextWindowFor, defaultModelForProvider, directChatPostureOf, emptyUsage, isDirectChatProvider, locateDirectChatBinary, normalizeDirectChatEffort, parseDirectChatLine, parseUsageJson, sanitizeDisplay, sanitizeLine, type DirectChatDiffSummary, type DirectChatNotification, type DirectChatPosture, type DirectChatProvider, type DirectChatThreadRow, type DirectChatToolStatus, type DirectChatTurnRow, type DirectChatTurnStatus, type DirectChatUsage } from "./providers.js";
 
-export { DIRECT_CHAT_PROVIDERS, buildProviderCommand, buildSanitizedChildEnv, defaultModelForProvider, directChatPostureOf, isDirectChatProvider, locateDirectChatBinary, parseDirectChatLine, type DirectChatDiffSummary, type DirectChatNotification, type DirectChatPosture, type DirectChatProvider, type DirectChatStreamEvent, type DirectChatThreadRow, type DirectChatToolRow, type DirectChatToolStatus, type DirectChatTurnRow, type DirectChatTurnStatus, type DirectChatUsage };
+export { DIRECT_CHAT_PROVIDERS, buildProviderCommand, buildSanitizedChildEnv, defaultModelForProvider, directChatPostureOf, isDirectChatProvider, parseDirectChatLine, type DirectChatDiffSummary, type DirectChatNotification, type DirectChatPosture, type DirectChatProvider, type DirectChatThreadRow, type DirectChatToolStatus, type DirectChatTurnRow, type DirectChatTurnStatus, type DirectChatUsage };
 
 const HEX32 = /^[0-9a-f]{32}$/, MAX_LINE_BYTES = 8 * 1024 * 1024, MAX_DIFF_BYTES = 40_000, DEFAULT_STOP_GRACE_MS = 5_000;
 const EMPTY_DIFF: DirectChatDiffSummary = Object.freeze({ changedFiles: [], diffText: "", dirty: false });
@@ -180,7 +180,7 @@ export class DirectChatHost {
       try { this.store.handle.prepare("UPDATE direct_chat_turn SET error_text = CASE WHEN error_text IS NULL OR error_text = '' THEN ? ELSE error_text || char(10) || ? END WHERE id = ?").run(said, said, turnId); } catch {}
     }));
   }
-  async drainPendingCleanups() { while (this.pendingCleanups.size > 0) await Promise.allSettled([...this.pendingCleanups]); }
+  async drainPendingCleanups() { while (this.pendingCleanups.size > 0) await Promise.allSettled(this.pendingCleanups); }
   private trackCleanup(task: Promise<void>) { const w = task.catch(() => {}).finally(() => { this.pendingCleanups.delete(w); }); this.pendingCleanups.add(w); }
   private scheduleAsyncDelete(targetPath: string) {
     if (!existsSync(targetPath)) return;

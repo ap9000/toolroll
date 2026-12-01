@@ -121,10 +121,10 @@ import { parseCheckProgressSnapshot, type CheckProgressSnapshot } from "./check-
 import { authorityStandsSql } from "./approval-authority.js";
 import { clearRetryEpisode, settleVanished } from "./vanished-retry.js";
 import { issueImported } from "./task-source.js";
-import { releasePolicyDigest, serializeReleaseCheckPurpose, storedReleaseCheckPurpose, storedReleaseTerms, readReleaseTerms, readReleasePolicy, type ReleaseCheckPurpose, type ReleaseTerms, type ReleasePolicy } from "./contracts/release-terms.js";
-import { accountReachesSql, normalizeProjectAccess, projectAccessAllows, readProjectAccess, type ProjectAccess } from "./project-access.js";
+import { releasePolicyDigest, serializeReleaseCheckPurpose, storedReleaseCheckPurpose, storedReleaseTerms, readReleaseTerms, type ReleaseCheckPurpose, type ReleaseTerms } from "./contracts/release-terms.js";
+import { normalizeProjectAccess, projectAccessAllows, readProjectAccess, type ProjectAccess } from "./project-access.js";
 import { recordActionWhole, type LedgerEntry } from "./action-ledger.js";
-import { endUnattendedGrants, grantStandsSql } from "./flow-unattended.js";
+import { endUnattendedGrants } from "./flow-unattended.js";
 import { flowChanged } from "./flow-changed.js";
 import type { LimitReading, LimitWindow } from "./provider-limits.js";
 import { agentRefusal, approvalRefusal, policyParts, readPolicy, underCeiling, sessionCeilingRefusal, type OrgPolicy, type SavedPolicy } from "./policy.js";
@@ -7453,7 +7453,7 @@ export class Store {
    *   legacy — only a row proven to predate routing or a task with no
    *     scope; never a routed row.
    */
-  private routeAdmissionProblem(run: { taskRef: number; role: Run["role"] | "scout"; provider: string; model: string | null; parentRun?: number; }, stamp: unknown, now: Date,): string | null {
+  private routeAdmissionProblem(run: { taskRef: number; role: Run["role"] | "scout"; provider: string; model: string | null; parentRun?: number; }, stamp: unknown, _now: Date,): string | null {
     const shape = routeStampProblem(stamp);
     if (shape !== null) return shape;
     const leg = stamp as RouteStamp;
@@ -10017,7 +10017,7 @@ export class Store {
   liveInputRun(taskRef: number, now: Date): number | null {
     const run = this.steeringLiveBuild(taskRef, now);
     if (run === null) return null;
-    return this.mapOne("SELECT 1 FROM run WHERE id = ? AND live_input_opened_at IS NOT NULL AND live_input_closed_at IS NULL", (row) => run, run);
+    return this.mapOne("SELECT 1 FROM run WHERE id = ? AND live_input_opened_at IS NOT NULL AND live_input_closed_at IS NULL", (_row) => run, run);
   }
 
   /** This run's Claude session reads stdin now (live steering), and how long a paused session may wait (null: no idle limit). */
@@ -16960,14 +16960,10 @@ const AUTH_MODES = ["subscription", "api-key", "agent-login"] as const;
 function strOr<T extends string>(v: unknown, allowed: readonly T[]): T | null {
   return typeof v === "string" && (allowed as readonly string[]).includes(v) ? (v as T) : null;
 }
-function strOrDefault<T extends string>(v: unknown, allowed: readonly T[], fallback: T): T {
-  return typeof v === "string" && (allowed as readonly string[]).includes(v) ? (v as T) : fallback;
-}
 function dbOne(db: Database, sql: string, ...params: unknown[]): Record<string, unknown> | undefined { return db.prepare(sql).get(...params); }
 function dbAll(db: Database, sql: string, ...params: unknown[]): Record<string, unknown>[] { return db.prepare(sql).all(...params); }
 function dbRun(db: Database, sql: string, ...params: unknown[]): { changes: number | bigint; lastInsertRowid?: number | bigint } { return db.prepare(sql).run(...params); }
 function dbExists(db: Database, sql: string, ...params: unknown[]): boolean { return db.prepare(sql).get(...params) !== undefined; }
-function dbCount(db: Database, sql: string, ...params: unknown[]): number { return Number(db.prepare(sql).get(...params)?.["n"] ?? 0); }
 function dbMapOne<T>(db: Database, sql: string, map: (row: Record<string, unknown>) => T, ...params: unknown[]): T | null {
   const row = db.prepare(sql).get(...params);
   return row === undefined ? null : map(row);

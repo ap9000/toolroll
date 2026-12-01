@@ -6,11 +6,11 @@
 import type ts from 'typescript-parser';
 
 export type Compiler = typeof ts;
-export type EdgeKind = 'imports' | 're-exports' | 'dynamic-import';
-export type DeclarationKind = 'function' | 'class' | 'interface' | 'type' | 'enum' | 'method' | 'variable' | 'default';
-export type Declaration = { name: string; kind: Exclude<DeclarationKind, 'default'>; line: number; endLine: number };
-export type ExportedName = { name: string; kind: DeclarationKind; line: number };
-export type Specifier = { specifier: string; kind: EdgeKind; line: number };
+type EdgeKind = 'imports' | 're-exports' | 'dynamic-import';
+type DeclarationKind = 'function' | 'class' | 'interface' | 'type' | 'enum' | 'method' | 'variable' | 'default';
+type Declaration = { name: string; kind: Exclude<DeclarationKind, 'default'>; line: number; endLine: number };
+type ExportedName = { name: string; kind: DeclarationKind; line: number };
+type Specifier = { specifier: string; kind: EdgeKind; line: number };
 export type Extracted = { declarations: Declaration[]; exports: ExportedName[]; specifiers: Specifier[]; parseFailed: boolean };
 
 const declarationKind = (compiler: Compiler, node: ts.Node): Declaration['kind'] | null =>

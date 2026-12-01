@@ -41,7 +41,7 @@ function WhenTime({ iso }: { iso: string }) {
   return <time dateTime={iso} title={fullWhen(iso, zone)}>{shortWhen(iso, renderNow(), zone)}</time>;
 }
 
-export function StatusMarkIcon({ mark }: { mark: "ok" | "running" | "note" | "failed" | "none" }) {
+function StatusMarkIcon({ mark }: { mark: "ok" | "running" | "note" | "failed" | "none" }) {
   switch (mark) {
     case "ok":
       return <svg className="status-icon" width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><path d="M2.5 7.5 5.5 10.5 11.5 3.5" /></svg>;

@@ -26,7 +26,13 @@ export function openDeploymentDatabase(file, options = {}, waitMs = 5000) {
   catch (error) { db.close(); throw error; }
 }
 
-/** effects: the table snapshot and the SQLite copy, real unless a test supplies them. */
+/** effects: the table snapshot and the SQLite copy, real unless a test supplies them.
+ * @template {{ exec(sql: string): unknown }} D
+ * @param {D} original
+ * @param {string} target
+ * @param {(db: D) => void} [validate]
+ * @param {{ snapshot?: unknown, backup?: unknown }} [effects]
+ */
 export async function snapshotBackup(original, target, validate = () => {}, effects = {}) {
   original.exec("BEGIN");
   try {
@@ -146,7 +152,9 @@ export function activeWorkRefusal(work) {
  * the plane's records (facts, quiet; reserve, the put-away reservation each proving phase refreshes), the services (service, verifyServiceStopped, spawnSync for launchctl, ps,
  * pgrep and curl), the staged runtime (proveStaged, load, loadCodingDeploymentRuntime), fetch, sleep, say,
  * requireTrue (which ends the deployment) and pruneStaged. processes() lists every process (deploy-stop.mjs
- * listProcesses). Recovery observes exit but never signals processes from historical journal data. */
+ * listProcesses). Recovery observes exit but never signals processes from historical journal data.
+ * @param {Record<string, unknown>} deployment the paths, runtimes, records and effects listed above; a test supplies only the ones its phase reaches
+ */
 export function browserDeployment({
   database, stageDir, stateDir, journalFile, plist, livePlist, priorDist, nextDist, uid, label, servicePort, runId, candidateHead, publicUrl, script, oldRt, deploymentLock, signal,
   facts, reserve, quiet, service, proveStaged, verifyServiceStopped, leftFrom, load, loadCodingDeploymentRuntime, spawnSync, fetch, sleep, say, requireTrue, pruneStaged,

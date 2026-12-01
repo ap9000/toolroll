@@ -18,7 +18,7 @@ import { localWorkEligible, type LocalApprovalRefusal } from "./scope.js";
 import type { Store } from "./store.js";
 
 /** The widest a local owner's Run checks ever runs. */
-export const LOCAL_CHECKS_CEILING: CheckAccess = "sign-ins";
+const LOCAL_CHECKS_CEILING: CheckAccess = "sign-ins";
 
 const WORDS: Readonly<Record<LocalApprovalRefusal | "team", string>> = {
   team: "Running checks without a password works only on a solo install. Sign in with your password to run them.",

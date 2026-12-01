@@ -51,7 +51,7 @@ const TEMP_MAX = 20_000;
 /** Paths saved per part, for the disclosure. */
 const ITEMS_MAX = 20;
 
-export type SweepKind = "test temp" | "orphans" | "checkouts" | "runtimes" | "dependencies" | "check history";
+type SweepKind = "test temp" | "orphans" | "checkouts" | "runtimes" | "dependencies" | "check history";
 export type SweepPart = { kind: SweepKind; count: number; bytes: number; failed: number; more?: boolean; problem?: string; items: string[] };
 export type SweepRecord = { at: string; source: "automatic" | "manual"; actor: string; parts: SweepPart[] };
 
@@ -88,9 +88,9 @@ export function sweepFailure(at: string, actor: string, withPool: boolean, reaso
  * open runs' processes (with their groups and what they started) run from. `where` says where the given processes run
  * from, or null when that can't be read: then `blind`, and everything stays. With nothing live, nothing is read from the OS.
  */
-export type LiveWork = { live: boolean; paths: string[]; blind: boolean };
+type LiveWork = { live: boolean; paths: string[]; blind: boolean };
 
-export function liveWork(store: Store, depsRoot: string, now: Date, where: (pids: readonly number[]) => string[] | null): LiveWork {
+function liveWork(store: Store, depsRoot: string, now: Date, where: (pids: readonly number[]) => string[] | null): LiveWork {
   const db = store.handle;
   const tasks = new Set<number>();
   const paths: string[] = [];
@@ -189,7 +189,7 @@ export async function sweepStorage(store: Store, deps: SweepDeps, now: () => Dat
   return saveSweep(store, record);
 }
 
-export function sweepKinds(withPool: boolean): SweepKind[] {
+function sweepKinds(withPool: boolean): SweepKind[] {
   return ["test temp", "orphans", ...(withPool ? ["checkouts" as const] : []), "runtimes", "dependencies", "check history"];
 }
 
@@ -311,7 +311,7 @@ const NOUNS: Record<SweepKind, [string, string]> = {
 /** What a part looks at, for "Couldn't check …". */
 const CHECKED: Record<SweepKind, string> = { "test temp": "test temp folders", orphans: "processes", checkouts: "task folders", runtimes: "staged runtimes", dependencies: "dependency installs", "check history": "old test results" };
 
-export function partWords(one: Pick<SweepPart, "kind" | "count">): string {
+function partWords(one: Pick<SweepPart, "kind" | "count">): string {
   return `${one.count.toLocaleString("en-US")} ${NOUNS[one.kind][one.count === 1 ? 0 : 1]}`;
 }
 

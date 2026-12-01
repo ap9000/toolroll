@@ -116,7 +116,7 @@ function readJsonSafe(path: string, maxBytes = 256 * 1024): Record<string, unkno
 }
 
 /** Reads declared iOS/app surface ids from `<repo>/.youi/screens/app.json`. */
-export function appSurfacesOf(repo: string): string[] {
+function appSurfacesOf(repo: string): string[] {
   const manifest = readJsonSafe(join(repo, ".youi", "screens", "app.json"));
   if (!manifest || !Array.isArray(manifest["surfaces"])) return [];
   const ids: string[] = [];
@@ -153,7 +153,7 @@ function defaultPort(scriptBody: string): number {
   return 3000;
 }
 
-export function detectWebServer(repo: string): DetectedWebServer | null {
+function detectWebServer(repo: string): DetectedWebServer | null {
   const pkg = readJsonSafe(join(repo, "package.json"));
   if (!pkg) return null;
   const scripts = pkg["scripts"];
@@ -172,7 +172,7 @@ export function detectWebServer(repo: string): DetectedWebServer | null {
 }
 
 /** Discovers concrete web routes from `.youi/screens/screens.json` or common framework conventions. */
-export function discoverWebRoutes(repo: string): Array<{ route: string; path: string }> {
+function discoverWebRoutes(repo: string): Array<{ route: string; path: string }> {
   const screensFile = readJsonSafe(join(repo, ".youi", "screens", "screens.json"));
   if (screensFile && Array.isArray(screensFile["screens"])) {
     const out: Array<{ route: string; path: string }> = [];
@@ -221,7 +221,7 @@ export function discoverWebRoutes(repo: string): Array<{ route: string; path: st
   return routes;
 }
 
-export function canvasCapabilitiesOf(repo: string, consoleUrl: string | null = null): CanvasCaptureCapabilities {
+function canvasCapabilitiesOf(repo: string, consoleUrl: string | null = null): CanvasCaptureCapabilities {
   const app = appSurfacesOf(repo);
   const hasScreensJson = existsSync(join(repo, ".youi", "screens", "screens.json"));
   const hasWebServer = detectWebServer(repo) !== null;

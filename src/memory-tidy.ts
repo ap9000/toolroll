@@ -27,17 +27,17 @@ import type { Store } from "./store.js";
 
 const DAY_MS = 86_400_000;
 export const UNUSED_DAYS = 60, UNUSED_RUNS = 20, FAILING_NOTE = 3, TIDY_MIN_ENTRIES = 10;
-export const TIDY_EVERY_MS = 7 * DAY_MS, TIDY_QUIET_MS = DAY_MS;
+const TIDY_EVERY_MS = 7 * DAY_MS, TIDY_QUIET_MS = DAY_MS;
 const MAX_MODEL_PAIRS = 5;
 /** What a stale proposal says. */
-export const TIDY_STALE = "Changed since proposed. Run Clean up again.";
+const TIDY_STALE = "Changed since proposed. Run Clean up again.";
 const sha = (text: string): string => createHash("sha256").update(text).digest("hex");
 
 export type TidyItem =
   | { kind: "decision"; id: number; revision: number; status: string; sha: string }
   | { kind: "reference"; id: string; revision: number; sha: string }
   | { kind: "lesson"; id: number; version: number; sha: string };
-export type TidyKind = "retire" | "merge" | "contradiction" | "note-failing" | "restore" | "unmerge";
+type TidyKind = "retire" | "merge" | "contradiction" | "note-failing" | "restore" | "unmerge";
 export type TidyProposal = { id: number; repo: string; kind: TidyKind; items: TidyItem[]; afterText: string | null; rationale: string; evidence: Record<string, unknown>; source: string; status: string; createdAt: string; decidedBy: string | null; titles: Record<string, string> };
 type Draft = { kind: TidyKind; items: TidyItem[]; afterText: string | null; rationale: string; evidence: Record<string, unknown>; source: "usage" | "duplicate" | "model" | "note" | "person" };
 
@@ -180,7 +180,6 @@ export function parseContradictions(text: string, active: readonly number[]): { 
   for (const one of list) {
     const { a, b, why } = (one ?? {}) as { a?: unknown; b?: unknown; why?: unknown };
     if (typeof a !== "number" || typeof b !== "number" || a === b || !known.has(a) || !known.has(b) || typeof why !== "string") continue;
-    // eslint-disable-next-line no-control-regex
     const reason = why.replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, 300);
     const key = [a, b].sort((x, y) => x - y).join(",");
     if (reason === "" || scanForSecrets(reason).length > 0 || seen.has(key)) continue;

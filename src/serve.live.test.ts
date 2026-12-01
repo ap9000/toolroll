@@ -3,7 +3,6 @@
  * stream's rooms: workspace, task, flow, team. */
 import { createTestWorld } from "../test/test-world.js";
 import { beforeEach, describe, expect, test, vi } from "vitest";
-import { join } from "node:path";
 import { acquire } from "./claim.js";
 import { register } from "./runner.js";
 import { addApprover } from "./scope.js";

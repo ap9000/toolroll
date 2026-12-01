@@ -198,7 +198,7 @@ describe("how far along a live build is", () => {
 });
 
 describe("the task page's step rows (stepRowsOf)", () => {
-  const facts = (extra: Partial<StepRowFacts> & Pick<StepRowFacts, "journey">): StepRowFacts => ({ scout: false, status: { status: { headline: "Building", sentence: "Step 2 of 3: Adding the test." }, attempts: [] }, ...extra });
+  const facts = (extra: Partial<StepRowFacts> & Pick<StepRowFacts, "journey">): StepRowFacts => ({ scout: false, status: { status: { headline: "Building" }, attempts: [] }, ...extra });
   const rows = (view: StepRowFacts) => stepRowsOf(view)!.map(one => `${one.key}:${one.mark}${one.open ? "+" : ""}${one.opens ? "" : "-"}:${one.sentence}`);
 
   test("no road, no rows: a cancelled task keeps its status block", () => {
@@ -208,7 +208,7 @@ describe("the task page's step rows (stepRowsOf)", () => {
   test("waiting on the approval: its card holds the plan (no Plan row), the approval is the one ink step, the rest say what will happen", () => {
     const view = facts({ journey: taskRoad({ stage: "needs-you", need: "approval" }, false, false, {}), approve: { heading: "Plan ready" },
       plan: { lead: "Add subtract next to add.", by: "Claude Sonnet", at: "2026-11-10T23:28:00.000Z", planning: false },
-      status: { status: { headline: "Needs you", sentence: "Approve the plan." }, attempts: [] } });
+      status: { status: { headline: "Needs you" }, attempts: [] } });
     expect(rows(view)).toEqual(["approve:needs+:", "build:todo-:Starts when you approve",
       "checks:todo-:The project's checks run on the result", "ready:todo-:A result for you to review"]);
     const approval = stepRowsOf(view)![0]!;
@@ -217,7 +217,7 @@ describe("the task page's step rows (stepRowsOf)", () => {
 
   test("a held task whose plan still waits for a yes: the road stops at Plan, and the Approval row is open with its form", () => {
     const held = facts({ journey: taskRoad({ stage: "stopped" }, false, false, {}), approve: { heading: "Plan ready" },
-      plan: { lead: "Rename the helper.", by: null, at: null, planning: false }, status: { status: { headline: "Stopped", sentence: "On hold." }, attempts: [] } });
+      plan: { lead: "Rename the helper.", by: null, at: null, planning: false }, status: { status: { headline: "Stopped" }, attempts: [] } });
     expect(rows(held).slice(0, 3)).toEqual(["plan:wait+:Stopped", "approve:todo+:You approve before anything is built", "build:todo-:Starts when you approve"]);
     // With no approval to give, a step not reached holds nothing to open.
     expect(rows({ ...held, approve: null })[1]).toBe("approve:todo-:You approve before anything is built");
@@ -225,7 +225,7 @@ describe("the task page's step rows (stepRowsOf)", () => {
 
   test("a revision whose plan is being updated with the notes says so on the Plan row, not that a plan is being written", () => {
     const updating = facts({ journey: taskRoad({ stage: "planning" }, false, false, {}), plan: { lead: "Add subtract.", by: null, at: null, planning: true, updating: true },
-      status: { status: { headline: "Planning", sentence: "" }, attempts: [] } });
+      status: { status: { headline: "Planning" }, attempts: [] } });
     expect(rows(updating)[0]).toMatch(/^plan:live\+?:Updating the plan$/);
     expect(rows({ ...updating, plan: { ...updating.plan!, updating: false } })[0]).toMatch(/^plan:live\+?:Writing the plan$/);
   });
@@ -241,7 +241,7 @@ describe("the task page's step rows (stepRowsOf)", () => {
 
   test("checks failed: Checks is the stuck row, and the result opens from Ready although Ready wasn't reached", () => {
     const journey = taskRoad({ stage: "finished" }, true, true, { checks: "failed" });
-    const view = facts({ journey, status: { status: { headline: "Failed", sentence: "Checks failed on a1b2c3d." }, attempts: [] }, result: { selected: {} } });
+    const view = facts({ journey, status: { status: { headline: "Failed" }, attempts: [] }, result: { selected: {} } });
     expect(rows(view).slice(3)).toEqual(["checks:stuck+:The checks failed", "ready:todo:Not ready: the checks didn't pass. The result is here."]);
     // With no result yet, a step not reached has nothing to open.
     expect(rows({ ...view, result: null }).at(-1)).toBe("ready:todo-:A result for you to review");
@@ -249,22 +249,22 @@ describe("the task page's step rows (stepRowsOf)", () => {
 
   test("ready for review waits on the viewer at Ready; a finished task opens its last step", () => {
     const review = facts({ journey: taskRoad({ stage: "needs-you", need: "review-result" }, true, true, { checks: "passed" }),
-      status: { status: { headline: "Ready", sentence: "Ready." }, attempts: [] } });
+      status: { status: { headline: "Ready" }, attempts: [] } });
     // The open row's head says how it stands; the box under it says the rest (no sentence twice).
     expect(rows(review).slice(3)).toEqual(["checks:done:Project checks passed", "ready:needs+:"]);
     // A finished road with a result still waiting on the viewer: Ready is theirs, never one done line.
     const finished = facts({ journey: taskRoad({ stage: "finished" }, true, true, { checks: "passed" }), status: { status: { headline: "Ready" }, attempts: [] } });
     expect(rows(finished).at(-1)).toBe("ready:needs+:");
-    const done = facts({ journey: taskRoad({ stage: "complete" }, true, true, { checks: "passed" }), status: { status: { headline: "Complete", sentence: "Done." }, attempts: [] } });
+    const done = facts({ journey: taskRoad({ stage: "complete" }, true, true, { checks: "passed" }), status: { status: { headline: "Complete" }, attempts: [] } });
     expect(rows(done).at(-1)).toBe("ready:done+:Complete");
     expect(stepRowsOf(done)!.filter(one => one.open)).toHaveLength(1);
   });
 
   test("a report has four rows and no Checks; skipped checks say why", () => {
-    const report = facts({ scout: true, journey: taskRoad({ stage: "finished" }, true, true, { report: true }), status: { status: { headline: "Complete", sentence: "" }, attempts: [] } });
+    const report = facts({ scout: true, journey: taskRoad({ stage: "finished" }, true, true, { report: true }), status: { status: { headline: "Complete" }, attempts: [] } });
     expect(stepRowsOf(report)!.map(one => one.label)).toEqual(["Plan", "Approval", "Build", "Ready"]);
     expect(rows(report).at(-1)).toBe("ready:done+:Complete");
-    expect(rows({ ...report, status: { status: { headline: "Waiting", sentence: "" }, attempts: [] } }).at(-1)).toBe("ready:done+:Report ready");
+    expect(rows({ ...report, status: { status: { headline: "Waiting" }, attempts: [] } }).at(-1)).toBe("ready:done+:Report ready");
     const notRun = facts({ journey: taskRoad({ stage: "finished" }, true, true, { checks: "not-run" }) });
     expect(rows(notRun)[3]).toBe("checks:skipped:The checks didn't run");
     // The label is always the step's name; the state words are the sentence.
@@ -272,7 +272,7 @@ describe("the task page's step rows (stepRowsOf)", () => {
   });
 
   test("a failed build stops at Build in vermilion, waiting on nobody", () => {
-    const failed = facts({ journey: taskRoad({ stage: "failed" }, true, false, {}), status: { status: { headline: "Failed", sentence: "The new test did not pass." }, attempts: [] } });
+    const failed = facts({ journey: taskRoad({ stage: "failed" }, true, false, {}), status: { status: { headline: "Failed" }, attempts: [] } });
     expect(rows(failed)[2]).toBe("build:stuck+:Failed");
     expect(stepRowsOf(failed)!.some(one => one.needsYou)).toBe(false);
     // A stopped build waits, in grey: vermilion is only for a failure.

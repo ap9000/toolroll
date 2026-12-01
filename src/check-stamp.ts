@@ -16,7 +16,7 @@ export const CHECK_STAMP_VERSION = 1;
 export const EVERYWHERE = "*";
 
 /** What the launch's network was: the machine's own, or the fence's, with exactly the hosts it allowed. */
-export type StampNetwork = { mode: "machine" } | { mode: "open" | "allowlist"; hosts: string[] };
+type StampNetwork = { mode: "machine" } | { mode: "open" | "allowlist"; hosts: string[] };
 export type CheckStamp = {
   version: typeof CHECK_STAMP_VERSION;
   /** The level the commands ran at, whatever was sealed. */
@@ -46,7 +46,7 @@ const networkIs = (value: unknown): value is StampNetwork => {
 };
 
 /** One saved stamp, exactly its shape or unknown. */
-export function readStamp(text: unknown): StampReading {
+function readStamp(text: unknown): StampReading {
   if (typeof text !== "string") return { state: "unknown", why: "missing" };
   let value: unknown;
   try { value = JSON.parse(text); } catch { return { state: "unknown", why: "unreadable" }; }
@@ -89,14 +89,3 @@ export function ranWords(reading: StampReading): string | null {
   return reading.stamp.level === "sandboxed" ? null : reading.stamp.level === "unsandboxed" ? "Checks ran without a sandbox" : "Checks ran with model and GitHub sign-ins";
 }
 
-/** v154: one row per distinct launch of a run's commands (a run's repeats of one launch are one row). */
-export const V154_SCHEMA = `
-CREATE TABLE IF NOT EXISTS check_stamp (
-  id      INTEGER PRIMARY KEY,
-  run_id  INTEGER NOT NULL,
-  digest  TEXT NOT NULL,
-  stamp   TEXT NOT NULL,
-  at      TEXT NOT NULL,
-  UNIQUE (run_id, digest)
-);
-`;

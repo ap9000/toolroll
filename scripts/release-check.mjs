@@ -94,7 +94,7 @@ export function versionOnly(file, before, after) {
   const rest = text => {
     const json = JSON.parse(text);
     // Match the plane: duplicate keys, rounded numbers and non-string versions owe the full check.
-    const tokens = value => JSON.stringify(value.match(/"(?:\\.|[^"\\])*"|[^\s"{}\[\]:,]+|[{}\[\]:,]/g));
+    const tokens = value => JSON.stringify(value.match(/"(?:\\.|[^"\\])*"|[^\s"{}[\]:,]+|[{}[\]:,]/g));
     if (tokens(text) !== tokens(JSON.stringify(json))) throw new Error("ambiguous JSON");
     if (json === null || typeof json !== "object" || Array.isArray(json)) throw new Error("not an object");
     if (typeof json.version !== "string") throw new Error("not a version string");
@@ -112,6 +112,8 @@ export function versionOnly(file, before, after) {
  * What runs: `checks` (the unit suite and every scripted journey) for any change beyond docs and a
  * version bump; `real`, the real-model journeys, for model-facing code, --real or a full check. `journeys` is false in
  * a checkout without journey scripts.
+ * @param {string[]} changed
+ * @param {{ full?: boolean, real?: boolean, versionBumps?: string[], journeys?: boolean }} [options]
  */
 export function planFor(changed, { full: all = false, real = false, versionBumps = [], journeys = true } = {}) {
   const bumped = all ? [] : changed.filter(file => versionBumps.includes(file));
@@ -160,7 +162,7 @@ export function journeyEnv(kind, gate, env = process.env, keepGoing = false) {
  * The plane's handshake, read whole from stdin (bounded in size and time): `{"nonce","mode","plan","watch"}`. Null when
  * stdin is a terminal or empty, or what it holds isn't a handshake — a person's own run, which reports nothing.
  */
-export async function readHandshake(input = process.stdin, { timeoutMs = 10_000, maxBytes = 1024 * 1024 } = {}) {
+async function readHandshake(input = process.stdin, { timeoutMs = 10_000, maxBytes = 1024 * 1024 } = {}) {
   if (input.isTTY) return null;
   const text = await new Promise(resolve => {
     const chunks = [];
@@ -263,7 +265,7 @@ export const DEPLOY_PART_NAMES = ["build", "rehearsal", "upgrade"];
  * database and starts against it, isolated), and the upgrade path when the plane owes it. Its report is the last line,
  * in deploy mode, with every deploy part and nothing else. `run` is a partRunner's.
  */
-export async function deployCheck(handshake, { run, failure, upgradeLines = [] }) {
+async function deployCheck(handshake, { run, failure, upgradeLines = [] }) {
   const owed = new Set(["build", "rehearsal", ...handshake.owed]);
   // The build too runs inside the deploy check's throwaway computer and fence (Codex review, finding 2).
   const build = await run("build", process.execPath, [join("scripts", "deploy-check.mjs"), "--build", "--copy", handshake.copy]);
@@ -427,7 +429,7 @@ const PART_MS = (Number(process.env.TOOLROLL_CHECK_PART_MINUTES) || 120) * 60_00
 const STREAM_LINE_BYTES = 2048;
 const yes = value => value ? "yes" : "no";
 /** How a part ended, in one line: its start, exit code, signal, timeout and cancellation, each said apart. */
-export function partEnding(one) {
+function partEnding(one) {
   return `== ${one.label} ended: started ${one.startedAt ?? "never (cancelled before it started)"}, exit ${one.cancelled ? "none" : one.code}, signal ${one.signal ?? "none"}, `
     + `timed out ${yes(one.timedOut)}, stopped ${yes(one.stopped)}${one.spawnFailed ? ", could not start" : ""}, took ${took(one.ms)}`;
 }
@@ -446,6 +448,8 @@ export const partTag = label => `${label} | `;
  * output was only printed once the whole check finished). As each part ends, one line on stderr records its start, exit
  * code, signal, timeout and cancellation apart, and a failed part's log follows at once (written synchronously, so an
  * exit right after can't drop it).
+ * @param {string} dir
+ * @param {{ timeoutMs?: number, graceMs?: number, failFast?: boolean, say?: (line: string) => void, stream?: (text: string) => unknown }} [options]
  */
 export function partRunner(dir, { timeoutMs = PART_MS, graceMs = 15_000, failFast = true, say = line => writeNow(2, `${line}\n`), stream = text => process.stdout.write(text) } = {}) {
   const abort = new AbortController();
@@ -523,18 +527,20 @@ export function failureExcerpt(label, code, text, max = 8 * 1024, signal = null)
 }
 
 /** The plane's limit when its handshake doesn't say (the approved release check's timeout, 60 minutes). */
-export const RELEASE_LIMIT_MS = 60 * 60_000;
+const RELEASE_LIMIT_MS = 60 * 60_000;
 /**
  * When a release run stops whatever still runs: before the plane's own limit on the command (`limitMs`, from the
  * handshake), with room to stop the parts and print every log and the report — a tenth of the limit, at least three
  * minutes, never more than half of it.
+ * @param {number} started
+ * @param {number | null} [limitMs]
  */
 export function checkDeadline(started, limitMs = null) {
   const limit = Number.isSafeInteger(limitMs) && limitMs > 0 ? limitMs : RELEASE_LIMIT_MS;
   return started + limit - Math.min(Math.max(3 * 60_000, Math.round(limit / 10)), Math.round(limit / 2));
 }
 // Units and browser lanes make their own roots. An outer root adds a redundant level to their Unix socket paths.
-export const partTempRoot = label => !/^(unit|app|flows)(-|$)/.test(label);
+const partTempRoot = label => !/^(unit|app|flows)(-|$)/.test(label);
 
 const took = ms => ms < 60_000 ? `${Math.round(ms / 1000)} s` : `${Math.round(ms / 6000) / 10} min`;
 
@@ -547,7 +553,7 @@ const took = ms => ms < 60_000 ? `${Math.round(ms / 1000)} s` : `${Math.round(ms
 export function enclosingLaunchOf(temp = tmpdir()) {
   let path;
   try { path = realpathSync(temp); } catch { return null; }
-  for (let at = path; dirname(at) !== at; at = dirname(at)) if (/^so-cmd-/.test(basename(at))) return at;
+  for (let at = path; dirname(at) !== at; at = dirname(at)) if (basename(at).startsWith("so-cmd-")) return at;
   return null;
 }
 

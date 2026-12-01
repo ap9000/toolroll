@@ -51,7 +51,7 @@ type Payload = LearningCandidate & { environment: string; fingerprint: string; p
 export type Lesson = { id: number; repo: string; source: number; reviewer: number; status: string; version: number; payload: Payload; sha: string; identity: string; adoptedBy: string | null };
 export const learningSha = (text: string): string => createHash('sha256').update(text).digest('hex');
 const text = (x: unknown, max: number): x is string => typeof x === 'string' && x.trim().length > 0 && Buffer.byteLength(x) <= max && !/[\x00-\x1f\x7f]/.test(x);
-const pathOk = (x: unknown): x is string => text(x, 300) && !x.startsWith('/') && !x.includes('\\') && !/^[A-Za-z]:/.test(x) && x.split('/').every(p => p !== '.' && p !== '..' && p !== '') && !/[\*?\[\]:]/.test(x);
+const pathOk = (x: unknown): x is string => text(x, 300) && !x.startsWith('/') && !x.includes('\\') && !/^[A-Za-z]:/.test(x) && x.split('/').every(p => p !== '.' && p !== '..' && p !== '') && !/[*?[\]:]/.test(x);
 /** One read per distinct command within a single selection pass (`seen`), so a pass over many lessons reads the repository once. */
 const git = (repo: string, args: string[], seen?: Map<string, string>): string => {
   const key = JSON.stringify([repo, args]);

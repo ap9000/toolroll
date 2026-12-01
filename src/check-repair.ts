@@ -25,7 +25,7 @@ import { failedVerificationEvidence } from "./verification-evidence.js";
 import { saveEvidencePair } from "./evidence-pair.js";
 import type { Store } from "./store.js";
 
-export type CheckRepairState = "waiting" | "repairing" | "rerunning" | "with-person" | "parked" | "fixed" | "closed";
+type CheckRepairState = "waiting" | "repairing" | "rerunning" | "with-person" | "parked" | "fixed" | "closed";
 export type CheckRepair = {
   id: number; familyRoot: string; ownerTask: string; repo: string; revision: string; sourceRun: number; state: CheckRepairState;
   why: string; repairTask: string | null; attempt: number | null; createdAt: string; updatedAt: string;

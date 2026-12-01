@@ -10,6 +10,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { Server } from "node:http";
+import type { DatabaseSync } from "node:sqlite";
 import { openStore, type Store } from "./store.js";
 import { addApprover, approve, APPROVAL_PROOF, propose } from "./scope.js";
 import { taskCancelled } from "./task-archive.js";
@@ -82,17 +83,17 @@ describe("the store's doors", () => {
     const inside: boolean[] = [];
     const wake = store.bumpWake.bind(store);
     // bumpWake runs after the seal's UPDATE: what it sees is what the checks and the write ran in.
-    store.bumpWake = () => { inside.push(store.handle.isTransaction); wake(); };
-    expect(store.handle.isTransaction).toBe(false);
+    store.bumpWake = () => { inside.push((store.handle as DatabaseSync).isTransaction); wake(); };
+    expect((store.handle as DatabaseSync).isTransaction).toBe(false);
     expect(store.sealScopeApproval("bare", "mode standard", LATER, {}, { kind: "mode", modeDigest: "m" })).toBe(true);
     expect(inside).toEqual([true]);
-    expect(store.handle.isTransaction).toBe(false);
+    expect((store.handle as DatabaseSync).isTransaction).toBe(false);
     // And it is all or nothing: a seal that fails after its UPDATE keeps nothing.
     seed("whole");
     store.bumpWake = () => { throw new Error("stopped after the write"); };
     expect(() => store.sealScopeApproval("whole", "mode standard", LATER, {}, { kind: "mode", modeDigest: "m" })).toThrow("stopped after the write");
     expect(store.getScope("whole")).toMatchObject({ approvedAt: null, approvedBy: null, approvedDigest: null });
-    expect(store.handle.isTransaction).toBe(false);
+    expect((store.handle as DatabaseSync).isTransaction).toBe(false);
     // Inside a savepoint a caller opened with no transaction around it, it joins that one (it opens no second
     // transaction), and the caller backing out takes the seal with it.
     store.bumpWake = wake;

@@ -30,7 +30,7 @@ export const PROOF_LIMITS = {
   screenshotCaption: TEXT_LIMITS.proofLineBytes,
 } as const;
 
-export const CRITERION_VERDICTS = ["met", "not-met", "not-checked", "pending-verification"] as const;
+const CRITERION_VERDICTS = ["met", "not-met", "not-checked", "pending-verification"] as const;
 
 const line = (field: string) => limited(field, "proofLineBytes").min(1);
 
@@ -51,7 +51,7 @@ export const proofCriterionSchema = z.strictObject({
   evidence: z.array(criterionEvidenceSchema).max(PROOF_COUNTS.evidencePerCriterion),
 });
 
-export const proofCheckSchema = z.strictObject({
+const proofCheckSchema = z.strictObject({
   command: line("check command"),
   summary: line("check summary"),
   exitCode: z.int().min(0).max(255),
@@ -59,12 +59,12 @@ export const proofCheckSchema = z.strictObject({
 
 /** A screenshot the proof claims; its path is where the file lived in the worktree, its bytes are checked by the
  * caller. */
-export const proofScreenshotSchema = z.strictObject({
+const proofScreenshotSchema = z.strictObject({
   path: line("screenshot path"),
   caption: line("screenshot caption"),
 });
 
-export const PROOF_VERSION = 2;
+const PROOF_VERSION = 2;
 
 /** The proof as stored and as every reader returns it: every list present, nothing unknown. */
 export const proofSchema = versioned(PROOF_VERSION, {
@@ -97,7 +97,7 @@ const each = (value: unknown, fields: readonly string[]) => (Array.isArray(value
  * 0.9.34 — as version 2. Version 1 read only the fields it knew and ignored any others, and read a missing or null
  * list (a criterion's `evidence` too) as empty; this keeps exactly that. Values themselves are never rewritten.
  */
-export function upgradeProofV1(body: Record<string, unknown>): Record<string, unknown> {
+function upgradeProofV1(body: Record<string, unknown>): Record<string, unknown> {
   const list = (field: string) => (body[field] === undefined || body[field] === null ? [] : body[field]);
   const criteria = list("criteria");
   return {
@@ -116,7 +116,7 @@ export function upgradeProofV1(body: Record<string, unknown>): Record<string, un
   };
 }
 
-export const PROOF_UPGRADES = { 1: upgradeProofV1 } as const;
+const PROOF_UPGRADES = { 1: upgradeProofV1 } as const;
 
 /** The payload as version 2 (upgraded from version 1 when needed), for the plain-code rules; null for a non-object. */
 export function proofPayloadBody(input: unknown): Record<string, unknown> | null {

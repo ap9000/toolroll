@@ -10,7 +10,7 @@ import { z } from "zod";
 import { readJson, readVersioned, type ContractResult } from "./contract.js";
 import { acceptanceCriterionSchema } from "./plan.js";
 
-export const CODING_HANDOFF_VERSION = 1;
+const CODING_HANDOFF_VERSION = 1;
 
 export const codingHandoffReceiptSchema = z.strictObject({
   sessionId: z.string(),

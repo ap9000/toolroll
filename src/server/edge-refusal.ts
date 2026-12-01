@@ -3,7 +3,7 @@ import { TOKEN_REPLACEMENT } from '../password-bearer.js';
 import { ROUTES,type RouteDeclaration } from './route-table.js';
 
 /** What a request to the retired /api/sessions transport hears (D7). */
-export const SESSIONS_MOVED = `Session operations moved to /api/cli. Update toolroll, ${TOKEN_REPLACEMENT.charAt(0).toLowerCase()}${TOKEN_REPLACEMENT.slice(1)}, connect with it, and run toolroll session <operation>.`;
+const SESSIONS_MOVED = `Session operations moved to /api/cli. Update toolroll, ${TOKEN_REPLACEMENT.charAt(0).toLowerCase()}${TOKEN_REPLACEMENT.slice(1)}, connect with it, and run toolroll session <operation>.`;
 
 export function isEdgeAddress(path: string): boolean {
   return ROUTES.some(row => row.stage === 'edge' && new RegExp(row.pattern).test(path))

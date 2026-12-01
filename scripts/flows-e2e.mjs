@@ -71,7 +71,7 @@ async function confirmCard(reply, label) {
   const href = await card.locator('a:has-text("Open the flow")').first().getAttribute("href").catch(() => null);
   return { card, href };
 }
-const signIn = async (name, password) => ({ page: await w.signIn(name) });
+const signIn = async (name, _password) => ({ page: await w.signIn(name) });
 
 // ------------------------------------------------------------------ checks
 

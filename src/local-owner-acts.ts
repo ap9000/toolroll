@@ -97,11 +97,11 @@ export function requestPlanAsLocalOwner(store: Store, taskId: string, source: st
 /** The ledger act a local owner's retry is kept under: the build it retried, the exact seal it spent, and its transport. */
 export const LOCAL_RETRY_ACTION = "task requeue (local owner)";
 /** Local retries per task and exact seal: then a note (Send back) or a password. */
-export const LOCAL_RETRY_LIMIT = 3;
+const LOCAL_RETRY_LIMIT = 3;
 /** The fourth local retry of one approval. */
 export const LOCAL_RETRY_SPENT = `You've retried this ${LOCAL_RETRY_LIMIT} times. Send it back with a note, or sign in with your password to retry again.`;
 /** What a retry hears while Toolroll can't yet prove the last build stopped. */
-export const LOCAL_RETRY_STOPPING = "The last build is still stopping. Try again in a moment.";
+const LOCAL_RETRY_STOPPING = "The last build is still stopping. Try again in a moment.";
 
 type Seal = { by: string; at: string; digest: string };
 const sameSeal = (a: unknown, b: Seal): boolean => {
@@ -290,7 +290,7 @@ export const AGENTS_TOOLS_CHANGED = "The project's tools changed since you appro
  * null), what became of the approval, and how it came (now, or a pending pick applied when its run ended). */
 export const LOCAL_AGENT_CHANGE_ACTION = "task agents (local owner)";
 /** The ledger act a pick kept for when the task's run ends (or stops) is kept under. */
-export const LOCAL_AGENT_PENDING_ACTION = "task agents pending (local owner)";
+const LOCAL_AGENT_PENDING_ACTION = "task agents pending (local owner)";
 
 /** One pick: the role, the exact configured agent, and the scope digest the person picked against. */
 export type AgentPick = { phase: "plan" | "build"; provider: string; model: string; sawDigest: string };
@@ -300,7 +300,7 @@ export type AgentPickWhen = "now" | "next-run" | "restart";
  * (the person's own yes carried to the new agent), `replanned` (a new plan was asked for; it needs their yes),
  * `approve-again` (the yes wasn't this person's own; it waits), `drifted` (more than the agent changed; it waits),
  * `pending` (kept for when the run ends or stops). */
-export type AgentChangeOutcome = "changed" | "kept" | "resealed" | "replanned" | "approve-again" | "drifted" | "pending";
+type AgentChangeOutcome = "changed" | "kept" | "resealed" | "replanned" | "approve-again" | "drifted" | "pending";
 export type AgentChangeResult = { ok: true; outcome: AgentChangeOutcome; words: string; sealed: string | null } | { ok: false; status: number; message: string };
 /** A task's pick waiting for its run to end (the steps read's `pendingAgentChange`). */
 export type PendingAgentChange = { phase: "plan" | "build"; provider: string; model: string; when: "next-run" | "restart"; by: string; at: string; problem: string | null };

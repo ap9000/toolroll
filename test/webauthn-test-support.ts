@@ -53,7 +53,7 @@ export function registrationPayload(key: SimulatedPasskey, challenge: string): {
   credLen.writeUInt16BE(credId.length, 0);
   const cose = new Map<number, number | Buffer>([[1, 2], [3, -7], [-1, 1], [-2, key.x], [-3, key.y]]);
   const authData = Buffer.concat([rpHash, Buffer.from([0x01 | 0x04 | 0x08 | 0x10 | 0x40]), Buffer.alloc(4), Buffer.alloc(16), credLen, credId, encodeCbor(cose)]);
-  const attestation = encodeCbor(new Map<string, string | Buffer | Map<string, never>>([["fmt", "none"], ["attStmt", new Map()], ["authData", authData]]));
+  const attestation = encodeCbor(new Map<string, string | Buffer | Map<string, never>>([["fmt", "none"], ["attStmt", new Map<string, never>()], ["authData", authData]]));
   const clientDataJSON = Buffer.from(JSON.stringify({ type: "webauthn.create", challenge, origin: PASSKEY_ORIGIN }), "utf8").toString("base64url");
   return { credentialId: key.credentialId, clientDataJSON, attestationObject: attestation.toString("base64url") };
 }

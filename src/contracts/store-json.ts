@@ -29,20 +29,20 @@ const savedList = z.array(z.unknown());
 const cardSource = z.looseObject({ label: z.string() });
 
 /** A subagent's rule for one tool action, as `subagents.ts` writes it. */
-export const savedToolRuleSchema = z.looseObject({
+const savedToolRuleSchema = z.looseObject({
   use: z.enum(["free", "ask", "never"]),
   limit: z.looseObject({ field: z.string(), over: z.number() }).optional(),
   /** Another action of the same tool that undoes this one with the same input. */
   undo: z.string().optional(),
 });
-export const savedToolActionSchema = z.looseObject({
+const savedToolActionSchema = z.looseObject({
   name: z.string(), about: z.string(), input: savedObject.nullable(), readOnly: z.boolean(),
 });
 export type SavedToolRule = z.infer<typeof savedToolRuleSchema>;
 export type SavedToolAction = z.infer<typeof savedToolActionSchema>;
 
 // Reuse the option's canonical fields, dropping only write-time text bounds on a saved row.
-export const savedDecisionOptionSchema = decisionOptionSchema.extend({
+const savedDecisionOptionSchema = decisionOptionSchema.extend({
   id: z.string(), label: z.string(), consequence: z.string(),
 }).loose();
 const savedQuestionOptionSchema = savedDecisionOptionSchema.pick({ id: true, label: true });

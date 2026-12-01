@@ -10,7 +10,7 @@ import * as projectSkills from "./project-skills.js";
  */
 
 import { describe, test, expect, beforeEach, afterEach, vi } from "vitest";
-import { mkdtemp, rm, mkdir, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { realpathSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -1132,7 +1132,7 @@ describe("scout tasks, against real git", () => {
     const { acquireIfReady } = await import("./claim.js");
     const refused = acquireIfReady(store, ref.id, "builder-1", { now: T0, ttlMs: 60_000, dispatchRole: "builder", token: runnerToken });
     expect(refused.ok).toBe(false);
-    if (!refused.ok) expect(refused.message).toContain("delivers a report");
+    expect(refused).toMatchObject({ message: expect.stringContaining("delivers a report") });
     store.close();
   });
 });

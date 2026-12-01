@@ -240,7 +240,7 @@ test("the command line shows periods, previews without deleting, and sets them f
   const done = work("completed", new Date(Date.now() - 400 * DAY));
   store.close();
   let lines: string[] = [];
-  const run = async (argv: string[]) => { lines = []; const code = await runOperate("retention", argv, line => { lines.push(line); }, { databaseFile: file, evidenceRoot: root }); return { code, out: lines.join("\n") }; };
+  const run = async (argv: string[]) => { lines = []; const code = await runOperate("retention", argv, line => { lines.push(line); }, { databaseFile: file }); return { code, out: lines.join("\n") }; };
   try {
     expect(JSON.parse((await run(["show", "--json"])).out)).toMatchObject({ ok: true, periods: { evidence: 28, checkouts: null, chat: null, notifications: null }, defaulted: ["evidence", "checkouts", "chat", "notifications"] });
     expect((await run(["show"])).out).toMatch(/evidence\s+28 days \(default\)/);

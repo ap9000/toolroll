@@ -49,7 +49,7 @@ test("every rendered POST form carries the session's CSRF field once, first", as
     if (!(response.headers.get("content-type") ?? "").includes("text/html")) { await response.body?.cancel(); continue; }
     // Rendered markup only: a page script's own source is code, not a form.
     const page = (await response.text()).replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, "");
-    for (const [form, open] of page.matchAll(/(<form\b[^>]*>)[\s\S]*?<\/form>/gi).map(match => [match[0], match[1]!] as const)) {
+    for (const [form, open] of [...page.matchAll(/(<form\b[^>]*>)[\s\S]*?<\/form>/gi)].map(match => [match[0], match[1]!] as const)) {
       if (!/\bmethod="post"/i.test(open)) continue;
       forms += 1;
       // The page as the server drew it too (React writes a void element's end as "/>").

@@ -273,7 +273,7 @@ test("no surface claims a pass beside a check row that says otherwise", async ()
   for (const one of CASES) {
     const task = workspaceOf(await page(`/t/${one.id}`)).view as Extract<BrowserWorkspace["view"], { kind: "task" }>;
     const row = task.status!.status.details.find(detail => detail.key === "checks")?.text ?? "";
-    if (/^Passed/.test(row) || /running/i.test(row)) continue;
+    if (row.startsWith("Passed") || /running/i.test(row)) continue;
     const result = { selected: (workspaceOf(await page(`/t/${one.id}?tab=result&run=${runs[one.id]}&section=checks`)).view as Extract<BrowserWorkspace["view"], { kind: "task" }>).result!.selected };
     const verdictLine = result.selected!.panel!.checks.verdictLine?.words ?? "";
     const html = await page(`/t/${one.id}`);

@@ -47,7 +47,7 @@ describe("what the planner's handoff can carry back", () => {
     const wide = { ...terms, goal: "€".repeat(8_000), outOfScope: "€".repeat(8_000) };
     expect(plannerHandoffProblemOf(wide)).toBeNull();
     const plan = "## Approach\nAdd a toggle.\n## Milestones\n- Add the toggle.\n## Dependencies\n- None found.\n## Risks\n- None found.\n## Proof\n- c1: Run the focused check.";
-    expect(parsePlan(Buffer.from(JSON.stringify({ ...wide, plan }))).ok).toBe(true);
+    expect(parsePlan(JSON.stringify({ ...wide, plan })).ok).toBe(true);
     // Terms alone over the whole payload's byte cap cannot fit even a short plan.
     const oversized = { ...wide, touches: Array.from({ length: 32 }, (_, i) => `${i}/` + "€".repeat(196)) };
     expect(plannerHandoffProblemOf(oversized)).toBe(

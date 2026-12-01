@@ -6,7 +6,6 @@
  */
 import { createTestWorld } from "../test/test-world.js";
 import { beforeEach, expect, test } from "vitest";
-import { join } from "node:path";
 import { type Store } from "./store.js";
 import { addApprover } from "./scope.js";
 import { mintApiToken } from "./api-tokens.js";

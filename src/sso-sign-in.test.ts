@@ -34,7 +34,7 @@ const provider = (async (input: string | URL | Request, init?: RequestInit) => {
   if (url === `${ISSUER}/token`) {
     const form = new URLSearchParams(String(init?.body));
     if (form.get("code") !== "the-code" || form.get("client_secret") !== "shh" || !form.get("code_verifier")) return json({ error: "invalid_grant" }, 400);
-    const now = Math.floor(new Date().getTime() / 1000); // the provider's own clock
+    const now = Math.floor(Date.now() / 1000); // the provider's own clock
     const part = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
     const data = `${part({ alg: "RS256", kid: "k1" })}.${part({ iss: ISSUER, aud: "so-app", sub: person.sub, email: person.email, groups: person.groups, nonce: lastNonce, iat: now, exp: now + 600, ...(authTimeOf(now) === undefined ? {} : { auth_time: authTimeOf(now) }) })}`;
     return json({ id_token: `${data}.${sign("sha256", Buffer.from(data), keys.privateKey).toString("base64url")}` });

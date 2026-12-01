@@ -217,7 +217,7 @@ export function createE2EWorld() {
     return new Promise((res, reject) => {
       const child = spawn(process.execPath, [BIN_PATH, ...args], {
         cwd: opts.cwd ?? repo,
-        env: { ...env, ...(opts.extraEnv ?? {}) },
+        env: { ...env, ...opts.extraEnv },
         stdio: ["pipe", "pipe", "pipe"],
       });
       let stdout = "", stderr = "";
@@ -282,7 +282,7 @@ export function createE2EWorld() {
       ...env,
       ...(opts.phonePort !== undefined ? { TOOLROLL_PHONE_PORT: String(opts.phonePort) } : {}),
       ...(opts.relayUrl !== undefined ? { TOOLROLL_RELAY_URL: opts.relayUrl } : {}),
-      ...(opts.extraEnv ?? {}),
+      ...opts.extraEnv,
     };
     const child = spawn(process.execPath, [BIN_PATH, ...args], {
       cwd: repo,
@@ -338,7 +338,7 @@ export function createE2EWorld() {
     const wsUrl = via === "direct"
       ? `${target.url}?role=pair&id=${encodeURIComponent(qr.pairSessionId)}`
       : hostedUrlOf(qr);
-    const token = via === "direct" ? null : qr.pairConnToken;
+    const token = via === "direct" ? null : qr.pairConnToken!;
     const wire = await PhoneSocket.open(wsUrl, token);
     cleanups.push(() => wire.close());
 
@@ -407,7 +407,7 @@ if (args[0] === "item" && args[1] === "list") {
   return { root, home, stateDir, db, repo, binDir, env, cli, startRelay, startServer, pairPhone, installFakeOp, cleanup };
 }
 
-export function makePng(width = 16, height = 16, rgb: [number, number, number] = [20, 90, 200]): Buffer {
+function makePng(width = 16, height = 16, rgb: [number, number, number] = [20, 90, 200]): Buffer {
   const chunk = (type: string, data: Buffer): Buffer => {
     const h = Buffer.alloc(8); h.writeUInt32BE(data.length, 0); h.write(type, 4, "latin1");
     const c = Buffer.alloc(4); c.writeUInt32BE(crc32(Buffer.concat([Buffer.from(type, "latin1"), data])) >>> 0, 0);

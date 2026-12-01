@@ -16,9 +16,9 @@ import { leadFiledLinks } from "./agents-live-filed.js";
 import { requestContext } from "./request-context.js";
 
 /** How often a viewer's runs and files are looked at again. */
-export const LIVE_POLL_MS = 2_000;
+const LIVE_POLL_MS = 2_000;
 /** At most this many of a viewer's runs have their files looked at (the grid streams at most this many). */
-export const LIVE_WATCHED_RUNS = 24;
+const LIVE_WATCHED_RUNS = 24;
 
 /** One file as the room sees it: its identity and size, or that it is missing or unavailable. Never its contents. */
 function fileMark(root: string, name: string): string {

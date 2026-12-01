@@ -167,10 +167,6 @@ function actionOf(row: Record<string, unknown>, tokens: readonly ApiTokenRow[]):
   };
 }
 
-/** A token's standing, for People. */
-export function tokenStatus(token: Pick<ApiTokenRow, "revokedAt" | "expiresAt">, now: Date): "active" | "expired" | "revoked" {
-  return token.revokedAt !== null ? "revoked" : Date.parse(token.expiresAt) <= now.getTime() ? "expired" : "active";
-}
 
 export type PersonAuditView = {
   name: string;

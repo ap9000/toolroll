@@ -65,18 +65,19 @@ async function same(at: Served, path: string, headers: Record<string, string>): 
   return answer!;
 }
 
-async function serve(store: Store, root: string, options: Record<string, unknown>): Promise<Served> {
+type ServeOptions = Parameters<typeof import("./serve.js").createDecisionServer>[0];
+async function serve(store: Store, root: string, options: Pick<ServeOptions, "evidenceRoot"> & Partial<ServeOptions>): Promise<Served> {
   const { createDecisionServer } = await import("./serve.js");
   const refuse = async (): Promise<never> => { throw Error("these reads never call a model or the network"); };
   const server = createDecisionServer({
-    store, connectionHome: root, toolHome: root, fenceAvailable: false, clock: () => new Date(WIRE_NOW),
+    store, connectionHome: root, toolHome: root, fenceAvailable: () => false, clock: () => new Date(WIRE_NOW),
     connectionProbe: async () => ({ code: 1, stdout: JSON.stringify({ loggedIn: false }), stderr: "", timedOut: false, notFound: false }),
     modelCatalogFetcher: refuse as typeof fetch, chatFetcher: refuse as typeof fetch, subscriptionChatRunner: refuse,
     modelRunner: async () => ({ code: 1, stdout: "", stderr: "" }),
     firstTaskRunner: async () => ({ code: 1, stdout: "", stderr: "", timedOut: false, notFound: true }),
     ghList: async () => ({ ok: false, reason: "gh-missing", message: "gh is not installed" }) as never,
     ...options,
-  } as Parameters<typeof createDecisionServer>[0]);
+  } as ServeOptions);
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
   return { root, store, server, port: (server.address() as { port: number }).port };
 }
@@ -255,7 +256,7 @@ function summaryFrames(who: string): Promise<string> {
       response.setEncoding("utf8");
       const done = () => { clearTimeout(timer); request.destroy(); resolve(text); };
       const timer = setTimeout(done, 5_000);
-      response.on("data", (chunk: string) => { text += chunk; if (/\\"path\\":/.test(text) && /\n\n$/.test(text)) done(); });
+      response.on("data", (chunk: string) => { text += chunk; if (/\\"path\\":/.test(text) && text.endsWith("\n\n")) done(); });
     });
     request.on("error", error => { if ((error as NodeJS.ErrnoException).code !== "ECONNRESET") reject(error); });
     request.end();
@@ -273,7 +274,8 @@ test("the live summary room's snapshot is the same either way", async () => {
     reads.off = false;
     await settle(1_500);
     expect(fast, `${who}'s summary`).toMatch(/\\"path\\":/);
-    if (process.env["FAST_READS_OUT"] && normalized(fast) !== normalized(bare)) for (const [at, text] of [["fast", fast], ["bare", bare]]) writeFileSync(join(process.env["FAST_READS_OUT"], `summary-${who}.${at}.txt`), text);
+    const out = process.env["FAST_READS_OUT"];
+    if (out && normalized(fast) !== normalized(bare)) for (const [at, text] of [["fast", fast], ["bare", bare]] as const) writeFileSync(join(out, `summary-${who}.${at}.txt`), text);
     // The frame's workspace revision moves with any write between the two streams (a session's bookkeeping); the
     // snapshot is the content.
     const content = (text: string) => normalized(text).replace(/^:.*$/gm, "").replace(/"revision":"v1:\d+"/g, '"revision":"<n>"');

@@ -842,7 +842,7 @@ export function LearningSection({ learning, className }: { learning: BrowserResu
   </div>;
 }
 
-export function CompletionForm({ completion }: { completion: BrowserCompletionForm }) {
+function CompletionForm({ completion }: { completion: BrowserCompletionForm }) {
   const hidden: Record<string, string | number | null | undefined> = {
     receipt: completion.receipt,
     run: completion.run,

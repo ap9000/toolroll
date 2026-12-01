@@ -115,7 +115,7 @@ describe('project knowledge',()=>{
     for(let i=0;i<5;i++)change('save',{title:`Mobile ${i}`,content:'Mobile guidance. '.repeat(680)});
     const run=start();expect(Buffer.byteLength(knowledgeContext(store,run))).toBeLessThan(26000);expect(readKnowledgeSnapshot(store,run)!.references.length).toBeLessThanOrEqual(3);
     store.handle.exec("UPDATE project_knowledge SET payload='{}'");expect(()=>knowledgeContext(store,start())).toThrow(/verified/);
-    const rendered = renderToStaticMarkup(createElement(FormToken.Provider, { value: 'csrf' }, createElement(KnowledgePageView, { state: { kind: 'settings-knowledge', mode: 'main', projects: [{ repo, name: 'repo' }], view: { repo, repoName: 'repo', identity: 'id', revision: 0, instructions: '<script>alert(1)</script>', versionsCount: 0, indexStatus: 'Not indexed', indexDetail: null, query: '', searchResult: null, decisions: [], stale: null }, said: null, problem: null } })));
+    const rendered = renderToStaticMarkup(createElement(FormToken.Provider, { value: 'csrf' }, createElement(KnowledgePageView, { state: { kind: 'settings-knowledge', mode: 'main', projects: [{ repo, name: 'repo' }], view: { repo, repoName: 'repo', identity: 'id', revision: 0, instructions: '<script>alert(1)</script>', versionsCount: 0, indexStatus: 'Not indexed', indexDetail: null, entries: [], proposals: [], decisions: [], tidy: { proposals: [], restorable: [] }, stale: null }, said: null, problem: null } })));
     expect(rendered).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
     expect(rendered).not.toContain('<script>');
   });

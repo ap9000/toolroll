@@ -21,8 +21,8 @@ import { createHash } from "node:crypto";
 import { createLiveRooms, type LiveRoomOptions, type LiveRooms, type LiveViewer } from "./live-bus.js";
 import type { Statement, Store } from "./store.js";
 
-export type FlowPresence = { name: string; cards: number[]; editing: boolean };
-export type FlowViewer = LiveViewer & { card: number | null; editing: boolean };
+type FlowPresence = { name: string; cards: number[]; editing: boolean };
+type FlowViewer = LiveViewer & { card: number | null; editing: boolean };
 
 
 // Statements belong to their database, without keeping closed Stores alive.

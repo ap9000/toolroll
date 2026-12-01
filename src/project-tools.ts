@@ -569,7 +569,7 @@ function exchangeStdio(spec: ToolSpec, values: Record<string, string>, timeoutMs
     Object.assign(env, values);
     let child: ReturnType<typeof spawn>;
     try {
-      const launch = confined(spec.command!, spec.args, { ...(fence ?? {}), temp: env["TMPDIR"] });
+      const launch = confined(spec.command!, spec.args, { ...fence, temp: env["TMPDIR"] });
       // A fenced server gets no chat or vault variable (protected-storage.ts) but the tool's own secrets, set by name.
       child = spawn(launch.file, launch.args, { env: fence === null ? { ...env, ...launch.env } : { ...Object.fromEntries(Object.entries(env).filter(([name]) => !isProtectedEnvName(name) || Object.hasOwn(values, name))), ...launch.env }, stdio: ["pipe", "pipe", "pipe"], detached: process.platform !== "win32" });
     } catch (error) {

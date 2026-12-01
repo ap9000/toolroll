@@ -38,7 +38,9 @@ const real = path => {
 const inside = (child, parent) => child === parent || child.startsWith(parent.endsWith(sep) ? parent : parent + sep);
 
 /** Every fixture path resolves inside the fixture's own temp root, never inside the real config folder, the real
- * home's Toolroll state or the live database, and the port isn't the live console's. Throws on the first breach. */
+ * home's Toolroll state or the live database, and the port isn't the live console's. Throws on the first breach.
+ * @param {{ root: string, paths: Record<string, string>, port?: number, home?: string, liveDb?: (string | null | undefined)[] }} fixture
+ */
 export function assertFixtureSafe({ root, paths, port, home: given = realHome(), liveDb = [] }) {
   const base = real(root), home = real(given);
   if (!inside(base, real(tmpdir())) && !inside(base, "/tmp") && !inside(base, "/private/tmp") && !inside(base, "/private/var/folders"))

@@ -1,5 +1,4 @@
 import { DatabaseSync } from "node:sqlite";
-import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { ChatCore } from "../../src/chat-core.js";
 import { leadChatSchema, liveThreadsSchema } from "../../src/contracts/engine-api.js";

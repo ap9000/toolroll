@@ -219,7 +219,7 @@ export function createTeamRuntime(options: TeamRuntimeOptions) {
     closed = true;
     if (timer) clearInterval(timer);
     timer = null;
-    await Promise.allSettled([...active]);
+    await Promise.allSettled(active);
   }
   return { execute, start, close, pass, cursor: (actor: TeamActor, conversationId?: string) => domain.cursor(actor, conversationId), domain };
 }

@@ -13,13 +13,13 @@ import { codeMapOn, currentVersion, digestOfUrl, readVersionMap, versionRow } fr
 import { BUILT_IN, trustedRemoteIdentity, type Store } from "./store.js";
 
 export const EXCERPT_BYTES = 6 * 1024;
-export const ENROLL_DAYS = 30;
-export const OBSERVE_DAYS = 21;
+const ENROLL_DAYS = 30;
+const OBSERVE_DAYS = 21;
 const DAY = 86_400_000;
 const sha = (value: string | Buffer): string => createHash("sha256").update(value).digest("hex");
 const escapeLines = (text: string): string => text.replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029");
 
-export type SnapshotState = "map" | "off" | "none" | "remote-changed" | "holdout" | "unavailable";
+type SnapshotState = "map" | "off" | "none" | "remote-changed" | "holdout" | "unavailable";
 export type Snapshot = { run: number; state: SnapshotState; version: number | null; excerpt: string; excerptSha: string; fileSelected: boolean };
 const snapshotOf = (row: Record<string, unknown>): Snapshot => ({ run: Number(row["run"]), state: String(row["state"]) as SnapshotState, version: row["version"] === null ? null : Number(row["version"]), excerpt: String(row["excerpt"]), excerptSha: String(row["excerpt_sha"]), fileSelected: Number(row["file_selected"]) === 1 });
 export function readSnapshot(store: Store, run: number): Snapshot | null {
@@ -155,7 +155,7 @@ export function codeMapAdmission(store: Store, input: { run: number; taskRef: nu
 
 // ---- the full map file ---------------------------------------------------------------------------------------------
 
-export type DeliveryReason = "no-confinement" | "write-failed" | "sha-mismatch" | "version-pruned" | "not-selected";
+type DeliveryReason = "no-confinement" | "write-failed" | "sha-mismatch" | "version-pruned" | "not-selected";
 export const deliveryRoot = (databaseFile: string): string => join(dirname(realpathSync(databaseFile)), "code-map-delivery");
 const FILE_NAME = "code-map.json";
 const fileOf = (root: string, run: number, attempt: number): string => join(root, `${run}-${attempt}`, FILE_NAME);
@@ -163,10 +163,10 @@ const fileOf = (root: string, run: number, attempt: number): string => join(root
 function recordDelivery(store: Store, run: number, attempt: number, now: Date, outcome: "delivered" | "not-delivered", reason: DeliveryReason | null, pathSha: string | null): void {
   store.handle.prepare("INSERT INTO code_map_delivery (run, attempt, at, outcome, reason, path_sha) VALUES (?,?,?,?,?,?)").run(run, attempt, now.toISOString(), outcome, reason, pathSha);
 }
-export const fenceAvailableNow = (): boolean => macosFenceAvailable() || linuxFenceAvailable();
+const fenceAvailableNow = (): boolean => macosFenceAvailable() || linuxFenceAvailable();
 
 /** Serialize the file: the label first, so whoever opens it reads that before any repository value. */
-export const mapFileBody = (map: CodeMap): string => { const { label: _label, ...rest } = map; return JSON.stringify({ label: codeMapLabel(map.commit), ...rest }); };
+const mapFileBody = (map: CodeMap): string => { const { label: _label, ...rest } = map; return JSON.stringify({ label: codeMapLabel(map.commit), ...rest }); };
 
 /**
  * This launch's delivery: one row per launch attempt, and the file when the selection names one and the launch is

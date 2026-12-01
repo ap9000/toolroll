@@ -7,7 +7,7 @@
 import { describe, test, expect, beforeEach, afterEach } from "vitest";
 import { chmodSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { execFileSync, fork } from "node:child_process";
+import { execFileSync, fork, type Serializable } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { runOperate, runUpRole } from "./operate.js";
 import { buildIdentity, memoryChannel, type RoleToParent } from "./up-processes.js";
@@ -323,7 +323,7 @@ describe("toolroll up as two processes", () => {
     const [p2] = await freePorts(1);
     const entry = fileURLToPath(new URL("./up-role-child.ts", import.meta.url));
     const tsx = import.meta.resolve("tsx");
-    const child = (role: string, start: unknown) => new Promise<{ code: number | null; messages: unknown[] }>(resolve => {
+    const child = (role: string, start: Serializable) => new Promise<{ code: number | null; messages: unknown[] }>(resolve => {
       const messages: unknown[] = [];
       const one = fork(entry, [role], { execArgv: ["--import", tsx], stdio: ["ignore", "ignore", "ignore", "ipc"] });
       one.on("message", message => messages.push(message));

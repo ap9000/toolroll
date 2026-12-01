@@ -1,6 +1,5 @@
 /** Live discovery for the UI. Prices are USD, separate from rounded budget pins. */
 import { createHash } from "node:crypto";
-import { html, type Html } from "./html.js";
 import { readCappedBody } from "./converse.js";
 import { validModelId } from "./provider.js";
 
@@ -21,7 +20,7 @@ function price(value: unknown, units = 1_000_000): number | null {
   const amount = Number(value) * units;
   return Number.isFinite(amount) && amount >= 0 ? amount : null;
 }
-export function parseOpenRouterModels(data: unknown): OpenRouterModel[] | null {
+function parseOpenRouterModels(data: unknown): OpenRouterModel[] | null {
   if (!Array.isArray(data) || data.length > 5_000) return null;
   const models = new Map<string, OpenRouterModel>();
   for (const value of data) {
@@ -86,28 +85,6 @@ export function openRouterModelsCache(fetcher: typeof fetch = fetch) {
   }, { known });
 }
 
-export function modelDollars(amount: number | null): string {
-  if (amount === null) return "Not reported";
-  if (amount === 0) return "$0";
-  if (amount < 0.00000001) return "<$0.00000001";
-  return "$" + amount.toLocaleString("en-US", { maximumFractionDigits: 8 });
-}
-function details(model: OpenRouterModel): string {
-  return `Input ${modelDollars(model.input)} · Output ${modelDollars(model.output)}${model.cachedInput === null ? "" : ` · Cached input ${modelDollars(model.cachedInput)}`} per 1M tokens. ` +
-    (model.context === null ? "" : `${model.context.toLocaleString("en-US")} token context. `) +
-    (model.tools ? "Tool calling supported. " : "Tool calling not listed. ") +
-    (model.conditionalPricing ? "Rates change with context length or other conditions. " : "") +
-    (model.extraCharges ? "Additional usage charges may apply. " : "") + "Actual charges depend on routing and usage.";
-}
-/** `refreshAction`: where the Refresh models button posts (the picker sits inside a form); a page never fetches. */
-export function openRouterPicker(catalog: OpenRouterModels, selected: string | null, refreshAction: string): Html {
-  const rows = catalog.ok ? catalog.models : [];
-  const current = rows.find(row => row.id === selected);
-  const manual = selected && !current ? html`<option selected value="${selected}" data-detail="This saved model is not in the loaded catalog. Availability and pricing are unverified.">${selected} · Saved choice</option>` : "";
-  return html`<div data-openrouter-picker><p class="meta">${catalog.ok
-    ? `${rows.length} text models · ${catalog.source === "account" ? "Filtered for your OpenRouter account" : "Public catalog · Connect a key to check your account"} · Updated ${catalog.checkedAt.slice(11, 16)} UTC`
-    : catalog.problem} <button type="submit" class="secondary" formaction="${refreshAction}" formnovalidate>Refresh models</button></p><label data-model-search hidden>Search models<input type="search" placeholder="Search by name or provider" autocomplete="off"></label><label>Model<select name="model" aria-describedby="openrouter-price"><option value="__custom__"${selected === null ? html` selected` : ""}>Choose a model</option>${manual}${rows.map(row => html`<option value="${row.id}" data-detail="${details(row)}"${row.id === selected ? html` selected` : ""}>${row.name} · ${modelDollars(row.input)} in / ${modelDollars(row.output)} out per 1M</option>`)}</select></label><p id="openrouter-price" class="meta" aria-live="polite">${current ? details(current) : selected ? "This saved model is not in the loaded catalog. Availability and pricing are unverified." : "Choose a model to see its token prices and context size."}</p><p data-model-count class="meta" aria-live="polite"></p><p class="meta"><a href="https://openrouter.ai/models" target="_blank" rel="noreferrer">Compare models on OpenRouter ↗</a> · Prices in USD; catalog browsing uses no model tokens.</p></div>`;
-}
 
 /** Only filters already-rendered options; credentials never enter this script. */
 export function openRouterPickerScript(): string {

@@ -18,11 +18,11 @@ import { processCensus, type ProcessRow } from "./run-closeout.js";
 
 const DAY_MS = 86_400_000;
 /** A deploy or update that never finished keeps its stage this long (it may be resumed). */
-export const UNFINISHED_KEEP_MS = 7 * DAY_MS;
-export const STAGED_FOLDER = "staged-upgrades";
+const UNFINISHED_KEEP_MS = 7 * DAY_MS;
+const STAGED_FOLDER = "staged-upgrades";
 
 export type Stage = { path: string; name: string; at: number; finished: boolean; prior: string | null; keptAside: boolean };
-export type StageKeep = "current" | "previous" | "newest" | "under way" | "kept-aside database";
+type StageKeep = "current" | "previous" | "newest" | "under way" | "kept-aside database";
 export type StagePlan = { keep: { path: string; why: StageKeep }[]; go: Stage[]; refused: string | null };
 
 /** The canonical path, even of something that doesn't exist (yet): its nearest existing folder, resolved, plus the rest. */
@@ -43,7 +43,7 @@ const readJson = (file: string): Record<string, unknown> | null => {
 };
 
 /** The `browser-*` and `release-*` stages: real folders directly in staged-upgrades, newest first. */
-export function stagedRuntimes(stateDir: string): Stage[] {
+function stagedRuntimes(stateDir: string): Stage[] {
   const root = real(join(stateDir, STAGED_FOLDER));
   let names: string[] = [];
   try { names = readdirSync(root); } catch { return []; }

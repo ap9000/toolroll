@@ -99,7 +99,7 @@ export function flexibleTurnRecordsOf(folder: string, turn: string): LiveRecord[
     return parseLiveRecords(bytes.subarray(0, n).toString("utf8")).filter(one => TURN_KINDS.has(one.k));
   } catch { return []; } finally { closeSync(fd); }
 }
-export const sayTextOf = (records: readonly LiveRecord[]): string => records.flatMap(one => (one.k === "say" ? one.t : [])).join("\n");
+const sayTextOf = (records: readonly LiveRecord[]): string => records.flatMap(one => (one.k === "say" ? one.t : [])).join("\n");
 export type FlexibleSaidTurn = { turn: string; seq: number; status: string; said: string; saidAt: string; startTip: string | null; reply: string | null; files: string[] | null };
 export function flexibleConversationOf(store: Store, thread: string): FlexibleSaidTurn[] {
   if (!ID.test(thread)) return [];
@@ -164,8 +164,8 @@ const CARD_WORDS = Object.freeze({
 } as const);
 const pre = (reason: Exclude<FlexibleStartRefusal["reason"], "terms-lapsed">): FlexibleStartRefusal => ({ ok: false, reason, message: CARD_WORDS[reason] });
 export type FlexibleStartCard = { summary: ApprovalSummary; termsId: number; digest: string; network: string; model: string; level: "full"; billing: "subscription" | "api-key"; runtime: FlexibleRuntime; helperModels: string[]; terms: FlexibleTerms };
-export const FLEXIBLE_SHIP_WORDS = "One press. Toolroll merges only when the project's required check passes on that exact commit. A failed or missing check never merges, there is no merge anyway, and any change to the commit cancels it.";
-export const FLEXIBLE_UNKNOWN_COST_WORDS = "If Toolroll can't measure what a turn on an API key cost, that turn holds the monthly budgets it counts toward until the month ends, and a daily dollar limit until the next day (UTC).";
+const FLEXIBLE_SHIP_WORDS = "One press. Toolroll merges only when the project's required check passes on that exact commit. A failed or missing check never merges, there is no merge anyway, and any change to the commit cancels it.";
+const FLEXIBLE_UNKNOWN_COST_WORDS = "If Toolroll can't measure what a turn on an API key cost, that turn holds the monthly budgets it counts toward until the month ends, and a daily dollar limit until the next day (UTC).";
 const money = (micro: number) => `$${(micro / 1_000_000).toFixed(2)}`, plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`, lowerFirst = (t: string) => t.charAt(0).toLowerCase() + t.slice(1);
 
 export function flexibleStartCard(store: Store, input: { repo: string; by: { name: string; generation: number }; model: string | null; message: string; runtime?: FlexibleRuntime; helperModels?: string[] }): { ok: true; card: FlexibleStartCard } | FlexibleStartRefusal {
@@ -223,7 +223,7 @@ export function flexibleReadiness(store: Store, by: { name: string; generation: 
 }
 
 // 3. Session Host, Thread Lifecycle, Relay/Agent Wiring & Reads (`flexible-session.ts`)
-export type FlexibleSessionReason = "not-available" | "invalid-request" | "no-holder" | "thread-unknown" | "not-owner" | "not-answerable" | "scope-unshown" | "no-network";
+type FlexibleSessionReason = "not-available" | "invalid-request" | "no-holder" | "thread-unknown" | "not-owner" | "not-answerable" | "scope-unshown" | "no-network";
 export type FlexibleSessionRefusal = { ok: false; reason: FlexibleSessionReason; message: string };
 const WORDS: Readonly<Record<FlexibleSessionReason, string>> = Object.freeze({
   "not-available": FLEXIBLE_UNAVAILABLE, "invalid-request": "That isn't a request Toolroll can read. Nothing changed.",
@@ -234,11 +234,11 @@ const WORDS: Readonly<Record<FlexibleSessionReason, string>> = Object.freeze({
   "no-network": "This console can't give a thread its network yet, so no thread was started.",
 });
 const refuse = (reason: FlexibleSessionReason): FlexibleSessionRefusal => ({ ok: false, reason, message: WORDS[reason] });
-export const FLEXIBLE_RECORDS_KEPT = 5_000;
+const FLEXIBLE_RECORDS_KEPT = 5_000;
 const WINDOW_RECORDS = 500, LINE_CAP = 1_048_576;
 type Asked = { request: string; token: string; ref: string; kind: FlexibleRequestKind; tool: string; input: Record<string, unknown>; inputDigest: string; complete: boolean; questions: string[] };
 type AgentLink = { launch: string; turn: string | null; stdin: Writable; connection: FlexibleAnswerConnection; recorder: LiveRecorder };
-export type ThreadRecord = LiveRecord | { k: "you"; at: string; t: string[] };
+type ThreadRecord = LiveRecord | { k: "you"; at: string; t: string[] };
 type ThreadSession = { thread: string; relay: FlexibleRelayServer | null; agent: AgentLink | null; records: ThreadRecord[]; dropped: number; epoch: string; asked: Map<string, Asked>; title: string | null };
 export type FlexibleSessions = { readonly holder: string; readonly catalog: FlexibleAnswerCatalog; readonly io: CustodyIO; readonly threads: Map<string, ThreadSession>; readonly changes: Map<string, number>; readonly waiters: Map<string, Set<() => void>> };
 const trySettleExited = (store: Store, at: string) => { try { store.transact(() => { settleExitedStops(store, at); }); } catch {} };
@@ -252,7 +252,7 @@ function bump(sessions: FlexibleSessions, thread: string): void {
 const bumpAll = (sessions: FlexibleSessions) => { for (const thread of new Set([...sessions.threads.keys(), ...sessions.waiters.keys()])) bump(sessions, thread); };
 const HOLDER = /^console:([1-9][0-9]{0,9}):([0-9a-f]{16})$/;
 const holderOf = (pid: number, io: Pick<CustodyIO, "table">): string | null => { const start = startIdentityOf(pid, io); return start === null ? null : `console:${pid}:${sha16(start)}`; };
-export type FlexibleHolderLife = "gone" | "alive" | "unknown";
+type FlexibleHolderLife = "gone" | "alive" | "unknown";
 function holderLife(holder: string, io: Pick<CustodyIO, "table">): FlexibleHolderLife {
   const named = HOLDER.exec(holder); if (named === null) return "unknown";
   let table: ReturnType<CustodyIO["table"]>; try { table = io.table(); } catch { return "unknown"; }
@@ -591,7 +591,7 @@ async function discardRefusedStart(store: Store, sessions: FlexibleSessions, inp
 }
 
 export const FLEXIBLE_THREAD_ENDED = "This thread has ended. Start a new thread to go on.";
-export const flexibleThreadEnded = (store: Store, thread: string): boolean => qGet(store, "SELECT 1 AS ended FROM flexible_thread_meta WHERE thread = ? AND ended_at IS NOT NULL", thread) !== undefined;
+const flexibleThreadEnded = (store: Store, thread: string): boolean => qGet(store, "SELECT 1 AS ended FROM flexible_thread_meta WHERE thread = ? AND ended_at IS NOT NULL", thread) !== undefined;
 
 export async function continueFlexibleThread(store: Store, sessions: FlexibleSessions, input: { thread: string; by: { name: string; generation: number }; message: string; key: string; freshProof: boolean; held: () => boolean; launcher: FlexibleLauncher | null; clock?: FlexibleClock; seams?: FlexibleTurnStartInput["seams"]; proven?: FlexibleTurnStartInput["proven"] }):
   Promise<{ ok: true; turn: string; seq: number; fresh: boolean; replayed: boolean; resent?: { seq: number; detail: string | null } } | FlexibleSessionRefusal | { ok: false; reason: string; message: string }> {
@@ -663,7 +663,7 @@ export async function tidyEndedFlexibleThreads(store: Store, input: { now: Date 
   return { tidied, left };
 }
 export const FLEXIBLE_SHIP_WORKING = "The agent is still working on your last message. Wait for it, or stop its turn, then ship. Nothing was shipped.";
-export const FLEXIBLE_SHIP_STOPPING = "Toolroll is stopping the thread's agent first. Nothing was shipped yet: try again in a moment.";
+const FLEXIBLE_SHIP_STOPPING = "Toolroll is stopping the thread's agent first. Nothing was shipped yet: try again in a moment.";
 export async function flexibleThreadShipTerms(store: Store, input: { thread: string; by: { name: string; generation: number } }): Promise<{ ok: true; digest: string; summary: ApprovalSummary } | FlexibleSessionRefusal | { ok: false; reason: string; message: string }> {
   if (typeof input.thread !== "string" || !ID.test(input.thread)) return refuse("invalid-request");
   const owned = ownThread(store, input.thread, input.by); if (owned === null) return refuse("thread-unknown");
@@ -729,7 +729,7 @@ export async function answerFlexibleRequest(store: Store, sessions: FlexibleSess
   bump(sessions, input.thread);
   return sent.ok ? { ok: true, state: "sent" } : sent;
 }
-export type FlexibleQuestionView = { request: string; kind: FlexibleRequestKind; title: string; detail: string | null; tool: string | null; complete: boolean; digest: string; state: FlexibleAnswerState; answerable: boolean; parts: { id: string; question: string; options: string[] }[] };
+type FlexibleQuestionView = { request: string; kind: FlexibleRequestKind; title: string; detail: string | null; tool: string | null; complete: boolean; digest: string; state: FlexibleAnswerState; answerable: boolean; parts: { id: string; question: string; options: string[] }[] };
 export type FlexibleThreadFacts = { version: string; title: string; project: string | null; level: FlexibleLevel | null; agent: { provider: string; model: string } | null; ended?: { words: string; stopPending: boolean }; ship?: { seq: number; state: string; words: string }; turn: { seq: number; status: string; costUsd: number | null; costBasis: "measured" | "estimated" | "unknown" | null; endWords?: string; billing?: "subscription" | "api-key" } | null; questions: FlexibleQuestionView[] };
 export type FlexibleWindow = { ok: true; records: ThreadRecord[]; cursor: string; restarted: boolean; earlier: boolean; quarantined: number; skipped: number; more: boolean } | { ok: false; reason: "missing" };
 const lastTurnRow = (store: Store, thread: string) => qGet(store, "SELECT id, status, level FROM thread_turn WHERE thread = ? AND status <> 'withdrawn' ORDER BY seq DESC LIMIT 1", thread);
@@ -771,7 +771,7 @@ export function flexibleThreadsOf(store: Store, sessions: FlexibleSessions, inpu
   const rows = qAll(store, "SELECT id FROM flexible_thread WHERE created_by = ? AND state = 'ready' ORDER BY created_at DESC, id LIMIT 50", input.owner).map(r => String(r["id"]));
   return { ok: true, threads: rows.map(id => flexibleThread(store, id)).filter(o => o !== null).map(thread => { const session = sessions.threads.get(thread.id), facts = factsOf(store, sessions, thread, session); return { ...facts, id: thread.id, repo: thread.repo, live: session?.agent != null, waiting: facts.questions.filter(o => o.answerable).length, stopPending: flexibleStopPending(store, thread.id) }; }) };
 }
-export function admitFlexibleThreadOwner(store: Store, sessions: FlexibleSessions, input: { thread: string; viewer: { name: string }; canAccess: (repo: string) => boolean }): { ok: true; repo: string } | FlexibleSessionRefusal {
+export function admitFlexibleThreadOwner(store: Store, input: { thread: string; viewer: { name: string }; canAccess: (repo: string) => boolean }): { ok: true; repo: string } | FlexibleSessionRefusal {
   const thread = ownThread(store, input.thread, input.viewer);
   return thread === null || !input.canAccess(thread.repo) ? refuse("thread-unknown") : { ok: true, repo: thread.repo };
 }
@@ -809,7 +809,7 @@ function endWordsOf(store: Store, turn: string, status: string): { endWords?: st
   return words === "" ? {} : { endWords: words };
 }
 const AGENT_API_ERROR = /\bAPI Error\b|\bInvalid API key\b|Please run \/login|Failed to authenticate|"type"\s*:\s*"error"|\b(?:authentication|permission)_error\b/;
-export const FLEXIBLE_REFUSED_LINE_WORDS = "(The agent's error message is left out: Toolroll's note on this turn says what happened.)";
+const FLEXIBLE_REFUSED_LINE_WORDS = "(The agent's error message is left out: Toolroll's note on this turn says what happened.)";
 function withoutRefusedLines(store: Store, turn: string | null, records: LiveRecord[]): LiveRecord[] {
   if (turn === null || !records.some(o => o.k === "say" && o.t.some(l => AGENT_API_ERROR.test(l)))) return records;
   const row = flexibleTurn(store, turn); if (row === null) return records;

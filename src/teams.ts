@@ -14,7 +14,7 @@ import { runChatAcks } from "./chat-live.js";
 import type { Store } from "./store.js";
 import { limitWords, type Admission } from "./request-budget.js";
 
-export const TEAMS_ACTIVITY_BYTES = 64 * 1024;
+const TEAMS_ACTIVITY_BYTES = 64 * 1024;
 export const TEAMS_MESSAGES_PATH = "/teams/messages";
 
 /** The receiver: prove the Bot Framework token for this app, save the activity, acknowledge. Nothing runs here. */

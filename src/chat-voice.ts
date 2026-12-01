@@ -9,10 +9,10 @@ import { publicChatText as phoneText } from "./chat-display.js";
 import type { Store } from "./store.js";
 
 /** The bot's display name in every chat app. */
-export const BOT_NAME = "Toolroll";
+const BOT_NAME = "Toolroll";
 /** Updates for one person landing within this window become one message, edited in place as it grows. */
 export const BATCH_MS = 2 * 60_000;
-export const SHORT_TITLE_MAX = 60;
+const SHORT_TITLE_MAX = 60;
 
 /** A token that could be an id: letters and digits joined by `-` or `_`, or with a digit in it (`release-099b`,
  * `t42`). Words such as `node-20` and `utf-8` look the same, so a token goes only when it names a real task. */
@@ -198,7 +198,7 @@ export function factLinkLabel(path: string): string {
   if (/^\/t\/[^?#]+#merge$/.test(path)) return "Merge";
   if (/^\/chat\?task=[^&]+&result=/.test(path) || /^\/t\/[^?#]+\?tab=result\b/.test(path)) return "Open result";
   if (/^\/(?:chat\?task=|t\/)/.test(path)) return "Open task";
-  if (/^\/d\//.test(path)) return "Open decision";
+  if (path.startsWith("/d/")) return "Open decision";
   return "Open console";
 }
 

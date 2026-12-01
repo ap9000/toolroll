@@ -27,7 +27,7 @@ import { join, sep } from "node:path";
 import { execFileSync } from "node:child_process";
 import { checkLaunchRoot, fenceFor, linuxFenceAvailable, macosFenceAvailable, runFolders, type NetworkFence } from "./agent-fence.js";
 import { touchesProtected } from "./approval-policy.js";
-import { extractCommit, readVerifiedCommit, verifiedBlobs, verifiedFirstParentWalk, verifiedTreeDiff, type TreeChange, type VerifiedCommit } from "./commit-extract.js";
+import { extractCommit, readVerifiedCommit, verifiedBlobs, verifiedFirstParentWalk, verifiedTreeDiff, type TreeChange } from "./commit-extract.js";
 import { testImportProblem } from "./test-infra.js";
 import { projectGitDir } from "./check-report.js";
 import { checkAccessOf } from "./check-access.js";
@@ -67,7 +67,7 @@ export const CARRY_RULES = Object.freeze({
     { why: "it configures agents or CI", matches: (path: string) => /(^|\/)\.(claude|codex|gemini|cursor|github)(\/|$)/i.test(path) },
     // Docs agents are told to follow (AGENTS.md names the testing guide; plans are the input documents tasks build
     // from). Nothing under docs/ is read by the product itself: its guides are compiled into src/guides.ts.
-    { why: "agents follow it as instructions", matches: (path: string) => /^docs\/plans\//.test(path) || path === "docs/testing.md" },
+    { why: "agents follow it as instructions", matches: (path: string) => path.startsWith("docs/plans/") || path === "docs/testing.md" },
     { why: "it's part of the test harness, a helper or a fixture", matches: (path: string) => path.startsWith("test/") },
     { why: "it's part of the test harness", matches: (path: string) => path.startsWith("scripts/") && !JOURNEY_SCRIPTS.includes(path) },
     { why: "it's part of the test harness", matches: (path: string) => /(^|\/)vitest\.config\.[cm]?[jt]s$/.test(path) },
@@ -75,11 +75,11 @@ export const CARRY_RULES = Object.freeze({
 });
 
 /** The limits (Alex, 2026-10-25): 400 changed lines and 20 files after the approval, 800 lines of churn. */
-export const CARRY_LIMITS = Object.freeze({ lines: 400, files: 20, churn: 800 });
+const CARRY_LIMITS = Object.freeze({ lines: 400, files: 20, churn: 800 });
 
 /** "Ask for every release commit": a project setting, newest choice wins (a ledger row each); off by default. */
-export const ASK_EVERY_COMMIT_ACTION = "release carrying changed";
-export function asksEveryReleaseCommit(store: Store, repo: string): boolean {
+const ASK_EVERY_COMMIT_ACTION = "release carrying changed";
+function asksEveryReleaseCommit(store: Store, repo: string): boolean {
   const row = store.handle.prepare("SELECT outcome FROM action_ledger WHERE repo = ? AND action = ? ORDER BY id DESC LIMIT 1").get(repo, ASK_EVERY_COMMIT_ACTION);
   return row !== undefined && row["outcome"] === "ask";
 }
@@ -208,7 +208,7 @@ export function releaseCheckPurposeFor(store: Store, input: { repo: string; vers
 // ------------------------------------------------------------------ the preflight
 
 /** One carried commit, as the summary and the merge message list it. */
-export type LandedCommit = { sha: string; files: { path: string; added: number; deleted: number }[] };
+type LandedCommit = { sha: string; files: { path: string; added: number; deleted: number }[] };
 
 export type CarryRefusal = { ok: false; reason: "authority" | "ancestry" | "shape" | "rules" | "limits" | "build" | "artifact" | "stale"; message: string; path?: string };
 
@@ -484,14 +484,14 @@ export function processesInside(root: string, since: BuildStart | null, io: Writ
 }
 
 /** Files left out of the artifact digest and listed as doc changes instead. */
-export const ARTIFACT_EXCLUDED: readonly string[] = Object.freeze(["CHANGELOG.md", "README.md"]);
+const ARTIFACT_EXCLUDED: readonly string[] = Object.freeze(["CHANGELOG.md", "README.md"]);
 
 /**
  * The digest of one built tree's production artifacts, read as untrusted: every entry walked with lstat, opened with
  * O_NOFOLLOW and checked again on the descriptor; only regular files inside `root` count; a symlink, a special file or a
  * path that escapes refuses. Each entry records path, mode and sha256.
  */
-export function digestTree(root: string, paths: readonly string[]): { ok: true; digest: string; entries: number } | { ok: false; message: string } {
+function digestTree(root: string, paths: readonly string[]): { ok: true; digest: string; entries: number } | { ok: false; message: string } {
   const realRoot = realpathSync(root);
   const entries: [string, number, string][] = [];
   for (const path of [...new Set(paths)].sort()) {
@@ -664,4 +664,3 @@ export function carryRefusalWords(refusal: CarryRefusal, to: string): string {
   return `${to.slice(0, 7)} needs approval: ${refusal.message}`;
 }
 
-export type { VerifiedCommit };

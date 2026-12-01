@@ -176,7 +176,11 @@ export function scriptedProvider(dir, { homes = [] } = {}) {
 }
 
 /** Shims that write every call to the journal in `dir` and run the real CLI, unchanged. Providers that aren't
- * installed get no shim, so they stay missing. */
+ * installed get no shim, so they stay missing.
+ * @param {string} dir
+ * @param {string} [path]
+ * @returns {{ mode: "real", dir: string, bin: string, shims: Record<string, string>, add: () => never[], journal: () => unknown[] }}
+ */
 export function countingProvider(dir, path = process.env.PATH ?? "") {
   const bin = join(dir, "bin");
   mkdirSync(bin, { recursive: true });
@@ -344,7 +348,7 @@ export async function callMcp(configs, { server, tool, arguments: args = {} }, t
   if (spec.url !== undefined) {
     let session = null;
     for (const request of requests) {
-      const answer = await fetch(spec.url, { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream", ...(spec.headers ?? {}), ...(session === null ? {} : { "mcp-session-id": session }) }, body: JSON.stringify(request), signal: AbortSignal.timeout(timeoutMs) });
+      const answer = await fetch(spec.url, { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream", ...spec.headers, ...(session === null ? {} : { "mcp-session-id": session }) }, body: JSON.stringify(request), signal: AbortSignal.timeout(timeoutMs) });
       session = answer.headers.get("mcp-session-id") ?? session;
       const body = await answer.text();
       if (request.id === 2) {
@@ -354,7 +358,7 @@ export async function callMcp(configs, { server, tool, arguments: args = {} }, t
     }
   }
   return new Promise(done => {
-    const child = spawn(spec.command, spec.args ?? [], { env: { ...process.env, ...(spec.env ?? {}) }, stdio: ["pipe", "pipe", "ignore"] });
+    const child = spawn(spec.command, spec.args ?? [], { env: { ...process.env, ...spec.env }, stdio: ["pipe", "pipe", "ignore"] });
     const timer = setTimeout(() => { child.kill("SIGKILL"); done({ ok: false, error: `${server} didn't answer in ${timeoutMs / 1000} s` }); }, timeoutMs);
     const end = result => { clearTimeout(timer); child.stdin.end(); child.kill(); done(result); };
     child.on("error", error => end({ ok: false, error: error.message }));

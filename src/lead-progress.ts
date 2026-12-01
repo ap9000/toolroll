@@ -109,7 +109,7 @@ export function leadToolFailureReason(name: string, message: string): string {
 /** The `text` of a structured answer still being written, when the answer
  * opens with it (`{"text": "…`); null until then. Escapes are decoded, and
  * an escape cut off at the end is left for the next chunk. */
-export function partialAnswerText(partial: string): string | null {
+function partialAnswerText(partial: string): string | null {
   const opening = /^\s*\{\s*"text"\s*:\s*"/.exec(partial);
   if (opening === null) return null;
   const simple: Record<string, string> = { '"': '"', "\\": "\\", "/": "/", b: "\b", f: "\f", n: "\n", r: "\r", t: "\t" };

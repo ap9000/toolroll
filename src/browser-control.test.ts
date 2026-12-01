@@ -473,7 +473,7 @@ describe("companion browser.v1 over Noise E2EE wire", () => {
       launchSession: async () => ({ transport: cdp.transport, closeProcess: () => {} }),
     });
     const browser = createCompanionBrowser({
-      runtime: { store, managedRepos: () => [], clock: () => new Date("2026-11-30T10:00:00Z") },
+      runtime: { store, managedRepos: () => [], visible: () => false, clock: () => new Date("2026-11-30T10:00:00Z") },
       manager,
       credentials: mockBroker(),
     });

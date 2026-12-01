@@ -53,7 +53,7 @@ export type DoorOutcome =
   | { ok: true; kind: ProposalKind; said: string; taskId: string | null; href?: string; awaiting?: true; already?: true }
   | { ok: false; kind: ProposalKind | null; reason: DoorRefusal; said: string };
 
-export type DoorRefusal =
+type DoorRefusal =
   | "standing"
   | "not-yours"
   | "ceiling-changed"
@@ -112,7 +112,7 @@ export type DoorOptions = {
 };
 
 /** A coordinator proposal lives seven days (§9); the door refuses an older one whatever the sweep did (v3 review, finding 3). */
-export const COORDINATOR_PROPOSAL_TTL_MS = 7 * 24 * 3_600_000;
+const COORDINATOR_PROPOSAL_TTL_MS = 7 * 24 * 3_600_000;
 
 function payloadString(payload: Record<string, unknown>, key: string): string | null {
   const value = payload[key];
@@ -166,7 +166,7 @@ function recordInTaskChat(store: Store, who: VerifiedApprover, proposal: NonNull
 }
 
 /** The plain reasons a card shows instead of its controls; the door refuses with the same words. */
-export const PROPOSAL_CONTRIBUTOR_REASON = "An authorized contributor can act on this proposal.";
+const PROPOSAL_CONTRIBUTOR_REASON = "An authorized contributor can act on this proposal.";
 export const PROPOSAL_CHAT_REASON = "Enable chat in this conversation before acting on a proposal.";
 export const PROPOSAL_WAIT_REASON = "Available when the current reply finishes.";
 
@@ -808,17 +808,17 @@ export function phoneConfirmable(kind: ProposalKind, payload: Record<string, unk
 }
 
 /** The steering modes a paired iPhone may confirm. */
-export const PHONE_STEER_MODES: ReadonlySet<string> = new Set(["pause", "pause-and-steer", "resume"]);
+const PHONE_STEER_MODES: ReadonlySet<string> = new Set(["pause", "pause-and-steer", "resume"]);
 
 /** Cards a phone confirms only while its approvals are unlocked (owner decision, 2026-11-29): a steer Resume lets a
  * paused build go on. Read with the phone's own setting and re-proved standing; null when it may go on. */
-export function phoneUnlockRefusal(store: Store, kind: ProposalKind, payload: Record<string, unknown>, who: { name: string }, deviceId: string | undefined, repo: string | null, now: Date): string | null {
+function phoneUnlockRefusal(store: Store, kind: ProposalKind, payload: Record<string, unknown>, who: { name: string }, deviceId: string | undefined, repo: string | null, now: Date): string | null {
   if (!(kind === "steer" && payload["mode"] === "resume")) return null;
   if (deviceId === undefined) return PHONE_UNLOCK_WORDS;
   const leased = verifyPasskeyLease(store, { accountName: who.name, repo, proof: { kind: "lease", deviceId }, now });
   return leased.ok ? null : PHONE_UNLOCK_WORDS;
 }
-export const PHONE_UNLOCK_WORDS = "Unlock approvals with your passkey, then tap again.";
+const PHONE_UNLOCK_WORDS = "Unlock approvals with your passkey, then tap again.";
 
 /** Why a paired iPhone may not confirm this card now, or null. A phone never carries a person's flags (`person`,
  * `typedStart`), nor `confirm` except on a reversible answer; and until the cards ship (Slice 3) every card waits for

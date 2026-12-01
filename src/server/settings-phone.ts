@@ -42,7 +42,7 @@ import { browserCaller, type Who } from "./session.js";
 type CookieWho = Extract<Who, { via: "cookie" }>;
 
 /** How to get the app while it isn't on the App Store (docs/companion-app.md). */
-export const COMPANION_DOCS_URL = "https://github.com/ap9000/toolroll/blob/main/docs/companion-app.md";
+const COMPANION_DOCS_URL = "https://github.com/ap9000/toolroll/blob/main/docs/companion-app.md";
 const DEFAULT_RELAY_HOST = "relay.toolroll.dev";
 /** The longest name a phone may have (the engine sanitizes to the same bound). */
 const PHONE_NAME_MAX = 48;

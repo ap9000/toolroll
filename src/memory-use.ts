@@ -12,7 +12,7 @@ import { createHash } from "node:crypto";
 import { readKnowledgeSelection, type KnowledgeSelection } from "./contracts/project-knowledge.js";
 import type { Store } from "./store.js";
 
-export type MemoryKind = "lesson" | "reference" | "decision";
+type MemoryKind = "lesson" | "reference" | "decision";
 export type MemoryUse = { lastRun: number; lastAt: string | null; runs: number };
 
 const sha = (text: string): string => createHash("sha256").update(text).digest("hex");

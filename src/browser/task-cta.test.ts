@@ -9,12 +9,12 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { AssignmentCard } from "../assignment-presentation.js";
 import type { BrowserTaskThreadItem, BrowserTaskView } from "../browser-workspace.js";
 import { TaskView } from "./views/task-view.js";
-import { FormToken, Passwordless } from "./ui/post-form.js";
+import { FormToken } from "./ui/post-form.js";
 import { taskRoad } from "../first-run.js";
 import { stepRowsOf } from "../workspace-projection.js";
 
-const cardOf = (headline: "Needs you" | "Building", action: AssignmentCard["action"] = { label: "Open result", href: "/review?result=t-1" }): AssignmentCard => ({
-  token: "assignment", tone: headline === "Needs you" ? "attention" : "info", label: headline,
+const cardOf = (headline: "Needs you" | "Building", action: AssignmentCard["action"] = { label: "Open result", href: "/review?result=t-1", openResult: false }): AssignmentCard => ({
+  token: "assignment", tone: headline === "Needs you" ? "attention" : "live", label: headline,
   status: { headline, tone: headline === "Needs you" ? "attention" : "live", sentence: "The plan changed after build #12.", details: [], primaryAction: null, why: ["Checks: exit 1"] },
   action, reasons: [], diagnostics: [], notices: { summary: "Saved output is partial", lines: ["The check log was shortened when stored."] }, attempts: [], lead: null,
 });
@@ -226,7 +226,7 @@ test("while the plan is being edited nothing approves: no Approve, no dock, unti
 });
 
 test("Check again asks Toolroll to look once more: one button, no password, nothing to vouch for", () => {
-  const view = viewOf(cardOf("Needs you", { label: "Check again", href: "#recheck-stopped" }), { recheckStopped: { action: "/t/t-1/recheck-stopped", run: 12 } });
+  const view = viewOf(cardOf("Needs you", { label: "Check again", href: "#recheck-stopped", openResult: false }), { recheckStopped: { action: "/t/t-1/recheck-stopped", run: 12 } });
   show(view);
   const form = host.querySelector<HTMLFormElement>("#recheck-stopped")!;
   expect(form.getAttribute("action")).toBe("/t/t-1/recheck-stopped");

@@ -43,7 +43,7 @@ export type RescueOutcome =
 const real = (path: string): string => { try { return realpathSync(path); } catch { return path; } };
 
 /** What recovery will do from a phase, in a few words. */
-export function rescuePlan(phase: string, journal: Record<string, unknown>): string[] {
+function rescuePlan(phase: string, journal: Record<string, unknown>): string[] {
   const id = String(journal["id"] ?? "?"), prior = String(journal["priorRuntime"] ?? "?");
   if (BEFORE_SWAP.includes(phase)) return [`The service was never stopped. Lifts update pause ${id}, if this deployment holds it.`];
   if (phase === "restored") return [`The previous service is already running again. Lifts update pause ${id}.`];

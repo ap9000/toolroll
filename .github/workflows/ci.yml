@@ -430,8 +430,9 @@ jobs:
 
   # The newest Node (docs/plans/test-matrix.md): what a person installs today, whose bundled SQLite can refuse what the
   # suite's Node 24 takes (0.9.105: SQLite 3.54.1, bundled from Node 22.23, 24.22 and 26.13 on, refused the Tasks list).
-  # The SQLite checks only: every Tasks list read and the store's own statements prepare and run. Not a required check,
-  # but an ordinary one: a release waits for it and a failure fails the release.
+  # The SQLite checks: every Tasks list read and the store's own statements prepare and run; then the cleanliness
+  # ratchet (npm run check:clean). Not a required check, but an ordinary one: a release waits for it and a failure
+  # fails the release.
   node-latest:
     name: node 26 · SQLite
     needs: scope
@@ -491,6 +492,10 @@ jobs:
         run: '"$RUNNER_TEMP/candidate" canary'
       - if: ${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}
         run: '"$RUNNER_TEMP/candidate" run --env CI=true -- npx vitest run src/sqlite-compat.test.ts src/store.test.ts src/sqlite-telemetry.test.ts'
+      # The cleanliness ratchet (Oxlint, Knip, unused code and test types against scripts/clean-baseline.json), once
+      # per run: this job is the one that isn't sharded.
+      - if: ${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}
+        run: '"$RUNNER_TEMP/candidate" run -- npm run check:clean'
 
   # Whether the area lanes below apply (docs/plans/test-matrix.md) and whether this pull request qualifies to reuse
   # main's proven CI checks (docs/plans/release-from-main.md, part B). Every decision runs from `.trusted-base/scripts/`,

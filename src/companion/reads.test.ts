@@ -23,13 +23,13 @@ let store: Store, server: Server, evidenceRoot: string, repo: string, hidden: st
 let principal: PairedDevicePrincipal;
 let visibleRun: number, hiddenRun: number;
 
-const place = (id: string, where: string): string => {
+const place = (id: string, where: string): number => {
   store.createTask({ id, title: `Work ${id}` }, T0);
   const ref = store.refFor("built-in", id, "ours");
   store.placeTask(ref.id, where);
   return ref.id;
 };
-const runOf = (refId: string, lease: string): number => store.startRun({ taskRef: refId, leaseId: lease, runner: "r", branch: "x", worktree: "/w", now: T0,
+const runOf = (refId: number, lease: string): number => store.startRun({ taskRef: refId, leaseId: lease, runner: "r", branch: "x", worktree: "/w", now: T0,
   route: { routeDigest: "legacy", phase: "build", provider: "claude", model: null, chosen: "legacy" } });
 
 /** A read's refusal as the phone sees it: its code and message. */

@@ -23,7 +23,7 @@
  * Result-writing authority is this module's alone: a world never gets a handle on the plane's database.
  */
 import { identityProvider, lstartToIso, processIdentity } from "./process-identity.js";
-import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { closeSync, constants, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, realpathSync, rmSync, writeSync } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
@@ -47,11 +47,11 @@ import { chatTurnAccounting, runAccounting, Store } from "./store.js";
 const sqlite = (): typeof import("node:sqlite") => createRequire(import.meta.url)("node:sqlite") as typeof import("node:sqlite");
 
 export const EVALS_ROOT = fileURLToPath(new URL("../evals/", import.meta.url));
-export const EVAL_K = 3;
+const EVAL_K = 3;
 /** An errored attempt gets one replacement when the plane confirms the error; at most this many a campaign. */
-export const EVAL_MAX_REPLACEMENTS = 3;
+const EVAL_MAX_REPLACEMENTS = 3;
 /** Attempts at once within one campaign. */
-export const EVAL_CONCURRENCY = 2;
+const EVAL_CONCURRENCY = 2;
 const CASE_ID = /^[a-z0-9][a-z0-9-]{0,47}$/;
 const FIXTURE_PATH = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}(\/[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}){0,3}$/;
 /** Names that pick a model for you: never a pin. */
@@ -59,7 +59,7 @@ const MODEL_ALIASES = new Set(["sonnet", "opus", "haiku", "default", "best", "op
 const MAX_CASE_FILES = 64;
 const MAX_CASE_FILE_BYTES = 256 * 1024;
 
-export type EvalCaseKind = "build" | "ask";
+type EvalCaseKind = "build" | "ask";
 export type EvalCase = {
   id: string;
   version: string;
@@ -275,10 +275,10 @@ function recordWorldProcesses(store: Store, attempt: number, processes: WorldPro
   store.handle.prepare("UPDATE eval_attempt SET world_processes_json = ? WHERE id = ? AND outcome IS NULL").run(JSON.stringify(processes), attempt);
 }
 
-export type EvalOutcome = "pass" | "fail" | "error" | "unevaluated";
+type EvalOutcome = "pass" | "fail" | "error" | "unevaluated";
 /** One provider dispatch an attempt's world made: its record (`run:<id>`, `chat_turn:<id>`) or the gate slot no record
  * accounts for (`slot:<n>`), what it was billed as, and the model it reported. */
-export type EvalDispatchRecord = { kind: string; worldRef: string; recorded: boolean; amount: ReportedAmount; modelReported: string | null };
+type EvalDispatchRecord = { kind: string; worldRef: string; recorded: boolean; amount: ReportedAmount; modelReported: string | null };
 export type AttemptResult = {
   outcome: EvalOutcome; why: string | null; modelReported: string | null; dispatches: number | null;
   apiMicrousd: number | null; subscriptionMicrousd: number | null; usageUnknown: boolean;
@@ -287,7 +287,7 @@ export type AttemptResult = {
 };
 
 /** Record a finished attempt, once: its outcome, each dispatch as it was billed, and its totals. */
-export function recordEvalAttempt(store: Store, attempt: number, result: AttemptResult, now: Date): void {
+function recordEvalAttempt(store: Store, attempt: number, result: AttemptResult, now: Date): void {
   store.transact(() => {
     const row = store.handle.prepare("SELECT outcome FROM eval_attempt WHERE id = ?").get(attempt);
     if (row === undefined) throw new Error(`no eval attempt ${attempt}`);
@@ -307,7 +307,7 @@ export function recordEvalAttempt(store: Store, attempt: number, result: Attempt
 }
 
 /** End a campaign, once: complete or incomplete. */
-export function finishEvalCampaign(store: Store, id: string, state: "complete" | "incomplete", why: string | null, now: Date): void {
+function finishEvalCampaign(store: Store, id: string, state: "complete" | "incomplete", why: string | null, now: Date): void {
   store.handle.prepare("UPDATE eval_campaign SET state = ?, why = ?, finished_at = ? WHERE id = ? AND state = 'running'").run(state, why, now.toISOString(), id);
 }
 
@@ -324,7 +324,7 @@ export function campaignSpending(store: Store, id: string): { apiMicrousd: numbe
 
 // ------------------------------------------------------------------ collecting a world
 
-export type WorldDispatches = {
+type WorldDispatches = {
   invocations: EvalDispatchRecord[]; modelReported: string | null; dispatches: number | null;
   /** Asked past the case's limit (the gate refused it), or more dispatches than the limit recorded. */
   overLimit: boolean;
@@ -341,7 +341,7 @@ const UNKNOWN: ReportedAmount = { kind: "unknown" };
 /** Every provider dispatch a world made, from its own records (its database, opened read only; null when there is none
  * or it can't be read) and its gate's slots: each with what it was billed as and the model it reported. A slot no
  * record accounts for, and a record no slot does, is a dispatch with unknown money and an unknown model. */
-export function collectWorld(world: Store | null, gateDir: string, maxDispatches: number, evidenceRoot: string, now: Date): WorldDispatches {
+function collectWorld(world: Store | null, gateDir: string, maxDispatches: number, evidenceRoot: string, now: Date): WorldDispatches {
   const slots = evalGateSlots(gateDir);
   const invocations: EvalDispatchRecord[] = [];
   const turns: (number | null)[] = [], tokensIn: (number | null)[] = [], cacheRead: (number | null)[] = [], cacheWrite: (number | null)[] = [], tokensOut: (number | null)[] = [];
@@ -449,7 +449,7 @@ function folderFilesDeep(dir: string): string {
       const path = join(at, name);
       const stat = lstatSync(path);
       if (stat.isDirectory()) walk(path);
-      else if (stat.isFile() && /\.(js|ts|mjs|json)$/.test(name) && !/\.test\.ts$/.test(name)) hash.update(relative(dir, path)).update("\0").update(sha256(readNoFollow(path, 64 * 1024 * 1024) ?? Buffer.from("unreadable"))).update("\0");
+      else if (stat.isFile() && /\.(js|ts|mjs|json)$/.test(name) && !name.endsWith(".test.ts")) hash.update(relative(dir, path)).update("\0").update(sha256(readNoFollow(path, 64 * 1024 * 1024) ?? Buffer.from("unreadable"))).update("\0");
       else if (stat.isSymbolicLink()) hash.update(relative(dir, path)).update("\0link\0");
     }
   };
@@ -458,7 +458,7 @@ function folderFilesDeep(dir: string): string {
 }
 
 /** How an attempt's world is started: the child command (the installed binary's `evals attempt`, or a test's world). */
-export type AttemptCommand = (input: { campaign: string; caseId: string; n: number; worldDir: string; databaseFile: string; gateDir: string }) => { file: string; args: string[]; env: Record<string, string> };
+type AttemptCommand = (input: { campaign: string; caseId: string; n: number; worldDir: string; databaseFile: string; gateDir: string }) => { file: string; args: string[]; env: Record<string, string> };
 
 export type AttemptDeps = {
   command: AttemptCommand;
@@ -806,7 +806,7 @@ export function processStartOf(pid: number): string | null {
  * identity, where one was recorded, matches when read by the same provider. A pid now held by a process that started at
  * another time is someone else's. An identity that can't be read now, or of a format this build doesn't know, counts as
  * alive (a person ends such a campaign: `evals recover --abandon`). */
-export function runnerMayBeAlive(pid: number, started: string | null): boolean {
+function runnerMayBeAlive(pid: number, started: string | null): boolean {
   if (!processMayBeAlive(pid, false)) return false;
   if (started === null) return true;
   const provider = identityProvider(started);

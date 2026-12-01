@@ -1,12 +1,5 @@
-import { spawn } from "node:child_process";
 import { PassThrough, Writable } from "node:stream";
-import { fileURLToPath } from "node:url";
-// @ts-expect-error fixture ESM without declarations
 import { runInteractiveClaude } from "./fixtures/interactive-claude.mjs";
-// @ts-expect-error isolation ESM without declarations
-import { isolatedEnvironment } from "../scripts/isolated-env.mjs";
-// @ts-expect-error journey ESM without declarations
-import { checkedEnv, ownRoot } from "../scripts/e2e-kit.mjs";
 
 export interface FixtureSignal { seq: number; event: string; [key: string]: unknown }
 
@@ -46,15 +39,3 @@ export function interactiveClaudeKit(output?: Writable) {
   };
 }
 
-/** Future PTY/pipe journeys must start this exact fixture, in their own isolated world. No PATH lookup for claude.
- * fd3 accepts JSONL controls and fd4 emits sync signals; stdin/stdout carry terminal bytes only.
- */
-export function spawnInteractiveClaude(root: string) {
-  const world = isolatedEnvironment({ root, outer: {}, set: { TERM: "xterm-256color" } });
-  ownRoot(root);
-  return spawn(process.execPath, [fileURLToPath(new URL("./fixtures/interactive-claude.mjs", import.meta.url)), "--fixture-interactive"], {
-    cwd: root,
-    env: checkedEnv(world.env),
-    stdio: ["pipe", "pipe", "pipe", "pipe", "pipe"],
-  });
-}

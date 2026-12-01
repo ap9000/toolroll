@@ -1,6 +1,6 @@
 import React from "react";
 import type { PeopleView as PeopleDataView } from "../../settings-data.js";
-import { KActs, KButton, KChip, KDisclose, KFacts, KLinkButton, KNote, KSettingsShell } from "../ui/kit/index.js";
+import { KActs, KButton, KChip, KDisclose, KLinkButton, KNote, KSettingsShell } from "../ui/kit/index.js";
 import { KCode, KSettingsRecord, KSettingsSection, SettingsAnswer, SettingsSectionForm } from "./settings-form.js";
 import type { PeopleAuditData, SettingsBrowserView, SettingsFormSpec, SessionsViewData } from "./settings-types.js";
 

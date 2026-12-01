@@ -36,9 +36,9 @@ import { worktreePath, type WorktreePool } from "./worktree.js";
 
 const DAY_MS = 86_400_000;
 /** A release candidate's checkout holds the build a deploy installs: the newest complete one waits at most a week for it. */
-export const CANDIDATE_KEEP_MS = 7 * DAY_MS;
+const CANDIDATE_KEEP_MS = 7 * DAY_MS;
 /** The worker's pass removes at most this many; a clean-up by hand has no cap. */
-export const AUTO_MAX = 20;
+const AUTO_MAX = 20;
 /** Git inspections at once. */
 const INSPECT_AT_ONCE = 8;
 
@@ -234,14 +234,14 @@ const NOT_ACTIVITY = ["assignment status baseline", "assignment status observed"
 
 /** The newest activity of a task's whole family, and whether something rules idle cleanup out for it. */
 type IdleFact = { activeAt: string; blocked: boolean };
-export type IdleFacts = { byRef: Map<number, IdleFact>; byBranch: Map<string, IdleFact> };
+type IdleFacts = { byRef: Map<number, IdleFact>; byBranch: Map<string, IdleFact> };
 
 /**
  * When each task family last saw a run, a person's act or a lease, read in one pass. A revision builds on what it
  * revises, so a family is idle together. `blocked`: an open run, an unreleased claim, a release gate, or a task only an
  * external tracker knows, in the family.
  */
-export function idleFacts(store: Store): IdleFacts {
+function idleFacts(store: Store): IdleFacts {
   const db = store.handle;
   const refs = db.prepare(`SELECT r.id AS ref, r.external_id AS id, r.revision_of AS revision_of, t.state AS state, t.created_at AS created_at, t.updated_at AS updated_at,
       (SELECT MAX(s.candidate) FROM task_scope s WHERE s.task_id = r.external_id) AS candidate
@@ -351,7 +351,7 @@ export function checkoutKeepWhy(pool: WorktreePool, row: WorktreeRow, statuses: 
 }
 
 async function eachAtMost<T, R>(items: readonly T[], limit: number, work: (item: T) => Promise<R>): Promise<R[]> {
-  const out: R[] = new Array(items.length);
+  const out: R[] = [];
   let next = 0;
   await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async () => {
     while (next < items.length) { const at = next++; out[at] = await work(items[at]!); }

@@ -4,7 +4,7 @@
  * a hidden tab lets its watching rooms go at once and its stream go after the grace, and the back/forward cache closes
  * and reopens it. A fake clock (vitest timers) and a fake fetch whose streams the test writes. */
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { backoffDelay, LIVE_BACKOFF_CAP_MS, LIVE_FRAMES_HEADER, LIVE_HIDDEN_GRACE_MS, LiveSupervisor, SseParser, type LiveConnectionState, type SupervisorDeps } from "./live-supervisor.js";
+import { backoffDelay, LIVE_BACKOFF_CAP_MS, LIVE_FRAMES_HEADER, LiveSupervisor, SseParser, type LiveConnectionState, type SupervisorDeps } from "./live-supervisor.js";
 import { LiveHub, type LiveEventName } from "./live.js";
 
 /** One request the page made: what it asked for, and its stream, which the test writes, ends or breaks. `started`: it holds

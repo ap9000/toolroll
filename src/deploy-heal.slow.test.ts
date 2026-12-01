@@ -3,7 +3,9 @@
 // real orders database, journal and backups in a scratch folder; launchd, ps and the network are recorded fakes.
 import { expect, test } from 'vitest';
 import { existsSync } from 'node:fs';
+import type { NetworkInterfaceInfo } from 'node:os';
 import { join } from 'node:path';
+import type { SQLInputValue } from 'node:sqlite';
 import { reachConsole } from '../scripts/deploy-console-probe.mjs';
 import { activeWorkRefusal } from '../scripts/deploy-phases.mjs';
 import { deployment } from '../test/deploy-phases-fixture.js';
@@ -11,7 +13,7 @@ import { deployment } from '../test/deploy-phases-fixture.js';
 const TAILNET = 'https://console.example.ts.net';
 const OWN = '100.101.102.103';
 const unresolved = async () => { throw Object.assign(new Error('getaddrinfo ENOTFOUND'), { code: 'ENOTFOUND' }); };
-const interfaces = () => ({ utun4: [{ address: OWN, family: 'IPv4', internal: false }] });
+const interfaces = (): NodeJS.Dict<NetworkInterfaceInfo[]> => ({ utun4: [{ address: OWN, family: 'IPv4', internal: false, netmask: '255.255.255.255', mac: '00:00:00:00:00:00', cidr: `${OWN}/32` }] });
 
 /** The fixture's deployment with the configured console on this Mac's tailnet name, which this Mac can't resolve; the
  * console answers (or not) at this Mac's own Tailscale address. Notes said along the way are kept apart. */
@@ -136,7 +138,7 @@ async function startedSlow(freshAt: number, beating: (sleeps: number) => boolean
   const d = await deployment();
   await d.rehearsed();
   await d.phases.swap();
-  const write = (sql: string, ...args: unknown[]) => { const db = d.orders(); try { db.prepare(sql).run(...args); } finally { db.close(); } };
+  const write = (sql: string, ...args: SQLInputValue[]) => { const db = d.orders(); try { db.prepare(sql).run(...args); } finally { db.close(); } };
   const iso = (ms: number) => new Date(ms).toISOString();
   write("INSERT OR REPLACE INTO runner (name, host, credential_hash, capacity, registered_at, heartbeat_at) VALUES ('worker', 'test', 'h', 1, ?, ?)", iso(Date.now() - 3_600_000), iso(Date.now() - 3_600_000));
   // The stopped worker's lease, lapsed: the new worker takes it over at `freshAt`.

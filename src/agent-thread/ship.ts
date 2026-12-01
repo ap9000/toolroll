@@ -42,7 +42,7 @@ export { directChatShipSealAllowed };
 // 1. Shared Helpers
 // ---------------------------------------------------------------------------
 
-export type ShipDestination = { repo: string; remote: string; base: string; method: "squash" | "merge" | "rebase"; capabilities: string[]; draft: boolean };
+type ShipDestination = { repo: string; remote: string; base: string; method: "squash" | "merge" | "rebase"; capabilities: string[]; draft: boolean };
 
 function publicationDestinationOf(store: Store, repo: string): ShipDestination | null {
   const g = store.publicationGrantFor(repo);
@@ -96,8 +96,8 @@ function fileAndSealVerifyTask(store: Store, input: {
 // 2. Flexible Ship (`flexible_ship` + `flexible_ship_laptop`)
 // ---------------------------------------------------------------------------
 
-export const FLEXIBLE_SHIP_VERSION = 1;
-export const SHIP_OUT_OF_SCOPE = "Verify the imported candidate only. Further code changes need a new Ship.";
+const FLEXIBLE_SHIP_VERSION = 1;
+const SHIP_OUT_OF_SCOPE = "Verify the imported candidate only. Further code changes need a new Ship.";
 export const HISTORY_WORDS = "This thread could read your repository's full history, not just the commit it started from: it reads your repository's stored objects, read-only.";
 const OPEN_HISTORY_WORDS = "This project's network is open, so the thread could have sent what it read, that history included, to any website.";
 export const MERGE_WORDS = "Toolroll merges it by itself once the project's checks pass on this exact commit. A failed or missing check never merges it. A change to the result, your cancel, or your access changing stops the merge.";
@@ -111,7 +111,7 @@ export type FlexibleShipTerms = {
   github: ShipDestination; delegation: string; network: FlexibleNetwork; history: "beyond-base";
 };
 
-export const flexibleShipDigestOf = (terms: FlexibleShipTerms): string =>
+const flexibleShipDigestOf = (terms: FlexibleShipTerms): string =>
   createHash("sha256").update(`standing-orders:flexible-ship:${canonicalJson(terms)}`, "utf8").digest("hex").slice(0, 32);
 export const flexibleShipTaskId = (digest: string): string => `flexible-${digest}`;
 const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
@@ -135,7 +135,7 @@ export function flexibleShipSummary(terms: FlexibleShipTerms, digest: string): A
   return shipSummaryOf(digest, decisions, warnings);
 }
 
-export type FlexibleShipReason = "not-available" | "thread-unknown" | "not-owner" | "not-an-approver" | "stale-generation" | "two-person" | "not-flexible"
+type FlexibleShipReason = "not-available" | "thread-unknown" | "not-owner" | "not-an-approver" | "stale-generation" | "two-person" | "not-flexible"
   | "no-check" | "thread-running" | "invalid-request" | "changed" | "machine-proof" | "proof-refused" | "handoff-failed" | "approval-refused"
   | "recovery-held" | "not-found" | "wrong-state" | "cancelled" | "no-publishing" | "merging" | "laptop";
 export type FlexibleShipRefusal = { ok: false; reason: FlexibleShipReason; message: string };
@@ -183,7 +183,7 @@ function shipProofNow(store: Store, by: string, proof: ShipProof, repo: string):
   return problem !== null ? refuse("laptop", problem) : { method: "local-owner", localGeneration: local.localGeneration, accountGeneration: local.accountGeneration };
 }
 
-export const turnRunning = (store: Store, thread: string): boolean => sqlGet(store, "SELECT 1 FROM thread_turn WHERE thread = ? AND status IN ('admitted', 'running')", thread) !== undefined;
+const turnRunning = (store: Store, thread: string): boolean => sqlGet(store, "SELECT 1 FROM thread_turn WHERE thread = ? AND status IN ('admitted', 'running')", thread) !== undefined;
 export function branchHeld(store: Store, thread: string): string | null {
   const r = sqlGet(store, "SELECT candidate FROM flexible_ship WHERE thread = ? AND state IN ('imported', 'armed', 'completed', 'merged', 'cancelled', 'sent-back') ORDER BY seq DESC LIMIT 1", thread);
   return r === undefined ? null : String(r["candidate"]);
@@ -546,16 +546,16 @@ export async function removeFlexibleImport(store: Store, input: { ship: string; 
   return { ok: true };
 }
 // 3. Direct Chat Ship (`direct_chat_ship`)
-export const DIRECT_CHAT_FILED_PREFIX = "direct-chat:", DIRECT_CHAT_SHIP_OUT_OF_SCOPE = "Verify the frozen Direct Chat snapshot commit only. Further changes need a new Ship.", DIRECT_CHAT_STALE_MERGE_MS = 15 * 60_000;
+const DIRECT_CHAT_FILED_PREFIX = "direct-chat:", DIRECT_CHAT_SHIP_OUT_OF_SCOPE = "Verify the frozen Direct Chat snapshot commit only. Further changes need a new Ship.", DIRECT_CHAT_STALE_MERGE_MS = 15 * 60_000;
 const DC_ACCEPTANCE: readonly AcceptanceCriterion[] = Object.freeze([{ id: "c1", statement: "The project's checks pass on this exact snapshot commit.", how: null, evidence: ["check"] }]);
 export type DirectChatShipMode = "ship" | "keep-branch";
 export type DirectChatShipState = "kept" | "imported" | "armed" | "completed" | "merging" | "merged" | "cancelled" | "failed";
-export type DirectChatShipDestination = { repo: string; remote: string; base: string; method: "squash" | "merge" | "rebase"; draft: boolean };
-export type DirectChatShipTerms = { kind: "direct-chat-ship"; version: 1; threadId: string; repo: string; owner: string; ownerGeneration: number; seq: number; mode: DirectChatShipMode; baseSha: string; worktreeDigest: string; branch: string; changedFiles: string[]; title: string; goal: string; check: { command: string; digest: string } | null; github: DirectChatShipDestination | null };
+type DirectChatShipDestination = { repo: string; remote: string; base: string; method: "squash" | "merge" | "rebase"; draft: boolean };
+type DirectChatShipTerms = { kind: "direct-chat-ship"; version: 1; threadId: string; repo: string; owner: string; ownerGeneration: number; seq: number; mode: DirectChatShipMode; baseSha: string; worktreeDigest: string; branch: string; changedFiles: string[]; title: string; goal: string; check: { command: string; digest: string } | null; github: DirectChatShipDestination | null };
 export type DirectChatShipRow = { id: string; threadId: string; seq: number; repo: string; mode: DirectChatShipMode; baseSha: string; candidateSha: string; branch: string; terms: DirectChatShipTerms; approvedBy: string; approvedGeneration: number; localGeneration: number | null; proof: "password-now" | "local-owner" | "solo-session"; state: DirectChatShipState; taskId: string | null; scopeDigest: string | null; prUrl: string | null; mergeToken: string | null; mergeReservedAt: string | null; detail: string | null; createdAt: string; stateAt: string };
 export type DirectChatShipPreview = { threadId: string; mode: DirectChatShipMode; canAutoMerge: boolean; autoMergeReason: string | null; termsDigest: string; title: string; goal: string; baseSha: string; branch: string; changedFiles: string[]; checkCommand: string | null; githubRepo: string | null; githubBase: string | null; mergeSummary: string; terms: DirectChatShipTerms };
-export const directChatShipTaskId = (digest: string): string => `dc-${digest}`;
-export const directChatShipDigestOf = (terms: DirectChatShipTerms): string => createHash("sha256").update(`toolroll:direct-chat-ship:${canonicalJson(terms)}`, "utf8").digest("hex").slice(0, 32);
+const directChatShipTaskId = (digest: string): string => `dc-${digest}`;
+const directChatShipDigestOf = (terms: DirectChatShipTerms): string => createHash("sha256").update(`toolroll:direct-chat-ship:${canonicalJson(terms)}`, "utf8").digest("hex").slice(0, 32);
 function dcDestinationOf(store: Store, repo: string): DirectChatShipDestination | null { const d = publicationDestinationOf(store, repo); return d === null ? null : { repo: d.repo, remote: d.remote, base: d.base, method: d.method, draft: d.draft }; }
 function bindingFromThreadRow(stateRoot: string, thread: Record<string, unknown>): TrustedCloneBinding | null {
   const clonePath = String(thread["clone_path"] ?? ""), gitDir = typeof thread["git_dir"] === "string" ? thread["git_dir"] : "", configSha256 = typeof thread["config_sha256"] === "string" ? thread["config_sha256"] : "";
@@ -779,7 +779,7 @@ export async function directChatArmedPass(store: Store, input: { root: string; e
 
 // 4. Flexible Save as Branch (`flexible-save.ts`)
 export type FlexibleSaveTerms = { kind: "flexible-save"; version: 1; thread: string; repo: string; owner: string; ownerGeneration: number; seq: number; base: string; candidate: string; branch: string; importRef: string; changedPaths: string[] };
-export type FlexibleSaveReason = "machine-proof" | "thread-unknown" | "not-owner" | "not-an-approver" | "stale-generation" | "thread-running" | "thread-removed" | "changed" | "branch-gone" | "branch-moved";
+type FlexibleSaveReason = "machine-proof" | "thread-unknown" | "not-owner" | "not-an-approver" | "stale-generation" | "thread-running" | "thread-removed" | "changed" | "branch-gone" | "branch-moved";
 export type FlexibleSaveRefusal = { ok: false; reason: FlexibleSaveReason; message: string };
 export type FlexibleSaved = { ok: true; already: boolean; branch: string; candidate: string; seq: number | null; changedPaths: string[]; next: string; command: string | null; leftover: "none" | "committed" | "found" | "kept" | "unknown"; uncommitted: string | null };
 const SAVE_WORDS: Readonly<Record<FlexibleSaveReason, string>> = Object.freeze({

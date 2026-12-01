@@ -82,6 +82,6 @@ test("who may decide a card is the one shared rule (flowCardWaitsOn)", () => {
   expect(deciding({ name: "sam", approver: true })).toEqual(["anyone", "mayaHanded", "sam"]);
   expect(deciding({ name: "jo", approver: true })).toEqual(["anyone", "mayaHanded"]);
   expect(deciding({ name: "sam", approver: false })).toEqual([]);
-  store.updateFlowCard(cards.anyone, { state: "done" }, now);
+  store.updateFlowCard(cards.anyone!, { state: "done" }, now);
   expect(deciding({ name: "alex", approver: true })).toEqual(["mayaHanded", "owner"]);
 });

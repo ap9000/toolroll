@@ -225,7 +225,7 @@ test("real and fabricated names keep identical HTTP and KDF histories after a 10
   const dir = mkdtempSync(join(tmpdir(), "so-signin-flood-")), store = openStore(join(dir, "orders.db"));
   // Deterministic guard-private HMAC key; leave token and session randomness alone.
   store.saveApprover("alex", hashPassword("chosen-password"), new Date(now));
-  const entropy = vi.spyOn(await import("node:crypto"), "randomBytes").mockReturnValueOnce(Buffer.alloc(32, 7));
+  const entropy = vi.spyOn(await import("node:crypto"), "randomBytes").mockImplementationOnce(() => Buffer.alloc(32, 7));
   const guard = passwordGuardOf(store);
   entropy.mockRestore();
   const server = createDecisionServer({ store, evidenceRoot: join(dir, "evidence"), repo: "/repo/main", configDir: dir, clock: () => new Date(now) });
@@ -273,7 +273,7 @@ test("real and fabricated names keep identical HTTP and KDF histories after a 10
 });
 
 test("saturated guard budgets survive successes and freed exact slots, then expire by time", async () => {
-  const entropy = vi.spyOn(await import("node:crypto"), "randomBytes").mockReturnValueOnce(Buffer.alloc(32, 7));
+  const entropy = vi.spyOn(await import("node:crypto"), "randomBytes").mockImplementationOnce(() => Buffer.alloc(32, 7));
   const guard = new PasswordGuard();
   entropy.mockRestore();
   for (let i = 0; i < 10_000; i++) guard.failed(`fill-${i}`, 0, source(i), false);

@@ -11,14 +11,13 @@ import { tmpdir, userInfo } from "node:os";
 import { dirname, join } from "node:path";
 import { createServer } from "node:net";
 import { execFileSync, spawn } from "node:child_process";
-import { consoleSignInLink, easyStartInitLocalMode, runOperate, parseOperateArgs, upLinkRequest, upNarrowDeferred } from "./operate.js";
+import { runOperate, upNarrowDeferred } from "./operate.js";
 import { run as execRun } from "./exec.js";
 import { type Runner as CommandRunner } from "./builder.js";
 import { sweepServiceRunning } from "./storage-sweep-schedule.js";
-import { enrollOwnerPassword, laptopPortOf, openStore, reportLifecycle } from "./store.js";
-import { backgroundShow } from "./laptop-background.js";
+import { openStore } from "./store.js";
 import { register } from "./runner.js";
-import { addApprover, authenticateApprover, hashPassword } from "./scope.js";
+import { addApprover, authenticateApprover } from "./scope.js";
 import { addRepos, loadProjectRegistry, registryRemovals, updateRepos } from "./repos.js";
 import { instanceRunDir, proveLiveConsole, readInstance } from "./console-instance.js";
 import { packageVersion } from "./monitoring.js";
@@ -140,7 +139,7 @@ describe("toolroll up", () => {
     const short = shortTempDir("so-ui-");
     db = join(short, "orders.db");
     try {
-    let proof: Promise<unknown> | null = null;
+    let proof = null as Promise<unknown> | null;
     const code = await up([], p21, () => {
       const store = openStore(db);
       proof = proveLiveConsole(db, store, packageVersion()).finally(() => store.close());

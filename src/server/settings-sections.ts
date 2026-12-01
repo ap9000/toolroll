@@ -52,7 +52,7 @@ export type SectionPerson = {
 };
 
 /** Whether one named check holds for this person. */
-export function gateHolds(gate: SectionGate, person: SectionPerson): boolean {
+function gateHolds(gate: SectionGate, person: SectionPerson): boolean {
   switch (gate) {
     case "installation": return person.installation && !person.restricted;
     case "cookie-session": return person.via === "cookie";
@@ -145,9 +145,9 @@ export function sessionProjectCheck(posted: readonly string[], session: string |
 // ---- what a section is given ----------------------------------------------------------------------------------------
 
 /** A person's own view preferences, as their request carries them (presentation only). */
-export type SectionPrefs = { readonly theme: "system" | "light" | "dark"; readonly accent: string; readonly advanced: boolean };
+type SectionPrefs = { readonly theme: "system" | "light" | "dark"; readonly accent: string; readonly advanced: boolean };
 
-export type SectionContext = {
+type SectionContext = {
   readonly person: SectionPerson;
   readonly project: string | null;
   readonly now: Date;
@@ -157,7 +157,7 @@ export type SectionContext = {
   readonly can: Readonly<Record<string, boolean>>;
 };
 
-export type SectionView<S, D> = {
+type SectionView<S, D> = {
   readonly declaration: SectionDeclaration;
   readonly ctx: SectionContext;
   readonly summary: S;
@@ -168,7 +168,7 @@ export type SectionView<S, D> = {
   readonly attrs: Readonly<Record<string, string | null>>;
 };
 
-export type ChangeDocData = {
+type ChangeDocData = {
   group?: SettingsGroup | "general" | "computers";
   title: string;
   lead?: string;
@@ -626,7 +626,7 @@ function installModeSection(deps: GeneralDeps): SectionImpl<InstallModeSummary> 
 }
 
 /** Settings → General's task sizing, said in words: off is the default. */
-export const TASK_SIZING_OFF_WORDS = "Off: no model call before you approve; uncertain tasks get a plan first.";
+const TASK_SIZING_OFF_WORDS = "Off: no model call before you approve; uncertain tasks get a plan first.";
 const SIZER_NAME = { claude: "Claude Haiku, on your plan", jev: "Jev via OpenRouter, your credit" } as const;
 const SIZER_SHORT = { claude: "Claude Haiku", jev: "Jev via OpenRouter" } as const;
 type TaskSizingSummary = { on: boolean; byEnv: boolean; canSwitch: boolean; sizer: "claude" | "jev" | null; available: "claude" | "jev"; moved: boolean };

@@ -39,7 +39,7 @@ const PLAIN_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,120}$/;
 export const DIR_BUDGET = 16;
 
 /** A name a scope opens: plain characters, never `..`; `.youi` is the one dotted folder read. */
-export const plainName = (name: string): boolean => (PLAIN_NAME.test(name) && !name.includes("..")) || name === ".youi";
+const plainName = (name: string): boolean => (PLAIN_NAME.test(name) && !name.includes("..")) || name === ".youi";
 
 export interface HeldDir {
   readonly path: string;

@@ -32,7 +32,7 @@ const store = openStore(database);
 const offset = WIRE_NOW.getTime() - Date.now();
 const refuse = async (): Promise<never> => { throw new Error("the speed budget never calls a model or the network"); };
 const server = createDecisionServer({
-  store, evidenceRoot: world.evidenceRoot, repos: world.repos, clock: () => new Date(Date.now() + offset), connectionHome: root, toolHome: root, fenceAvailable: false,
+  store, evidenceRoot: world.evidenceRoot, repos: world.repos, clock: () => new Date(Date.now() + offset), connectionHome: root, toolHome: root, fenceAvailable: () => false,
   ...(hostsArg === undefined || hostsArg === "" ? {} : { allowedHosts: hostsArg.split(",") }),
   connectionProbe: async () => ({ code: 1, stdout: JSON.stringify({ loggedIn: false }), stderr: "", timedOut: false, notFound: false }),
   modelCatalogFetcher: refuse as typeof fetch, chatFetcher: refuse as typeof fetch, subscriptionChatRunner: refuse,

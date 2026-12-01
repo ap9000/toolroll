@@ -22,7 +22,7 @@
 import { requestTaskStop, taskControlOf } from "./task-control.js";
 import { archiveTaskFamily, LIVE_RELEASE_STATES, outstandingReleaseOperations, releaseAuthority, releaseAuthorityOfTask, revokeRelease, withdrawApproval, type Store } from "./store.js";
 
-export type SupersedeStep = "held" | "stop-requested" | "cancelled" | "approval-withdrawn" | "authority-revoked" | "archived";
+type SupersedeStep = "held" | "stop-requested" | "cancelled" | "approval-withdrawn" | "authority-revoked" | "archived";
 export type SupersedeAnswer =
   | { state: "done"; steps: SupersedeStep[] }
   | { state: "stopping"; steps: SupersedeStep[]; why: string }

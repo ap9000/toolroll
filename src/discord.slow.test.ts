@@ -3,8 +3,6 @@ import { cardContent } from "./chat-card-part.js";
 import { sizingOn } from "../test/sizing-on.js";
 import type { ChatCard } from "./contracts/chat-card.js";
 import { describe, beforeEach, afterEach, expect, test, vi } from "vitest";
-import { htmlString } from "./html.js";
-import { withFormToken } from "./server/request-context.js";
 import {
   mkdtempSync,
   mkdirSync,
@@ -233,7 +231,7 @@ function plan(parts: ChatContent[]) {
     member: MEMBER,
     ts: id,
     thread: id,
-    payload: "{}",
+    payload: {},
     created: now.toISOString(),
   });
   state.plan(id, parts, now);
@@ -375,7 +373,7 @@ beforeEach(() => {
       if (!answer) throw Error("No scripted answer");
       answer.before?.();
       return {
-        ok: true,
+        ok: true as const,
         answer: {
           text: answer.text,
           calls: answer.calls ?? [],
@@ -770,7 +768,7 @@ test("credentials stay private; card text cannot ping people or hide terms in ma
 });
 test("REST validates routes, sanitizes provider failures and preserves fractional retry delay", async () => {
   const fetcher = vi.fn(
-    async () =>
+    async (_url: string | URL | Request, _init?: RequestInit) =>
       new Response(JSON.stringify({ retry_after: 1.25 }), { status: 429 }),
   );
   await expect(
@@ -884,7 +882,7 @@ test("Gateway validates READY and persists a button before acknowledging without
   state.prepare("UPDATE chat_runtime SET owner=NULL,lease_until=NULL WHERE provider=:provider").run();
   const controller = new AbortController(),
     raw = interaction("a".repeat(32), snow());
-  vi.spyOn(Client.prototype, "login").mockImplementation(async function () {
+  vi.spyOn(Client.prototype, "login").mockImplementation(async function (this: Client) {
     this.emit("raw", {
       t: "READY",
       d: { application: { id: BOT }, user: { id: BOT, bot: true } },

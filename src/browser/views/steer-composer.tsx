@@ -26,7 +26,7 @@ export function loadDraft(run: number): SteerDraft {
   } catch { return freshDraft(); }
 }
 export function saveDraft(run: number, draft: SteerDraft): void {
-  try { draft.text === "" && !draft.submitted ? sessionStorage.removeItem(draftStore(run)) : sessionStorage.setItem(draftStore(run), JSON.stringify(draft)); } catch { /* a convenience only */ }
+  try { if (draft.text === "" && !draft.submitted) sessionStorage.removeItem(draftStore(run)); else sessionStorage.setItem(draftStore(run), JSON.stringify(draft)); } catch { /* a convenience only */ }
 }
 
 

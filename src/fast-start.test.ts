@@ -57,7 +57,7 @@ beforeEach(() => {
 });
 afterEach(() => { dropSizer(); store.close(); rmSync(dir, { recursive: true, force: true }); });
 
-const prepare = (title = "Fix the typo in the footer", extra: Partial<Parameters<typeof prepareFastStart>[1]> = {}, via: FastVia = "console") =>
+const prepare = (title = "Fix the typo in the footer", extra: Partial<Parameters<typeof prepareFastStart>[1]> = {}, via: Exclude<FastVia, "chat"> = "console") =>
   prepareFastStart(store, { actor: "owner", repo: REPO, title, via, password: FACTS, ...extra }, NOW);
 const press = (preview: string, digest: string, at = NOW, via: FastVia = "console") => fastStartBuild(store, { preview, digest, actor: "owner", via, password: FACTS,
   approveNow: (taskId, saw, fast) => approve(store, taskId, "owner", at, saw, password, {}, fast) }, at);

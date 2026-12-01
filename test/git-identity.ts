@@ -3,8 +3,8 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 
 /** The identity a test's commits carry. */
-export const TEST_GIT_NAME = "t";
-export const TEST_GIT_EMAIL = "t@t";
+const TEST_GIT_NAME = "t";
+const TEST_GIT_EMAIL = "t@t";
 
 /**
  * Git never guesses an identity from the host name (user.useConfigOnly): on macOS it would, on a Linux runner or

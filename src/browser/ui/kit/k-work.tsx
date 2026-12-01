@@ -34,7 +34,7 @@ export type WindowAnswer = {
   notes?: ConversationNote[]; older?: number; error?: string;
 };
 
-export type ConversationItem =
+type ConversationItem =
   | { key: string; kind: "say"; at: string; lines: string[] }
   | { key: string; kind: "step"; at: string; step: Kind; target: string | null; once: boolean; done: { at: string; ok: boolean | null; out: string[] } | null }
   | { key: string; kind: "marker"; at: string; words: string };
@@ -279,7 +279,7 @@ function blocks(conversation: Conversation): Block[] {
 }
 
 /** Output lines a terminal line shows under its step: the tail, as the records carry it. */
-export const TERMINAL_TAIL = 12;
+const TERMINAL_TAIL = 12;
 
 /**
  * The terminal view (cockpit §5): the same records, dense and monospace — what the agent said, each step as one line
@@ -313,7 +313,7 @@ function TerminalLines({ conversation }: { conversation: Conversation }) {
 }
 
 /** What the view says where there is nothing to show, or why it shows nothing more. */
-export function workEmptyWords(conversation: Conversation, live: boolean, paused: boolean): string {
+function workEmptyWords(conversation: Conversation, live: boolean, paused: boolean): string {
   if (paused) return "The live view waits while this page asks for your password.";
   if (conversation.state === "off") return `The agent's words aren't shown here: it ${live ? "runs" : "ran"} on another computer.`;
   if (conversation.state === "unavailable" || conversation.state === "error") return "Couldn't read the work just now. Trying again.";

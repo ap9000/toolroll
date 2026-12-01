@@ -31,7 +31,7 @@ import { createNightlyCheckFlow } from "./nightly-check.js";
 import { aliasNightlyLane, optInGithubNightly, retireNightlyLane } from "./nightly-github.js";
 import { parseSchedule } from "./flow-schedule.js";
 
-export const RELEASE_HELP = `toolroll release [<version>] — release Toolroll from main: proves the version's release commit passed every
+const RELEASE_HELP = `toolroll release [<version>] — release Toolroll from main: proves the version's release commit passed every
   required check on its pull request, asks you, runs the deploy check on this Mac, deploys here, tags, publishes.
 
   The release commit is main's squash merge of the release pull request from release-<version> (\`toolroll release
@@ -125,7 +125,7 @@ Options
 A runner's lease is returned with \`toolroll worker release <lease>\`.`;
 
 /** A runner lease id (claim.ts mints randomUUID()). */
-export const LEASE_SHAPED = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const LEASE_SHAPED = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export const LEASE_DEPRECATION = "`toolroll release <lease>` is now `toolroll worker release <lease>`; the old form goes in the next minor version.";
 
 export type ReleaseCliDeps = {

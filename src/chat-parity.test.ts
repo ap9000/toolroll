@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { acquire, finalize } from "./claim.js";
 import { withActor } from "./actor.js";
 import { readCardSource } from "./card-sources.js";
-import { APPROVAL_ACTIONS, CHAT_ACTIONS, mintSharedActionReview, PHONE_CARDS_LATER, PHONE_NOT_CONFIRMABLE, prepareSharedAction, type ChatAction } from "./chat-actions.js";
+import { APPROVAL_ACTIONS, CHAT_ACTIONS, mintSharedActionReview, PHONE_NOT_CONFIRMABLE, prepareSharedAction, type ChatAction } from "./chat-actions.js";
 import { chatControlHref } from "./chat-controls.js";
 import { findingFromWords, findingsInReach, findingSourceWords, findingsOfTask, getFinding, sendFinding } from "./findings.js";
 import { setChatApproval } from "./chat-approval.js";

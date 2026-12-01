@@ -149,7 +149,7 @@ function issuesOf(issue: z.core.$ZodIssue, where: Where = {}): ContractIssue[] {
       });
     }
     case "invalid_type": {
-      const missing = "input" in issue ? issue.input === undefined : / received undefined$/.test(issue.message);
+      const missing = "input" in issue ? issue.input === undefined : issue.message.endsWith(" received undefined");
       // Keep required-null wording for required fields; an optional field given null has the wrong type, and so does
       // any null when the caller distinguishes null from missing.
       const optional = where.schema !== undefined && nodeAt(where.schema as unknown as Node, where.input, issue.path)?.optional === true;
@@ -192,7 +192,7 @@ function issuesOf(issue: z.core.$ZodIssue, where: Where = {}): ContractIssue[] {
  * A Zod error as path-named issues, in the error's own order. Given the schema and input it came from, an unknown key
  * also says which allowed key it most likely meant (`unknown key 'onFail' (did you mean ifFails?)`).
  */
-export function contractIssues(error: z.ZodError, where: Where = {}): ContractIssue[] {
+function contractIssues(error: z.ZodError, where: Where = {}): ContractIssue[] {
   return error.issues.flatMap(issue => issuesOf(issue, where));
 }
 

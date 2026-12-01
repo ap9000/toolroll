@@ -30,8 +30,8 @@ export function watchObservation(store: Store, input: { repo: string; identity: 
 
 /** How far back the list looks, how long the pruned rows are kept, and how many runs clear a row (the plan's defaults). */
 export const FLAKY_WINDOW_DAYS = 90;
-export const FLAKY_RETAIN_DAYS = 180;
-export const FLAKY_CLEAR_RUNS = 20;
+const FLAKY_RETAIN_DAYS = 180;
+const FLAKY_CLEAR_RUNS = 20;
 const DAY_MS = 86_400_000;
 /** Twin checks one settled check is compared with, observations it writes, and rows the list and a history read. */
 const TWINS_MAX = 50;
@@ -119,7 +119,7 @@ export function pruneObservations(store: Store, now: Date): number {
 
 // ---- the list ------------------------------------------------------------------------------------------------------
 
-export type FlakyStatus = "mixed outcomes" | "no failures since its file changed" | "not enough recorded history";
+type FlakyStatus = "mixed outcomes" | "no failures since its file changed" | "not enough recorded history";
 export type FlakyRow = {
   /** The stable handle `flaky show` takes: the identity, or `github:<lane>`. */
   key: string;
@@ -264,7 +264,6 @@ export function flakyShow(store: Store, repo: string, key: string, now: Date, da
 
 /** The ordinary task "Make a task to fix it" files; a person approves it as usual. Never to skip or delete the test. */
 export function fixTaskOf(row: Pick<FlakyRow, "key" | "name" | "observations" | "conditions" | "kind">): { title: string; goal: string } {
-  // eslint-disable-next-line no-control-regex
   const name = row.name.replace(/[\u0000-\u001f\u007f]+/g, " ").slice(0, 300);
   const short = name.length > 72 ? `${name.slice(0, 71)}…` : name;
   return { title: `Make this test reliable: ${short}`, goal: [

@@ -12,7 +12,7 @@ import { runCheckLevel } from "./check-levels.js";
 export type ReleaseCoverage = { run: number; head: string };
 
 /** How many of the newest passing release checks one read considers. */
-export const RELEASE_SCAN_LIMIT = 20;
+const RELEASE_SCAN_LIMIT = 20;
 const SHA = /^[a-f0-9]{40}$/;
 
 /** Ancestry between two fixed commits never changes, so a settled answer is kept; errors are not. */

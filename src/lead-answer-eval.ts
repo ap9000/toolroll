@@ -35,13 +35,13 @@ import { quickLeadModel, quickRoute } from "./lead-route.js";
 import { replyVoice, summarizeVoice, type ReplyVoice, type VoiceSummary } from "./reply-voice.js";
 import type { SubscriptionLeadRunner } from "./subscription-chat.js";
 
-export const LEAD_ANSWER_K = 3;
+const LEAD_ANSWER_K = 3;
 const T0 = new Date("2026-11-08T12:00:00.000Z");
 const REPO = "/eval/shop";
 const MAIN_MODEL = "opus";
 
 type Seeded = { id: string; title: string; state: "queued" | "running" | "done" | "failed" | "cancelled" };
-export const LEAD_ANSWER_TASKS: readonly Seeded[] = Object.freeze([
+const LEAD_ANSWER_TASKS: readonly Seeded[] = Object.freeze([
   { id: "csv-export", title: "Add CSV export to the orders page", state: "running" },
   { id: "search-index", title: "Speed up the search index", state: "running" },
   { id: "billing-tab", title: "Rename the billing settings tab", state: "queued" },
@@ -99,7 +99,7 @@ export function leadAnswerQuestions(): LeadAnswerQuestion[] {
 }
 
 /** The seeded world: its store, its owner, the conversation config. */
-export function seedLeadAnswerWorld(now = T0): { store: Store; who: VerifiedApprover; config: ChatConfig } {
+function seedLeadAnswerWorld(now = T0): { store: Store; who: VerifiedApprover; config: ChatConfig } {
   const store = openStore(":memory:");
   store.saveApprover("owner", createHash("sha256").update("lead-answer-eval").digest("hex"), now);
   const verified = verifyApproverStanding(store, "owner", store.accountOf("owner")!.generation, [REPO]);
@@ -132,7 +132,7 @@ export function gradeAnswer(question: LeadAnswerQuestion, answer: string): { nam
  * request without proposal tools (a quick step) asked to change something calls find_tools, as the contract tells a
  * model to search before saying something can't be done. Each step advances `clock` by the model's simulated latency.
  */
-export function scriptedLeadAnswerRunner(questions: readonly LeadAnswerQuestion[], clock: { advance(ms: number): void }, quickModel: string): SubscriptionLeadRunner {
+function scriptedLeadAnswerRunner(questions: readonly LeadAnswerQuestion[], clock: { advance(ms: number): void }, quickModel: string): SubscriptionLeadRunner {
   const byText = new Map(questions.map(one => [one.text, one]));
   return async request => {
     clock.advance(request.model === quickModel ? 900 : 2_000);

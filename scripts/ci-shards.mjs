@@ -37,7 +37,7 @@ const SHA = /^[0-9a-f]{40}$/;
 export const INCLUDE = ["src/**/*.test.ts", "test/attacks/**/*.test.ts"];
 /** A construct that can skip a test (or leave one to do): `.skip`, `.skipIf`, `.runIf`, `.todo`, `ctx.skip(…)`, a `skip:` option, and the
  * attack harness's `needs(ctx, probe)`. */
-export const SKIP_CONSTRUCT = /\.(skip|skipIf|runIf|todo)\b|\bskip\(|\bskip\s*:|\bneeds\(/;
+const SKIP_CONSTRUCT = /\.(skip|skipIf|runIf|todo)\b|\bskip\(|\bskip\s*:|\bneeds\(/;
 /**
  * The attack harness's native probes each platform requires (test/attacks/harness.ts needs(): with
  * TOOLROLL_REQUIRE_NATIVE set, an unavailable probe of that platform fails the test instead of skipping it). On that
@@ -118,7 +118,7 @@ export function inventory(root) {
  * the file is new in the candidate (it takes no coverage the base had). A test the base always ran can't start
  * skipping unseen. With `native`, the platform's required native probes don't count as a way to skip.
  */
-export function skipPermitted(file, base, native) {
+function skipPermitted(file, base, native) {
   const at = join(base, file);
   if (!existsSync(at)) return true;
   try {
@@ -132,6 +132,8 @@ export function skipPermitted(file, base, native) {
 /**
  * One shard's Vitest JSON report, checked: it passed, its counts agree with its own test results, it executed tests,
  * and every file is under `root`. Returns the files it ran (relative) and its counts, or why it can't stand.
+ * @param {unknown} report
+ * @param {{ root: string, base: string, native?: string | undefined }} where
  */
 export function readReport(report, { root, base, native }) {
   const no = problem => ({ ok: false, problem });
@@ -171,6 +173,9 @@ export function readReport(report, { root, base, native }) {
  * Why the shards of one Node version don't add up to a passing suite, or null when they do: exactly the shards 1..K,
  * each one report that stands (readReport), and the files they ran together exactly the inventory, each once.
  * `reports` maps a shard index to its parsed report (null when unreadable).
+ * @param {Map<number, unknown>} reports
+ * @param {string[]} listed
+ * @param {{ shards: number, root: string, base: string, native?: string | undefined }} where
  */
 export function shardsProblem(reports, listed, { shards, root, base, native }) {
   if (!Number.isSafeInteger(shards) || shards < 1) return "no shard count";

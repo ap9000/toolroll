@@ -1194,7 +1194,7 @@ export function interruptIfStopped(
  * dirty forever, so it is an immediate incident naming the checkout.
  */
 function sealFailure(store: Store, leaseId: string, args: FailureSeal): FailureDisposition {
-  const { runId, taskId, failureClass, message, now } = args;
+  const { runId, taskId, failureClass, now } = args;
 
   const run = openAttempt(store, leaseId, runId, "a failure", "builder");
   const stopped = interruptIfStopped(store, { leaseId, runId, taskId, now });

@@ -19,7 +19,7 @@ import type { ServeOptions } from "../src/server/http.js";
 import { setLimitOverride } from "../src/request-budget.js";
 import { modeDigestOf, modeTermsJson, presetTerms } from "../src/modes.js";
 
-export const QUIET_T0 = new Date("2026-10-27T12:00:00.000Z");
+const QUIET_T0 = new Date("2026-10-27T12:00:00.000Z");
 
 /** What a read may write (the plan's "Allowed bookkeeping"): whole tables, and per-row exceptions. */
 const BOOKKEEPING_TABLES = ["action_ledger", "ledger_seal", "request_budget_usage", "agent_seen", "run_efficiency", "ceremony_nonce", "agent_view", "oauth_client", "oauth_code",

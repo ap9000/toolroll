@@ -149,7 +149,6 @@ export type PlanOutcome =
  * data whoever wrote it.
  */
 function inert(text: string): string {
-  // eslint-disable-next-line no-control-regex
   return text
     .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " ")
     .replace(/STANDING-ORDERS/g, "STANDING[quoted]-ORDERS")
@@ -967,7 +966,7 @@ export async function plan(store: Store, request: PlanRequest): Promise<PlanOutc
 
     const firstProof = await proveAfterInvocation();
     if (firstProof !== null) return firstProof;
-    let payload = plannerPayload(worktree, mailbox, planFile, request.source, invoked.kind === "ran" ? (invoked.outcome.structuredOutput ?? null) : null);
+    const payload = plannerPayload(worktree, mailbox, planFile, request.source, invoked.kind === "ran" ? (invoked.outcome.structuredOutput ?? null) : null);
     const initialEligible =
       invoked.kind === "ran" &&
       !invoked.outcome.timedOut &&

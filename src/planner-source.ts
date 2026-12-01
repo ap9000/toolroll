@@ -62,7 +62,7 @@ export const PLANNER_SOURCE_LIMITS = {
   handoffTerms: TEXT_LIMITS.planPayloadBytes,
 } as const;
 
-export type PlannerContractScope = ContractTerms & {
+type PlannerContractScope = ContractTerms & {
   /** The filed row's digest — the exact bytes the terms carry today. */
   digest: string;
   terms: {
@@ -432,10 +432,9 @@ export function decodePlanContractRecord(content: Buffer): PlanContractRecord | 
  * operator's text carries arrives as a visible JSON escape: lossless, and
  * still one physical line per JSON line.
  */
-export function fenceSourceLine(text: string): string {
+function fenceSourceLine(text: string): string {
   return `| ${text
     // Preserve the JSON value while removing delimiter-shaped raw bytes.
-    // eslint-disable-next-line no-control-regex
     .replace(/[\u0000-\u001F\u007F-\u009F\u2028\u2029`]/g, one => `\\u${one.charCodeAt(0).toString(16).padStart(4, "0")}`)
     .replace(/STANDING-ORDERS-/g, "\\u0053TANDING-ORDERS-")}`;
 }

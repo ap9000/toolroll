@@ -39,7 +39,7 @@ export function privateWords(text: string): boolean {
 export const outboundPrivate = (fields: readonly string[]): boolean => fields.some(privateWords);
 
 /** Every string anywhere in a message body: its text, its buttons, its file names and captions, its links. */
-export function textsOf(value: unknown, depth = 0): string[] {
+function textsOf(value: unknown, depth = 0): string[] {
   if (typeof value === "string") return [value];
   if (depth > 12 || value === null || typeof value !== "object") return [];
   return (Array.isArray(value) ? value : Object.values(value)).flatMap(one => textsOf(one, depth + 1));
@@ -103,7 +103,7 @@ export function safeLink(value: unknown): string | null {
 }
 
 /** The first link the message itself carried (its own Open or Review button), when it is safe to keep. */
-export function firstLink(value: unknown, depth = 0): string | null {
+function firstLink(value: unknown, depth = 0): string | null {
   if (depth > 12 || value === null || typeof value !== "object") return null;
   for (const [key, one] of Object.entries(value)) {
     if (key === "url" && safeLink(one) !== null) return safeLink(one);

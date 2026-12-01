@@ -98,7 +98,7 @@ describe("what counts as mixed outcomes", () => {
 
   test("a retry inside one check is an observation, its run on both sides; a nightly's isn't", () => {
     const f = open();
-    const retried = { units: { reusedFromCI: false, finished: true, runErrors: 0, files: [{ file: "src/index.test.ts", state: "passed" as const, passed: 1, failed: 0, skipped: 0, todo: 0, flaky: true }],
+    const retried = { units: { reusedFromCI: false, finished: true, runErrors: 0, files: [{ file: "src/index.test.ts", state: "passed" as const, passed: 1, failed: 0, skipped: 0, flaky: true }],
       identities: [{ file: "src/index.test.ts", name: "answer", state: "passed" as const, flaky: true }] } } as Parameters<typeof reportOf>[1];
     const run = checked(f, PASSING, { extra: retried });
     expect(observations(f)).toEqual([{ identity: ANSWER, failed_run: run, passed_run: run, kind: "in-check-retry" }]);

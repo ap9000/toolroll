@@ -4,8 +4,8 @@ import type { Store } from "./store.js";
 
 export const DEFAULT_LEAD_NAME = "Lead";
 export const DEFAULT_LEAD_PERSONA = "Be genuinely helpful, not performative. Have opinions and say which you'd pick. Check before you claim. Be resourceful before asking. Keep it short.";
-export const LEAD_NAME_MAX = 40;
-export const LEAD_PERSONA_MAX = 600;
+const LEAD_NAME_MAX = 40;
+const LEAD_PERSONA_MAX = 600;
 
 export type LeadIdentity = { name: string; persona: string };
 

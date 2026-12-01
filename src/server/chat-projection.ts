@@ -64,7 +64,6 @@ import {
   type MilestoneProgressView,
   type PlanContractView,
   type PlanRevisionLedgerView,
-  type ProjectPeek,
   type RevisionView,
   type RouteView,
 } from "../task-projection.js";
@@ -82,12 +81,6 @@ export const LEAD_BY_DEFAULT_FACT = "lead-on-by-default";
 /** The installation fact that the phone card was put away. */
 export const PHONE_CARD_FACT = "phone-card-dismissed";
 
-export type ChatProjectPulse = {
-  id: string;
-  label: string;
-  path: string;
-  peek: ProjectPeek | null;
-};
 
 /** The task composer's modes (console v2), as the words the lead reads for that one turn. */
 export type TaskComposerMode = "build" | "plan" | "answer";
@@ -186,7 +179,7 @@ export type TaskChatFocus = {
   result: CompletionReceiptView | null;
 };
 
-export function chatStatusSentence(focus: TaskChatFocus): string | undefined {
+function chatStatusSentence(focus: TaskChatFocus): string | undefined {
   if (focus.state === "failed" && focus.failure != null) return [focus.failure.line, focus.failure.evidence].filter(Boolean).join(" ");
   const steps = focus.liveRun === null ? null : buildProgressOf(focus.milestoneProgress);
   return steps === null ? undefined : steps.line;
@@ -327,7 +320,7 @@ export function taskChatFocusData(
   };
 }
 
-export function renderChatBlocks(raw: string, asked?: string): BrowserReplyBlock[] {
+function renderChatBlocks(raw: string, asked?: string): BrowserReplyBlock[] {
   const inline = (line: string): BrowserReplyInline[] => replyPieces(line);
   const text = shapeReply(raw, { appOrigin: requestContext.getStore()?.appOrigins ?? null, ...(asked === undefined ? {} : { asked }) });
   const lines = text.replace(/\r\n?/g, "\n").split("\n");
@@ -379,7 +372,7 @@ export function renderChatBlocks(raw: string, asked?: string): BrowserReplyBlock
   return out;
 }
 
-export function steerCommentBlock(text: string): BrowserReplyBlock | null {
+function steerCommentBlock(text: string): BrowserReplyBlock | null {
   const steer = /^On ("(?:[^"\\\n]|\\.){1,1200}"):(\d{1,9})( \(removed line\))? \(run #(\d{1,12})\): ([\s\S]+)\n\n>(?: ([^\n]*))?$/.exec(text);
   if (steer === null) return null;
   const [, quoted, line, removed, run, comment, code = ""] = steer;
@@ -389,7 +382,7 @@ export function steerCommentBlock(text: string): BrowserReplyBlock | null {
   return { kind: "steer", path, line: line!, removed: removed !== undefined, run: run!, code, comment: comment! };
 }
 
-export type ProposalCardView = {
+type ProposalCardView = {
   id: number;
   kind: LeadProposal["kind"];
   payload: Record<string, unknown>;
@@ -403,7 +396,7 @@ function reviewWords(action: { operation: string } | null): string {
   return action?.operation === "task_start" ? "Review and start" : "Review action";
 }
 
-export function proposalCardData(view: ProposalCardView, inert: boolean, decision: Decision | null): BrowserActionCard {
+function proposalCardData(view: ProposalCardView, inert: boolean, decision: Decision | null): BrowserActionCard {
   const payload = view.payload;
   const text = (key: string): string => (typeof payload[key] === "string" ? (payload[key] as string) : "");
   const task = text("task");

@@ -38,7 +38,7 @@ export type FormContract<K extends string> = {
 type Names<F extends readonly string[], P extends readonly string[], D extends boolean> = D extends true ? string : F[number] | `${P[number]}${string}`;
 
 /** A form's contract: a loose object of optional text fields (unknown fields ignored, as the handlers always did). */
-export function formContract<const F extends readonly string[], const P extends readonly string[] = readonly [], const D extends boolean = false>(
+function formContract<const F extends readonly string[], const P extends readonly string[] = readonly [], const D extends boolean = false>(
   route: string,
   fields: F,
   more: { prefixes?: P; dynamic?: D } = {},
@@ -375,14 +375,14 @@ const ledgerEntrySchema = z.looseObject({
 });
 
 /** `GET /ledger?format=json`: the chain's state, a page of entries (newest first) and the cursor for the next. */
-export const ledgerPageSchema = z.looseObject({
+const ledgerPageSchema = z.looseObject({
   chain: z.looseObject({ ok: z.boolean(), entries: z.number(), through: z.number().nullable(), head: z.string(), problem: z.looseObject({ id: z.number().nullable(), what: z.string() }).nullable() }),
   entries: z.array(ledgerEntrySchema),
   nextBefore: z.number().nullable(),
 });
 
 /** `GET /t/<task>/evidence?format=json`: a task's evidence pack, as `evidence-pack.ts` builds and digests it. */
-export const evidencePackSchema = z.looseObject({
+const evidencePackSchema = z.looseObject({
   format: z.string(),
   generatedAt: z.string(),
   generatedBy: z.string(),
@@ -428,7 +428,7 @@ export const flowViewSchema = z.looseObject({
 });
 
 /** `GET /settings/phone/pairings/<id>`: the session's own pairing in progress (contract §7 PairingView; no secrets). */
-export const phonePairingViewSchema = z.looseObject({
+const phonePairingViewSchema = z.looseObject({
   pairSessionId: z.string(),
   status: z.enum(["awaiting_scan", "awaiting_ready", "awaiting_confirm", "confirming", "finishing", "paired", "cancelled", "expired", "contested", "failed"]),
   expiresAtMs: z.number(),

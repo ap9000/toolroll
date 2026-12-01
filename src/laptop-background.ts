@@ -69,7 +69,7 @@ export type LaptopSeams = {
   foreground?: { controllerPid: number; restart: () => Promise<void> };
 };
 
-export type BackgroundState = "on" | "off" | "other-service";
+type BackgroundState = "on" | "off" | "other-service";
 
 type Resolved = Required<Omit<LaptopSeams, "foreground" | "node" | "dist" | "pathEnv">> & Pick<LaptopSeams, "foreground" | "pathEnv"> & { node: string; dist: string };
 
@@ -209,7 +209,7 @@ async function stopService(s: Resolved, platform: "darwin" | "linux", path: stri
 
 // ---- the controller of the running console -------------------------------------------------------------------------
 
-export type ControllerProof = {
+type ControllerProof = {
   /** The `up` process that started the console: the one to stop. */
   pid: number;
   started: string;
@@ -227,7 +227,7 @@ export type ControllerProof = {
  * `up` still the process the record names (same start time), and the console's parent that `up`. Anything else —
  * no record, a reused pid, a console whose parent is someone else — proves nothing and is refused.
  */
-export function findController(store: Store, databaseFile: string, console_: { pid: number; port: number; url: string }, s: Pick<Resolved, "probe" | "parentOf" | "host">): ControllerProof | { why: string } {
+function findController(store: Store, databaseFile: string, console_: { pid: number; port: number; url: string }, s: Pick<Resolved, "probe" | "parentOf" | "host">): ControllerProof | { why: string } {
   let why = "no Toolroll process record names the running console";
   for (const runner of store.listRunners()) {
     if (runner.retiredAt !== null || !sameMachineHost(runner.host, s.host)) continue;

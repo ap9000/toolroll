@@ -24,7 +24,7 @@ export interface CompanionBrowserHandlers {
   closeAll: () => void;
 }
 
-export type CompanionBrowserRuntime = Pick<ServerRuntime, "store" | "managedRepos" | "clock" | "visible">;
+type CompanionBrowserRuntime = Pick<ServerRuntime, "store" | "managedRepos" | "clock" | "visible">;
 
 export interface CompanionBrowserDeps {
   runtime: CompanionBrowserRuntime;
@@ -41,7 +41,7 @@ export function createCompanionBrowser(deps: CompanionBrowserDeps): CompanionBro
   const { runtime } = deps;
   const store = runtime.store;
   const manager = deps.manager ?? new BrowserControlManager({
-    ...(deps.browser ?? {}),
+    ...deps.browser,
     onUpdated: () => {
       deps.browser?.onUpdated?.();
       deps.onMutated?.();

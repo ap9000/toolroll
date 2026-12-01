@@ -35,7 +35,7 @@ describe("F3 & F11 — CLI Commands, Server Startup, SQLite Persistence & Clean-
       expect(res.code).toBe(0);
       expect(res.json).toMatchObject({ ok: true, command: "contract", schemaVersion: 1 });
       expect(Array.isArray(res.json?.["commands"])).toBe(true);
-      expect((res.json?.["commands"] as unknown[]).length).toBeGreaterThan(20);
+      expect((res.json!["commands"] as unknown[]).length).toBeGreaterThan(20);
     });
 
     test("3. scan --json --local reads repo cleanly without mutating git", async () => {

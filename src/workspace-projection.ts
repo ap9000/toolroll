@@ -18,8 +18,8 @@
  */
 
 import type { DispatchAction, DispatchDiagnosis } from "./dispatch.js";
-import { ACCEPT_NEEDS_REASON, FAILED_CHECK, cantAcceptYetOf, evidenceProblemOf, type AcceptLabel, type EvidenceProblem } from "./result-acts.js";
-export { ACCEPT_NEEDS_REASON, cantAcceptYetOf, evidenceProblemOf, type EvidenceProblem };
+import { ACCEPT_NEEDS_REASON, FAILED_CHECK, cantAcceptYetOf, evidenceProblemOf, type AcceptLabel } from "./result-acts.js";
+export { ACCEPT_NEEDS_REASON, cantAcceptYetOf, evidenceProblemOf };
 import { manualReviewOnly, plainReasonWords, type ProofVerdict } from "./proof.js";
 import type { ReviewRetryState, TaskState } from "./store.js";
 import type { TaskControlView } from "./task-control.js";
@@ -127,7 +127,7 @@ export const REVIEW_TOKENS: ReadonlySet<string> = new Set(["reviewing", "review-
  * (folded by the review where one landed) speaks. Words and tokens are
  * the v50 dispatch contract; nothing here changes the lifecycle.
  */
-export function reviewStatusOf(review: ReviewFacts | null): DisplayStatus | null {
+function reviewStatusOf(review: ReviewFacts | null): DisplayStatus | null {
   // The one automatic review (build-review.ts) holds the result only while it
   // is queued or running. A failed review never blocks: the result reads as
   // it would unreviewed, marked "not reviewed" by the result itself.
@@ -145,7 +145,7 @@ export type PublicationFacts = {
 
 export type StatusTone = "attention" | "problem" | "live" | "ready" | "done" | "muted" | "neutral";
 
-export type NextAction = {
+type NextAction = {
   label: string;
   /** Where the act lives — the page, not a URL, so every surface can
    * build its own link (a task page anchors, a row links out). */
@@ -180,7 +180,7 @@ export function failedCheckExit(reasons: readonly string[]): number | null {
  * unconfirmed; a missing or stale observation never proves that nothing
  * merged or deployed, and merging is never called manual-only — an
  * authorized mode may merge on green. */
-export function publicationStatusOf(publication: PublicationFacts): { token: string; label: string; detail: string } | null {
+function publicationStatusOf(publication: PublicationFacts): { token: string; label: string; detail: string } | null {
   if (publication === null) return null;
   const pr = publication.prNumber === null ? "the pull request" : `PR #${publication.prNumber}`;
   const ci = publication.lastCheckState === null || publication.lastCheckState === "none" ? "" : ` CI was last seen ${publication.lastCheckState}.`;
@@ -560,7 +560,7 @@ function sentenceOf(text: string): string {
  * the saved log. Null when the log printed nothing. */
 export function lastErrorLineOf(log: string): { line: number; text: string } | null {
   const lines = log.split("\n");
-  const printed = (text: string): boolean => text.trim() !== "" && !/^\$ /.test(text) && !/^\(exit -?[0-9]+\)$/.test(text.trim()) && !/^--- (stdout|stderr) ---$/.test(text.trim())
+  const printed = (text: string): boolean => text.trim() !== "" && !text.startsWith("$ ") && !/^\(exit -?[0-9]+\)$/.test(text.trim()) && !/^--- (stdout|stderr) ---$/.test(text.trim())
     // A section's own header ("=== Project check · attempt 1 ===") is the log's, never the check's output.
     && !/^=== .* ===$/.test(text.trim());
   const stderr = lines.findIndex(text => text.trim() === "--- stderr ---");
@@ -733,29 +733,9 @@ function workStatusWordsOf(facts: WorkFacts, resultDisplay?: DisplayStatus): Wor
   return dispatchWords(dispatch.condition === "retrying" ? "neutral" : "muted", 2, details);
 }
 
-/** The counts each view tab wears — from the same rows the page lists. */
-export function workCounts(rows: readonly { views: readonly WorkView[] }[]): Record<WorkView, number> {
-  const counts: Record<WorkView, number> = { all: 0, "needs-you": 0, ready: 0, running: 0, queued: 0, completed: 0, archived: 0 };
-  for (const row of rows) for (const view of row.views) counts[view] += 1;
-  return counts;
-}
 
-/** The shell's three primary destinations, from the page's own active
- * key: every old page keeps its key and lights the destination it now
- * lives under. */
-export type PrimaryDestination = "chat" | "work" | "projects" | "flows" | "settings" | null;
 
-const WORK_KEYS = new Set(["inbox", "board", "queue", "work", "done", "activity", "review", "tasks", "runs", "workbench", "recipes", "ledger"]);
-const SETTINGS_KEYS = new Set(["fleet", "caps", "people", "mode", "system", "settings"]);
 
-export function primaryDestinationOf(active: string): PrimaryDestination {
-  if (active === "chat") return "chat";
-  if (active === "projects") return "projects";
-  if (active === "flows") return "flows";
-  if (WORK_KEYS.has(active)) return "work";
-  if (SETTINGS_KEYS.has(active)) return "settings";
-  return null;
-}
 
 /** The first signed requirement a finished attempt missed (failed or unanswered; a person's own check is not a miss),
  * with the evidence line behind it in plain words. Null when every requirement held. */

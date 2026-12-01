@@ -22,7 +22,7 @@ import type { Store } from "./store.js";
 import { FolderUnavailable } from "./folder-gate.js";
 
 /** Where an addition or removal came from, as the ledger says it. */
-export type AdmissionOrigin = "cli" | "lead" | "console";
+type AdmissionOrigin = "cli" | "lead" | "console";
 /** Who made it: the ledger's actor (an account, `lead for <owner>`, or this computer's user) and the road. */
 export type AdmissionActor = { label: string; origin: AdmissionOrigin };
 
@@ -41,13 +41,13 @@ const ADMISSION_GIT = {
   env: { GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_NO_REPLACE_OBJECTS: "1" },
 };
 
-export const PROJECT_ADDED = "project added";
+const PROJECT_ADDED = "project added";
 /** A failed admission whose registry line couldn't be taken back: recorded, and said to the person. */
-export const PROJECT_ADD_INCOMPLETE = "project add incomplete";
+const PROJECT_ADD_INCOMPLETE = "project add incomplete";
 
 /** A folder's real path (a folder), null (not one), or "no-answer" (it didn't answer in time). */
 export type FolderResolver = (path: string) => Promise<string | null | "no-answer">;
-export const PROJECT_REMOVED = "project removed";
+const PROJECT_REMOVED = "project removed";
 
 /** The checkout root a folder belongs to, canonical; never a shell. */
 export async function proveProjectRoot(path: string, exec: ProjectExec = run, resolveFolder?: FolderResolver): Promise<{ ok: true; repo: string } | AdmissionFailure> {

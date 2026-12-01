@@ -2,9 +2,7 @@ import { afterAll, describe, expect, it } from "vitest";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-// @ts-expect-error plain ESM script without declarations
 import { checkedEnv, ownRoot, refusePort4180, spawnOwned } from "../scripts/e2e-kit.mjs";
-// @ts-expect-error plain ESM script without declarations
 import { isolatedEnvironment } from "../scripts/isolated-env.mjs";
 
 // Every child a journey starts gets its environment checked right before it starts (scripts/e2e-kit.mjs checkedEnv):

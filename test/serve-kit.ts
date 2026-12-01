@@ -13,13 +13,6 @@ export { presented } from "./route-fixture.js";
 
 export const T0 = new Date("2026-08-11T22:00:00.000Z");
 
-export async function stylesOf(html: string, base: string): Promise<string> {
-  const path = /<link rel="stylesheet" href="([^"]+)"/.exec(html)?.[1];
-  if (!path) throw new Error("missing workspace stylesheet");
-  const response = await fetch(new URL(path, base));
-  expect(response.status).toBe(200);
-  return response.text();
-}
 
 /** The JSON snapshot is inert transport, not a second rendered copy. Keep
  * visible-copy assertions on the fallback and inspect snapshot admission

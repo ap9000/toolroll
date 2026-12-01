@@ -5,54 +5,37 @@
 import { homedir } from "node:os";
 import type { FlexibleSettingsView } from "./agent-thread/guards.js";
 import type { NetworkRequestTerms } from "./agent-network-request.js";
-import type { LedgerEntry } from "./action-ledger.js";
 import type { ApprovalRules } from "./approval-policy.js";
 import type { BrowserLimitTile, BrowserLimits, BrowserPhoneCard, BrowserUpdates, BrowserUsageChip } from "./browser-workspace.js";
 import type { CheckAccess } from "./check-access.js";
-import type { CheckLevel } from "./check-levels.js";
-import { SETTINGS_GROUPS, type ApprovalFacts } from "./design/kit.js";
-import { flagsOf, groupHref, groupTitle, money, needsByGroup, settingsNeeds, type NeedsFacts, type NeedsItem } from "./settings-shared.js";
+import { type ApprovalFacts } from "./design/kit.js";
+import { flagsOf, groupTitle, money } from "./settings-shared.js";
 import type { ProjectNetwork } from "./egress.js";
 import type { FallbackSetting } from "./fallback.js";
 import { describeCapability, type Gap } from "./gaps.js";
-import type { InstallMethod } from "./install-method.js";
 import type { ModelOption, RuntimeState, SeenModel, WatchState } from "./model-catalog.js";
-import type { MonitoringSettings } from "./monitoring-settings.js";
-import { START_BUILDER_HREF } from "./needs-you.js";
-import type { OidcSettings } from "./oidc.js";
-import type { SavedPolicy } from "./policy.js";
 import type { ProjectHoldings } from "./project-delete.js";
 import type { ProjectSandbox } from "./project-sandbox.js";
 import type { FoundTool, ProjectTool, ToolSpec } from "./project-tools.js";
 import { projectName } from "./project.js";
 import { windowLabel } from "./provider-limits.js";
-import type { Publishing, PublishingPlan } from "./pull-request-flow.js";
 import type { QualityMode } from "./quality.js";
 import { latestVersionNow } from "./releases.js";
-import type { RetentionCount, RetentionKind, RetentionPeriods } from "./retention.js";
 import type { SavingsReport } from "./route-savings.js";
 import { isAlive as runnerAlive } from "./runner.js";
 import type { UnattendedPermissionMode } from "./scope.js";
-import { HUB_ANCHORS } from "./settings-anchors.js";
 import type { SpendReport } from "./spend-report.js";
 import { usd, type BudgetState } from "./spend.js";
 import type {
-  BackupRun,
-  BackupSettings,
   Capability,
-  LiveBackupState,
-  MonitoringStatus,
   ResultScreenshots,
   Store,
-  VerifyCommand,
 } from "./store.js";
 import { taskLinkOf } from "./task-link.js";
 import type { ProjectPeek } from "./task-projection.js";
 import type { TokenSource } from "./telegram.js";
-import type { RuntimeUpdateJournal } from "./toolroll-update.js";
 import type { WritesMode } from "./writes-mode.js";
 
-export { HUB_ANCHORS };
 
 // ---- Backups ------------------------------------------------------------------------------------------------------
 
@@ -62,22 +45,6 @@ export const BACKUP_EVERY_HOURS = [1, 6, 12, 24] as const;
 export const LIVE_EVERY = [1, 5, 15, 30] as const;
 export const MAX_KEEP = 100;
 
-export type BackupView = {
-  settings: BackupSettings;
-  folder: string;
-  defaultFolder: string;
-  runs: BackupRun[];
-  csrf: string;
-  now: Date;
-  /** The continuous copy (live-backup.ts): its settings, latest verified copy and folder. */
-  live?: {
-    state: LiveBackupState;
-    folder: string;
-    defaultFolder: string;
-    /** The newest copy in the folder (quick-checked ones aren't the recorded latest, which only fully checked ones are). */
-    newest?: { madeAt: string; check: "integrity" | "quick" } | null;
-  };
-};
 
 // ---- Limits -------------------------------------------------------------------------------------------------------
 
@@ -95,7 +62,7 @@ const PLAN_NAMES: Record<string, string> = {
 };
 
 /** "in 25 min", "in 2 h 10 min", or a day and hour ("Fri 11 PM") beyond a day. */
-export function resetWords(resetsAt: string, now: Date): string {
+function resetWords(resetsAt: string, now: Date): string {
   const minutes = Math.max(1, Math.round((Date.parse(resetsAt) - now.getTime()) / 60_000));
   if (minutes < 60) return `in ${minutes} min`;
   if (minutes < 24 * 60) return `in ${Math.floor(minutes / 60)} h${minutes % 60 === 0 ? "" : ` ${minutes % 60} min`}`;
@@ -290,11 +257,11 @@ export type SettingsFacts = {
   projectsFolder?: ProjectsFolderFacts | null;
 };
 
-export type ProjectsFolderFacts = {
+type ProjectsFolderFacts = {
   folders: readonly { path: string; shown: string }[];
 };
 
-export { flagsOf, groupHref, groupTitle, needsByGroup, settingsNeeds, type NeedsFacts, type NeedsItem };
+export { flagsOf, groupTitle };
 
 export type ModePageView = {
   project: string;
@@ -307,7 +274,7 @@ export type ModePageView = {
   live: { name: string; signedBy: string; until: string; words: string[] } | null;
 };
 
-export type PersonView = {
+type PersonView = {
   name: string;
   you: boolean;
   approver: boolean;
@@ -335,13 +302,6 @@ export type PeopleView = {
 
 // ---- Spend --------------------------------------------------------------------------------------------------------
 
-export const NOT_COUNTED: readonly string[] = [
-  "Sizing a new task (Claude or OpenRouter)",
-  "Memory checks that read finished chat sessions",
-  "Coding sessions in Code",
-  "A flow draft that failed",
-  "A Sort step that failed before saving its answer",
-];
 
 export type LimitRowView = { target: string; label: string; budget: BudgetState | null; spentMicrousd: number };
 export type LimitEdit = { target: string; usd?: string | null; stop?: boolean | null; fieldError?: string | null; problem?: string | null };
@@ -363,7 +323,6 @@ export type SpendView = {
 };
 
 export { money };
-export const limitNeedsYou = (budget: BudgetState): boolean => budget.hardStop && budget.percent >= 90;
 
 // ---- Approval rules -----------------------------------------------------------------------------------------------
 
@@ -395,7 +354,7 @@ export type RoleView = {
   tier: boolean;
 };
 
-export type DiffView = { role: string; before: string; after: string; notes: string[] };
+type DiffView = { role: string; before: string; after: string; notes: string[] };
 
 export type ModelsView = {
   runtimes: RuntimeState[];
@@ -476,72 +435,14 @@ export type ProjectSettingsView = {
 
 // ---- Updates ------------------------------------------------------------------------------------------------------
 
-export type UpdatesView = {
-  current: string;
-  latest: { version: string } | { problem: string } | { off: true } | { pending: true };
-  method: InstallMethod;
-  journal: RuntimeUpdateJournal | null;
-  running: boolean;
-  whatsNew: { version: string; notes: string[] } | null;
-  rollbackTo: string | null;
-  csrf: string;
-  drift?: string | null;
-};
 
 // ---- Knowledge / Checks / Monitoring / Policy / Pull requests / Retention / Credentials / SSO ----------------------
 
-export const MEMORY_INTRO =
-  "What the lead and crew read before they work. Every change keeps its history. Last included is counted in runs.";
 
-export type CheckSettingsView = {
-  repo: string;
-  name: string;
-  csrf: string;
-  canChange: boolean;
-  level: CheckLevel;
-  full: VerifyCommand | null;
-  quick: VerifyCommand | null;
-  suggestion: string | null;
-  review?: { on: boolean; source: "project" | "hands-off" | "default" };
-  batch?: { on: boolean };
-  fast?: { on: boolean };
-  said: string | null;
-  problem: string | null;
-  needsPassword?: boolean;
-};
 
-export type MonitoringView = {
-  settings: MonitoringSettings;
-  status: MonitoringStatus[];
-  head: number;
-  origin: string | null;
-};
 
-export type PolicyView = {
-  policy: SavedPolicy;
-  history: LedgerEntry[];
-  canChange: boolean;
-  toolNames: string[];
-};
 
-export type PullRequestSettingsView = {
-  repo: string;
-  name: string;
-  csrf: string;
-  canChange: boolean;
-  publishing: Publishing;
-  check: { ok: true; plan: PublishingPlan } | { ok: false; message: string } | "unchecked" | null;
-  said: string | null;
-  problem: string | null;
-};
 
-export type RetentionView = {
-  periods: RetentionPeriods;
-  chosen: readonly RetentionKind[];
-  next: RetentionCount[];
-  lastSweep: string | null;
-  csrf: string;
-};
 
 /** "Chrome on macOS", from a user agent, for a person to recognise a session. */
 export function deviceWords(agent: string | null): string {
@@ -571,12 +472,6 @@ export function deviceWords(agent: string | null): string {
   return system === null ? browser : `${browser} on ${system}`;
 }
 
-export type SsoSettingsView = {
-  settings: OidcSettings | null;
-  redirect: string | null;
-  projects: { path: string; name: string }[];
-  linked: boolean;
-};
 
 export function loopbackAddress(address: string): boolean {
   let host: string;
@@ -646,7 +541,7 @@ export function settingsWorkers(store: Store, now: Date): WorkerFacts[] {
     });
 }
 
-export let latestSeen: { at: number; value: { version: string } | { problem: string } } | null = null;
+let latestSeen: { at: number; value: { version: string } | { problem: string } } | null = null;
 export async function latestReleaseFor(latest: (() => Promise<{ version: string }>) | undefined): Promise<{ version: string } | { problem: string }> {
   if (latest === undefined && latestSeen !== null && Date.now() - latestSeen.at < ("problem" in latestSeen.value ? 60_000 : 900_000)) return latestSeen.value;
   let value: { version: string } | { problem: string };

@@ -6,7 +6,7 @@ import { basename, join, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import { DatabaseSync, backup } from "node:sqlite";
 import { spawn, spawnSync as realSpawnSync, type ChildProcess } from "node:child_process";
-import { openStore } from "../store.js";
+import { openStore, type Database } from "../store.js";
 import { CodingWorkspace, parseReceipt, sealPayload } from "./coding-compat.js";
 import { learningSha } from "../project-learning.js";
 import { installUpdateGate, freezeUpdateGate, removeUpdateGate, updateGateOwned } from "../update-gate.js";
@@ -173,7 +173,7 @@ test("prepare/swap/recovery lifecycle, snapshot guards, competing writers, stuck
     const backupFile = join(d.stage, "orders.backup.db"); d.hooks.freeze = d.appearCatalog;
     d.hooks.facts = () => { d.log.push(`facts ${existsSync(backupFile) ? "after" : "before"}`); if (!existsSync(backupFile)) { const w = d.orders(); try { w.exec("INSERT OR REPLACE INTO watch_lease VALUES('worker','/repo','owner',1,'now','later','now')"); } finally { w.close(); } } };
     await d.phases.prepare({ packageSha256: "staged" });
-    expect(d.journals["admission-paused"].codingCatalogExpected).toBe(false); expect(d.journals.frozen.codingCatalogExpected).toBe(true);
+    expect(d.journals["admission-paused"]!.codingCatalogExpected).toBe(false); expect(d.journals.frozen!.codingCatalogExpected).toBe(true);
     expect(d.journal()).toMatchObject({ phase: "backup-verified", backupSha256: expect.stringMatching(/^[a-f0-9]{64}$/), codingBackupHash: expect.stringMatching(/^[a-f0-9]{64}$/) });
     expect(d.gateOwned()).toBe(true);
   } finally { d.close(); }
@@ -216,7 +216,7 @@ test("prepare/swap/recovery lifecycle, snapshot guards, competing writers, stuck
     const fc = fixture(), cur = { completion: { digest: "complete" }, gateDigest: "check", taskId: "task", repo: "/repo", scopeDigest: "scope" };
     const rec = { ...fc.record, schema: Number(fc.store.raw().prepare("SELECT version FROM schema_version").get()?.version), completion: { ...cur.completion }, gateDigest: cur.gateDigest, task: cur.taskId, repo: cur.repo, scopeDigest: cur.scopeDigest };
     let active = false;
-    const guard = browserDeployment({ candidateHead: "c".repeat(40), oldRt: { gate: { updateGateOwned } }, facts: () => cur, quiet: () => { if (active) throw Error("Current work must finish first"); }, requireTrue: (ok: unknown, m: string) => { if (!ok) throw Error(m); } }).verifyPreparedDatabase as (db: DatabaseSync, r: Record<string, unknown>) => void;
+    const guard = browserDeployment({ candidateHead: "c".repeat(40), oldRt: { gate: { updateGateOwned } }, facts: () => cur, quiet: () => { if (active) throw Error("Current work must finish first"); }, requireTrue: (ok: unknown, m: string) => { if (!ok) throw Error(m); } }).verifyPreparedDatabase as (db: DatabaseSync | Database, r: Record<string, unknown>) => void;
     installUpdateGate(fc.store.raw(), rec.id); expect(freezeUpdateGate(fc.store.raw(), rec.id)).toBe(true);
     const h2 = browserDb(() => [], async (db, p, o) => {
       const r = await backup(db, p, o);

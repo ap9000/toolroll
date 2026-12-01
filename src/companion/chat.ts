@@ -73,7 +73,7 @@ export interface CompanionChatHandlers {
   };
 }
 
-export type CompanionChatRuntime = Pick<ServerRuntime, "store" | "clock" | "familyOf" | "visible" | "managedRepos" | "chatEnablement">;
+type CompanionChatRuntime = Pick<ServerRuntime, "store" | "clock" | "familyOf" | "visible" | "managedRepos" | "chatEnablement">;
 
 export interface CompanionChatDeps {
   runtime: CompanionChatRuntime;
@@ -105,7 +105,7 @@ export const CHAT_WATCH_RECORD_BYTES = 56_000;
 /** A whole chat.read response, the RPC envelope included. */
 export const CHAT_READ_BYTES = 512 * 1024;
 /** Send limits: per iPhone 6 a minute and 60 an hour; per account, across its phones, 10 a minute and 120 an hour. */
-export const CHAT_SEND_LIMITS = { device: { perMinute: 6, perHour: 60 }, account: { perMinute: 10, perHour: 120 } } as const;
+const CHAT_SEND_LIMITS = { device: { perMinute: 6, perHour: 60 }, account: { perMinute: 10, perHour: 120 } } as const;
 /** What a viewer sees instead of a conversation. */
 export const CHAT_NOT_APPROVER = "The lead talks with approvers. Ask an approver to change your role.";
 
@@ -136,7 +136,7 @@ function threadParam(params: Record<string, unknown>): ThreadAsked {
 }
 
 /** The canonical identity of one send (F5): what was asked, where, with what. The same key with another hash conflicts. */
-export function chatRequestHash(thread: { kind: "lead" } | { kind: "task"; key: string }, text: string, context: LeadQueueContext | null, attachments: readonly string[] = []): string {
+function chatRequestHash(thread: { kind: "lead" } | { kind: "task"; key: string }, text: string, context: LeadQueueContext | null, attachments: readonly string[] = []): string {
   return createHash("sha256").update(JSON.stringify({ v: 1, thread: thread.kind, family: thread.kind === "task" ? thread.key : null, text, attachments, context })).digest("hex");
 }
 

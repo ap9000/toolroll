@@ -655,8 +655,8 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     // Settings → General: interactive agent threads, an instance operator's step-up proved and written in one transaction.
     // Your own Claude sign-in for threads: checked again, or removed (yours, or an operator removing someone else's), each
     // proved in its own transaction.
-    "src/server/settings.ts#createSettingsHandlers@1>flexibleSignInCheckAct@154>proved:store.transact(_)@1": 1,
-    "src/server/settings.ts#createSettingsHandlers@1>flexibleSignInClearAct@155>removed:store.transact(_)@2": 1,
+    "src/server/settings.ts#createSettingsHandlers@1>flexibleSignInCheckAct@153>proved:store.transact(_)@1": 1,
+    "src/server/settings.ts#createSettingsHandlers@1>flexibleSignInClearAct@154>removed:store.transact(_)@2": 1,
     "src/server/settings.ts#createSettingsHandlers@1>flexibleSwitchAct@120>saved:store.transact(_)@2": 1,
     "src/server/settings.ts#createSettingsHandlers@1>teamsAct@86><anonymous>@1": 1,
     "src/server/settings.ts#createSettingsHandlers@1>updatesAct@57><anonymous>@1": 1,
@@ -798,7 +798,7 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/flow-send.ts#keep@12": 5,
     "src/flow-send.ts#sendStep@14": 3,
     // The re-read card (`fresh`), never a password: its tasks are recorded for the step it admits (task-tidy.md).
-    "src/browser/views/settings-form.tsx#SettingsSectionForm@21>needsPasswordPrompt@9": 1,
+    "src/browser/views/settings-form.tsx#SettingsSectionForm@20>needsPasswordPrompt@9": 1,
     // `view.fresh` on ModelsPageView is the list of newly discovered models ("New models"), unrelated to password freshness.
     "src/browser/views/settings-pages-view.tsx#ModelsPageView@6": 2,
     // Reviewed UI-only stepUp.fresh / remembered-display attribute in ApprovalBox (mirrors StepUp/StepUpField; server re-verifies).

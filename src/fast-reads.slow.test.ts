@@ -137,7 +137,7 @@ beforeAll(async () => {
   people = { ...world.people, pat: pat.token };
   const refuse = async (): Promise<never> => { throw Error("these reads never call a model or the network"); };
   server = createDecisionServer({
-    store, evidenceRoot: world.evidenceRoot, repos: world.repos, clock: () => new Date(WIRE_NOW), connectionHome: root, toolHome: root, fenceAvailable: false,
+    store, evidenceRoot: world.evidenceRoot, repos: world.repos, clock: () => new Date(WIRE_NOW), connectionHome: root, toolHome: root, fenceAvailable: () => false,
     connectionProbe: async () => ({ code: 1, stdout: JSON.stringify({ loggedIn: false }), stderr: "", timedOut: false, notFound: false }),
     modelCatalogFetcher: refuse as typeof fetch, chatFetcher: refuse as typeof fetch, subscriptionChatRunner: refuse,
     modelRunner: async () => ({ code: 1, stdout: "", stderr: "" }),
@@ -175,7 +175,7 @@ async function differing(): Promise<string[]> {
         if (fast === plain) continue;
         const key = `${who} · ${name} · ${kind}`;
         out.push(key);
-        for (const [side, text] of [["fast", fast], ["plain", plain]]) writeFileSync(join(OUT, `fast-reads-${key.replace(/[^a-z0-9]+/gi, "-")}.${side}.txt`), text);
+        for (const [side, text] of [["fast", fast], ["plain", plain]] as const) writeFileSync(join(OUT, `fast-reads-${key.replace(/[^a-z0-9]+/gi, "-")}.${side}.txt`), text);
       }
     }
   }

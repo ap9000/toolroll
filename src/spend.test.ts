@@ -211,7 +211,7 @@ test("a hard-stop budget used up holds new work (tasks, subagents, chats); an al
   expect(store.budgetGate(NOW)(subject).over).toBeNull();
   // A person's budget binds their own chats.
   store.setBudget({ scope: "person", key: "alex", limitMicrousd: 1_000_000, hardStop: true }, "alex", NOW);
-  expect(store.openChatTurn({ approver: "alex", credentialKey: "k", provider: "openrouter", model: "m", reservedMicrousd: 1, dailyTurns: 99, weeklyCeilingMicrousd: 99_000_000, deadlineMs: 1000 }, NOW))
+  expect(store.openChatTurn({ approver: "alex", credentialKey: "k", provider: "openrouter-api", model: "m", reservedMicrousd: 1, dailyTurns: 99, weeklyCeilingMicrousd: 99_000_000, deadlineMs: 1000 }, NOW))
     .toEqual({ ok: false, reason: "monthly-budget" });
   const changes = store.actionLedger({ repos: null, instance: true, limit: 20 }).filter(one => one.action.startsWith("budget set")).map(one => one.detail);
   expect(changes).toEqual(expect.arrayContaining(["none → $10 a month, stops API work", "$10 a month, stops API work → $10 a month, alerts only"]));

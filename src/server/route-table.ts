@@ -54,7 +54,7 @@ export type LimitedAccess = "deny" | "collection" | "unscoped" | "resource" | "s
 export type Domain = "tasks" | "flows" | "chat" | "settings" | "people" | "remote" | "pages" | "live";
 /** `edge`: answered before the console's sign-in (its own protocol proves the caller). `console`: after identify(). */
 export type Stage = "edge" | "console";
-export type RouteMethod = "GET" | "POST" | "GET,HEAD";
+type RouteMethod = "GET" | "POST" | "GET,HEAD";
 /** Who among the admitted callers may use the route: anyone, an approver, or an instance operator (an approver with instance-wide access). */
 export type RouteRole = "any" | "approver" | "operator";
 /** What a caller without the role hears: the console's refusal page (plain text for a token), or a protocol answer. */
@@ -854,7 +854,7 @@ post("settings", "settings.learning-change", "/settings/learning/change", { proj
 // A page shows the last check; these ask again (docs/plans/get-side-effects.md).
 post("settings", "control.models-refresh", "/control/models-refresh", anyApprover("Project setup requires an approver."));
 post("settings", "settings.connection-check", "/settings/connection/check", anyApprover("An approver checks a sign-in.", "/settings"));
-for (const one of ["setup-preview", "setup-approve", "instructions-preview", "instructions-approve"]) post("settings", `control.${one}`, `/control/${one}`, { ...(one.endsWith("approve") ? { scope: "step-up" as const } : {}) });
+for (const one of ["setup-preview", "setup-approve", "instructions-preview", "instructions-approve"]) post("settings", `control.${one}`, `/control/${one}`, one.endsWith("approve") ? { scope: "step-up" as const } : {});
 for (const [service, name] of [["slack", "Slack"], ["teams", "Teams"], ["discord", "Discord"]] as const) {
   for (const one of ["connect", "pair", "unpair", "disconnect", "alerts"]) post("settings", `settings.${service}-${one}`, `/settings/${service}/${one}`, { scope: "step-up", ...approver(`An installation approver can connect ${name}.`, "/settings") });
 }

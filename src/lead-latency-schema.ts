@@ -15,28 +15,6 @@ export type LeadFailureDetail = typeof LEAD_FAILURE_DETAILS[number];
 export const LEAD_ROUTES = ["default", "fast", "escalated"] as const;
 export type LeadRoute = typeof LEAD_ROUTES[number];
 
-const detailCheck = (column: string): string => `TEXT CHECK (${column} IS NULL OR ${column} IN (${LEAD_FAILURE_DETAILS.map(one => `'${one}'`).join(",")}))`;
 
-export const V158_SCHEMA = `
-CREATE TABLE IF NOT EXISTS lead_quick_setting (
-  id         INTEGER PRIMARY KEY CHECK (id = 1),
-  enabled    INTEGER NOT NULL CHECK (enabled IN (0, 1)),
-  updated_by TEXT NOT NULL,
-  updated_at TEXT NOT NULL
-);
-`;
 
-export const V158_ADDED_COLUMNS: Readonly<Record<string, Readonly<Record<string, { definition: string; saved: string }>>>> = Object.freeze({
-  chat_turn: {
-    tools: { definition: "TEXT", saved: "NULL" },
-    failure_detail: { definition: detailCheck("failure_detail"), saved: "NULL" },
-  },
-  mate_turn: {
-    route: { definition: `TEXT CHECK (route IS NULL OR route IN (${LEAD_ROUTES.map(one => `'${one}'`).join(",")}))`, saved: "NULL" },
-    failure_detail: { definition: detailCheck("failure_detail"), saved: "NULL" },
-  },
-});
 
-export const V158_TABLES = Object.freeze(["lead_quick_setting"] as const);
-/** The v158 migration's steps, in order (a test seam may stop after each). */
-export const V158_STEPS = Object.freeze(["lead-quick-setting", "lead-latency-columns"] as const);

@@ -6,7 +6,6 @@
  */
 import { createTestWorld } from "../test/test-world.js";
 import { beforeEach, expect, test } from "vitest";
-import { join } from "node:path";
 import { type Store } from "./store.js";
 import { addToolTo, catalogTool, projectToolsOf, setToolSecrets } from "./project-tools.js";
 import { connectedSpec } from "./mcp-connect.js";

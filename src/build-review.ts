@@ -37,9 +37,9 @@ import { heartbeat as runnerHeartbeat } from "./runner.js";
 import { TELEGRAM_TOKEN_ENVS } from "./names.js";
 import { CLAUDE_LIMITS } from "./scope.js";
 
-export { buildReviewOf, buildReviewHeadline, buildReviewLines, findingWords, type BuildReviewView } from "./review-switch.js";
+export { buildReviewOf, buildReviewLines, findingWords, type BuildReviewView } from "./review-switch.js";
 
-export const AUTOMATIC_REVIEWER = "automatic review";
+const AUTOMATIC_REVIEWER = "automatic review";
 const DEFAULT_IDLE_TIMEOUT_MS = 10 * 60_000;
 const DEFAULT_TIMEOUT_MS = 30 * 60_000;
 const INLINE_DIFF_BYTES = 256 * 1024;

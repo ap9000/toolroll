@@ -17,11 +17,11 @@ import { runOperate } from "./operate.js";
 import { acceptAndCompleteAsOperator, assignmentOf, checkAssignmentAsOperator } from "./assignment.js";
 import { verifyApproverByPassword } from "./principal.js";
 import { withActor } from "./actor.js";
-import { assignmentStatusFacts, statusOf } from "./task-status.js";
+import { assignmentStatusFacts, taskStatusOf } from "./task-status.js";
 import { recordActionWhole } from "./action-ledger.js";
 import { LAND_INTENT, LAND_SETTLED } from "./local-landing.js";
 import { landedRowsOf } from "./landed-rows.js";
-import { checklistFromAssignment, checklistLines, mergeChecklistOf, noCheckSetWords, NOT_RECORDED, NOT_RECORDED_LOCAL, type ChecklistKey, type MergeChecklist } from "./merge-checklist.js";
+import { checklistFromAssignment, checklistLines, mergeChecklistOf, noCheckSetWords, NOT_RECORDED_LOCAL, type ChecklistKey, type MergeChecklist } from "./merge-checklist.js";
 import { revisionFormOf, workspaceOf } from "../test/serve-kit.js";
 import { stepCardsOf } from "./engine-reads.js";
 
@@ -180,7 +180,7 @@ describe("each row reads its one source", () => {
   test("review comments: a saved note not sent back yet is in the way, and only that row changes", () => {
     const before = listOf("noted").rows.map(one => [one.key, one.mark]);
     const diff = store.artifactsFor(runs["noted"]!).find(one => one.kind === "terminal-diff")!;
-    store.addDiffComment({ artifactId: diff.id, runId: runs["noted"]!, path: "src/footer.ts", line: 1, note: "Keep the old label.", author: "sam", sourceKey: null, image: null }, NOW);
+    store.addDiffComment({ artifactId: diff.id, runId: runs["noted"]!, path: "src/footer.ts", line: 1, note: "Keep the old label.", author: "sam", image: null }, NOW);
     const after = listOf("noted").rows.map(one => [one.key, one.mark]);
     expect(after.filter((one, index) => one[1] !== before[index]![1])).toEqual([["comments", "no"]]);
     expect(rowOf("noted", "comments")).toMatchObject({ say: "1 note not sent back yet.", act: { kind: "fix", note: "" } });
@@ -324,7 +324,7 @@ describe("accepted work reads as accepted (stranger 17)", () => {
     expect(rowOf("machine-done", "requirements")).toMatchObject({ mark: "waiting", say: "You check 1 requirement." });
     expect(listOf("machine-done").answer).toBe("not-yet");
     expect((await http(`/t/machine-done?tab=result&run=${runs["machine-done"]}`)).body).toContain('"youCheck":{');
-    const requirements = (id: string) => statusOf(assignmentStatusFacts(assignmentOf(store, id, NOW, { principal: "operator", repos: [REPO] }, ev)!)).details.find(one => one.key === "requirements")?.text;
+    const requirements = (id: string) => taskStatusOf(assignmentStatusFacts(assignmentOf(store, id, NOW, { principal: "operator", repos: [REPO] }, ev)!)).details.find(one => one.key === "requirements")?.text;
     expect(requirements("machine-done")).toBe("0 of 1 met · You check 1");
     // The person's own Accept on it (offered on the result, review round 2) records their yes to this exact receipt.
     const page = await http(`/t/machine-done?tab=result&run=${runs["machine-done"]}`);

@@ -210,8 +210,8 @@ export function stripComments(source, isSwift) {
   let out = "";
   let cursor = 0;
   for (const c of comments) {
-    let start = c.start;
-    let end = c.end;
+    const start = c.start;
+    const end = c.end;
 
     let lineStart = start;
     while (lineStart > cursor && (source[lineStart - 1] === " " || source[lineStart - 1] === "\t")) {

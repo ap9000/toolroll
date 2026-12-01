@@ -8,7 +8,7 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import type { IncomingMessage } from "node:http";
 
-export const SIGNUP_COOKIE = "so-signup";
+const SIGNUP_COOKIE = "so-signup";
 const SECRET = randomBytes(32);
 const NONCE = /^[A-Za-z0-9_-]{24}$/;
 const macOf = (nonce: string): Buffer => createHmac("sha256", SECRET).update(`signup:${nonce}`).digest();

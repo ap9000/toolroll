@@ -2,7 +2,7 @@
  * No live database or provider is used. All fixture files stay under output/. */
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { openStore } from '../../dist/store.js';
 import { addApprover, approve, propose } from '../../dist/scope.js';

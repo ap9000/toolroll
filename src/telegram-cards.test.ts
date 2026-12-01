@@ -90,7 +90,7 @@ const replyIn = async (chat: number, text: string, replyTo: number) => {
   return pass();
 };
 /** One card state: captured for review, and inside Telegram's limits. */
-const seen = (family: string, state: string, card: { text: string; rows: ScriptButton[][] }) => {
+const seen = <Card extends { text: string; rows: ScriptButton[][] }>(family: string, state: string, card: Card) => {
   capture(family, state, card.text, card.rows);
   withinTelegram(card.text, card.rows);
   return card;

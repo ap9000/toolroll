@@ -604,7 +604,6 @@ function withArtifactFile<T extends { ok: boolean }>(
         segment !== "." &&
         segment !== ".." &&
         !segment.includes("\\") &&
-        // eslint-disable-next-line no-control-regex
         !/[\u0000-\u001f\u007f:]/.test(segment),
     );
   if (!wellFormed) return { ok: false, problem: "the key is not a normalized relative path" };

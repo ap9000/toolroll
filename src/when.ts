@@ -72,14 +72,6 @@ export function fullWhen(iso: string, zone = "UTC"): string {
   return `${p.year}-${String(p.month).padStart(2, "0")}-${String(p.day).padStart(2, "0")} ${p.clock}${zone === "UTC" ? " UTC" : ""}`;
 }
 
-/** The exact second in `zone` ("2026-09-30 16:39:12", with " UTC" when it is UTC): an audit record's stamp. */
-export function exactWhen(iso: string, zone = "UTC"): string {
-  const at = new Date(iso);
-  if (Number.isNaN(at.getTime())) return iso;
-  const seconds = String(at.getUTCSeconds()).padStart(2, "0");
-  const minute = fullWhen(iso, zone);
-  return zone === "UTC" ? minute.replace(/ UTC$/, `:${seconds} UTC`) : `${minute}:${seconds}`;
-}
 
 /** "2026-09-30 16:39 UTC" — the desk's words for a stamp. */
 export const utcMinute = (iso: string) => `${iso.slice(0, 16).replace("T", " ")} UTC`;

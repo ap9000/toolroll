@@ -19,7 +19,8 @@ describe("html", () => {
 
   test("numbers render; null, undefined and booleans render nothing", () => {
     expect(out(html`${1}${2n}${null}${undefined}${false}${true}${0}`)).toBe("120");
-    expect(out(html`<p>${false && html`<b>hidden</b>`}</p>`)).toBe("<p></p>");
+    const shown = false as boolean;
+    expect(out(html`<p>${shown && html`<b>hidden</b>`}</p>`)).toBe("<p></p>");
   });
 
   test("a look-alike object is not markup", () => {

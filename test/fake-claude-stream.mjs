@@ -49,7 +49,7 @@ let resultCount = 0;
 const say = event => process.stdout.write(`${JSON.stringify(event)}\n`);
 let doneFile = null;
 const acted = new Set();
-let queue = [];
+const queue = [];
 let running = null;
 let ended = false;
 let lastCode = 0;

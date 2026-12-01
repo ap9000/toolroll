@@ -73,7 +73,8 @@ function build(id: string, attempt: Attempt = {}): number {
   }
   const outcome = attempt.outcome ?? "built";
   if (outcome === "failed" || outcome === "interrupted") recordExecClass(store, run, attempt.reason ?? "agent");
-  store.finishRun(run, { outcome, reason: outcome === "failed" ? "retryable-infra" : attempt.reason ?? null, committed: outcome === "built", now: when });
+  const reason = outcome === "failed" ? "retryable-infra" : attempt.reason;
+  store.finishRun(run, { outcome, ...(reason === undefined ? {} : { reason }), committed: outcome === "built", now: when });
   return run;
 }
 const accept = (root: string, run: number, when = at(1), detail = "proof person", actor = "operator:alex") =>

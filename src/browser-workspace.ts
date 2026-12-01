@@ -4,7 +4,6 @@
 import { DISPLAY_STATES as DISPLAY_ORDER, type DisplayState, type StateCounts } from './agent-state-words.js';
 import type { TeamSnapshot } from './team-contract.js';
 import type { RunActivity } from './activity-line.js';
-import type { BrandIconId } from './brand-icons.js';
 import type { AssignmentSnapshot } from './assignment.js';
 import { browserCrewFromIndex } from './browser-crew.js';
 export { browserCrewFromIndex, browserWorkActionHref } from './browser-crew.js';
@@ -44,7 +43,7 @@ export const SUMMARY_BUDGET = 24_000;
 const SUMMARY_ENVELOPE_BYTES = 512;
 const utf8 = new TextEncoder();
 /** A snapshot's size on the wire: UTF-8 bytes of the JSON string the frame carries, plus its envelope. */
-export function summaryFrameBytes(value: unknown): number {
+function summaryFrameBytes(value: unknown): number {
   return utf8.encode(JSON.stringify({ at: JSON.stringify(value) })).length + SUMMARY_ENVELOPE_BYTES;
 }
 const clip = (text: string, max: number) => text.length <= max ? text : `${text.slice(0, max - 1)}…`;
@@ -55,7 +54,7 @@ const clip = (text: string, max: number) => text.length <= max ? text : `${text.
  */
 export function boundProjectSummary(rows: readonly BrowserProjectState[], budget = SUMMARY_BUDGET): BrowserProjectState[] {
   const size = summaryFrameBytes;
-  let out = rows.map(one => ({ ...one, name: clip(one.name, 80), tasks: one.tasks.map(task => ({ ...task, title: clip(task.title, 120), line: clip(task.line, 120) })) }));
+  const out = rows.map(one => ({ ...one, name: clip(one.name, 80), tasks: one.tasks.map(task => ({ ...task, title: clip(task.title, 120), line: clip(task.line, 120) })) }));
   while (size(out) > budget) {
     const fullest = out.reduce((best, one, index) => one.tasks.length > (out[best]?.tasks.length ?? -1) ? index : best, -1);
     if (fullest === -1 || out[fullest]!.tasks.length === 0) break;
@@ -226,7 +225,7 @@ export type BrowserConversation = {
 };
 /** A page rebuilt as React components (shadcn/ui). The server still renders
  * its HTML as the no-JavaScript fallback; forms post to the same routes. */
-export type BrowserLink = { label: string; href: string };
+type BrowserLink = { label: string; href: string };
 export type BrowserTasksView = {
   kind: 'tasks';
   /** List (rows under group headings) or Board (the same index as columns). */
@@ -283,7 +282,7 @@ export type BrowserTaskRow = {
   need?: BrowserHomeRow;
 };
 /** One limit: a plan's usage window ("Claude · 5-hour, 48%") or a monthly budget ("shop · Budget, $4.20 of $10"). */
-export type BrowserTaskGroup = WorkIndexGroup;
+type BrowserTaskGroup = WorkIndexGroup;
 export type BrowserLimitTile = {
   key: string; name: string; window: string; value: string; unit: string; percent: number;
   detail: string; tone: 'neutral' | 'warning' | 'danger'; marks: number[]; title: string | null; href: string | null;
@@ -1219,7 +1218,7 @@ export type BrowserCheckItem = {
 /** The result's one decision: what Accept is called, why it isn't plain
  * Accept and finish, and what pressing it does. `base`: the same words before
  * the person's own checks, which the page adds as they answer them. */
-export type BrowserResultDecision = { label: AcceptLabel; ready: boolean; why: string | null; effect: string; sentence: string;
+type BrowserResultDecision = { label: AcceptLabel; ready: boolean; why: string | null; effect: string; sentence: string;
   base?: { label: AcceptLabel; ready: boolean; why: string | null } };
 /** A Needs you action: a link, (Check again, Build again) one
  * button, or (on the result itself) Accept, which records the person's acceptance; `note` asks why
@@ -1288,8 +1287,8 @@ export type BrowserResultView = {
       question?: string | null }[];
   } | null;
 };
-export type BrowserFailure = { line: string; evidence: string | null; suggestion: string; link: { label: string; href: string } | null };
-export type BrowserRunChecks = { action: string; level: "quick" | "full"; returnTo: string };
+type BrowserFailure = { line: string; evidence: string | null; suggestion: string; link: { label: string; href: string } | null };
+type BrowserRunChecks = { action: string; level: "quick" | "full"; returnTo: string };
 /** One zone on a flow's canvas: its step, where it leads, and where it sits. */
 export type BrowserFlowStage = {
   id: string; title: string; kind: "inbox" | "task" | "report" | "approval" | "check" | "pull-request" | "update" | "notify" | "sort" | "draft" | "request" | "email" | "tool" | "wait" | "subagent" | "send" | "choose" | "done";
@@ -1475,7 +1474,7 @@ export type BrowserAgentRow = {
   diff: string | null;
   agent: string;
 };
-export type BrowserAgentQuestion = { id: number; key: string; text: string; action: string };
+type BrowserAgentQuestion = { id: number; key: string; text: string; action: string };
 export type BrowserAgentControls = {
   send: "live" | "mailbox" | null; words: string;
   pause: { action: string; run: number; state: "pausing" | "paused" | null; requests: [string, string, string]; until: string | null } | null;
@@ -1610,7 +1609,6 @@ export type BrowserAgentsSystem = {
 };
 
 export type { SettingsBrowserView } from './browser/views/settings-types.js';
-export type { ExtraBrowserView } from './browser/views/extra-types.js';
 export type BrowserView =
   | BrowserTasksView
   | BrowserTaskView
@@ -1832,11 +1830,11 @@ export type BrowserSearchView = {
 };
 
 /** One agent at work now: its task and the machine's own phase, in words. */
-export type BrowserHomeAgent = { runId: number; taskId: string; title: string; href: string; agent: string; phase: string; project: string | null; since: string;
+type BrowserHomeAgent = { runId: number; taskId: string; title: string; href: string; agent: string; phase: string; project: string | null; since: string;
   /** What the agent did last, and when. */
   activity?: RunActivity };
 export type BrowserHomeCount = { key: 'working' | 'waiting' | 'ready' | 'done'; label: string; value: number; href: string };
-export type BrowserCatchUpTab = 'needs-you' | 'ready' | 'running' | 'all';
+type BrowserCatchUpTab = 'needs-you' | 'ready' | 'running' | 'all';
 export type BrowserCatchUpItem = {
   id: string; title: string; href: string; project: string | null; tab: Exclude<BrowserCatchUpTab, 'all'> | 'finished';
   label: string; tone: StatusTone; detail: string; at: string;
@@ -1871,7 +1869,7 @@ export type BrowserSignIn = { provider: string; title: string; command: string; 
 
 /** Safe inside a script[type=application/json] element. JSON escaping alone
  * does not stop the HTML parser from closing that element at </script>. */
-export const BROWSER_CREW_LIMIT = 40;
+const BROWSER_CREW_LIMIT = 40;
 export type BrowserCrewOptions = { evidenceRoot?: string; limit?: number; project?: string | null };
 
 /** A bounded recent family list. The caller supplies its already admitted

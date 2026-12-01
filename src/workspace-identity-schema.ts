@@ -2,7 +2,6 @@
 export const WORKSPACE_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 export const RECOVERY_GENERATION_PATTERN = /^[0-9a-f]{32}$/;
 export type WorkspaceIdentity = { id: string; recoveryGeneration: string; createdAt: string };
-export const V177_STEPS = Object.freeze(["workspace-identity"] as const);
 export const V177_SCHEMA = `
 CREATE TABLE IF NOT EXISTS workspace_identity (
   singleton INTEGER PRIMARY KEY CHECK (singleton = 1),

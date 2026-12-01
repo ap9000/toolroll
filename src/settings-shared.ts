@@ -11,8 +11,6 @@ export const RESULT_SHOT_CHOICES: readonly (readonly [ResultScreenshots, string]
   ["all", "Up to 4"],
 ];
 
-export const groupHref = (slug: string): string =>
-  SETTINGS_GROUPS.find(([, one]) => one === slug)?.[2] ?? "/settings";
 
 const groupLabel = (slug: string): string =>
   SETTINGS_GROUPS.find(([, one]) => one === slug)?.[0] ?? "Settings";

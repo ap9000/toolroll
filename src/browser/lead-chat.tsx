@@ -39,7 +39,7 @@ const EMPTY_SUGGESTIONS: Record<string, string[]> = {
 };
 
 /** Settings → Advanced off: the pills leave out the flow starter (flows are an advanced feature). */
-export function advancedPills(words: readonly string[], advanced: boolean): readonly string[] {
+function advancedPills(words: readonly string[], advanced: boolean): readonly string[] {
   return advanced ? words : words.filter(one => one !== "Make a flow for ");
 }
 

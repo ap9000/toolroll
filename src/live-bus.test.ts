@@ -5,6 +5,7 @@ import { EventEmitter, once } from "node:events";
 import { createServer, type ServerResponse } from "node:http";
 import { Socket } from "node:net";
 import { mkdtempSync, rmSync } from "node:fs";
+import type { DuplexOptions } from "node:stream";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -181,7 +182,9 @@ describe("rooms on the bus", () => {
       rooms.join("t-1", { name, room: "", connection: new LiveConnection(reply, { limitBytes: limit }), valid: () => true });
     });
     // Keep the slow reader paused, with almost no user-space receive buffer.
-    const slow = new Socket({ readableHighWaterMark: 1 });
+    // net.Socket hands its options to stream.Duplex, which @types/node's SocketConstructorOpts leaves out.
+    const tiny: DuplexOptions = { readableHighWaterMark: 1 };
+    const slow = new Socket(tiny);
     const quick = new Socket();
     let quickText = "";
     quick.on("data", chunk => { quickText = (quickText + chunk.toString()).slice(-65_536); });

@@ -13,8 +13,8 @@ import {
 import { MAX_NOISE_MESSAGE_BYTES } from "./noise.js";
 import { checkClaims, HEARTBEAT_PAYLOAD_BYTES, parseToken, type ParsedToken, type TokenUse } from "./relay-core.js";
 
-export const MAX_RELAY_TOKEN_TTL_SEC = 5 * 60; // 5 minutes
-export const RELAY_ENVELOPE_HEADER_BYTES = 5;
+const MAX_RELAY_TOKEN_TTL_SEC = 5 * 60; // 5 minutes
+const RELAY_ENVELOPE_HEADER_BYTES = 5;
 
 const ED25519_PKCS8_PREFIX = Buffer.from("302e020100300506032b657004220420", "hex");
 
@@ -93,7 +93,7 @@ export function signRelayToken(
 
 // ---- Verification: the relay's own (relay-core.ts), named for this module's callers -------------------------------
 
-export { HEARTBEAT_PAYLOAD_BYTES, RelayReplayCache, REPLAY as RELAY_REPLAY_BUDGETS } from "./relay-core.js";
+export { RelayReplayCache, REPLAY as RELAY_REPLAY_BUDGETS } from "./relay-core.js";
 
 /** Structure only (relay-core.ts parseToken): null for anything a relay answers 401 token_invalid. */
 export const parseRelayToken = parseToken;
@@ -118,7 +118,7 @@ export const RelayOp = {
   HEARTBEAT_ACK: 0x05,
 } as const;
 
-export type RelayOpCode = (typeof RelayOp)[keyof typeof RelayOp];
+type RelayOpCode = (typeof RelayOp)[keyof typeof RelayOp];
 
 /** A daemon heartbeat envelope for `nowMs` (the relay echoes the same 8 bytes in HEARTBEAT_ACK). */
 export function encodeHeartbeat(nowMs: number, op: typeof RelayOp.HEARTBEAT | typeof RelayOp.HEARTBEAT_ACK = RelayOp.HEARTBEAT): Buffer {

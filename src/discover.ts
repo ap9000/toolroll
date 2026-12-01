@@ -62,19 +62,19 @@ export type DiscoverOptions = InspectOptions & {
 };
 
 /** Enough to keep git busy without turning a laptop fan on. */
-export const DEFAULT_CONCURRENCY = 8;
+const DEFAULT_CONCURRENCY = 8;
 
 /** Ref reads land in tens of milliseconds; seconds here means something is wrong. */
-export const REF_TIMEOUT_MS = 5_000;
+const REF_TIMEOUT_MS = 5_000;
 /**
  * Ahead/behind is worth waiting for, since it is the signal itself. Ten
  * seconds because a 59MB repo with 18 branches and no commit-graph measured
  * 7.5s cold — just over a five second bound, which is the worst place for a
  * limit to sit.
  */
-export const TRACK_TIMEOUT_MS = 10_000;
+const TRACK_TIMEOUT_MS = 10_000;
 /** The working tree is unbounded, so the bound has to be ours. */
-export const STATUS_TIMEOUT_MS = 10_000;
+const STATUS_TIMEOUT_MS = 10_000;
 
 const GIT = "git";
 /** Read-only, and refuses to take the index lock it would otherwise want. */
@@ -207,7 +207,7 @@ async function mapWithConcurrency<T, R>(
   limit: number,
   worker: (item: T) => Promise<R>,
 ): Promise<R[]> {
-  const results = new Array<R>(items.length);
+  const results: R[] = [];
   let next = 0;
 
   const consume = async (): Promise<void> => {

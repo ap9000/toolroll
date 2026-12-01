@@ -21,7 +21,7 @@ const hoursBefore = (at: Date, hours: number) => new Date(at.getTime() - hours *
 const SECRET = "sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGH";
 
 let dir: string, repo: string, store: Store;
-const io: TriggerIo = { gh: async () => ({ code: 1, stdout: "", stderr: "unused" }), fetch: (async () => { throw new Error("unused"); }) as unknown as typeof fetch, dir: null };
+const io: TriggerIo = { gh: async () => ({ code: 1, stdout: "", stderr: "unused", timedOut: false, notFound: false }), fetch: (async () => { throw new Error("unused"); }) as unknown as typeof fetch, dir: null };
 
 beforeEach(() => {
   dir = realpathSync(mkdtempSync(join(tmpdir(), "so-plane-review-")));

@@ -3,8 +3,7 @@
  * formatting) extracted from `src/server/chrome.ts`.
  */
 import { START_COMMAND } from "../first-run.js";
-import type { Decision, Run } from "../store.js";
-import { spendLine, type tally } from "../summary.js";
+import type { Decision } from "../store.js";
 
 /** The demo's one-line promise, on every page. */
 export const DEMO_BANNER = `Demo: a scripted chat and sample projects. Nothing calls a model, reaches outside or costs anything. For your own project, run ${START_COMMAND} in its folder.`;
@@ -34,13 +33,3 @@ export function isOverdue(decision: Decision, now: Date): boolean {
   return decision.state === "open" && decision.deadline !== null && decision.deadline <= now.toISOString();
 }
 
-/** The spend line for a 7am reader: whole cents, "runs", the gap still named. */
-export function consoleSpend(summary: ReturnType<typeof tally<Run & { taskId: string }>>): string {
-  if (summary.invoked.length === 0) return "nothing — no provider was invoked";
-  if (summary.measured.some(run => run.authMode === "subscription")) return spendLine(summary);
-  const dollars = `$${summary.spend.toFixed(2)}`;
-  if (summary.measured.length === summary.invoked.length) {
-    return `${dollars} across ${summary.invoked.length} run(s)`;
-  }
-  return `${dollars} measured across ${summary.measured.length} of ${summary.invoked.length} runs — the rest report tokens only`;
-}

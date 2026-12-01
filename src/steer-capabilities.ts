@@ -15,7 +15,7 @@
  */
 import type { Store } from "./store.js";
 
-export type SteerSend = "live" | "mailbox";
+type SteerSend = "live" | "mailbox";
 export type SteerCapability = {
   /** How a note reaches this attempt; null: it takes none now. */
   send: SteerSend | null;

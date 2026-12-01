@@ -19,7 +19,7 @@ const isAddress = (value: string) => {
 export function providerLabel(issuer: string): string {
   const host = (() => { try { return new URL(issuer).hostname; } catch { return ""; } })();
   return /okta\.com$|oktapreview\.com$/.test(host) ? "Okta" : /microsoftonline\.com$|microsoft\.com$/.test(host) ? "Microsoft"
-    : /accounts\.google\.com$/.test(host) ? "Google" : /auth0\.com$/.test(host) ? "Auth0" : /jumpcloud\.com$/.test(host) ? "JumpCloud" : "your identity provider";
+    : host.endsWith("accounts.google.com") ? "Google" : host.endsWith("auth0.com") ? "Auth0" : host.endsWith("jumpcloud.com") ? "JumpCloud" : "your identity provider";
 }
 
 export function readSsoSettings(dir: string | null | undefined): OidcSettings | null {

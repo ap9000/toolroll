@@ -9,9 +9,9 @@ import { fileURLToPath } from "node:url";
 import { type FirstTaskSuggestion } from "./first-run.js";
 
 /** How long one project's recovery may take before it is stopped (the next pass tries again). */
-export const LEARNING_LOOK_MS = 60_000;
+const LEARNING_LOOK_MS = 60_000;
 /** How long reading one project's first-task suggestions may take. */
-export const FIRST_TASKS_LOOK_MS = 20_000;
+const FIRST_TASKS_LOOK_MS = 20_000;
 
 export type LearningOutcome = "done" | "failed" | "no-answer";
 export type LearningRunner = (input: { databaseFile: string; evidenceRoot: string; repo: string }, deadlineMs: number) => Promise<LearningOutcome>;

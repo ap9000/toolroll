@@ -8,7 +8,7 @@
 import type { ResultDiffFile } from "../contracts/engine-api.js";
 
 /** The most line bytes one part carries (JSON), far under MAX_LOGICAL_UNARY_RESPONSE_BYTES with the envelope. */
-export const DIFF_PART_BYTES = 192 * 1024;
+const DIFF_PART_BYTES = 192 * 1024;
 /** The longest line a part sends whole. */
 export const DIFF_LINE_CHARS = 2_000;
 
@@ -70,7 +70,7 @@ export function phoneDiffPart(read: ResultDiffFile, part: number | null): PhoneD
 }
 
 /** The most a context read answers with on the phone (JSON bytes, envelope aside), well inside the unary limit. */
-export const CONTEXT_PART_BYTES = 512 * 1024;
+const CONTEXT_PART_BYTES = 512 * 1024;
 
 type ContextRead = { lines: Array<{ newLine: number; text: string }> } & Record<string, unknown>;
 

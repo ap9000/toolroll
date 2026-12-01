@@ -29,6 +29,7 @@ function file(store: Store, id: string): number {
     goal: `finish ${id}`,
     outOfScope: null,
     touches: [],
+    budgetMicrousd: null,
     acceptance: [],
     proposedAt: T0.toISOString(),
     digest: `digest-${id}`,
@@ -375,7 +376,7 @@ describe("Never Stuck dispatch diagnosis", () => {
     const ref = file(store, "t-handoff");
     enroll(store);
     const claimed = acquireIfReady(store, ref, "worker", { token: TOKEN, repo: REPO, now: T0 });
-    if (!claimed.ok) throw new Error(claimed.message);
+    if (!claimed.ok) throw new Error(JSON.stringify(claimed));
     const authority = store.routeAuthorityFor(ref, "builder", { provider: "claude", model: null });
     const runId = store.startRun({
       taskRef: ref, leaseId: claimed.claim.leaseId, runner: "worker", branch: "feat/handoff", worktree: "/tmp/wt-handoff", now: T0,
@@ -405,7 +406,7 @@ describe("Never Stuck dispatch diagnosis", () => {
     const failOnce = (ref: number, id: string): number => {
       const now = new Date((at += 60_000));
       const claimed = acquireIfReady(store, ref, "worker", { token: TOKEN, repo: REPO, now });
-      if (!claimed.ok) throw new Error(claimed.message);
+      if (!claimed.ok) throw new Error(JSON.stringify(claimed));
       const authority = store.routeAuthorityFor(ref, "builder", { provider: "claude", model: null });
       const runId = store.startRun({
         taskRef: ref, leaseId: claimed.claim.leaseId, runner: "worker", branch: `feat/${id}`, worktree: `/tmp/wt-${id}`, now,

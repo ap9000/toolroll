@@ -98,7 +98,7 @@ export function computeGaps(store: Store, repo: string, now: Date): Gap[] {
   );
 }
 
-export function adviceFor(kind: string): string {
+function adviceFor(kind: string): string {
   switch (kind) {
     case "env":
       return "supply the value in the runner's environment — shell profile or keychain; values never enter the control plane";

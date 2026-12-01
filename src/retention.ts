@@ -25,7 +25,7 @@ import { RETENTION_NOTE } from "./evidence.js";
 import { finishedTask } from "./finished-task-sql.js";
 import { lifecycleWords, NOTIFICATION_RETENTION_WORDS, sweepNotificationLifecycle, UNDER_LIFECYCLE_KEY, type NotificationLifecycleSweep } from "./notification-retention.js";
 import { bytesWords, treeBytes } from "./storage.js";
-import type { Database, Store } from "./store.js";
+import type { Store } from "./store.js";
 import { RETENTION_DAYS, retentionDaysSchema, retentionKindSchema, type RetentionKind, type RetentionPeriods } from "./contracts/retention.js";
 
 /** A personal lead-queue row the sweep keeps (with its message): one still waiting, running or uncertain, and any of a
@@ -33,34 +33,7 @@ import { RETENTION_DAYS, retentionDaysSchema, retentionKindSchema, type Retentio
 const KEPT_QUEUE_ROW = (message: string): string => `lead_queue lq WHERE lq.message = ${message}
   AND (lq.status IN ('queued', 'running', 'uncertain') OR EXISTS (SELECT 1 FROM lead_session ls WHERE ls.id = lq.session AND ls.ended_at IS NULL))`;
 
-const RETENTION_TABLE = (name: string) => `
-CREATE TABLE IF NOT EXISTS ${name} (
-  kind       TEXT PRIMARY KEY CHECK (kind IN ('evidence', 'checkouts', 'chat', 'notifications')),
-  -- NULL is forever; a row only exists once someone chose.
-  days       INTEGER CHECK (days IS NULL OR (days >= 1 AND days <= 3650)),
-  updated_by TEXT NOT NULL,
-  updated_at TEXT NOT NULL
-);
-`;
-export const RETENTION_SCHEMA = RETENTION_TABLE("retention_setting");
 
-/** A file from before 1-day evidence keeps `days >= 7` in its CHECK: rebuild the table with the wider one, keeping
- * every row, in one transaction. A file already widened is untouched. */
-export function widenRetentionSchema(db: Database): void {
-  const row = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'retention_setting'").get();
-  if (row === undefined || !/days\s*>=\s*7\b/.test(String(row["sql"]))) return;
-  db.exec("BEGIN IMMEDIATE");
-  try {
-    db.exec(RETENTION_TABLE("retention_setting_next"));
-    db.exec("INSERT INTO retention_setting_next (kind, days, updated_by, updated_at) SELECT kind, days, updated_by, updated_at FROM retention_setting");
-    db.exec("DROP TABLE retention_setting");
-    db.exec("ALTER TABLE retention_setting_next RENAME TO retention_setting");
-    db.exec("COMMIT");
-  } catch (error) {
-    db.exec("ROLLBACK");
-    throw error;
-  }
-}
 
 export type { RetentionKind, RetentionPeriods } from "./contracts/retention.js";
 
@@ -73,7 +46,7 @@ export const RETENTION_KINDS: readonly { kind: RetentionKind; label: string; det
 
 /** The periods the page offers for each kind; the command line takes any number of days from 1 to 3650. */
 const LONG_CHOICES: readonly (number | null)[] = [30, 90, 180, 365, 730, null];
-export const PERIOD_CHOICES: Readonly<Record<RetentionKind, readonly (number | null)[]>> = {
+const PERIOD_CHOICES: Readonly<Record<RetentionKind, readonly (number | null)[]>> = {
   evidence: [1, 7, 14, 28, null], checkouts: LONG_CHOICES, chat: LONG_CHOICES, notifications: LONG_CHOICES,
 };
 export const MIN_DAYS = RETENTION_DAYS.min;
@@ -81,7 +54,7 @@ const DAY_MS = 86_400_000;
 /** A sweep is due once a day. */
 export const SWEEP_EVERY_MS = DAY_MS;
 /** At most this many runs, messages, notifications or records go per kind per sweep; the next sweep takes the rest. */
-export const SWEEP_BATCH = 2000;
+const SWEEP_BATCH = 2000;
 const SWEEP_CURSOR = "retention:last-sweep";
 
 /** What each kind keeps until someone chooses: evidence 28 days, everything else forever. */
@@ -295,7 +268,7 @@ export function sweepRetention(store: Store, evidenceRoot: string, now: Date, ac
 }
 
 /** Whether a day has passed since the last sweep. */
-export function retentionDue(store: Store, now: Date): boolean {
+function retentionDue(store: Store, now: Date): boolean {
   return now.getTime() - store.serviceCursor(SWEEP_CURSOR) >= SWEEP_EVERY_MS;
 }
 

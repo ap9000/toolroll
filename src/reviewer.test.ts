@@ -1257,7 +1257,7 @@ describe("the reviewer role in the store", () => {
 
   describe("v40: evidence-review-v1 end to end", () => {
 
-    const CRITERION = { id: "c1", statement: "The payout guard is wired in.", how: null, evidence: ["manual-review"] as const };
+    const CRITERION = { id: "c1", statement: "The payout guard is wired in.", how: null, evidence: ["manual-review" as const] };
     // v47: a routed scope reviews only under a STANDING approval — the
     // rubric fixture files exact agents and approves, as a real task would.
     const seedRubric = (provider: "claude" | "codex" = "claude", model = "sonnet") => {

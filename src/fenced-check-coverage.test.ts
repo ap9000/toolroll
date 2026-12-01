@@ -72,7 +72,7 @@ describe("the harness", () => {
   test("its handshake is one the check accepts, owing every part, with nothing reused from CI", () => {
     const parsed = parseHandshake(JSON.stringify(fullHandshake("a".repeat(64), 60_000)));
     expect(parsed).toMatchObject({ mode: "full", ciSubstitute: false, limitMs: 60_000 });
-    expect(parsed.owed).toEqual(expect.arrayContaining(["unit", "flows", "app", "upgrade"]));
+    expect(parsed!.owed).toEqual(expect.arrayContaining(["unit", "flows", "app", "upgrade"]));
   });
   test("a folder of anything but attempt-named macOS reports is refused", () => {
     expect(() => downloadedReports(import.meta.dirname)).toThrow(/unexpected/);

@@ -165,7 +165,7 @@ test("loosening a subagent's tool rule, or accepting its suggestion to, takes a 
   const kit = kitOf("support-desk")!;
   await setUpKit(store, kit, home, "alex", T0, home);
   const mate = kitInstalled(store, kit, home)!.mate;
-  store.saveSubagentGrant({ subagent: mate.id, tool: "shop", actions: [{ name: "refund", readOnly: false, input: null }], rules: { refund: { use: "ask" } } }, "alex", T0);
+  store.saveSubagentGrant({ subagent: mate.id, tool: "shop", actions: [{ name: "refund", about: "Refund an order", readOnly: false, input: null }], rules: { refund: { use: "ask" } } }, "alex", T0);
   const cookie = await login();
   const csrf = csrfOf(await page(cookie, "/settings/passwordless"));
   const rule = (use: string, extra: Record<string, string> = {}) => post(cookie, `/settings/lead/subagents/${mate.id}/tools`, { csrf, tool: "shop", op: "rules", "use.refund": use, ...extra });

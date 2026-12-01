@@ -190,7 +190,7 @@ test("the console, which runs as the service, says when the toolroll command on 
     const words = consoleDriftWords(service, command);
     expect(words).toBe("Your Toolroll service runs 0.9.116, but `toolroll` is 0.9.127. Run `toolroll update --yes` to bring them together.");
     expect(consoleDriftWords({ version: "0.9.127", dist: f.oldDist }, command)).toBeNull();
-    const page = renderToStaticMarkup(createElement(FormToken.Provider, { value: "x" }, createElement(UpdatesPageView, { view: { current: "0.9.116", latest: { version: "0.9.116" }, method: "managed", journal: null, running: false, whatsNew: null, rollbackTo: null, drift: { installed: "0.9.116", running: "0.9.127", message: words ?? undefined }, active: false, canRollback: false }, said: null, problem: null })));
+    const page = renderToStaticMarkup(createElement(FormToken.Provider, { value: "x" }, createElement(UpdatesPageView, { view: { current: "0.9.116", latest: { version: "0.9.116" }, method: "managed", journal: null, running: false, whatsNew: null, rollbackTo: null, drift: { installed: "0.9.116", running: "0.9.127", ...(words === null ? {} : { message: words }) }, active: false, updateCommand: "toolroll update --yes", check: { on: false, byEnv: false, canManage: false }, workers: [] }, said: null, problem: null })));
     expect(page).toContain("data-runtime-drift");
     expect(page).toContain(`<code class="k-mono">toolroll update --yes</code>`);
   } finally { f.close(); }

@@ -1,6 +1,6 @@
 /** Read-only delivery over an existing reviewer session. Names are an exact
  * sealed allowlist, never paths to open or commands to execute. */
-export const REVIEW_READ_LIMITS = { bytes: 64 * 1024, requests: 1024, totalBytes: 64 * 1024 * 1024, recoveryAttempts: 2 } as const;
+const REVIEW_READ_LIMITS = { bytes: 64 * 1024, requests: 1024, totalBytes: 64 * 1024 * 1024, recoveryAttempts: 2 } as const;
 
 export type ReviewTextFile = { name: string; bytes: Buffer; sha256: string };
 export type EvidenceRange = { file: string; sha256: string; offset: number; length: number };

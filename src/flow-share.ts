@@ -27,11 +27,10 @@ import { FLOW_ALIASES, WEBHOOK_SENDERS, FLOW_FILE_FORMAT, legacyFlowNeed, legacy
 import { parseSchedule } from "./flow-schedule.js";
 import type { FlowRow, Store } from "./store.js";
 
-export { FLOW_FILE_FORMAT, FLOW_FILE_VERSION };
-export type { FlowFile, FlowFileParameter, FlowFileScript };
+export type { FlowFile };
 /** The largest flow file Toolroll reads or fetches. */
 export const FLOW_FILE_MAX_BYTES = 256 * 1024;
-export const FLOW_FILE_SUFFIX = ".toolroll-flow.json";
+const FLOW_FILE_SUFFIX = ".toolroll-flow.json";
 
 const PARAM = /\{\{\s*param\.([a-z0-9][a-z0-9-]{0,39})\s*\}\}/g;
 const REMOVED = "[removed]";
@@ -353,7 +352,7 @@ export function parseFlowFile(text: string): FlowFile {
 }
 
 /** --param k=v lines (or a form's fields) as values; refuses parameters the file doesn't ask for. */
-export function parameterValues(file: FlowFile, given: Record<string, string>): Record<string, string> {
+function parameterValues(file: FlowFile, given: Record<string, string>): Record<string, string> {
   const values: Record<string, string> = {};
   for (const [id, value] of Object.entries(given)) {
     if (!file.parameters.some(one => one.id === id)) refuse(`This flow doesn't ask for ${id}. It asks for: ${file.parameters.map(one => one.id).join(", ") || "nothing"}.`);
@@ -409,7 +408,7 @@ export function planFlowImport(store: Store, repo: string, file: FlowFile, given
     if (current.digest !== scriptDigest(draft)) refuse(`This project already has a different script called ${script.name}. Rename it in the file (and in the zones that run it), then import.`);
     kept.push(script.name);
   }
-  const named = new Set([...file.scripts.map(one => one.name)]);
+  const named = new Set(file.scripts.map(one => one.name));
   for (const stage of definition.stages) if (stage.kind === "check" && stage.script !== null && !named.has(stage.script) && store.flowScript(repo, stage.script) === null) refuse(`${stage.title} runs a script called ${stage.script}, which isn't in the file or this project.`);
   const draft: FlowRow = { id: 0, repo, name: file.name, definitionJson: JSON.stringify(definition), revision: 1, state: "active", createdBy: actor, createdAt: "", updatedBy: actor, updatedAt: "", owner: actor };
   const triggers = (fill(file.triggers, values) as Record<string, unknown>[]).map(one => Object.fromEntries(Object.entries(one).filter(([, value]) => value !== null)));

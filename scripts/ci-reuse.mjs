@@ -79,7 +79,7 @@ export function versionOnly(path, before, after) {
   const rest = bytes => {
     const text = utf8.decode(bytes);
     const json = JSON.parse(text);
-    const tokens = value => JSON.stringify(value.match(/"(?:\\.|[^"\\])*"|[^\s"{}\[\]:,]+|[{}\[\]:,]/g));
+    const tokens = value => JSON.stringify(value.match(/"(?:\\.|[^"\\])*"|[^\s"{}[\]:,]+|[{}[\]:,]/g));
     if (tokens(text) !== tokens(JSON.stringify(json))) throw new Error("ambiguous JSON");
     if (json === null || typeof json !== "object" || Array.isArray(json)) throw new Error("not an object");
     if (typeof json.version !== "string") throw new Error("not a version string");
@@ -156,6 +156,11 @@ export function diffTreesEligibility(baseEntries, headEntries, readBlobs) {
 /**
  * Hash-verified diff eligibility between `base` and `head` in `root`, read exclusively through `deploy-git.mjs`
  * (isolated view, no repo/system/global config, no filters, no replace objects, SHA-verified commits/trees/blobs).
+ * @param {string} root
+ * @param {string} base
+ * @param {string} head
+ * @param {Record<string, string | undefined>} [env]
+ * @returns {{ ok: true, kind: string, changed: { path: string, kind: string }[] } | { ok: false, why: string }}
  */
 export function verifiedDiffEligible(root, base, head, env = { PATH: process.env.PATH ?? "/usr/bin:/bin" }) {
   if (!SHA.test(base ?? "") || !SHA.test(head ?? "")) return { ok: false, why: "base and head must be full commit ids" };
@@ -281,6 +286,7 @@ export async function proveBaseChecks({ repo, base, required }, api = fetchApi) 
 
 /**
  * End-to-end reuse decision: checks event + target branch, hash-verified Git diff, and per-check GitHub API proof.
+ * @param {{ event: string, baseRef: string, base: string, head: string, repo: string, root: string, required: Record<string, string>, env?: Record<string, string | undefined> }} pr
  */
 export async function evaluateReuse({ event, baseRef, base, head, repo, root, required, env }, api = fetchApi) {
   if (event !== "pull_request") return { ok: false, why: `event ${String(event)} cannot reuse CI` };

@@ -29,7 +29,7 @@ export type ApprovalSnapshot = {
   kind: ApprovalKind; facts: ApprovalFacts;
 };
 
-export type ApprovalOutcome = "approved" | "vote" | "approved-not-rebuilt" | "refused";
+type ApprovalOutcome = "approved" | "vote" | "approved-not-rebuilt" | "refused";
 export type InPlaceAnswer = { kind: "answer"; outcome: ApprovalOutcome; words: string } | { kind: "elsewhere" } | { kind: "lost" };
 
 /** A form control in server HTML: Home renders none (B2.1), so a plan carrying one is not shown there. */

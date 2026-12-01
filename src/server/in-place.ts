@@ -21,7 +21,7 @@ export const IN_PLACE_ROUTES: ReadonlySet<string> = new Set(["home", "task.page"
 
 /** What may be read ahead with `x-toolroll-read: prefetch`: Work, Projects, Agents (the list, never an opened agent),
  * Search, a task page (Work's panel reads its selected task so). Everything else answers 204. */
-export const PREFETCH_ROUTES: ReadonlySet<string> = new Set(["home", "projects.page", "agents", "search", "task.page"]);
+const PREFETCH_ROUTES: ReadonlySet<string> = new Set(["home", "projects.page", "agents", "search", "task.page"]);
 
 /** The Agents view's Live grid shares the `agents` row (`/agents?view=live`); it only watches, and is never in place. */
 const liveGrid = (id: string, url: URL): boolean => id === "agents" && url.searchParams.get("view") === "live";

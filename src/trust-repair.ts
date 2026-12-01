@@ -25,7 +25,7 @@ import { fileURLToPath } from "node:url";
 import { hasUnsafeText, shownText } from "./shown-text.js";
 import { aclVerdictOf } from "./trusted-path.js";
 
-export type TrustFaultKind = "owner" | "group-write" | "world-write" | "acl";
+type TrustFaultKind = "owner" | "group-write" | "world-write" | "acl";
 export type TrustFault = { path: string; kind: TrustFaultKind; owner?: number };
 export type TrustRepair = { faults: TrustFault[]; commands: string[]; notes: string[] };
 
@@ -47,7 +47,7 @@ const quote = (path: string): string => `'${path.replace(/'/g, `'\\''`)}'`;
 const inside = (path: string, root: string): boolean => path === root || path.startsWith(root.endsWith(sep) ? root : `${root}${sep}`);
 
 /** Whether `path` carries an extended ACL: macOS's `ls -lde` entries, Linux's `ls -ld` "+" after the mode. */
-export function platformAclMark(platform: NodeJS.Platform = process.platform): (path: string) => "acl" | "none" | "unknown" {
+function platformAclMark(platform: NodeJS.Platform = process.platform): (path: string) => "acl" | "none" | "unknown" {
   return path => {
     if (/[\u0000-\u001f\u007f]/.test(path)) return "unknown";
     const ran = spawnSync("/bin/ls", platform === "darwin" ? ["-lde", "--", path] : ["-ld", "--", path], { encoding: "utf8", timeout: 2_000, env: { LC_ALL: "C", PATH: "/usr/bin:/bin" }, stdio: ["ignore", "pipe", "ignore"] });

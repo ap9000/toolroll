@@ -45,7 +45,7 @@ export type InstallModeRead = {
 
 /** Why solo was declared: a new install's first account, the owner's "It's just me", or an upgrade of a laptop install
  * whose whole history is one person (declareSoloOnUpgrade). */
-export type DeclaredWhy = "new-install" | "just-me" | "upgrade";
+type DeclaredWhy = "new-install" | "just-me" | "upgrade";
 const WHYS: ReadonlySet<unknown> = new Set(["new-install", "just-me", "upgrade"]);
 /** The ledger entry a solo declaration is: one action, `source` access, naming no project, task or run. */
 export const INSTALL_MODE_ACTION = "install mode";

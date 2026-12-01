@@ -364,7 +364,7 @@ describe("every transport sends the safe version", () => {
       const text = straddling(PLATFORM_LIMITS.teams);
       expect(cleanEach(splitChatText(text, PLATFORM_LIMITS.teams))).toBe(true);
       const binding = state.bindingFor(credentials.installation, ALEX)!;
-      state.enqueue({ id: "long-part", installation: credentials.installation, binding: binding.id, kind: "notice", channel: DM, member: ALEX, ts: "x", thread: "x", payload: "{}", created: now.toISOString() });
+      state.enqueue({ id: "long-part", installation: credentials.installation, binding: binding.id, kind: "notice", channel: DM, member: ALEX, ts: "x", thread: "x", payload: {}, created: now.toISOString() });
       state.plan("long-part", [{ text, link: { label: "Open", path: "/flows/1?card=2" } }], now);
       for (let i = 0; i < 20 && (await deliverTeamsPart(options)); i++);
       expect(sent()).toHaveLength(1);

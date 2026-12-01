@@ -34,7 +34,7 @@ export type AttestationRange = {
 
 /** Tier-1 providers deliberately have NO entry: no probe, no new refusal —
  * their spawn road stays byte-identical (spec A2). */
-export const ATTESTATIONS: Partial<Record<ProviderId, AttestationRange>> = {
+const ATTESTATIONS: Partial<Record<ProviderId, AttestationRange>> = {
   gemini: { floor: "0.57.0", ceiling: "0.58.0", fixturesAt: "0.57.0" },
 };
 

@@ -37,7 +37,7 @@ export function sweepServiceRunning(store: Store, now: Date): boolean {
   return store.handle.prepare("SELECT 1 FROM watch_lease WHERE owner GLOB 'toolroll-service:*' AND expires_at > ? LIMIT 1").get(now.toISOString()) !== undefined;
 }
 
-export type SweepState = "off" | "sweeping" | "no-service" | "recent" | "retry" | "busy" | "forced" | "due";
+type SweepState = "off" | "sweeping" | "no-service" | "recent" | "retry" | "busy" | "forced" | "due";
 export type SweepSchedule = {
   state: SweepState;
   /** The latest automatic sweep's recorded time, or null when there has been none. */

@@ -16,7 +16,7 @@ import { join, resolve } from "node:path";
 /** The reserved folder's name, beside the database. Toolroll's own; nothing else belongs there. */
 export const SECRETS_DIR = ".toolroll-secrets";
 /** The saved login's file name, inside the folder (and, from older versions, directly beside the database). */
-export const LOGIN_FILE_NAME = "up-login.txt";
+const LOGIN_FILE_NAME = "up-login.txt";
 /** The largest saved login read. */
 const LOGIN_LIMIT = 8192;
 

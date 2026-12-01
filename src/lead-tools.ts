@@ -146,7 +146,6 @@ export type LeadToolContext = {
 
 export type LeadToolResult = { ok: true; body: unknown } | { ok: false; message: string };
 
-export { reportSummaryFor } from "./report-summary.js";
 import { reportSummaryFor } from "./report-summary.js";
 import { labelOf, nameOf, summaryOf, zonesOf } from "./subagent-admin.js";
 import { SUBAGENT_TEMPLATES, withSection } from "./subagents.js";
@@ -265,7 +264,7 @@ export function honestText(value: unknown, maxChars: number): value is string {
   return honest(value, maxChars);
 }
 
-export function readOptionalText(value: unknown, maxChars: number): string | null | undefined {
+function readOptionalText(value: unknown, maxChars: number): string | null | undefined {
   if (value === undefined || value === null) return null;
   return honest(value, maxChars) ? value : undefined;
 }
@@ -317,7 +316,7 @@ function draftSharedAction(
   const id = ctx.draft("action", { ...action });
   if (id === null) return tooMany();
   const awaiting = opts.awaiting ?? (sharedActionNeedsReview(action) ? "human review in the secure confirmation screen" : "human confirmation");
-  return { ok: true, body: { proposal: id, label: action.title, awaiting, executed: false, ...(opts.extra ?? {}) } };
+  return { ok: true, body: { proposal: id, label: action.title, awaiting, executed: false, ...opts.extra } };
 }
 function findDirectChat(ctx: LeadToolContext, chatId: string, cols = "id, title, repo, branch, provider, model_id, effort, usage_json, archived_at, created_at, updated_at, is_legacy, diff_cache_json") {
   const row = ctx.store.handle.prepare(`SELECT ${cols} FROM direct_chat_thread WHERE id = ? AND owner = ?`).get(chatId, ctx.who.name) as Record<string, unknown> | undefined;
@@ -496,7 +495,7 @@ const ROLE_OF_WORD: Record<string, Phase> = { planner: "plan", plan: "plan", bui
  * pick. Nothing here is a term chat may bind on its own; every change goes
  * through a confirmed card into the one authenticated edit transaction.
  */
-export function agentsOver(store: Store, taskId: string, now: Date): Record<string, unknown> | null {
+function agentsOver(store: Store, taskId: string, now: Date): Record<string, unknown> | null {
   const ref = store.lookupRef(taskId);
   if (ref === null) return null;
   const routed = routeOfTask(store, taskId, ref, now);
@@ -589,9 +588,9 @@ const LEAD_TOOL_KEYWORDS: Partial<Record<LeadToolName, readonly string[]>> = {
 };
 
 /** At most this many find_tools searches per reply, results per search, and bytes of found tool schemas per reply. */
-export const FIND_TOOLS_PER_TURN = 3;
-export const FIND_TOOLS_MAX_RESULTS = 6;
-export const FIND_TOOLS_SCHEMA_BYTES = 48_000;
+const FIND_TOOLS_PER_TURN = 3;
+const FIND_TOOLS_MAX_RESULTS = 6;
+const FIND_TOOLS_SCHEMA_BYTES = 48_000;
 const FIND_TOOLS_NONE = "Nothing matched. The other tools cover flows, subagents, sweeps, agents and models, project tools and integrations, controls and settings pages, holds and the queue, task actions (retry, stop, merge), result images and evidence, people, promises, Direct Chats, and Toolroll's UI appearance/theme/colors/chat bubbles — search again with one of those words.";
 
 const MAKE_WORDS = new Set(["make", "add", "create", "set", "draft", "new", "start", "change", "edit", "build", "run", "hold", "cancel", "release", "move", "switch", "turn"]);
@@ -797,18 +796,18 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
   },
   get_actions: {
     description: "List shared actions and required inputs. All channels use the same approvals.",
-    handle: () => ({ok:true,body:{actions:Object.entries(CHAT_ACTIONS).filter(([operation])=>!operation.startsWith('flow_')&&!operation.startsWith('subagent_')&&operation!=='task_start').map(([operation,value])=>({operation,label:value.label,secureReview:value.protected,inputs:CHAT_ACTION_FIELDS[operation as keyof typeof CHAT_ACTIONS].filter(field=>field!=='nonce'&&field!=='files')})),notice:'Passwords and credentials never belong in a tool call or conversation. Secure review links complete protected actions.'}}),
+    handle: () => ({ok:true,body:{actions:Object.entries(CHAT_ACTIONS).filter(([operation])=>!operation.startsWith("flow_")&&!operation.startsWith("subagent_")&&operation!=='task_start').map(([operation,value])=>({operation,label:value.label,secureReview:value.protected,inputs:CHAT_ACTION_FIELDS[operation as keyof typeof CHAT_ACTIONS].filter(field=>field!=='nonce'&&field!=='files')})),notice:'Passwords and credentials never belong in a tool call or conversation. Secure review links complete protected actions.'}}),
   },
   propose_action: {
     description: "Read get_actions and relevant skills/evidence first. Save an exact-state proposal only; protected or long terms require full secure review.",
     handle:(ctx,args)=>{
       const operation=args['operation'];if(!isChatAction(operation))return {ok:false,message:'Choose an action from get_actions.'};
-      if(operation.startsWith('flow_'))return {ok:false,message:'Use propose_flow for flows.'};
-      if(operation.startsWith('subagent_'))return {ok:false,message:'Use propose_subagent for subagents.'};
+      if(operation.startsWith("flow_"))return {ok:false,message:'Use propose_flow for flows.'};
+      if(operation.startsWith("subagent_"))return {ok:false,message:'Use propose_subagent for subagents.'};
       // A Start card is drafted only by propose_start, whose preview comes from the turn loop, never from arguments.
       if(operation==='task_start')return {ok:false,message:'Use propose_start for a small change to start now.'};
       const input:Record<string,unknown>={...args};delete input['operation'];
-      if(operation.startsWith('skill_')||operation.startsWith('knowledge_')||operation.startsWith('tool_')||operation==='mode_revoke'||operation==='memory_decide'){
+      if(operation.startsWith("skill_")||operation.startsWith("knowledge_")||operation.startsWith("tool_")||operation==='mode_revoke'||operation==='memory_decide'){
         const repo=repoPathOf(ctx.who,args['repo']);if(repo===null)return {ok:false,message:'Choose a project from list_repos.'};input['repo']=repo;
       }
       if(operation==='skill_test')input['nonce']=randomUUID();

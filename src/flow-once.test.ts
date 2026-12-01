@@ -201,7 +201,7 @@ describe("three processes advancing one project's flows at once", () => {
     expect(again.flatMap(one => one.filed)).toEqual([]);
     expect(again.reduce((sum, one) => sum + one.scripts, 0)).toBe(0);
     expect(researchTasks()).toBe(2);
-    const created: string[][] = [];
+    const created: (readonly string[])[] = [];
     const publisher: PublishExec = async (bin, args) => {
       if (bin === "gh" && args[0] === "pr" && args[1] === "list") return { ...OK, stdout: "[]" };
       if (bin === "gh" && args[0] === "pr" && args[1] === "create") { created.push(args); return { ...OK, stdout: "https://github.com/alex/site/pull/7\n" }; }

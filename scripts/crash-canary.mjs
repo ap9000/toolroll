@@ -191,7 +191,7 @@ async function one(stage, round) {
       assert.notEqual(rows("SELECT resumed_at FROM run_stop")[0]?.resumed_at, null);
     }
     writeFileSync(join(control,"recovery-result.json"), JSON.stringify(await start([...workerArgs, "--for", autoApprove ? "15000" : "2500"], opts).done));
-    let after = await cli(["task", "show", "work"]);
+    const after = await cli(["task", "show", "work"]);
     const runsBeforeDuplicate = rows("SELECT id FROM run ORDER BY id");
     const duplicate = await cli(["tick", "--runner", "worker", "--token", registered.token, "--repo", repo, "--pool", pool], [3]);
     assert.equal(duplicate.reason, stage === "planning" && !autoApprove ? "nothing-dispatched" : "empty");

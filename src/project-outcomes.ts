@@ -6,9 +6,9 @@ import type { WorkSummaryAccess } from './work-summary.js';
 import { workOutcomeRows } from './work-index.js';
 import { COMPLETION_BY_PERSON, LANDED_ACTOR } from './result-completion.js';
 
-export const ACTIVITY_DAYS = 60;
-export const ACTIVITY_LIMIT = 500;
-export type CompletionActor = 'human' | 'lead' | 'landed' | 'machine-or-unknown';
+const ACTIVITY_DAYS = 60;
+const ACTIVITY_LIMIT = 500;
+type CompletionActor = 'human' | 'lead' | 'landed' | 'machine-or-unknown';
 export type ActivityFamily = {
   root: string; task: string; title: string; run: number | null; href: string;
   state: 'ready' | 'completed' | 'history-unavailable';
@@ -83,8 +83,8 @@ export function projectOutcomes(store: Store, project: string, now: Date, access
 /** The lead's page of one report: every aggregate unchanged, family rows in pages bounded by count AND by their
  * serialized size, so the reply always fits the tool-result cap (lead.ts, converse.ts LEAD_TOOL_RESULT_CAP_BYTES) and
  * the lead reads further with nextOffset. Long ids and titles are shortened; an over-long link is left out. */
-export const ACTIVITY_LEAD_PAGE = 10;
-export const ACTIVITY_LEAD_PAGE_BYTES = 12_000;
+const ACTIVITY_LEAD_PAGE = 10;
+const ACTIVITY_LEAD_PAGE_BYTES = 12_000;
 const shorten = (value: string, max: number) => [...value].length > max ? `${[...value].slice(0, max - 1).join('')}…` : value;
 const embeddedBytes = (value: unknown) => Buffer.byteLength(JSON.stringify(JSON.stringify(value)), 'utf8');
 export function projectOutcomesPage(report: ProjectOutcomes, offset = 0) {

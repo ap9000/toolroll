@@ -8,7 +8,6 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, describe, expect, test } from "vitest";
-// @ts-expect-error plain ESM script without declarations
 import { AGENT_CLIS, childEnv, ENV_ALLOWED, preflightOf, requiredOf, whereIn } from "../scripts/tui-e2e.mjs";
 
 type Env = Record<string, string>;

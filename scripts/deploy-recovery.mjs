@@ -93,7 +93,11 @@ export function exitOnSignals(proc = process, onSignal = code => proc.exit(code)
   }
 }
 
-/** A deployment that ends in failure, by an error, a refusal or a signal, recovers on its way out. */
+/** A deployment that ends in failure, by an error, a refusal or a signal, recovers on its way out.
+ * @param {() => unknown} recover
+ * @param {Pick<NodeJS.Process, "once" | "exit"> | import("node:events").EventEmitter & { exit: (code: number) => void }} [proc]
+ * @param {{ onSignal?: (signal: string) => void, release?: () => void }} [options]
+ */
 export function recoverOnExit(recover, proc = process, { onSignal, release = () => {} } = {}) {
   proc.on("exit", code => { try { if (code !== 0) recover(); } finally { release(); } });
   exitOnSignals(proc, onSignal);

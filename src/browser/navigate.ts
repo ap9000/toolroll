@@ -153,7 +153,7 @@ function stayed(): void {
 
 const PRESSED = "data-so-pressed";
 const LOADING = "data-so-loading";
-export const LINE_AFTER_MS = 150;
+const LINE_AFTER_MS = 150;
 let lineTimer: ReturnType<typeof setTimeout> | null = null;
 
 function press(anchor: Element | null): void {
@@ -205,7 +205,7 @@ function partAt(main: Element, path: string): Element | null {
   for (const step of path.split(".")) { at = at?.children[Number(step)] ?? null; if (at === null) return null; }
   return at;
 }
-export function scrollNow(): Scroll {
+function scrollNow(): Scroll {
   const main = document.getElementById("workspace-main");
   const parts: [string, number, number][] = [];
   if (main !== null) {

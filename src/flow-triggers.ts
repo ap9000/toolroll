@@ -69,10 +69,10 @@ export const FLOW_TRIGGER_WORDS: Record<FlowTriggerKind, string> = {
 };
 
 /** How often the worker checks GitHub and Linear, and how it backs off when they don't answer. */
-export const POLL_EVERY_MS = 2 * 60_000;
+const POLL_EVERY_MS = 2 * 60_000;
 const BACKOFF_MS = [5 * 60_000, 15 * 60_000, 60 * 60_000];
 /** At most this many cards from one check or one delivery; the rest wait for the next. */
-export const CARDS_PER_CHECK = 10;
+const CARDS_PER_CHECK = 10;
 const HOOK_BYTES = 1_000_000;
 /** Authors GitHub says have write access to the repository. */
 const TEAM = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
@@ -249,7 +249,7 @@ function sendersOf(text: string): string[] {
 }
 
 /** Whether an email is one this trigger takes: from a named sender (or domain), with the words in its subject. */
-export function mailMatches(config: Extract<TriggerConfig, { kind: "email" }>, mail: { from: string; subject: string }): boolean {
+function mailMatches(config: Extract<TriggerConfig, { kind: "email" }>, mail: { from: string; subject: string }): boolean {
   const from = mail.from.toLowerCase();
   const senders = config.sender === null ? [] : sendersOf(config.sender);
   if (senders.length > 0 && !senders.some(one => one.includes("@") ? from === one : from.endsWith(`@${one}`) || from.endsWith(`.${one}`))) return false;
@@ -355,7 +355,7 @@ export function rawTakesDeliveries(raw: unknown): boolean {
 
 /** Whether a trigger brings in items from anyone (chat-management.md §0a.3): GitHub issues or pull requests from anyone,
  * or mail from any sender. A widening: it takes a person's password, on every road that adds one. */
-export function admitsAnyone(config: TriggerConfig): boolean {
+function admitsAnyone(config: TriggerConfig): boolean {
   return (config.kind === "github" && config.from === "anyone") || (config.kind === "email" && config.sender === null);
 }
 
@@ -438,7 +438,7 @@ export const HOOK_PATH = "/hooks/flow/";
 
 // ------------------------------------------------------------- setting up
 
-export type TriggerReveal = { path: string; address: string | null; secret: string | null };
+type TriggerReveal = { path: string; address: string | null; secret: string | null };
 export type TriggerMade = { ok: true; id: number; said: string; reveal: TriggerReveal | null } | { ok: false; message: string };
 
 /** Add a trigger to a flow. A webhook trigger's address (and GitHub's signing secret) is returned once and never stored readable. */
@@ -742,7 +742,7 @@ function planeCardOf(store: Store, trigger: number, problem: string): number | n
  * whose card is finished starts a new card, since it came back. A clean day adds nothing and tells nobody.
  * `scheduled` moves the trigger to its next morning; "Run now" leaves its times alone.
  */
-export async function firePlaneReview(store: Store, trigger: FlowTriggerRow, config: Extract<TriggerConfig, { kind: "plane-review" }>, now: Date, scheduled: boolean): Promise<{ added: number; joined: number; said: string }> {
+async function firePlaneReview(store: Store, trigger: FlowTriggerRow, config: Extract<TriggerConfig, { kind: "plane-review" }>, now: Date, scheduled: boolean): Promise<{ added: number; joined: number; said: string }> {
   const schedule = parseSchedule(config.schedule);
   const next = scheduled && schedule !== null && trigger.nextAt !== null ? nextFireAt(schedule, trigger.nextAt, now) : trigger.nextAt;
   const flow = store.getFlow(trigger.flow);
@@ -790,7 +790,7 @@ export async function firePlaneReview(store: Store, trigger: FlowTriggerRow, con
 }
 
 /** Where a person sees everything that waits on them. */
-export const NEEDS_YOU_HREF = "/tasks?view=needs-you";
+const NEEDS_YOU_HREF = "/tasks?view=needs-you";
 
 /** A plane review whose summary mentions long waits on a person links to Needs you. */
 export function planeStatusLink(config: TriggerConfig | null, status: string | null): { label: string; href: string } | null {

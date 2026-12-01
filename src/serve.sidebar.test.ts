@@ -30,7 +30,7 @@ async function login(name: string, token: string): Promise<string> {
 }
 const page = async (path: string, cookie: string): Promise<BrowserWorkspace> =>
   workspaceOf(await (await fetch(url(path), { headers: { cookie } })).text());
-const statesOf = (states: BrowserProjectState[] | undefined) => Object.fromEntries((states ?? []).map(one => [one.path, one]));
+const statesOf = (states: BrowserProjectState[] | undefined) => Object.fromEntries((states ?? []).map(one => [String(one.path), one]));
 
 /** A running task in a project: placed, claimed on a live lease, its run started, its agent busy. */
 function running(id: string, repo: string): number {
@@ -179,7 +179,7 @@ describe("the sidebar's project states", () => {
     const at = await listenLocal(single);
     try {
       store.createTask({ id: "t-yes", title: "needs a yes" }, T0);
-      store.saveScope({ taskId: "t-yes", goal: "do the thing", outOfScope: null, touches: [], acceptance: [], proposedAt: T0.toISOString(), digest: "d".repeat(32),
+      store.saveScope({ taskId: "t-yes", goal: "do the thing", outOfScope: null, touches: [], acceptance: [], budgetMicrousd: null, proposedAt: T0.toISOString(), digest: "d".repeat(32),
         approvedAt: null, approvedBy: null, approvedDigest: null });
       const signedIn = await fetch(`${at}/login`, { method: "POST", body: new URLSearchParams({ name: "alex", token: alexToken }), redirect: "manual" });
       const cookie = (signedIn.headers.get("set-cookie") ?? "").split(";")[0]!;
@@ -249,7 +249,7 @@ describe("the sidebar's project states", () => {
   test("a row that needs a person says what it needs, in the Tasks list's own words", async () => {
     store.createTask({ id: "t-plan", title: "Plan me" }, T0);
     store.placeTask(store.refFor("built-in", "t-plan", "ours").id, repoA);
-    store.saveScope({ taskId: "t-plan", goal: "do it", outOfScope: null, touches: [], acceptance: [], proposedAt: T0.toISOString(), digest: "e".repeat(32),
+    store.saveScope({ taskId: "t-plan", goal: "do it", outOfScope: null, touches: [], acceptance: [], budgetMicrousd: null, proposedAt: T0.toISOString(), digest: "e".repeat(32),
       approvedAt: null, approvedBy: null, approvedDigest: null });
     const alex = await login("alex", alexToken);
     const rail = statesOf((await page("/agents", alex)).projectStates)[repoA]!;
@@ -269,7 +269,7 @@ describe("the sidebar's project states", () => {
           const id = `t-${p}-${t}`;
           store.createTask({ id, title: id }, T0);
           store.placeTask(store.refFor("built-in", id, "ours").id, repo);
-          store.saveScope({ taskId: id, goal: "do it", outOfScope: null, touches: [], acceptance: [], proposedAt: T0.toISOString(), digest: "f".repeat(32),
+          store.saveScope({ taskId: id, goal: "do it", outOfScope: null, touches: [], acceptance: [], budgetMicrousd: null, proposedAt: T0.toISOString(), digest: "f".repeat(32),
             approvedAt: null, approvedBy: null, approvedDigest: null });
         }
       });
@@ -331,7 +331,7 @@ describe("the sidebar's project states", () => {
   test("a changed plan is a new thing to need a person (a new chime key); the newest ask always has a key", async () => {
     const plan = (id: string, digest: string, at: Date, goal = "do it") => {
       if (store.getTask(id) === null) { store.createTask({ id, title: id }, at); store.placeTask(store.refFor("built-in", id, "ours").id, repoA); }
-      store.saveScope({ taskId: id, goal, outOfScope: null, touches: [], acceptance: [], proposedAt: at.toISOString(), digest, approvedAt: null, approvedBy: null, approvedDigest: null });
+      store.saveScope({ taskId: id, goal, outOfScope: null, touches: [], acceptance: [], budgetMicrousd: null, proposedAt: at.toISOString(), digest, approvedAt: null, approvedBy: null, approvedDigest: null });
     };
     const alex = await login("alex", alexToken);
     const asks = async () => statesOf((await page("/agents", alex)).projectStates)[repoA]!.asks;

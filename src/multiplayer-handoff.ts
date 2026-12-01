@@ -39,7 +39,7 @@ const CANDIDATE_ID = /^cand-[a-f0-9]{16}$/;
 const SHA_PATTERN = /^[0-9a-f]{40,64}$/;
 const MAX_SMALL_BODY = 8 * 1024;
 
-export type HandoffCandidateMeta = {
+type HandoffCandidateMeta = {
   id: string;
   taskId: string;
   rootId: string;

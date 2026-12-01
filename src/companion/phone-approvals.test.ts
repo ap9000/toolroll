@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { addApprover, approve, propose } from "../scope.js";
 import { openStore, type Store } from "../store.js";
-import { enrollAndUnlock, simulatedPasskey, assertionPayload, type SimulatedPasskey } from "../../test/webauthn-test-support.js";
+import { enrollAndUnlock, simulatedPasskey, assertionPayload } from "../../test/webauthn-test-support.js";
 import { createCompanionActions, type CompanionActionHandlers } from "./actions.js";
 import type { PairedDevicePrincipal } from "./daemon.js";
 import { activePasskeyLease, deviceApprovalWindowMinutes, phoneApprovalPolicyOf, renewPasskeyLease, setPhoneApprovalPolicy } from "./passkey-gate.js";

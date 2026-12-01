@@ -12,20 +12,14 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { openStore, BUILT_IN, RunAdmissionRefused, initLocalMode, type Store } from "./store.js";
-import { addApprover, approve, approvalProofDetail, APPROVAL_PROOF, propose } from "./scope.js";
+import { openStore, BUILT_IN, type Store } from "./store.js";
+import { addApprover, approve, propose } from "./scope.js";
 import { recordCatalog } from "./model-catalog.js";
 import { INSTALLATION_SCOPE } from "./agentconfig.js";
-import { legOf, recommendRoute, type RouteCandidates } from "./phase-routing.js";
-import { admitTrialRun, consumeTrialPlace, saveResultRecord, type RuleDoor } from "./route-store.js";
+import { legOf } from "./phase-routing.js";
+import { saveResultRecord, type RuleDoor } from "./route-store.js";
 import type { RecordValue } from "./route-results.js";
-import {
-  acceptSuggestion, routeRulesPass, ruleById, selectionEvidenceWords, startTrial, stopTrial, suggestionsFor, trialOffersFor, trialsOf, trialWords,
-} from "./route-rules.js";
-import { withActor } from "./actor.js";
-import { withRemote, type RemoteRun } from "./remote-run.js";
-import { asLocalOwner, type LocalOwnerAct, type LocalPrincipal } from "./local-owner.js";
-import { runModelsCommand } from "./models-cli.js";
+import { startTrial, trialOffersFor } from "./route-rules.js";
 
 const T0 = new Date("2026-11-01T12:00:00.000Z");
 const DAY = 24 * 60 * 60_000;

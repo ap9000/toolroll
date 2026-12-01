@@ -78,7 +78,7 @@ export function assignmentPresentationOf(assignment: AssignmentSnapshot, options
       return current.length === 1 && current[0]!.id === Number(saved[2]) ? saved[1] === 'terminal-diff' ? 'diff' : saved[1]! : `artifact:${saved[2]}`;
     }
     if (/^The (?:retained verification log|check log|check output) /.test(detail)) return 'check-log';
-    if (/^The sealed diff /.test(detail)) return 'diff';
+    if (detail.startsWith('The sealed diff ')) return 'diff';
     if (/^The report (?:was |is |cannot |no longer )/.test(detail)) return 'report';
     return null;
   };
@@ -149,10 +149,10 @@ export function assignmentActionHref(assignment: AssignmentSnapshot): string | n
   return assignmentTaskHref(assignment, taskId) + anchor;
 }
 
-export type AssignmentAttemptRow = { taskId: string; label: string; href: string; runId: number | null; detail: string | null };
+type AssignmentAttemptRow = { taskId: string; label: string; href: string; runId: number | null; detail: string | null };
 
 /** Every version of the assignment, oldest first, as the card lists them. */
-export function assignmentAttemptsOf(assignment: AssignmentSnapshot): AssignmentAttemptRow[] {
+function assignmentAttemptsOf(assignment: AssignmentSnapshot): AssignmentAttemptRow[] {
   return assignment.attempts.map((attempt, index) => ({
     taskId: attempt.taskId, label: `${index === 0 ? 'Original' : `Correction ${index}`} · ${attempt.label}`,
     href: assignmentTaskHref(assignment, attempt.taskId), runId: attempt.runId,

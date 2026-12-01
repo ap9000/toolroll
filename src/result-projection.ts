@@ -45,7 +45,7 @@ import type { AcceptanceCriterion, approvalOf } from "./scope.js";
 import type { Artifact, DiffComment, Publication, RepairChainRow, ReviewRetryState, Run, Store, TaskState, TypedNote } from "./store.js";
 import { safePrUrl, taskLinkOf } from "./task-link.js";
 import { publicationFactsOf, statusActionHref } from "./task-projection.js";
-import { approvedCheckOf, approvedCheckStateOf, checkBackingOf, CHECK_COMMAND_CHANGED, CHECKED_AT_RELEASE, checksFactOf, CHECK_UNREADABLE, demoChecksOf, pullRequestFactOf, receiptChecksOf, requirementsOf, requirementWordOf, type ChecksFact, type PullRequestFact, type TaskStatus } from "./task-status.js";
+import { approvedCheckOf, approvedCheckStateOf, checkBackingOf, CHECKED_AT_RELEASE, checksFactOf, CHECK_UNREADABLE, demoChecksOf, pullRequestFactOf, receiptChecksOf, requirementsOf, requirementWordOf, type ChecksFact, type PullRequestFact, type TaskStatus } from "./task-status.js";
 import { ACCEPT_NEEDS_REASON as WORKSPACE_ACCEPT_NEEDS_REASON, acceptWordsOf, cantAcceptYetOf, evidenceProblemOf, MISMATCH_HEADLINE, receiptHeadingOf, receiptPublicationWords, reportMismatchesOf, RESULT_DECISION_SENTENCE, resultHeadlineOf, resultStatusOf, REVIEW_TOKENS, type DisplayStatus, type PublicationFacts, type ReviewFacts } from "./workspace-projection.js";
 import { when } from "./server/chrome-helpers.js";
 import { chatResultHref, reviewHref, taskChatHref, taskHref } from "./server/http.js";
@@ -77,7 +77,7 @@ export function editorFileHref(worktree: string, path: string, line?: number | n
 }
 
 export type EvidenceLinkMap = ReadonlyMap<string, number>;
-export const CHECK_LOG_CAPTURE = /^sh -c "(.+)" \(exit \d+(?:, timed out)?\)$/;
+const CHECK_LOG_CAPTURE = /^sh -c "(.+)" \(exit \d+(?:, timed out)?\)$/;
 export function evidenceLinksFor(artifacts: readonly Artifact[]): EvidenceLinkMap {
   const map = new Map<string, number>();
   for (const artifact of artifacts) {
@@ -124,7 +124,7 @@ export type ReviewQueueFacts = {
   publicationState: string | null;
 };
 
-export const PRIORITY_LABELS: Record<ReviewPriority["band"], ReviewPriority["label"]> = { 0: "needs action", 1: "review", 2: "no flags" };
+const PRIORITY_LABELS: Record<ReviewPriority["band"], ReviewPriority["label"]> = { 0: "needs action", 1: "review", 2: "no flags" };
 
 export function reviewPriorityOf(row: ReviewQueueFacts): ReviewPriority {
   if (row.assignment != null && (row.assignment.receipt?.runId ?? null) === row.runId) {
@@ -193,7 +193,7 @@ export function withinSignedTouches(path: string, touches: readonly string[]): b
   });
 }
 
-export function touchGlob(raw: string): RegExp {
+function touchGlob(raw: string): RegExp {
   const touch = raw.replace(/\/+$/, "");
   let pattern = "";
   for (let at = 0; at < touch.length; ) {
@@ -231,9 +231,9 @@ export type ReviewFileRow = {
   cited: boolean;
 };
 
-export const SENSITIVE_PATH =
+const SENSITIVE_PATH =
   /(^|\/)(\.github|migrations?)\/|(^|\/)(package(-lock)?\.json|pnpm-lock\.yaml|yarn\.lock|Dockerfile|\.env(\.[^/]+)?|schema[^/]*\.(sql|prisma)|(?:[^/]*[-_.])?(auth|secrets?|tokens?|credentials?)(?:[-_.][^/]*)?)$/i;
-export const LARGE_CHANGE_LINES = 200;
+const LARGE_CHANGE_LINES = 200;
 
 export function reviewFilePriority(file: ReviewFileRow, proofCitesPaths: boolean): ReviewPriority {
   const reasons: string[] = [];
@@ -398,7 +398,7 @@ export function reasonWords(reason: string): string {
   return isInternalErrorReason(reason) ? "stopped with an internal error" : oneLineOf(runReasonWords(reason.trim().split(/\r?\n/, 1)[0] ?? ""), 140);
 }
 
-export const INCIDENT_WORDS: Record<string, string> = {
+const INCIDENT_WORDS: Record<string, string> = {
   "malformed-decision": "the agent's question was malformed",
   "attempts-exhausted": "failed too many times in a row",
   "commit-failure": "the commit failed",
@@ -486,11 +486,11 @@ export type CompletionReceiptView = {
   checks?: ChecksFact | null;
 };
 
-export type RunReportView =
+type RunReportView =
   | { ok: true; artifactId: number; title: string; summary: string; document: string; followUps: number; truncated: boolean; items: ReportItem[]; shots: ReportShot[] }
   | { ok: false; artifactId: number; problem: string };
 
-export function runReportView(artifacts: Artifact[], root: string): RunReportView | null {
+function runReportView(artifacts: Artifact[], root: string): RunReportView | null {
   const artifact = [...artifacts].reverse().find(one => one.kind === "report");
   if (artifact === undefined) return null;
   let read: ReturnType<typeof readVerifiedArtifact>;
@@ -506,7 +506,7 @@ export function runReportView(artifacts: Artifact[], root: string): RunReportVie
     items: parsed.report.items, shots: reportShotsOf(artifacts, root, artifact.run, parsed.report.images) };
 }
 
-export function sharedResultFactsOf(
+function sharedResultFactsOf(
   run: Run,
   proof: ProofBundleView | null,
   terminal: TerminalDiffView | null,
@@ -683,7 +683,7 @@ export function completionReceiptView(store: Store, run: Run, artifacts: Artifac
   };
 }
 
-export type ReviewDiffLine = {
+type ReviewDiffLine = {
   kind: "context" | "addition" | "deletion" | "meta";
   text: string;
   oldLine: number | null;
@@ -693,7 +693,7 @@ export type ReviewDiffHunk = { header: string; lines: ReviewDiffLine[] };
 export type ReviewDiffFile = { path: string; oldPath: string | null; meta: string[]; hunks: ReviewDiffHunk[] };
 export type ReviewDiff = { files: ReviewDiffFile[]; linesTruncated: boolean };
 
-export const REVIEW_DIFF_LINE_CAP = 4_000;
+const REVIEW_DIFF_LINE_CAP = 4_000;
 
 export function parseReviewDiff(text: string): ReviewDiff {
   const files: ReviewDiffFile[] = [];
@@ -767,7 +767,7 @@ export function parseReviewDiff(text: string): ReviewDiff {
   return { files, linesTruncated };
 }
 
-export const diffFileHref = (runId: number, path: string): string => `/r/${Math.trunc(runId)}?fragment=diff-file&path=${encodeURIComponent(path)}`;
+const diffFileHref = (runId: number, path: string): string => `/r/${Math.trunc(runId)}?fragment=diff-file&path=${encodeURIComponent(path)}`;
 
 export type ResultFollowUps = { repo: string | null; checks: FollowUpCheck[]; testsTask: string | null; quick: boolean; full: boolean };
 
@@ -780,7 +780,7 @@ export function followUpsFor(store: Store, evidenceRoot: string, run: Run, now: 
     quick: repo !== null && liveQuickCommand(store, repo) !== null, full: repo !== null && store.liveVerifyCommand(repo) !== null };
 }
 
-export const FOLLOW_UP_WORDS: Record<FollowUpCheck["state"], string> = { waiting: "waiting for a builder", running: "running", passed: "passed", failed: "failed", "not-run": "didn't run" };
+const FOLLOW_UP_WORDS: Record<FollowUpCheck["state"], string> = { waiting: "waiting for a builder", running: "running", passed: "passed", failed: "failed", "not-run": "didn't run" };
 
 export function receiptStatusOf(view: CompletionReceiptView, review: ReviewFacts | null = view.review): DisplayStatus {
   return evidenceResultStatusOf(
@@ -799,9 +799,9 @@ export function plainConclusionOf(conclusion: string): string {
   return `Checked the prepared version ${prepared[1]!.slice(0, 7)}; no agent ran. ${prepared[2]!.startsWith("The branch") ? "The branch already matched it." : "The changes cover everything since the task started."}${rest === "" ? "" : ` ${rest}`}`;
 }
 
-export const CHECK_EXCERPT_LINES = 12;
+const CHECK_EXCERPT_LINES = 12;
 
-export function personCheckItems(proof: ProofBundleView, patchText: string | null, shots: readonly ResultScreenshot[], runId: number): BrowserCheckItem[] {
+function personCheckItems(proof: ProofBundleView, patchText: string | null, shots: readonly ResultScreenshot[], runId: number): BrowserCheckItem[] {
   const rows = proof.matrix.filter(row => row.state === "manual-review");
   if (rows.length === 0) return proof.reasons.some(reason => manualReviewCriterionOf(reason) !== null)
     ? [{ id: "you-check", statement: "", words: personCheckWords(null), note: null, excerpts: [], shots: [] }] : [];
@@ -852,7 +852,7 @@ export function needActionOf(assignment: AssignmentSnapshot | null, status: Task
   return { label: status.need.action.label, href: assignmentActionHref(assignment) ?? task, confirm };
 }
 
-export function conciseOutcomeOf(conclusion: string): string {
+function conciseOutcomeOf(conclusion: string): string {
   const flat = oneLineOf(conclusion, 2_000);
   const sentence = /^[\s\S]*?[.!?](?=\s|$)/.exec(flat)?.[0] ?? flat;
   const bounded = sentence.length <= 140 ? sentence : `${sentence.slice(0, 140).replace(/\s+\S*$/, "")}…`;
@@ -875,9 +875,9 @@ export function runAgentWords(route: RouteStamp | null | undefined): string | nu
   return `${route.provider}${route.model === null ? "" : ` · ${route.model}`} as the ${role} — ${how}`;
 }
 
-export const EMPTY_AGENT_REPORT: AgentReport = Object.freeze({ decisions: [], assumptions: [], notDone: [], risks: [] }) as AgentReport;
+const EMPTY_AGENT_REPORT: AgentReport = Object.freeze({ decisions: [], assumptions: [], notDone: [], risks: [] }) as AgentReport;
 
-export function quotedNoteOf(note: string): string {
+function quotedNoteOf(note: string): string {
   const flat = note.replace(/\s+/g, " ").trim();
   return flat.length <= 280 ? flat : `${flat.slice(0, 279).trimEnd()}…`;
 }
@@ -1511,7 +1511,7 @@ export type ReviewCockpitView = {
   failure?: (FailureExplanation & { retry: { action: string; note: string; pins?: { run: number; digest: string } | null } | null; acceptAnyway?: { action: string; run: number } | null }) | null;
 };
 
-export function cockpitStatusOf(view: ReviewCockpitView): DisplayStatus {
+function cockpitStatusOf(view: ReviewCockpitView): DisplayStatus {
   if (view.run === null || view.detail === null) return view.assignment === null ? resultHeadlineOf(resultStatusOf(null, null)) : assignmentPresentationOf(view.assignment).status;
   const receiptStatus = receiptStatusOf(view.detail.receipt);
   if (view.assignment !== null) return assignmentStatusOf(assignmentWithEvidence(view.assignment, receiptStatus, view.run.id));
@@ -1520,7 +1520,7 @@ export function cockpitStatusOf(view: ReviewCockpitView): DisplayStatus {
 
 export type ResultHost = { kind: "review" } | { kind: "task"; base: string; alone?: boolean };
 
-export function reviewNextActionOf(view: ReviewCockpitView, csrf: string, back?: string): { kind: string; title: string; detail: string; control: BrowserResultNextControl } | null {
+function reviewNextActionOf(view: ReviewCockpitView, csrf: string, back?: string): { kind: string; title: string; detail: string; control: BrowserResultNextControl } | null {
   const run = view.run;
   const detail = view.detail;
   if (run === null || detail === null) {
@@ -1634,7 +1634,7 @@ export function reviewCockpitDetailData(
     host.kind === "task" ? `${host.base}&run=${run.id}${section === "summary" ? "" : `&section=${section}`}` : taskLinkOf({ task: view.taskId, run: run.id, section });
   const assignment = view.assignment === null ? null : assignmentWithEvidence(view.assignment, receiptStatusOf(view.detail.receipt), run.id);
   const saved = assignment?.receipt?.checks;
-  const checks = saved === undefined || assignment?.receipt == null ? undefined : { ...saved, ...(receiptChecksOf(assignment.receipt) ?? {}), detail: saved.detail };
+  const checks = saved === undefined || assignment?.receipt == null ? undefined : { ...saved, ...receiptChecksOf(assignment.receipt), detail: saved.detail };
   const own = taskLinkOf({ task: view.taskId, run: run.id });
   const ownOr = (href: string): string | null => href === own || /^[&#]/.test(href.slice(own.length)) && href.startsWith(own) ? href.slice(own.length) : null;
   const failure = view.failure == null ? null : {

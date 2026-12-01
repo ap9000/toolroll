@@ -13,33 +13,7 @@ import { lastIncludedWords, memoryUseOf, recordKnowledgeUse } from './memory-use
 import { afterwardsWords, memoryWaiting, noteAfterwards } from './lesson-notes.js';
 import { KNOWLEDGE_COUNTS, KNOWLEDGE_SELECTION_VERSION, KNOWLEDGE_VERSION, knowledgeSchema, knowledgeSelectionSchema, readKnowledge, readKnowledgeSelection, type Knowledge, type KnowledgeDraft, type KnowledgeReference, type KnowledgeSelection } from './contracts/project-knowledge.js';
 
-export const KNOWLEDGE_SCHEMA = `
-CREATE TABLE IF NOT EXISTS project_knowledge (
- repo TEXT PRIMARY KEY, identity TEXT NOT NULL, revision INTEGER NOT NULL, payload TEXT NOT NULL, sha TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS knowledge_change (
- id INTEGER PRIMARY KEY, repo TEXT NOT NULL, identity TEXT NOT NULL, revision INTEGER NOT NULL,
- actor TEXT NOT NULL, at TEXT NOT NULL, payload TEXT NOT NULL, sha TEXT NOT NULL,
- UNIQUE(repo,identity,revision)
-);
-CREATE TABLE IF NOT EXISTS knowledge_snapshot (
- run INTEGER PRIMARY KEY REFERENCES run(id), repo TEXT NOT NULL, identity TEXT NOT NULL,
- payload TEXT NOT NULL, sha TEXT NOT NULL
-);
--- A saved project identity carried forward (a restart renumbered the volume, or an approver applied it).
-CREATE TABLE IF NOT EXISTS project_identity_carry (
- id INTEGER PRIMARY KEY, repo TEXT NOT NULL, from_identity TEXT NOT NULL, to_identity TEXT NOT NULL,
- actor TEXT NOT NULL, at TEXT NOT NULL, how TEXT NOT NULL CHECK(how IN ('automatic','approver')),
- UNIQUE(repo,from_identity,to_identity)
-);
-CREATE TRIGGER IF NOT EXISTS project_identity_carry_no_update BEFORE UPDATE ON project_identity_carry BEGIN SELECT RAISE(ABORT,'Project identity history is immutable'); END;
-CREATE TRIGGER IF NOT EXISTS project_identity_carry_no_delete BEFORE DELETE ON project_identity_carry BEGIN SELECT RAISE(ABORT,'Project identity history is immutable'); END;
-CREATE TRIGGER IF NOT EXISTS knowledge_change_no_update BEFORE UPDATE ON knowledge_change BEGIN SELECT RAISE(ABORT,'Knowledge history is immutable'); END;
-CREATE TRIGGER IF NOT EXISTS knowledge_change_no_delete BEFORE DELETE ON knowledge_change BEGIN SELECT RAISE(ABORT,'Knowledge history is immutable'); END;
-CREATE TRIGGER IF NOT EXISTS knowledge_snapshot_no_update BEFORE UPDATE ON knowledge_snapshot BEGIN SELECT RAISE(ABORT,'Knowledge context is immutable'); END;
-CREATE TRIGGER IF NOT EXISTS knowledge_snapshot_no_delete BEFORE DELETE ON knowledge_snapshot BEGIN SELECT RAISE(ABORT,'Knowledge context is immutable'); END;
-`;
-export type { Knowledge, KnowledgeDraft, KnowledgeReference, KnowledgeSelection };
+export type { Knowledge, KnowledgeDraft, KnowledgeSelection };
 const EMPTY: Knowledge = { instructions: '', references: [] };
 // No --no-lazy-fetch: through a frozen read view, which refuses a partial clone from the config git runs with.
 // Every git version through a frozen read view (eval-harness review 1, finding 7): the repository's config is copied
@@ -55,7 +29,7 @@ function admission(store: Store, repo: string, actor: string, write = false): { 
   if (!store.schemaCurrent() || !store.accountCanAccess(actor,repo) || (write && store.accountOf(actor)?.role !== 'approver')) throw Error('Project knowledge is outside your access.');
   return { identity: learningIdentity(repo), accepted: acceptedIdentities(store,repo) };
 }
-export const STALE_KNOWLEDGE = "This project's saved knowledge is from before a change; review and apply it";
+const STALE_KNOWLEDGE = "This project's saved knowledge is from before a change; review and apply it";
 const STALE_OMITTED = { title:'Saved project knowledge', reason:'Saved knowledge is from before a change; it was not applied' };
 /** Revisions under any identity this project accepts, as a bound JSON list. */
 const IN_ACCEPTED = 'identity IN (SELECT value FROM json_each(?))';
@@ -97,7 +71,6 @@ export function knowledgeView(store: Store, repo: string, actor: string) {
   if (stale) return { repo,identity,revision:value.revision,knowledge:structuredClone(EMPTY),history,stale:value as { revision:number; knowledge:Knowledge } | null };
   return { repo,identity,...value,history,stale:null as { revision:number; knowledge:Knowledge } | null };
 }
-export type KnowledgeView = ReturnType<typeof knowledgeView>;
 export function knowledgeVersion(store:Store,repo:string,actor:string,revision:number):Knowledge {
   const {accepted}=admission(store,repo,actor);
   if (!Number.isSafeInteger(revision) || revision<1) throw Error('Choose a saved version.');

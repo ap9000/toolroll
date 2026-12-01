@@ -37,7 +37,7 @@ export type DeploymentOptions = {
   stageLink?: boolean;
 };
 /** The scrubbed shape of one `launchctl print gui/<uid>/<label>` block (as macOS prints a LaunchAgent). */
-export function launchdBlock({ target, path, args, pid }: { target: string; path: string; args: string[]; pid: number | null }): string {
+function launchdBlock({ target, path, args, pid }: { target: string; path: string; args: string[]; pid: number | null }): string {
   return [
     `${target} = {`, '\tactive count = 1', `\tpath = ${path}`, '\ttype = LaunchAgent', `\tstate = ${pid === null ? 'waiting' : 'running'}`, '',
     `\tprogram = ${args[0]}`, '\targuments = {', ...args.map(arg => `\t\t${arg}`), '\t}', '',

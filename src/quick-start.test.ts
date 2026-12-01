@@ -5,7 +5,7 @@
  * or opens: it says what it would do. Outside a repository it is not this command (the scan runs as before).
  */
 import { afterEach, beforeEach, expect, test } from "vitest";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { capturedEnvelope } from "./envelope.js";
 import { createServer as createHttpServer, type Server as HttpServer } from "node:http";
 import { join } from "node:path";

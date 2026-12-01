@@ -82,9 +82,9 @@ import { FolderUnavailable } from "./folder-gate.js";
 
 export { YOUIYOUX_FILED_VIA };
 /** Who files the tasks: an automation, like a flow trigger. */
-export const YOUIYOUX_ACTOR = "youiyoux";
+const YOUIYOUX_ACTOR = "youiyoux";
 export const REQUEST_BYTES = 64 * 1024;
-export const REQUESTS_PER_PASS = 200;
+const REQUESTS_PER_PASS = 200;
 export const FILED_PER_PASS = 10;
 const STATUS_PER_PASS = 50;
 /** Options requests whose result is read, or whose copy in the hub is read for a decision, in one pass (each). */
@@ -93,7 +93,7 @@ const OPTIONS_PER_PASS = 20;
 export const OPTIONS_DECIDED_ACTION = "youiyoux options decided";
 export const OPTIONS_COPIED_ACTION = "youiyoux options copied";
 /** The flow pass runs every 15 seconds; the folder is read at most this often. */
-export const INTAKE_EVERY_MS = 30_000;
+const INTAKE_EVERY_MS = 30_000;
 const REQUEST_FILE = /^(r-[0-9a-f]{10})\.json$/;
 
 export const STATUS_OF_HEADLINE: Readonly<Record<Headline, YouiyouxTaskStatus>> = {
@@ -108,7 +108,7 @@ const isMissing = (error: unknown) => (error as NodeJS.ErrnoException | null)?.c
 
 /** Whether a project uses youiyoux: a `youi.project.json` at its root, or a `.youi` folder. Only their presence is
  * read here (a link counts, so the integration can say it is Broken); requestsFolder decides what may be read. */
-export function usesYouiyoux(repo: string): boolean {
+function usesYouiyoux(repo: string): boolean {
   const there = (path: string) => { try { lstatSync(path); return true; } catch { return false; } };
   return there(join(repo, "youi.project.json")) || there(join(repo, ".youi"));
 }
@@ -224,12 +224,12 @@ function statement(text: string): string {
   return line(text.replace(/\|/g, "/"), 300);
 }
 
-export type RequestTask = { title: string; goal: string; outOfScope: string | null; touches: string[]; acceptance: { id: string; statement: string; how: null; evidence: string[] }[];
+type RequestTask = { title: string; goal: string; outOfScope: string | null; touches: string[]; acceptance: { id: string; statement: string; how: null; evidence: string[] }[];
   /** Where the person pointed, for the task page: the route, the component, and `file:line` when youiyoux knew a plain one. */
   pointed: { route: string; component: string; at: string | null } };
 
 /** The task a request asks for, in Toolroll's terms. Text is cleaned here; whether it may be filed is decided by the caller. */
-export function requestTask(request: YouiyouxRequest): RequestTask {
+function requestTask(request: YouiyouxRequest): RequestTask {
   const task = request.task!;
   const touches = task.touchesKnown ? safeTouches(task.touches) ?? [] : [];
   const not = task.not.map(one => line(one, 300)).filter(one => one !== "");
@@ -324,7 +324,7 @@ export function youiyouxOnboardLine(store: Store, repo: string): string | null {
 /** The console the links name: the address the installation names (CONSOLE_URL or the console-url file), else, with
  * none named, this machine's own console where `up` serves it (loopback http only, never a guessed host); null without
  * either. Either way http(s) with no credentials, query or fragment. */
-export function consoleBase(env: Record<string, string | undefined>, dir: string | null): string | null {
+function consoleBase(env: Record<string, string | undefined>, dir: string | null): string | null {
   if (dir === null) return null;
   const given = loadConsoleUrl(env, dir) ?? localConsoleUrl(dir);
   if (given === null) return null;
@@ -334,11 +334,6 @@ export function consoleBase(env: Record<string, string | undefined>, dir: string
   return `${url.origin}${url.pathname.replace(/\/+$/, "")}`;
 }
 
-/** The task's page in that console; null without one. */
-export function taskLink(env: Record<string, string | undefined>, dir: string | null, taskId: string): string | null {
-  const base = consoleBase(env, dir);
-  return base === null ? null : `${base}/t/${encodeURIComponent(taskId)}`;
-}
 
 /**
  * Write `<id>.task.json` beside its request, whole. The folders are checked again now (a link is refused), the request

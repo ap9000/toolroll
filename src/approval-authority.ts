@@ -45,7 +45,7 @@ export function authorityStandsSql(scope: string, repo: string, now: string): st
  * on ONE complete chat proof row at the seal's instant carrying the fast marker (chatFastProofSql). Losing the marker
  * leaves an ordinary person approval; nothing here grants anything.
  */
-export function fastStartStandsSql(scope: string, now: string): string {
+function fastStartStandsSql(scope: string, now: string): string {
   return `NOT EXISTS (SELECT 1 FROM task_ref fsr WHERE fsr.backend = 'built-in' AND fsr.external_id = ${scope}.task_id AND fsr.fast_start_until IS NOT NULL
       AND (fsr.fast_start_until <= ${now}
         OR NOT (COALESCE(${scope}.approval_basis, '') = 'password' OR (COALESCE(${scope}.approval_basis, '') = 'chat' AND ${chatFastProofSql(scope)}))
@@ -58,7 +58,7 @@ export function fastStartStandsSql(scope: string, now: string): string {
  * on anything else) whose `$.fastStart.rule` is the rule this build writes (fast-start.ts FAST_START_RULE), `$.at` the
  * seal's instant and `$.digest` the approved digest. Facts split across rows never add up to one.
  */
-export const chatFastProofSql = (scope: string): string =>
+const chatFastProofSql = (scope: string): string =>
   `EXISTS (SELECT 1 FROM action_ledger cfp WHERE cfp.task_id = ${scope}.task_id AND cfp.action = 'approval proved'
       AND cfp.actor = ${scope}.approved_by AND cfp.at = ${scope}.approved_at AND cfp.outcome = 'chat'
       AND CASE WHEN json_valid(cfp.detail) THEN json_type(cfp.detail, '$.fastStart.rule') = 'text' AND json_extract(cfp.detail, '$.fastStart.rule') = 'small-v1'
@@ -83,7 +83,7 @@ export function trialSealStandsSql(scope: string): string {
  * proof names (approvalProofDetail's " · local <generation> <transport> · "), and while its project's checks aren't
  * stored as unsandboxed. Turning local mode off, or moving its generation, stops every such seal dispatching.
  */
-export const localSealStandsSql = (scope: string, repo: string): string =>
+const localSealStandsSql = (scope: string, repo: string): string =>
   `NOT EXISTS (SELECT 1 FROM action_ledger lp WHERE lp.task_id = ${scope}.task_id AND lp.action = 'approval proved'
       AND lp.actor = ${scope}.approved_by AND lp.at = ${scope}.approved_at AND lp.outcome = 'local-owner'
       AND NOT (EXISTS (SELECT 1 FROM local_mode lm WHERE lm.id = 1 AND lm.enabled = 1 AND lm.owner = lp.actor
@@ -92,7 +92,7 @@ export const localSealStandsSql = (scope: string, repo: string): string =>
 
 /** SQL: a `carried` seal stands only on its own carry row — this task, this approved digest, this candidate, and the
  * reference `<authority>:<carry>` the carry transaction wrote (release-once.md). */
-export const carrySealSql = (scope: string): string =>
+const carrySealSql = (scope: string): string =>
   `EXISTS (SELECT 1 FROM release_carry rc2 JOIN release_authority ra2 ON ra2.id = rc2.authority
       WHERE rc2.task_id = ${scope}.task_id AND rc2.scope_digest = ${scope}.approved_digest AND rc2.to_sha = ${scope}.candidate
         AND ${scope}.mode_digest = ra2.id || ':' || rc2.id)`;
@@ -104,7 +104,7 @@ export const carrySealSql = (scope: string): string =>
  * The claim and build belts read the whole predicate (scope.ts liveReleaseOf) besides. "Open and unexpired" here is
  * release-authority.ts releaseStateAt(a, now) === "open", written in SQL.
  */
-export const releaseStandsSql = (scope: string, now: string): string =>
+const releaseStandsSql = (scope: string, now: string): string =>
   `((NOT EXISTS (SELECT 1 FROM release_authority rx WHERE rx.anchor_task = ${scope}.task_id)
       AND NOT EXISTS (SELECT 1 FROM release_carry cx WHERE cx.task_id = ${scope}.task_id))
     OR EXISTS (SELECT 1 FROM release_authority ra WHERE ra.tip_task = ${scope}.task_id AND ra.state = 'open' AND ra.expires_at > ${now}
@@ -116,7 +116,7 @@ export const releaseStandsSql = (scope: string, now: string): string =>
 
 /** SQL: a machine made this seal — any proof at the seal's instant that isn't a person's (whatever its detail says,
  * parsed or not: fail closed), or the lead's own approval act then. */
-export const machineSealSql = (scope: string): string =>
+const machineSealSql = (scope: string): string =>
   `(EXISTS (SELECT 1 FROM action_ledger mp WHERE mp.task_id = ${scope}.task_id AND mp.action = 'approval proved'
        AND mp.actor = ${scope}.approved_by AND mp.at = ${scope}.approved_at AND mp.outcome NOT IN ${PERSON_PROOFS})
     OR EXISTS (SELECT 1 FROM task_act la JOIN task_ref lr ON lr.id = la.task_ref AND lr.backend = 'built-in'
@@ -125,7 +125,7 @@ export const machineSealSql = (scope: string): string =>
 
 /** SQL: a person's proof at the seal's instant for these exact bytes, its detail parsed (the versioned JSON record,
  * whitespace and all, or the legacy text). */
-export const personSealSql = (scope: string): string =>
+const personSealSql = (scope: string): string =>
   `EXISTS (SELECT 1 FROM action_ledger pp WHERE pp.task_id = ${scope}.task_id AND pp.action = 'approval proved'
       AND pp.actor = ${scope}.approved_by AND pp.at = ${scope}.approved_at AND pp.outcome IN ${PERSON_PROOFS}
       AND CASE WHEN json_valid(pp.detail) THEN json_extract(pp.detail, '$.v') = 1 AND json_type(pp.detail, '$.digest') = 'text'

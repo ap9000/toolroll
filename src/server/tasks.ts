@@ -3,8 +3,6 @@ import type {
   BrowserCodeShippingView,
   BrowserCodeThreadView,
   BrowserDecisionView,
-  BrowserFastStartView,
-  BrowserImportTaskView,
   BrowserNewTaskView,
   BrowserQueueOrderView,
   BrowserReleaseSheetView,
@@ -34,7 +32,6 @@ function returnedFlow(value: string | null): { flow: number; card: number } | nu
   const match = /^flow:([1-9][0-9]{0,9}):([1-9][0-9]{0,9})$/.exec(value ?? "");
   return match === null ? null : { flow: Number(match[1]), card: Number(match[2]) };
 }
-import { originOf } from "../task-source.js";
 import { ACP_AGENTS, isAcpProvider } from "../acp-agents.js";
 import { handlersOf } from './handler-registry.js';
 import { DEPRECATED_PAGE } from "../deprecations.js";
@@ -47,13 +44,11 @@ import { withActor } from "../actor.js";
 import { gateWords } from "../approval-policy.js";
 import { acceptAndCompleteAsOperator,assignmentOf,checkAssignmentAsOperator,owedAcceptance } from '../assignment.js';
 import { ACCEPT_NEEDS_REASON } from '../result-acts.js';
-import { attentionCardForUnverifiedDone,classify } from "../board.js";
-import { nightlyNeedsYou } from "../nightly-github.js";
 import { codingHandoffPreview, createCodingHandoff, CodingActionError, type CodingRequest, type CodingSession, type CodingSnapshot } from '../agent-thread/coding-compat.js';
 import { checkResponse, CONSOLE_FORMS, readForm } from "../contracts/console-api.js";
 import { AGENTS_PICK_AGAIN, LOCAL_TASK_CHANGED, localOwnerChangeAgents, PLAN_AGAIN_FIRST, planAgainAsLocalOwner, planSourceOf, RESOLVE_INCIDENT_FIRST, requestPlanAsLocalOwner, retryAsLocalOwner, retryPinsOf, type AgentPickWhen } from "../local-owner-acts.js";
-import { builderReadyFor,diagnoseTaskDispatch,firstRunBuilderRepo } from "../dispatch.js";
-import { firstTaskSuggestions,withBuilderStep } from "../first-run.js";
+import { diagnoseTaskDispatch } from "../dispatch.js";
+import { firstTaskSuggestions } from "../first-run.js";
 import { fastTermsRows } from "../fast-terms.js";
 import { fileGithubItem, readGithubItem } from "../github-import.js";
 import { allowAutoPublish, autoPublishHeld } from "../release-auto.js";
@@ -65,7 +60,6 @@ import { fastStartBuild, keepGrownChange, prepareFastStart, type PasswordFacts }
 import { evidencePack } from "../evidence-pack.js";
 import { readVerifiedArtifact,readVerifiedReport,scanForSecrets,writeEvidenceFile } from "../evidence.js";
 import type { BrowserLivePeek, BrowserResultView } from "../browser-workspace.js";
-import { computeGaps } from "../gaps.js";
 import { limitsView } from "../settings-data.js";
 import { liveWindowLines, liveWindowRecords, readLiveWindow } from "../live.js";
 import { validKeyTail } from "../live-records.js";
@@ -79,7 +73,7 @@ import { applyModeToNewFiling,authorizePlanUnderMode } from "../plan-auto.js";
 import { milestonesOf,parseExecutionPlanDocument } from "../plan.js";
 import { levelOfProfile } from "../policy.js";
 import {
-  authorizedProject, canonicalProject, projectName,
+  authorizedProject, projectName,
 } from "../project.js";
 import { fileTaskProposal } from "../proposal.js";
 import { isProviderId,PROVIDER_IDS,validateSpec,type ProviderId } from "../provider.js";
@@ -94,7 +88,6 @@ isRevisionFeedback,
 parseResultTab,
 resultReturnTarget
 } from "../result-review.js";
-import { isAlive as runnerAlive } from "../runner.js";
 import { soloNow } from "../install-mode.js";
 import { passwordlessSessionFor,
 acceptanceLinesToInput,
@@ -135,13 +128,13 @@ import { refuse } from "./refuse.js";
 import { retiredHandler, retiredRedirect, TASK_VIEW_REDIRECTS } from "./retired-routes.js";
 import { answersInPlace,refusedInPlace,chatReturnWithSaid,matchTaskPath,redirect,respond,reviewHref,safeChatReturn,safeReturn,SAFETY,taskChatHref,taskHref } from "./http.js";
 import { taskLinkOf } from "../task-link.js";
-import { consentDoorOf,QUEUE_FRONT,TASK_STATES,type PeekAdmission,type TaskComposerPrefill } from "../task-projection.js";
+import { QUEUE_FRONT,TASK_STATES,type PeekAdmission,type TaskComposerPrefill } from "../task-projection.js";
 import { runEfficiencyOf } from "../run-efficiency.js";
 import { timingFor } from "../latency-timeline.js";
 import { ACCEPT_ANYWAY_NEEDS_REASON,diffFileAnchor,editorFileHref,evidenceWords,parseReviewDiff,phaseWords,proofBundleView,rankReviewQueue,reasonWords,RESULT_REFUSALS,REVIEW_QUEUE_CAP,reviewCockpitDetailData,reviewCockpitViewData,reviewPriorityOf,runAgentWords,runNoun,withRefusal,type CompletedWorkRow,type RankedReviewRow,type ReviewCockpitView,type ReviewDiffFile } from "../result-projection.js";
 import { wasInterrupted } from "../run-ending.js";
 import { approvalSummaryFor } from "../approval-summary.js";
-import { approvalFormDigest,approveRefusalWords,nonceHashOf,PermissionsWouldChange,publicationFactsOf,requirementsFromEditor,resumeDigestOf,taskOf } from "../task-projection.js";
+import { approvalFormDigest,approveRefusalWords,nonceHashOf,PermissionsWouldChange,requirementsFromEditor,resumeDigestOf,taskOf } from "../task-projection.js";
 import { type Who } from "./session.js";
 import { drawView,viewerOf } from "../workspace-ssr.js";
 import { handoffWords, land, landedLine, landingWords, publishesThroughPullRequests, PULL_REQUESTS_INSTEAD, readLanding } from "../local-landing.js";
@@ -154,9 +147,9 @@ import { plural } from "../design/kit.js";
 /** How long the first task's filing waits for this computer's sign-in check when one is under way: two of the
  * console's check deadlines (status-probe.ts BACKGROUND_STATUS_TIMEOUT_MS: the check asks once more when it can't
  * conclude) and a margin. */
-export const FIRST_TASK_DETECT_WAIT_MS = 8_000;
+const FIRST_TASK_DETECT_WAIT_MS = 8_000;
 export function createTasksHandlers(runtime: ServerRuntime) {
-  const { identities, store, peekSay, peekCache, PEEK_CACHE_TTL_MS, peekInFlight, PEEK_GLOBAL_INFLIGHT, peekBySession, PEEK_SESSION_INFLIGHT, clock, peekName, PEEK_FRAGMENT_BYTES, peekEvict, evidenceRoot, sendScreen, chromeFor, visible, consumeApprovalNonce, authenticateApprover, authenticateCredential, options, mintApprovalNonce, taskScreen, unscopedMode, admissionList, planViewOf, revisionViewOf, runIsTaskResult, leadPrincipal, familyOf, armTaskResume, runIsLive, revisionLedgerOf, resultDetailOf, reviewFactsFor, taskRepoOf, runVisible, restricted, codingActorAllowed, codingProjectAllowed, managedRepos, routeViewOf, workAccess, firstRunStepsNow, revisionDocOf, failureOf, dockedConversation, planContractViewOf, familiesInView, explainAttempt, taskChatFocus, familyTasksInView, liveCeiling, projectOf, ceiling, bustBadge, revisionDestination } = runtime;
+  const { identities, store, peekSay, peekCache, PEEK_CACHE_TTL_MS, peekInFlight, PEEK_GLOBAL_INFLIGHT, peekBySession, PEEK_SESSION_INFLIGHT, clock, peekName, PEEK_FRAGMENT_BYTES, peekEvict, evidenceRoot, sendScreen, chromeFor, visible, consumeApprovalNonce, authenticateApprover, authenticateCredential, options, taskScreen, unscopedMode, admissionList, planViewOf, revisionViewOf, runIsTaskResult, leadPrincipal, familyOf, armTaskResume, runIsLive, revisionLedgerOf, resultDetailOf, reviewFactsFor, taskRepoOf, runVisible, restricted, codingActorAllowed, codingProjectAllowed, managedRepos, workAccess, revisionDocOf, failureOf, dockedConversation, familiesInView, explainAttempt, taskChatFocus, liveCeiling, projectOf, ceiling, bustBadge, revisionDestination } = runtime;
 
   /** A row admitted the address but its path parameter does not parse: the console's unknown page. */
   function noPage(who: Who, response: ServerResponse): void {
@@ -3601,7 +3594,7 @@ function redirectGet(response: ServerResponse, to: string): void {
 }
 
 /** How many cards a Board column shows; the column's count covers them all and its "View all" opens the list. */
-export const BOARD_COLUMN_LIMIT = 40;
+const BOARD_COLUMN_LIMIT = 40;
 
 /**
  * Easy-start C1 (N1): the two writes a page load used to make, as keyed POSTs the shell sends (wave 1c wires the
@@ -3609,7 +3602,7 @@ export const BOARD_COLUMN_LIMIT = 40;
  * keep-alive) or release (on unload) the short lease that quiets chat pings while this person's page shows the agent.
  * Each re-proves the run is in the person's projects; a reply carries nothing else.
  */
-export function createAgentSignalHandlers(runtime: ServerRuntime) {
+function createAgentSignalHandlers(runtime: ServerRuntime) {
   const { store, runVisible } = runtime;
   const answer = (response: ServerResponse, status: number, ok: boolean) => respond(response, status, "application/json", JSON.stringify({ ok }));
   const visibleRun = (who: HandlerContext["who"], raw: string | null) => {
@@ -3730,7 +3723,7 @@ export type ApprovalOutcome = "approved" | "vote" | "approved-not-rebuilt" | "re
 
 /** The answer to an approval asked in place: its named outcome and the same words the page would show, as JSON. Written
  * only after the approve route's proofs, by the caller that knows the outcome. */
-export function answerApprovalInPlace(response: ServerResponse, outcome: ApprovalOutcome, words: string, status: number): void {
+function answerApprovalInPlace(response: ServerResponse, outcome: ApprovalOutcome, words: string, status: number): void {
   respond(response, status, "application/json; charset=utf-8", JSON.stringify({ outcome, words }));
 }
 
@@ -3739,7 +3732,7 @@ export function answerApprovalInPlace(response: ServerResponse, outcome: Approva
  * read (the form's hidden `source`), never the task as it is now; the writer (local-owner-acts.ts) proves the rest in one
  * transaction. No mode pre-authorization and no pins: the full session's road above is never reached from here.
  */
-export function localOwnerPlan(store: Store, taskId: string, source: string | null | undefined, now: Date): { ok: true } | { ok: false; status: number; message: string } {
+function localOwnerPlan(store: Store, taskId: string, source: string | null | undefined, now: Date): { ok: true } | { ok: false; status: number; message: string } {
   if (typeof source !== "string" || !/^[a-f0-9]{64}$/.test(source)) return { ok: false, status: 409, message: LOCAL_TASK_CHANGED };
   const done = requestPlanAsLocalOwner(store, taskId, source, now);
   return done.ok ? { ok: true } : { ok: false, status: done.reason === "local-owner" || done.reason === "refused" ? 403 : 409, message: done.message };
@@ -3750,7 +3743,7 @@ export function localOwnerPlan(store: Store, taskId: string, source: string | nu
  * form's hidden `run` and `digest`), never the task as it is now; the writer proves the rest in one transaction. A form
  * that carries neither (an older page) is refused, never bound to whatever is current.
  */
-export function localOwnerRetry(store: Store, taskId: string, run: string | null | undefined, digest: string | null | undefined, now: Date): { ok: true; replayed: boolean } | { ok: false; status: number; message: string } {
+function localOwnerRetry(store: Store, taskId: string, run: string | null | undefined, digest: string | null | undefined, now: Date): { ok: true; replayed: boolean } | { ok: false; status: number; message: string } {
   if (typeof run !== "string" || !/^[1-9][0-9]{0,14}$/.test(run) || typeof digest !== "string" || !/^[a-f0-9]{32}$/.test(digest)) return { ok: false, status: 409, message: LOCAL_TASK_CHANGED };
   const done = retryAsLocalOwner(store, taskId, { run: Number(run), digest }, now);
   return done.ok ? { ok: true, replayed: done.replayed } : { ok: false, status: done.reason === "local-owner" || done.reason === "refused" || done.reason === "limit" ? 403 : 409, message: done.message };
@@ -3761,7 +3754,7 @@ export function localOwnerRetry(store: Store, taskId: string, run: string | null
  * never the decision. `done`: the act was kept; `refused`: nothing changed, and `words` say why. `command`: the exact
  * command the words name, which Toolroll wrote from its own records, for a terminal to show whole on its own line
  * (everyday-9 C2); omitted when there is none, or none could be written safely. */
-export function answerActInPlace(response: ServerResponse, outcome: "done" | "refused", words: string, status: number, command: string | null = null): void {
+function answerActInPlace(response: ServerResponse, outcome: "done" | "refused", words: string, status: number, command: string | null = null): void {
   respond(response, status, "application/json; charset=utf-8", JSON.stringify(command === null ? { outcome, words } : { outcome, words, command }));
 }
 
@@ -3784,12 +3777,12 @@ function typedSteer<T extends { ok: boolean; id?: number }>(store: Store, who: W
 
 /** A note as the agent receives it: what the page filled in for the person (`context`: a retry's suggestion, a check's
  * failure, a quoted requirement), then what they typed. Either may be empty. */
-export function withContext(context: string | null, typed: string): string {
+function withContext(context: string | null, typed: string): string {
   return [(context ?? "").trim(), typed.trim()].filter(one => one !== "").join("\n\n");
 }
 
 /** The most "You said" quotes a result reads (one-workspace S5): the newest; the page folds all but a few. */
-export const YOU_SAID_CAP = 8;
+const YOU_SAID_CAP = 8;
 
 /**
  * Build's offer to a terminal client (the terminal workbench's New task, solo-workbench plan T1): the exact terms a
@@ -3797,12 +3790,12 @@ export const YOU_SAID_CAP = 8;
  * `{ outcome: "terms", preview, digest, terms: [{ label, words }] }` — the offer the page shows, as data. Nothing is
  * filed or approved here; Build re-proves the preview and digest as it does for the page.
  */
-export function answerTermsInPlace(response: ServerResponse, offer: { preview: string; digest: string; terms: ReadonlyArray<readonly [string, string]> }): void {
+function answerTermsInPlace(response: ServerResponse, offer: { preview: string; digest: string; terms: ReadonlyArray<readonly [string, string]> }): void {
   respond(response, 200, "application/json; charset=utf-8", JSON.stringify({ outcome: "terms", preview: offer.preview, digest: offer.digest, terms: offer.terms.map(([label, words]) => ({ label, words })) }));
 }
 
 /** A Retry whose displayed build or plan moved on before the press (requeueTask's pins). */
-export const TASK_CHANGED_SINCE = "This task changed since you looked. Review it again.";
+const TASK_CHANGED_SINCE = "This task changed since you looked. Review it again.";
 
 // ---- Plan again (the stranger test, round 10; plan-task-loop v2, S2). Kept last. -----------------------------------------
 
@@ -3814,7 +3807,7 @@ function planAgainPins(incident: string | null | undefined, source: string | nul
 
 /** Plan again for the laptop's local owner: bound to the incident and planning source the page read; the writer
  * (local-owner-acts.ts planAgainAsLocalOwner) proves the rest in one transaction. */
-export function localOwnerPlanAgain(store: Store, taskId: string, incident: string | null | undefined, source: string | null | undefined, now: Date): { ok: true } | { ok: false; status: number; message: string } {
+function localOwnerPlanAgain(store: Store, taskId: string, incident: string | null | undefined, source: string | null | undefined, now: Date): { ok: true } | { ok: false; status: number; message: string } {
   const pins = planAgainPins(incident, source);
   if (pins === null) return { ok: false, status: 409, message: LOCAL_TASK_CHANGED };
   const done = planAgainAsLocalOwner(store, taskId, pins, now);
@@ -3839,7 +3832,7 @@ export function personPlanAgain(store: Store, taskId: string, by: string, incide
 /** A requeue posted with no build and plan to bind to while an incident stands: a planning incident's way on for anyone
  * (Plan again: a requeue never stands in for a plan), or, for the local owner (who can't requeue without them), a build
  * incident's (resolve it first). Null when the requeue carries its pins, or nothing blocks it. */
-export function requeueBlockedWords(store: Store, taskId: string, run: string | null | undefined, digest: string | null | undefined, local: boolean): string | null {
+function requeueBlockedWords(store: Store, taskId: string, run: string | null | undefined, digest: string | null | undefined, local: boolean): string | null {
   if ((run ?? "") !== "" || (digest ?? "") !== "") return null;
   const ref = store.lookupRef(taskId);
   if (ref === null) return null;

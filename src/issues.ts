@@ -43,10 +43,10 @@ import {
 const GH = "gh";
 
 /** A network round trip; bounded like the pull request read it sits beside. */
-export const ISSUE_TIMEOUT_MS = 20_000;
+const ISSUE_TIMEOUT_MS = 20_000;
 
 /** Enough to see a backlog without paginating. */
-export const DEFAULT_LIMIT = 100;
+const DEFAULT_LIMIT = 100;
 
 export type IssuesOptions = {
   repo: string;

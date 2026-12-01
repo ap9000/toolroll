@@ -13,7 +13,7 @@
 export type TaskLinkSection = "summary" | "changes" | "checks";
 
 /** What a form came back with: `noted` (a note was saved), `refused` (a refusal's code, said on the page). */
-export type TaskLinkFeedback = { noted?: boolean; refused?: string | null };
+type TaskLinkFeedback = { noted?: boolean; refused?: string | null };
 
 export type TaskLink = {
   /** The task, or one of its versions (its page shows that version). */

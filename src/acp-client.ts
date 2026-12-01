@@ -31,7 +31,7 @@ import { isRecord } from "./is-record.js";
  */
 
 /** How many offered models a conversation keeps (each id ≤ 200 characters). */
-export const ACP_OFFERED_CAP = 2000;
+const ACP_OFFERED_CAP = 2000;
 
 /** The largest line (UTF-8 bytes) the plane reads from an agent; a longer one is a protocol failure. */
 export const ACP_LINE_CAP = 1024 * 1024;
@@ -40,13 +40,13 @@ const TEXT_CAP = 2048;
 const USAGE_CAP = 8 * 1024;
 const PROTOCOL_VERSION = 1;
 
-export type AcpStopReason = "end_turn" | "max_tokens" | "max_turn_requests" | "refusal" | "cancelled";
+type AcpStopReason = "end_turn" | "max_tokens" | "max_turn_requests" | "refusal" | "cancelled";
 const STOP_REASONS = new Set<string>(["end_turn", "max_tokens", "max_turn_requests", "refusal", "cancelled"]);
 
 /** How the agent lets a client choose its model: a `model` config option, or `session/set_model`. */
-export type AcpModelMechanism = "config-option" | "set-model";
+type AcpModelMechanism = "config-option" | "set-model";
 
-export type AcpFailureKind =
+type AcpFailureKind =
   /** The agent broke the protocol: malformed or oversized line, unknown or repeated response, a stranger's session. */
   | "protocol"
   /** The agent is not the one attested (name or version). */
@@ -56,14 +56,14 @@ export type AcpFailureKind =
   /** The agent wants a sign-in. */
   | "auth-required";
 
-export type AcpFailure = { kind: AcpFailureKind; text: string };
+type AcpFailure = { kind: AcpFailureKind; text: string };
 
 /** The response to our prompt: a stop reason, or a JSON-RPC error. */
-export type AcpTerminal =
+type AcpTerminal =
   | { stopReason: AcpStopReason }
   | { error: { code: number | null; message: string } };
 
-export type AcpPhase = "initialize" | "authenticate" | "session" | "model" | "prompt" | "ended" | "failed";
+type AcpPhase = "initialize" | "authenticate" | "session" | "model" | "prompt" | "ended" | "failed";
 
 export type AcpConversationOptions = {
   /** The working directory the session is opened in (the worktree). */
@@ -81,7 +81,7 @@ export type AcpConversationOptions = {
 };
 
 /** What one received line asks of the runner. */
-export type AcpReaction = {
+type AcpReaction = {
   /** Lines to write to the agent's stdin, in order. */
   send: string[];
   /** Session updates for the live view (`{acp: update}` is how the recorder recognizes them). */

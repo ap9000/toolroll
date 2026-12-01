@@ -31,7 +31,7 @@ export const LIVE_TICK_MS = 500;
 /** How long an unread note waits before it is sent again. */
 export const LIVE_RESEND_MS = 90_000;
 /** How many times an unread note is sent again before it reads Not picked up. */
-export const LIVE_RESENDS = 3;
+const LIVE_RESENDS = 3;
 
 export type LiveSteer = { box: SteerMailbox; session: LiveInput | null };
 

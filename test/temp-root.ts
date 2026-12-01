@@ -2,7 +2,6 @@ import { accessSync, constants, mkdirSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { makeTempRoot, removeOnExit, removeRoot } from "../scripts/suite-lifecycle.mjs";
-// @ts-expect-error plain ESM script without declarations
 import { acceptedLine, residueCheck } from "../scripts/isolated-env.mjs";
 
 /**

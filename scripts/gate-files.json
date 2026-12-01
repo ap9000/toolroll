@@ -28,6 +28,7 @@
     { "path": "src/server/adapter-inventory.test.ts", "why": "every way into the console, classified for the local owner" },
     { "path": "test/perf/*ceilings.json", "why": "wire budget ceilings" },
     { "path": "test/click-path-ceilings.json", "why": "click-path ceilings" },
+    { "path": "scripts/clean-baseline.json", "why": "lint, dead-code and test type-error ceilings (npm run check:clean)" },
     { "path": "scripts/settings-journey/allowlist.json", "why": "known settings-journey findings that don't fail it" },
     { "path": "test/fixtures/engine-api/**", "why": "the engine API contract the terminal workbench is built against" },
     { "path": "test/timings.json", "report": true, "why": "shard timings, rewritten by tooling" },

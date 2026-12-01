@@ -461,7 +461,7 @@ export function defaultEasyStartSeams(options: {
     spawnUp: args => spawnOwnedUp(args, { cwd, databaseFile: file }),
     runUpForeground: async args => (await import("./operate.js")).runOperate("up", [...args, "--db", file], options.write, options.operate ?? {}),
     openBrowser: async url => (await import("./operate.js")).openBrowser(url),
-    openSignedIn: page => openLocalSignIn(file, options.build, page === undefined ? {} : { then: page }),
+    openSignedIn: page => openLocalSignIn(file, options.build, page === undefined ? {} : { page }),
     openTui: async session => {
       // The terminal workbench (tui-launch.ts), signed in over descriptor 3; else the classic screen, with one line why.
       const { chooseTuiBinary, runTuiBinary } = await import("./tui-launch.js");
@@ -560,7 +560,7 @@ export async function openLocalSignIn(databaseFile: string, build: string, seams
   everyMs?: number;
   expiresMs?: number;
   /** The page to land on once signed in (one of tui-contract.ts TUI_PAGES; the console maps it to its own address). */
-  then?: import("./tui-contract.js").TuiPage;
+  page?: import("./tui-contract.js").TuiPage;
 } = {}): Promise<SignedInOpen> {
   const { ledgerSpent, NO_SAFE_OPENER, openSignInLink, platformOpener } = await import("./sign-in-page.js");
   if (platformOpener(seams.platform) === null) return { ok: false, message: NO_SAFE_OPENER };
@@ -579,7 +579,7 @@ export async function openLocalSignIn(databaseFile: string, build: string, seams
     const asked = await (seams.request ?? (one => requestLocalLink(databaseFile, one, build)))(store);
     if (!asked.ok) return asked;
     const { isTuiPage } = await import("./tui-contract.js");
-    const link = seams.then !== undefined && isTuiPage(seams.then) ? { ...asked, url: `${asked.url}?then=${seams.then}` } : asked;
+    const link = seams.page !== undefined && isTuiPage(seams.page) ? { ...asked, url: `${asked.url}?then=${seams.page}` } : asked;
     // The page's watcher reads the ledger until the page goes; it closes this store then.
     handed = true;
     const opened = await openSignInLink(link.url, {

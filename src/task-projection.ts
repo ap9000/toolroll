@@ -3,7 +3,6 @@
  * engine API, and SSR views. Zero HTML/kit/chrome/when-html dependencies.
  */
 import { createHash } from "node:crypto";
-import { isAcpProfile } from "./acp-agents.js";
 import type { AgentChoice } from "./agentconfig.js";
 import { gateWords } from "./approval-policy.js";
 import { EVIDENCE_WORDS, revisionWords } from "./approval-summary.js";
@@ -20,12 +19,11 @@ import type { MilestoneState } from "./plan.js";
 import type { ContractChange } from "./planner-source.js";
 import type { Phase } from "./provider.js";
 import type { FeedbackImage } from "./result-review.js";
-import type { Runner } from "./runner.js";
-import { scopeAuthorityOf, type AcceptanceCriterion, type Scope, type UnattendedPermissionMode } from "./scope.js";
+import { scopeAuthorityOf, type AcceptanceCriterion, type Scope } from "./scope.js";
 import type { Decision, PlanRevisionKind, PlanRevisionStatus, Publication, RevisionLineage, Run, Store, TaskState } from "./store.js";
 import { safePrUrl, taskLinkOf } from "./task-link.js";
-import { HEADLINES, stageOfDispatch, taskStatusOf, type Headline } from "./task-status.js";
-import type { WorkIndexGroup, WorkIndexItem, WorkIndexPage } from "./work-index.js";
+import { HEADLINES, type Headline } from "./task-status.js";
+import type { WorkIndexGroup, WorkIndexItem } from "./work-index.js";
 import type { DisplayStatus, PublicationFacts, WorkFacts } from "./workspace-projection.js";
 
 /** What the task and approval views show about a drafted plan's contract
@@ -86,19 +84,7 @@ export class PermissionsWouldChange extends Error {}
 /** Evidence kinds in plain words, for the signed criteria in Details. */
 export const EVIDENCE_PLAIN: Record<string, string> = { check: "the project check", screenshot: "screenshots", "changed-path": "changed files", "manual-review": "your own check" };
 /** The kinds a requirement's "How we'll know" picker offers, in the order it lists them (#19). */
-export const HOW_WE_KNOW = ["check", "screenshot", "changed-path", "manual-review"] as const;
-export const HOW_WE_KNOW_WORDS: Record<(typeof HOW_WE_KNOW)[number], string> = { check: "The project check passes", screenshot: "A screenshot shows it", "changed-path": "The changed files show it", "manual-review": "You check it yourself" };
-
-/** The permission choice a sealed profile carries, as the scope form names it. */
-export function permissionModeOfProfile(profile: Scope["profile"] | null | undefined): UnattendedPermissionMode | null {
-  if (profile === null || profile === undefined) return null;
-  return profile.provider === "claude"
-    ? profile.permissionArgv === "bypassPermissions" ? "bypassPermissions" : "auto"
-    : profile.provider === "gemini"
-      ? profile.approvalArgv === "yolo" ? "bypassPermissions" : "auto"
-      : isAcpProfile(profile) ? "bypassPermissions"
-      : profile.sandboxMode === "danger-full-access" ? "bypassPermissions" : "auto";
-}
+const HOW_WE_KNOW = ["check", "screenshot", "changed-path", "manual-review"] as const;
 
 /** Done when, from the in-place editor: each line keeps its requirement's
  * id by position, and its evidence and guidance while its words stand; a
@@ -203,17 +189,6 @@ export type RouteView = {
 
 export const ROLE_NOUN: Record<RouteProjection["legs"][number]["phase"], string> = { plan: "Planner", build: "Builder", repair: "Repair", review: "Reviewer" };
 
-export function agentsStandingWords(view: RouteView): string {
-  return view.kind === "legacy"
-    ? view.legacy?.approved === true ? "approved earlier" : "not approved"
-    : view.kind === "unreadable"
-      ? "cannot be read"
-      : view.source === "approved"
-        ? "approved"
-        : view.source === "proposed"
-          ? "awaiting approval"
-          : "recommended";
-}
 
 /** What a size does, for a proposal card. */
 export function sizeConsequence(size: string, risky: boolean): string {
@@ -337,7 +312,6 @@ export function resumeDigestOf(taskId: string, runId: number, settledAt: string,
     .digest("hex");
 }
 
-export const stopWhen = (iso: string): string => iso.replace("T", " ").replace(/\.\d{3}Z$/, "Z");
 
 /** Live steering: the Claude build that takes Pause right now, its latest pause (null: none, or it continued), and
  * until when a paused build can wait before it ends (null: no idle limit). */
@@ -365,11 +339,6 @@ export function statusActionHref(status: DisplayStatus, taskId: string, runId: n
   }
 }
 
-/** A not-yet-finished task's shared headline from its dispatch diagnosis (task-status.ts). */
-export function dispatchHeadline(d: DispatchDiagnosis): string {
-  const read = stageOfDispatch(d);
-  return taskStatusOf({ stage: read.stage, ...(read.need === undefined ? {} : { need: read.need }), ...(read.wait === undefined ? {} : { wait: read.wait }) }).headline;
-}
 
 /** A plan is stored as inert Markdown for portability into the builder
  * brief, but the console renders its known structure as a useful control
@@ -381,9 +350,6 @@ export const MILESTONE_STATE_WORDS: Record<MilestoneState, string> = {
   blocked: "Blocked",
 };
 
-export function milestoneStateWord(state: MilestoneState): string {
-  return MILESTONE_STATE_WORDS[state] ?? "Pending";
-}
 
 /** One plan revision, its document verified before a byte renders — the
  * same verify-then-read discipline as `planViewOf`, just carrying the
@@ -475,26 +441,7 @@ export type TaskLanding = { taskId: string; landed: string | null; canLand: bool
 
 export const TASK_STATES: readonly TaskState[] = ["queued", "running", "done", "failed", "cancelled"];
 
-export const BUILD_STEPS = ["setting up", "writing", "checking and committing"] as const;
-export function buildStepOf(claim: { role: string | null; model: string | null; phase: string | null }): number | null {
-  if (claim.role === "planner" || claim.role === "reviewer" || claim.role === "scout") return null;
-  if (claim.model === null) return 0;
-  if (claim.phase === null || claim.phase === "agent-running") return 1;
-  return 2;
-}
 
-/**
- * The workers a board's strip may show: not retired, bound to at least one
- * project the server's ceiling admits (never a runner serving only projects
- * this server must not speak about), and — on a one-project board — bound to
- * that project.
- */
-export function boardWorkers(runners: readonly Runner[], scope: { all: boolean; project: string | null; visible: (repo: string) => boolean }): Runner[] {
-  return runners.filter(runner =>
-    runner.retiredAt === null &&
-    runner.repos.some(repo => scope.visible(repo)) &&
-    (scope.all || scope.project === null || runner.repos.includes(scope.project)));
-}
 
 export type WorkRow = WorkFacts & { assignment?: import("./assignment.js").AssignmentSnapshot | null; assignmentProblem?: boolean; executionId?: string; familyNotice?: string | null; status: import("./workspace-projection.js").WorkStatus; resultRunId: number | null };
 
@@ -512,11 +459,7 @@ export function workRowChip(row: Pick<WorkIndexItem, "ask" | "chip" | "status" |
   return { word: label, tone: tone === "live" ? "live" : tone === "done" ? "done" : tone === "problem" ? "failed" : "" };
 }
 
-/** The board's four columns: what needs you, what will start on its own, what runs, what finished. */
-export type WorkBoard = { needs: WorkIndexPage; queued: WorkIndexPage; running: WorkIndexPage; finished: WorkIndexPage };
 
-/** The compact completed row shared by both halves of the control room. */
-export type WorkbenchDone = { taskId: string; title: string; outcome: string | null; repo: string | null };
 
 export type OnboardCardState =
   | { enabled: false; why: string }
@@ -543,7 +486,6 @@ export function githubIdentityOf(remoteUrl: string): string | null {
  * front of a partition, so the handler resolves it (slice 1b, fix 1). */
 export const QUEUE_FRONT = "__TOP__";
 
-export type QueueCardTask = ReturnType<Store["queueScoped"]>[number] & { dispatch?: DispatchDiagnosis | null };
 
 export type PeekAdmission = {
   run: Run;

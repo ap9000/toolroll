@@ -834,7 +834,7 @@ export function createDemoSandbox(now: Date): {
 type DemoProject = "payments-api" | "web-console";
 type DemoFile = { path: string; before: string | null; after: string };
 
-export type DemoPlan = {
+type DemoPlan = {
   kind: "flaky-test" | "bug" | "copy" | "flag" | "default";
   project: DemoProject;
   title: string;
@@ -971,7 +971,7 @@ function demoLeadFiles(project: DemoProject): Record<string, string> {
 }
 
 /** The scripted lead's choice: a plan named by the request's words, else the default. */
-export function pickDemoPlan(text: string): DemoPlan {
+function pickDemoPlan(text: string): DemoPlan {
   const words = text.toLowerCase();
   if (/\b(tests?|flaky|flake|spec|ci)\b/.test(words)) return DEMO_PLANS["flaky-test"];
   if (/\b(flags?|toggle|feature|rollout)\b/.test(words)) return DEMO_PLANS.flag;
@@ -985,7 +985,7 @@ function unifiedDiff(file: DemoFile): { patch: string; additions: number; deleti
   const split = (text: string | null): string[] => (text === null ? [] : text.replace(/\n$/, "").split("\n"));
   const a = split(file.before);
   const b = split(file.after);
-  const lcs: number[][] = Array.from({ length: a.length + 1 }, () => new Array<number>(b.length + 1).fill(0));
+  const lcs: number[][] = Array.from({ length: a.length + 1 }, () => Array.from({ length: b.length + 1 }, () => 0));
   for (let i = a.length - 1; i >= 0; i--) {
     for (let j = b.length - 1; j >= 0; j--) lcs[i]![j] = a[i] === b[j] ? lcs[i + 1]![j + 1]! + 1 : Math.max(lcs[i + 1]![j]!, lcs[i]![j + 1]!);
   }

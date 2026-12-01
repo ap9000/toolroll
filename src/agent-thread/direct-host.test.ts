@@ -11,7 +11,7 @@ import { openStore } from "../store.js";
 import { sealVerificationReceipt } from "../verification-evidence.js";
 import { FakeCustody, GIT_TEST_ENV as GIT_ENV, cleanTempDirs, makeGitRepo, mkTempDir } from "./_test-kit.js";
 import * as arts from "./artifacts.js";
-import type { CustodyIO, ProcessWitness, ProcRow } from "./custody.js";
+import type { CustodyIO, ProcRow } from "./custody.js";
 import { DirectChatHost, buildProviderCommand, buildSanitizedChildEnv, buildTurnPrompt, directChatPostureOf, importLegacyDirectChatJson, parseDirectChatLine, writeDirectChatLogFixture } from "./direct-host.js";
 import * as gw from "./git-workspace.js";
 import { baseStillAncestor, cancelDirectChatShip, directChatArmedPass, executeDirectChatShip, listDirectChatShips, previewDirectChatShip } from "./ship.js";
@@ -312,7 +312,7 @@ describe("DirectChatHost, workspace isolation, artifacts & Direct Chat Ship", ()
       store.handle.prepare("INSERT INTO pull_request_follow (publication, flow_card, revisions, created_at, updated_at) VALUES (?, NULL, 0, ?, ?)").run(pubId, T1.toISOString(), T1.toISOString());
       store.handle.prepare("UPDATE direct_chat_ship SET state = 'completed' WHERE id = ?").run(sh4.ship.id);
       const ghActions: string[] = [];
-      const failPass = await directChatArmedPass(store, { root: evRoot, clock: () => T1, exec: async (_c, args) => { ghActions.push(`${args[0]} ${args[1]}`); return args[0] === "pr" && args[1] === "view" ? { code: 0, stdout: JSON.stringify({ state: "OPEN", isDraft: false, headRefOid: sh4.ship.candidateSha, statusCheckRollup: [{ status: "COMPLETED", conclusion: "SUCCESS" }], mergeCommit: null, baseRefName: "main", url: "https://github.com/acme/payments-api/pull/42" }), stderr: "", notFound: false } : { code: 1, stdout: "", stderr: "GraphQL: Base branch policy blocked merge temporarily", notFound: false }; } });
+      const failPass = await directChatArmedPass(store, { root: evRoot, clock: () => T1, exec: async (_c, args) => { ghActions.push(`${args[0]} ${args[1]}`); return args[0] === "pr" && args[1] === "view" ? { code: 0, stdout: JSON.stringify({ state: "OPEN", isDraft: false, headRefOid: sh4.ship.candidateSha, statusCheckRollup: [{ status: "COMPLETED", conclusion: "SUCCESS" }], mergeCommit: null, baseRefName: "main", url: "https://github.com/acme/payments-api/pull/42" }), stderr: "", timedOut: false, notFound: false } : { code: 1, stdout: "", stderr: "GraphQL: Base branch policy blocked merge temporarily", timedOut: false, notFound: false }; } });
       expect(ghActions).toContain("pr merge"); expect(failPass.waiting).toBe(1);
       expect(listDirectChatShips(store, started.thread.id).find(s => s.id === sh4.ship.id)).toMatchObject({ state: "completed", mergeToken: null, detail: expect.stringContaining("Base branch policy") });
     } finally { host.close(); store.close(); }

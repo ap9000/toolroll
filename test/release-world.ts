@@ -20,52 +20,54 @@ export const tagPassing = (names: readonly string[]): CheckRun[] => names.map(na
 export const MUTATIONS = ["fileGate", "complete", "deploy", "merge", "deleteBranch", "createTag", "propose", "brewMerge"] as const;
 export type Mutation = typeof MUTATIONS[number];
 
+const freshState = () => ({
+  now: T0,
+  step: "",
+  branchHead: SHA as string | null,
+  main: "e".repeat(40),
+  mainReads: 0,
+  mainAt: null as ((read: number) => string | null) | null,
+  upToDate: true as boolean | null,
+  /** Main's protection as GitHub answers it; derived from `upToDate` unless a test sets it. */
+  protection: undefined as MainProtection | null | undefined,
+  /** main gained a commit the branch doesn't have. */
+  mainMoved: false,
+  pr: { number: 170, state: "open" as "open" | "closed" | "merged", head: SHA, base: "main", mergeCommit: null as string | null },
+  trees: new Map<string, string>([[SHA, TREE]]),
+  files: new Map<string, string>([["package.json", JSON.stringify({ name: "toolroll", version: "0.9.52" })], ["CHANGELOG.md", "# Changelog\n\n## 0.9.52 — 2026-10-08\n\n- One-command release.\n"]]),
+  gate: { exists: false, candidate: null, scopeDigest: null, approval: null, result: null, failed: null, completion: null } as GateState,
+  /** The one release task this world holds. */
+  gateId: null as string | null,
+  /** Whether pre-deploy CI reads see `checks` as set. Off: the gate and deploy see green, so tests of failures
+   * after deployment keep that timing. Automatic seals always see the stored checks. */
+  gateSeesChecks: false,
+  checks: new Map<string, CheckRun[]>([[SHA, passing(REQUIRED_PR_CHECKS)], [`brew:${OTHER}`, passing(["brew test"]).map(run => ({ ...run, app: "github-actions" }))]]),
+  installed: { services: [OLD], clis: [{ name: "toolroll", runtime: OLD as string | null }, { name: "standing-orders", runtime: OLD as string | null }] },
+  /** Where each CLI name's link points, and whether moving them fails its check. */
+  links: new Map<string, string | null>([["/usr/local/bin/toolroll", `${OLD}/bin.js`], ["/usr/local/bin/standing-orders", `${OLD}/bin.js`]]),
+  linkFails: false,
+  commits: new Map([[OLD, OTHER], [NEW, SHA]]),
+  running: 0,
+  tags: new Map<string, string>(),
+  published: false,
+  released: false,
+  brew: { kind: "missing" } as HomebrewState,
+  brewChecked: true,
+  brewStatuses: [] as CheckRun[],
+  /** What the adapter's check of the change at its exact head says (its own branch, npm's tarball and sha256). */
+  brewVerified: { ok: true } as { ok: true } | { ok: false; why: string },
+  /** Whether GitHub's check history reads whole (fewer than 1000 suites). */
+  ciComplete: true,
+  calls: [] as string[],
+  said: [] as string[],
+});
+/** What a person or the worker does while the release waits: applied on each sleep. */
+type WorldState = ReturnType<typeof freshState> & { onSleep: ((state: WorldState) => void)[] };
+
 /** A scripted world: GitHub, npm, the tap and the installed Toolroll, with every change it was asked to make. */
 export function world(options: { crashAfter?: Mutation } = {}) {
   let crash = options.crashAfter;
-  const s = {
-    now: T0,
-    step: "",
-    branchHead: SHA as string | null,
-    main: "e".repeat(40),
-    mainReads: 0,
-    mainAt: null as ((read: number) => string | null) | null,
-    upToDate: true as boolean | null,
-    /** Main's protection as GitHub answers it; derived from `upToDate` unless a test sets it. */
-    protection: undefined as MainProtection | null | undefined,
-    /** main gained a commit the branch doesn't have. */
-    mainMoved: false,
-    pr: { number: 170, state: "open" as "open" | "closed" | "merged", head: SHA, base: "main", mergeCommit: null as string | null },
-    trees: new Map<string, string>([[SHA, TREE]]),
-    files: new Map<string, string>([["package.json", JSON.stringify({ name: "toolroll", version: "0.9.52" })], ["CHANGELOG.md", "# Changelog\n\n## 0.9.52 — 2026-10-08\n\n- One-command release.\n"]]),
-    gate: { exists: false, candidate: null, scopeDigest: null, approval: null, result: null, failed: null, completion: null } as GateState,
-    /** The one release task this world holds. */
-    gateId: null as string | null,
-    /** What a person or the worker does while the release waits: applied on each sleep. */
-    onSleep: [] as ((state: typeof s) => void)[],
-    /** Whether pre-deploy CI reads see `checks` as set. Off: the gate and deploy see green, so tests of failures
-     * after deployment keep that timing. Automatic seals always see the stored checks. */
-    gateSeesChecks: false,
-    checks: new Map<string, CheckRun[]>([[SHA, passing(REQUIRED_PR_CHECKS)], [`brew:${OTHER}`, passing(["brew test"]).map(run => ({ ...run, app: "github-actions" }))]]),
-    installed: { services: [OLD], clis: [{ name: "toolroll", runtime: OLD as string | null }, { name: "standing-orders", runtime: OLD as string | null }] },
-    /** Where each CLI name's link points, and whether moving them fails its check. */
-    links: new Map<string, string | null>([["/usr/local/bin/toolroll", `${OLD}/bin.js`], ["/usr/local/bin/standing-orders", `${OLD}/bin.js`]]),
-    linkFails: false,
-    commits: new Map([[OLD, OTHER], [NEW, SHA]]),
-    running: 0,
-    tags: new Map<string, string>(),
-    published: false,
-    released: false,
-    brew: { kind: "missing" } as HomebrewState,
-    brewChecked: true,
-    brewStatuses: [] as CheckRun[],
-    /** What the adapter's check of the change at its exact head says (its own branch, npm's tarball and sha256). */
-    brewVerified: { ok: true } as { ok: true } | { ok: false; why: string },
-    /** Whether GitHub's check history reads whole (fewer than 1000 suites). */
-    ciComplete: true,
-    calls: [] as string[],
-    said: [] as string[],
-  };
+  const s: WorldState = { ...freshState(), onSleep: [] };
   /** A change lands, and then (once, when asked) the process dies before hearing back. */
   const landed = (name: Mutation) => {
     s.calls.push(name);

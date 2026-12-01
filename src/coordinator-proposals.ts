@@ -14,7 +14,7 @@ import type { CoordinatorProposalKind, Store } from "./store.js";
 import { authenticateCoordinator, type VerifiedCoordinator } from "./coordinator.js";
 import { decisionOver, honestText, readTouches, readAcceptanceArg } from "./lead-tools.js";
 
-export const PER_CID_PENDING_PROPOSALS = 20;
+const PER_CID_PENDING_PROPOSALS = 20;
 
 export type ProposeOutcome =
   | { ok: true; id: number; kind: CoordinatorProposalKind; awaiting: string }

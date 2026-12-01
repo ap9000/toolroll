@@ -18,21 +18,20 @@
  * real mail server (the email inbox check is skipped without it); python3
  * for the Python script. Spends a few subscription turns and real builds.
  */
-import { execFileSync, spawn } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer } from "node:http";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
 import { createHash, generateKeyPairSync, randomBytes, sign as signWith } from "node:crypto";
-import { checkedEnv, ownRoot, flag, keyedHeaders, kitSave, freePort, GiveUp, groupAlive, groupList, mailSink, option, own, REAL_MODEL, REAL_TURN_MS, SCRIPTED, signInLinkFrom, signInOpenerStandIn, Skip, SKIPPED_FADE, spawnOwned, stopGroups, waitFor, world, insideFence } from "./e2e-kit.mjs";
+import { checkedEnv, ownRoot, flag, keyedHeaders, kitSave, freePort, GiveUp, groupAlive, groupList, option, own, REAL_MODEL, REAL_TURN_MS, SCRIPTED, signInLinkFrom, signInOpenerStandIn, Skip, SKIPPED_FADE, spawnOwned, stopGroups, waitFor, world, insideFence } from "./e2e-kit.mjs";
 import { makeTempRoot } from "./suite-lifecycle.mjs";
 import { isolatedEnvironment } from "./isolated-env.mjs";
 /** The saved login `up` writes: in the reserved secrets folder, else (an older install) beside the database. */
 const savedLoginOf = state => existsSync(join(state, ".toolroll-secrets", "up-login.txt")) ? join(state, ".toolroll-secrets", "up-login.txt") : join(state, "up-login.txt");
 
-const skipBuild = flag("--skip-build");
 
 /** The groups, in the order they're listed, with how many journeys each has, how many of those are real-model, and how
  * many of its scripted ones another group runs too (checked at the end of every run). Every journey that isn't
@@ -1356,7 +1355,7 @@ await journey("console", SCRIPTED, "Models: Check now reads the live model lists
   await Promise.all([page.waitForNavigation(), page.click('form[action="/settings/models/check"] button')]);
   // The page that loads draws its answer a moment after the load: wait for the line, don't read it once.
   const line = () => page.locator('p[role="status"]').first().innerText().catch(() => "");
-  const said = await until("checking to say Checked", async () => { const text = await line(); return /^Checked\./.test(text) ? text : false; }, { timeoutMs: 15_000, everyMs: 200, seen: line });
+  const said = await until("checking to say Checked", async () => { const text = await line(); return text.startsWith('Checked.') ? text : false; }, { timeoutMs: 15_000, everyMs: 200, seen: line });
   return { said };
 });
 
@@ -1804,7 +1803,7 @@ await journey("mail", SCRIPTED, "Follow-ups: a card emails someone and waits; th
     // Each waiting card says until when, in the viewer's own time.
     await page.reload(); await page.waitForSelector("[data-zone]");
     const until42 = await page.locator("[data-card-deadline]").first().innerText();
-    if (!/^No reply by /.test(until42)) throw new Error(`the card says: ${until42}`);
+    if (!until42.startsWith('No reply by ')) throw new Error(`the card says: ${until42}`);
     await shot("follow-ups-waiting");
     const asked = await until("Priya's email", async () => (await mail.inbox("priya@example.com")).find(one => one.subject === "Question about order 42"), { timeoutMs: 60_000, everyMs: 2000 });
     const asked43 = await until("Sam's email", async () => (await mail.inbox("sam@example.com")).find(one => one.subject === "Question about order 43"), { timeoutMs: 60_000, everyMs: 2000 });
@@ -2434,7 +2433,7 @@ await journey("rosa", SCRIPTED, "A subagent's routine: added on its page for wee
   if (!desk) throw new Error("Rosa has no desk");
   await Promise.all([page.waitForNavigation(), routine.locator('button:has-text("Run now")').click()]);
   const answer = await until("Rosa's answer to reach her manager", async () => rows("SELECT subject, body FROM notification WHERE kind = 'teammate-reply' AND recipient = 'alex' AND subject LIKE 'Rosa · %'")[0] ?? null, { timeoutMs: 300_000, everyMs: 3000 });
-  if (!/^Rosa · Support: Look up order 2201/.test(answer.subject) || !/2201|lamp|refund/i.test(answer.body)) throw new Error(`the answer: ${answer.subject} — ${answer.body}`);
+  if (!answer.subject.startsWith('Rosa · Support: Look up order 2201') || !/2201|lamp|refund/i.test(answer.body)) throw new Error(`the answer: ${answer.subject} — ${answer.body}`);
   const card = (await flowView(desk)).cards[0];
   if (card?.stage !== "done") throw new Error(`the routine's card is in ${card?.stage}`);
   await page.goto(`${base}/settings/lead/subagents/${mate}#desk`); await page.waitForLoadState("load");
@@ -3682,7 +3681,7 @@ await journey("easy-start", SCRIPTED, "A revision with long words, then a build 
   const status = (await on.locator("[data-task-status]").first().innerText()).replace(/\s+/g, " ");
   // The worker tries a failed build again after a pause: the status says when, once, in words (never a raw stamp).
   if (!/fail|stopped|couldn.t|didn.t|tries again/i.test(status)) throw new Error(`the failed task's status says: ${status.slice(0, 300)}`);
-  if (/tries again/.test(status) && !/^Waiting/.test(status)) throw new Error(`a retry's heading doesn't say so: ${status.slice(0, 300)}`);
+  if (/tries again/.test(status) && !status.startsWith('Waiting')) throw new Error(`a retry's heading doesn't say so: ${status.slice(0, 300)}`);
   if (/Waiting\s+Waiting/.test(status) || /\d{4}-\d\d-\d\dT\d\d:/.test(status)) throw new Error(`the failed task's status repeats itself or shows a raw time: ${status.slice(0, 300)}`);
   // Its long title is filed whole: every word the person typed.
   const titled = laptopRows(`SELECT title FROM task WHERE id = '${failing}'`)[0]?.title ?? "";

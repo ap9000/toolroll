@@ -16,7 +16,7 @@ export const REMOTE_TUI_COMMANDS = [
   "task unhold",
   "task requeue",
 ] as const;
-export type RemoteTuiCommand = (typeof REMOTE_TUI_COMMANDS)[number];
+type RemoteTuiCommand = (typeof REMOTE_TUI_COMMANDS)[number];
 
 const printable = z.string().refine(value => [...value].length >= 1 && [...value].length <= 200
   && !/[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff\ud800-\udfff]/u.test(value));
@@ -35,7 +35,7 @@ export const terminalConnectionSchema = z.strictObject({
   }),
 });
 export type TerminalConnection = z.infer<typeof terminalConnectionSchema>;
-export const TERMINAL_CONNECTION_ERRORS = [
+const TERMINAL_CONNECTION_ERRORS = [
   "request",
   "unauthenticated",
   "credential-purpose",

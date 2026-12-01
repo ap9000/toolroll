@@ -76,7 +76,7 @@ export const REVIEW_CONTEXT_LIMITS = {
   items: 200,
 } as const;
 
-export type ContextGapReason =
+type ContextGapReason =
   | "source-missing"
   | "source-unverified"
   | "source-proof-missing"
@@ -92,9 +92,9 @@ export type ContextGapReason =
   | "secret-redacted"
   | "capture-failed";
 
-export type ContextItemWhy = "source-criterion-evidence" | "source-changed-path" | "candidate-changed-path";
+type ContextItemWhy = "source-criterion-evidence" | "source-changed-path" | "candidate-changed-path";
 
-export type ReviewContextItem = {
+type ReviewContextItem = {
   /** `ctx-<n>`: the provenance token a reviewer cites in its notes. */
   id: string;
   path: string;
@@ -130,7 +130,7 @@ type AncestorPatchSegment = {
   bytes: number;
 };
 
-export type ReviewContextIdentity = {
+type ReviewContextIdentity = {
   path: string;
   commit: string;
   blob: string;
@@ -142,14 +142,14 @@ export type ReviewContextIdentity = {
   unchangedSinceSource: boolean | null;
 };
 
-export type ReviewContextGap = {
+type ReviewContextGap = {
   reason: ContextGapReason;
   path: string | null;
   criteria: string[];
   detail: string;
 };
 
-export type PriorReviewSupport = {
+type PriorReviewSupport = {
   criterionId: string;
   sourceRun: number;
   reviewerRun: number;
@@ -168,7 +168,7 @@ export type PriorReviewSupport = {
   reasons: string[];
 };
 
-export type CriterionContextCoverage = {
+type CriterionContextCoverage = {
   id: string;
   /** `patch`: judged from this revision's own diff (a criterion new to this
    * rubric, or one whose relevant code the patch touches). `context`:
@@ -244,7 +244,7 @@ function historicalReviewerLineage(store: Store, reviewerId: number) {
 
 /** Fingerprint every input the ancestor review depended on, including
  * absent inputs and later additions. No transcript or checkout is copied. */
-export function reviewContextBindingOf(store: Store, runId: number, candidate = false): { run: number; sha256: string; candidate?: true } {
+function reviewContextBindingOf(store: Store, runId: number, candidate = false): { run: number; sha256: string; candidate?: true } {
   const run = store.getRun(runId);
   const taskId = run === null ? null : store.externalIdFor(run.taskRef);
   const scope = taskId === null ? null : store.getScope(taskId);
@@ -311,9 +311,8 @@ const ITEM_ID = /^ctx-[1-9][0-9]{0,3}$/;
 
 /** A candidate path the object reader will accept on argv: repository-
  * relative, no `..` or `.` segments, no leading dash, no control bytes. */
-export function safeContextPath(path: string): boolean {
+function safeContextPath(path: string): boolean {
   if (path.length === 0 || path.length > 300 || path.startsWith("-") || path.startsWith("/") || path.includes("\\")) return false;
-  // eslint-disable-next-line no-control-regex
   if (/[\u0000-\u001f\u007f]/.test(path)) return false;
   return path.split("/").every(segment => segment.length > 0 && segment !== "." && segment !== "..");
 }
@@ -753,7 +752,7 @@ export async function captureReviewContext(
  * The derivation, separated from storage so a test can hold the inventory
  * against a real repository without an evidence root.
  */
-export async function deriveReviewContext(
+async function deriveReviewContext(
   store: Store,
   git: GitRunner,
   args: CaptureReviewContextArgs,
@@ -903,7 +902,7 @@ export async function deriveReviewContext(
   // signed scope may widen its context; read exact committed paths/directories,
   // under the same existing size/item bounds. Unsupported patterns stay gaps.
   if (generalPaths.length === 0 && sourceScopeVerified) {
-    const paths = sourceScope!.touches.filter(path => safeContextPath(path.replace(/\/$/, "")) && !/[?*\[\]]/.test(path));
+    const paths = sourceScope!.touches.filter(path => safeContextPath(path.replace(/\/$/, "")) && !/[?*[\]]/.test(path));
     if (paths.length > 0) {
       const listed = await git("git", [...gitRead(), "ls-tree", "-r", "-z", "--name-only", args.head, "--", ...paths], { cwd: args.worktree, maxBuffer: 4 * 1024 * 1024 });
       if (listed.code === 0) generalPaths.push(...[...new Set(listed.stdout.split("\0").filter(safeContextPath))].sort());

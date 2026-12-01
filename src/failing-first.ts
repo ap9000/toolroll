@@ -6,7 +6,7 @@ import { readingFleet } from "./fleet-schema.js";
 import { cleanFindingText, familyRootOf } from "./findings.js";
 import type { Store } from "./store.js";
 
-export const FAILING_FIRST_OUTPUT_LIMIT = 2_000;
+const FAILING_FIRST_OUTPUT_LIMIT = 2_000;
 /** Where the agent writes its report, in the attempt's own mailbox folder. */
 export const FAILING_FIRST_FILE = "failing-first.json";
 export const failingFirstReportSchema = z.strictObject({ key: z.string().min(1).max(64), test: z.string().min(1).max(300), output: z.string().min(1).max(FAILING_FIRST_OUTPUT_LIMIT) });

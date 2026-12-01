@@ -11,9 +11,9 @@ import { labelOf, nameOf, zonesOf } from "./subagent-admin.js";
 import { parseSoul } from "./subagents.js";
 import { deskOf } from "./subagent-desk.js";
 
-export type PersonEntry = { id: string; account: string; name: string; role: string; projects: string[]; profile: string | null };
-export type SubagentEntry = { id: string; mate: SubagentRow; name: string; role: string; project: string };
-export type TeamEntry = { id: string; conversation: string; name: string; members: string[]; purpose: string; projects: string[] };
+type PersonEntry = { id: string; account: string; name: string; role: string; projects: string[]; profile: string | null };
+type SubagentEntry = { id: string; mate: SubagentRow; name: string; role: string; project: string };
+type TeamEntry = { id: string; conversation: string; name: string; members: string[]; purpose: string; projects: string[] };
 export type PeopleIndex = { people: PersonEntry[]; subagents: SubagentEntry[]; teams: TeamEntry[] };
 
 const OPEN_TASK = new Set(["queued", "running", "failed"]);
@@ -111,7 +111,7 @@ export function personEntry(store: Store, owner: string, repos: readonly string[
   }
   const mate = index.subagents.find(one => one.id === id);
   if (mate !== undefined) {
-    const flows = new Set([...zonesOf(store, mate.mate).map(one => `${one.flow}:${one.zone}`)]);
+    const flows = new Set(zonesOf(store, mate.mate).map(one => `${one.flow}:${one.zone}`));
     const desk = deskOf(store, mate.mate)?.id ?? null;
     const cards = store.activeFlowCards(mate.mate.repo).filter(card => flows.has(`${card.flow}:${card.stage}`) || card.flow === desk)
       .slice(0, 10).map(card => ({ card: card.id, flow: card.flow, title: card.title, zone: card.stage }));

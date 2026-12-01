@@ -33,7 +33,7 @@ import { projectName } from "./project.js";
 import type { FlowCardRow, FlowRow, FlowTriggerRow, Store, SubagentQuestionRow } from "./store.js";
 
 /** One trigger's few words: a button's press, else its headline (what the Flows list and the Mac app both show). */
-export function oneTriggerWords(store: Store, trigger: FlowTriggerRow): string | null {
+function oneTriggerWords(store: Store, trigger: FlowTriggerRow): string | null {
   const config = triggerConfigOf(trigger);
   if (config === null) return null;
   return config.kind === "button" ? `When someone presses ${config.label}` : triggerHeadline(config, store).name;
@@ -50,8 +50,8 @@ export function triggerWords(store: Store, triggers: readonly FlowTriggerRow[]):
 
 export type AutomationGroup = "needs" | "running" | "on" | "paused";
 /** The most flows GET /engine/automations sends, and the longest last result it sends for a trigger. */
-export const AUTOMATIONS_MAX = 100;
-export const AUTOMATION_OUTCOME_MAX = 200;
+const AUTOMATIONS_MAX = 100;
+const AUTOMATION_OUTCOME_MAX = 200;
 
 /** One trigger as the Mac app's Automations screen reads it (contracts/engine-api.ts automationsSchema). */
 export type AutomationTrigger = {
@@ -69,7 +69,7 @@ const isoOrNull = (at: string | null): string | null => {
   return Number.isFinite(ms) ? new Date(ms).toISOString() : null;
 };
 
-export function nightlyHealthOf(store: Store, flow: FlowRow): string | null {
+function nightlyHealthOf(store: Store, flow: FlowRow): string | null {
   const nightly = store.flowTriggers(flow.id).find(one => one.state === "active" && triggerConfigOf(one)?.kind === "schedule" && (triggerConfigOf(one) as { order?: { check?: unknown } }).order?.check !== undefined);
   return nightly === undefined ? null : nightlyHealthWords(store, flow.repo, nightly.updatedAt, new Date());
 }
@@ -139,7 +139,7 @@ export function flowCardWaitsOn(store: Store, flow: FlowRow, card: FlowCardRow, 
 }
 
 /** A check zone's card waiting for browser use (flow-browser.ts): the flow's browser isn't allowed and the card says so. */
-export function browserWaitOn(card: Pick<FlowCardRow, "state" | "waiting">, stage: FlowStage | undefined, browser: { status: string } | null): boolean {
+function browserWaitOn(card: Pick<FlowCardRow, "state" | "waiting">, stage: FlowStage | undefined, browser: { status: string } | null): boolean {
   return card.state === "active" && stage?.kind === "check" && stage.browser === true && browser !== null && browser.status !== "allowed"
     && card.waiting !== null && card.waiting.startsWith(`${stage.title} starts a browser`);
 }

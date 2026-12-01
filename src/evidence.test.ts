@@ -38,6 +38,7 @@ describe("reading evidence back, believing nothing", () => {
     capture: "git diff (exit 0)",
     createdAt: "2026-08-12T00:00:00.000Z",
     redacted: false,
+    captureStatus: null,
     ...overrides,
   });
 

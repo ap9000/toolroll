@@ -82,7 +82,7 @@ import type { PublishExec } from "../publish.js";
 import type { Runner } from "../backend.js";
 
 /** The ledger act an approvals unlock writes (who, which passkey, which phone, for how long). */
-export const APPROVALS_UNLOCKED_ACTION = "approvals unlocked";
+const APPROVALS_UNLOCKED_ACTION = "approvals unlocked";
 
 /** Mac consent window duration for enrolling a passkey on an iPhone (5 minutes). */
 export const PASSKEY_ENROLLMENT_WINDOW_MS = 5 * 60 * 1000;

@@ -51,7 +51,7 @@ describe('shared team transport', () => {
     const authenticate = vi.fn(() => ({ name: 'alex', generation: 2 }));
     const denied = { ok: false as const, status: 429 as const, limit: 'per-minute' as const, retryAfter: 19 };
     const admit = vi.fn(() => stage === 'source' ? denied : { ok: true as const });
-    const admitAuthenticated = vi.fn(() => denied);
+    const admitAuthenticated = vi.fn<NonNullable<TeamHttpOptions['admitAuthenticated']>>(() => denied);
     const { url, execute } = await fixture({ authenticate, admit, admitAuthenticated });
     // Invalid JSON would fail parsing if the adapter read it before deciding admission.
     const response = await fetch(url + '/api/team', { method: 'POST', headers, body: '{invalid' });

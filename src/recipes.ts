@@ -16,34 +16,8 @@ import { RECIPE_FORMAT, RECIPE_LIMITS, readRecipeDocument, type RecipeDocument, 
 import { resolve } from "node:path";
 import { FolderUnavailable } from "./folder-gate.js";
 
-export const RECIPE_SCHEMA = `
-CREATE TABLE IF NOT EXISTS workflow_recipe (
-  id TEXT NOT NULL, revision INTEGER NOT NULL CHECK(revision > 0),
-  repo TEXT NOT NULL, document TEXT NOT NULL, digest TEXT NOT NULL,
-  author TEXT NOT NULL, created_at TEXT NOT NULL,
-  PRIMARY KEY(id, revision)
-);
-CREATE INDEX IF NOT EXISTS workflow_recipe_project ON workflow_recipe(repo, id, revision DESC);
-CREATE TRIGGER IF NOT EXISTS workflow_recipe_no_update BEFORE UPDATE ON workflow_recipe
-BEGIN SELECT RAISE(ABORT, 'recipe revisions are immutable'); END;
-CREATE TRIGGER IF NOT EXISTS workflow_recipe_no_delete BEFORE DELETE ON workflow_recipe
-BEGIN SELECT RAISE(ABORT, 'recipe revisions are immutable'); END;
-CREATE TABLE IF NOT EXISTS workflow_preview (
-  token TEXT PRIMARY KEY, actor TEXT NOT NULL, repo TEXT NOT NULL,
-  document TEXT NOT NULL, digest TEXT NOT NULL, source TEXT NOT NULL,
-  created_at TEXT NOT NULL, expires_at TEXT NOT NULL,
-  -- routine_id: history (routines became scheduled flows in v115; the flow_id column is added after this runs).
-  task_id TEXT REFERENCES task(id), routine_id INTEGER,
-  saved_id TEXT, saved_revision INTEGER,
-  CHECK(task_id IS NULL OR routine_id IS NULL),
-  FOREIGN KEY(saved_id, saved_revision) REFERENCES workflow_recipe(id, revision)
-);
-CREATE INDEX IF NOT EXISTS workflow_preview_project ON workflow_preview(repo, created_at DESC);
-CREATE INDEX IF NOT EXISTS workflow_preview_source ON workflow_preview(repo, source, created_at DESC)
-WHERE task_id IS NOT NULL OR routine_id IS NOT NULL;
-`;
 
-export type { RecipeDocument, RecipeInput } from "./contracts/recipes.js";
+export type { RecipeDocument } from "./contracts/recipes.js";
 export const RECIPE_INPUT_LIMIT = RECIPE_LIMITS.inputs;
 export type RecipeAnswers = ReadonlyMap<string, string>;
 export type Recipe = { id: string; revision: number; repo: string | null; document: RecipeDocument; digest: string; author: string };
@@ -74,7 +48,7 @@ export function recipeFromForm(body: URLSearchParams): RecipeDocument {
     if (!statement && !how) continue;
     acceptance.push({ id: body.get(`criterion-${i}-id`) || `c${i + 1}`, statement, how: how || null, evidence: body.getAll(`criterion-${i}-evidence`) as AcceptanceCriterion["evidence"] });
   }
-  for (const key of body.keys()) if (/^criterion-/.test(key) && (!/^criterion-(?:[0-9]|1[01])-(?:statement|how|id|evidence)$/.test(key))) throw new RecipeError("A recipe supports at most 12 success checks.");
+  for (const key of body.keys()) if (key.startsWith("criterion-") && (!/^criterion-(?:[0-9]|1[01])-(?:statement|how|id|evidence)$/.test(key))) throw new RecipeError("A recipe supports at most 12 success checks.");
   const inputs: RecipeInput[] = [];
   for (let i = 0; i < RECIPE_INPUT_LIMIT; i++) {
     for (const key of ["key", "label", "default"]) if (body.getAll(`input-${i}-${key}`).length > 1) throw new RecipeError("A question has duplicated fields.");
@@ -123,9 +97,9 @@ function structureError(issues: readonly ContractIssue[]): RecipeError {
   }
   if (field === "inputs") {
     const advice = first.path === "inputs" ? "Add between 1 and 8 questions, or remove the empty questions to save a fixed recipe."
-      : /\.key$/.test(first.path) ? "Give each question a unique key: lowercase letters, numbers, or underscores, starting with a letter (up to 32 characters)."
-      : /\.label$/.test(first.path) ? "Give each question a readable label of up to 80 characters."
-      : /\.defaultValue$/.test(first.path) && first.kind !== "required" ? "Default answers must be plain text up to 500 characters, without input placeholders."
+      : first.path.endsWith(".key") ? "Give each question a unique key: lowercase letters, numbers, or underscores, starting with a letter (up to 32 characters)."
+      : first.path.endsWith(".label") ? "Give each question a readable label of up to 80 characters."
+      : first.path.endsWith(".defaultValue") && first.kind !== "required" ? "Default answers must be plain text up to 500 characters, without input placeholders."
       : "Questions contain only a key, label, and optional default answer.";
     return new RecipeError(`${first.line}. ${advice}`);
   }

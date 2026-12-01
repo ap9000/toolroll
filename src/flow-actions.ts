@@ -42,7 +42,7 @@ const scrub = scrubSecrets;
 
 
 // ---- secrets for web requests and scripts: flow-secrets.ts (a leaf module) ----------
-export { flowSecretNames, readFlowSecrets, scrubSecrets, SECRET_NAME, setFlowSecret } from "./flow-secrets.js";
+export { flowSecretNames, readFlowSecrets, SECRET_NAME, setFlowSecret } from "./flow-secrets.js";
 
 
 // ---- web requests ---------------------------------------------------------------

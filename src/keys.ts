@@ -69,7 +69,7 @@ export const SUBSCRIPTION_CAPABLE: Record<KeyedProviderId, boolean> = {
 
 /** The default when nothing is set: subscription where it exists (prefer
  * the plan the operator already pays for), api-key otherwise. */
-export const DEFAULT_AUTH_MODE: Record<KeyedProviderId, AuthMode> = {
+const DEFAULT_AUTH_MODE: Record<KeyedProviderId, AuthMode> = {
   // Claude and Codex have first-class subscriptions most operators
   // already pay for — prefer them. Gemini support here is key-based (a
   // Google cached login is possible but not our road), and openrouter is

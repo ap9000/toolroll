@@ -1,7 +1,7 @@
 /** The answer state machine across the main database and the coding catalog (`answers.ts`). */
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { execFile, spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { chmodSync, existsSync, linkSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, linkSync, mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
@@ -15,9 +15,7 @@ import {
   type FlexibleAnswerPayload, type FlexibleRequestInput,
 } from "./answers.js";
 import { seedFlexibleTerms, tid, until } from "../../test/flexible-thread-world.js";
-// @ts-expect-error plain ESM script without declarations
 import { checkedEnv, ownRoot } from "../../scripts/e2e-kit.mjs";
-// @ts-expect-error plain ESM script without declarations
 import { isolatedEnvironment } from "../../scripts/isolated-env.mjs";
 import { admitBeginTurn, cleanTempDirs, insertFakeLaunch, mkTempDir } from "./_test-kit.js";
 

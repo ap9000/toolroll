@@ -21,16 +21,6 @@ import { homedir, userInfo } from "node:os";
 import { basename, dirname, join } from "node:path";
 import type { Store } from "./store.js";
 
-export const CONSOLE_INSTANCE_SCHEMA = `
-CREATE TABLE IF NOT EXISTS console_instance (
-  id         INTEGER PRIMARY KEY CHECK (id = 1),
-  secret     TEXT NOT NULL,
-  pid        INTEGER NOT NULL,
-  port       INTEGER NOT NULL,
-  build      TEXT NOT NULL,
-  socket     TEXT NOT NULL,
-  started_at TEXT NOT NULL
-);`;
 
 /**
  * The socket's own owner-only directory beside the database's REAL file (a symlinked database resolves to the one
@@ -58,7 +48,7 @@ export type InstanceRecord = { secret: string; pid: number; port: number; build:
 export type HelloFacts = { pid: number; build: string; database: string; port: number };
 
 /** The record as stored: none, one this build can't read (never taken for none), or the record. */
-export function readInstanceState(store: Store): { state: "none" } | { state: "invalid" } | { state: "ok"; record: InstanceRecord } {
+function readInstanceState(store: Store): { state: "none" } | { state: "invalid" } | { state: "ok"; record: InstanceRecord } {
   const row = store.handle.prepare("SELECT secret, pid, port, build, socket, started_at FROM console_instance WHERE id = 1").get();
   if (row === undefined) return { state: "none" };
   const secret = String(row["secret"]), pid = Number(row["pid"]), port = Number(row["port"]), socket = String(row["socket"]);
@@ -366,7 +356,7 @@ export const ATTACH_REFUSAL_POLICY: Readonly<Record<AttachRefusal, "wait" | "per
 };
 /** How many times a busy console is asked in all, and the pause between asks. */
 export const ATTACH_TRIES = 3;
-export const ATTACH_PAUSE_MS = 1_000;
+const ATTACH_PAUSE_MS = 1_000;
 
 export type AttachSeams = {
   ask?: typeof askSocket;

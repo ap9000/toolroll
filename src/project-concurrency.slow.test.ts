@@ -5,7 +5,7 @@
  * given, and answers in the CLI's output envelope.
  */
 import { describe, test, expect, beforeEach, afterEach, vi } from "vitest";
-import { mkdtemp, rm, mkdir, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -130,7 +130,7 @@ describe("parallel builds from the service's builder", () => {
   /** The watch stops the moment every named task is done (or on its own signal): the
    * test waits for that event, and `--for` is only a safety cap a loaded machine never meets. */
   const watch = async (runnerToken: string, forMs: number, agent: Runner, done: string[] = []) => {
-    let observer: ReturnType<typeof openStore> | null = null;
+    let observer = null as ReturnType<typeof openStore> | null;
     const stop = done.length === 0 ? undefined : () => {
       observer ??= openStore(db);
       return done.every(id => observer!.getTask(id)?.state === "done");

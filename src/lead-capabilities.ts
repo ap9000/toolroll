@@ -22,7 +22,7 @@ import { STATE_WORDS, type Integration } from "./integrations.js";
 /** One thing the lead may depend on: its state in a few words, what it lets the lead do, and when it can't, the next step. */
 export type Capability = { name: string; state: string; ok: boolean; lets: string; next: string | null; link: ChatControl | null };
 
-export type ProjectCapabilities = {
+type ProjectCapabilities = {
   repo: string;
   agents: (Capability & { provider: string; model: string; roles: string[] })[];
   agentsProblem: Capability | null;
@@ -181,7 +181,7 @@ function workersOf(store: Store, repos: readonly string[], now: Date): Capabilit
 const INTEGRATION_LINK: Record<string, ChatControl> = { slack: "slack", discord: "discord" };
 
 /** The integrations exactly as get_integrations reads them, with what each lets the lead do and the next step. */
-export function integrationCapabilities(list: readonly Integration[]): Capabilities["integrations"] {
+function integrationCapabilities(list: readonly Integration[]): Capabilities["integrations"] {
   return list.map(one => {
     const link: ChatControl = one.group === "agents" ? "providers" : one.group === "tools" ? "tools" : INTEGRATION_LINK[one.key.replace(/^.*:/, "").toLowerCase()] ?? INTEGRATION_LINK[one.name.toLowerCase()] ?? "integrations";
     const lets = one.usedBy.length > 0 ? `use ${one.name} for ${one.usedBy.join(", ")}` : `use ${one.name}`;

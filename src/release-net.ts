@@ -15,9 +15,9 @@ export type ExecResult = { code: number; stdout: string; stderr: string };
 
 /** How long one call may keep asking, and how far apart. */
 export const NET_RETRY_BUDGET_MS = 180_000;
-export const NET_RETRY_MAX_ATTEMPTS = 12;
+const NET_RETRY_MAX_ATTEMPTS = 12;
 const BACKOFF_MS = [2_000, 4_000, 8_000, 16_000, 30_000] as const;
-export const netBackoff = (retry: number): number => BACKOFF_MS[Math.min(retry, BACKOFF_MS.length - 1)]!;
+const netBackoff = (retry: number): number => BACKOFF_MS[Math.min(retry, BACKOFF_MS.length - 1)]!;
 
 type RetryBudget = { remaining: () => number; sleep: (ms: number) => Promise<void> };
 const sharedBudget = Symbol("release retry budget");
@@ -94,7 +94,7 @@ export function transientFailure(text: string, code?: number): { words: string; 
 const failureText = (result: ExecResult) => `${result.stderr}\n${result.stdout}`;
 
 /** Whether one exec result failed transiently (exit 0 never did, unless its answer doesn't parse; see readOnlyCall). */
-export function transientResult(result: ExecResult): ReturnType<typeof transientFailure> {
+function transientResult(result: ExecResult): ReturnType<typeof transientFailure> {
   return result.code === 0 ? null : transientFailure(failureText(result), result.code);
 }
 

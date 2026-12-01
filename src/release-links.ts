@@ -12,7 +12,7 @@ import { randomUUID } from "node:crypto";
 import { lstatSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync } from "node:fs";
 import { delimiter, dirname, join, resolve } from "node:path";
 
-export const CLI_NAMES = Object.freeze(["toolroll", "standing-orders"] as const);
+const CLI_NAMES = Object.freeze(["toolroll", "standing-orders"] as const);
 
 /** One name on PATH: where its link is and what it pointed at before the release (null: not there yet). */
 export type CliLink = { name: string; path: string; before: string | null; foreign?: true };
@@ -35,7 +35,7 @@ export function findCliLinks(path = process.env["PATH"] ?? "", names: readonly s
 }
 
 /** Point `link` at `target`, atomically: a new link beside it, renamed over it. */
-export function pointLink(link: string, target: string): void {
+function pointLink(link: string, target: string): void {
   const temp = `${link}.${randomUUID().slice(0, 8)}.link`;
   symlinkSync(target, temp);
   try { renameSync(temp, link); } catch (error) { rmSync(temp, { force: true }); throw error; }

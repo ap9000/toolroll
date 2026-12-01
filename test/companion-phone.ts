@@ -262,17 +262,4 @@ export class PhoneSession {
   }
 }
 
-/** The whole pairing on the phone's side over one wire: scan, ready, (the test confirms), outcome, done. */
-export async function pairOver(wire: PhoneWire, qr: PairingQrPayload, confirm: () => Promise<unknown>, deviceName = "Test iPhone"): Promise<PairedPhone> {
-  const phone = await PairingPhone.scan(qr, wire);
-  await phone.ready(deviceName);
-  await confirm();
-  const outcome = await phone.answer(1);
-  if (outcome === null || !outcome.ok) throw new Error(`pairing outcome: ${outcome === null ? "closed" : outcome.code}`);
-  const paired = phone.paired(outcome.result);
-  await phone.done(paired.deviceId);
-  const done = await phone.answer(3);
-  if (done === null || !done.ok) throw new Error(`pair.done: ${done === null ? "closed" : done.code}`);
-  return paired;
-}
 

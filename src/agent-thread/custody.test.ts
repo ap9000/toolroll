@@ -11,7 +11,7 @@ import {
   startIdentityOf, stopCustody, trustedPython, type CustodyIO, type LaunchCustody, type ProcRow,
   type ProcessWitness, type SignalResult,
 } from "./custody.js";
-import { beginFlexibleTurn, flexibleTurn, onRelayCancel, setFlexibleSetting, type RelayCancel } from "./guards.js";
+import { flexibleTurn, onRelayCancel, setFlexibleSetting, type RelayCancel } from "./guards.js";
 import { stopFlexibleThreadAgent } from "./fence.js";
 import { flexibleSignInStatus, removeFlexibleSignIn, signInEpochOf } from "./sign-in.js";
 import {

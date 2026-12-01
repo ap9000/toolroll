@@ -10,8 +10,7 @@ import { finishGoogleConsent,GOOGLE_CALLBACK } from "../google-mail.js";
 import { kitInstalled,kitOf } from "../kits.js";
 import { CONNECT_CALLBACK,connectionsOf,finishConnect,localConnectOf,oneClickOf } from "../mcp-connect.js";
 import { learningView } from "../project-learning.js";
-import { memoryUseOf } from "../memory-use.js";
-import { afterwardsWords, lessonNoteOf, noteAfterwards } from "../lesson-notes.js";
+import { lessonNoteOf } from "../lesson-notes.js";
 import { decideTidy, disabledLessons, listTidy, proposeTidy, restoreDecision, restoreLesson, restoreReference, undoableMerges, unmergeDecisions } from "../memory-tidy.js";
 import { skillTestResult } from "../project-skills.js";
 import { discoverTools,projectToolsOf } from "../project-tools.js";
@@ -33,7 +32,6 @@ import { modeTermsFromJson } from "../modes.js";
 import { envValue } from "../names.js";
 import { REMOTE_MESSAGES } from "../operate-remote.js";
 import {
-canonicalProject,
 projectName
 } from "../project.js";
 import { ALL_CREDENTIAL_ENV,MONEY_CAPABILITIES,type ProviderId } from "../provider.js";
@@ -64,15 +62,11 @@ import { refuse } from "./refuse.js";
 import { requestContext } from "./request-context.js";
 import {
   BACKUP_EVERY_HOURS,
-  flagsOf,
   GROUP_PATHS,
   groupTitle,
   LIVE_EVERY,
   loopbackAddress,
   MAX_KEEP,
-  MEMORY_INTRO,
-  needsByGroup,
-  settingsNeeds,
   settingsWorkers,
   shortPathOf,
   telegramDeliveryWords,
@@ -96,7 +90,7 @@ import { buildersFor } from "../dispatch.js";
 import { CHANGE_DOCUMENTS } from "./settings-section-table.js";
 import { retiredRedirect } from "./retired-routes.js";
 import { HANDOFF_STYLE,redirect,respond,safeReturn,sayTo,signInSpent,startedHere } from "./http.js";
-import { html, htmlString, joinHtml, postForm, type Html, reauth } from "../html.js";
+import { html, htmlString, joinHtml, type Html } from "../html.js";
 import { authorityOfWho,browserCaller,sessionWithinLifetime,type Who } from "./session.js";
 /** settings handlers, moved without changing their route bodies. */
 import { DEFAULT_ACCENT,normalHex } from "../accent-colors.js";
@@ -129,13 +123,12 @@ import { STATE_WORDS, secretsNote, type Integration, type IntegrationGroup, type
 import { setYouiyouxIntake } from "../youiyoux-intake.js";
 import { clearProviderKey, keyStatus, plausibleKey, PROVIDER_KEY_ENV, readAuthMode, readProviderKey, saveProviderKey, setAuthMode, SUBSCRIPTION_CAPABLE, verdictWords, verifyProviderKey } from "../keys.js";
 import { NOTE_SURFACE } from "../lesson-notes.js";
-import { aboutYouOf,checkAboutYou,saveAboutYou } from "../lead-about.js";
+import { checkAboutYou,saveAboutYou } from "../lead-about.js";
 import { cancelCommitment,conditionWords,openCommitments } from '../lead-commitments.js';
-import { checkLeadIdentity,leadIdentityOf } from "../lead-identity.js";
-import { modelName as leadModelName,quickLeadModel } from "../lead-route.js";
+import { checkLeadIdentity } from "../lead-identity.js";
 import { mailboxAccess,readThroughImap } from "../mailbox.js";
 import { startConnect } from "../mcp-connect.js";
-import { decideProposal,defaultTidyAnalyzer,listProposals,memoryStatus } from "../memory-pass.js";
+import { decideProposal,defaultTidyAnalyzer,listProposals } from "../memory-pass.js";
 import { checkModels,isNewModel,modelOptions,modelWords,RUNTIME_TOOLS,runtimeStates,seenModels,setWatch,updateRuntime,watchState,type RuntimeTool } from "../model-catalog.js";
 import { acceptSuggestion, dismissSuggestion, grantWords, keepRule, modelName, ruleWords, rulesOf, setSuggestModels, startTrial, stopTrial, suggestionsFor, suggestionWords, suggestModelsOn, trialOffersFor, trialOfferWords, trialsOf, trialWords, turnOffRule } from "../route-rules.js";
 import type { RuleDoor } from "../route-store.js";
@@ -157,16 +150,16 @@ import { advancedShownNow } from "../advanced-view.js";
 import { parseMachLookup, parseReadDeny } from "../project-sandbox.js";
 import { endHoldout,setCodeMapSwitch,type MapDoor } from "../code-map-acts.js";
 import { deleteProject,holdingsWords,PROJECT_RECOVERY_DELETE_MESSAGE } from "../project-delete.js";
-import { applySavedKnowledge,changeKnowledge,knowledgeVersion,knowledgeView, STALE_KNOWLEDGE, type KnowledgeDraft } from "../project-knowledge.js";
+import { applySavedKnowledge,changeKnowledge,knowledgeVersion,knowledgeView, type KnowledgeDraft } from "../project-knowledge.js";
 import { changeLearning } from "../project-learning.js";
-import { listDecisions,recordDecision,retireDecision,searchMemory, type Decision } from "../project-memory.js";
-import { changeSkills,effectiveSkillsForRepo,githubSkill,importSkill,reviseSkillTest,skillsView,testSkill,type SkillFile } from "../project-skills.js";
+import { listDecisions,recordDecision,retireDecision } from "../project-memory.js";
+import { changeSkills,githubSkill,importSkill,reviseSkillTest,skillsView,testSkill,type SkillFile } from "../project-skills.js";
 import { changeLibrarySkill, currentLibrary, dismissHeldBundleUpdate, enabledLibrarySkills, importGithubSkillBundle, importLibrarySkill, rollbackSkillBundle, setBundleAutoUpdate, setProjectSkillOptOut, skillLibraryView, sweepSkillBundleUpdates, type SkillLibraryView } from "../skill-library.js";
 import { LOCAL_SKILL_TOOLS, LOCAL_TOOL_LABELS, setLocalSkillSync, syncEnabledLocalTools, type LocalSkillTool } from "../skill-local-sync.js";
 import { signedIn } from "../oauth-run-token.js";
 import { addToolTo,catalogTool,localAppOf,removeToolFrom,setToolSecret,splitCommandLine,testToolOf,toolSecretStorage,type ToolSpec } from "../project-tools.js";
 import { liftAuthPause } from "../provider-auth.js";
-import { isProviderId,PROVIDER_IDS,validateSpec,validModelId } from "../provider.js";
+import { isProviderId,PROVIDER_IDS } from "../provider.js";
 import { checkPublishing,MERGE_METHODS,saveMergeSettings,savePublishing,type MergeMethod, type Publishing } from '../pull-request-flow.js';
 import { isQualityMode } from "../quality.js";
 import { setUpdateChecks } from "../releases.js";
@@ -190,7 +183,7 @@ import { landedSummary, type LandedSummary } from "../landed-cleanup.js";
 import { bytesWords, CLEANUP_CHOICES, IDLE_CHOICES, idleCleanupWords, parseCleanup,parseIdle } from "../storage.js";
 import { setTaskSizing, taskSizingSetting } from "../task-sizing.js";
 import { localActNow } from "../local-owner.js";
-import { checkoutIdle,isDigestTime,leadQuickAnswersOn,liveBackupState,setCheckoutIdle,localModeOf,RESULT_SCREENSHOTS,setLeadQuickAnswers,setLiveBackupSettings,setLocalModeOff,type BackupRun, type BackupSettings, type LiveBackupState, type MonitoringStatus, type ResultScreenshots,type Store, type VerifyCommand } from "../store.js";
+import { checkoutIdle,isDigestTime,liveBackupState,setCheckoutIdle,localModeOf,RESULT_SCREENSHOTS,setLeadQuickAnswers,setLiveBackupSettings,setLocalModeOff,type BackupRun, type BackupSettings, type LiveBackupState, type MonitoringStatus, type ResultScreenshots,type Store, type VerifyCommand } from "../store.js";
 import { defaultLiveFolder,liveCopies,liveFolderOf,liveFolderProblem } from "../live-backup.js";
 import { checkTeamsCredentials,clearTeamsCredentials,loadTeamsCredentials,saveTeamsCredentials,TeamsError } from "../teams-api.js";
 import { TEAMS_MESSAGES_PATH } from "../teams.js";
@@ -205,7 +198,7 @@ import { proposeNetworkChanges } from "../route-change.js";
 /** The five operations of each chat app's settings (Slack, Teams, Discord). */
 type ChatAppAction = "connect" | "pair" | "unpair" | "disconnect" | "alerts";
 export function createSettingsHandlers(runtime: ServerRuntime) {
-  const { identities, store, providerHome, managedRepos, consoleProjects, sendScreen, chromeFor, connectionCheck, connectionKnown, lastChecks, checkRelease, clock, modelCatalog, modelSeams, toolsViewOf, codexServers, projectViewOf, sessions, restricted, options, integrations, consoleOrigin, evidenceRoot, storagePool, visible, ssoSettings, checkLocalAgents, chatKeyFor, chatCatalog, chatCatalogKnown, leadWords, agentSignInCommand, settingsUpdates, phoneSetup, authenticateApprover, authenticateCredential, deletedRepos, projectOf, providerFor, admissionList, toolHome, connectVisits, mintApprovalNonce, consumeApprovalNonce, googleVisits } = runtime;
+  const { identities, store, providerHome, managedRepos, consoleProjects, sendScreen, chromeFor, connectionCheck, connectionKnown, lastChecks, checkRelease, clock, modelCatalog, modelSeams, toolsViewOf, codexServers, projectViewOf, sessions, restricted, options, integrations, consoleOrigin, evidenceRoot, storagePool, visible, ssoSettings, checkLocalAgents, chatKeyFor, chatCatalogKnown, leadWords, agentSignInCommand, settingsUpdates, phoneSetup, authenticateApprover, authenticateCredential, deletedRepos, projectOf, providerFor, admissionList, toolHome, connectVisits, mintApprovalNonce, consumeApprovalNonce, googleVisits } = runtime;
 
   /** A Settings page drawn from section blocks (settings-form.tsx SettingsSectionBlockView): its notices from the address
    * unless given, and Back to its group's page unless it is a group's page itself (`back: null`). */
@@ -301,7 +294,6 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     const saved = store.phaseConfig(project, "build");
     const asked = url.searchParams.get("provider") ?? saved?.provider ?? "claude";
     if (!isProviderId(asked)) return refuse(response, who, 400, "Choose a known provider.", "/control");
-    const task = url.searchParams.get("task") ?? "";
     // The last sign-in check: Check again posts (docs/plans/get-side-effects.md).
     const connection = connectionKnown(asked);
     if (view === "connection") {
@@ -3496,17 +3488,6 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     return last === null ? null : last.ok === false
       ? { failed: true, words: `Failed ${when(last.startedAt)}${last.error === null ? "" : `: ${last.error}`}` }
       : { failed: false, words: last.finishedAt === null ? "Backing up now" : `Backed up ${when(last.finishedAt)}` };
-  }
-  /** The section nav's "needs you" dots, read under the same rules the overview reads them (installation facts only for
-   * a person they belong to; the bot token only then). */
-  function navFlagsFor(who: Who, now: Date): Record<string, boolean> {
-    const minimal = options.telegramTokenFile === undefined || restricted();
-    const operator = who.via === "cookie" && store.isInstanceOperator(who.name);
-    const bot = minimal ? null : loadBotToken(process.env, options.telegramTokenFile!);
-    return flagsOf(needsByGroup(settingsNeeds({
-      approver: who.role === "approver", workers: minimal ? null : settingsWorkers(store, now), backup: operator ? backupFacts(store.backupRuns(1)[0] ?? null) : null,
-      telegram: { failing: !minimal && telegramTrouble(store, bot), delivery: minimal ? null : telegramDeliveryWords(store, bot) },
-    })));
   }
   function sectionBase(who: Who, project: string | null, now: Date): SectionBase {
     const facts = requestContext.getStore();

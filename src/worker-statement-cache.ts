@@ -18,7 +18,7 @@ import type { Database, Statement } from './store.js';
 
 /** Statements kept per connection, and the total length of their texts. */
 export const STATEMENT_CACHE_MAX = 256;
-export const STATEMENT_CACHE_CHARS = 4 * 1024 * 1024;
+const STATEMENT_CACHE_CHARS = 4 * 1024 * 1024;
 
 /** Whether `sql` may be kept: a plain read naming no temp table. */
 export function cacheableRead(sql: string): boolean {

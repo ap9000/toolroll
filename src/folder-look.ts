@@ -20,11 +20,11 @@ import { resolve } from "node:path";
 import type { FolderSeen } from "./project.js";
 
 /** How long the console waits for a look before saying the folder didn't answer. */
-export const FOLDER_LOOK_MS = 4_000;
+const FOLDER_LOOK_MS = 4_000;
 
 /** The `url` of `[remote "origin"]` in a git config's text. Plain JavaScript with no outside names: the look's child
  * runs this same function (its source is sent along), so the parent and the child read a config one way. */
-export function originUrlIn(config: string): string | null {
+function originUrlIn(config: string): string | null {
   let inOrigin = false;
   for (const line of config.split("\n")) {
     if (/^\s*\[/.test(line)) {
@@ -57,7 +57,7 @@ export type FolderLookRequest =
   | { op: "list"; path: string; roots: readonly string[]; home: string; native: true };
 
 /** One look under way: its answer, and when its process has ended (a stuck child can outlive its answer). */
-export type FolderLookRun = { answer: Promise<unknown>; ended: Promise<void> };
+type FolderLookRun = { answer: Promise<unknown>; ended: Promise<void> };
 /** Starts one look. Production starts a child process; tests pass their own. */
 export type FolderLookRunner = (request: FolderLookRequest, deadlineMs: number) => FolderLookRun;
 
@@ -358,8 +358,6 @@ export async function lookProjectMcp(repo: string, options: FolderLookOptions = 
   return { ok: true, value: config !== null && typeof config === "object" && !Array.isArray(config) ? config as Record<string, unknown> : null };
 }
 
-/** One folder as the "folder" look found it: there (its identity), not there (its path), or unreadable. */
-export type FolderFacts = FolderSeen;
 const factsOf = (value: unknown): FolderSeen => {
   const one = value as { kind?: unknown; real?: unknown; path?: unknown; dir?: unknown; uid?: unknown; chain?: unknown } | null;
   if (one === null || typeof one !== "object") return { kind: "unreadable" };

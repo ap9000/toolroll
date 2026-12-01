@@ -98,7 +98,7 @@ const ACP_LOGIN: Readonly<Record<AcpProviderId, LoginCheck>> = {
 };
 
 /** Every agent Toolroll supports, in preference order. */
-export const DETECTED_AGENTS: readonly Row[] = [
+const DETECTED_AGENTS: readonly Row[] = [
   { id: "claude", name: "Claude Code", binary: "claude", signIn: "claude auth login", install: "npm install -g @anthropic-ai/claude-code", login: { kind: "checker" } },
   { id: "codex", name: "Codex", binary: "codex", signIn: "codex login", install: "npm install -g @openai/codex", login: { kind: "checker" } },
   { id: "gemini", name: "Gemini CLI", binary: "gemini", signIn: "gemini", install: null, login: { kind: "gemini" } },
@@ -106,7 +106,7 @@ export const DETECTED_AGENTS: readonly Row[] = [
   ...ACP_PROVIDER_IDS.map((id): Row => ({ id, name: ACP_AGENTS[id].name, binary: ACP_AGENTS[id].binary, signIn: ACP_AGENTS[id].signIn, install: null, login: ACP_LOGIN[id] })),
 ];
 /** The agents Toolroll can give a first task with nothing else to choose, in order. */
-export const FIRST_TASK_ORDER: readonly ProviderId[] = ["claude", "codex"];
+const FIRST_TASK_ORDER: readonly ProviderId[] = ["claude", "codex"];
 const GEMINI_KEY_SIGN_IN = "toolroll keys set gemini --key-file <file>";
 const CHOOSE_MODELS = "To give it tasks, choose its models in Settings → Models.";
 const CHOOSE_AGENT = "To give it tasks, choose it in Settings → Models.";
@@ -298,7 +298,7 @@ export function detectionReport(detection: AgentDetection): string[] {
 
 /** One command Toolroll may run for a person in a terminal pane: a program found as a trusted install on PATH
  * (status-probe.ts resolveStatusBinary) and arguments that are Toolroll's own constants. */
-export type AgentCommand = { binary: string; args: readonly string[] };
+type AgentCommand = { binary: string; args: readonly string[] };
 
 /**
  * How each agent is added, all Toolroll's own constants (never text from the agent, a page or the environment):

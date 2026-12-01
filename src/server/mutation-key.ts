@@ -37,24 +37,24 @@ const terminalSession = (session: Pick<Session, "keyEpoch">): boolean => typeof 
 const epochOf = (session: Pick<Session, "keyEpoch">): string | null => session.keyEpoch === null ? null : terminalSession(session) ? session.keyEpoch.slice(TERMINAL_EPOCH.length) : session.keyEpoch;
 
 /** The request header a fetch carries the key in. */
-export const KEY_HEADER = "x-toolroll-key";
+const KEY_HEADER = "x-toolroll-key";
 /** The form field a server-rendered form carries it in (not `key`: forms already use that for idempotency and API keys). */
 export const KEY_FIELD = "toolroll-key";
 /** A terminal socket offers `toolroll` (the protocol the server selects) and `toolroll.key.<key>` (never echoed back). */
 export const KEY_PROTOCOL = "toolroll";
-export const KEY_PROTOCOL_PREFIX = "toolroll.key.";
+const KEY_PROTOCOL_PREFIX = "toolroll.key.";
 /** Where the browser keeps it: `{ epoch, key }` in the console origin's localStorage. */
-export const KEY_STORAGE = "toolroll.key";
+const KEY_STORAGE = "toolroll.key";
 const KEY_SHAPE = /^[0-9a-f]{64}$/;
 
 /** How a person gets a fresh key: their password again (a full session), or the terminal (a local owner). */
 export type Reconnect = { kind: "password"; href: string } | { kind: "command"; command: string };
-export type KeyRefusal = { status: 403 | 409; message: string; reconnect: Reconnect };
+type KeyRefusal = { status: 403 | 409; message: string; reconnect: Reconnect };
 
-export const RESTARTED = "Toolroll restarted — reconnect to make changes.";
-export const RESTARTED_LOCAL = "Toolroll restarted — run `toolroll --web` to reconnect.";
-export const NOT_CONNECTED = "This tab isn't connected to Toolroll — reconnect to make changes.";
-export const NOT_CONNECTED_LOCAL = "This tab isn't connected to Toolroll — run `toolroll --web` to reconnect.";
+const RESTARTED = "Toolroll restarted — reconnect to make changes.";
+const RESTARTED_LOCAL = "Toolroll restarted — run `toolroll --web` to reconnect.";
+const NOT_CONNECTED = "This tab isn't connected to Toolroll — reconnect to make changes.";
+const NOT_CONNECTED_LOCAL = "This tab isn't connected to Toolroll — run `toolroll --web` to reconnect.";
 
 /** The page a request reads, without the workspace read's own parameters: where a reconnect comes back to. */
 export function pagePathOf(url: URL): string {

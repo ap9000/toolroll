@@ -177,9 +177,10 @@ test.each([false, true])("browser use: a waiting card opens Allow browser, the p
   const base = view("Run journeys starts a browser, and no one has approved browser use for the Checkout flow, so it didn't run.", "w");
   const waiting: BrowserFlowView = { ...base, canEdit: true, start: drawn.start, stages: drawn.stages,
     cards: [{ ...base.cards[0]!, stage: "run", task: null, browserWait: true }],
-    browser: { status: "none", words: "Browser: not allowed — runs will wait", signedBy: null, signedAt: null, zones: [{ zone: "run", title: "Run journeys", script: "journeys", version: 2, digest: "a".repeat(64) }],
+    browser: { status: "none", canApprove: true, words: "Browser: not allowed — runs will wait", signedBy: null, signedAt: null, zones: [{ zone: "run", title: "Run journeys", script: "journeys", version: 2, digest: "a".repeat(64) }],
       terms: ["Lets the journeys script (zone run) start Playwright's Chromium headless shell inside the flow's sandbox."], digest: "d".repeat(32), problem: null } };
-  const allowed: BrowserFlowView = { ...waiting, live: "a", cards: [{ ...waiting.cards[0]!, browserWait: undefined } as BrowserFlowView["cards"][number]], browser: { ...waiting.browser!, status: "allowed", words: "Browser: allowed by alex, Nov 1", signedBy: "alex", signedAt: "2026-11-01T12:00:00Z" } };
+  const { browserWait: _waits, ...unwaited } = waiting.cards[0]!;
+  const allowed: BrowserFlowView = { ...waiting, live: "a", cards: [unwaited], browser: { ...waiting.browser!, status: "allowed", words: "Browser: allowed by alex, Nov 1", signedBy: "alex", signedAt: "2026-11-01T12:00:00Z" } };
   const posted: Array<{ path: string; body: string }> = [];
   vi.stubGlobal("fetch", vi.fn(async (path: string, init: { body: URLSearchParams }) => {
     posted.push({ path, body: String(init.body) });
@@ -210,7 +211,7 @@ test("browser use: a live update never swaps the terms the password approves", a
   vi.spyOn(window, "matchMedia").mockImplementation(query => ({ matches: false, media: query, addEventListener: vi.fn(), removeEventListener: vi.fn() }) as unknown as MediaQueryList);
   const host = document.createElement("div"); document.body.append(host); root = createRoot(host);
   const drawn = flowFromSteps([{ id: "run", title: "Run journeys", kind: "check", script: "journeys", browser: true }], null);
-  const browser = (version: number, digest: string): NonNullable<BrowserFlowView["browser"]> => ({ status: "none", words: "Browser: not allowed — runs will wait", signedBy: null, signedAt: null,
+  const browser = (version: number, digest: string): NonNullable<BrowserFlowView["browser"]> => ({ status: "none", canApprove: true, words: "Browser: not allowed — runs will wait", signedBy: null, signedAt: null,
     zones: [{ zone: "run", title: "Run journeys", script: "journeys", version, digest: String(version).repeat(64) }], terms: ["Lets the journeys script start Chromium."], digest, problem: null });
   const first: BrowserFlowView = { ...view("Ready", "one"), canEdit: true, start: drawn.start, stages: drawn.stages, cards: [], browser: browser(1, "a".repeat(32)) };
   const swapped: BrowserFlowView = { ...first, live: "two", browser: browser(2, "b".repeat(32)) };
@@ -234,7 +235,7 @@ test("browser use: after an approval ends, the first unapproved terms are frozen
   vi.spyOn(window, "matchMedia").mockImplementation(query => ({ matches: false, media: query, addEventListener: vi.fn(), removeEventListener: vi.fn() }) as unknown as MediaQueryList);
   const host = document.createElement("div"); document.body.append(host); root = createRoot(host);
   const drawn = flowFromSteps([{ id: "run", title: "Run journeys", kind: "check", script: "journeys", browser: true }], null);
-  const browser = (status: "allowed" | "ended", version: number, digest: string): NonNullable<BrowserFlowView["browser"]> => ({ status, words: status === "allowed" ? "Browser: allowed by alex, Nov 1" : "Browser approval ended: the script changed",
+  const browser = (status: "allowed" | "ended", version: number, digest: string): NonNullable<BrowserFlowView["browser"]> => ({ status, canApprove: true, words: status === "allowed" ? "Browser: allowed by alex, Nov 1" : "Browser approval ended: the script changed",
     signedBy: "alex", signedAt: "2026-11-01T12:00:00Z", zones: [{ zone: "run", title: "Run journeys", script: "journeys", version, digest: String(version).repeat(64) }], terms: ["Lets the journeys script start Chromium."], digest, problem: null });
   const at = (live: string, next: NonNullable<BrowserFlowView["browser"]>): BrowserFlowView => ({ ...view("Ready", live), canEdit: true, start: drawn.start, stages: drawn.stages, cards: [], browser: next });
   const views = [at("two", browser("ended", 2, "b".repeat(32))), at("three", browser("ended", 3, "c".repeat(32)))];

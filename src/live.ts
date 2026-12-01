@@ -15,16 +15,16 @@
  */
 
 import { randomBytes } from "node:crypto";
-import { closeSync, constants, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readSync, readdirSync, renameSync, statSync, unlinkSync, writeSync } from "node:fs";
+import { closeSync, constants, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readSync, readdirSync, renameSync, unlinkSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import { scanForSecrets } from "./evidence.js";
 import { createLiveRecorder, parseLiveRecords, redactLiveLines, projectLiveText, serializeLiveRecord, type KeyState, type LiveActivityKind, type LiveRecord, type LiveRecorderOptions } from "./live-records.js";
 import { childLogWriter, createChildRecorder } from "./live-children.js";
 import { topLevelEvent } from "./stream-scope.js";
 
-export const LIVE_LINE_CAP = 2 * 1024;
+const LIVE_LINE_CAP = 2 * 1024;
 export const LIVE_FILE_CAP = 4 * 1024 * 1024;
-export const LIVE_REDACTED_LINE = "[a credential-shaped line was redacted]";
+const LIVE_REDACTED_LINE = "[a credential-shaped line was redacted]";
 /** Finalized runs keep their live file this long for the final drain. */
 export const LIVE_RETAIN_MS = 24 * 60 * 60 * 1000;
 /** The bounded sweep: at most this many FINALIZED runs' files survive a pass (a run's records and its subagents' file
@@ -112,7 +112,7 @@ export function liveActivityKind(event: Record<string, unknown>): LiveActivityKi
 /** Strip ANSI escapes and every control character; tabs become spaces. */
 function stripControls(text: string): string {
   return text
-    .replace(/\x1b\[[0-9;?]*[ -\/]*[@-~]/g, "")
+    .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "")
     .replace(/\t/g, " ")
     .replace(/[\x00-\x1f\x7f-\x9f]/g, "");
 }
@@ -392,7 +392,7 @@ function cleanLegacy(text: string, keys: KeyState): string {
   return ended ? `${shown.join("\n")}\n` : shown.join("\n");
 }
 
-export type LiveSweepVerdict = {
+type LiveSweepVerdict = {
   /** run id, or null when the name is not a run's file. */
   runId: number | null;
   fileName: string;
@@ -405,7 +405,7 @@ export type LiveSweepVerdict = {
  * finalized before it measures anything; this module only refuses to guess. Non-run names are reported with runId
  * null (orphans from nothing this plane wrote; aged on mtime like everything else).
  */
-export function listLiveFiles(root: string): LiveSweepVerdict[] {
+function listLiveFiles(root: string): LiveSweepVerdict[] {
   let names: string[];
   try {
     names = readdirSync(liveDir(root));
@@ -423,7 +423,7 @@ export function listLiveFiles(root: string): LiveSweepVerdict[] {
 }
 
 /** Remove one live file, silently: a sweep never throws over display state. True when it is gone now. */
-export function removeLiveFile(root: string, fileName: string, unlink: (path: string) => void = unlinkSync): boolean {
+function removeLiveFile(root: string, fileName: string, unlink: (path: string) => void = unlinkSync): boolean {
   // The name comes from listLiveFiles' own readdir, never from user input.
   if (fileName.includes("/") || fileName.includes("\\") || fileName.includes("..")) return false;
   try {

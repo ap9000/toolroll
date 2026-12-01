@@ -60,10 +60,10 @@ import {
 } from "./contracts/flow.js";
 import { isRecord } from "./is-record.js";
 
-export { CHOICES_MAX, CHOICES_MIN, FLOW_COLORS, FLOW_END, FLOW_MERGE_METHODS, FLOW_STAGE_KINDS, LONGEST_WAIT_MINUTES, SCRIPT_LANGUAGES, SCRIPT_NAME, sortKeyOf };
+export { CHOICES_MAX, CHOICES_MIN, FLOW_COLORS, FLOW_END, FLOW_MERGE_METHODS, FLOW_STAGE_KINDS, SCRIPT_LANGUAGES, SCRIPT_NAME, sortKeyOf };
 export type {
-  FlowChoice, FlowColor, FlowDefinition, FlowEmail, FlowLimit, FlowMergeMethod, FlowRequest, FlowSort, FlowSortAnswer, FlowSortNote, FlowStage, FlowStageKind,
-  FlowStepInput, FlowTool, FlowWait, FlowZone, ScriptLanguage,
+  FlowChoice, FlowColor, FlowDefinition, FlowLimit, FlowSort, FlowStage, FlowStageKind,
+  FlowStepInput, FlowWait, FlowZone, ScriptLanguage,
 } from "./contracts/flow.js";
 
 /** What each kind is called and does, in the words the canvas uses. */
@@ -91,7 +91,7 @@ export const FLOW_KIND_WORDS: Record<FlowStageKind, { label: string; about: stri
 export const LANGUAGE_WORDS: Record<ScriptLanguage, string> = { shell: "Shell", python: "Python", node: "Node" };
 
 /** The default for "sure enough to act alone". */
-export const SORT_SURE_AT = 0.8;
+const SORT_SURE_AT = 0.8;
 
 const HEADER = /^[A-Za-z0-9][A-Za-z0-9-]{0,63}$/;
 
@@ -119,7 +119,7 @@ export function clockTime(value: unknown): string | null {
   const match = typeof value === "string" ? /^\s*([01]?[0-9]|2[0-3]):([0-5][0-9])\s*$/.exec(value) : null;
   return match === null ? null : `${match[1]!.padStart(2, "0")}:${match[2]}`;
 }
-export function knownTimeZone(zone: string): boolean {
+function knownTimeZone(zone: string): boolean {
   try { new Intl.DateTimeFormat("en-GB", { timeZone: zone }); return true; } catch { return false; }
 }
 /** Whether a time falls inside an "hours" wait (22:00–06:00 runs past midnight), in its time zone or this computer's. */
@@ -265,7 +265,7 @@ const issue = (path: string, what: string, kind: ContractIssue["kind"] = "invali
 /** What JSON Schema can't say about a drawing, each named by its path: paths lead to zones that exist and never back into
  * their own zone, answers and options have names of their own, a web address's host is written out, tool arguments are a
  * JSON object, an hours wait's times differ in a real time zone, and a merge comes after a person's decision. */
-export function drawingProblems(definition: FlowDefinition): ContractIssue[] {
+function drawingProblems(definition: FlowDefinition): ContractIssue[] {
   const problems: ContractIssue[] = [];
   const ids = new Set<string>();
   definition.stages.forEach((stage, index) => {
@@ -515,7 +515,7 @@ export function fitFlowText(template: string, card: FlowFillCard, limit = FLOW_G
   const build = () => { let at = 0; return template.replace(FILLED, () => { const i = at++; return attached.has(i) ? marks[i]! : values[i]!; }).trim(); };
   let goal = build();
   // The longest first, so the fewest values leave the goal.
-  const order = values.map((value, i) => i).filter(i => values[i]!.length > marks[i]!.length).sort((a, b) => values[b]!.length - values[a]!.length);
+  const order = values.map((_, i) => i).filter(i => values[i]!.length > marks[i]!.length).sort((a, b) => values[b]!.length - values[a]!.length);
   for (const i of order) {
     if (goal.length <= limit) break;
     attached.add(i);
@@ -580,7 +580,7 @@ function limitFromStep(step: FlowStepFields, old: FlowLimit | null, at: string, 
 }
 
 /** What a draft zone asks for when the steps leave it out. */
-export const DRAFT_DEFAULT = "Write a short, friendly reply to the person who sent this card, in plain words.";
+const DRAFT_DEFAULT = "Write a short, friendly reply to the person who sent this card, in plain words.";
 
 /** What an agent is asked when the steps leave it out: the card, any send-back note, and every earlier research step's report. */
 function defaultInstructions(kind: "task" | "report", earlier: readonly FlowStage[]): string {
@@ -718,7 +718,7 @@ export function flowFromSteps(input: unknown, previous: FlowDefinition | null = 
       ...(kind === "subagent" ? step.routes !== undefined ? routesOf(step.routes) : old?.routes === undefined ? {} : { routes: old.routes } : {}),
       ...(kind === "subagent" && (step.reply ?? old?.reply) === true ? { reply: true as const } : {}),
       ...(kind === "choose" ? { options: choicesFromStep(step, old?.options ?? null, at, find) } : {}),
-      ...(kind === "task" && (step.repo ?? old?.repo) !== undefined && (step.repo ?? old?.repo)!.trim() !== "" ? { repo: (step.repo ?? old?.repo)!.trim() } : {}),
+      ...(kind === "task" && (step.repo ?? old?.repo ?? "").trim() !== "" ? { repo: (step.repo ?? old?.repo ?? "").trim() } : {}),
       ...(() => {
         // "If no reply" on a choice is where it moves once the reminder comes.
         const asked = kind === "choose" && step.thenMoveTo === undefined && typeof step.ifNoReply === "string" ? { ...step, thenMoveTo: step.ifNoReply } : step;
@@ -865,7 +865,7 @@ export function flowTerms(definition: FlowDefinition, previous: FlowDefinition |
       if (stage.sort.notes.length > 0) lines.push(`Also notes: ${stage.sort.notes.map(one => one.kind === "score" ? `${one.question} (${one.levels?.join(" / ")})` : `${one.question} (yes or no)`).join("; ")}`);
     }
     else if (stage.kind === "pull-request") {
-      const approval = [...definition.stages.slice(0, index)].reverse().find(one => one.kind === "approval");
+      const approval = definition.stages.slice(0, index).reverse().find(one => one.kind === "approval");
       lines.push("Opens a pull request for the card's built result, then waits for CI.",
         `Checks pass → ${stage.merge === undefined ? to(stage.next) : `merges it (${stage.merge}) and deletes its branch, only when a person approved it${approval === undefined ? "" : ` at ${approval.title}`} since it was built. Then → ${to(stage.next)}`}`,
         `Checks fail → ${stage.onFail === null ? "waits there, naming the failing check." : `${to(stage.onFail)} The failing check is named on the card.`}`);

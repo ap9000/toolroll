@@ -45,7 +45,7 @@ export const hashSecret = (secret: string) => createHash("sha256").update(secret
 /** Read a presented credential's kind and parts; null for nothing at all. A lead token may carry surrounding space. */
 export function parseCredential(presented: string): PresentedCredential | null {
   if (presented === "") return null;
-  const match = PRESENTED.exec(presented) ?? (/^lt_/.test(presented.trim()) ? PRESENTED.exec(presented.trim()) : null);
+  const match = PRESENTED.exec(presented) ?? (presented.trim().startsWith("lt_") ? PRESENTED.exec(presented.trim()) : null);
   if (match !== null) return { kind: match[1] === "so" ? "person" : "lead", id: match[2]!, secret: match[3]! };
   return { kind: "coordinator", secret: presented };
 }

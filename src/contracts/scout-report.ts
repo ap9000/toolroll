@@ -12,7 +12,7 @@ import { limited, pickKnown, readVersioned, toModelSchema, versioned, type Contr
 import { isRecord } from "../is-record.js";
 
 /** How many follow-ups, items and screenshots a report may carry. */
-export const REPORT_COUNTS = { followUps: 5, items: 6, images: 8 } as const;
+const REPORT_COUNTS = { followUps: 5, items: 6, images: 8 } as const;
 
 /** Caps are BYTES of UTF-8 (v4 review, finding 11): a 64 KiB report is 64 KiB whatever script it is written in. They
  * hold what a scout writes; a stored report is read without them (`storedReportSchema`). */
@@ -113,7 +113,7 @@ export type ParsedReport = {
 
 /** The park mailbox's decision as a scout hands it back: the same fields `parseDecision` reads, which stays its
  * validator until the decision contract (docs/plans/zod-revamp.md, item 7) gives it one schema. */
-export const scoutDecisionSchema = z.strictObject({
+const scoutDecisionSchema = z.strictObject({
   urgency: z.literal("blocking"),
   recap: z.string(),
   question: z.string(),
@@ -157,7 +157,7 @@ function normalizeReportV1(body: Record<string, unknown>): Record<string, unknow
   return out;
 }
 
-export const REPORT_UPGRADES = { 0: normalizeReportV1 } as const;
+const REPORT_UPGRADES = { 0: normalizeReportV1 } as const;
 
 /** Normalize current and unversioned reports; leave other versions for readVersioned to check. */
 export function reportPayloadBody(input: unknown): Record<string, unknown> | null {

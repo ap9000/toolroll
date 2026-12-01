@@ -85,9 +85,7 @@ export function validateNote(raw: string): { ok: true; note: string } | { ok: fa
  * decision may contain the rest of C0/C1 — those are how text stops being
  * text and starts being terminal escape sequences.
  */
-// eslint-disable-next-line no-control-regex
 const FORBIDDEN_MULTILINE = /[\u0000-\u0008\u000B-\u001F\u007F-\u009F]/;
-// eslint-disable-next-line no-control-regex
 const FORBIDDEN_SINGLE_LINE = /[\u0000-\u001F\u007F-\u009F]/;
 
 /** Whether text carries controls that could become escapes at a sink. Newlines and tabs pass. */

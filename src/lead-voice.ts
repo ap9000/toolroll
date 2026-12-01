@@ -15,18 +15,18 @@ import { publicChatText as plain } from "./chat-display.js";
 
 export const LEAD_SAY_KIND = "lead-say";
 /** Repaints the owner's task card when the lead takes a task on: it never makes a new message in quiet chat. */
-export const LEAD_ON_IT_KIND = "lead-on-it";
+const LEAD_ON_IT_KIND = "lead-on-it";
 /** Repaints the owner's task card when a claim lapses: the card reads its real state again, and says so. */
-export const LEAD_LAPSED_KIND = "lead-lapsed";
-export const LEAD_SAID = "lead said";
+const LEAD_LAPSED_KIND = "lead-lapsed";
+const LEAD_SAID = "lead said";
 export const LEAD_CLAIMED = "lead is on it";
 /** A claim lapses after this long without a lead act on the task. */
 export const LEAD_IDLE_MS = 2 * 3_600_000;
 /** The lead's acts that hand the task back: done, handed to a person, or cancelled. */
-export const LEAD_ENDS = ["task completed", "task handed to a person", "task cancelled"] as const;
+const LEAD_ENDS = ["task completed", "task handed to a person", "task cancelled"] as const;
 /** Acts by anyone that end a claim: a completed or cancelled task is nobody's to be on. */
 const DONE_ACTS_SQL = "'completed','cancelled'";
-export const LEAD_SAY_MAX = 300;
+const LEAD_SAY_MAX = 300;
 /** Lines one batched message keeps; the oldest go first. */
 const BATCH_LINES = 8;
 
@@ -62,7 +62,7 @@ function familyOf(store: Store, taskId: string): { root: string; ids: string[] }
 }
 
 /** One line of the lead's words: plain, short, no control characters. */
-export function leadWordsProblem(text: string): string | null {
+function leadWordsProblem(text: string): string | null {
   const words = text.trim();
   if (words === "") return "Say something: `toolroll lead say \"<what you're doing>\"`.";
   if (words.length > LEAD_SAY_MAX) return `Keep it short: at most ${LEAD_SAY_MAX} characters.`;

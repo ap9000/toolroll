@@ -65,7 +65,7 @@ function task(id: string, signed = true): number {
   store.createTask({ id, title: id }, T0);
   const ref = store.refFor("built-in", id).id;
   store.placeTask(ref, REPO);
-  store.saveScope({ taskId: id, goal: `finish ${id}`, outOfScope: null, touches: [], acceptance: [], proposedAt: T0.toISOString(), digest: `digest-${id}`, approvedAt: null, approvedBy: null, approvedDigest: null });
+  store.saveScope({ taskId: id, goal: `finish ${id}`, outOfScope: null, touches: [], acceptance: [], budgetMicrousd: null, proposedAt: T0.toISOString(), digest: `digest-${id}`, approvedAt: null, approvedBy: null, approvedDigest: null });
   if (signed && !approve(store, id, "operator", T0, store.getScope(id)?.digest ?? "", approverToken).ok) throw new Error("approval refused");
   return ref;
 }

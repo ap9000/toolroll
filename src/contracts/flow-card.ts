@@ -11,7 +11,7 @@
 import { z } from "zod";
 import { cardOutputsSchema } from "./stage-output.js";
 
-export const FLOW_CARD_STATES = ["active", "done", "cancelled"] as const;
+const FLOW_CARD_STATES = ["active", "done", "cancelled"] as const;
 
 export const flowCardSchema = z.strictObject({
   id: z.int().min(1),

@@ -34,6 +34,7 @@ import { mintApiToken } from "./api-tokens.js";
 import { runOperate, runOperateAs, type Principal } from "./operate.js";
 import { REMOTE_ALL_PROJECTS_ONLY, REMOTE_SCOPES, remoteRowOf } from "./operate-remote.js";
 import { callPersonTool } from "./mcp-person.js";
+import type { CallOutcome } from "./mcp-core.js";
 import { CheckProgressTracker } from "./check-progress.js";
 import { flowFromSteps } from "./flows.js";
 import { COMMAND_GUIDE } from "./surface.js";
@@ -427,7 +428,7 @@ describe("runOperateAs", () => {
   it("never falls back to the owner: no saved login, no prompt, no lead token from the environment", async () => {
     // Any read of a lead token from the environment throws (and so would fail the run).
     const env = process.env;
-    process.env = new Proxy(env, { get: (target, key) => { if (typeof key === "string" && /LEAD_TOKEN$/.test(key)) throw new Error(`a remote run read ${key}`); return Reflect.get(target, key); } });
+    process.env = new Proxy(env, { get: (target, key) => { if (typeof key === "string" && key.endsWith("LEAD_TOKEN")) throw new Error(`a remote run read ${key}`); return Reflect.get(target, key); } });
     try {
       // Commands that take an approver's credential locally (from --as/--token, the saved login or a prompt) run as the person.
       expect(await as(sam, ["task", "hold", taskA, "--reason", "waiting on design", "--key", "hold-1", "--json"])).toBe(0);
@@ -549,20 +550,25 @@ describe("cross-project lists for a person limited to some projects", () => {
     expect(last()).toMatchObject({ ok: true, count: 3 });
   });
 
+  const resultOf = (outcome: CallOutcome) => {
+    if (outcome.kind !== "result") throw new Error(outcome.message);
+    return outcome.result as { content: { text: string }[]; isError?: boolean };
+  };
+
   it("gives the MCP status and list_tasks tools the same view", async () => {
     const runAs: typeof runOperateAs = (argv, opts) => runOperateAs(argv, { ...opts, options: { now: NOW } });
     const person = { principal: samRead, role: "approver" as const, tokenName: "sam-dashboard" };
     for (const [name, args] of [["status", {}], ["list_tasks", {}], ["list_tasks", { state: "queued" }], ["list_tasks", { repo: A }]] as const) {
       const outcome = await callPersonTool(person, store, runAs, { name, arguments: args });
       expect(outcome.kind).toBe("result");
-      const result = (outcome as { result: { content: { text: string }[]; isError?: boolean } }).result;
+      const result = resultOf(outcome);
       expect(result.isError, `${name} ${result.content[0]!.text}`).toBeUndefined();
       expect(result.content[0]!.text).toContain(taskA);
       expect(leaks(result.content[0]!.text)).toEqual([]);
     }
     const refused = await callPersonTool(person, store, runAs, { name: "list_tasks", arguments: { repo: B } });
-    expect((refused as { result: { isError?: boolean; content: { text: string }[] } }).result).toMatchObject({ isError: true });
-    expect(leaks((refused as { result: { content: { text: string }[] } }).result.content[0]!.text).filter(one => one !== B)).toEqual([]);
+    expect(resultOf(refused)).toMatchObject({ isError: true });
+    expect(leaks(resultOf(refused).content[0]!.text).filter(one => one !== B)).toEqual([]);
     expect(remoteLedger().slice(0, 5).every(one => one.source === "mcp" && one.actor === "sam")).toBe(true);
   });
 
@@ -570,7 +576,7 @@ describe("cross-project lists for a person limited to some projects", () => {
     const runAs: typeof runOperateAs = (argv, opts) => runOperateAs(argv, { ...opts, options: { now: NOW } });
     const outcome = await callPersonTool({ principal: who, role: "approver", tokenName: "fixture" }, store, runAs, { name, arguments: args });
     expect(outcome.kind).toBe("result");
-    const result = (outcome as { result: { content: { text: string }[]; isError?: boolean } }).result;
+    const result = resultOf(outcome);
     expect(result.isError, result.content[0]!.text).toBeUndefined();
     return result.content[0]!.text;
   };

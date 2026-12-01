@@ -22,7 +22,7 @@ export const RECIPE_FORMAT = "standing-orders-recipe";
 export const RECIPE_LIMITS = { documentBytes: 32_768, description: 400, inputs: 8, label: 80, answer: 500 } as const;
 
 /** A question a version 2 recipe asks: its key, its label and an optional default answer (null for none). */
-export const recipeInputSchema = z.strictObject({
+const recipeInputSchema = z.strictObject({
   key: z.string(),
   label: z.string(),
   defaultValue: z.string().nullable(),
@@ -42,8 +42,8 @@ const recipeFields = {
   costCeilingUsd: z.number().positive().nullable(),
 };
 
-export const recipeV1Schema = versioned(1, recipeFields);
-export const recipeV2Schema = versioned(2, { ...recipeFields, inputs: z.array(recipeInputSchema).min(1).max(RECIPE_LIMITS.inputs) });
+const recipeV1Schema = versioned(1, recipeFields);
+const recipeV2Schema = versioned(2, { ...recipeFields, inputs: z.array(recipeInputSchema).min(1).max(RECIPE_LIMITS.inputs) });
 export const recipeDocumentSchema = z.discriminatedUnion("version", [recipeV1Schema, recipeV2Schema]);
 
 export type RecipeDocument = z.infer<typeof recipeDocumentSchema>;
