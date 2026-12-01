@@ -8,7 +8,7 @@
 
 import { z } from "zod";
 import { limitRule, TEXT_LIMITS, type TextLimitKey } from "../text-limits.js";
-import { limited, readVersioned, toModelSchema, versioned, type ContractResult } from "./contract.js";
+import { limited, pickKnown, readVersioned, toModelSchema, versioned, type ContractResult } from "./contract.js";
 import { isRecord } from "../is-record.js";
 
 /** How many follow-ups, items and screenshots a report may carry. */
@@ -135,13 +135,7 @@ export const scoutHandbackSchema = z.strictObject({
 
 export const SCOUT_OUTPUT_JSON_SCHEMA: Readonly<Record<string, unknown>> = toModelSchema(scoutHandbackSchema);
 
-function pick(body: Record<string, unknown>, fields: readonly string[]): Record<string, unknown> {
-  const out: Record<string, unknown> = {};
-  for (const field of fields) {
-    if (Object.prototype.hasOwnProperty.call(body, field) && body[field] !== undefined) out[field] = body[field];
-  }
-  return out;
-}
+const pick = (body: Record<string, unknown>, fields: readonly string[]) => pickKnown(body, fields);
 
 const ENTRY_FIELDS = {
   followUps: Object.keys(FOLLOW_UP_TEXT_FIELDS),

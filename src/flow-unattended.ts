@@ -39,37 +39,6 @@ import { accountReachesSql } from "./project-access.js";
 import type { FlowRow, FlowTriggerRow, Store } from "./store.js";
 import { canonicalJson } from "./canonical-json.js";
 
-/** Grant history, run reservations and the last prepared script snapshots shared by UI/worker processes. Additive only. */
-export const FLOW_UNATTENDED_SCHEMA = `
-CREATE TABLE IF NOT EXISTS flow_script_provenance (
-  repo TEXT NOT NULL, name TEXT NOT NULL, snapshot TEXT, PRIMARY KEY (repo, name)
-);
-CREATE TABLE IF NOT EXISTS flow_unattended_grant (
-  id              INTEGER PRIMARY KEY AUTOINCREMENT,
-  flow            INTEGER NOT NULL,
-  repo            TEXT NOT NULL,
-  flow_revision   INTEGER NOT NULL,
-  terms_json      TEXT NOT NULL,
-  digest          TEXT NOT NULL,
-  signed_by       TEXT NOT NULL,
-  signed_at       TEXT NOT NULL,
-  absolute_expiry TEXT NOT NULL,
-  revoked_at      TEXT,
-  revoked_by      TEXT,
-  revoke_reason   TEXT
-);
-CREATE UNIQUE INDEX IF NOT EXISTS flow_unattended_live ON flow_unattended_grant (flow) WHERE revoked_at IS NULL;
-CREATE INDEX IF NOT EXISTS flow_unattended_digest ON flow_unattended_grant (digest);
-CREATE TABLE IF NOT EXISTS flow_unattended_run (
-  grant_id INTEGER NOT NULL,
-  day      TEXT NOT NULL,
-  task_id  TEXT NOT NULL,
-  at       TEXT NOT NULL,
-  PRIMARY KEY (grant_id, task_id)
-);
-CREATE INDEX IF NOT EXISTS flow_unattended_run_day ON flow_unattended_run (grant_id, day);
-`;
-
 /** The fixed acceptance criteria a flow's work zones file with: the same for every card, so a grant can freeze them. */
 export const FLOW_ACCEPTANCE: { report: AcceptanceCriterion[]; task: AcceptanceCriterion[] } = {
   report: [{ id: "c1", statement: "The report answers the request, citing where in the repository each point comes from", how: null, evidence: ["manual-review"] }],

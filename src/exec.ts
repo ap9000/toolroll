@@ -389,6 +389,28 @@ function containmentOf(container: Container | null, empty: boolean | null, attac
   return { containment: { backend: container.backend, id: container.id, empty } };
 }
 
+/** Spawn a streaming provider and enroll it (live providers, its owner, the process-tree watch). A refused spawn is
+ * reaped and resolved as refused, and null comes back. `attach.failure` turns non-null if containment can't attach. */
+function startStream(file: string, args: readonly string[], options: RunOptions, stdio: ("pipe" | "ignore")[],
+  childEnv: Record<string, string | undefined> | undefined, resolve: (result: ExecResult) => void): { child: ReturnType<typeof spawn>; container: Container | null; attach: { failure: string | null } } | null {
+  let child!: ReturnType<typeof spawn>;
+  let container: Container | null = null;
+  const attach: { failure: string | null } = { failure: null };
+  try {
+    const spawned = spawnStream(file, args, options, stdio, childEnv);
+    child = spawned.child;
+    container = spawned.container;
+    void spawned.attached.then(outcome => { if (!outcome.ok) attach.failure = outcome.detail; });
+  } catch (error) {
+    void reapRejectedSpawn(rejectedChild(error, child), options.processGroup === true).then(() => resolve(refusedResult(error)));
+    return null;
+  }
+  if (options.processGroup === true) liveProviders.add(child);
+  registerOwned(options.owner, child);
+  if (options.processGroup === true && container === null) observeProcessTree(child, options);
+  return { child, container, attach };
+}
+
 /** The streaming transports' spawn: contained when the spawn is a provider (process group), plain otherwise. */
 function spawnStream(
   file: string,
@@ -1198,21 +1220,9 @@ export function runStreamJsonl(
   const childEnv = resolveChildEnv(options);
 
   return new Promise(resolve => {
-    let child!: ReturnType<typeof spawn>;
-    let container: Container | null = null;
-    let attachFailure: string | null = null;
-    try {
-      const spawned = spawnStream(file, args, options, [options.stdin === undefined ? "ignore" : "pipe", "pipe", "pipe"], childEnv);
-      child = spawned.child;
-      container = spawned.container;
-      void spawned.attached.then(outcome => { if (!outcome.ok) attachFailure = outcome.detail; });
-    } catch (error) {
-      void reapRejectedSpawn(rejectedChild(error, child), options.processGroup === true).then(() => resolve(refusedResult(error)));
-      return;
-    }
-    if (options.processGroup === true) liveProviders.add(child);
-    registerOwned(options.owner, child);
-    if (options.processGroup === true && container === null) observeProcessTree(child, options);
+    const started = startStream(file, args, options, [options.stdin === undefined ? "ignore" : "pipe", "pipe", "pipe"], childEnv, resolve);
+    if (started === null) return;
+    const { child, container, attach } = started;
 
     let startedLine: string | null = null;
     let startedIdentityLine: string | null = null;
@@ -1345,12 +1355,12 @@ export function runStreamJsonl(
         .filter((line, index, all) => all.indexOf(line) === index);
       const settlement = container === null ? Promise.resolve<boolean | null>(null) : settleContainer(container, options);
       void settlement.then(empty => resolve({
-        code: notFound ? NOT_FOUND_CODE : timedOut ? TIMEOUT_CODE : inputFailed ? 1 : attachFailure !== null || empty === false ? CONTAINMENT_REFUSED_CODE : (code ?? 1),
+        code: notFound ? NOT_FOUND_CODE : timedOut ? TIMEOUT_CODE : inputFailed ? 1 : attach.failure !== null || empty === false ? CONTAINMENT_REFUSED_CODE : (code ?? 1),
         stdout: lines.join("\n"),
-        stderr: empty === false ? `${stderr}\nNative process containment could not prove all descendants exited.`.trim() : attachFailure !== null && stderr === "" ? attachFailure : stderr,
+        stderr: empty === false ? `${stderr}\nNative process containment could not prove all descendants exited.`.trim() : attach.failure !== null && stderr === "" ? attach.failure : stderr,
         timedOut,
         notFound,
-        ...containmentOf(container, empty, attachFailure),
+        ...containmentOf(container, empty, attach.failure),
       }));
     };
 
@@ -1406,21 +1416,9 @@ export function runGeminiStreamJsonl(
   const childEnv = resolveChildEnv(options);
 
   return new Promise(resolve => {
-    let child!: ReturnType<typeof spawn>;
-    let container: Container | null = null;
-    let attachFailure: string | null = null;
-    try {
-      const spawned = spawnStream(file, args, options, ["ignore", "pipe", "pipe"], childEnv);
-      child = spawned.child;
-      container = spawned.container;
-      void spawned.attached.then(outcome => { if (!outcome.ok) attachFailure = outcome.detail; });
-    } catch (error) {
-      void reapRejectedSpawn(rejectedChild(error, child), options.processGroup === true).then(() => resolve(refusedResult(error)));
-      return;
-    }
-    if (options.processGroup === true) liveProviders.add(child);
-    registerOwned(options.owner, child);
-    if (options.processGroup === true && container === null) observeProcessTree(child, options);
+    const started = startStream(file, args, options, ["ignore", "pipe", "pipe"], childEnv, resolve);
+    if (started === null) return;
+    const { child, container, attach } = started;
 
     let initLine: string | null = null;
     let initIdentityLine: string | null = null;
@@ -1550,12 +1548,12 @@ export function runGeminiStreamJsonl(
       if (malformedLine !== null) lines.push(malformedLine);
       const settlement = container === null ? Promise.resolve<boolean | null>(null) : settleContainer(container, options);
       void settlement.then(empty => resolve({
-        code: notFound ? NOT_FOUND_CODE : timedOut ? TIMEOUT_CODE : attachFailure !== null || empty === false ? CONTAINMENT_REFUSED_CODE : (code ?? 1),
+        code: notFound ? NOT_FOUND_CODE : timedOut ? TIMEOUT_CODE : attach.failure !== null || empty === false ? CONTAINMENT_REFUSED_CODE : (code ?? 1),
         stdout: lines.join("\n"),
-        stderr: empty === false ? `${stderr}\nNative process containment could not prove all descendants exited.`.trim() : attachFailure !== null && stderr === "" ? attachFailure : stderr,
+        stderr: empty === false ? `${stderr}\nNative process containment could not prove all descendants exited.`.trim() : attach.failure !== null && stderr === "" ? attach.failure : stderr,
         timedOut,
         notFound,
-        ...containmentOf(container, empty, attachFailure),
+        ...containmentOf(container, empty, attach.failure),
       }));
     };
 
@@ -1695,21 +1693,9 @@ export function runAcpSession(
   const childEnv = resolveChildEnv(options);
 
   return new Promise(resolve => {
-    let child!: ReturnType<typeof spawn>;
-    let container: Container | null = null;
-    let attachFailure: string | null = null;
-    try {
-      const spawned = spawnStream(file, args, options, ["pipe", "pipe", "pipe"], childEnv);
-      child = spawned.child;
-      container = spawned.container;
-      void spawned.attached.then(outcome => { if (!outcome.ok) attachFailure = outcome.detail; });
-    } catch (error) {
-      void reapRejectedSpawn(rejectedChild(error, child), options.processGroup === true).then(() => resolve(refusedResult(error)));
-      return;
-    }
-    if (options.processGroup === true) liveProviders.add(child);
-    registerOwned(options.owner, child);
-    if (options.processGroup === true && container === null) observeProcessTree(child, options);
+    const started = startStream(file, args, options, ["pipe", "pipe", "pipe"], childEnv, resolve);
+    if (started === null) return;
+    const { child, container, attach } = started;
 
     const conversation = createAcpConversation({ cwd: options.cwd ?? process.cwd(), prompt: acp.prompt, model: acp.model, expect: acp.expect, authMethod: acp.authMethod ?? null });
     // The agent's own process, as a listing names it: the launched file, or the script a pinned interpreter runs.
@@ -1872,13 +1858,13 @@ export function runAcpSession(
       const exitCode = answered && !timedOut && (code === 0 || ownSignal) ? 0 : (code ?? 1);
       const settlement = container === null ? Promise.resolve<boolean | null>(null) : settleContainer(container, options);
       void settlement.then(empty => resolve({
-        code: notFound ? NOT_FOUND_CODE : timedOut ? TIMEOUT_CODE : attachFailure !== null || empty === false ? CONTAINMENT_REFUSED_CODE : exitCode,
+        code: notFound ? NOT_FOUND_CODE : timedOut ? TIMEOUT_CODE : attach.failure !== null || empty === false ? CONTAINMENT_REFUSED_CODE : exitCode,
         // The runner's own account of the ending rides last: a type no agent can emit.
         stdout: `${conversation.retained()}${JSON.stringify({ type: "acp.exit", how: endedBy, leftover: leftover || empty === false, timedOut })}\n`,
-        stderr: empty === false ? `${stderr}\nNative process containment could not prove all descendants exited.`.trim() : attachFailure !== null && stderr === "" ? attachFailure : stderr,
+        stderr: empty === false ? `${stderr}\nNative process containment could not prove all descendants exited.`.trim() : attach.failure !== null && stderr === "" ? attach.failure : stderr,
         timedOut,
         notFound,
-        ...containmentOf(container, empty, attachFailure),
+        ...containmentOf(container, empty, attach.failure),
       }));
     };
 
@@ -1984,21 +1970,9 @@ export function runClaudeStreamJsonl(
   const live = options.liveInput ?? null;
 
   return new Promise(resolve => {
-    let child!: ReturnType<typeof spawn>;
-    let container: Container | null = null;
-    let attachFailure: string | null = null;
-    try {
-      const spawned = spawnStream(file, args, options, [live === null ? "ignore" : "pipe", "pipe", "pipe"], childEnv);
-      child = spawned.child;
-      container = spawned.container;
-      void spawned.attached.then(outcome => { if (!outcome.ok) attachFailure = outcome.detail; });
-    } catch (error) {
-      void reapRejectedSpawn(rejectedChild(error, child), options.processGroup === true).then(() => resolve(refusedResult(error)));
-      return;
-    }
-    if (options.processGroup === true) liveProviders.add(child);
-    registerOwned(options.owner, child);
-    if (options.processGroup === true && container === null) observeProcessTree(child, options);
+    const started = startStream(file, args, options, [live === null ? "ignore" : "pipe", "pipe", "pipe"], childEnv, resolve);
+    if (started === null) return;
+    const { child, container, attach } = started;
 
     let initLine: string | null = null;
     let initIdentityLine: string | null = null;
@@ -2198,12 +2172,12 @@ export function runClaudeStreamJsonl(
         .filter((line, index, all) => all.indexOf(line) === index);
       const settlement = container === null ? Promise.resolve<boolean | null>(null) : settleContainer(container, options);
       void settlement.then(empty => resolve({
-        code: notFound ? NOT_FOUND_CODE : timedOut ? TIMEOUT_CODE : attachFailure !== null || empty === false ? CONTAINMENT_REFUSED_CODE : (code ?? 1),
+        code: notFound ? NOT_FOUND_CODE : timedOut ? TIMEOUT_CODE : attach.failure !== null || empty === false ? CONTAINMENT_REFUSED_CODE : (code ?? 1),
         stdout: lines.join("\n"),
-        stderr: empty === false ? `${stderr}\nNative process containment could not prove all descendants exited.`.trim() : attachFailure !== null && stderr === "" ? attachFailure : stderr,
+        stderr: empty === false ? `${stderr}\nNative process containment could not prove all descendants exited.`.trim() : attach.failure !== null && stderr === "" ? attach.failure : stderr,
         timedOut,
         notFound,
-        ...containmentOf(container, empty, attachFailure),
+        ...containmentOf(container, empty, attach.failure),
       }));
     };
 

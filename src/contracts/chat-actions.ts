@@ -11,7 +11,7 @@
  */
 
 import { z } from "zod";
-import { parseContract, readVersioned, versioned, type ContractIssue, type ContractResult } from "./contract.js";
+import { parseContract, pickKnown, readVersioned, versioned, type ContractIssue, type ContractResult } from "./contract.js";
 
 /** An id the store minted: a positive safe integer. */
 const id = z.int().min(1);
@@ -163,9 +163,7 @@ const SHARED_ACTION_FIELDS = Object.keys(sharedActionSchema.shape).filter(field 
  * it knew and passed any others through unread, so this keeps exactly the known fields.
  */
 export function upgradeUnversionedSharedAction(body: Record<string, unknown>): Record<string, unknown> {
-  const out: Record<string, unknown> = { version: SHARED_ACTION_VERSION };
-  for (const field of SHARED_ACTION_FIELDS) if (Object.hasOwn(body, field)) out[field] = body[field];
-  return out;
+  return pickKnown(body, SHARED_ACTION_FIELDS, { version: SHARED_ACTION_VERSION }, true);
 }
 
 export const SHARED_ACTION_UPGRADES = { 0: upgradeUnversionedSharedAction } as const;

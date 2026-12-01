@@ -40,7 +40,6 @@ export const youiyouxOfferSchema = z.object({
   })).refine(choices => Object.keys(choices).length <= 50, "at most 50 props"),
   text: z.boolean(),
 });
-export type YouiyouxOffer = z.infer<typeof youiyouxOfferSchema>;
 
 export const youiyouxTaskSchema = z.object({
   title: text(120),
@@ -71,7 +70,6 @@ export const youiyouxRequestSchema = z.object({
 });
 
 export type YouiyouxRequest = z.infer<typeof youiyouxRequestSchema>;
-export type YouiyouxTask = z.infer<typeof youiyouxTaskSchema>;
 
 export function readYouiyouxRequest(raw: unknown): ContractResult<YouiyouxRequest> {
   return parseContract(youiyouxRequestSchema, raw);

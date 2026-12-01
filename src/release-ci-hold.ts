@@ -16,11 +16,25 @@ export const RELEASE_CI_PASSED_ACTION = "release approval CI passed";
 /** The candidate whose CI a release task's approval waits for, or null when nothing holds it. Fail closed: a hold row
  * whose candidate can't be read still holds. */
 export function releaseCiHoldOf(store: Store, taskId: string): { candidate: string | null } | null {
+  return newestCiRow(store, taskId, RELEASE_CI_HELD_ACTION);
+}
+
+/** The candidate named by the newest `action` row for the task, unless RELEASE_CI_PASSED_ACTION came after it. */
+function newestCiRow(store: Store, taskId: string, action: string): { candidate: string | null } | null {
   const row = store.handle.prepare("SELECT action, detail FROM action_ledger WHERE task_id = ? AND action IN (?, ?) ORDER BY id DESC LIMIT 1")
-    .get(taskId, RELEASE_CI_HELD_ACTION, RELEASE_CI_PASSED_ACTION);
-  if (row === undefined || row["action"] !== RELEASE_CI_HELD_ACTION) return null;
+    .get(taskId, action, RELEASE_CI_PASSED_ACTION);
+  if (row === undefined || row["action"] !== action) return null;
   const detail = typeof row["detail"] === "string" ? row["detail"] : "";
   return { candidate: /^[0-9a-f]{40}$/.test(detail) ? detail : null };
+}
+
+/** Record a hold or a note on the exact `candidate` (before the task exists). Idempotent: the same live candidate is kept. */
+export function recordCiRow(store: Store, input: { taskId: string; candidate: string; now: Date }, action: typeof RELEASE_CI_HELD_ACTION | typeof RELEASE_CI_RUNNING_ACTION): void {
+  const held = action === RELEASE_CI_HELD_ACTION;
+  if (!/^[0-9a-f]{40}$/.test(input.candidate)) throw new Error(`a CI ${held ? "hold" : "note"} needs the exact candidate commit`);
+  if (newestCiRow(store, input.taskId, action)?.candidate === input.candidate) return;
+  store.recordAction({ at: input.now.toISOString(), actor: "toolroll", repo: store.lookupRef(input.taskId)?.repo ?? null, taskId: input.taskId, runId: null,
+    action, outcome: held ? "held" : "running", source: "work", detail: input.candidate });
 }
 
 /** Why a person can't approve a release waiting for CI yet, in words. */
@@ -41,18 +55,10 @@ export const RELEASE_CI_RUNNING_WORDS = "GitHub's checks are still running; noth
 
 /** The candidate whose CI was still running when the release task was filed, or null once the plane read it passing. */
 export function releaseCiRunningOf(store: Store, taskId: string): { candidate: string | null } | null {
-  const row = store.handle.prepare("SELECT action, detail FROM action_ledger WHERE task_id = ? AND action IN (?, ?) ORDER BY id DESC LIMIT 1")
-    .get(taskId, RELEASE_CI_RUNNING_ACTION, RELEASE_CI_PASSED_ACTION);
-  if (row === undefined || row["action"] !== RELEASE_CI_RUNNING_ACTION) return null;
-  const detail = typeof row["detail"] === "string" ? row["detail"] : "";
-  return { candidate: /^[0-9a-f]{40}$/.test(detail) ? detail : null };
+  return newestCiRow(store, taskId, RELEASE_CI_RUNNING_ACTION);
 }
 
 /** Record that the release task is filed while CI runs on `candidate` (before the task exists). Idempotent. */
 export function noteCiRunning(store: Store, input: { taskId: string; candidate: string; now: Date }): void {
-  if (!/^[0-9a-f]{40}$/.test(input.candidate)) throw new Error("a CI note needs the exact candidate commit");
-  const running = releaseCiRunningOf(store, input.taskId);
-  if (running !== null && running.candidate === input.candidate) return;
-  store.recordAction({ at: input.now.toISOString(), actor: "toolroll", repo: store.lookupRef(input.taskId)?.repo ?? null, taskId: input.taskId, runId: null,
-    action: RELEASE_CI_RUNNING_ACTION, outcome: "running", source: "work", detail: input.candidate });
+  recordCiRow(store, input, RELEASE_CI_RUNNING_ACTION);
 }

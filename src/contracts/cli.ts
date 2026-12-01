@@ -12,14 +12,9 @@
 import { z } from "zod";
 import { ENVELOPE_VERSION, envelopeJson, type EnvelopePayload } from "../envelope.js";
 import { parseContract } from "./contract.js";
-import { LISTED_TASK_STATES } from "./lead-tools.js";
+import { int, list, LISTED_TASK_STATES, nullable, rows, str } from "./lead-tools.js";
 import { healthSnapshotSchema } from './health.js';
 
-const str = z.string();
-const int = z.number().int();
-const list = z.array(z.unknown());
-const nullable = <T extends z.ZodType>(schema: T) => schema.nullable();
-const rows = <S extends z.ZodRawShape>(shape: S) => z.array(z.looseObject(shape));
 
 /** Every `--json` answer: `envelopeVersion` first, then `ok` and `command`; a refusal adds `reason` and `message`. */
 export const envelopeSchema = z.looseObject({

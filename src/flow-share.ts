@@ -20,7 +20,7 @@ import { flowDefinitionOf } from "./flow-engine.js";
 import { readFlowSecrets } from "./flow-secrets.js";
 import { scriptDigest, validateScript, type ScriptDraft } from "./flow-scripts.js";
 import { addFlowTriggerTo, describeTrigger, HOOK_PATH, readHooksBase, triggerConfigOf, validateTriggerConfig, type TriggerConfig } from "./flow-triggers.js";
-import { durationMinutes, durationWords, FlowContractError, flowTerms, inStepWords, LANGUAGE_WORDS, validateFlowDefinition, type FlowDefinition, type FlowStage } from "./flows.js";
+import { durationMinutes, durationWords, fillJson, FlowContractError, flowTerms, inStepWords, LANGUAGE_WORDS, validateFlowDefinition, type FlowDefinition, type FlowStage } from "./flows.js";
 import { stageReferenceProblems } from "./contracts/stage-output.js";
 import { readVersioned } from "./contracts/contract.js";
 import { FLOW_ALIASES, WEBHOOK_SENDERS, FLOW_FILE_FORMAT, legacyFlowNeed, legacySubagentStep, FLOW_FILE_VERSION, flowFileSchema, type FlowFile, type FlowFileParameter, type FlowFileScript } from "./contracts/flow.js";
@@ -370,13 +370,10 @@ export function parameterValues(file: FlowFile, given: Record<string, string>): 
 }
 
 function fill(value: unknown, values: Record<string, string>): unknown {
-  if (typeof value === "string") {
-    const filled = value.replace(PARAM, (_whole, id: string) => values[id] ?? "");
-    return filled.trim() === "" && value.trim() !== "" ? null : filled;
-  }
-  if (Array.isArray(value)) return value.map(one => fill(one, values));
-  if (value !== null && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([key, one]) => [key, fill(one, values)]));
-  return value;
+  return fillJson(value, text => {
+    const filled = text.replace(PARAM, (_whole, id: string) => values[id] ?? "");
+    return filled.trim() === "" && text.trim() !== "" ? null : filled;
+  });
 }
 
 const NEED_WORDS: Record<string, string> = {

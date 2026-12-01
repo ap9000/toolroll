@@ -234,6 +234,20 @@ export function contractProblemOf(issue: ContractIssue): ContractProblem {
 
 export type ContractResult<T> = { ok: true; value: T } | { ok: false; issues: ContractIssue[] };
 
+/** An old saved body's known fields onto `out` (an upgrade keeps exactly what its schema knows). `keepUndefined`: a field
+ * present as undefined is copied too, as the hasOwn-only upgrades always did. */
+export function pickKnown(body: Record<string, unknown>, fields: readonly string[], out: Record<string, unknown> = {}, keepUndefined = false): Record<string, unknown> {
+  for (const field of fields) if (Object.hasOwn(body, field) && (keepUndefined || body[field] !== undefined)) out[field] = body[field];
+  return out;
+}
+
+/** JSON text, then the schema; `payload: not JSON` for bytes that aren't. */
+export function readJson<T>(raw: string, read: (body: unknown) => ContractResult<T>): ContractResult<T> {
+  let body: unknown;
+  try { body = JSON.parse(raw); } catch { return { ok: false, issues: [{ path: "payload", kind: "invalid", line: "payload: not JSON" }] }; }
+  return read(body);
+}
+
 /** Parse with the input reported, so a missing field reads `required` rather than a wrong type. */
 export function parseContract<T>(schema: z.ZodType<T>, input: unknown, options: ContractOptions = {}): ContractResult<T> {
   const parsed = schema.safeParse(input, { reportInput: true });

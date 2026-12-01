@@ -476,6 +476,14 @@ export function exactKeys(value: object, required: readonly string[], optional: 
   return keys.every(key => required.includes(key) || optional.includes(key));
 }
 
+/** The permission word each non-ACP provider's sealed profile carries, and the values it may hold. */
+const SHAPED_PERMISSIONS: Readonly<Record<string, readonly [string, readonly string[]]>> = {
+  claude: ["permissionArgv", ["auto", "acceptEdits", "bypassPermissions"]],
+  codex: ["sandboxMode", ["workspace-write", "danger-full-access"]],
+  openrouter: ["sandboxMode", ["workspace-write", "danger-full-access"]],
+  gemini: ["approvalArgv", ["auto_edit", "yolo"]],
+};
+
 /** Strict re-hydration of a stored snapshot — every field type-proved;
  * anything unexpected is null, never a guess. */
 export function profileFromJson(json: string | null): ExecutionProfile | null {
@@ -533,75 +541,22 @@ export function profileFromJson(json: string | null): ExecutionProfile | null {
   if (readDeny === null || machLookup === null) return null;
   const withNetwork = { ...(network === undefined ? {} : { network }), ...(writes === undefined ? {} : { writes }), ...(checkAccess === undefined ? {} : { checkAccess }),
     ...(policy === undefined ? {} : { fencePolicy: 2 as const }), ...(readDeny === undefined ? {} : { readDeny }), ...(machLookup === undefined ? {} : { machLookup }) };
-  if (p["provider"] === "claude") {
+  // Claude, Codex-shaped and Gemini profiles differ only in their permission word and whether turns are bounded.
+  const shaped = typeof p["provider"] === "string" && Object.hasOwn(SHAPED_PERMISSIONS, p["provider"]) ? SHAPED_PERMISSIONS[p["provider"]] : undefined;
+  if (shaped !== undefined) {
+    const [modeKey, modes] = shaped;
+    const turns = p["provider"] === "claude" ? num(p["maxTurns"]) && num(p["repairMaxTurns"]) : p["maxTurns"] === "unsupported" && p["repairMaxTurns"] === "unsupported";
     if (
-      exactKeys(p, [...PROVIDER_KEYS, "permissionArgv"], ["timeoutKind", "network", "writes", "checkAccess", "fencePolicy", "readDeny", "machLookup"]) &&
-      str(p["model"]) &&
-      (p["permissionArgv"] === "auto" || p["permissionArgv"] === "acceptEdits" || p["permissionArgv"] === "bypassPermissions") &&
-      num(p["maxTurns"]) && num(p["repairMaxTurns"]) &&
+      exactKeys(p, [...PROVIDER_KEYS, modeKey], ["timeoutKind", "network", "writes", "checkAccess", "fencePolicy", "readDeny", "machLookup"]) &&
+      str(p["model"]) && modes.includes(p[modeKey] as string) && turns &&
       clock(p["timeoutSeconds"]) && (p["timeoutKind"] === undefined || p["timeoutKind"] === "idle") && clock(p["repairTimeoutSeconds"]) &&
       repairRef(p["repairModel"])
     ) {
       return {
-        provider: "claude",
-        model: p["model"],
-        permissionArgv: p["permissionArgv"],
-        maxTurns: p["maxTurns"],
-        repairMaxTurns: p["repairMaxTurns"],
-        timeoutSeconds: p["timeoutSeconds"],
-        ...(p["timeoutKind"] === "idle" ? { timeoutKind: "idle" as const } : {}),
-        repairTimeoutSeconds: p["repairTimeoutSeconds"],
-        repairModel: p["repairModel"],
-        ...withNetwork,
-      };
-    }
-    return null;
-  }
-  if (p["provider"] === "codex" || p["provider"] === "openrouter") {
-    if (
-      exactKeys(p, [...PROVIDER_KEYS, "sandboxMode"], ["timeoutKind", "network", "writes", "checkAccess", "fencePolicy", "readDeny", "machLookup"]) &&
-      str(p["model"]) &&
-      (p["sandboxMode"] === "workspace-write" || p["sandboxMode"] === "danger-full-access") &&
-      p["maxTurns"] === "unsupported" && p["repairMaxTurns"] === "unsupported" &&
-      clock(p["timeoutSeconds"]) && (p["timeoutKind"] === undefined || p["timeoutKind"] === "idle") && clock(p["repairTimeoutSeconds"]) &&
-      repairRef(p["repairModel"])
-    ) {
-      return {
-        provider: p["provider"],
-        model: p["model"],
-        sandboxMode: p["sandboxMode"],
-        maxTurns: "unsupported",
-        repairMaxTurns: "unsupported",
-        timeoutSeconds: p["timeoutSeconds"],
-        ...(p["timeoutKind"] === "idle" ? { timeoutKind: "idle" as const } : {}),
-        repairTimeoutSeconds: p["repairTimeoutSeconds"],
-        repairModel: p["repairModel"],
-        ...withNetwork,
-      };
-    }
-    return null;
-  }
-  if (p["provider"] === "gemini") {
-    if (
-      exactKeys(p, [...PROVIDER_KEYS, "approvalArgv"], ["timeoutKind", "network", "writes", "checkAccess", "fencePolicy", "readDeny", "machLookup"]) &&
-      str(p["model"]) &&
-      (p["approvalArgv"] === "auto_edit" || p["approvalArgv"] === "yolo") &&
-      p["maxTurns"] === "unsupported" && p["repairMaxTurns"] === "unsupported" &&
-      clock(p["timeoutSeconds"]) && (p["timeoutKind"] === undefined || p["timeoutKind"] === "idle") && clock(p["repairTimeoutSeconds"]) &&
-      repairRef(p["repairModel"])
-    ) {
-      return {
-        provider: "gemini",
-        model: p["model"],
-        approvalArgv: p["approvalArgv"],
-        maxTurns: "unsupported",
-        repairMaxTurns: "unsupported",
-        timeoutSeconds: p["timeoutSeconds"],
-        ...(p["timeoutKind"] === "idle" ? { timeoutKind: "idle" as const } : {}),
-        repairTimeoutSeconds: p["repairTimeoutSeconds"],
-        repairModel: p["repairModel"],
-        ...withNetwork,
-      };
+        provider: p["provider"], model: p["model"], [modeKey]: p[modeKey], maxTurns: p["maxTurns"], repairMaxTurns: p["repairMaxTurns"],
+        timeoutSeconds: p["timeoutSeconds"], ...(p["timeoutKind"] === "idle" ? { timeoutKind: "idle" as const } : {}),
+        repairTimeoutSeconds: p["repairTimeoutSeconds"], repairModel: p["repairModel"], ...withNetwork,
+      } as ExecutionProfile;
     }
     return null;
   }

@@ -1,0 +1,101 @@
+# Judgment rules: hard-coded thresholds and heuristics (M6 inventory)
+
+Each hard-coded rule in the core modules is sorted into one of two classes:
+
+- **KEEP** — a typed fact the host holds, consent, a physical or protocol limit, an outside fact, security, or self-healing.
+- **CANDIDATE** — a made-up threshold or heuristic that an agent could decide from facts it already has.
+
+A candidate is removed only when the agent already gets the facts it needs; its intent then moves into the agent's prompt or tool text. When in doubt, it stays. Line numbers are as of branch `loc-m6-core`.
+
+Columns: file:line — what it decides — class — kept / removed.
+
+## Removed
+
+- `src/flow-insights.ts:170` (was) — a sort zone's "Consider asking for N%" / "You could let it act alone from N%" suggestion: raise sureAt when a band at or above it with at least 5 cards is under 80% right (capped at 95); lower it when a band within 15 points below it with at least 5 cards is at least 90% right — CANDIDATE — **removed**.
+  - Before: the flow insights page printed one suggestion line under a sort zone, chosen by those fixed cut-offs.
+  - After: the page shows the same per-band counts ("Right when 80–90% sure: 9 of 12") without the canned line.
+  - Where the intent went: the lead's `get_flow_insights` result rule (`src/lead-tools.ts`). It tells the lead to read the bands and suggest a higher or lower sureAt, to say how many cards back the call, and not to suggest one from a handful. The lead already receives `sureAt` and every band's `right`/`of`.
+
+## Kept — CANDIDATE, but not confident enough to remove
+
+- `src/claim.ts:533` — attention budget: above 5 open decisions (`DEFAULT_MAX_OPEN_DECISIONS`, dispatch.ts:30), planners and tasks that have parked before may not claim — CANDIDATE — kept. Claiming is host-side with no agent in the loop to ask; it protects a person's attention; it is configurable (`maxOpenDecisions`); dispatch.ts mirrors it in its diagnosis.
+- `src/planner-source.ts:61` — more than 5 earlier answers refuses planning ("file a follow-up with consolidated decisions") — CANDIDATE — kept. The planner could consolidate them itself, but the bound is part of the sealed planner-source format (`decodePlannerSource` checks it), so loosening it is a format change.
+- `src/builder.ts:425` — `DEFAULT_MAX_TURNS = 40` on profile-less builds (a sealed profile's own bound wins) — CANDIDATE — kept. It is a spend rail on a road a person drives by hand, not a call an agent can make about itself.
+- `src/builder.ts:4325` — the commit subject is the goal's first sentence, cut at 68 characters on a word boundary — CANDIDATE — kept. The machine commits, never the agent; the 68-character subject is a git convention.
+- `src/invoke.ts:301` and `src/builder.ts:424` — the default 30-minute clock when no sealed timeout exists — CANDIDATE — kept. It is a stop rail on unattended spend.
+
+## Kept — KEEP
+
+### builder.ts
+
+- `:199` — exit 127 / 9009 means "program not found" and earns one setup-and-retry — KEEP (protocol / self-healing).
+- `:207` — shell builtins are never looked up on PATH — KEEP (protocol).
+- `:432-434` — repair bounds: 2 sessions, 4 turns, 5 minutes. They now come from structured-output.ts instead of being restated — KEEP (self-healing).
+- `:441` — the pulse is the runner heartbeat (15 s) — KEEP (lease).
+- `:444` — protected branch names are never committed to — KEEP (security).
+- `:464` — the setup environment allowlist, and the env denylists — KEEP (security).
+- `:486`, `:490` — git failure words capped at 400 characters, redacted diagnostics at 200 — KEEP (display bound plus redaction).
+- `:1016` — a rubric that names screenshot evidence requires committed screenshots — KEEP (consent: the signed rubric).
+- `:2041` — the harness's `error_max_turns` / `error_max_budget_usd` subtypes count as a ceiling, not as the agent's own error — KEEP (protocol enum).
+- `:2236` — 16 KiB cap on the observation mailbox — KEEP (size bound).
+- `:2661` — 24 KiB head and tail per check-log stream — KEEP (storage and display bound).
+- `:2892` — one retry of the project check after a missing program — KEEP (self-healing; auto-approval refuses retries).
+- `:3795` — 16 KiB of the malformed payload is quoted into a fresh repair prompt — KEEP (size bound).
+- `:4048`, `:4065`, `:4174` — prompt text: rerun a failing test once, offer 2–6 options, at most one plan revision. This is already prompt text, enforced by the decision and revision contracts — KEEP.
+- `:4410` and the SHA regex beside it — the import ref and shipped commit shapes — KEEP (security).
+
+### claim.ts
+
+- `:151` — an external mirror's last full sync must be under 15 minutes old to admit work — KEEP (safety rail).
+- `:176` — 15-minute lease TTL — KEEP (lease).
+- `:290`, `:412` — sweep parallelism and runner capacity come from stored config — KEEP (fact).
+- `:909` — a planner repair chain is at most `STRUCTURED_REPAIR_ATTEMPTS` (2) edges deep. Previously a literal 2 — KEEP (self-healing).
+- `:974` and the other `oneLine(…, N)` calls — the length of notification and hold text — KEEP (display bound).
+- `:1083-1084`, `:1388-1391` — 3 strikes then stall; backoff of 1 m then 2 m. The unreachable 4/8/16 m entries are dropped — KEEP (self-healing).
+- `:1235` — auth-expired: no strike, the provider is paused — KEEP (outside fact from the gateway).
+- `:1250` — a commit failure goes straight to an incident and a hold — KEEP (security / fact).
+- `:1286` — the agent's own error stops at once and is never auto-retried (owner's rule, 2026-11-16) — KEEP (owner policy).
+- `:1457`, `:1498` — the planner amendment is capped at 1,000 characters; the plan-contract evidence cap — KEEP (storage bound).
+
+### scope.ts
+
+- `:80`, `scryptSync` parameters, the dummy hash — token entropy and password hashing — KEEP (security).
+- `:1085` — a password must be at least 8 characters — KEEP (security).
+- `:130`, `:139`, `:148` — provider ceilings (turns and clocks) sealed into a profile at approval — KEEP (consent: sealed terms).
+- `:372`, `:532`, `:455` — a chain is at most 4 providers; fence policy version 2; the setTimeout maximum — KEEP (protocol / physical).
+- `:684` — an acceptance line's id prefix is at most 40 characters — KEEP (parse rule for the editor).
+- `:1242`, `:1244`, `:1288` — freshness windows of 15 m and 5 m, and 60 s of tolerated clock skew — KEEP (security / step-up).
+- `:1877`, `:1881` — release words ("for 3 days", "at most twice") shown at approval — KEEP (consent).
+- `:2283` — local-mode approve / retry / plan eligibility — KEEP (consent).
+
+### exec.ts
+
+- `:583` and the codes around it — synthetic exit codes 124–127, and signal exits 137 and 143 — KEEP (protocol).
+- `:364` — 5 s to prove a container empty — KEEP (custody / self-healing).
+- `:609`, `:610` — 15 s default timeout and 8 MiB max buffer for plain `run()` — KEEP (physical).
+- `:680` — retry an OS-refused spawn (EAGAIN/EMFILE/ENFILE) with a 50 ms–800 ms backoff — KEEP (physical).
+- `:792` — a 2 s SIGTERM grace period — KEEP (physical).
+- `:966`, `:983`, `:1194` — JSONL line, event and result-tail caps — KEEP (memory bound).
+- `:1658`, `:1660`, `:1662` — ACP shutdown, handshake and pipe timers — KEEP (protocol).
+- `:1702` — the agent's process names, guessed from absolute argv paths for the descendant scan — KEEP (custody / stop).
+
+### invoke.ts
+
+- `:67` — the auth-failure text is classified only for a quiet exit within 30 s that consumed no prompt and produced no output tokens — KEEP (security: agent output can't spoof sign-in).
+- `:749` — a 15 s git probe inside the fence — KEEP (physical / fence).
+- `:1367` — JSON lines are dropped before classifying sign-in text — KEEP (security).
+- `:1397` — the keychain token shape — KEEP (security).
+- `:592` — the "nothing was started" sentinel is the launcher's own — KEEP (protocol).
+- `:985` — failure tails of 1–2 KB are kept for a person, and nothing routes on them — KEEP (display).
+
+### planner.ts and planner-source.ts
+
+- `planner.ts:74`, `:75` — a 20-minute planner clock; the turn ceiling is `CLAUDE_LIMITS` — KEEP (spend rail; sealed when profiled).
+- `planner.ts:151` — untrusted titles are neutralised and cut to 300 characters in the brief — KEEP (security).
+- `planner.ts:232` — prompt text "at most 12 items per list" — KEEP (already prompt text).
+- `planner.ts:338` — document-only repair eligibility, from structured problem codes — KEEP (fact).
+- `planner.ts:384` — a 64 KiB structured-output cap — KEEP (size bound).
+- `planner.ts:1057` — `STRUCTURED_REPAIR_ATTEMPTS` self-corrections — KEEP (self-healing).
+- `planner-source.ts:47`/`:314`, `:315`, `:312` — at most 32 touches, 200-character paths, an 8,000-character goal. These are the plan contract's own bounds — KEEP (contract / storage).
+- `planner-source.ts:39`/`:345` — the outside reference cap — KEEP (storage).
+- `planner-source.ts:371` — 80 characters per contract-change field at approval — KEEP (display).

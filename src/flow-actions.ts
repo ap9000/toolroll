@@ -20,7 +20,7 @@
  */
 import { redactSecretAssignments } from "./builder.js";
 import { redactSecretLines, scanForSecrets } from "./evidence.js";
-import { fillFlowText, type FlowStage } from "./flows.js";
+import { fillFlowText, fillJson, type FlowStage } from "./flows.js";
 import { googleAccessToken, googleConnected } from "./google-mail.js";
 import { ADDRESS, readEmailSettings, type EmailSettings } from "./email-settings.js";
 import { readFlowSecrets, scrubSecrets } from "./flow-secrets.js";
@@ -40,13 +40,6 @@ const blank = (text: string) => redactSecretAssignments(redactSecretLines(text, 
 
 const scrub = scrubSecrets;
 
-/** Fill every string inside a JSON value, leaving its shape alone: a card's text can never break out of a string. */
-function fillJson(value: unknown, fill: (text: string) => string): unknown {
-  if (typeof value === "string") return fill(value);
-  if (Array.isArray(value)) return value.map(one => fillJson(one, fill));
-  if (value !== null && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([key, one]) => [key, fillJson(one, fill)]));
-  return value;
-}
 
 // ---- secrets for web requests and scripts: flow-secrets.ts (a leaf module) ----------
 export { flowSecretNames, readFlowSecrets, scrubSecrets, SECRET_NAME, setFlowSecret } from "./flow-secrets.js";

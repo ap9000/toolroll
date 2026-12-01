@@ -23,7 +23,6 @@ export const DEPLOY_PART = "rehearsal" as const;
 export const REPORT_PARTS = [...CHECK_PARTS, DEPLOY_PART] as const;
 export type ReportPart = typeof REPORT_PARTS[number];
 export const JOURNEY_SCRIPTS = ["app", "flows"] as const;
-export type JourneyScript = typeof JOURNEY_SCRIPTS[number];
 
 const hex64 = z.string().regex(/^[0-9a-f]{64}$/);
 /** A repository path as a tree names it: relative, normalized, no control characters. */
@@ -202,7 +201,6 @@ export const learnLineSchema = z.strictObject({
   nonce: hex64,
   results: z.array(z.strictObject({ identity: z.string().min(1).max(2600), state: z.enum(["passed", "failed", "skipped"]) })).max(LEARN_MAX_IDENTITIES),
 });
-export type LearnLine = z.infer<typeof learnLineSchema>;
 
 // ------------------------------------------------------------------ identities
 

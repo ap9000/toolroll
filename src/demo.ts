@@ -29,8 +29,8 @@ import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
-import { openStore, type Store } from "./store.js";
-import { addApprover, propose, approve, type AcceptanceCriterion } from "./scope.js";
+import { openStore, type Store, type VerifyCommand } from "./store.js";
+import { addApprover, propose, approve, type AcceptanceCriterion, type ScopeInput } from "./scope.js";
 import { legOf, routeDigestOf, type RouteStamp } from "./phase-routing.js";
 import { acquire, release } from "./claim.js";
 import { register } from "./runner.js";
@@ -100,14 +100,17 @@ index 11aa0b2..c44d1f7 100644
 +  });
 `;
 
+/** The empty tree: the base every seeded build diffs against. */
+const ZERO_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+/** The commit the finished payout build saved (its report, receipt and pull request name it). */
+const DONE_HEAD = "9e07b4152aa01c9f3d7700e54bf8d69288fbe777";
+
+type DemoHandoff = Pick<HandoffArtifact, "outcome" | "committed" | "conclusion" | "changes" | "verification" | "followUps" | "decisionsIncorporated">
+  & Partial<Pick<HandoffArtifact, "decisions" | "assumptions" | "notDone" | "risks">>;
+
 /** A demo run's handoff artifact: the run's own identity around the story's conclusion and lists, written through
  * the handoff schema like a real one. */
-function demoHandoffBytes(
-  store: Store,
-  runId: number,
-  told: Pick<HandoffArtifact, "outcome" | "committed" | "conclusion" | "changes" | "verification" | "followUps" | "decisionsIncorporated">
-    & Partial<Pick<HandoffArtifact, "decisions" | "assumptions" | "notDone" | "risks">>,
-): Buffer {
+function demoHandoffBytes(store: Store, runId: number, told: DemoHandoff): Buffer {
   const run = store.getRun(runId)!;
   const head = run.headRevision ?? run.baseRevision ?? "0".repeat(40);
   const read = readHandoffArtifact({
@@ -119,22 +122,17 @@ function demoHandoffBytes(
   return Buffer.from(JSON.stringify(read.value, null, 2), "utf8");
 }
 
-const DEMO_HANDOFF = {
-  outcome: "built" as const,
-  committed: true,
-  conclusion:
-    "Fixed the payout rounding drift: settle() now rounds at cent precision instead of accumulating half-cent errors. Added boundary tests against the ledger fixtures. All 214 tests pass.",
-  changes: [
-    "Rounded settlement values at cent precision in src/payout.ts.",
-    "Added ledger-fixture coverage for half-cent boundaries.",
-  ],
-  verification: ["All 214 tests pass, including the new rounding boundary cases."],
-  followUps: [],
-  decisions: ["Rounded each line at cent precision in settle(), not when the total is displayed."],
-  assumptions: ["The ledger fixtures cover every currency payouts are made in."],
-  risks: ["Totals for settlements already paid at the old precision are not recalculated."],
-  decisionsIncorporated: [],
-};
+/** A built, committed handoff with nothing followed up. */
+const built = (told: Omit<DemoHandoff, "outcome" | "committed" | "followUps" | "decisionsIncorporated">): DemoHandoff =>
+  ({ outcome: "built", committed: true, ...told, followUps: [], decisionsIncorporated: [] });
+
+/** One proof criterion the agent marked met, with its typed evidence as [kind, ref] pairs. */
+const met = (id: string, statement: string, how: string, evidence: readonly (readonly [string, string])[]) =>
+  ({ id, statement, verdict: "met", how, evidence: evidence.map(([kind, ref]) => ({ kind, ref })) });
+
+/** An agent-authored proof manifest, the same shape a real builder writes. */
+const proofOf = (criteria: object[], changed: string[], more: { checks?: object[]; caveats?: string[]; screenshots?: object[] } = {}) =>
+  ({ version: 1, criteria, checks: more.checks ?? [], changed, caveats: more.caveats ?? [], screenshots: more.screenshots ?? [] });
 
 /** The failed demo build: it took the flag out of settlement and config, but
  * not out of the admin override, and its own report says so. */
@@ -162,67 +160,6 @@ index 2b3c4d5..8e9f0a1 100644
  };
 `;
 
-const DEMO_FAILED_HANDOFF = {
-  outcome: "built" as const,
-  committed: true,
-  conclusion: "Removed LEGACY_PAYOUT from settlement and config. The admin override still reads it, so one reference remains.",
-  changes: ["Dropped the legacy settlement branch in src/payout.ts.", "Removed the LEGACY_PAYOUT flag from src/config.ts."],
-  verification: ["Searched the codebase for LEGACY_PAYOUT after the change."],
-  followUps: [],
-  decisionsIncorporated: [],
-};
-
-const DEMO_FAILED_PROOF = {
-  version: 1 as const,
-  criteria: [
-    {
-      id: "c1",
-      statement: "No reference to LEGACY_PAYOUT remains in the codebase.",
-      verdict: "met" as const,
-      how: "Removed the flag and the settlement branch behind it.",
-      evidence: [{ kind: "changed-path" as const, ref: "src/payout.ts" }, { kind: "changed-path" as const, ref: "src/config.ts" }],
-    },
-  ],
-  checks: [],
-  changed: ["src/payout.ts", "src/config.ts"],
-  caveats: ["c1: src/admin/overrides.ts still reads LEGACY_PAYOUT for the per-merchant override toggle, so one reference remains."],
-  screenshots: [],
-};
-
-/** The evidence bundle's own manifest (Acceptance Contract v2 demo): the
- * seeded sandbox answers its OWN signed rubric by exact id, with typed
- * evidence references — the same shape a real builder writes — so a
- * fresh install sees the finished feature end to end, not a stub. */
-const DEMO_PROOF = {
-  version: 1 as const,
-  criteria: [
-    {
-      id: "c1",
-      statement: "Ledger-fixture tests demonstrate the half-cent drift is gone.",
-      verdict: "met" as const,
-      how: "Added and ran boundary tests against the ledger fixtures.",
-      evidence: [
-        { kind: "check" as const, ref: "npm test" },
-        { kind: "changed-path" as const, ref: "src/payout.ts" },
-        { kind: "changed-path" as const, ref: "src/payout.test.ts" },
-      ],
-    },
-    {
-      id: "c2",
-      statement: "The human console formatter still renders payout dashboards.",
-      verdict: "met" as const,
-      how: "Ran the dashboard's own snapshot tests.",
-      evidence: [{ kind: "screenshot" as const, ref: "evidence/payout-dashboard.png" }],
-    },
-  ],
-  checks: [{ command: "npm test", exitCode: 0, summary: "214 tests passed, including the new rounding boundary cases." }],
-  changed: ["src/payout.ts", "src/payout.test.ts"],
-  // No caveat: any agent note reads as "the report doesn't match the changes", and this is the demo's clean,
-  // acceptable result. The failed build (DEMO_FAILED_PROOF) shows a note naming its missed requirement.
-  caveats: [],
-  screenshots: [{ path: "evidence/payout-dashboard.png", caption: "Payout dashboard after the fix — totals match the ledger." }],
-};
-
 const DEMO_COPY_PATCH = `diff --git a/src/inbox-copy.ts b/src/inbox-copy.ts
 index a1b2c3d..d4e5f6a 100644
 --- a/src/inbox-copy.ts
@@ -235,43 +172,84 @@ index a1b2c3d..d4e5f6a 100644
 +export const EMPTY_STATE_ILLUSTRATION = "quiet-inbox";
 `;
 
-const DEMO_COPY_HANDOFF = {
-  outcome: "built" as const,
-  committed: true,
-  conclusion: "Rewrote the inbox's empty-state copy so it explains why the list is empty instead of just saying so.",
-  changes: ["Replaced the empty-state body copy in src/inbox-copy.ts."],
-  verification: ["Opened the inbox pane with zero items and read the new copy."],
-  followUps: [],
-  decisions: ["Kept the copy to one sentence and a link to filters, with no illustration."],
-  assumptions: ["An empty inbox usually means a filter is on, not that there is no mail."],
-  notDone: ["The copy is English only; the other locales still show the old line."],
-  decisionsIncorporated: [],
+const DEMO_REPAIR_PATCH = `diff --git a/src/payout-limiter.ts b/src/payout-limiter.ts
+--- a/src/payout-limiter.ts
++++ b/src/payout-limiter.ts
+@@ -1,3 +1,4 @@
++// TODO: lock per account
+ export function settleWithLimiter(accountId: string, cents: number): number {
+   return settle(cents, currentRate(accountId));
+ }
+`;
+
+/** What a finished demo build left, for recordDemoBuild. */
+type DemoBuild = {
+  head: string; patch: string; files: readonly (readonly [path: string, additions: number, deletions: number])[];
+  handoff: DemoHandoff; proof: object;
+  /** When the diff, the report and the verdict were written. */
+  at: readonly [Date, Date, Date];
+  /** The saved commit (and, with `handoff`, its report) recorded on the run: before the evidence, or `late`, after it. */
+  facts?: { handoff?: true; late?: true };
+  /** The diff capture states its exit in a typed verdict too: the real review door reads it. */
+  captureStatus?: true;
+  /** The approved project check ran and passed; with `check`, its log is stored and (given its command) its receipt sealed. */
+  verified?: true;
+  check?: { stdout: string; command: VerifyCommand | null };
+  screenshot?: { png: Buffer; claimed: string; file: string };
+  failed?: true;
+  tag?: string;
 };
 
-/** A criterion whose only required evidence is `manual-review` (Acceptance
- * Contract v2, review finding): no check, no screenshot, nothing a machine
- * can resolve on its own — a human has to read the copy and say it is
- * good. The seeded verdict below is computed by the REAL adjudicate(),
- * so the sandbox proves the fix live: this build reads "needs
- * verification", never "verified" or "attested", until an operator uses
- * the same "accept anyway" act a short/refuted proof already offers. */
-const DEMO_COPY_PROOF = {
-  version: 1 as const,
-  criteria: [
-    {
-      id: "c1",
-      statement: "The new empty-state copy reads clearly.",
-      verdict: "met" as const,
-      how: "Opened the inbox pane with zero items and read the new copy aloud.",
-      evidence: [{ kind: "manual-review" as const, ref: "read the new copy in src/inbox-copy.ts" }],
-    },
-  ],
-  checks: [],
-  changed: ["src/inbox-copy.ts"],
-  caveats: [],
-  screenshots: [],
-};
+/** A finished build's evidence, receipt and verdict, written by the same writers a real build's finish uses. The
+ * verdict and criterion matrix come from the real adjudicate(), never hand-authored, so the sandbox shows exactly what
+ * the feature renders. */
+function recordDemoBuild(store: Store, evidenceRoot: string, run: number, taskId: string, b: DemoBuild): { diff: number; proof: number } {
+  const [diffAt, at, verdictAt] = b.at;
+  const tag = b.tag ?? "[demo: synthetic]";
+  const base = store.getRun(run)?.baseRevision ?? "";
+  const files = b.files.map(([path, additions, deletions]) => ({ path, additions, deletions }));
+  const stat: DiffStat = {
+    schema: 1, base, head: b.head, fileCount: files.length, additions: files.reduce((sum, one) => sum + one.additions, 0),
+    deletions: files.reduce((sum, one) => sum + one.deletions, 0), binaryCount: 0, files, filesTruncated: false,
+  };
+  const evidence = (kind: Parameters<typeof storeEvidence>[3], name: string, content: Buffer, capture: string, when = at, options = {}) =>
+    storeEvidence(store, evidenceRoot, run, kind, name, content, `${capture} ${tag}`, when, options);
+  const facts = () => store.recordOutcomeFacts(run, { headRevision: b.head, ...(b.facts?.handoff ? { handoff: b.handoff.conclusion } : {}) });
+  if (b.facts !== undefined && b.facts.late === undefined) facts();
+  const diff = evidence("terminal-diff", "terminal-diff.patch", Buffer.from(b.patch, "utf8"), `git diff --no-ext-diff --no-textconv --no-color ${base.slice(0, 8)}..HEAD (exit 0)`, diffAt, b.captureStatus ? { captureStatus: "ok" } : {});
+  evidence("diff-stat", "diff-stat.json", budgetedStatJson(stat), "parsed from git diff --numstat -z", diffAt);
+  evidence("handoff", "handoff.json", demoHandoffBytes(store, run, b.handoff), "composed at completion");
+  const proof = evidence("proof", "proof.json", Buffer.from(JSON.stringify(b.proof, null, 2), "utf8"), "agent-authored proof (validated, re-serialized)");
+  if (b.screenshot) evidence("screenshot", b.screenshot.file, b.screenshot.png, `agent-claimed screenshot at ${b.screenshot.claimed} (validated png)`);
+  if (b.check) {
+    const log = `=== Attempt summary ===\n- Project check · attempt 1: (exit 0)\n\n=== Project check · attempt 1 ===\n$ ${DEMO_CHECK_COMMAND}\n(exit 0)\n\n--- stdout ---\n${b.check.stdout}\n--- stderr ---\n`;
+    evidence("check-log", "check-log.txt", Buffer.from(log, "utf8"), `${DEMO_CHECK_COMMAND} (attempt recorded)`, at, { captureStatus: "ok" });
+  }
+  if (b.facts?.late) facts();
+  if (b.check) {
+    if (b.check.command !== null) sealVerificationReceipt(store, evidenceRoot, run, b.head, b.check.command, { configured: true, ran: true, exitCode: 0 }, at);
+    store.recordRunCheck(run, { status: "passed", exitCode: 0, suites: [] }, at);
+  }
+  const judged = adjudicate({
+    proofArtifactPresent: true, proofParse: parseProof(JSON.stringify(b.proof)), handoffPresent: true, terminalDiffPresent: true, terminalDiffCaptureStatus: "ok",
+    diffStat: { captured: true, truncated: false, paths: new Set(files.map(one => one.path)) },
+    verifyCommand: b.verified ? { configured: true, ran: true, exitCode: 0 } : { configured: false },
+    screenshots: b.screenshot ? [{ path: b.screenshot.claimed, ok: true, bytes: b.screenshot.png.length, dims: imageDimensions(b.screenshot.png, "png") }] : [],
+    approvedCriteria: store.getScope(taskId)?.acceptance ?? [],
+  });
+  store.saveProofVerdict(run, judged.verdict, judged.reasons, verdictAt, judged.matrix);
+  store.finishRun(run, b.failed ? { outcome: "failed", reason: "acceptance", now: verdictAt } : { outcome: "built", committed: true, now: verdictAt });
+  store.setTaskState(taskId, b.failed ? "failed" : "done", verdictAt);
+  return { diff, proof };
+}
 
+/** A build's sealed route as its approval bound it (route provenance, v47): the same stamp a real admission writes. */
+function sealedRoute(store: Store, taskId: string): { route?: RouteStamp } {
+  const route = store.approvedRouteOf(taskId);
+  if (route === null) return {};
+  const leg = legOf(route, "build");
+  return { route: { routeDigest: routeDigestOf(route), phase: "build", provider: leg.provider, model: leg.model, chosen: leg.chosen } };
+}
 const DEMO_EXECUTION_PLAN = [
   "## Approach",
   "Move the request logger to structured JSON lines at the existing boundary, then update only the dashboards that still parse the legacy text format.",
@@ -337,31 +315,16 @@ const DEMO_BUILDING_REVISION_REASON =
   "The webhook queue has no stable per-endpoint key (src/webhooks/queue.ts) — the planned limiter needed one, so this revision derives it from the normalized URL host instead.";
 const DEMO_BUILDING_REVISION_EVIDENCE = "src/webhooks/queue.ts";
 
-/**
- * A minimal, real, uncompressed-per-scanline PNG encoder — no image
- * library, just IHDR + one zlib-deflated IDAT + IEND. Used only to give
- * the demo's screenshot evidence REAL, non-placeholder dimensions and
- * byte size (Acceptance Contract v2: a screenshot criterion needs a real
- * file of at least 320×200 and meaningful bytes to verify) without
- * shipping a binary asset for a run nobody actually captured.
- */
+/** A minimal, real PNG (IHDR + one zlib-deflated IDAT + IEND, no image library): it gives the demo's screenshot
+ * evidence REAL dimensions and byte size (a screenshot criterion needs a real file of at least 320×200 and meaningful
+ * bytes to verify) without shipping a binary asset. A faint vertical gradient keeps it from being one repeated byte. */
 function encodeDemoPng(width: number, height: number, rgb: readonly [number, number, number]): Buffer {
-  // A faint vertical gradient so the file is not one repeated byte —
-  // "meaningful", not merely large.
-  const stride = width * 3;
-  const raw = Buffer.alloc((stride + 1) * height);
+  const pixels = Buffer.alloc(width * height * 3);
   for (let y = 0; y < height; y++) {
-    const rowStart = y * (stride + 1);
-    raw[rowStart] = 0; // filter: none
     const shade = Math.round((y / Math.max(1, height - 1)) * 40);
-    for (let x = 0; x < width; x++) {
-      const p = rowStart + 1 + x * 3;
-      raw[p] = Math.min(255, rgb[0] + shade);
-      raw[p + 1] = Math.min(255, rgb[1] + shade);
-      raw[p + 2] = Math.min(255, rgb[2] + shade);
-    }
+    for (let x = 0; x < width; x++) for (let c = 0; c < 3; c++) pixels[(y * width + x) * 3 + c] = Math.min(255, rgb[c]! + shade);
   }
-  return pngOf(width, height, raw);
+  return encodePngPixels(width, height, pixels);
 }
 
 /** IHDR + one zlib-deflated IDAT + IEND around filtered RGB scanlines. */
@@ -408,9 +371,7 @@ const DEMO_SCREENSHOT_PNG = encodeDemoPng(640, 400, [16, 24, 32]);
  * caller can accidentally write synthetic history somewhere real.
  */
 export function seedDemo(store: Store, repos: { api: string; web: string }, evidenceRoot: string, now: Date): DemoSeed {
-  if (!store.isDemo()) {
-    throw new Error("seedDemo refuses an unfenced database — stamp it demo first");
-  }
+  if (!store.isDemo()) throw new Error("seedDemo refuses an unfenced database — stamp it demo first");
   const password = `demo-${randomBytes(9).toString("base64url")}`;
   const added = addApprover(store, "demo", now, undefined, undefined, {}, password);
   if (!added.ok) throw new Error(`demo approver: ${added.reason}`);
@@ -434,47 +395,37 @@ export function seedDemo(store: Store, repos: { api: string; web: string }, evid
   // The demo's builder goes through the REAL claim machinery, and the claim
   // primitive proves identity and repo binding in-transaction — so the demo
   // runner is registered like a real one, bound to both demo repos.
-  const nightShift = register(store, {
-    name: "night-shift-1",
-    host: "demo",
-    capacity: 2,
-    repos: [repos.api, repos.web],
-    now: hoursAgo(30),
-  });
+  const nightShift = register(store, { name: "night-shift-1", host: "demo", capacity: 2, repos: [repos.api, repos.web], now: hoursAgo(30) });
   // What the demo machine observed about each provider without spending
   // (v47): claude installed but unproven (no non-spending login check),
   // codex logged in, openrouter without a key, gemini not installed.
-  store.recordProviderReadiness(
-    "night-shift-1",
-    [
-      { provider: "claude", state: "unknown", reason: "installed (claude 2.1.0); no non-spending login check exists — a real run is the proof", probe: "version" },
-      { provider: "codex", state: "ready", reason: "installed (codex 0.62.0); logged in as demo@standing-orders.dev", probe: "identity" },
-      { provider: "openrouter", state: "unavailable", reason: "OPENROUTER_API_KEY is absent from this runner's environment", probe: "key" },
-      { provider: "gemini", state: "unavailable", reason: "`gemini` is not installed on this runner's PATH", probe: "version" },
-    ],
-    hoursAgo(0.2),
-  );
+  store.recordProviderReadiness("night-shift-1", [
+    { provider: "claude", state: "unknown", reason: "installed (claude 2.1.0); no non-spending login check exists — a real run is the proof", probe: "version" },
+    { provider: "codex", state: "ready", reason: "installed (codex 0.62.0); logged in as demo@standing-orders.dev", probe: "identity" },
+    { provider: "openrouter", state: "unavailable", reason: "OPENROUTER_API_KEY is absent from this runner's environment", probe: "key" },
+    { provider: "gemini", state: "unavailable", reason: "`gemini` is not installed on this runner's PATH", probe: "version" },
+  ], hoursAgo(0.2));
 
-  const genericAcceptance: AcceptanceCriterion[] = [
-    { id: "c1", statement: "The described change is made and verified.", how: null, evidence: ["manual-review"] },
-  ];
+  const genericAcceptance: AcceptanceCriterion[] = [{ id: "c1", statement: "The described change is made and verified.", how: null, evidence: ["manual-review"] }];
   const task = (id: string, title: string, repo: string, goal?: string, acceptance: AcceptanceCriterion[] = genericAcceptance): string => {
-    const made = fileTaskProposal(
-      store,
-      { id, title, repo, ...(goal === undefined ? {} : { goal, acceptance }), filedVia: "demo" },
-      hoursAgo(30),
-    );
+    const made = fileTaskProposal(store, { id, title, repo, ...(goal === undefined ? {} : { goal, acceptance }), filedVia: "demo" }, hoursAgo(30));
     if (!made.ok) throw new Error(`seed task ${id}: ${made.reason}`);
     return made.id;
   };
+  /** A run on night-shift-1 under the route this task presents for `role`. */
+  const run = (ref: number, role: "builder" | "planner", leaseId: string, branch: string, worktree: string, at: number): number =>
+    store.startRun({ taskRef: ref, leaseId, runner: "night-shift-1", ...(role === "planner" ? { role } : {}), branch, worktree, now: hoursAgo(at), ...presentedRoute(store, ref, role) });
+  /** A planner run that drafted `plan` as its verified handoff; the stored plan's artifact id. */
+  const plannerDraft = (ref: number, taskId: string, leaseId: string, worktree: string, at: number, doneAt: number, plan: string): number => {
+    const planner = run(ref, "planner", leaseId, `toolroll-plan/${taskId}`, worktree, at);
+    const artifact = storeEvidence(store, evidenceRoot, planner, "plan", "plan.md", Buffer.from(plan, "utf8"), "planner handoff (verified tree) [demo: synthetic]", hoursAgo(doneAt));
+    store.finishRun(planner, { outcome: "built", reason: "plan-drafted", now: hoursAgo(doneAt) });
+    return artifact;
+  };
 
   // --- needs-you: an approval waiting -----------------------------------
-  const planned = task(
-    "rotate-log-format",
-    "Rotate the request-log format to JSON lines",
-    repos.web,
-    "Switch the request logger to JSON lines so the collector stops parsing free text. Keep the human console formatter for local dev. Migrate the two dashboards that grep the old format.",
-  );
+  const planned = task("rotate-log-format", "Rotate the request-log format to JSON lines", repos.web,
+    "Switch the request logger to JSON lines so the collector stops parsing free text. Keep the human console formatter for local dev. Migrate the two dashboards that grep the old format.");
   const plannedRef = store.refFor("built-in", planned).id;
   // An explainable route (v47): the operator sized the change large and
   // overrode the reviewer, so the ceremony shows a recommended leg, a
@@ -483,89 +434,32 @@ export function seedDemo(store: Store, repos: { api: string; web: string }, evid
   store.editTaskRoute(plannedRef, { by: "demo", authenticate: () => ({ ok: true }), size: { size: "large", risky: false } }, hoursAgo(3.5));
   store.editTaskRoute(plannedRef, { by: "demo", authenticate: () => ({ ok: true }), override: { phase: "review", provider: "claude", model: "opus" } }, hoursAgo(3.2));
   store.setPlanState(plannedRef, "drafted");
-  const plannerRun = store.startRun({
-    taskRef: plannedRef,
-    leaseId: "demo-lease-plan",
-    runner: "night-shift-1",
-    role: "planner",
-    branch: `toolroll-plan/${planned}`,
-    worktree: join(repos.web, ".demo-worktree-plan"),
-    now: hoursAgo(3),
-    ...presentedRoute(store, plannedRef, "planner"),
-  });
-  storeEvidence(
-    store,
-    evidenceRoot,
-    plannerRun,
-    "plan",
-    "plan.md",
-    Buffer.from(DEMO_EXECUTION_PLAN, "utf8"),
-    "planner handoff (verified tree) [demo: synthetic]",
-    hoursAgo(2.8),
-  );
-  store.finishRun(plannerRun, { outcome: "built", reason: "plan-drafted", now: hoursAgo(2.8) });
+  plannerDraft(plannedRef, planned, "demo-lease-plan", join(repos.web, ".demo-worktree-plan"), 3, 2.8, DEMO_EXECUTION_PLAN);
 
   // --- needs-you: a blocking decision -----------------------------------
-  const asking = task(
-    "choose-retry-policy",
-    "Choose the webhook retry policy",
-    repos.api,
-    "Give outbound webhooks a bounded retry policy with dead-lettering.",
-  );
+  const asking = task("choose-retry-policy", "Choose the webhook retry policy", repos.api, "Give outbound webhooks a bounded retry policy with dead-lettering.");
   // The build that parked this question ran under an approval (v48: a
   // routed task opens no run without its sealed route).
   approve(store, asking, "demo", hoursAgo(3), store.getScope(asking)?.digest ?? "", token);
-  const askingRun = store.startRun({
-    taskRef: store.refFor("built-in", asking).id,
-    leaseId: "demo-lease-ask",
-    runner: "night-shift-1",
-    branch: `toolroll/${asking}`,
-    worktree: join(repos.api, ".demo-worktree"),
-    now: hoursAgo(2),
-    ...presentedRoute(store, store.refFor("built-in", asking).id, "builder"),
-  });
-  store.saveDecision(
-    {
-      run: askingRun,
-      urgency: "blocking",
-      recap:
-        "Retries currently hammer failing endpoints forever. The collector at partner X was down 40 minutes yesterday and we sent 8,400 attempts.",
-      question: "How should webhook retries back off?",
-      options: [
-        {
-          id: "exp",
-          label: "Exponential, cap 1h, dead-letter after 24h",
-          consequence: "Slowest to give up; partners see at most ~30 attempts/day.",
-          reversible: true,
-        },
-        {
-          id: "fixed",
-          label: "Fixed 5-minute retries, dead-letter after 2h",
-          consequence: "Faster surrender; brief outages on their side can drop events.",
-          reversible: true,
-        },
-      ],
-      recommendation: "exp",
-    },
-    hoursAgo(1),
-  );
+  const askingRun = run(store.refFor("built-in", asking).id, "builder", "demo-lease-ask", `toolroll/${asking}`, join(repos.api, ".demo-worktree"), 2);
+  store.saveDecision({
+    run: askingRun,
+    urgency: "blocking",
+    recap: "Retries currently hammer failing endpoints forever. The collector at partner X was down 40 minutes yesterday and we sent 8,400 attempts.",
+    question: "How should webhook retries back off?",
+    options: [
+      { id: "exp", label: "Exponential, cap 1h, dead-letter after 24h", consequence: "Slowest to give up; partners see at most ~30 attempts/day.", reversible: true },
+      { id: "fixed", label: "Fixed 5-minute retries, dead-letter after 2h", consequence: "Faster surrender; brief outages on their side can drop events.", reversible: true },
+    ],
+    recommendation: "exp",
+  }, hoursAgo(1));
 
   // --- building now ------------------------------------------------------
-  const building = task(
-    "harden-webhook-retries",
-    "Harden webhook delivery against slow consumers",
-    repos.api,
-    "Add per-endpoint concurrency caps and timeout budgets to webhook delivery.",
-  );
+  const buildingGoal = "Add per-endpoint concurrency caps and timeout budgets to webhook delivery.";
+  const building = task("harden-webhook-retries", "Harden webhook delivery against slow consumers", repos.api, buildingGoal);
   const proposedBuilding = propose(store, {
-    profile: DEMO_PROFILE,
-    taskId: building,
-    goal: "Add per-endpoint concurrency caps and timeout budgets to webhook delivery.",
-    outOfScope: "No changes to the public webhook payload shape.",
-    touches: ["src/webhooks/"],
-    acceptance: [
-      { id: "c1", statement: "Slow consumers cannot starve other endpoints' delivery.", how: "Load-test one slow and one healthy endpoint together.", evidence: ["check"] },
-    ],
+    profile: DEMO_PROFILE, taskId: building, goal: buildingGoal, outOfScope: "No changes to the public webhook payload shape.", touches: ["src/webhooks/"],
+    acceptance: [{ id: "c1", statement: "Slow consumers cannot starve other endpoints' delivery.", how: "Load-test one slow and one healthy endpoint together.", evidence: ["check"] }],
     now: hoursAgo(21),
   });
   approve(store, building, "demo", hoursAgo(20), proposedBuilding.digest, token);
@@ -576,123 +470,59 @@ export function seedDemo(store: Store, repos: { api: string; web: string }, evid
   // bounded, evidence-linked, plan-only revision — auto-applied, no
   // operator wait (c3, c4's plan-only path). The CURRENT live build below
   // resumes under revision 2, exactly as a real fresh claim would.
-  const buildingPlannerRun = store.startRun({
-    taskRef: buildingRef,
-    leaseId: "demo-lease-plan-2",
-    runner: "night-shift-1",
-    role: "planner",
-    branch: `toolroll-plan/${building}`,
-    worktree: join(repos.api, ".demo-worktree-plan-2"),
-    now: hoursAgo(19),
-    ...presentedRoute(store, buildingRef, "planner"),
-  });
-  const buildingRev1Artifact = storeEvidence(
-    store,
-    evidenceRoot,
-    buildingPlannerRun,
-    "plan",
-    "plan.md",
-    Buffer.from(DEMO_BUILDING_PLAN_V1, "utf8"),
-    "planner handoff (verified tree) [demo: synthetic]",
-    hoursAgo(18.9),
-  );
-  store.finishRun(buildingPlannerRun, { outcome: "built", reason: "plan-drafted", now: hoursAgo(18.9) });
-  const buildingRev1Sha = store.getArtifact(buildingRev1Artifact)?.sha256 ?? null;
-
-  const buildingPriorRun = store.startRun({
-    taskRef: buildingRef,
-    leaseId: "demo-lease-prior",
-    runner: "night-shift-1",
-    branch: `toolroll/${building}`,
-    worktree: join(repos.api, ".demo-worktree-1"),
-    now: hoursAgo(2),
-    ...presentedRoute(store, buildingRef, "builder"),
-  });
-  const buildingRev2Artifact = storeEvidence(
-    store,
-    evidenceRoot,
-    buildingPriorRun,
-    "plan",
-    "revision.md",
-    Buffer.from(DEMO_BUILDING_PLAN_V2, "utf8"),
-    "builder-filed revision proposal [demo: synthetic]",
-    hoursAgo(1.6),
-  );
-  const buildingRev2Id = store.insertPlanRevision(
-    {
-      taskRef: buildingRef,
-      revision: 2,
-      artifact: buildingRev2Artifact,
-      parentHash: buildingRev1Sha,
-      reason: DEMO_BUILDING_REVISION_REASON,
-      evidenceLink: DEMO_BUILDING_REVISION_EVIDENCE,
-      author: `builder:${buildingPriorRun}`,
-      originRun: buildingPriorRun,
-      kind: "builder-proposal",
-      authorityKind: "plan-only",
-      authorityDigest: "demo-authority-digest-unchanged",
-      changedFields: [],
-      status: "applied",
-    },
-    hoursAgo(1.6),
-  );
+  const buildingRev1Artifact = plannerDraft(buildingRef, building, "demo-lease-plan-2", join(repos.api, ".demo-worktree-plan-2"), 19, 18.9, DEMO_BUILDING_PLAN_V1);
+  const buildingPriorRun = run(buildingRef, "builder", "demo-lease-prior", `toolroll/${building}`, join(repos.api, ".demo-worktree-1"), 2);
+  const buildingRev2Artifact = storeEvidence(store, evidenceRoot, buildingPriorRun, "plan", "revision.md", Buffer.from(DEMO_BUILDING_PLAN_V2, "utf8"),
+    "builder-filed revision proposal [demo: synthetic]", hoursAgo(1.6));
+  const buildingRev2Id = store.insertPlanRevision({
+    taskRef: buildingRef, revision: 2, artifact: buildingRev2Artifact, parentHash: store.getArtifact(buildingRev1Artifact)?.sha256 ?? null,
+    reason: DEMO_BUILDING_REVISION_REASON, evidenceLink: DEMO_BUILDING_REVISION_EVIDENCE, author: `builder:${buildingPriorRun}`, originRun: buildingPriorRun,
+    kind: "builder-proposal", authorityKind: "plan-only", authorityDigest: "demo-authority-digest-unchanged", changedFields: [], status: "applied",
+  }, hoursAgo(1.6));
   store.setRunPlanRevision(buildingPriorRun, buildingRev2Id, "demo-authority-digest-unchanged");
   store.finishRun(buildingPriorRun, { outcome: "refused", reason: "plan-revised", now: hoursAgo(1.6) });
 
   // The board's "building" lane keys off a live claim — take one through
   // the real claim machinery so the card wears worker and lease honestly.
-  const liveClaim = acquire(store, buildingRef, "night-shift-1", {
-    now: hoursAgo(0.4),
-    token: nightShift.token,
-    ttlMs: 4 * 3_600_000,
-  });
-  const liveRun = store.startRun({
-    taskRef: buildingRef,
-    // The claim's own lease, so the build reads as live: the run the task's current claim owns.
-    leaseId: liveClaim.ok ? liveClaim.claim.leaseId : "demo-lease-live",
-    runner: "night-shift-1",
-    branch: `toolroll/${building}`,
-    worktree: join(repos.api, ".demo-worktree-2"),
-    now: hoursAgo(0.4),
-    ...presentedRoute(store, buildingRef, "builder"),
-  });
+  const liveClaim = acquire(store, buildingRef, "night-shift-1", { now: hoursAgo(0.4), token: nightShift.token, ttlMs: 4 * 3_600_000 });
+  // The claim's own lease, so the build reads as live: the run the task's current claim owns.
+  const liveRun = run(buildingRef, "builder", liveClaim.ok ? liveClaim.claim.leaseId : "demo-lease-live", `toolroll/${building}`, join(repos.api, ".demo-worktree-2"), 0.4);
   store.setRunPlanRevision(liveRun, buildingRev2Id, "demo-authority-digest-unchanged");
-  {
-    // Mixed milestone states (c1, c2): completed, in progress, blocked, and
-    // pending all shown at once on the live build's own checkpoint.
-    const buildingRev2Parsed = parseExecutionPlanDocument(DEMO_BUILDING_PLAN_V2);
-    if (!buildingRev2Parsed.ok) throw new Error("demo building revision 2 plan is malformed");
-    const buildingMilestones = milestonesOf(buildingRev2Parsed.document);
-    const state = (index: number): "pending" | "current" | "completed" | "blocked" =>
-      index === 0 || index === 1 ? "completed" : index === 2 ? "current" : index === 3 ? "blocked" : "pending";
-    const note = (index: number): string | null =>
-      index === 3 ? "the flag is off in the staging deploy target — confirming before enforcing" : null;
-    store.insertRunCheckpoint(
-      {
-        run: liveRun,
-        taskRef: buildingRef,
-        planRevision: buildingRev2Id,
-        snapshot: {
-          revisionHash: store.getArtifact(buildingRev2Artifact)?.sha256 ?? "",
-          milestones: buildingMilestones.map((one, index) => ({ id: one.id, state: state(index), note: note(index) })),
-        },
-      },
-      hoursAgo(0.1),
-    );
-  }
+  // Mixed milestone states (c1, c2): completed, in progress, blocked, and
+  // pending all shown at once on the live build's own checkpoint.
+  const buildingRev2Parsed = parseExecutionPlanDocument(DEMO_BUILDING_PLAN_V2);
+  if (!buildingRev2Parsed.ok) throw new Error("demo building revision 2 plan is malformed");
+  const milestoneStates = ["completed", "completed", "current", "blocked"] as const;
+  store.insertRunCheckpoint({
+    run: liveRun, taskRef: buildingRef, planRevision: buildingRev2Id,
+    snapshot: {
+      revisionHash: store.getArtifact(buildingRev2Artifact)?.sha256 ?? "",
+      milestones: milestonesOf(buildingRev2Parsed.document).map((one, index) => ({
+        id: one.id, state: milestoneStates[index] ?? "pending", note: index === 3 ? "the flag is off in the staging deploy target — confirming before enforcing" : null,
+      })),
+    },
+  }, hoursAgo(0.1));
   store.setRunPhase(liveRun, "agent-running");
   store.setTaskState(building, "running", hoursAgo(0.4));
+  // Each finished build below is filed, approved and run like a real one; recordDemoBuild writes what it left.
+  const filed = (id: string, title: string, repo: string, scope: Omit<ScopeInput, "profile" | "taskId" | "now">, proposedAt: number, approvedAt: number) => {
+    const taskId = task(id, title, repo, scope.goal);
+    const proposed = propose(store, { profile: DEMO_PROFILE, taskId, ...scope, now: hoursAgo(proposedAt) });
+    approve(store, taskId, "demo", hoursAgo(approvedAt), proposed.digest, token);
+    return { taskId, ref: store.refFor("built-in", taskId).id, digest: proposed.digest };
+  };
+  const startBuild = (t: ReturnType<typeof filed>, leaseId: string, runner: string, worktree: string, at: number, sealed = false): number => {
+    const run = store.startRun({
+      taskRef: t.ref, leaseId, runner, branch: `toolroll/${t.taskId}`, worktree, now: hoursAgo(at),
+      ...(sealed ? sealedRoute(store, t.taskId) : presentedRoute(store, t.ref, "builder")),
+    });
+    store.stampRun(run, { baseRevision: ZERO_TREE, scopeDigest: t.digest });
+    return run;
+  };
+  const times = (...hours: [number, number, number]) => hours.map(hoursAgo) as [Date, Date, Date];
 
   // --- done recently: a finished run with a reviewable terminal diff ----
-  const done = task(
-    "fix-payout-rounding",
-    "Fix the payout rounding drift",
-    repos.api,
-    "Find and fix the half-cent drift in payout settlement; prove it with ledger-fixture tests.",
-  );
-  const doneProposed = propose(store, {
-    profile: DEMO_PROFILE,
-    taskId: done,
+  const done = filed("fix-payout-rounding", "Fix the payout rounding drift", repos.api, {
     goal: "Find and fix the half-cent drift in payout settlement; prove it with ledger-fixture tests.",
     outOfScope: "No ledger schema changes.",
     touches: ["src/payout.ts", "src/payout.test.ts"],
@@ -700,524 +530,150 @@ export function seedDemo(store: Store, repos: { api: string; web: string }, evid
       { id: "c1", statement: "Ledger-fixture tests demonstrate the half-cent drift is gone.", how: null, evidence: ["check", "changed-path"] },
       { id: "c2", statement: "The human console formatter still renders payout dashboards.", how: null, evidence: ["screenshot"] },
     ],
-    now: hoursAgo(27),
-  });
-  approve(store, done, "demo", hoursAgo(26), doneProposed.digest, token);
+  }, 27, 26);
   // The project check the result reports, approved before the attempt starts — as `verify set` would.
-  const doneCheck = store.setVerifyCommand({ repo: store.refFor("built-in", done).repo ?? repos.api, command: DEMO_CHECK_COMMAND, timeoutMs: 120_000, approvedBy: "demo" }, hoursAgo(26));
-  // Route provenance (v47): the demo's finished build names the exact
-  // agent it spent as, under the route its approval sealed — the same
-  // stamp a real admission writes.
-  const doneRoute = store.approvedRouteOf(done);
-  const doneRun = store.startRun({
-    taskRef: store.refFor("built-in", done).id,
-    leaseId: "demo-lease-done",
-    runner: "night-shift-2",
-    branch: `toolroll/${done}`,
-    worktree: join(repos.api, ".demo-worktree-3"),
-    now: hoursAgo(9),
-    ...(doneRoute === null ? {} : { route: { routeDigest: routeDigestOf(doneRoute), phase: "build" as const, provider: legOf(doneRoute, "build").provider, model: legOf(doneRoute, "build").model, chosen: legOf(doneRoute, "build").chosen } }),
+  const doneCheck = store.setVerifyCommand({ repo: store.refFor("built-in", done.taskId).repo ?? repos.api, command: DEMO_CHECK_COMMAND, timeoutMs: 120_000, approvedBy: "demo" }, hoursAgo(26));
+  // The finished build names the exact agent it spent as, under the route its approval sealed.
+  const doneRun = startBuild(done, "demo-lease-done", "night-shift-2", join(repos.api, ".demo-worktree-3"), 9, true);
+  // The evidence bundle (Priority 2): a validated proof answering the signed rubric by exact id, its claimed
+  // screenshot stored as immutable image evidence, the plane's own re-run check with its sealed receipt, and the
+  // closed verdict, so a fresh install sees the finished feature end to end.
+  recordDemoBuild(store, evidenceRoot, doneRun, done.taskId, {
+    head: DONE_HEAD, patch: DEMO_PATCH, files: [["src/payout.ts", 4, 1], ["src/payout.test.ts", 9, 0]],
+    handoff: built({
+      conclusion: "Fixed the payout rounding drift: settle() now rounds at cent precision instead of accumulating half-cent errors. Added boundary tests against the ledger fixtures. All 214 tests pass.",
+      changes: ["Rounded settlement values at cent precision in src/payout.ts.", "Added ledger-fixture coverage for half-cent boundaries."],
+      verification: ["All 214 tests pass, including the new rounding boundary cases."],
+      decisions: ["Rounded each line at cent precision in settle(), not when the total is displayed."],
+      assumptions: ["The ledger fixtures cover every currency payouts are made in."],
+      risks: ["Totals for settlements already paid at the old precision are not recalculated."],
+    }),
+    // No caveat: any agent note reads as "the report doesn't match the changes", and this is the demo's clean,
+    // acceptable result. The failed build below shows a note naming its missed requirement.
+    proof: proofOf([
+      met("c1", "Ledger-fixture tests demonstrate the half-cent drift is gone.", "Added and ran boundary tests against the ledger fixtures.", [["check", "npm test"], ["changed-path", "src/payout.ts"], ["changed-path", "src/payout.test.ts"]]),
+      met("c2", "The human console formatter still renders payout dashboards.", "Ran the dashboard's own snapshot tests.", [["screenshot", "evidence/payout-dashboard.png"]]),
+    ], ["src/payout.ts", "src/payout.test.ts"], {
+      checks: [{ command: "npm test", exitCode: 0, summary: "214 tests passed, including the new rounding boundary cases." }],
+      screenshots: [{ path: "evidence/payout-dashboard.png", caption: "Payout dashboard after the fix — totals match the ledger." }],
+    }),
+    at: times(8.5, 8.4, 8.4), facts: { handoff: true }, verified: true,
+    screenshot: { png: DEMO_SCREENSHOT_PNG, claimed: "evidence/payout-dashboard.png", file: "screenshot-demo.png" },
+    check: { stdout: "214 tests passed.\n", command: doneCheck },
   });
-  store.stampRun(doneRun, { baseRevision: "4b825dc642cb6eb9a060e54bf8d69288fbee4904", scopeDigest: doneProposed.digest });
-  storeEvidence(
-    store,
-    evidenceRoot,
-    doneRun,
-    "terminal-diff",
-    "terminal-diff.patch",
-    Buffer.from(DEMO_PATCH, "utf8"),
-    "git diff --no-ext-diff --no-textconv --no-color 4b825dc6..HEAD (exit 0) [demo: synthetic]",
-    hoursAgo(8.5),
-  );
-  const stat: DiffStat = {
-    schema: 1,
-    base: "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
-    head: "9e07b4152aa01c9f3d7700e54bf8d69288fbe777",
-    fileCount: 2,
-    additions: 13,
-    deletions: 1,
-    binaryCount: 0,
-    files: [
-      { path: "src/payout.ts", additions: 4, deletions: 1 },
-      { path: "src/payout.test.ts", additions: 9, deletions: 0 },
-    ],
-    filesTruncated: false,
-  };
-  // The commit the build saved, recorded as a real build's finish records it (its report and receipt name it).
-  store.recordOutcomeFacts(doneRun, { headRevision: stat.head, handoff: DEMO_HANDOFF.conclusion });
-  storeEvidence(
-    store,
-    evidenceRoot,
-    doneRun,
-    "diff-stat",
-    "diff-stat.json",
-    budgetedStatJson(stat),
-    "parsed from git diff --numstat -z [demo: synthetic]",
-    hoursAgo(8.5),
-  );
-  storeEvidence(
-    store,
-    evidenceRoot,
-    doneRun,
-    "handoff",
-    "handoff.json",
-    demoHandoffBytes(store, doneRun, DEMO_HANDOFF),
-    "composed at completion [demo: synthetic]",
-    hoursAgo(8.4),
-  );
-  // The evidence bundle (Priority 2): a validated proof, its claimed
-  // screenshot stored as immutable image evidence, the plane's own re-run
-  // check, and the closed verdict — computed once, exactly as the real
-  // builder would leave it, so a fresh install sees the finished feature.
-  storeEvidence(
-    store,
-    evidenceRoot,
-    doneRun,
-    "proof",
-    "proof.json",
-    Buffer.from(JSON.stringify(DEMO_PROOF, null, 2), "utf8"),
-    "agent-authored proof (validated, re-serialized) [demo: synthetic]",
-    hoursAgo(8.4),
-  );
-  storeEvidence(
-    store,
-    evidenceRoot,
-    doneRun,
-    "screenshot",
-    "screenshot-demo.png",
-    DEMO_SCREENSHOT_PNG,
-    "agent-claimed screenshot at evidence/payout-dashboard.png (validated png) [demo: synthetic]",
-    hoursAgo(8.4),
-  );
-  storeEvidence(
-    store,
-    evidenceRoot,
-    doneRun,
-    "check-log",
-    "check-log.txt",
-    Buffer.from(`=== Attempt summary ===\n- Project check · attempt 1: (exit 0)\n\n=== Project check · attempt 1 ===\n$ ${DEMO_CHECK_COMMAND}\n(exit 0)\n\n--- stdout ---\n214 tests passed.\n\n--- stderr ---\n`, "utf8"),
-    `${DEMO_CHECK_COMMAND} (attempt recorded) [demo: synthetic]`,
-    hoursAgo(8.4),
-    { captureStatus: "ok" },
-  );
-  // The machine's sealed receipt that the check passed on the saved commit — the same writers a real build's
-  // finish uses, so the result reads as a finished, checked build rather than one with nothing to review.
-  sealVerificationReceipt(store, evidenceRoot, doneRun, stat.head, doneCheck, { configured: true, ran: true, exitCode: 0 }, hoursAgo(8.4));
-  store.recordRunCheck(doneRun, { status: "passed", exitCode: 0, suites: [] }, hoursAgo(8.4));
-  // The verdict AND the criterion-to-evidence matrix are computed by the
-  // real adjudicate() — same function, same rules the builder runs —
-  // never hand-authored, so the seeded sandbox shows exactly what the
-  // feature actually renders, dimensions read from the real PNG above.
-  const demoProofParse = parseProof(JSON.stringify(DEMO_PROOF));
-  const demoPngDims = imageDimensions(DEMO_SCREENSHOT_PNG, "png");
-  const demoAdjudicated = adjudicate({
-    proofArtifactPresent: true,
-    proofParse: demoProofParse,
-    handoffPresent: true,
-    terminalDiffPresent: true,
-    terminalDiffCaptureStatus: "ok",
-    diffStat: { captured: true, truncated: false, paths: new Set(stat.files.map(one => one.path)) },
-    verifyCommand: { configured: true, ran: true, exitCode: 0 },
-    screenshots: [{ path: "evidence/payout-dashboard.png", ok: true, bytes: DEMO_SCREENSHOT_PNG.length, dims: demoPngDims }],
-    approvedCriteria: doneProposed.acceptance,
-  });
-  store.saveProofVerdict(doneRun, demoAdjudicated.verdict, demoAdjudicated.reasons, hoursAgo(8.4), demoAdjudicated.matrix);
-  store.finishRun(doneRun, { outcome: "built", committed: true, now: hoursAgo(8.4) });
-  store.setTaskState(done, "done", hoursAgo(8.4));
   store.addRunNote(doneRun, "demo", "Reviewed the diff — the fixture numbers check out. Shipping.", hoursAgo(3));
 
   // --- attention: a failed attempt --------------------------------------
-  const failed = task(
-    "retire-legacy-flag",
-    "Retire the legacy payout feature flag",
-    repos.api,
-    "Remove LEGACY_PAYOUT and every branch behind it.",
-  );
-  const failedProposed = propose(store, {
-    profile: DEMO_PROFILE,
-    taskId: failed,
-    goal: "Remove LEGACY_PAYOUT and every branch behind it.",
-    acceptance: [
-      { id: "c1", statement: "No reference to LEGACY_PAYOUT remains in the codebase.", how: null, evidence: ["changed-path"] },
-    ],
-    now: hoursAgo(16),
-  });
-  approve(store, failed, "demo", hoursAgo(15), failedProposed.digest, token);
-  const failedRun = store.startRun({
-    taskRef: store.refFor("built-in", failed).id,
-    leaseId: "demo-lease-failed",
-    runner: "night-shift-2",
-    branch: `toolroll/${failed}`,
-    worktree: join(repos.api, ".demo-worktree-4"),
-    now: hoursAgo(6),
-    ...presentedRoute(store, store.refFor("built-in", failed).id, "builder"),
-  });
-  // What the failed build left: its saved changes, its report and the
-  // machine's reading of them. It removed the flag from settlement but left
-  // the admin override reading it, and said so in its own note — so the
+  // It removed the flag from settlement but left the admin override reading it, and said so in its own note — so the
   // signed requirement is missed, and the task card can name it.
-  store.stampRun(failedRun, { baseRevision: "4b825dc642cb6eb9a060e54bf8d69288fbee4904", scopeDigest: failedProposed.digest });
-  store.recordOutcomeFacts(failedRun, { headRevision: "5a1f0c7e2b9d4e6f8a0b1c2d3e4f5a6b7c8d9e0f" });
-  storeEvidence(store, evidenceRoot, failedRun, "terminal-diff", "terminal-diff.patch", Buffer.from(DEMO_FAILED_PATCH, "utf8"),
-    "git diff --no-ext-diff --no-textconv --no-color 4b825dc6..HEAD (exit 0) [demo: synthetic]", hoursAgo(5.6));
-  const failedStat: DiffStat = {
-    schema: 1, base: "4b825dc642cb6eb9a060e54bf8d69288fbee4904", head: "5a1f0c7e2b9d4e6f8a0b1c2d3e4f5a6b7c8d9e0f",
-    fileCount: 2, additions: 1, deletions: 7, binaryCount: 0,
-    files: [{ path: "src/payout.ts", additions: 1, deletions: 5 }, { path: "src/config.ts", additions: 0, deletions: 2 }],
-    filesTruncated: false,
-  };
-  storeEvidence(store, evidenceRoot, failedRun, "diff-stat", "diff-stat.json", budgetedStatJson(failedStat), "parsed from git diff --numstat -z [demo: synthetic]", hoursAgo(5.6));
-  storeEvidence(store, evidenceRoot, failedRun, "handoff", "handoff.json", demoHandoffBytes(store, failedRun, DEMO_FAILED_HANDOFF), "composed at completion [demo: synthetic]", hoursAgo(5.6));
-  storeEvidence(store, evidenceRoot, failedRun, "proof", "proof.json", Buffer.from(JSON.stringify(DEMO_FAILED_PROOF, null, 2), "utf8"), "agent-authored proof (validated, re-serialized) [demo: synthetic]", hoursAgo(5.6));
-  const failedAdjudicated = adjudicate({
-    proofArtifactPresent: true,
-    proofParse: parseProof(JSON.stringify(DEMO_FAILED_PROOF)),
-    handoffPresent: true,
-    terminalDiffPresent: true,
-    terminalDiffCaptureStatus: "ok",
-    diffStat: { captured: true, truncated: false, paths: new Set(failedStat.files.map(one => one.path)) },
-    verifyCommand: { configured: false },
-    screenshots: [],
-    approvedCriteria: failedProposed.acceptance,
+  const failed = filed("retire-legacy-flag", "Retire the legacy payout feature flag", repos.api, {
+    goal: "Remove LEGACY_PAYOUT and every branch behind it.",
+    acceptance: [{ id: "c1", statement: "No reference to LEGACY_PAYOUT remains in the codebase.", how: null, evidence: ["changed-path"] }],
+  }, 16, 15);
+  recordDemoBuild(store, evidenceRoot, startBuild(failed, "demo-lease-failed", "night-shift-2", join(repos.api, ".demo-worktree-4"), 6), failed.taskId, {
+    head: "5a1f0c7e2b9d4e6f8a0b1c2d3e4f5a6b7c8d9e0f", patch: DEMO_FAILED_PATCH, files: [["src/payout.ts", 1, 5], ["src/config.ts", 0, 2]],
+    handoff: built({
+      conclusion: "Removed LEGACY_PAYOUT from settlement and config. The admin override still reads it, so one reference remains.",
+      changes: ["Dropped the legacy settlement branch in src/payout.ts.", "Removed the LEGACY_PAYOUT flag from src/config.ts."],
+      verification: ["Searched the codebase for LEGACY_PAYOUT after the change."],
+    }),
+    proof: proofOf([
+      met("c1", "No reference to LEGACY_PAYOUT remains in the codebase.", "Removed the flag and the settlement branch behind it.", [["changed-path", "src/payout.ts"], ["changed-path", "src/config.ts"]]),
+    ], ["src/payout.ts", "src/config.ts"], { caveats: ["c1: src/admin/overrides.ts still reads LEGACY_PAYOUT for the per-merchant override toggle, so one reference remains."] }),
+    at: times(5.6, 5.6, 5.5), facts: {}, failed: true,
   });
-  store.saveProofVerdict(failedRun, failedAdjudicated.verdict, failedAdjudicated.reasons, hoursAgo(5.5), failedAdjudicated.matrix);
-  store.finishRun(failedRun, {
-    outcome: "failed",
-    reason: "acceptance",
-    now: hoursAgo(5.5),
-  });
-  store.setTaskState(failed, "failed", hoursAgo(5.5));
 
   // --- attention: needs verification (manual-review, unaccepted) --------
-  // Acceptance Contract v2's own review finding, made visible: a signed
-  // rubric can require a human's eyes ("manual-review" evidence), and
-  // that alone must cap the build below verified/attested until an
-  // operator explicitly accepts it — the SAME "accept anyway" act a
-  // short/refuted proof already uses, never a new mechanism.
-  const copyReview = task(
-    "confirm-empty-state-copy",
-    "Confirm the new inbox empty-state copy reads well",
-    repos.web,
-    "Rewrite the inbox's empty-state copy so it explains why nothing is there yet.",
-  );
-  const copyReviewProposed = propose(store, {
-    profile: DEMO_PROFILE,
-    taskId: copyReview,
+  // A criterion whose only required evidence is `manual-review` (Acceptance Contract v2's review finding, made
+  // visible): nothing a machine can resolve on its own, so the real adjudicate() caps this build at "needs
+  // verification", never verified or attested, until an operator uses the same "accept anyway" act a short/refuted
+  // proof already offers. web-console has no project check, so the result owes that read and no check receipt.
+  const copy = filed("confirm-empty-state-copy", "Confirm the new inbox empty-state copy reads well", repos.web, {
     goal: "Rewrite the inbox's empty-state copy so it explains why nothing is there yet.",
-    acceptance: [
-      {
-        id: "c1",
-        statement: "The new empty-state copy reads clearly.",
-        how: "Open the inbox pane with zero items and read it.",
-        evidence: ["manual-review"],
-      },
-    ],
-    now: hoursAgo(10),
+    acceptance: [{ id: "c1", statement: "The new empty-state copy reads clearly.", how: "Open the inbox pane with zero items and read it.", evidence: ["manual-review"] }],
+  }, 10, 9);
+  recordDemoBuild(store, evidenceRoot, startBuild(copy, "demo-lease-copy", "night-shift-1", join(repos.web, ".demo-worktree-5"), 4), copy.taskId, {
+    head: "1c2d3e4f52aa01c9f3d7700e54bf8d69288fbe99", patch: DEMO_COPY_PATCH, files: [["src/inbox-copy.ts", 3, 1]],
+    handoff: built({
+      conclusion: "Rewrote the inbox's empty-state copy so it explains why the list is empty instead of just saying so.",
+      changes: ["Replaced the empty-state body copy in src/inbox-copy.ts."],
+      verification: ["Opened the inbox pane with zero items and read the new copy."],
+      decisions: ["Kept the copy to one sentence and a link to filters, with no illustration."],
+      assumptions: ["An empty inbox usually means a filter is on, not that there is no mail."],
+      notDone: ["The copy is English only; the other locales still show the old line."],
+    }),
+    proof: proofOf([
+      met("c1", "The new empty-state copy reads clearly.", "Opened the inbox pane with zero items and read the new copy aloud.", [["manual-review", "read the new copy in src/inbox-copy.ts"]]),
+    ], ["src/inbox-copy.ts"]),
+    at: times(3.6, 3.5, 3.5), facts: { handoff: true },
   });
-  approve(store, copyReview, "demo", hoursAgo(9), copyReviewProposed.digest, token);
-  const copyReviewRun = store.startRun({
-    taskRef: store.refFor("built-in", copyReview).id,
-    leaseId: "demo-lease-copy",
-    runner: "night-shift-1",
-    branch: `toolroll/${copyReview}`,
-    worktree: join(repos.web, ".demo-worktree-5"),
-    now: hoursAgo(4),
-    ...presentedRoute(store, store.refFor("built-in", copyReview).id, "builder"),
-  });
-  store.stampRun(copyReviewRun, { baseRevision: "4b825dc642cb6eb9a060e54bf8d69288fbee4904", scopeDigest: copyReviewProposed.digest });
-  storeEvidence(
-    store,
-    evidenceRoot,
-    copyReviewRun,
-    "terminal-diff",
-    "terminal-diff.patch",
-    Buffer.from(DEMO_COPY_PATCH, "utf8"),
-    "git diff --no-ext-diff --no-textconv --no-color 4b825dc6..HEAD (exit 0) [demo: synthetic]",
-    hoursAgo(3.6),
-  );
-  const copyStat: DiffStat = {
-    schema: 1,
-    base: "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
-    head: "1c2d3e4f52aa01c9f3d7700e54bf8d69288fbe99",
-    fileCount: 1,
-    additions: 3,
-    deletions: 1,
-    binaryCount: 0,
-    files: [{ path: "src/inbox-copy.ts", additions: 3, deletions: 1 }],
-    filesTruncated: false,
-  };
-  // The commit the build saved. Its only requirement asks for a person's read, and web-console has no project check,
-  // so the result honestly owes that read and no check receipt.
-  store.recordOutcomeFacts(copyReviewRun, { headRevision: copyStat.head, handoff: DEMO_COPY_HANDOFF.conclusion });
-  storeEvidence(
-    store,
-    evidenceRoot,
-    copyReviewRun,
-    "diff-stat",
-    "diff-stat.json",
-    budgetedStatJson(copyStat),
-    "parsed from git diff --numstat -z [demo: synthetic]",
-    hoursAgo(3.6),
-  );
-  storeEvidence(
-    store,
-    evidenceRoot,
-    copyReviewRun,
-    "handoff",
-    "handoff.json",
-    demoHandoffBytes(store, copyReviewRun, DEMO_COPY_HANDOFF),
-    "composed at completion [demo: synthetic]",
-    hoursAgo(3.5),
-  );
-  storeEvidence(
-    store,
-    evidenceRoot,
-    copyReviewRun,
-    "proof",
-    "proof.json",
-    Buffer.from(JSON.stringify(DEMO_COPY_PROOF, null, 2), "utf8"),
-    "agent-authored proof (validated, re-serialized) [demo: synthetic]",
-    hoursAgo(3.5),
-  );
-  const copyReviewProofParse = parseProof(JSON.stringify(DEMO_COPY_PROOF));
-  const copyReviewAdjudicated = adjudicate({
-    proofArtifactPresent: true,
-    proofParse: copyReviewProofParse,
-    handoffPresent: true,
-    terminalDiffPresent: true,
-    terminalDiffCaptureStatus: "ok",
-    diffStat: { captured: true, truncated: false, paths: new Set(copyStat.files.map(one => one.path)) },
-    verifyCommand: { configured: false },
-    screenshots: [],
-    approvedCriteria: copyReviewProposed.acceptance,
-  });
-  store.saveProofVerdict(copyReviewRun, copyReviewAdjudicated.verdict, copyReviewAdjudicated.reasons, hoursAgo(3.5), copyReviewAdjudicated.matrix);
-  store.finishRun(copyReviewRun, { outcome: "built", committed: true, now: hoursAgo(3.5) });
-  store.setTaskState(copyReview, "done", hoursAgo(3.5));
 
   // --- reviewed + repaired: an independent reviewer contradicts a signed
   // criterion, and the bounded repair loop drafts one unapproved fix
   // (evidence-review-v1) — every step through the REAL functions the tick
-  // itself runs: adjudicate(), addReviewerComments/ingestCriterionReviews
-  // (the same fold reviewPass performs), and maybeTriggerRepair. Nothing
-  // here hand-authors a verdict or a chain row.
-  const reviewed = task(
-    "guard-payout-limiter",
-    "Guard the payout limiter against concurrent settlement",
-    repos.api,
-    "Add a per-account concurrency guard so two settlements never race the same payout limiter.",
-  );
-  const reviewedProposed = propose(store, {
-    profile: DEMO_PROFILE,
-    taskId: reviewed,
+  // itself runs: adjudicate(), ingestReview (the same fold reviewPass
+  // performs), and maybeTriggerRepair. Nothing here hand-authors a verdict
+  // or a chain row.
+  const reviewed = filed("guard-payout-limiter", "Guard the payout limiter against concurrent settlement", repos.api, {
     goal: "Add a per-account concurrency guard so two settlements never race the same payout limiter.",
     outOfScope: "No changes to the limiter's public API.",
     touches: ["src/payout-limiter.ts"],
     acceptance: [
-      {
-        id: "c1",
-        statement: "Two concurrent settlements for the same account cannot both pass the limiter.",
-        how: "Read the guard; an independent reviewer confirms it actually locks.",
-        evidence: ["manual-review"],
-      },
+      { id: "c1", statement: "Two concurrent settlements for the same account cannot both pass the limiter.", how: "Read the guard; an independent reviewer confirms it actually locks.", evidence: ["manual-review"] },
       { id: "c2", statement: "The existing limiter tests still pass.", how: null, evidence: ["check"] },
     ],
-    now: hoursAgo(6),
+  }, 6, 5.8);
+  const reviewedRun = startBuild(reviewed, "demo-lease-reviewed", "night-shift-1", join(repos.api, ".demo-worktree-4"), 5);
+  // The proof's OWN self-declared "met" reads clean until the independent reviewer looks.
+  const reviewedArtifacts = recordDemoBuild(store, evidenceRoot, reviewedRun, reviewed.taskId, {
+    head: "aa11bb22cc33dd44ee55ff6600112233445566aa", patch: DEMO_REPAIR_PATCH, files: [["src/payout-limiter.ts", 1, 0]],
+    handoff: built({
+      conclusion: "Added a TODO comment marking the per-account lock — ran out of turns before wiring the actual guard.",
+      changes: ["Marked the per-account lock in src/payout-limiter.ts."],
+      verification: [],
+    }),
+    proof: proofOf([
+      met("c1", "Two concurrent settlements for the same account cannot both pass the limiter.", "Added the lock.", [["manual-review", "see src/payout-limiter.ts"]]),
+      met("c2", "The existing limiter tests still pass.", "npm test", [["check", "npm test"]]),
+    ], ["src/payout-limiter.ts"], { checks: [{ command: "npm test", exitCode: 0, summary: "214 tests passed." }] }),
+    at: times(4.6, 4.5, 4.4), captureStatus: true, verified: true,
   });
-  approve(store, reviewed, "demo", hoursAgo(5.8), reviewedProposed.digest, token);
-  const reviewedRun = store.startRun({
-    taskRef: store.refFor("built-in", reviewed).id,
-    leaseId: "demo-lease-reviewed",
-    runner: "night-shift-1",
-    branch: `toolroll/${reviewed}`,
-    worktree: join(repos.api, ".demo-worktree-4"),
-    now: hoursAgo(5),
-    ...presentedRoute(store, store.refFor("built-in", reviewed).id, "builder"),
-  });
-  store.stampRun(reviewedRun, {
-    baseRevision: "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
-    scopeDigest: reviewedProposed.digest,
-  });
-  const DEMO_REPAIR_PATCH = `diff --git a/src/payout-limiter.ts b/src/payout-limiter.ts
---- a/src/payout-limiter.ts
-+++ b/src/payout-limiter.ts
-@@ -1,3 +1,4 @@
-+// TODO: lock per account
- export function settleWithLimiter(accountId: string, cents: number): number {
-   return settle(cents, currentRate(accountId));
- }
-`;
-  const reviewedDiffArtifact = storeEvidence(
-    store,
-    evidenceRoot,
-    reviewedRun,
-    "terminal-diff",
-    "terminal-diff.patch",
-    Buffer.from(DEMO_REPAIR_PATCH, "utf8"),
-    "git diff --no-ext-diff --no-textconv --no-color 4b825dc6..HEAD (exit 0) [demo: synthetic]",
-    hoursAgo(4.6),
-    // The seeded capture says its exit 0 in a typed verdict too: the real
-    // review door reads THIS, and it refuses a diff with no verdict.
-    { captureStatus: "ok" },
-  );
-  const reviewedStat: DiffStat = {
-    schema: 1,
-    base: "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
-    head: "aa11bb22cc33dd44ee55ff6600112233445566aa",
-    fileCount: 1,
-    additions: 1,
-    deletions: 0,
-    binaryCount: 0,
-    files: [{ path: "src/payout-limiter.ts", additions: 1, deletions: 0 }],
-    filesTruncated: false,
-  };
-  storeEvidence(
-    store,
-    evidenceRoot,
-    reviewedRun,
-    "diff-stat",
-    "diff-stat.json",
-    budgetedStatJson(reviewedStat),
-    "parsed from git diff --numstat -z [demo: synthetic]",
-    hoursAgo(4.6),
-  );
-  const DEMO_REPAIR_HANDOFF = {
-    outcome: "built" as const,
-    committed: true,
-    conclusion: "Added a TODO comment marking the per-account lock — ran out of turns before wiring the actual guard.",
-    changes: ["Marked the per-account lock in src/payout-limiter.ts."],
-    verification: [],
-    followUps: [],
-    decisionsIncorporated: [],
-  };
-  storeEvidence(
-    store,
-    evidenceRoot,
-    reviewedRun,
-    "handoff",
-    "handoff.json",
-    demoHandoffBytes(store, reviewedRun, DEMO_REPAIR_HANDOFF),
-    "composed at completion [demo: synthetic]",
-    hoursAgo(4.5),
-  );
-  const DEMO_REPAIR_PROOF = {
-    version: 1,
-    criteria: [
-      {
-        id: "c1",
-        statement: "Two concurrent settlements for the same account cannot both pass the limiter.",
-        verdict: "met",
-        how: "Added the lock.",
-        evidence: [{ kind: "manual-review", ref: "see src/payout-limiter.ts" }],
-      },
-      { id: "c2", statement: "The existing limiter tests still pass.", verdict: "met", how: "npm test", evidence: [{ kind: "check", ref: "npm test" }] },
-    ],
-    checks: [{ command: "npm test", exitCode: 0, summary: "214 tests passed." }],
-    changed: ["src/payout-limiter.ts"],
-    caveats: [],
-    screenshots: [],
-  };
-  const reviewedProofArtifact = storeEvidence(
-    store,
-    evidenceRoot,
-    reviewedRun,
-    "proof",
-    "proof.json",
-    Buffer.from(JSON.stringify(DEMO_REPAIR_PROOF, null, 2), "utf8"),
-    "agent-authored proof (validated, re-serialized) [demo: synthetic]",
-    hoursAgo(4.5),
-  );
-  // The verdict, computed by the real adjudicate() — the proof's OWN
-  // self-declared "met" reads clean until the independent reviewer looks.
-  const reviewedProofParse = parseProof(JSON.stringify(DEMO_REPAIR_PROOF));
-  const reviewedAdjudicated = adjudicate({
-    proofArtifactPresent: true,
-    proofParse: reviewedProofParse,
-    handoffPresent: true,
-    terminalDiffPresent: true,
-    terminalDiffCaptureStatus: "ok",
-    diffStat: { captured: true, truncated: false, paths: new Set(reviewedStat.files.map(one => one.path)) },
-    verifyCommand: { configured: true, ran: true, exitCode: 0 },
-    screenshots: [],
-    approvedCriteria: reviewedProposed.acceptance,
-  });
-  store.saveProofVerdict(reviewedRun, reviewedAdjudicated.verdict, reviewedAdjudicated.reasons, hoursAgo(4.4), reviewedAdjudicated.matrix);
-  store.finishRun(reviewedRun, { outcome: "built", committed: true, now: hoursAgo(4.4) });
-  store.setTaskState(reviewed, "done", hoursAgo(4.4));
 
-  // The independent reviewer: a real reviewer run, its comments AND its
-  // criterion judgement ingested through the SAME atomic store method
-  // reviewPass itself calls (ingestReview) — the fold is the real
-  // foldReview, never a hand-authored verdict, and the bindings are the
-  // real scope digest and proof artifact this run actually carries.
-  // The review is asked for through the real door and answered through
-  // the real admission (raw authority repair): the reviewer run consumes
-  // the open request inside its own insert, exactly as the review pass
-  // does — a reviewer row opens no other way.
+  // The independent reviewer: a real reviewer run, asked for through the real door and answered through the real
+  // admission (raw authority repair) — the reviewer run consumes the open request inside its own insert, exactly as
+  // the review pass does. Its comments AND criterion judgement are ingested through the SAME atomic store method
+  // reviewPass calls (ingestReview); the fold is the real foldReview, and the bindings are the real scope digest and
+  // proof artifact this run carries.
   const reviewAsked = store.requestReview(reviewedRun, "alex", hoursAgo(3.95));
   if (!reviewAsked.ok) throw new Error(`demo: the seeded review could not be requested (${reviewAsked.reason})`);
   const reviewerRun = store.startRun({
-    taskRef: store.refFor("built-in", reviewed).id,
-    leaseId: "demo-lease-reviewer",
-    runner: "night-shift-1",
-    role: "reviewer",
-    parentRun: reviewedRun,
-    request: reviewAsked.id,
-    provider: "codex",
-    now: hoursAgo(3.9),
-    ...presentedRoute(store, store.refFor("built-in", reviewed).id, "reviewer"),
+    taskRef: reviewed.ref, leaseId: "demo-lease-reviewer", runner: "night-shift-1", role: "reviewer", parentRun: reviewedRun, request: reviewAsked.id,
+    provider: "codex", now: hoursAgo(3.9), ...presentedRoute(store, reviewed.ref, "reviewer"),
   });
-  const reviewedProofSha = store.getArtifact(reviewedProofArtifact)?.sha256 ?? null;
-  const reviewedDiffSha = store.getArtifact(reviewedDiffArtifact)?.sha256 ?? "";
+  const reviewedProofSha = store.getArtifact(reviewedArtifacts.proof)?.sha256 ?? null;
   store.stampProviderStart(reviewerRun, hoursAgo(3.9));
-  const { folded } = store.ingestReview(
-    {
-      reviewerRunId: reviewerRun,
-      runId: reviewedRun,
-      artifactId: reviewedDiffArtifact,
-      author: "reviewer:codex",
-      comments: [
-        {
-          path: "src/payout-limiter.ts",
-          line: 1,
-          note: "This is a TODO, not a lock — two concurrent calls both still read the same rate before either settles.",
-          severity: "problem",
-        },
-      ],
-      judgements: [
-        {
-          id: "c1",
-          judgement: "contradicts",
-          note: "The diff adds a TODO comment, not an actual lock — two concurrent settlements still race the limiter.",
-        },
-        {
-          id: "c2",
-          judgement: "upholds",
-          note: "The stored check log supports that the existing limiter test suite still passes.",
-        },
-      ],
-      bindings: {
-        diffSha: reviewedDiffSha,
-        scopeDigest: reviewedProposed.digest,
-        headSha: store.getRun(reviewedRun)?.headRevision ?? store.getRun(reviewedRun)?.baseRevision ?? null,
-        proof: reviewedProofSha === null ? null : { artifactId: reviewedProofArtifact, sha256: reviewedProofSha },
-        checkLog: null,
-        screenshots: [],
-      },
+  const { folded } = store.ingestReview({
+    reviewerRunId: reviewerRun, runId: reviewedRun, artifactId: reviewedArtifacts.diff, author: "reviewer:codex",
+    comments: [{ path: "src/payout-limiter.ts", line: 1, note: "This is a TODO, not a lock — two concurrent calls both still read the same rate before either settles.", severity: "problem" }],
+    judgements: [
+      { id: "c1", judgement: "contradicts", note: "The diff adds a TODO comment, not an actual lock — two concurrent settlements still race the limiter." },
+      { id: "c2", judgement: "upholds", note: "The stored check log supports that the existing limiter test suite still passes." },
+    ],
+    bindings: {
+      diffSha: store.getArtifact(reviewedArtifacts.diff)?.sha256 ?? "",
+      scopeDigest: reviewed.digest,
+      headSha: store.getRun(reviewedRun)?.headRevision ?? store.getRun(reviewedRun)?.baseRevision ?? null,
+      proof: reviewedProofSha === null ? null : { artifactId: reviewedArtifacts.proof, sha256: reviewedProofSha },
+      checkLog: null,
+      screenshots: [],
     },
-    hoursAgo(3.9),
-  );
+  }, hoursAgo(3.9));
   if (folded === null) throw new Error("seed reviewed+repaired: the fold produced nothing");
 
-  // The bounded repair loop's own trigger — the SAME function the tick
-  // calls after a review pass settles a verdict. No mode is signed, so
-  // the draft it composes waits unapproved, exactly as the default road
-  // promises.
+  // The bounded repair loop's own trigger — the SAME function the tick calls after a review pass settles a verdict.
+  // No mode is signed, so the draft it composes waits unapproved, exactly as the default road promises.
   const repairTrigger = maybeTriggerRepair(store, repos.api, evidenceRoot, reviewedRun, folded.verdict, hoursAgo(3.9));
-  if (repairTrigger.kind !== "drafted") {
-    throw new Error(`seed reviewed+repaired: expected a draft, got ${repairTrigger.kind}`);
-  }
-
+  if (repairTrigger.kind !== "drafted") throw new Error(`seed reviewed+repaired: expected a draft, got ${repairTrigger.kind}`);
   // --- waiting: a repairable terminal dependency and a hold ---------------
   task("design-tokens", "Extract the design tokens package", repos.web);
   task("ship-dark-mode", "Ship dark mode", repos.web);
@@ -1239,20 +695,10 @@ export function seedDemo(store: Store, repos: { api: string; web: string }, evid
   if (!nightly.ok) throw new Error(`seed scheduled flow: ${nightly.message}`);
 
   // --- the outer loop: an opened PR with observed checks ----------------
-  const pub = store.createPublicationIntent(
-    {
-      run: doneRun,
-      taskRef: store.refFor("built-in", done).id,
-      githubRepo: "acme/payments-api",
-      remote: "origin",
-      base: "main",
-      head: `toolroll/${done}`,
-      headSha: "9e07b4152aa01c9f3d7700e54bf8d69288fbe777",
-      bodyHash: "demo",
-      draft: false,
-    },
-    hoursAgo(8.3),
-  );
+  const pub = store.createPublicationIntent({
+    run: doneRun, taskRef: done.ref, githubRepo: "acme/payments-api", remote: "origin", base: "main", head: `toolroll/${done.taskId}`,
+    headSha: DONE_HEAD, bodyHash: "demo", draft: false,
+  }, hoursAgo(8.3));
   store.markPublicationPushed(pub, hoursAgo(8.2));
   store.markPublicationOpened(pub, 47, "https://github.com/acme/payments-api/pull/47", hoursAgo(8.1));
   store.recordPublicationCheckState(pub, "passing", hoursAgo(1.5));
@@ -1272,13 +718,9 @@ export function makeDemoRepos(root: string): { api: string; web: string } {
       writeFileSync(join(dir, file), content);
     }
     try {
-      execFileSync("git", ["init", "-q", "-b", "main"], { cwd: dir, stdio: "ignore", timeout: 30_000 });
-      execFileSync("git", ["add", "-A"], { cwd: dir, stdio: "ignore", timeout: 30_000 });
-      execFileSync("git", ["-c", "user.email=demo@localhost", "-c", "user.name=demo", "commit", "-q", "-m", "seed"], {
-        cwd: dir,
-        stdio: "ignore",
-        timeout: 30_000,
-      });
+      for (const args of [["init", "-q", "-b", "main"], ["add", "-A"], ["-c", "user.email=demo@localhost", "-c", "user.name=demo", "commit", "-q", "-m", "seed"]]) {
+        execFileSync("git", args, { cwd: dir, stdio: "ignore", timeout: 30_000 });
+      }
     } catch {
       // No git on PATH: a plain directory still serves the demo.
     }
@@ -1696,7 +1138,6 @@ export function createDemoLead(input: {
       if (command === null || command.command !== DEMO_CHECK_COMMAND) {
         store.setVerifyCommand({ repo: store.refById(ref)?.repo ?? repo, command: DEMO_CHECK_COMMAND, timeoutMs: 120_000, approvedBy: approver }, at);
       }
-      const route = store.approvedRouteOf(taskId);
       const claimed = acquire(store, ref, CREW, { now: at, token: crewSeen(at), ttlMs: 10 * 60_000 });
       // A task closed meanwhile (cancelled, say) is not built: no run starts and the story stops here.
       if (!claimed.ok && (claimed.reason === "closed" || claimed.reason === "no-task")) return false;
@@ -1708,7 +1149,7 @@ export function createDemoLead(input: {
         branch: `toolroll/${taskId}`,
         worktree: join(repo, `.demo-worktree-${taskId}`),
         now: at,
-        ...(route === null ? {} : { route: { routeDigest: routeDigestOf(route), phase: "build" as const, provider: legOf(route, "build").provider, model: legOf(route, "build").model, chosen: legOf(route, "build").chosen } }),
+        ...sealedRoute(store, taskId),
       });
       store.stampRun(run, { baseRevision: randomBytes(20).toString("hex"), scopeDigest: store.getScope(taskId)?.digest ?? "" });
       store.setRunPhase(run, "agent-running", at);
@@ -1726,60 +1167,23 @@ export function createDemoLead(input: {
 
   const finish = (exchange: DemoExchange, at: Date): void => {
     const plan = exchange.plan;
-    const run = exchange.runId!;
     const taskId = exchange.taskId!;
-    const head = randomBytes(20).toString("hex");
-    const base = store.getRun(run)?.baseRevision ?? "";
     const diffs = plan.files.map(file => ({ path: file.path, ...unifiedDiff(file) }));
-    const stat: DiffStat = {
-      schema: 1, base, head, fileCount: diffs.length,
-      additions: diffs.reduce((sum, one) => sum + one.additions, 0),
-      deletions: diffs.reduce((sum, one) => sum + one.deletions, 0),
-      binaryCount: 0,
-      files: diffs.map(one => ({ path: one.path, additions: one.additions, deletions: one.deletions })),
-      filesTruncated: false,
-    };
     const shotPath = `evidence/${plan.kind}.png`;
-    const png = demoScreenshot(plan.screenshot.accent);
-    const handoff = { outcome: "built" as const, committed: true, conclusion: plan.conclusion, changes: diffs.map(one => `Changed ${one.path}.`), verification: [plan.checks[0]!], followUps: [], decisionsIncorporated: [] };
-    const proof = {
-      version: 1 as const,
-      criteria: [
-        { id: "c1", statement: plan.checks[0]!, verdict: "met" as const, how: "Ran the project check.", evidence: [{ kind: "check" as const, ref: DEMO_CHECK_COMMAND }] },
-        { id: "c2", statement: plan.checks[1]!, verdict: "met" as const, how: "Captured the screen after the change.", evidence: [{ kind: "screenshot" as const, ref: shotPath }] },
-      ],
-      checks: [{ command: DEMO_CHECK_COMMAND, exitCode: 0, summary: plan.checkOutput.trim().split("\n").at(-1)!.trim() }],
-      changed: diffs.map(one => one.path),
-      caveats: [],
-      screenshots: [{ path: shotPath, caption: plan.screenshot.caption }],
-    };
-    const synthetic = "[demo: scripted]";
-    storeEvidence(store, evidenceRoot, run, "terminal-diff", "terminal-diff.patch", Buffer.from(diffs.map(one => one.patch).join(""), "utf8"), `git diff --no-ext-diff --no-textconv --no-color ${base.slice(0, 8)}..HEAD (exit 0) ${synthetic}`, at);
-    storeEvidence(store, evidenceRoot, run, "diff-stat", "diff-stat.json", budgetedStatJson(stat), `parsed from git diff --numstat -z ${synthetic}`, at);
-    storeEvidence(store, evidenceRoot, run, "handoff", "handoff.json", demoHandoffBytes(store, run, handoff), `composed at completion ${synthetic}`, at);
-    storeEvidence(store, evidenceRoot, run, "proof", "proof.json", Buffer.from(JSON.stringify(proof, null, 2), "utf8"), `agent-authored proof (validated, re-serialized) ${synthetic}`, at);
-    storeEvidence(store, evidenceRoot, run, "screenshot", `screenshot-${plan.kind}.png`, png, `agent-claimed screenshot at ${shotPath} (validated png) ${synthetic}`, at);
-    const log = `=== Attempt summary ===\n- Project check · attempt 1: (exit 0)\n\n=== Project check · attempt 1 ===\n$ ${DEMO_CHECK_COMMAND}\n(exit 0)\n\n--- stdout ---\n${plan.checkOutput}\n--- stderr ---\n`;
-    storeEvidence(store, evidenceRoot, run, "check-log", "check-log.txt", Buffer.from(log, "utf8"), `${DEMO_CHECK_COMMAND} (attempt recorded) ${synthetic}`, at, { captureStatus: "ok" });
-    store.recordOutcomeFacts(run, { headRevision: head, handoff: plan.conclusion });
-    const repo = store.refById(store.refFor("built-in", taskId).id)?.repo ?? repoOf(plan);
-    const command = store.liveVerifyCommand(repo);
-    if (command !== null) sealVerificationReceipt(store, evidenceRoot, run, head, command, { configured: true, ran: true, exitCode: 0 }, at);
-    store.recordRunCheck(run, { status: "passed", exitCode: 0, suites: [] }, at);
-    const adjudicated = adjudicate({
-      proofArtifactPresent: true,
-      proofParse: parseProof(JSON.stringify(proof)),
-      handoffPresent: true,
-      terminalDiffPresent: true,
-      terminalDiffCaptureStatus: "ok",
-      diffStat: { captured: true, truncated: false, paths: new Set(stat.files.map(one => one.path)) },
-      verifyCommand: { configured: true, ran: true, exitCode: 0 },
-      screenshots: [{ path: shotPath, ok: true, bytes: png.length, dims: imageDimensions(png, "png") }],
-      approvedCriteria: store.getScope(taskId)?.acceptance ?? [],
+    recordDemoBuild(store, evidenceRoot, exchange.runId!, taskId, {
+      head: randomBytes(20).toString("hex"), patch: diffs.map(one => one.patch).join(""), files: diffs.map(one => [one.path, one.additions, one.deletions] as const),
+      handoff: built({ conclusion: plan.conclusion, changes: diffs.map(one => `Changed ${one.path}.`), verification: [plan.checks[0]!] }),
+      proof: proofOf([
+        met("c1", plan.checks[0]!, "Ran the project check.", [["check", DEMO_CHECK_COMMAND]]),
+        met("c2", plan.checks[1]!, "Captured the screen after the change.", [["screenshot", shotPath]]),
+      ], diffs.map(one => one.path), {
+        checks: [{ command: DEMO_CHECK_COMMAND, exitCode: 0, summary: plan.checkOutput.trim().split("\n").at(-1)!.trim() }],
+        screenshots: [{ path: shotPath, caption: plan.screenshot.caption }],
+      }),
+      at: [at, at, at], facts: { handoff: true, late: true }, verified: true, tag: "[demo: scripted]",
+      screenshot: { png: demoScreenshot(plan.screenshot.accent), claimed: shotPath, file: `screenshot-${plan.kind}.png` },
+      check: { stdout: plan.checkOutput, command: store.liveVerifyCommand(store.refById(store.refFor("built-in", taskId).id)?.repo ?? repoOf(plan)) },
     });
-    store.saveProofVerdict(run, adjudicated.verdict, adjudicated.reasons, at, adjudicated.matrix);
-    store.finishRun(run, { outcome: "built", committed: true, now: at });
-    store.setTaskState(taskId, "done", at);
     crewSeen(at);
     const lease = leases.get(exchange.id);
     if (lease !== undefined) { release(store, lease, at); leases.delete(exchange.id); }

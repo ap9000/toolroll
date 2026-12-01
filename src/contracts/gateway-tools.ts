@@ -10,12 +10,9 @@
  */
 
 import { z } from "zod";
-import { TEXT_LIMITS, type TextLimitKey } from "../text-limits.js";
 import { envelopeSchema } from "./cli.js";
-import { catchUpOutput, CODE_MAP_VIEWS, codeMapOutput, decisionOutput, decisionsOutput, LISTED_TASK_STATES, queueColumnsOutput, recapOutput, repositoryContextOutput, scopeText, touches } from "./lead-tools.js";
+import { catchUpOutput, CODE_MAP_VIEWS, codeMapOutput, decisionOutput, decisionsOutput, int, list, LISTED_TASK_STATES, queueColumnsOutput, recapOutput, repositoryContextOutput, rows, scopeText, str, taskRef as ref, text, touches } from "./lead-tools.js";
 
-const text = (key: TextLimitKey) => z.string().max(TEXT_LIMITS[key]);
-const ref = z.string().min(1).max(TEXT_LIMITS.taskRef);
 const projectPath = text("projectPath").min(1);
 const gatewayRepo = text("gatewayRepo").min(1);
 const consumer = z.string().min(1).max(64).regex(/^[a-z0-9][a-z0-9-]{0,63}$/, { error: "must be a stable consumer name: lowercase letters, digits and hyphens" });
@@ -71,10 +68,6 @@ export type GatewayToolInput<N extends GatewayToolName> = z.infer<(typeof GATEWA
 
 // ------------------------------------------------------------- outputs
 
-const str = z.string();
-const int = z.number().int();
-const list = z.array(z.unknown());
-const rows = <S extends z.ZodRawShape>(shape: S) => z.array(z.looseObject(shape));
 const proposed = z.looseObject({ proposal: int, kind: z.enum(["next", "reserve", "hold", "unhold", "scope", "cancel", "answer"]), awaiting: str });
 
 /** One assignment (assignment.ts `AssignmentSnapshot`). */

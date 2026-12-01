@@ -1855,15 +1855,18 @@ export async function runRelease(options: ReleaseOptions, adapters: ReleaseAdapt
   }
 }
 
+/** Every Toolroll service and CLI on this computer runs one runtime, or nothing is released. */
+async function oneRuntime(adapters: ReleaseAdapters): Promise<void> {
+  const installed = await adapters.toolroll.installed();
+  const runtimes = new Set([...installed.services, ...installed.clis.map(one => one.runtime ?? "(not linked)")]);
+  if (installed.services.length === 0 || runtimes.size !== 1) throw new Stop("mixed-runtime", mixedRuntimeWords(installed));
+}
+
 /** The first run: everything checked before anything changes. */
 async function begin(options: ReleaseOptions, adapters: ReleaseAdapters, now: Date): Promise<ReleaseJournal> {
   const { branch, checkout } = options;
   if (["main", "master"].includes(branch)) throw new Stop("usage", "Release a branch with an open pull request, not main.");
-  const installed = await adapters.toolroll.installed();
-  const runtimes = new Set([...installed.services, ...installed.clis.map(one => one.runtime ?? "(not linked)")]);
-  if (installed.services.length === 0 || runtimes.size !== 1) {
-    throw new Stop("mixed-runtime", mixedRuntimeWords(installed));
-  }
+  await oneRuntime(adapters);
   const github = await adapters.repo.github();
   await adapters.repo.sync(branch);
   const sha = await adapters.repo.remoteHead(branch);
@@ -1876,8 +1879,7 @@ async function begin(options: ReleaseOptions, adapters: ReleaseAdapters, now: Da
   const pkg = manifest === null ? null : JSON.parse(manifest) as { name?: unknown; version?: unknown };
   if (typeof pkg?.name !== "string" || typeof pkg.version !== "string") throw new Stop("version", `package.json at ${sha.slice(0, 7)} names no package version.`);
   const tag = `v${pkg.version}`;
-  const changelog = await adapters.repo.fileAt(sha, "CHANGELOG.md") ?? "";
-  if (!new RegExp(`^## ${pkg.version.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}( |$)`, "m").test(changelog)) throw new Stop("changelog", `CHANGELOG.md at ${sha.slice(0, 7)} has no "## ${pkg.version}" entry; the lead writes it before the release.`);
+  if (!changelogHas(await adapters.repo.fileAt(sha, "CHANGELOG.md") ?? "", pkg.version)) throw new Stop("changelog", `CHANGELOG.md at ${sha.slice(0, 7)} has no "## ${pkg.version}" entry; the lead writes it before the release.`);
   if (await adapters.github.tag(github, tag) !== null) throw new Stop("version", `${tag} already exists: bump the version first.`);
   if (await adapters.registry.published(pkg.name, pkg.version)) throw new Stop("version", `${pkg.name}@${pkg.version} is already on npm: bump the version first.`);
   const tree = await adapters.repo.tree(sha);
@@ -1910,11 +1912,7 @@ async function beginMain(options: ReleaseOptions, adapters: ReleaseAdapters, now
   if (!VERSION_PATTERN.test(version)) throw new Stop("usage", `${version} isn't a version: \`toolroll release <major.minor.patch>\`.`);
   const main = adapters.github.main;
   if (main === undefined) throw new Stop("usage", "This build of Toolroll can't release from main.");
-  const installed = await adapters.toolroll.installed();
-  const runtimes = new Set([...installed.services, ...installed.clis.map(one => one.runtime ?? "(not linked)")]);
-  if (installed.services.length === 0 || runtimes.size !== 1) {
-    throw new Stop("mixed-runtime", mixedRuntimeWords(installed));
-  }
+  await oneRuntime(adapters);
   const github = await adapters.repo.github();
   const nothing = "Nothing was checked, deployed, tagged or published";
   const pull = await main.pull(github, version);

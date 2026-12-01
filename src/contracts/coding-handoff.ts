@@ -7,7 +7,7 @@
  */
 
 import { z } from "zod";
-import { readVersioned, type ContractResult } from "./contract.js";
+import { readJson, readVersioned, type ContractResult } from "./contract.js";
 import { acceptanceCriterionSchema } from "./plan.js";
 
 export const CODING_HANDOFF_VERSION = 1;
@@ -43,11 +43,5 @@ export function readCodingHandoffReceipt(input: unknown): ContractResult<CodingH
 
 /** Read a receipt's saved bytes: JSON first, then the schema. */
 export function parseCodingHandoffReceipt(raw: string): ContractResult<CodingHandoffReceipt> {
-  let body: unknown;
-  try {
-    body = JSON.parse(raw);
-  } catch {
-    return { ok: false, issues: [{ path: "payload", kind: "invalid", line: "payload: not JSON" }] };
-  }
-  return readCodingHandoffReceipt(body);
+  return readJson(raw, readCodingHandoffReceipt);
 }

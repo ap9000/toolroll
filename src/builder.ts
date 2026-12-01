@@ -1,4 +1,5 @@
 import { legacyNetwork, repositoryEcosystems, type NetworkProfile } from "./egress.js";
+import { STRUCTURED_REPAIR_ATTEMPTS, STRUCTURED_REPAIR_MAX_TURNS, STRUCTURED_REPAIR_TIMEOUT_MS } from "./structured-output.js";
 import { flexibleAdoption } from "./agent-thread/guards.js";
 import { agentSaidTail } from "./agent-said.js";
 import { CHECK_ACCESS_DEFAULT, checkAccessHere, checkNetworkOf, localModeCap, type CheckAccess } from "./check-access.js";
@@ -428,9 +429,9 @@ export const DEFAULT_MAX_TURNS = 40;
  * The turns are short and narrow because the job is narrow: re-emit one
  * file. Sandcastle's mechanism, sized to sandcastle's numbers.
  */
-export const REPAIR_TURNS = 2;
-export const REPAIR_MAX_TURNS = 4;
-export const REPAIR_TIMEOUT_MS = 5 * 60_000;
+export const REPAIR_TURNS = STRUCTURED_REPAIR_ATTEMPTS;
+export const REPAIR_MAX_TURNS = STRUCTURED_REPAIR_MAX_TURNS;
+export const REPAIR_TIMEOUT_MS = STRUCTURED_REPAIR_TIMEOUT_MS;
 /**
  * How often a running build says "still here" — extending its lease and its
  * runner's liveness in one beat. Every 15 s against a one-minute liveness

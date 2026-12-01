@@ -454,6 +454,14 @@ const FILLED = /\{\{\s*(card\.title|card\.description|card\.email|card\.source|n
 /** `source` (v126): where the card came from, when an outside event's delivery made it ({{card.source}}). */
 type FlowFillCard = { title: string; description: string | null; note: string | null; outputs: Record<string, string>; source?: SourceLike | null };
 
+/** Fill every string inside a JSON value, leaving its shape alone: filled text can never break out of a string. */
+export function fillJson(value: unknown, fill: (text: string) => unknown): unknown {
+  if (typeof value === "string") return fill(value);
+  if (Array.isArray(value)) return value.map(one => fillJson(one, fill));
+  if (value !== null && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([key, one]) => [key, fillJson(one, fill)]));
+  return value;
+}
+
 /** Fill a zone's text from the card: title, description, the latest note and earlier zones' reports. */
 export function fillFlowText(template: string, card: FlowFillCard, encode: (value: string) => string = value => value): string {
   return template.replace(FILLED, (_match, key: string, stage: string | undefined) => encode(fillOne(key, stage, card))).trim();

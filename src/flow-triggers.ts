@@ -1,4 +1,5 @@
 import { adapterPolicy } from "./server/route-policy.js";
+import { viewerZone } from "./when.js";
 import { bareInlineDocument } from "./server/bare-document.js";
 import { html, htmlString, postForm, type Html } from "./html.js";
 /**
@@ -228,7 +229,7 @@ export function validateTriggerConfig(raw: unknown, context: { store: Store; flo
     case "plane-review": {
       const at = said(input.at) ?? "07:30";
       const clock = /^(\d{1,2}):(\d{2})$/.exec(at);
-      const zoneName = said(input.timeZone) ?? localTimeZone();
+      const zoneName = said(input.timeZone) ?? viewerZone();
       const schedule = clock === null ? null : scheduleFromWords(`daily ${clock[1]}:${clock[2]} ${zoneName}`);
       if (schedule === null) return refuse("at", "say the time it reviews the day as HH:MM, like 07:30, and a time zone like Europe/London");
       return { kind: "plane-review", schedule, zone };
@@ -240,11 +241,6 @@ export function validateTriggerConfig(raw: unknown, context: { store: Store; flo
       return { kind: "email", folder: /^inbox$/i.test(folder) ? "INBOX" : folder, sender: sender === null ? null : sendersOf(sender).join(", "), subject: said(input.subject), zone };
     }
   }
-}
-
-/** The computer's time zone, as a schedule names one. */
-function localTimeZone(): string {
-  try { return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"; } catch { return "UTC"; }
 }
 
 /** Addresses and domains from "priya@example.com, @shop.com, example.org". */
