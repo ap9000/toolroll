@@ -106,7 +106,7 @@ export function createCompanionBrowser(deps: CompanionBrowserDeps): CompanionBro
     requireApprover(principal);
     switch (method) {
       case "browser.profiles":
-        return { profiles: manager.listProfiles(), onePasswordAvailable: broker.isAvailable() };
+        return { profiles: manager.listProfiles("human"), onePasswordAvailable: broker.isAvailable() };
       case "browser.open": {
         const profile = typeof params["profile"] === "string" ? params["profile"] : undefined;
         const url = typeof params["url"] === "string" && params["url"].trim() !== "" ? params["url"] : undefined;
@@ -117,7 +117,7 @@ export function createCompanionBrowser(deps: CompanionBrowserDeps): CompanionBro
         const session = typeof params["session"] === "string" ? params["session"] : "";
         const quality = typeof params["quality"] === "number" ? params["quality"] : 60;
         if (!session) throw err("invalid_params", "session is required");
-        return { frame: await manager.frame(session, quality) };
+        return { frame: await manager.frame(session, quality, "human") };
       }
       case "browser.input": {
         const sessionId = typeof params["session"] === "string" ? params["session"] : "";
@@ -141,7 +141,7 @@ export function createCompanionBrowser(deps: CompanionBrowserDeps): CompanionBro
       case "browser.credentials": {
         const sessionId = typeof params["session"] === "string" ? params["session"] : "";
         if (!sessionId) throw err("invalid_params", "session is required");
-        const origin = await manager.verifiedOrigin(sessionId);
+        const origin = await manager.verifiedOrigin(sessionId, "human");
         const items = origin ? await broker.listMatching(origin) : [];
         return { origin, available: broker.isAvailable(), items };
       }

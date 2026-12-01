@@ -49,6 +49,7 @@ function normalizeDomain(raw: string): string | null {
   try {
     const u = trimmed.includes("://") ? new URL(trimmed) : new URL(`https://${trimmed}`);
     const host = u.hostname.replace(/\.$/, "");
+    if (/^\[[0-9a-f:.]+\]$/.test(host)) return host; // an IPv6 literal: its exact host only
     if (!host || host.includes("..") || !/^[a-z0-9.-]+$/.test(host)) return null;
     return host;
   } catch {
@@ -78,7 +79,7 @@ export function domainMatchesOrigin(currentOrigin: string, itemDomains: readonly
   let url: URL;
   try { url = new URL(currentOrigin); } catch { return false; }
   const host = url.hostname.replace(/\.$/, ""); // `apple.com.` is `apple.com`, as item domains are read
-  const isLocal = host === "localhost" || host === "127.0.0.1";
+  const isLocal = host === "localhost" || host === "127.0.0.1" || host === "[::1]";
   if (url.protocol !== "https:" && !(url.protocol === "http:" && isLocal)) return false;
   const hostRoot = registrableDomain(host);
   return itemDomains.some(raw => {

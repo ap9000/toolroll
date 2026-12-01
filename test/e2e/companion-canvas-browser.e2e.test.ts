@@ -174,7 +174,7 @@ describe("F8, F9 & F10 — Companion E2EE (Noise + Relay), Gate 1/2 Passkeys, Ca
       test("Tier 1 #2: BrowserControlManager openSession and frame return origin and JPEG data", async () => {
         expect(broker.isAvailable()).toBe(true);
         expect(sessionOrigin).toBe("https://developer.apple.com");
-        const frame = await manager.frame(sessionId, 60);
+        const frame = await manager.frame(sessionId, 60, "human");
         expect(frame.mime).toBe("image/jpeg");
         expect(frame.origin).toBe("https://developer.apple.com");
       });
