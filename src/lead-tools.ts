@@ -1887,7 +1887,7 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
     },
   },
   propose_task: {
-    description: "Draft inferred title/goal/criteria. report:true investigates without code; planning required plans first, skip needs explicit direct-build request, auto is default. checks only when the person asked: off for \"skip the tests\", full for \"run the full checks\", quick for quick checks; omit to use the project's setting.",
+    description: "Draft inferred title/goal/criteria; open goal with a short imperative sentence (~50–72 chars), the commit subject. report:true investigates without code; planning required plans first, skip needs explicit direct-build request, auto is default. checks only when the person asked: off for \"skip the tests\", full for \"run the full checks\", quick for quick checks; omit to use the project's setting.",
     handle: (ctx, args) => {
       const repo = repoPathOf(ctx.who, args["repo"]);
       if (repo === null) return { ok: false, message: "repo must be one of the ids from list_repos" };

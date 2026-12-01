@@ -57,8 +57,6 @@ export const PLANNER_SOURCE_LIMITS = {
   bytes: EVIDENCE_CAPS["plan-contract"],
   /** A planner's amendment note: why the filed contract must change. */
   amendment: TEXT_LIMITS.planAmendment,
-  /** Earlier answers quoted into the brief. */
-  answers: 5,
   /** Terms that exceed the entire handoff cap cannot fit regardless of the plan's size. Do not reserve a maximum-
    * sized plan here: a shorter document can carry larger valid terms. The final payload still enforces its byte cap. */
   handoffTerms: TEXT_LIMITS.planPayloadBytes,
@@ -225,9 +223,6 @@ export function plannerSourceOf(
   const task = store.getTask(taskId);
   if (task === null) return { ok: false, reason: "no-task", message: `no task ${taskId}` };
 
-  if (answers.length > PLANNER_SOURCE_LIMITS.answers) {
-    return { ok: false, reason: "oversized", message: `${taskId} has more than ${PLANNER_SOURCE_LIMITS.answers} earlier answers; the planner cannot omit part of that history — file a follow-up task with the consolidated decisions` };
-  }
   let revisionBrief: string | null = null;
   if (contract.contract.revision !== null) {
     const artifact = store.getArtifact(contract.contract.revision.briefArtifact);
@@ -288,7 +283,6 @@ export function plannerSourceOf(
  */
 export function plannerSourceProblemOf(store: Store, taskId: string): { title: string; detail: string } | null {
   const filed = (detail: string) => ({ title: "The filed request cannot be planned as filed", detail });
-  if (store.answeredDecisionsFor(taskId, PLANNER_SOURCE_LIMITS.answers + 1).length > PLANNER_SOURCE_LIMITS.answers) return filed(`more than ${PLANNER_SOURCE_LIMITS.answers} answered decisions exceed the planner history bound; file a follow-up task with the consolidated decisions`);
   const contract = plannerContractOf(store, taskId);
   if (!contract.ok) return filed(contract.message);
   const briefBytes = contract.contract.revision === null ? 0 : (store.getArtifact(contract.contract.revision.briefArtifact)?.bytesStored ?? 0);
@@ -343,7 +337,7 @@ export function decodePlannerSource(content: Buffer): PlannerSource | null {
     if (body["version"] !== PLANNER_SOURCE_VERSION || typeof body["taskId"] !== "string" || typeof body["sourceDigest"] !== "string") return null;
     if (!object(body["contract"]) || typeof body["title"] !== "string" || !nullableString(body["revisionBrief"])) return null;
     if (body["outsideReference"] !== undefined && (typeof body["outsideReference"] !== "string" || body["outsideReference"].length > REFERENCE_LIMIT)) return null;
-    if (!Array.isArray(body["answers"]) || body["answers"].length > PLANNER_SOURCE_LIMITS.answers || !body["answers"].every(one => object(one) && typeof one["question"] === "string" && typeof one["choice"] === "string" && nullableString(one["note"]))) return null;
+    if (!Array.isArray(body["answers"]) || !body["answers"].every(one => object(one) && typeof one["question"] === "string" && typeof one["choice"] === "string" && nullableString(one["note"]))) return null;
     const contract = body["contract"];
     if (!object(contract["task"]) || !["branch", "report"].includes(String(contract["task"]["deliverable"]))) return null;
     if (contract["scope"] !== null && (!isContractTerms(contract["scope"]) || !object(contract["scope"]["terms"]) || !object(contract["scope"]["approval"]))) return null;

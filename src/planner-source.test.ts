@@ -3,7 +3,7 @@
  * notes may become an amendment they approve; a repair draft's brief never.
  */
 import { describe, expect, test } from "vitest";
-import { PLANNER_SOURCE_LIMITS, PLANNER_SOURCE_VERSION, plannerHandoffProblemOf, plannerSourceBlock, type PlannerSource } from "./planner-source.js";
+import { decodePlannerSource, encodePlannerSource, PLANNER_SOURCE_LIMITS, plannerSourceDigest, PLANNER_SOURCE_VERSION, plannerHandoffProblemOf, plannerSourceBlock, type PlannerSource } from "./planner-source.js";
 import { parsePlan } from "./plan.js";
 
 const sourceWith = (brief: Record<string, unknown>): PlannerSource => ({
@@ -54,5 +54,15 @@ describe("what the planner's handoff can carry back", () => {
       `The goal, exclusions, paths and criteria are ${Buffer.byteLength(JSON.stringify(oversized)).toLocaleString("en-US")} bytes together; ` +
       `the planner can carry at most ${PLANNER_SOURCE_LIMITS.handoffTerms.toLocaleString("en-US")} bytes in its whole handoff. Shorten the scope and planning starts again.`,
     );
+  });
+});
+
+describe("earlier answers", () => {
+  test("any number of earlier answers is recorded and read back whole (Alex, 2026-11-30: no five-answer limit)", () => {
+    const answers = Array.from({ length: 8 }, (_, i) => ({ question: `Q${i}?`, choice: `a${i}`, note: i % 2 === 0 ? null : `n${i}` }));
+    const contract = { task: { deliverable: "branch" }, scope: null, revision: null } as unknown as PlannerSource["contract"];
+    const source = { ...sourceWith({}), revisionBrief: null, contract, sourceDigest: plannerSourceDigest(contract), answers };
+    expect(decodePlannerSource(encodePlannerSource({ ...source, answers: [] }))).not.toBeNull();
+    expect(decodePlannerSource(encodePlannerSource(source))?.answers).toEqual(answers);
   });
 });

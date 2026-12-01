@@ -62,8 +62,8 @@ export type Invocation = {
   phase: Phase;
   brief: string;
   model: string | null;
-  /** Claude's turn bound. Codex has no equivalent — see `clampTimeout`. */
-  maxTurns: number;
+  /** Claude's turn bound, when a sealed profile or a person set one; absent, no `--max-turns`. Codex has no equivalent — see `clampTimeout`. */
+  maxTurns?: number | undefined;
   permissionMode: string;
   skipPermissions: boolean;
   /** Resume this session (repair). Meaningless across providers. */
@@ -404,8 +404,7 @@ const claudeArgv = (invocation: Invocation): string[] => [
   "--output-format",
   "stream-json",
   "--verbose",
-  "--max-turns",
-  String(invocation.maxTurns),
+  ...(invocation.maxTurns === undefined ? [] : ["--max-turns", String(invocation.maxTurns)]),
   ...(invocation.phase === "review"
     ? ["--permission-mode", invocation.permissionMode === "bypassPermissions" ? "plan" : invocation.permissionMode]
     : invocation.skipPermissions

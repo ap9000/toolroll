@@ -3017,9 +3017,6 @@ async function tickCommand(
       // the provider's own (an API-key Claude isn't stopped by a subscription login seen signed out).
       ...(fallback !== null ? { authMode: fallback.entry.authMode } : brokenMode.ok && (brokenMode.mode === "api-key" || brokenMode.mode === "subscription") ? { authMode: brokenMode.mode } : {}),
       ...(text(flags, "incarnation") === undefined ? {} : { incarnation: text(flags, "incarnation") as string }),
-      ...(text(flags, "max-open-decisions") === undefined
-        ? {}
-        : { maxOpenDecisions: Number(text(flags, "max-open-decisions")) }),
     });
     if (claimed.ok) untakenTrial = null;
     if (!claimed.ok) {
@@ -3068,7 +3065,7 @@ async function tickCommand(
       // that cannot be read, is a refusal in words here: nothing trims a
       // criterion silently, and nothing plans against half a contract.
       const answers = store
-        .answeredDecisionsFor(id, 6)
+        .answeredDecisionsFor(id)
         .map(one => ({ question: one.question, choice: one.choice ?? "", note: one.note }));
       const sourced = plannerSourceOf(store, context.evidenceRoot, id, answers);
       if (!sourced.ok) {
@@ -6553,7 +6550,7 @@ async function daemonCommand(
     if (located === null) return fail(write, json, "daemon install", "no-bin", "`toolroll` is not on the PATH the service would use — run `toolroll link` first, or pass --bin <absolute path>", EXIT.refused);
 
     const watchFlags: string[] = [];
-    for (const name of ["pool", "model", "repair-model", "provider", "plan-model", "plan-provider", "max", "turns", "tick-every", "bridge-every", "reconcile-every", "max-open-decisions", "containment"]) {
+    for (const name of ["pool", "model", "repair-model", "provider", "plan-model", "plan-provider", "max", "turns", "tick-every", "bridge-every", "reconcile-every", "containment"]) {
       const value = text(flags, name);
       if (value !== undefined) watchFlags.push(`--${name}`, value);
     }
