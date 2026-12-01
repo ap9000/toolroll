@@ -40,7 +40,7 @@ class FakeCustody implements CustodyIO {
   bootId(): string | null {
     return null;
   }
-  async sleep(): Promise<void> {}
+  readonly sleep = async (): Promise<void> => {};
   signal(targets: readonly ProcessWitness[]): Map<number, SignalResult> {
     const result = new Map<number, SignalResult>();
     for (const t of targets) {
