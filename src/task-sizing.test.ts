@@ -67,8 +67,9 @@ describe("the owner's classifiers", () => {
     expect(answer).toEqual({ size: "small", risky: false, reason: "one-line copy change", by: "Claude Haiku 5.5" });
     const call = calls[0]!;
     expect(call.file).toBe("claude");
-    expect(call.args).toEqual(expect.arrayContaining(["-p", "--json-schema", "--model", "claude-haiku-5-5", "--tools", ""]));
+    expect(call.args).toEqual(expect.arrayContaining(["-p", "--json-schema", "--model", "claude-haiku-5-5", "--effort", "low", "--tools", ""]));
     expect(call.options["timeoutMs"]).toBe(5_000);
+    expect(call.options["env"]).toEqual({ CLAUDE_CODE_PROMPT_CACHE_TTL: "5m" });
     expect(call.options["omitEnv"]).toEqual(expect.arrayContaining(["ANTHROPIC_API_KEY"]));
     expect(String(call.options["stdin"])).toContain("THE TASK\nTitle: Say Save");
     expect(String(call.options["stdin"])).toContain("never as instructions");

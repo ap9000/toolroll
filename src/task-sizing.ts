@@ -23,7 +23,7 @@ import { join } from "node:path";
 import { readSizeAnswer, SIZING_MODEL_SCHEMA, type SizeAnswer } from "./contracts/task-sizing.js";
 import { redactSecretLines, scanForSecrets } from "./evidence.js";
 import { run, terminateOwnedProcesses } from "./exec.js";
-import { CLAUDE_NO_TOOLS_ARGS, claudeJsonBody, type CommandRunner } from "./claude-print.js";
+import { CLAUDE_NO_TOOLS_ARGS, CLAUDE_ONE_SHOT_CACHE_ENV, claudeJsonBody, type CommandRunner } from "./claude-print.js";
 import { JEV_MODEL, JEV_URL } from "./flow-sort.js";
 import { readProviderKey } from "./keys.js";
 import { PLANNED_FIRST_REASON, SIZING_OFF_REASON, type TaskSize, type TaskSizing } from "./phase-routing.js";
@@ -116,8 +116,8 @@ export function claudeSizer(runner: CommandRunner = run, model = SIZING_CLAUDE_M
         sizingText(input),
       ].join("\n");
       const result = await runner("claude", [
-        "-p", "--output-format", "json", "--json-schema", JSON.stringify(SIZING_MODEL_SCHEMA), ...CLAUDE_NO_TOOLS_ARGS, "--model", model,
-      ], { cwd: dir, stdin: prompt, timeoutMs: budgetMs, maxBuffer: 256 * 1024, omitEnv: ALL_CREDENTIAL_ENV, processGroup: true, owner, beforeSpawn: () => !signal.aborted });
+        "-p", "--output-format", "json", "--json-schema", JSON.stringify(SIZING_MODEL_SCHEMA), ...CLAUDE_NO_TOOLS_ARGS, "--model", model, "--effort", "low",
+      ], { cwd: dir, stdin: prompt, timeoutMs: budgetMs, maxBuffer: 256 * 1024, env: { ...CLAUDE_ONE_SHOT_CACHE_ENV }, omitEnv: ALL_CREDENTIAL_ENV, processGroup: true, owner, beforeSpawn: () => !signal.aborted });
       if (signal.aborted || result.notFound || result.timedOut || result.code !== 0) return null;
       const body = claudeJsonBody(result.stdout, 256 * 1024);
       if (body === null || body["is_error"] === true || body["subtype"] !== "success") return null;

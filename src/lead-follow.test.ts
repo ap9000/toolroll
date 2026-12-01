@@ -16,7 +16,7 @@ describe("the built-in lead reads crew updates through the assignment inbox", ()
   let root: string, repo: string, store: Store, who: VerifiedApprover, session: number, thread: number, token: string;
   const t0 = new Date("2026-10-11T12:00:00.000Z");
   const at = (minutes: number) => new Date(t0.getTime() + minutes * 60_000);
-  let asked: { requestId: string; context: string }[] = [];
+  let asked: { requestId: string; context: string; effort?: string }[] = [];
   let answer: "answered" | "refused" | "throws" = "answered";
 
   beforeEach(() => {
@@ -51,7 +51,7 @@ describe("the built-in lead reads crew updates through the assignment inbox", ()
   };
   /** A lead turn the fake model answers at once. */
   const runTurn = async (input: LeadTurnInput): Promise<LeadTurnOutcome> => {
-    asked.push({ requestId: input.requestId ?? "", context: input.context ?? "" });
+    asked.push({ requestId: input.requestId ?? "", context: input.context ?? "", ...(input.effort === undefined ? {} : { effort: input.effort }) });
     if (answer === "throws") throw new Error("the provider broke at /Users/someone/private/path");
     if (answer === "refused") return { ok: false, refused: "provider-unavailable" as never, message: "The lead is offline." };
     const now = at(30);
@@ -77,6 +77,7 @@ describe("the built-in lead reads crew updates through the assignment inbox", ()
     await pass(at(4));
 
     expect(asked).toHaveLength(1);
+    expect(asked[0]!.effort).toBe("low");
     expect(JSON.parse(asked[0]!.context.split("\n")[1]!)).toEqual([expect.objectContaining({ task: "login", state: "cancelled" })]);
     expect(leadFollowStatus(store, who.name).detail).toBe("Crew updates handled.");
     // The page was acknowledged: the next pass finds nothing new and runs no turn.

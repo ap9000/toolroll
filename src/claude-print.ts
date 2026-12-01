@@ -4,8 +4,9 @@
  * these, in its own order.
  */
 import { Buffer } from "node:buffer";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { createHash, randomBytes } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { strictJsonParse } from "./converse.js";
 import type { ExecResult, run } from "./exec.js";
@@ -18,6 +19,11 @@ export const CLAUDE_NO_TOOLS_ARGS: readonly string[] = [
   "--permission-prompts", "none", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
 ];
 
+/** One-shot helper env (docs/plans/token-efficiency.md #5): 5m TTL avoids paying 2x for 1h writes that are never read back. */
+export const CLAUDE_ONE_SHOT_CACHE_ENV: Readonly<Record<string, string>> = Object.freeze({
+  CLAUDE_CODE_PROMPT_CACHE_TTL: "5m",
+});
+
 /** `--model <model>`, or nothing for the CLI's own default. */
 export const claudeModelArgs = (model: string): string[] => (model === "default" ? [] : ["--model", model]);
 
@@ -28,6 +34,37 @@ export const CLAUDE_SIGNED_OUT = /not logged in|login|authenticat/i;
 export function claudeJsonBody(stdout: string, cap: number): Record<string, unknown> | null {
   const parsed = strictJsonParse(Buffer.from(stdout, "utf8"), cap, 12);
   return parsed.ok && typeof parsed.value === "object" && parsed.value !== null && !Array.isArray(parsed.value) ? (parsed.value as Record<string, unknown>) : null;
+}
+
+/** Toolroll's cache root for deterministic prompt files and fixed empty lead cwd (honours XDG_CACHE_HOME in tests). */
+function toolrollCacheRoot(): string {
+  const xdg = process.env["XDG_CACHE_HOME"]?.trim();
+  return xdg !== undefined && xdg !== "" ? join(xdg, "toolroll") : join(homedir(), ".cache", "toolroll");
+}
+
+/** Deterministic empty directory for `claude -p` calls so Claude Code sees a stable cwd across turns without touching any repo. */
+export function ensureFixedEmptyDir(subdir: string): string {
+  const dir = join(toolrollCacheRoot(), subdir);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  return dir;
+}
+
+/** Writes `content` once to a sha256-keyed file under the cache root and returns its stable path for `--system-prompt-file`. */
+export function ensureStaticPromptFile(content: string, subdir = "lead-prefix"): string {
+  const dir = join(toolrollCacheRoot(), subdir);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const digest = createHash("sha256").update(content, "utf8").digest("hex");
+  const filePath = join(dir, `${digest}.txt`);
+  if (existsSync(filePath)) return filePath;
+  const tmpPath = join(dir, `.${digest}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`);
+  try {
+    writeFileSync(tmpPath, content, { mode: 0o600 });
+    renameSync(tmpPath, filePath);
+  } catch (error) {
+    try { rmSync(tmpPath, { force: true }); } catch { /* ignore cleanup error */ }
+    if (!existsSync(filePath)) throw error;
+  }
+  return filePath;
 }
 
 /** Runs `work` in a fresh temporary folder named `<prefix>…`, removed afterwards whatever happens. */

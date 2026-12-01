@@ -257,7 +257,7 @@ async function followGrant(input: LeadFollowInput, grant: Grant, clock: () => Da
       + (sweeps.length === 0 ? "" : `\nSome are items of a sweep: say ONE line per sweep (its count and verdicts, and its table link), not one per item.\n${JSON.stringify(sweeps)}`);
     const result = await (input.runTurn ?? runLeadTurn)({ store, ...access, ...provider, evidenceRoot: input.evidenceRoot, clock,
       requestId: request, message: LEAD_FOLLOW_MESSAGE,
-      context, revalidate: async () => !updateAdmissionPaused(store.raw()) && authorized(store, grant, input.repos()) !== null ? { ok: true as const } : { ok: false as const, reason: 'access-changed' as const },
+      context, effort: 'low', revalidate: async () => !updateAdmissionPaused(store.raw()) && authorized(store, grant, input.repos()) !== null ? { ok: true as const } : { ok: false as const, reason: 'access-changed' as const },
       ...(input.fetcher ? { fetcher: input.fetcher } : {}), ...(input.subscriptionRunner ? { subscriptionRunner: input.subscriptionRunner } : {}) });
     if (!result.ok && 'refused' in result) return noteDeliveryStatus(store, grant, `Crew updates are waiting: ${result.message}`, clock());
     turn = store.getLeadTurn(result.turn);

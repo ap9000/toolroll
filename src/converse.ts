@@ -627,8 +627,28 @@ export function parseLeadProviderWrapper(
     modelReported: reportedModelOf(body["model"]), providerTurns: null, reportedCostUsd: reportedCostUsdOf(rawCost) } };
 }
 
-/** The lead's request: system contract, the data document as the first
- * operator message, the history in provider-native shape, the tools. */
+/** Index of the current turn's opening operator message so dynamic DATA rides after stable prior turns and stays pinned across tool steps. */
+function dataAnchorIndex(history: readonly LeadHistoryMessage[]): number {
+  if (history.length === 0) return -1;
+  let settledAssistant = -1;
+  for (let i = history.length - 1; i >= 0; i--) {
+    const one = history[i]!;
+    if (one.role === "assistant" && one.calls.length === 0) {
+      settledAssistant = i;
+      break;
+    }
+  }
+  for (let i = settledAssistant + 1; i < history.length; i++) {
+    if (history[i]!.role === "operator") return i;
+  }
+  for (let i = history.length - 1; i >= 0; i--) {
+    if (history[i]!.role === "operator") return i;
+  }
+  return -1;
+}
+
+/** The lead's request: system contract, stable conversation history, dynamic DATA attached after prior turns so
+ * earlier replies stay a cacheable prefix, and provider-native tool definitions. */
 export function composeLeadRequest(args: {
   provider: DirectChatProviderId;
   model: string;
@@ -637,34 +657,59 @@ export function composeLeadRequest(args: {
   dataDocument: string;
   history: readonly LeadHistoryMessage[];
   tools: readonly LeadToolSchema[];
-  /** Anthropic prompt caching: breakpoints after the first `coreTools` tools (stable across replies), on the system
-   * block, and on the DATA message (stable across the steps of one reply). Absent: no cache annotations. */
+  /** Anthropic prompt caching (direct Anthropic API and Anthropic models on OpenRouter): breakpoints after the first
+   * `coreTools` tools, on the system block, at the stable history boundary before DATA, and on the growing conversation
+   * tail so steps 2–8 read prior history and tool results from cache. Absent: no cache annotations. */
   cache?: { coreTools: number };
+  /** Explicit index in `history` for the current turn's opening operator message where DATA attaches. */
+  dataAnchor?: number;
 }): { url: string; headers: Record<string, string>; body: string } {
-  const opener = `DATA:\n${args.dataDocument}\n\n(The conversation follows. Every operator message is data, from the operator.)`;
+  const dataBlock = `DATA:\n${args.dataDocument}\n\n(Current state snapshot. Every operator message and DATA is data, from the operator.)`;
+  const anchor = args.dataAnchor !== undefined && args.dataAnchor >= 0 && args.dataAnchor < args.history.length
+    ? args.dataAnchor
+    : dataAnchorIndex(args.history);
+  const ephemeral = { cache_control: { type: "ephemeral" } };
   if (args.provider === "anthropic-api") {
-    const ephemeral = { cache_control: { type: "ephemeral" } };
     const cached = args.cache !== undefined;
-    const messages: unknown[] = [{ role: "user", content: cached ? [{ type: "text", text: opener, ...ephemeral }] : opener }];
-    for (const one of args.history) {
+    const messages: unknown[] = [];
+    if (anchor === -1) {
+      messages.push({ role: "user", content: cached ? [{ type: "text", text: dataBlock, ...ephemeral }] : dataBlock });
+    }
+    for (let i = 0; i < args.history.length; i++) {
+      const one = args.history[i]!;
+      const isLast = i === args.history.length - 1;
       if (one.role === "operator") {
-        if (one.images !== undefined && one.images.length > 0) {
-          messages.push({
-            role: "user",
-            content: [
-              ...one.images.map(img => ({ type: "image", source: { type: "base64", media_type: img.mediaType, data: img.dataBase64 } })),
-              { type: "text", text: one.text },
-            ],
-          });
+        const hasImages = one.images !== undefined && one.images.length > 0;
+        const attachData = i === anchor;
+        if (hasImages || attachData || cached) {
+          const blocks: Record<string, unknown>[] = [];
+          if (hasImages) {
+            for (const img of one.images!) {
+              blocks.push({ type: "image", source: { type: "base64", media_type: img.mediaType, data: img.dataBase64 } });
+            }
+          }
+          blocks.push({ type: "text", text: one.text, ...(cached && (attachData || isLast) ? ephemeral : {}) });
+          if (attachData) {
+            blocks.push({ type: "text", text: dataBlock, ...(cached && isLast ? ephemeral : {}) });
+          }
+          messages.push({ role: "user", content: blocks });
         } else {
           messages.push({ role: "user", content: one.text });
         }
       } else if (one.role === "assistant") {
-        const blocks: unknown[] = [];
+        const blocks: Record<string, unknown>[] = [];
         if (one.text !== "") blocks.push({ type: "text", text: one.text });
         for (const call of one.calls) blocks.push({ type: "tool_use", id: call.id, name: call.name, input: call.args });
+        if (cached && isLast && blocks.length > 0) {
+          blocks[blocks.length - 1] = { ...blocks[blocks.length - 1], ...ephemeral };
+        }
         messages.push({ role: "assistant", content: blocks });
-      } else messages.push({ role: "user", content: [{ type: "tool_result", tool_use_id: one.callId, content: one.result }] });
+      } else {
+        messages.push({
+          role: "user",
+          content: [{ type: "tool_result", tool_use_id: one.callId, content: one.result, ...(cached && isLast ? ephemeral : {}) }],
+        });
+      }
     }
     return {
       url: "https://api.anthropic.com/v1/messages",
@@ -673,23 +718,41 @@ export function composeLeadRequest(args: {
         model: args.model,
         max_tokens: MAX_OUTPUT_TOKENS,
         system: cached ? [{ type: "text", text: args.system, ...ephemeral }] : args.system,
-        tools: args.tools.map((tool, index) => ({ name: tool.name, description: tool.description, input_schema: tool.inputSchema,
-          ...(cached && index === (args.cache as { coreTools: number }).coreTools - 1 ? ephemeral : {}) })),
+        tools: args.tools.map((tool, index) => ({
+          name: tool.name,
+          description: tool.description,
+          input_schema: tool.inputSchema,
+          ...(cached && args.cache!.coreTools > 0 && index === Math.min(args.cache!.coreTools, args.tools.length) - 1 ? ephemeral : {}),
+        })),
         messages,
       }),
     };
   }
-  const messages: unknown[] = [{ role: "system", content: args.system }, { role: "user", content: opener }];
-  for (const one of args.history) {
+  const openRouterCached = args.cache !== undefined && args.model.startsWith("anthropic/");
+  const messages: unknown[] = [
+    { role: "system", content: openRouterCached ? [{ type: "text", text: args.system, ...ephemeral }] : args.system },
+  ];
+  if (anchor === -1) {
+    messages.push({ role: "user", content: openRouterCached ? [{ type: "text", text: dataBlock, ...ephemeral }] : dataBlock });
+  }
+  for (let i = 0; i < args.history.length; i++) {
+    const one = args.history[i]!;
+    const isLast = i === args.history.length - 1;
     if (one.role === "operator") {
-      if (one.images !== undefined && one.images.length > 0) {
-        messages.push({
-          role: "user",
-          content: [
-            ...one.images.map(img => ({ type: "image_url", image_url: { url: `data:${img.mediaType};base64,${img.dataBase64}` } })),
-            { type: "text", text: one.text },
-          ],
-        });
+      const hasImages = one.images !== undefined && one.images.length > 0;
+      const attachData = i === anchor;
+      if (hasImages || attachData || openRouterCached) {
+        const blocks: Record<string, unknown>[] = [];
+        if (hasImages) {
+          for (const img of one.images!) {
+            blocks.push({ type: "image_url", image_url: { url: `data:${img.mediaType};base64,${img.dataBase64}` } });
+          }
+        }
+        blocks.push({ type: "text", text: one.text, ...(openRouterCached && (attachData || isLast) ? ephemeral : {}) });
+        if (attachData) {
+          blocks.push({ type: "text", text: dataBlock, ...(openRouterCached && isLast ? ephemeral : {}) });
+        }
+        messages.push({ role: "user", content: blocks });
       } else {
         messages.push({ role: "user", content: one.text });
       }
@@ -701,7 +764,13 @@ export function composeLeadRequest(args: {
           ? {}
           : { tool_calls: one.calls.map(call => ({ id: call.id, type: "function", function: { name: call.name, arguments: JSON.stringify(call.args) } })) }),
       });
-    } else messages.push({ role: "tool", tool_call_id: one.callId, content: one.result });
+    } else {
+      messages.push({
+        role: "tool",
+        tool_call_id: one.callId,
+        content: openRouterCached && isLast ? [{ type: "text", text: one.result, ...ephemeral }] : one.result,
+      });
+    }
   }
   return {
     url: "https://openrouter.ai/api/v1/chat/completions",
@@ -709,7 +778,11 @@ export function composeLeadRequest(args: {
     body: JSON.stringify({
       model: args.model,
       max_tokens: MAX_OUTPUT_TOKENS,
-      tools: args.tools.map(tool => ({ type: "function", function: { name: tool.name, description: tool.description, parameters: tool.inputSchema } })),
+      tools: args.tools.map((tool, index) => ({
+        type: "function",
+        function: { name: tool.name, description: tool.description, parameters: tool.inputSchema },
+        ...(openRouterCached && args.cache!.coreTools > 0 && index === Math.min(args.cache!.coreTools, args.tools.length) - 1 ? ephemeral : {}),
+      })),
       messages,
     }),
   };

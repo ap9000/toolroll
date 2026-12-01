@@ -54,7 +54,7 @@ import { LEAD_CONTRACT } from "./lead-contract.js";
 import { LEAD_CORE_TOOLS, LEAD_MAX_PROPOSALS_PER_TURN, LEAD_TOOL_SCHEMAS, executeLeadTool, isLeadTool, leadViewContextFor, projectLabelForLead, redactForLead, startInputOf, toolResultBytes, type LeadToolContext } from "./lead-tools.js";
 import { prepareChatStart, type FastPreview } from "./fast-start.js";
 import type { ReviewSnapshot } from "./chat-review.js";
-import { composeSubscriptionLeadPrompt, performSubscriptionLeadRequest, type SubscriptionLeadRunner } from "./subscription-chat.js";
+import { composeSubscriptionLeadPrompt, performSubscriptionLeadRequest, type SubscriptionLeadEffort, type SubscriptionLeadRunner } from "./subscription-chat.js";
 import { LEAD_REPLY_LIMITS, leadContext, type LeadChannel } from './lead-context.js';
 import { shortenAsk } from './text-limits.js';
 import { envValue } from "./names.js";
@@ -148,6 +148,8 @@ export type LeadTurnInput = {
   attachmentFiles?: readonly AttachmentDataEntry[];
   /** Where attachments are kept, for get_attachment (absent: it says it can't read them here). */
   attachments?: AttachmentFiles;
+  /** Thinking effort override for Claude subscription turns (`low` for wake/status turns, `medium` for operator turns). */
+  effort?: SubscriptionLeadEffort;
 };
 
 /** Why a chat's standing changed under a turn: each has its own plain words (LEAD_CHANNEL_COPY). */
@@ -403,6 +405,7 @@ export async function runLeadTurn(input: LeadTurnInput): Promise<LeadTurnOutcome
     ...historyFor(store, thread.id, input.queuedMessageId, input.queuedMessageId !== undefined && !personalQueued),
     { role: "operator", text: historyMessage, ...(turnImages === undefined ? {} : { images: turnImages }) },
   ];
+  const dataAnchor = history.length - 1;
   const historyTextOnly = (): LeadHistoryMessage[] => history.map(one => (one.role === "operator" && "images" in one ? { role: one.role, text: one.text } : one));
   // Tools on demand (docs/plans/lead-deferred-tools.md): a request advertises the core tools, then the ones find_tools
   // found earlier in this reply, in that order (so the core prefix stays the same as tools are found).
@@ -411,14 +414,16 @@ export async function runLeadTurn(input: LeadTurnInput): Promise<LeadTurnOutcome
     ...LEAD_TOOL_SCHEMAS.filter(one => LEAD_CORE_TOOLS.has(one.name)),
     ...[...findTools.found].map(name => LEAD_TOOL_SCHEMAS.find(one => one.name === name)).filter((one): one is LeadToolSchema => one !== undefined),
   ];
+  const anthropicCached = directProvider === "anthropic-api" || (directProvider === "openrouter-api" && config.model.startsWith("anthropic/"));
   const composeDirect = (key: string, tools: readonly LeadToolSchema[], includeImages = true): { url: string; headers: Record<string, string>; body: string } => {
     if (!direct) throw new Error("not a direct chat provider");
-    // Anthropic prompt caching: the core tools (always first) end the first breakpoint (docs/plans/lead-deferred-tools.md).
-    const cache = directProvider === "anthropic-api" ? { coreTools: tools.filter(one => LEAD_CORE_TOOLS.has(one.name)).length } : undefined;
-    return composeLeadRequest({ provider: directProvider as DirectChatProviderId, model: config.model, key, system: LEAD_CONTRACT, dataDocument: document, history: includeImages ? history : historyTextOnly(), tools, ...(cache === undefined ? {} : { cache }) });
+    // Anthropic prompt caching (direct and via OpenRouter): core tools end the first breakpoint, system the second,
+    // history before DATA the third, and the growing tail the fourth (docs/plans/token-efficiency.md #2).
+    const cache = anthropicCached ? { coreTools: tools.filter(one => LEAD_CORE_TOOLS.has(one.name)).length } : undefined;
+    return composeLeadRequest({ provider: directProvider as DirectChatProviderId, model: config.model, key, system: LEAD_CONTRACT, dataDocument: document, history: includeImages ? history : historyTextOnly(), tools, dataAnchor, ...(cache === undefined ? {} : { cache }) });
   };
-  const composeSubscription = (tools: readonly LeadToolSchema[]): string =>
-    composeSubscriptionLeadPrompt({ system: LEAD_CONTRACT, dataDocument: document, history, tools });
+  const composeSubscription = (tools: readonly LeadToolSchema[], coreToolsCount?: number): string =>
+    composeSubscriptionLeadPrompt({ system: LEAD_CONTRACT, dataDocument: document, history, tools, ...(coreToolsCount === undefined ? {} : { coreToolsCount }) });
   // The reservation-only base: the FULL registry, serialized as a request would be, so any tool found later in this
   // reply is already covered by the worst case. What is sent each round is smaller (the advertised set) and is scanned
   // whole before every dispatch. Only direct API traffic needs a dollar reservation; subscription traffic records zero.
@@ -429,8 +434,8 @@ export async function runLeadTurn(input: LeadTurnInput): Promise<LeadTurnOutcome
   // Each chosen step retains the same worst-case call/output accounting.
   let maxSteps = LEAD_MAX_STEPS;
   const baseBytes = Buffer.byteLength(base, "utf8");
-  // With prompt caching on (Anthropic), the worst case reserves every input token at the cache-write rate (the dearest).
-  const reservePrice = direct && directProvider === "anthropic-api" ? cacheWorstPrice(price as NonNullable<typeof price>) : price;
+  // With prompt caching on (Anthropic direct or via OpenRouter), the worst case reserves every input token at the cache-write rate (the dearest).
+  const reservePrice = direct && anthropicCached ? cacheWorstPrice(price as NonNullable<typeof price>) : price;
   const reserveFor = (steps: number) => direct ? leadWorstCaseForPrice(reservePrice as NonNullable<typeof price>, baseBytes, { steps }) : 0;
   if (direct) {
     const remaining = Math.min(liveSession.ceilingMicrousd - liveSession.spentMicrousd,
@@ -581,8 +586,9 @@ export async function runLeadTurn(input: LeadTurnInput): Promise<LeadTurnOutcome
     const quick = route === "fast";
     const stepModel = quick ? quickModel : config.model;
     const advertised = quick ? LEAD_TOOL_SCHEMAS.filter(one => quickAdvertises(one.name)) : advertisedTools();
+    const coreToolsCount = quick ? advertised.length : advertised.filter(one => LEAD_CORE_TOOLS.has(one.name)).length;
     const advertisedNames = new Set(advertised.map(one => one.name));
-    const request = direct ? composeDirect(input.key as string, advertised) : composeSubscription(advertised);
+    const request = direct ? composeDirect(input.key as string, advertised) : composeSubscription(advertised, coreToolsCount);
     // Tool results join the outbound body: scanned again before every dispatch (text-only so base64 image pixels never false-positive).
     const outboundForScan = direct ? composeDirect(input.key as string, advertised, false).body : (request as string);
     const outbound = typeof request === "string" ? request : request.body;
@@ -626,6 +632,8 @@ export async function runLeadTurn(input: LeadTurnInput): Promise<LeadTurnOutcome
           dataDocument: document,
           history,
           tools: advertised,
+          coreToolsCount,
+          effort: input.effort ?? (quick ? "low" : "medium"),
           timeoutMs: remainingMs,
           signal: controller.signal,
           ...(turnImages === undefined ? {} : { images: turnImages }),
