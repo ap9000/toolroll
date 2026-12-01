@@ -25,22 +25,26 @@ const tally = keys => {
   for (const key of keys) counts[key] = (counts[key] ?? 0) + 1;
   return counts;
 };
-const tscErrors = stdout => [...stdout.matchAll(/error TS(\d+):/g)].map(match => match[1]);
+/** Each `file(line,col): error TSnnnn:` line's file and code. */
+const tscErrors = stdout => [...stdout.matchAll(/^(.+?)\(\d+,\d+\): error TS(\d+):/gm)].map(([, file, code]) => ({ file, code }));
 
 async function measure() {
-  const [oxlint, knip, unusedNode, unusedBrowser, tests] = await Promise.all([
+  const [oxlint, knip, unusedNode, unusedBrowser, tests, attacks] = await Promise.all([
     run("oxlint", ["--format", "json"]),
     run("knip", ["--reporter", "json", "--no-progress"]),
     run("tsc", ["--noEmit", "--noUnusedLocals", "--noUnusedParameters"]),
     run("tsc", ["-p", "tsconfig.browser.json", "--noUnusedLocals", "--noUnusedParameters"]),
     run("tsc", ["-p", "tsconfig.test.json"]),
+    run("tsc", ["-p", "tsconfig.attacks.json"]),
   ]);
   const lint = JSON.parse(oxlint).diagnostics.map(one => one.code ?? "unused-disable-directive");
   const dead = JSON.parse(knip).issues.flatMap(file => Object.entries(file)
     .filter(([kind]) => kind !== "file" && kind !== "owners")
     .flatMap(([kind, found]) => Array.from({ length: Array.isArray(found) ? found.length : Object.keys(found ?? {}).length }, () => kind)));
-  const unused = [...tscErrors(unusedNode), ...tscErrors(unusedBrowser)].filter(code => UNUSED_CODES.has(code)).length;
-  return { oxlint: tally(lint), knip: tally(dead), tsc: { "unused locals and parameters": unused, "type errors in tests": tscErrors(tests).length } };
+  const unused = [...tscErrors(unusedNode), ...tscErrors(unusedBrowser)].filter(one => UNUSED_CODES.has(one.code)).length;
+  return { oxlint: tally(lint), knip: tally(dead), tsc: { "unused locals and parameters": unused, "type errors in tests": tscErrors(tests).length,
+    // The attack program also reaches the helpers and code it imports; those errors are counted where they belong.
+    "type errors in attack tests": tscErrors(attacks).filter(one => one.file.startsWith("test/attacks/")).length } };
 }
 
 const sorted = counts => Object.fromEntries(Object.entries(counts).filter(([, n]) => n > 0).sort(([a], [b]) => a.localeCompare(b)));

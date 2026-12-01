@@ -1,0 +1,7 @@
+{
+  // The attack suite (test/attacks), checked with the tests' settings. Its files are never edited to satisfy a
+  // checker, so scripts/clean-gates.mjs holds its error count instead of `npm run typecheck` requiring zero.
+  "extends": "./tsconfig.test.json",
+  "include": ["test/attacks/**/*.ts"],
+  "exclude": ["node_modules", "dist"]
+}

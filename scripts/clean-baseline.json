@@ -55,7 +55,8 @@
     "unresolved": 1
   },
   "tsc": {
-    "type errors in tests": 880,
+    "type errors in attack tests": 51,
+    "type errors in tests": 819,
     "unused locals and parameters": 321
   }
 }
