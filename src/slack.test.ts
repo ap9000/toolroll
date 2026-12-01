@@ -53,7 +53,6 @@ import { assignmentOf } from "./assignment.js";
 import { TeamLeads } from "./team-leads.js";
 import { ceilingDigestOf } from "./principal.js";
 import { telegramProgressCard } from "./telegram-progress.js";
-import { slackSettingsHtml } from "./slack-settings.js";
 import { effectivePrimary, savePrimary } from "./webhooks.js";
 import { createDecisionServer } from "./serve.js";
 import { ToolrollSlackSocket } from "./slack-socket.js";
@@ -423,7 +422,7 @@ describe("Slack shared chat", () => {
       if (!next) throw Error("No scripted answer");
       next.before?.();
       return {
-        ok: true,
+        ok: true as const,
         answer: {
           text: next.text,
           calls: next.calls ?? [],

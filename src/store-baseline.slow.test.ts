@@ -24,7 +24,7 @@ import { V177_SCHEMA } from "./workspace-identity-schema.js";
 import { baselineFile } from "../test/baseline.js";
 
 const require = createRequire(import.meta.url);
-const { DatabaseSync } = require("node:sqlite") as { DatabaseSync: new (path: string) => Database };
+const { DatabaseSync } = require("node:sqlite") as { DatabaseSync: new (path: string, options?: { readOnly?: boolean }) => Database };
 
 const NOW = new Date("2026-11-20T00:00:00Z");
 const dirs: string[] = [];

@@ -63,7 +63,7 @@ test("a turn keeps a fact it learned, and a later card about the same thing read
   // What its people said, always; of what it kept, the fact about Sam first (it fits the card), then its newest.
   expect(reads.prompts[0]).toContain("WHAT YOUR PEOPLE TOLD YOU LATELY (follow it; newest last)\n- alex: This week, offer free shipping instead of a refund when you can.");
   expect(reads.prompts[0]).toContain("WHAT YOU REMEMBER FROM EARLIER CARDS (your own notes: check them against this card; the card wins)\n- Sam Rivera prefers email to phone calls.\n- Order batch 9 shipped");
-  expect(reads.prompts[0].match(/Order batch \d shipped/g)).toHaveLength(7);
+  expect(reads.prompts[0]!.match(/Order batch \d shipped/g)).toHaveLength(7);
   expect(store.getFlowCard(second)?.stage).toBe("done");
 });
 

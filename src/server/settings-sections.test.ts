@@ -102,18 +102,18 @@ const READS: Record<string, readonly string[]> = {
   "local-mode": ["operator", "installation approver", "project-limited approver", "viewer", "local owner"],
 };
 const DEPS: GeneralDeps = { updatesVersion: () => "9.9.9", packageVersion: "9.9.9", firstResult: () => null, passwordless: () => true, localModeOn: () => true,
-  installMode: () => ({ mode: "team", facts: ["existing-install"], declared: null }), taskSizing: () => ({ on: false, byEnv: false }), flexible: () => ({ on: false }),
+  installMode: () => ({ mode: "team", facts: ["existing-install"], declared: null }), taskSizing: () => ({ on: false, chosen: false, sizer: null, available: "claude", byEnv: false }), flexible: () => ({ on: false }),
   flexibleSignIn: () => ({ state: "none" }), passwordFree: () => false };
 
 function spied(impls: SectionImpls) {
   const calls: Record<string, { summary: ReturnType<typeof vi.fn>; detail: ReturnType<typeof vi.fn> | null }> = {};
-  const out: Record<string, SectionImpl<unknown, unknown>> = {};
-  for (const [id, impl] of Object.entries(impls) as [string, SectionImpl<unknown, unknown>][]) {
+  const out: Record<string, SectionImpl<never, never>> = {};
+  for (const [id, impl] of Object.entries(impls)) {
     const summary = vi.fn(impl.loadSummary), detail = impl.loadDetail === undefined ? null : vi.fn(impl.loadDetail);
     calls[id] = { summary, detail };
     out[id] = { ...impl, loadSummary: summary, ...(detail === null ? {} : { loadDetail: detail }) };
   }
-  return { impls: out as unknown as SectionImpls, calls };
+  return { impls: out, calls };
 }
 const base = (person: SectionPerson, advanced = false) => ({ person, project: null, now: new Date("2026-11-14T10:00:00Z"), prefs: { theme: "system" as const, accent: "#000000", advanced } });
 

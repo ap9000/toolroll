@@ -235,7 +235,7 @@ test("the page never shows unknown cost or unreported plan usage as $0", () => {
   expect(csv).toContain("unknown");
   expect(csv).toContain("subscription");
   const page = renderToStaticMarkup(createElement(SpendPageView, {
-    view: { month: MONTH.name, previous: "2026-09", next: null, report, budgets: [], windows: null },
+    view: { month: MONTH.name, previous: "2026-09", next: null, report, budgets: [], windows: null, subagentNames: [], repo: null },
     projects: [],
     requestBudget: null,
     said: null,
@@ -256,7 +256,7 @@ test("sub-cent plan usage and estimates show as under a cent on the page, in the
   expect(money(report.totals.usageMicrousd)).toBe("<$0.01");
   expect(money(report.totals.estimatedMicrousd)).toBe("<$0.01");
   const page = renderToStaticMarkup(createElement(SpendPageView, {
-    view: { month: MONTH.name, previous: "2026-09", next: null, report, budgets: [], windows: null },
+    view: { month: MONTH.name, previous: "2026-09", next: null, report, budgets: [], windows: null, subagentNames: [], repo: null },
     projects: [],
     requestBudget: null,
     said: null,

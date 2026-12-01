@@ -49,7 +49,6 @@ if (typeof window !== "undefined") {
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { delimiter, isAbsolute, join } from "node:path";
-// @ts-expect-error plain ESM script without declarations
 import { approvedTools, passes } from "../scripts/isolated-env.mjs";
 
 // Runs before each test file's imports. A reporting command, subprocess, or failed fixture must never fall back to the

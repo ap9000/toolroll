@@ -6,7 +6,6 @@
  */
 import { relative, sep } from "node:path";
 import { BaseSequencer, type TestSpecification } from "vitest/node";
-// @ts-expect-error plain ESM script without declarations
 import { planShards, readTimings, weightOf } from "../scripts/ci-timings.mjs";
 
 const timings = readTimings();

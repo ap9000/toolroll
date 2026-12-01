@@ -36,6 +36,7 @@ const recorded = JSON.parse(readFileSync(join(root, "baseline.json"), "utf8")) a
  * recorded sha256; each adjudication is its named outcome. */
 export const evidenceBaseline: Record<string, EvidenceBaseline> = Object.fromEntries(evidenceSamples.map(({ run, proof, handoff, receipt }) => {
   const one = recorded[run as `run-${string}`];
+  if (one === undefined) throw new Error(`baseline.json has no ${run}`);
   return [run, {
     proof: one.proof === null ? null : { ok: true, proof: JSON.parse(proof!) } as ProofParseResult,
     handoff: JSON.parse(handoff!) as Record<string, unknown>,

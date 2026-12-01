@@ -55,11 +55,11 @@ describe("A2 — the live peek over real HTTP: guards, fence, and the names-only
     // The claiming runner carries a real credential and the repo binding the
     // runner gate proves (MCP spec v6).
     store.saveRunner(
-      { name: "night-shift-1", host: "here", capacity: 4, capacityMode: "tasks", repos: ["/repos/thing"], agents: [], registeredAt: T0.toISOString(), heartbeatAt: T0.toISOString(), retiredAt: null },
+      { name: "night-shift-1", host: "here", capacity: 4, repos: ["/repos/thing"], agents: [], registeredAt: T0.toISOString(), heartbeatAt: T0.toISOString(), retiredAt: null },
       hashToken("tok-night-shift-1"),
     );
     store.saveRunner(
-      { name: "other-machine", host: "there", capacity: 4, capacityMode: "tasks", repos: [], agents: [], registeredAt: T0.toISOString(), heartbeatAt: T0.toISOString(), retiredAt: null },
+      { name: "other-machine", host: "there", capacity: 4, repos: [], agents: [], registeredAt: T0.toISOString(), heartbeatAt: T0.toISOString(), retiredAt: null },
       "hash2",
     );
     store.createTask({ id: "peek-1", title: "watched work" }, T0);
@@ -211,7 +211,7 @@ describe("A2 — the live peek over real HTTP: guards, fence, and the names-only
     expect((await fetch(url(`/r/${runId}?fragment=transcript&from=-1`), { headers: { cookie } })).status).toBe(400);
 
     // Finalize the run: the drain returns the tail and says final.
-    store.finishRun(runId, { outcome: "built", reason: null, now: new Date() });
+    store.finishRun(runId, { outcome: "built", now: new Date() });
     const drained = await (await fetch(url(`/r/${runId}?fragment=transcript&from=0`), { headers: { cookie } })).json() as { final: boolean; text: string };
     expect(drained.text).toBe("hello operator\n");
     expect(drained.final).toBe(true);
@@ -544,7 +544,7 @@ describe("the portfolio and the scope bar (portfolio arc, slice 1a)", () => {
     // A task whose page carries the password approval ceremony.
     seedTaskIn("t-approve", "needs signing", "/repo/main");
     store.saveScope({
-      taskId: "t-approve", goal: "sign me", outOfScope: null, touches: [], acceptance: [],
+      taskId: "t-approve", goal: "sign me", outOfScope: null, touches: [], acceptance: [], budgetMicrousd: null,
       proposedAt: T0.toISOString(), digest: "c".repeat(32),
       approvedAt: null, approvedBy: null, approvedDigest: null,
     });
@@ -633,7 +633,7 @@ describe("the queue (portfolio arc, slice 1b): move-to-front resolved server-sid
     const ref = store.refFor("built-in", id).id;
     if (repo !== null) store.placeTask(ref, repo);
     store.saveScope({
-      taskId: id, goal: "go", outOfScope: null, touches: [], acceptance: [],
+      taskId: id, goal: "go", outOfScope: null, touches: [], acceptance: [], budgetMicrousd: null,
       proposedAt: at.toISOString(), digest: `d-${id}`, approvedAt: at.toISOString(), approvedBy: "alex", approvedDigest: `d-${id}`,
     });
     // A person's seal (approval policy: an approval with no recorded authority stands on nothing).
@@ -751,7 +751,7 @@ describe("the queue (portfolio arc, slice 1b): move-to-front resolved server-sid
 
     // The scheduler takes t-c between render and submit.
     const taken = acquire(store, store.refFor("built-in", "t-c").id, "builder-1", { token: "tok-builder-1", now: new Date(), ttlMs: 3_600_000 });
-    if (!taken.ok) throw new Error(`claim refused: ${taken.message}`);
+    if (!taken.ok) throw new Error(`claim refused: ${taken.reason}`);
     expect(store.queueRevision()).toBe(revision); // a claim is not a queue edit
 
     // The revision still matches, so only the fresh snapshot can catch it.
@@ -791,7 +791,7 @@ describe("the task detail (portfolio arc, slice 1c): the attempt panel, the rail
     // sealed build leg).
     if (agent !== null) store.pinTaskAgent(ref, agent.provider, agent.model);
     store.saveScope({
-      taskId: id, goal: `goal of ${id}`, outOfScope: null, touches: [], acceptance: [],
+      taskId: id, goal: `goal of ${id}`, outOfScope: null, touches: [], acceptance: [], budgetMicrousd: null,
       proposedAt: T0.toISOString(), digest: "", approvedAt: null, approvedBy: null, approvedDigest: null,
     });
     sign(id);
@@ -801,7 +801,7 @@ describe("the task detail (portfolio arc, slice 1c): the attempt panel, the rail
   /** A live attempt: a real claim under the runner's credential, and its run. */
   const live = (id: string, ref: number, provider = "claude", model?: string): number => {
     const taken = acquire(store, ref, "night-shift-1", { token: "tok-night-shift-1", now: new Date(), ttlMs: 3_600_000 });
-    if (!taken.ok) throw new Error(`claim refused: ${taken.message}`);
+    if (!taken.ok) throw new Error(`claim refused: ${taken.reason}`);
     const run = store.startRun({
       taskRef: ref, leaseId: taken.claim.leaseId, runner: "night-shift-1", provider, ...(model === undefined ? {} : { model }),
       branch: `standing-orders/${id}`, worktree: `/pool/${id}`, now: new Date(Date.now() - 7 * 60_000),
@@ -831,7 +831,7 @@ describe("the task detail (portfolio arc, slice 1c): the attempt panel, the rail
     if (group === undefined) throw new Error(`no ${groupTitle} details on the page`);
     return group.facts.map(fact => ({
       label: fact.label,
-      text: fact.parts.map(part => typeof part === "string" ? part : "label" in part ? part.label : part.at).join(""),
+      text: fact.parts.map(part => typeof part === "string" ? part : "label" in part ? part.label : "at" in part ? part.at : "").join(""),
     }));
   };
   const detailTextOf = (html: string, groupTitle: string, label: string): string => {
@@ -1701,7 +1701,7 @@ describe("the task detail (portfolio arc, slice 1c): the attempt panel, the rail
     const cookie = await login();
     const view = workspaceOf(await (await fetch(url("/t/t-base"), { headers: { cookie } })).text()).view as import("./browser-workspace.js").BrowserTaskView;
     // The project here is not a Git checkout, so there is no count to give: the base alone, never a guessed one.
-    expect(view.details.find(group => group.title === "Work")?.facts).toContainEqual({ label: "Base", parts: ["55caab73"] });
+    expect(view.details?.find(group => group.title === "Work")?.facts).toContainEqual({ label: "Base", parts: ["55caab73"] });
   });
 
   test("a failed task describes its latest finished attempt, whatever its outcome, across the whole revision family; machine output reads as an internal error with its detail behind the link", async () => {

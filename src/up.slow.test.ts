@@ -140,7 +140,7 @@ describe("toolroll up", () => {
     const short = shortTempDir("so-ui-");
     db = join(short, "orders.db");
     try {
-    let proof: Promise<unknown> | null = null;
+    let proof = null as Promise<unknown> | null;
     const code = await up([], p21, () => {
       const store = openStore(db);
       proof = proveLiveConsole(db, store, packageVersion()).finally(() => store.close());

@@ -438,6 +438,7 @@ describe("safe task stop and resume (v52)", () => {
       touches: ["src/a.ts"],
       acceptance: [{ id: "c1", statement: "It works.", how: null, evidence: ["manual-review" as const] }],
       plan: "## Approach\nDo the thing.",
+      amendment: null,
     };
     const sealed = finalize(store, "lease-plan", { kind: "plan", runId: planRun, taskId: "t-plan", plan, artifact: null, now: later(2_000) });
     expect(sealed).toMatchObject({ ok: false, reason: "stopped" });

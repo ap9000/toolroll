@@ -215,7 +215,7 @@ describe("watch — the loop, zero tokens idle", () => {
     const stop = vi.spyOn(supervisor, "stop").mockImplementation(hanging.stop);
     let passes = 0, followups = 0;
     const adopt = WorktreePool.prototype.adopt;
-    const adoption = vi.spyOn(WorktreePool.prototype, "adopt").mockImplementation(async function (...args) {
+    const adoption = vi.spyOn(WorktreePool.prototype, "adopt").mockImplementation(async function (this: WorktreePool, ...args) {
       passes++;
       return adopt.apply(this, args);
     });
@@ -249,7 +249,7 @@ describe("watch — the loop, zero tokens idle", () => {
     let recovered = false;
     let spawns = 0;
     const original = WorktreePool.prototype.adopt;
-    const adoption = vi.spyOn(WorktreePool.prototype, "adopt").mockImplementation(async function (...args) {
+    const adoption = vi.spyOn(WorktreePool.prototype, "adopt").mockImplementation(async function (this: WorktreePool, ...args) {
       passes++;
       if (!recover || passes === 1) throw new Error("simulated unavailable recovery store");
       const result = await original.apply(this, args);

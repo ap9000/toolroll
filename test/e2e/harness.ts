@@ -338,7 +338,7 @@ export function createE2EWorld() {
     const wsUrl = via === "direct"
       ? `${target.url}?role=pair&id=${encodeURIComponent(qr.pairSessionId)}`
       : hostedUrlOf(qr);
-    const token = via === "direct" ? null : qr.pairConnToken;
+    const token = via === "direct" ? null : qr.pairConnToken!;
     const wire = await PhoneSocket.open(wsUrl, token);
     cleanups.push(() => wire.close());
 

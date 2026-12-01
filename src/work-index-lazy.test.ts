@@ -29,7 +29,7 @@ function setup(models = true): string {
   for (const id of ["t-blocker", "t-lazy"]) {
     store.createTask({ id, title: id }, T0);
     store.placeTask(store.refFor("built-in", id).id, REPO);
-    store.saveScope({ taskId: id, goal: `finish ${id}`, outOfScope: null, touches: [], acceptance: [], proposedAt: T0.toISOString(), digest: `digest-${id}`, approvedAt: null, approvedBy: null, approvedDigest: null });
+    store.saveScope({ taskId: id, goal: `finish ${id}`, outOfScope: null, touches: [], acceptance: [], budgetMicrousd: null, proposedAt: T0.toISOString(), digest: `digest-${id}`, approvedAt: null, approvedBy: null, approvedDigest: null });
     if (!models) continue; // no models chosen: nothing can be approved (the no-agent case plans first)
     const signed = approve(store, id, "operator", T0, store.getScope(id)?.digest ?? "", added.token);
     if (!signed.ok) throw new Error(`approval refused: ${signed.reason}`);

@@ -200,7 +200,7 @@ describe("self-healing: up restarts a project loop that stopped", () => {
   const withUp = async (body: (observer: ReturnType<typeof openStore>, held: { runner: string; owner: string }, ended: () => boolean) => Promise<void>, expectCode: (code: number) => void) => {
     let done = false;
     const running = up().finally(() => { done = true; });
-    let observer: ReturnType<typeof openStore> | null = null;
+    let observer = null as ReturnType<typeof openStore> | null;
     try {
       await until(() => { try { observer ??= openStore(db); return live(observer) !== null; } catch { return false; } });
       await body(observer!, live(observer!)!, () => done);

@@ -147,7 +147,7 @@ describe("Teams shared chat", () => {
     credentials = await checkTeamsCredentials(APP, TENANT, SECRET, scriptedFetch());
     saveTeamsCredentials(dir, credentials);
     options = { store, identity: credentials, api, owner: "test", current: () => true, readProjects: async () => projects, evidenceRoot: join(dir, "evidence"), origin: () => "https://console.example", clock: () => now,
-      subscriptionRunner: vi.fn(async () => { const answer = answers.shift(); if (!answer) throw Error("No scripted answer"); return { ok: true, answer: { text: answer.text, calls: answer.calls ?? [], tokensIn: 10, tokensOut: 5, reportedCostMicrousd: null } }; }) };
+      subscriptionRunner: vi.fn(async () => { const answer = answers.shift(); if (!answer) throw Error("No scripted answer"); return { ok: true as const, answer: { text: answer.text, calls: answer.calls ?? [], tokensIn: 10, tokensOut: 5, reportedCostMicrousd: null } }; }) };
     state.lease(credentials.installation, "test", now);
   });
   afterEach(() => { store.close(); rmSync(dir, { recursive: true, force: true }); vi.restoreAllMocks(); });

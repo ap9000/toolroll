@@ -1,11 +1,8 @@
 import { spawn } from "node:child_process";
 import { PassThrough, Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
-// @ts-expect-error fixture ESM without declarations
 import { runInteractiveClaude } from "./fixtures/interactive-claude.mjs";
-// @ts-expect-error isolation ESM without declarations
 import { isolatedEnvironment } from "../scripts/isolated-env.mjs";
-// @ts-expect-error journey ESM without declarations
 import { checkedEnv, ownRoot } from "../scripts/e2e-kit.mjs";
 
 export interface FixtureSignal { seq: number; event: string; [key: string]: unknown }

@@ -131,7 +131,7 @@ for (const [name, input] of Object.entries(CASES)) {
       expect(vis).toContain("Unmet: c1. It returned a plus b.");
       expect(vis).toContain("src/math.js:3");
     }
-    if (input.planContract !== null && "amendment" in input.planContract) {
+    if (input.planContract != null && "amendment" in input.planContract) {
       expect(vis).toContain("The test file did not exist yet");
     }
   });

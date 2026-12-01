@@ -217,7 +217,8 @@ test("the approval sheet shows the line as escaped context, outside what the app
   const { task } = filedFromSentry("Fix: {{card.title}}");
   const scope = store.getScope(task)!;
   const origin = { flow: null, source: { label: "<script>alert(1)</script>", proved: "signed by Sentry", url: null, host: "acme.sentry.io" } };
-  const sheetParts = approvalSheetPartsData({ scope, planDocument: null, planContract: null,
+  const form = { surface: "task", action: `/t/${task}/approve`, csrf: "csrf", nonce: "nonce", returnTo: null, route: null, editHref: "", notNowHref: "", sticky: false } as const;
+  const sheetParts = approvalSheetPartsData({ ...form, scope, planDocument: null, planContract: null,
     revision: null, revisionSourceHref: "", repairChain: null, coordinator: null, origin, deliverable: "branch", earlier: { active: 0, running: 0 }, edit: null, digest: scope.digest });
   const sheet = renderToStaticMarkup(createElement(PlanSheet, { sheet: sheetParts.sheetData }));
   expect(sheet).toContain("data-plan-origin");
@@ -225,7 +226,7 @@ test("the approval sheet shows the line as escaped context, outside what the app
   expect(sheet).not.toContain("<script>alert(1)");
   // What is signed is the scope's digest, as before; origin is only on the sheet, outside the form's digest.
   expect(sheetParts.sheetData.digest).toBe(scope.digest);
-  const withoutParts = approvalSheetPartsData({ scope, planDocument: null, planContract: null,
+  const withoutParts = approvalSheetPartsData({ ...form, scope, planDocument: null, planContract: null,
     revision: null, revisionSourceHref: "", repairChain: null, coordinator: null, origin: null, deliverable: "branch", earlier: { active: 0, running: 0 }, edit: null, digest: scope.digest });
   expect(withoutParts.sheetData.digest).toBe(sheetParts.sheetData.digest);
   expect(withoutParts.sheetData.mayDo).toEqual(sheetParts.sheetData.mayDo);

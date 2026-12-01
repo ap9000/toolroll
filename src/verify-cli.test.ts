@@ -5,11 +5,8 @@ import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterAll, expect, test } from 'vitest';
 import { excludedFolders, resolveLaunch, statusProbe } from './status-probe.js';
-// @ts-expect-error shared scripted provider contracts
 import { pickRule } from '../scripts/fixtures/scripted-provider.mjs';
-// @ts-expect-error plain ESM verification command
 import { confirmBuild, featureMap, finishReport, keymapSpecs, parseArgs, reportMarkdown, retryAttempt, taskApproval, validateMap, expectedFailureReason, reportSummary, revisionApproval, runFeatures, selectedNeeds, usage } from '../scripts/verify.mjs';
-// @ts-expect-error plain ESM world builder
 import { assertAgentStandIns, checkedEnv, checkOutbound, createWorld, readConsole, prepareWorld, redactPasswords } from '../scripts/verify-world.mjs';
 
 const root = mkdtempSync(join(tmpdir(), 'verify-contract-'));

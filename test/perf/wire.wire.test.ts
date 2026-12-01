@@ -27,7 +27,6 @@ import { seeded, seedWireWorld, WIRE_NOW, type WireWorld } from "../wire-world.j
 import type { BrowserWorkspace } from "../../src/browser-workspace.js";
 import type { DecisionServer } from "../../src/serve.js";
 import type { Store } from "../../src/store.js";
-// @ts-expect-error plain ESM script without declarations
 import { formatReport, violationsOf } from "../../scripts/wire-report.mjs";
 
 // Projection calls: the reads behind every list and the chrome, counted where another module calls them.
@@ -171,7 +170,7 @@ beforeAll(async () => {
   const refuse = async (): Promise<never> => { throw Error("the wire budgets never call a model or the network"); };
   // The server's own periodic work (its request budget's flush) runs in the background tally, never a measured one.
   server = withTally(background, () => createDecisionServer({
-    store, evidenceRoot: world.evidenceRoot, repos: world.repos, clock: () => new Date(WIRE_NOW), connectionHome: root, toolHome: root, fenceAvailable: false,
+    store, evidenceRoot: world.evidenceRoot, repos: world.repos, clock: () => new Date(WIRE_NOW), connectionHome: root, toolHome: root, fenceAvailable: () => false,
     connectionProbe: async () => ({ code: 1, stdout: JSON.stringify({ loggedIn: false }), stderr: "", timedOut: false, notFound: false }),
     modelCatalogFetcher: refuse as typeof fetch, chatFetcher: refuse as typeof fetch, subscriptionChatRunner: refuse,
     modelRunner: async () => ({ code: 1, stdout: "", stderr: "" }),

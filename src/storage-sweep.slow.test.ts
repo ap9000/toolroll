@@ -398,10 +398,10 @@ test("Settings → Storage renders its sweep state hook, the swept paths, and ho
   const never = view({ last: null, off: false, schedule: schedule("no-service") });
   expect(never).toContain("Automatic sweep: waiting: no Toolroll service running.");
   const at = "2026-10-04T03:12:00.000Z";
-  const normal = view({ last: { at, source: "automatic", actor: "worker", parts: [part("test temp", 104_990, { items: ["/tmp/so-route-cli-1"] }), part("orphans", 1, { items: ["node (4123), 4 days, in /state/worktrees/site/build-1"] }), part("checkouts", 2, { bytes: 600 * 1024 ** 2 })] } });
+  const normal = view({ last: { at, source: "automatic", actor: "worker", parts: [part("test temp", 104_990, { items: ["/tmp/so-route-cli-1"] }), part("orphans", 1, { items: ["node (4123), 4 days, in /state/worktrees/site/build-1"] }), part("checkouts", 2, { bytes: 600 * 1024 ** 2 })] }, off: false });
   expect(normal).toContain("node (4123), 4 days, in /state/worktrees/site/build-1");
   expect(normal).not.toContain('class="k-notice"');
-  const failed = view({ last: { at, source: "automatic", actor: "worker", parts: [part("test temp", 3, { failed: 2 }), part("orphans", 0, { problem: "working folders couldn't be read: lsof could not list working folders" })] } });
+  const failed = view({ last: { at, source: "automatic", actor: "worker", parts: [part("test temp", 3, { failed: 2 }), part("orphans", 0, { problem: "working folders couldn't be read: lsof could not list working folders" })] }, off: false });
   expect(failed).toContain('<p class="k-notice" role="alert">');
   expect(failed).toMatch(/Removed 3 test temp folders\. 2 couldn(?:'|&#x27;|&#39;)t be removed\. Couldn(?:'|&#x27;|&#39;)t check processes\./);
   expect(failed).toMatch(/Leftover processes: working folders couldn(?:'|&#x27;|&#39;)t be read/);

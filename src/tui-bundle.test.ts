@@ -9,7 +9,6 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, test, vi } from "vitest";
-// @ts-expect-error plain ESM script without declarations
 import { adopt, binaryProblems, headerOf, packProblems, PLATFORMS, reportMismatches, selfCheckProblems, verify } from "../scripts/tui-build.mjs";
 
 type Problems = (name: string, input: { mode: number; isFile: boolean; bytes: Buffer; file?: string | null; lipo?: string | null; codesign?: string | null }) => string[];

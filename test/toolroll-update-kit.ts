@@ -39,7 +39,7 @@ export const SIGNING = generateKeyPairSync("ec", { namedCurve: "P-256" });
 export const OTHER_KEY = generateKeyPairSync("ec", { namedCurve: "P-256" });
 /** The service's process, and the one a scripted launchctl starts in its place. */
 export const SERVICE_PID = fakePid(1), RESTARTED_SERVICE_PID = fakePid(2);
-export type Identity = { repository?: string; workflow?: string; issuer?: string };
+export type Identity = { repository?: string | undefined; workflow?: string | undefined; issuer?: string | undefined };
 /** A Fulcio-shaped signing certificate: the identity is in its extensions and subjectAltName. */
 export function signingCertificate(identity: Identity = {}, key: { publicKey: KeyObject; privateKey: KeyObject } = SIGNING): Buffer {
   const repository = identity.repository ?? PROVENANCE_REPOSITORY, workflow = `${repository}/${identity.workflow ?? PROVENANCE_WORKFLOW}@refs/tags/v0.7.0`, issuer = identity.issuer ?? PROVENANCE_ISSUER;
@@ -107,7 +107,7 @@ export function fixture(options: { coding?: boolean } = {}) {
   const unit = join(root, "com.toolroll.browser.plist");
   const unitText = `<plist><string>${oldDist}/controller-service.js</string><string>${oldDist}/cli.js</string></plist>`;
   writeFileSync(unit, unitText);
-  const calls: string[] = [], phases: RuntimePhase[] = [], sigstoreChecked: { issuer: string; identity: string }[] = [];
+  const calls: string[] = [], phases: (RuntimePhase | "kept-aside")[] = [], sigstoreChecked: { issuer: string; identity: string }[] = [];
   let clock = Date.parse("2026-09-29T20:00:00Z");
   // The service: running until stopped, with one process that exits when it stops.
   let serviceRunning = true;

@@ -15,7 +15,7 @@ import { addApprover, approve, hashPassword, propose } from "./scope.js";
 import { storeEvidence } from "./evidence.js";
 import { createDecisionServer, earlierVersionsWords } from "./serve.js";
 import { assignmentOf } from "./assignment.js";
-import { Window } from "happy-dom";
+import { Window, type Element as HappyElement, type HTMLAnchorElement as HappyAnchor } from "happy-dom";
 import { presented, workListOf, workspaceOf, sealScopeFixture } from "../test/serve-kit.js";
 import { handoffBytes } from "../test/handoff-fixture.js";
 import type { BrowserWorkspace } from "./browser-workspace.js";
@@ -150,7 +150,7 @@ describe("workspace package 1: one navigation shell, Work views, and one truthfu
     const earlier = new Date(now.getTime() - 3_600_000);
     register(store, { name: "worker", host: "test", repos: [alpha], capacity: 1, now: earlier });
     const run = store.startRun({ taskRef: ref, leaseId: "question-lease", runner: "worker", branch: "task/question", worktree: "/pool/question", now: earlier, ...presented(store, ref, "builder") });
-    const decision = store.saveDecision({ run, urgency: "blocking", recap: "Set a limit for failed webhook deliveries.", question: "Should failed webhooks retry three times?", options: [{ id: "three", label: "Three retries", consequence: "Keeps the existing idempotency key.", reversible: true }], recommendation: "three", deadline: null }, earlier);
+    const decision = store.saveDecision({ run, urgency: "blocking", recap: "Set a limit for failed webhook deliveries.", question: "Should failed webhooks retry three times?", options: [{ id: "three", label: "Three retries", consequence: "Keeps the existing idempotency key.", reversible: true }], recommendation: "three" }, earlier);
     store.finishRun(run, { outcome: "parked", now: earlier });
     const cookie = await login();
     const asked = workListOf(workspaceOf(await page(cookie, "/"))).rows.find(row => row.id === "t-question");
@@ -245,7 +245,7 @@ describe("workspace package 1: one navigation shell, Work views, and one truthfu
     try {
       window.document.body.innerHTML = picker;
       // The list's one action per row (kit rows): beta's Open form, which carries the destination.
-      const form = [...window.document.querySelectorAll<HTMLFormElement>('form[action="/projects/open"]')].find(one => one.querySelector('input[name="path"]')?.getAttribute("value") === beta && one.textContent === "Open")!;
+      const form = [...window.document.querySelectorAll('form[action="/projects/open"]')].find(one => one.querySelector('input[name="path"]')?.getAttribute("value") === beta && one.textContent === "Open")!;
       expect(form.querySelector('input[name="return"]')?.getAttribute("value")).toBe(destination);
       const csrf = csrfOf(picker);
       const invalid = await fetch(url("/projects/open"), { method: "POST", headers: { cookie }, body: new URLSearchParams({ csrf, path: "/no/such/project", return: destination }) });
@@ -256,7 +256,7 @@ describe("workspace package 1: one navigation shell, Work views, and one truthfu
       for (const bad of ["https://evil.example/", "//evil.example/", "/\\evil.example/", "/%2f%2fevil.example/"]) {
         const unsafe = await page(cookie, `/projects?return=${encodeURIComponent(bad)}`);
         window.document.body.innerHTML = unsafe;
-        const open = [...window.document.querySelectorAll<HTMLFormElement>('form[action="/projects/open"]')].find(one => one.textContent === "Open");
+        const open = [...window.document.querySelectorAll('form[action="/projects/open"]')].find(one => one.textContent === "Open");
         expect(open?.querySelector('input[name="return"]')?.getAttribute("value")).toBe("/");
       }
     } finally { await window.happyDOM.close(); }
@@ -408,7 +408,7 @@ describe("workspace package 1: one navigation shell, Work views, and one truthfu
         window.document.body.innerHTML = html;
         const region = rowId === undefined ? window.document.querySelector('#task-chat-live') ?? window.document.querySelector('main')! : window.document.querySelector(`[data-task="${rowId}"].work-row`)!;
         const status = region.querySelector('[data-task-status], .completion-receipt .status-line, .work-row-status .status-line')!;
-        const hidden = (el: Element): boolean => {
+        const hidden = (el: HappyElement): boolean => {
           let node = el;
           while (node.parentElement !== null) {
             if (node.parentElement.tagName === "DETAILS" && !node.parentElement.hasAttribute('open') && node.tagName !== "SUMMARY") return true;
@@ -547,10 +547,11 @@ describe("workspace package 1: one navigation shell, Work views, and one truthfu
       expect(start).toBeGreaterThan(0);
       expect(end).toBeGreaterThan(start);
       const cycles: (() => void)[] = [];
-      window.setTimeout = ((callback: () => void) => { cycles.push(callback); return 1; }) as typeof window.setTimeout;
+      // Deliberate fakes: a parked timer whose handle the script only keeps, and a fetch the test answers itself.
+      window.setTimeout = ((callback: () => void) => { cycles.push(callback); return 1; }) as unknown as typeof window.setTimeout;
       let requests = 0;
       let deliver!: (response: Response) => void;
-      window.fetch = (() => { requests++; return new Promise<Response>(resolve => { deliver = resolve; }); }) as typeof window.fetch;
+      window.fetch = (() => { requests++; return new Promise<Response>(resolve => { deliver = resolve; }); }) as unknown as typeof window.fetch;
       const region = window.document.querySelector('#task-chat-live')!;
       const composer = window.document.createElement('textarea');
       window.document.body.append(composer);
@@ -558,7 +559,7 @@ describe("workspace package 1: one navigation shell, Work views, and one truthfu
       window.eval(source.slice(start, end));
       cycles.shift()!();
       expect(requests).toBe(1);
-      const control = region.querySelector<HTMLAnchorElement>('[data-primary-action]')!;
+      const control = region.querySelector<HappyAnchor>('[data-primary-action]')!;
       control.focus();
       deliver(new Response(fragment));
       await new Promise<void>(resolve => setImmediate(resolve));

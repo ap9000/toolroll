@@ -595,7 +595,7 @@ test("u1: a record nothing can prove: within 2 minutes it stops waiting, new wor
     for (const words of [outcome.message, j.detail, ...seen, ...j.steps.map(s => s.phase)]) expect(words).not.toMatch(/witness|unproven/i);
     // Status and the console say the same thing while it is still in the way.
     expect(updateWaitingOf(f.stateDir, stillInTheWay(f))).toMatchObject({ stopped: true, run, action: `toolroll run settle ${run}` });
-    const html = renderToStaticMarkup(createElement(FormToken.Provider, { value: "x" }, createElement(UpdatesPageView, { view: { current: "0.6.0", latest: { version: "0.7.0" }, method: "npm", journal: { phase: j.phase, targetVersion: j.to.version, startedAt: j.at ?? "", steps: j.steps.map(s => ({ name: s.phase, state: "done" as const, detail: s.at })), error: j.detail }, running: false, whatsNew: null, rollbackTo: null, drift: null, active: false, canRollback: false }, said: null, problem: null })));
+    const html = renderToStaticMarkup(createElement(FormToken.Provider, { value: "x" }, createElement(UpdatesPageView, { view: { current: "0.6.0", latest: { version: "0.7.0" }, method: "npm", journal: { phase: j.phase, targetVersion: j.to.version, startedAt: j.at ?? "", steps: j.steps.map(s => ({ name: s.phase, state: "done" as const, detail: s.at })), error: j.detail }, running: false, whatsNew: null, rollbackTo: null, drift: null, active: false, updateCommand: "toolroll update --yes", check: { on: false, byEnv: false, canManage: false }, workers: [] }, said: null, problem: null })));
     expect(html).toContain(`Run #${run} finished`);
     expect(html).toContain(`toolroll run settle ${run}`);
     expect(html).not.toMatch(/witness|unproven/i);

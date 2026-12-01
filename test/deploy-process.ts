@@ -4,8 +4,8 @@ import { spawn } from "node:child_process";
 export function deploymentChild(code: string) {
   const child = spawn(process.execPath, ["--input-type=module", "-e", code], { stdio: ["ignore", "pipe", "pipe", "ipc"] });
   let output = "", ended = false;
-  child.stdout.on("data", data => { output += data; });
-  child.stderr.on("data", data => { output += data; });
+  child.stdout!.on("data", data => { output += data; });
+  child.stderr!.on("data", data => { output += data; });
   const messages: unknown[] = [];
   const readers: { resolve(value: unknown): void; reject(error: Error): void }[] = [];
   child.on("message", message => {

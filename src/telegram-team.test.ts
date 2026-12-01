@@ -331,7 +331,8 @@ describe("Telegram team chats", () => {
     const proposal = replyWithCard();
     await pass(script);
     const card = sentCard(script), before = store.getLeadProposal(proposal);
-    store.setChatConfig({ ...store.getChatConfig()!, dailyTurns: 51 }, 'alex', T0);
+    const config = store.getChatConfig()!;
+    store.setChatConfig({ ...config, priceInMicrousd: config.priceInMicrousd!, priceOutMicrousd: config.priceOutMicrousd!, dailyTurns: 51 }, 'alex', T0);
     script.updates.push([groupTap(2, SAM.user, card.token, card.messageId)]);
     const refused = await pass(script);
     expect(refused).toMatchObject({ ok: true });
