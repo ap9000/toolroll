@@ -119,6 +119,7 @@
   },
   "files": [
     "dist",
+    "!dist/agent-thread/_test-kit.js",
     "evals",
     "CHANGELOG.md",
     "scripts/provider-canary.mjs",

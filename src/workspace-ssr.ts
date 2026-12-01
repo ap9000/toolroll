@@ -14,6 +14,7 @@ import { existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import type { createElement, Fragment as ReactFragment, ReactElement } from 'react';
 import type { BrowserFocusTask, BrowserStepUp, BrowserWorkspace } from './browser-workspace.js';
 import { html, reactMarkup, type Html } from './html.js';
 
@@ -25,6 +26,8 @@ type Renderer = {
   renderWorkspace(workspace: BrowserWorkspace, env: RenderEnv): string;
   renderViewMarkup?: (view: NonNullable<BrowserWorkspace['view']>, csrf: string, env: RenderEnv, options?: { passwordless?: boolean; stepUp?: BrowserStepUp; localStepUp?: string }) => string;
   renderFocusTaskMarkup?: (focus: BrowserFocusTask, csrf: string, env: RenderEnv, options?: { passwordless?: boolean; stepUp?: BrowserStepUp; localStepUp?: string }) => string;
+  createElement?: (...args: unknown[]) => ReactElement;
+  renderToStaticMarkup?: (element: ReactElement) => string;
 };
 
 /** undefined: not looked for yet; null: missing or failed to load (pages go without a server render, as before). */
@@ -148,3 +151,17 @@ export function drawFocusTask(
     return html``;
   }
 }
+
+/** The bundle's React, for the server's own static pages (server/one-time-secret.ts): the package has no React of its
+ * own (react is a devDependency). Those pages have no other render, so a missing bundle is a broken installation. */
+function bundledReact(): Required<Pick<Renderer, 'createElement' | 'renderToStaticMarkup'>> {
+  const draw = loadRenderer();
+  if (draw === null || typeof draw.createElement !== 'function' || typeof draw.renderToStaticMarkup !== 'function') throw new Error('The server render (dist/ssr-workspace.js) is missing: run npm run build.');
+  return draw as Required<Renderer>;
+}
+/** React's createElement, from the bundle. */
+export const h = ((...args: unknown[]) => bundledReact().createElement(...args)) as unknown as typeof createElement;
+/** React's Fragment: react exports it as this registered symbol, the same in every copy of React. */
+export const Fragment = Symbol.for('react.fragment') as unknown as typeof ReactFragment;
+/** React's renderToStaticMarkup, from the bundle. */
+export const renderToStaticMarkup = (element: ReactElement): string => bundledReact().renderToStaticMarkup(element);

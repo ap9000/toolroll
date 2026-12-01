@@ -1,5 +1,4 @@
-import { createElement, Fragment, type ReactElement, type ReactNode } from "react";
-import { renderToStaticMarkup } from "react-dom/server";
+import type { ReactElement, ReactNode } from "react";
 import type {
   SettingsBrowserView,
   SettingsFieldSpec,
@@ -11,8 +10,8 @@ import { PROOF_INVENTORY, type ProofRow } from "../settings-proofs.js";
 import { focusDocument } from "./bare-document.js";
 import { screen, type Chrome, type Screen } from "./screen.js";
 import { requestContext } from "./request-context.js";
-
-const h = createElement;
+// React comes from the server render's bundle: the installed package has no React of its own.
+import { Fragment, h, renderToStaticMarkup } from "../workspace-ssr.js";
 
 function proofRowOf(proof: string): ProofRow | undefined {
   return PROOF_INVENTORY.find((row) => row.id === proof);
