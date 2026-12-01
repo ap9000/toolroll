@@ -563,7 +563,7 @@ function SortSettings({ sort, others, ready, set }: { sort: SortSettingsValue; o
         {[...new Set([...SURE_LEVELS, sort.sureAt])].sort((a, b) => b - a).map(level => <option key={level} value={String(level)}>{Math.round(level * 100)}% sure or more</option>)}
       </select>
     </Field>
-    <details className="rounded-md border px-3 py-2" open={sort.notes.length > 0}>
+    <details className="rounded-md border px-3 py-2" open={sort.notes.length > 0 || undefined}>
       <summary className="cursor-pointer text-body font-medium">Also note on the card{sort.notes.length > 0 ? ` (${sort.notes.length})` : ""}</summary>
       <div className="mt-2 grid gap-2">
         {sort.notes.map((one, index) => <div key={index} className="grid gap-1.5 rounded-md border p-2" data-sort-note={index}>
@@ -1008,7 +1008,7 @@ function AddTrigger({ view, csrf, open, onResult }: { view: BrowserFlowView; csr
     onResult(result, kind);
     if (result.ok) setFields({});
   };
-  return <details className="rounded-lg border px-3 py-2" open={open}>
+  return <details className="rounded-lg border px-3 py-2" open={open || undefined}>
     <summary className="cursor-pointer text-body font-semibold">Add a trigger</summary>
     <form className="flex flex-col gap-3 pt-3" onSubmit={event => void submit(event)} data-add-trigger>
       <Field label="What starts cards">
@@ -1177,7 +1177,7 @@ function WebhookSigning({ trigger, view, csrf, apply, onReveal }: { trigger: Bro
   const changing = sender !== current;
   const words = SECRET_LABELS[current];
   const ready = stepUpReady(view, password);
-  return <details className="mt-2 rounded-md border px-2 py-1.5" open={!hook.ready || hook.warning !== null} data-trigger-signing={current}>
+  return <details className="mt-2 rounded-md border px-2 py-1.5" open={!hook.ready || hook.warning !== null || undefined} data-trigger-signing={current}>
     <summary className="cursor-pointer text-body font-medium">Signing{hook.ready && current !== "none" ? "" : " · needs you"}</summary>
     <div className="mt-2 flex flex-col gap-2">
       {hook.warning !== null && <p className={cn("text-caption font-normal", current === "none" || !hook.ready ? "text-foreground" : "text-muted-foreground")} data-trigger-signing-warning>{hook.warning}</p>}
