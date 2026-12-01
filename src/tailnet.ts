@@ -8,6 +8,11 @@
  * reads the same facts without starting anything: the 100.64/10 address on a utun interface, and its MagicDNS name by
  * a reverse lookup at Tailscale's own resolver (100.100.100.100). Tailscale's local API and its token are never read.
  *
+ * Those names become hosts the console answers to, so whatever answers at 100.100.100.100 (another VPN on a 100.64/10
+ * utun, say) must not name one: a name is taken only when it is a MagicDNS name (machine.tailnet.ts.net, the only
+ * suffix Tailscale documents since beta.tailscale.net ended in 2024) and its forward lookup there gives back exactly
+ * this address. Otherwise the address stands and there are no names.
+ *
  * `TOOLROLL_TAILNET=off` reads nothing: the tests set it, so no test reaches the developer's own Tailscale.
  */
 import { accessSync, closeSync, constants, existsSync, openSync, readSync, realpathSync, statSync } from "node:fs";
@@ -28,11 +33,13 @@ export interface TailnetHost {
   interfaces(): NodeJS.Dict<NetworkInterfaceInfo[]>;
   /** Whether the Mac app is installed (its bundle exists). */
   appInstalled(): boolean;
-  /** The names Tailscale's resolver gives this address. */
+  /** The names Tailscale's resolver gives this address, and the IPv4 addresses it gives a name. */
   reverse(ip: string): Promise<string[]>;
+  forward(name: string): Promise<string[]>;
 }
 
 const NAME = /^[a-z0-9]([a-z0-9-]{0,62})(\.[a-z0-9]([a-z0-9-]{0,62}))*$/;
+const MAGIC_DNS = /^[a-z0-9-]+\.[a-z0-9-]+\.ts\.net$/;
 const NONE = { found: false, ipv4: null, names: [] as string[] };
 
 /** The app bundle's binary, or a script that starts it (the app's "Install CLI" writes one): either runs the app. */
@@ -67,12 +74,13 @@ export function pathCli(platform: NodeJS.Platform, path = process.env.PATH ?? ""
   return null;
 }
 
-async function reverseAtTailscale(ip: string): Promise<string[]> {
+/** One question to Tailscale's own resolver, given up after 2 s. */
+async function atTailscale(ask: (resolver: Resolver) => Promise<string[]>): Promise<string[]> {
   const resolver = new Resolver({ timeout: 1_500, tries: 1 });
   resolver.setServers(["100.100.100.100"]);
   let timer: NodeJS.Timeout | undefined;
   const deadline = new Promise<never>((_, reject) => { timer = setTimeout(() => { resolver.cancel(); reject(new Error("timed out")); }, 2_000); });
-  try { return await Promise.race([resolver.reverse(ip), deadline]); } finally { clearTimeout(timer); }
+  try { return await Promise.race([ask(resolver), deadline]); } finally { clearTimeout(timer); }
 }
 
 const SYSTEM: TailnetHost = {
@@ -81,7 +89,8 @@ const SYSTEM: TailnetHost = {
   run,
   interfaces: networkInterfaces,
   appInstalled: () => existsSync("/Applications/Tailscale.app"),
-  reverse: reverseAtTailscale,
+  reverse: ip => atTailscale(resolver => resolver.reverse(ip)),
+  forward: name => atTailscale(resolver => resolver.resolve4(name)),
 };
 
 /** A MagicDNS name, then its short form (machine.tailnet.ts.net, machine); empty when it isn't a valid name. */
@@ -137,8 +146,14 @@ async function readTailnet(given: TailnetHost | null, wantNames: boolean): Promi
     }
     found ||= ipv4 !== null || host.appInstalled();
     if (ipv4 === null || !wantNames) return { found, ipv4, names: [] };
-    const names = await host.reverse(ipv4).catch(() => [] as string[]);
-    return { found, ipv4, names: names.map(namesOf).find(one => one.length > 0) ?? [] };
+    for (const name of (await host.reverse(ipv4).catch(() => [] as string[])).slice(0, 4)) {
+      const candidate = namesOf(name);
+      if (candidate.length === 0 || !MAGIC_DNS.test(candidate[0]!)) continue;
+      // The short form comes only from a full name whose forward lookup confirmed it.
+      const back = await host.forward(candidate[0]!).catch(() => [] as string[]);
+      if (back.length === 1 && back[0] === ipv4) return { found, ipv4, names: candidate };
+    }
+    return { found, ipv4, names: [] };
   } catch {
     return { ...NONE, found };
   }
