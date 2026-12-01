@@ -384,7 +384,7 @@ test("the phone's Needs-you sheet lists every waiting task and ask; its sort, in
   const host = document.createElement("div"); document.body.append(host); root = createRoot(host);
   await act(async () => root!.render(createElement(NeedsDock, { workspace })));
   await act(async () => { host.querySelector<HTMLButtonElement>(".k-dock-needs")!.click(); });
-  await act(async () => { await new Promise(done => setTimeout(done, 0)); });
+  await act(async () => { await vi.waitFor(() => expect(document.querySelector(".so-needs-sheet .so-ti-t")).not.toBeNull()); });
   const sheet = document.querySelector(".so-needs-sheet")!;
   const titles = () => [...sheet.querySelectorAll(".so-ti-t")].map(one => one.textContent!.replace("Task ", "").replace("flow:", ""));
   // The waiting tasks (on the list's own rows) are listed too, not only the other asks; nothing is cut off.
