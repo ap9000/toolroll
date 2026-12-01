@@ -91,6 +91,8 @@ export interface RouteDeclaration {
   readonly roleRefusal?: RouteRefusal;
   /** The largest form body a POST here reads (else the console's default). */
   readonly bodyCap?: number;
+  /** Accepts `application/json` in addition to `application/x-www-form-urlencoded` (still enforces CSRF/key/standing). */
+  readonly jsonBody?: true;
   /** Cockpit B2: whether a password remembered on this session may stand in here (`allowlist`), or never. Only the
    * allowlisted acts run their check inside `withFreshness` (scope.ts); every other step-up is `never`. */
   readonly freshness: "never" | "allowlist";
@@ -136,6 +138,7 @@ function row(stage: Stage, domain: Domain, id: string, method: RouteMethod, patt
     roleBrowser: options.roleBrowser ?? false,
     ...(options.roleRefusal === undefined ? {} : { roleRefusal: options.roleRefusal }),
     ...(options.bodyCap === undefined ? {} : { bodyCap: options.bodyCap }),
+    ...(options.jsonBody === true ? { jsonBody: true as const } : {}),
     freshness: options.freshness ?? "never",
     ...(options.retired === true ? { retired: true as const } : {}),
     ...localMarkOf(stage, method, id),
@@ -152,6 +155,8 @@ const LOCAL_POSTS: Readonly<Record<string, LocalOwnerAct>> = Object.freeze({
   "tasks.fast": "build-now",
   "chat.file": "file-task",
   "chat.send": "lead-send",
+  "chat.attachments": "lead-send",
+  "engine.chat.send": "lead-send",
   "chat.queued-remove": "lead-send",
   "chat.mate-mint": "lead-send",
   "chat.mate-follow": "lead-send",
@@ -539,12 +544,14 @@ get("tasks", "queue", "/queue", RETIRED);
 get("pages", "peek", "/peek", free);
 get("pages", "agents", "/agents", { limited: "unscoped", ...free });
 // The Agents view's Live grid (docs/plans/agents-view.md §3): read-only, every request filtered to what the viewer may see.
-// Browser sessions only, like the transcript and the peek: no token (a lead's, a runner's, a remote one) reads live output.
-get("pages", "agents.live", "/agents/live", { limited: "unscoped", callers: ["cookie"], ...free });
+// Browser sessions and admitted `terminal-remote` bearer tokens (the handler proves project scope and standing before & after).
+get("pages", "agents.live", "/agents/live", { limited: "unscoped", callers: ["cookie", "bearer"], ...free });
 get("pages", "agents.live.read", `^\\/agents\\/live\\/${ID}$`, { limited: "unscoped", callers: ["cookie"], ...free, sample: "/agents/live/1" });
 // The engine API's LiveSession (solo-workbench plan A0): one session's window, admitted as the Live grid's reads (and terminal-remote API tokens).
 // A run now; a Flexible thread on the same road, refused while interactive agent threads are off.
 get("pages", "agents.live.run", `^\\/agents\\/live\\/run\\/${ID}$`, { limited: "unscoped", callers: ["cookie", "bearer"], ...free, sample: "/agents/live/run/1" });
+// Live worktree diff while active, or sealed post-run diff once finished: same admission as `/agents/live/run/<id>`.
+get("pages", "agents.live.run.diff", `^\\/agents\\/live\\/run\\/${ID}\\/diff$`, { limited: "unscoped", callers: ["cookie", "bearer"], ...free, sample: "/agents/live/run/1/diff" });
 get("pages", "agents.live.thread", "^\\/agents\\/live\\/thread\\/[0-9a-f]{32}$", { limited: "unscoped", callers: ["cookie"], ...free, sample: `/agents/live/thread/${"a".repeat(32)}` });
 // What a thread changed since it started (its committed work, read in a quarantine), its owner's only: a read.
 get("pages", "agents.live.thread.diff", "^\\/agents\\/live\\/thread\\/[0-9a-f]{32}\\/diff$", { limited: "unscoped", callers: ["cookie"], ...free, sample: `/agents/live/thread/${"a".repeat(32)}/diff` });
@@ -965,6 +972,8 @@ post("chat", "chat.queued-remove", "^\\/chat\\/queued\\/[1-9][0-9]{0,14}\\/remov
 for (const one of ["confirm", "dismiss"]) post("chat", `chat.proposal.${one}`, `^\\/chat\\/proposal\\/${ID}\\/${one}$`, { project: "proposal", limited: "proposal", sample: `/chat/proposal/1/${one}`, ...(one === "confirm" ? { freshness: "allowlist" as const } : {}) });
 for (const one of ["confirm", "dismiss"]) post("chat", `coordinator.proposal.${one}`, `^\\/proposals\\/${ID}\\/${one}$`, { sample: `/proposals/1/${one}` });
 post("chat", "chat.send", "/chat", { scope: "step-up", project: "conversation", freshness: "allowlist", bodyCap: 16 * 1024 * 1024 });
+post("chat", "chat.attachments", "/chat/attachments", { callers: ["cookie", "bearer"], project: "none", limited: "unscoped", bodyCap: 16 * 1024 * 1024, jsonBody: true, ...anyApprover("Sign in as an approver to attach files in Lead chat.", "/chat") });
+post("chat", "engine.chat.send", "/engine/chat/send", { callers: ["cookie", "bearer"], project: "conversation", bodyCap: 16 * 1024 * 1024, jsonBody: true, ...anyApprover("Sign in as an approver to message the Lead.", "/chat") });
 post("chat", "chat.file", "^\\/chat\\/file\\/[0-9a-f]{32}$", { scope: "step-up", sample: `/chat/file/${"a".repeat(32)}` });
 post("chat", "chat.ack-send", `^\\/chat\\/ack\\/${ID}$`, { scope: "step-up", sample: "/chat/ack/1" });
 for (const one of ["prepare", "preview", "import", "save"]) post("flows", `recipes.${one}-send`, `/recipes/${one}`, { limited: "collection" });

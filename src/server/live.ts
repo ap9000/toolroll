@@ -216,8 +216,11 @@ export function createLiveHandlers(runtime: ServerRuntime, live: { bus: LiveBus;
   // The Live grid: one room per viewer and scope, watching only (no lease, no seen mark).
   // Each Live page's own lead tiles, read as its viewer's saved session now (a page's room key carries the page).
   const liveLeads = new Map<string, () => unknown>();
+  const liveTokenProjects = new Map<string, readonly string[] | null>();
   const agentsLive = createAgentsLiveRooms<Viewer>({ store, bus: live.bus, evidenceRoot: runtime.evidenceRoot, localRunner: runtime.options.localRunner, clock, visible,
-    leads: key => liveLeads.get(key)?.() ?? null, forget: key => liveLeads.delete(key) });
+    leads: key => liveLeads.get(key)?.() ?? null,
+    tokenProjects: key => liveTokenProjects.get(key) ?? null,
+    forget: key => { liveLeads.delete(key); liveTokenProjects.delete(key); } });
 
   /** Each open frames stream a browser session opened, keyed by that session's hash AND the stream's server-minted name:
    * a probe (GET /live/ping) looks up only under its own session, so another session's stream and a stream that never
@@ -321,7 +324,7 @@ export function createLiveHandlers(runtime: ServerRuntime, live: { bus: LiveBus;
     const joins: Array<(connection: LiveConnection) => void> = [];
     let refusedJoin = false;
     for (const { name, room } of rooms as Array<{ name: string; room: LiveRoom }>) {
-      const remoteRoomAllowed = room.kind === "workspace" || room.kind === "task" || room.kind === "agent" || room.kind === "chat";
+      const remoteRoomAllowed = room.kind === "workspace" || room.kind === "task" || room.kind === "agent" || room.kind === "agents-live" || room.kind === "chat";
       if (room.kind !== "team" && who.via !== "cookie" && !(remoteTerminal && remoteRoomAllowed)) return json(response, 403, { error: "session" });
       if (room.kind === "workspace") {
         const valid = who.via === "cookie" ? sameBrowser(request, who) : remoteValid;
@@ -334,11 +337,13 @@ export function createLiveHandlers(runtime: ServerRuntime, live: { bus: LiveBus;
         joins.push(connection => summaryRooms.join(summaryKey(who.name, scope), { name: who.name, room: name, connection,
           valid: () => signedIn() && live.projectScopeFor(who.name) === scope }));
       } else if (room.kind === "agents-live") {
-        const browser = who as Who & { via: "cookie" };
-        const scope = live.projectScopeFor(who.name);
-        if (scope === null) return json(response, 404, { error: "agents-live" });
-        const signedIn = sameBrowser(request, browser);
-        const valid = () => signedIn() && live.projectScopeFor(who.name) === scope;
+        const accountScope = live.projectScopeFor(who.name);
+        if (accountScope === null) return json(response, 404, { error: "agents-live" });
+        const tokenScope = remotePrincipal === null ? null : (remotePrincipal.projects === null ? "*" : [...remotePrincipal.projects].sort().join("\0"));
+        const scope = tokenScope === null ? accountScope : `${accountScope}\u0001${tokenScope}`;
+        const valid = who.via === "cookie"
+          ? (() => { const signedIn = sameBrowser(request, who); return () => signedIn() && live.projectScopeFor(who.name) === accountScope; })()
+          : () => remoteValid() && live.projectScopeFor(who.name) === accountScope;
         joins.push(connection => {
           // Proved before the room is made or read: an invalid viewer never causes a look at a file.
           let ok = false;
@@ -346,7 +351,12 @@ export function createLiveHandlers(runtime: ServerRuntime, live: { bus: LiveBus;
           if (!ok) { connection.send(name, "gone"); refusedJoin = true; return; }
           // Each page's own room (its key carries this connection): a newcomer is never handed a digest computed earlier.
           const key = agentsLive.keyOf(who.name, scope, randomBytes(9).toString("hex"));
-          liveLeads.set(key, () => { const again = readBrowser(request, browser); return again === null ? null : leadTilesFor(runtime, again); });
+          if (who.via === "cookie") {
+            const browser = who;
+            liveLeads.set(key, () => { const again = readBrowser(request, browser); return again === null ? null : leadTilesFor(runtime, again); });
+          } else if (remotePrincipal !== null) {
+            liveTokenProjects.set(key, remotePrincipal.projects);
+          }
           agentsLive.rooms.join(key, { name: who.name, room: name, connection, valid });
         });
       } else if (room.kind === "task") {

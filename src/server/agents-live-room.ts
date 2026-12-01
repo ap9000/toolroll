@@ -37,6 +37,8 @@ export function createAgentsLiveRooms<V extends LiveViewer>(input: {
   visible: (repo: string | null) => boolean;
   /** The keyed viewer's own lead tiles as they stand now (agents-live-lead.ts), proved from their saved session. */
   leads?: (key: string) => unknown;
+  /** Optional token project restriction for a `terminal-remote` bearer viewer (null/undefined: account's own projects). */
+  tokenProjects?: (key: string) => readonly string[] | null | undefined;
   /** Told when a page's room is gone. */
   forget?: (key: string) => void;
 }) {
@@ -64,15 +66,18 @@ export function createAgentsLiveRooms<V extends LiveViewer>(input: {
   };
   const rooms = createLiveRooms<string, V>(key => {
     const [account] = JSON.parse(key) as [string, string];
+    const tokenProjects = input.tokenProjects?.(key) ?? null;
+    const canSeeRepo = (repo: string | null): boolean =>
+      repo !== null && visible(repo) && store.accountCanAccess(account, repo) && (tokenProjects === null || tokenProjects.includes(repo));
     // Read as the keyed account (its own request context), never as whoever's write woke the bus.
-    return requestContext.run({ actor: account, csrf: "", returnTo: "/agents" }, () => {
+    return requestContext.run({ actor: account, csrf: "", returnTo: "/agents", ...(tokenProjects === null ? {} : { tokenProjects }) }, () => {
       const sees = (runId: number) => () => {
         const run = store.getRun(runId);
         const repo = run === null ? null : store.refForId(run.taskRef)?.repo ?? null;
-        return run !== null && repo !== null && visible(repo) && store.accountCanAccess(account, repo) && localRunner !== undefined && run.runner === localRunner;
+        return run !== null && canSeeRepo(repo) && localRunner !== undefined && run.runner === localRunner;
       };
       const tiles = agentsLiveOf(store, clock(), {
-        canSee: run => run.repo !== null && visible(run.repo) && store.accountCanAccess(account, run.repo),
+        canSee: run => canSeeRepo(run.repo),
         localRunner,
       });
       const marks = tiles.filter(tile => tile.local).slice(0, LIVE_WATCHED_RUNS).map(tile => [tile.runId, marksOf(tile.runId, sees(tile.runId))]);
@@ -81,12 +86,12 @@ export function createAgentsLiveRooms<V extends LiveViewer>(input: {
       const still = (runId: number) => {
         const run = store.getRun(runId);
         const repo = run === null ? null : store.refForId(run.taskRef)?.repo ?? null;
-        return repo !== null && visible(repo) && store.accountCanAccess(account, repo);
+        return canSeeRepo(repo);
       };
       const kept = new Set(tiles.filter(tile => still(tile.runId)).map(tile => tile.runId));
       // Which of the viewer's own lead chats filed each run (agents-live-filed.ts): a link made or erased is a change too.
       const filed = leadFiledLinks(store, account, [...kept]);
-      const seen = tiles.filter(tile => kept.has(tile.runId)).map(tile => [tile.runId, tile.state, tile.why, tile.endedAt, filed.get(tile.runId)?.thread ?? null]);
+      const seen = tiles.filter(tile => kept.has(tile.runId)).map(tile => [tile.runId, tile.state, tile.why, tile.endedAt, tile.now ?? null, tile.subagentCount ?? 0, tile.changedFiles ?? null, filed.get(tile.runId)?.thread ?? null]);
       const shownMarks = marks.filter(([runId]) => kept.has(runId as number) && (!tiles.find(tile => tile.runId === runId)?.local || sees(runId as number)()));
       return createHash("sha256").update(JSON.stringify([seen, shownMarks, input.leads?.(key) ?? null])).digest("base64url");
     });

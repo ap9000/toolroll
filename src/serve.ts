@@ -1060,7 +1060,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     if (purpose !== 'prefetch') response.once("finish", () => keepSlowRequest(store, timeline, matchedRoute?.id ?? "unmatched", response.statusCode, clock()));
     if (method === "GET" || method === "POST") return freshFacts.run(fresh, () => provenPasswordAccount.run(passwordProof, () => requestContext.run(requestFacts, async () => {
       if (edgeRoute?.domain === 'live') return dispatchEdge(edgeRoute, { url, who, request, response, method });
-      const body = method === "POST" ? await form(request, (matchedRoute?.stage === "console" ? matchedRoute.bodyCap : undefined) ?? BODY_CAP) : null;
+      const body = method === "POST" ? await form(request, (matchedRoute?.stage === "console" ? matchedRoute.bodyCap : undefined) ?? BODY_CAP, matchedRoute?.stage === "console" && matchedRoute.jsonBody === true) : null;
       const target = actionTarget(url, who, request, body === null ? null : readForm(body, CONSOLE_FORMS.ledgerTarget));
       const execute = async () => {
         // THE ROUTE TABLE (server/route-table.ts): nothing reaches a handler unless a row declares this method and
@@ -1563,7 +1563,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   /** Start the person's lead conversation: the session every later turn
    * debits (a membership spends nothing; direct API gets a per-conversation
    * ceiling) and its thread. Starting ends any older session. */
-  function startLeadConversation(who: Who & { via: "cookie" }, principal: VerifiedApprover, enabled: Extract<ChatEnablement, { ok: true }>, ceilingUsd: number, follow: boolean, now: Date, scope: LeadThreadScope = LEAD_THREAD, request?: string): number {
+  function startLeadConversation(who: Who, principal: VerifiedApprover, enabled: Extract<ChatEnablement, { ok: true }>, ceilingUsd: number, follow: boolean, now: Date, scope: LeadThreadScope = LEAD_THREAD, request?: string): number {
     // A page's first send (quiet page visits) starts it under that send's request: the start and its record are one
     // write, so a retry of the same request finds the conversation it started and never starts another.
     if (request !== undefined) {
@@ -1579,7 +1579,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     // The thread the first message goes to (quiet page visits: a task's first message opens only the task's thread).
     const thread = store.openLeadThread(who.name, principal.ceilingDigest, now, scope).thread;
     if (follow) configureLeadFollow(store, principal, store.getLeadSession(sessionId)!, thread, true, now);
-    leadSaid.delete(who.session.csrf);
+    if (who.via === "cookie") leadSaid.delete(who.session.csrf);
     return sessionId;
   }
   function leadPrincipal(who: Who & { via: "cookie" }): VerifiedApprover | null {
@@ -2212,7 +2212,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   ): Promise<void> {
     // Every POST passes the shared mutation guard. Caller, scope, project (including a limited account's posted repo)
     // and role were admitted by the route table.
-    const denied = authorizeMutation(request, who, readForm(posted, CONSOLE_FORMS.mutationGuard));
+    const denied = authorizeMutation(request, who, readForm(posted, CONSOLE_FORMS.mutationGuard), { allowJson: route.jsonBody === true });
     if (denied !== null) return refuse(response, who, denied.status, denied.message, "/", denied.reconnect?.kind === "password" ? { label: "Reconnect", href: denied.reconnect.href } : undefined);
     // Standing can change after a token was minted: a viewer's act stays refused, cookie and bearer alike, except
     // the row's session-local acts.

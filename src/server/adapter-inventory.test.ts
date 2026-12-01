@@ -42,7 +42,7 @@ test("every route row is marked for the local owner; an allow names one of its a
     "agents.live.thread.stop=stop-thread",
     // Reply: the owner's next message to their own thread (engine-api.ts threadTurn checks this exact act).
     "agents.live.thread.turn=reply-thread",
-    "agents.seen=mark-seen", "agents.watch=watch-agent", "chat.file=file-task", "chat.mate-end=lead-send", "chat.mate-follow=lead-send", "chat.mate-mint=lead-send",
+    "agents.seen=mark-seen", "agents.watch=watch-agent", "chat.attachments=lead-send", "chat.file=file-task", "chat.mate-end=lead-send", "chat.mate-follow=lead-send", "chat.mate-mint=lead-send",
     "chat.mate-stop=lead-send", "chat.proposal.confirm=lead-send", "chat.proposal.dismiss=lead-send", "chat.queued-remove=lead-send", "chat.send=lead-send",
     "decision.answer=answer-question",
     // Direct Chat (server-backed local-clone agent chats, loopback + solo only; src/server/direct-chat.ts re-checks each act).
@@ -51,7 +51,7 @@ test("every route row is marked for the local owner; an allow names one of its a
     "direct-chat.ship-preview=read", "direct-chat.ship=direct-chat-ship", "direct-chat.start=direct-chat-start", "direct-chat.stop=direct-chat-stop",
     // The Agents screen (terminal workbench): looking for agents again, an agent's own sign-in or install in a pane, and
     // the installation's models on a solo install (model-choices.ts re-checks `change-models` and solo).
-    "engine.agents-check=check-agents",
+    "engine.agents-check=check-agents", "engine.chat.send=lead-send",
     // The Mac app's Automations screen: pause, resume and run now (check or press) of an existing trigger, each its own act
     // (flows.ts triggerAct re-checks it); share, renew, secret, setup, sender, scope, remove, unshare and dropped stay denied.
     "flow.trigger.check=trigger-run", "flow.trigger.pause=trigger-pause", "flow.trigger.press=trigger-run", "flow.trigger.resume=trigger-resume",

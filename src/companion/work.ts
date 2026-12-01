@@ -572,6 +572,78 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
         return { task, run: runId, stopping: true, repeated };
       });
     },
+    "task.pause": (principal, params) => {
+      let runId = 0, note: string | null = null, mode: "pause" | "resume" = "pause";
+      return taskControl(principal, params, "task.pause", ["run", "note", "mode"], () => {
+        runId = idOf(params, "run", "run must be a run id");
+        const modeRaw = params["mode"];
+        if (modeRaw !== undefined && modeRaw !== "pause" && modeRaw !== "resume") {
+          refuse("invalid_params", "mode must be pause or resume");
+        }
+        mode = modeRaw === "resume" ? "resume" : "pause";
+        note = mode === "resume" ? null : noteOf(params);
+        if (mode === "resume" && params["note"] !== undefined && params["note"] !== null && String(params["note"]).trim() !== "") {
+          refuse("invalid_params", "resume takes no note");
+        }
+        return { run: runId, mode, note };
+      }, ({ who, task, ref, now, key }) => {
+        const run = store.getRun(runId);
+        if (run === null || run.taskRef !== ref.id) refuse("not_found", "That run is not part of this task.");
+        if (mode === "resume") {
+          const asked = store.requestResume({ taskId: task, runId, by: verifiedAuthor(who.name), via: "phone", requestId: key }, now);
+          if (!asked.ok) {
+            const words: Record<string, string> = {
+              stale: `build #${runId} has stopped taking notes — refresh to see the current attempt`,
+              "not-paused": `build #${runId} isn't paused any more — refresh to see where it stands`,
+              "invalid-request": "that request was incomplete — try again",
+              duplicate: "that request id was already used for another build",
+              "task-finished": "this task is finished",
+              "unknown-task": "no such task",
+            };
+            refuse(asked.reason === "unknown-task" ? "not_found" : "refused", words[asked.reason] ?? asked.detail);
+          }
+          const ok = asked as Extract<typeof asked, { ok: true }>;
+          store.recordAction({ at: now.toISOString(), actor: who.name, repo: ref.repo, taskId: task, runId, action: "pause resumed from iPhone", outcome: ok.duplicate ? "repeated" : "resuming", source: "work", detail: `device ${principal.deviceId}` });
+          return { task, run: runId, paused: false, resumed: true, duplicate: ok.duplicate };
+        }
+        const asked = store.requestPause({ taskId: task, runId, by: verifiedAuthor(who.name), via: "phone", requestId: key, ...(note === null ? {} : { note }) }, now);
+        if (!asked.ok) {
+          const words: Record<string, string> = {
+            stale: `build #${runId} has stopped taking notes — refresh to see the current attempt`,
+            "invalid-request": "that request was incomplete — try again",
+            duplicate: "that request id was already used for another build",
+            "task-finished": "this task is finished",
+            "unknown-task": "no such task",
+          };
+          refuse(asked.reason === "invalid-note" ? "invalid_note" : asked.reason === "unknown-task" ? "not_found" : "refused", words[asked.reason] ?? asked.detail);
+        }
+        const ok = asked as Extract<typeof asked, { ok: true }>;
+        store.recordAction({ at: now.toISOString(), actor: who.name, repo: ref.repo, taskId: task, runId, action: "pause requested from iPhone", outcome: ok.duplicate ? "repeated" : "pausing", source: "work", detail: `device ${principal.deviceId}` });
+        return { task, run: runId, paused: true, resumed: false, pause: ok.pause, note: ok.note, duplicate: ok.duplicate };
+      });
+    },
+    "task.resume": (principal, params) => {
+      let runId = 0;
+      return taskControl(principal, params, "task.resume", ["run"], () => ({ run: runId = idOf(params, "run", "run must be a run id") }), ({ who, task, ref, now, key }) => {
+        const run = store.getRun(runId);
+        if (run === null || run.taskRef !== ref.id) refuse("not_found", "That run is not part of this task.");
+        const asked = store.requestResume({ taskId: task, runId, by: verifiedAuthor(who.name), via: "phone", requestId: key }, now);
+        if (!asked.ok) {
+          const words: Record<string, string> = {
+            stale: `build #${runId} has stopped taking notes — refresh to see the current attempt`,
+            "not-paused": `build #${runId} isn't paused any more — refresh to see where it stands`,
+            "invalid-request": "that request was incomplete — try again",
+            duplicate: "that request id was already used for another build",
+            "task-finished": "this task is finished",
+            "unknown-task": "no such task",
+          };
+          refuse(asked.reason === "unknown-task" ? "not_found" : "refused", words[asked.reason] ?? asked.detail);
+        }
+        const ok = asked as Extract<typeof asked, { ok: true }>;
+        store.recordAction({ at: now.toISOString(), actor: who.name, repo: ref.repo, taskId: task, runId, action: "pause resumed from iPhone", outcome: ok.duplicate ? "repeated" : "resuming", source: "work", detail: `device ${principal.deviceId}` });
+        return { task, run: runId, resumed: true, duplicate: ok.duplicate };
+      });
+    },
   };
 
   const methods: Record<string, (principal: PairedDevicePrincipal, params: Record<string, unknown>) => unknown> = {

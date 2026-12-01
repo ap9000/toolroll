@@ -118,6 +118,7 @@ export function createSharedGuards(runtime: GuardsRuntime) {
     request: IncomingMessage,
     who: Who,
     body: FormView<FormFieldOf<"mutationGuard">>,
+    options?: { allowJson?: boolean },
   ): { status: number; message: string; reconnect?: import("./mutation-key.js").Reconnect } | null {
     // A read token never mutates, whatever its person's role (operate-remote.ts says the same to the remote CLI).
     if (who.via === "bearer") {
@@ -132,7 +133,9 @@ export function createSharedGuards(runtime: GuardsRuntime) {
       return { status: 403, message: "Your access changed. Sign in again." };
     }
     const type = request.headers["content-type"] ?? "";
-    if (!type.startsWith("application/x-www-form-urlencoded")) {
+    const isForm = type.startsWith("application/x-www-form-urlencoded");
+    const isJson = options?.allowJson === true && /^application\/json(?:\s*;|$)/i.test(type);
+    if (!isForm && !isJson) {
       return { status: 415, message: "forms only" };
     }
     for (const field of ["csrf", "token", "digest", "nonce", "confirm"] as const) {

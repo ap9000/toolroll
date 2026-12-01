@@ -20,9 +20,24 @@ import { browserWorkActionHref,type BrowserCatchUpBrief,type BrowserCatchUpItem,
 import { CHAT_ACTIONS,mintSharedActionReview,sharedActionPayload,sharedActionReviewPath } from '../chat-actions.js';
 import { CONSOLE_FORMS,readForm } from "../contracts/console-api.js";
 import {
+  attachConsoleImages,
+  attachConsoleReady,
+  AttachmentError,
+  AttachmentFiles,
+  chatAttachmentsRootFor,
+  parseAttachmentIdsField,
+  readyConsoleAttachments,
+  saveConsoleAttachment,
+  turnAttachmentsForRows,
+  type AttachmentRow,
+} from "../companion/attachments.js";
+import { ATTACHMENTS_ONLY_MESSAGE } from "../lead-queue-runtime.js";
+import { remoteAllows } from "../operate-remote.js";
+import {
 buildDataDocument,
 composeRequest,
 isSubscriptionChatProvider,
+LEAD_MAX_IMAGES_PER_MESSAGE,
 parseAssistantEnvelope,
 parseLeadImagesField,
 performChatRequest,
@@ -975,10 +990,64 @@ export function createChatHandlers(
     }
     return redirect(response, outcome.ok || outcome.reason !== "needs-confirm" ? back : `${back}${back.includes("?") ? "&" : "?"}said=${encodeURIComponent(outcome.said)}`);
   };
-  async function chatSend(ctx: HandlerContext): Promise<void> {
+  let cachedAttachmentFiles: AttachmentFiles | null | undefined;
+  const resolveAttachmentFiles = (): AttachmentFiles | null => {
+    if (cachedAttachmentFiles !== undefined) return cachedAttachmentFiles;
+    const root = chatAttachmentsRootFor(store);
+    if (root === null) { cachedAttachmentFiles = null; return null; }
+    try { cachedAttachmentFiles = new AttachmentFiles(root, line => console.error(line)); } catch { cachedAttachmentFiles = null; }
+    return cachedAttachmentFiles;
+  };
+
+  const resolveLeadPrincipal = (who: Who): VerifiedApprover | null => {
+    if (who.via === "cookie") return who.role === "approver" ? leadPrincipal(who) : null;
+    if (who.role !== "approver") return null;
+    const account = store.accountOf(who.name);
+    if (account === null || account.role !== "approver") return null;
+    const allowedRepos = who.principal !== undefined
+      ? runtime.managedRepos().filter(repo => remoteAllows(store, who.principal!, repo))
+      : runtime.managedRepos();
+    const verified = verifyApproverStanding(store, who.name, who.generation, allowedRepos);
+    return verified.ok ? verified.who : null;
+  };
+
+  /** POST /chat/attachments: upload one Lead chat attachment (image, PDF, text/markdown/JSON/code) and return its id. */
+  async function chatUploadAttachment(ctx: HandlerContext): Promise<void> {
+    const { who, response, now, posted } = ctx;
+    const principal = resolveLeadPrincipal(who);
+    if (principal === null) {
+      return respond(response, 403, "application/json", JSON.stringify({ ok: false, error: "standing", message: "Sign in as an approver to attach files in Lead chat." }));
+    }
+    const body = readForm(posted, CONSOLE_FORMS.chatAttachment);
+    const filename = (body.get("filename") ?? "").trim();
+    const mime = (body.get("mime") ?? "").trim();
+    const dataBase64 = body.get("dataBase64") ?? "";
+    if (filename === "" || mime === "" || dataBase64.trim() === "") {
+      return respond(response, 400, "application/json", JSON.stringify({ ok: false, error: "invalid_params", message: "filename, mime, and dataBase64 are required." }));
+    }
+    const files = resolveAttachmentFiles();
+    if (files === null) {
+      return respond(response, 503, "application/json", JSON.stringify({ ok: false, error: "unavailable", message: "Attachments aren't available on this database." }));
+    }
+    try {
+      const saved = saveConsoleAttachment(store, files, { account: who.name, filename, mime, dataBase64 }, now);
+      return respond(response, 200, "application/json", JSON.stringify({
+        ok: true,
+        attachment: { id: saved.id, filename: saved.filename, mime: saved.mime, bytes: saved.bytes },
+      }));
+    } catch (err) {
+      if (err instanceof AttachmentError) {
+        const status = err.code === "too_large" ? 413 : err.code === "unsupported_type" ? 415 : err.code === "unavailable" ? 503 : 400;
+        return respond(response, status, "application/json", JSON.stringify({ ok: false, error: err.code, message: err.message }));
+      }
+      return respond(response, 500, "application/json", JSON.stringify({ ok: false, error: "internal", message: "Couldn't store that attachment." }));
+    }
+  }
+
+  async function sendLeadMessage(ctx: HandlerContext, mode: { forceJson: boolean; allowBearer: boolean }): Promise<void> {
     const { who, request, response, now, posted } = ctx;
     const body = readForm(posted, CONSOLE_FORMS.chat);
-    if (who.via !== "cookie") return refuse(response, who, 403, "chat is a browser surface");
+    if (!mode.allowBearer && who.via !== "cookie") return refuse(response, who, 403, "chat is a browser surface");
     const requestedTask = body.get("task");
     const focusTask = taskChatFocus(requestedTask, now, who);
     const chatProject = focusTask !== null ? null : chatProjectOf(body.getAll("project"));
@@ -987,7 +1056,7 @@ export function createChatHandlers(
     // answer differs. A fetch that asks for JSON gets the refusal's
     // words or an acceptance instead of a redirect; nothing is retried,
     // cleared, or authorized here that the native POST would not.
-    const wantsJson = String(request.headers["accept"] ?? "").includes("application/json");
+    const wantsJson = mode.forceJson || String(request.headers["accept"] ?? "").includes("application/json");
     if (requestedTask !== null && focusTask === null) {
       return wantsJson
         ? respond(response, 404, "application/json", JSON.stringify({ ok: false, said: "That task is not available in this workspace.", session: null }))
@@ -1001,6 +1070,13 @@ export function createChatHandlers(
     const back = focusTask !== null ? taskChatHref(focusTask.id) : chatProject !== null ? projectChatHref(chatProject) : "/chat";
     const said = (status: number, words: string, session: number | null = null): void =>
       wantsJson ? respond(response, status, "application/json", JSON.stringify({ ok: false, said: words, session })) : redirect(response, chatReturnWithSaid(back, words));
+    const parsedAttach = parseAttachmentIdsField(body.get("attachmentIds") ?? body.get("attachments"));
+    if (!parsedAttach.ok) return said(400, parsedAttach.message);
+    const attachmentIds = parsedAttach.ids;
+    const userImages = parseLeadImagesField(body.get("images"));
+    const hasAttachments = attachmentIds.length > 0 || userImages.length > 0;
+    const rawMessage = (body.get("message") ?? "").trim();
+    const effectiveMessage = rawMessage === "" && hasAttachments ? ATTACHMENTS_ONLY_MESSAGE : rawMessage;
     const resultValue = body.get("result");
     const viewedRun = resultValue === null ? null : /^[0-9]{1,15}$/.test(resultValue) ? store.getRun(Number(resultValue)) : null;
     if (resultValue !== null && (body.getAll("result").length !== 1 || viewedRun === null || focusTask === null || !runVisible(viewedRun) || !focusTask.family.versions.some(one => one.refId === viewedRun.taskRef))) {
@@ -1029,7 +1105,7 @@ export function createChatHandlers(
     const unbound = binding.length === 0 || (binding.length === 1 && binding[0] === String(NOT_STARTED_SESSION));
     if (!unbound && leadSession === null && store.activeLeadSession(who.name) !== null) return said(409, "The Lead conversation changed. Reload and send your message again.");
     if (who.role === "approver" && enabled.billing === "subscription" && unbound) {
-      const principal = leadPrincipal(who);
+      const principal = resolveLeadPrincipal(who);
       if (principal === null) return wantsJson ? said(403, "Your sign-in changed. Sign in again.") : refuse(response, who, 403, "Your sign-in changed. Sign in again.", back);
       const sentRequest = body.get("request");
       if (sentRequest !== null && (body.getAll("request").length !== 1 || !/^[a-f0-9]{32}$/.test(sentRequest))) return said(409, "This conversation changed. Reload it before sending your message.");
@@ -1044,9 +1120,12 @@ export function createChatHandlers(
         if (binding.length === 1) return said(409, "This conversation changed. Reload it before sending your message.", leadSession.id);
       } else {
         // Nothing starts for a message that would be refused anyway.
-        const message = (body.get("message") ?? "").trim();
-        if (message === "" || message.length > LEAD_MESSAGE_MAX_CHARS) return said(400, `a message is 1 to ${LEAD_MESSAGE_MAX_CHARS} characters`);
-        if (scanForSecrets(message).length > 0) return said(400, "that looks like a credential — chat never forwards or stores those");
+        if (effectiveMessage === "" || rawMessage.length > LEAD_MESSAGE_MAX_CHARS) return said(400, `a message is 1 to ${LEAD_MESSAGE_MAX_CHARS} characters`);
+        if (rawMessage !== "" && scanForSecrets(rawMessage).length > 0) return said(400, "that looks like a credential — chat never forwards or stores those");
+        if (attachmentIds.length > 0) {
+          try { readyConsoleAttachments(store, who.name, attachmentIds, now); }
+          catch (err) { return said(400, err instanceof AttachmentError ? err.message : "An attachment isn't available any more. Attach it again."); }
+        }
         const scope = chatScopeOf(focusTask, chatProject);
         // The start and its record are one write: a retry finds it, and never starts a second conversation.
         const started = startLeadConversation(who, principal, enabled, 0, false, now, scope, sentRequest ?? undefined);
@@ -1062,11 +1141,15 @@ export function createChatHandlers(
       }
       // Every send has one identity (a form without one gets it here): a message that waits is known by it.
       const requestId = sentRequest ?? randomBytes(16).toString("hex");
-      const principal = leadPrincipal(who);
+      const principal = resolveLeadPrincipal(who);
       if (principal === null) return wantsJson ? said(403, "Your sign-in changed. Sign in again.") : refuse(response, who, 403, "Your sign-in changed. Sign in again.", back);
-      const message = (body.get("message") ?? "").trim();
-      if (message === "" || message.length > LEAD_MESSAGE_MAX_CHARS) {
+      if (effectiveMessage === "" || rawMessage.length > LEAD_MESSAGE_MAX_CHARS) {
         return said(400, `a message is 1 to ${LEAD_MESSAGE_MAX_CHARS} characters`, leadSession.id);
+      }
+      let readyRows: AttachmentRow[] = [];
+      if (attachmentIds.length > 0) {
+        try { readyRows = readyConsoleAttachments(store, who.name, attachmentIds, now); }
+        catch (err) { return said(400, err instanceof AttachmentError ? err.message : "An attachment isn't available any more. Attach it again.", leadSession.id); }
       }
       const opened = store.openLeadThread(who.name, principal.ceilingDigest, now, chatScopeOf(focusTask, chatProject));
       // The personal queue (docs/plans/lead-message-queue.md): while this person's lead is busy, or something of theirs
@@ -1074,15 +1157,18 @@ export function createChatHandlers(
       const queueContext: LeadQueueContext | null = focusTask !== null
         ? { task: focusTask.id, ...(viewedRun === null ? {} : { result: viewedRun.id }), ...(modeValue === null ? {} : { mode: modeValue }) }
         : chatProject !== null ? { project: chatProject } : null;
-      // The images sent with it wait with it (kept beside the database as the message's attachments; the queue gives them
-      // to its turn), exactly as they go with a message that runs now.
-      const userImages = parseLeadImagesField(body.get("images"));
+      // The images and uploaded attachments sent with it wait with it (kept beside the database as the message's
+      // attachments; the queue gives them to its turn), exactly as they go with a message that runs now.
       const queueIt = () => runtime.personalQueue.queue.sendOrQueue({ approver: who.name, approverGeneration: principal.generation, session: leadSession.id,
-        ceilingDigest: principal.ceilingDigest, thread: opened.thread.id, text: message, requestId, context: queueContext, ...(userImages.length > 0 ? { images: userImages } : {}) }, clock());
+        ceilingDigest: principal.ceilingDigest, thread: opened.thread.id, text: rawMessage, requestId, context: queueContext,
+        ...(userImages.length > 0 ? { images: userImages } : {}),
+        ...(attachmentIds.length > 0 ? { attachmentIds } : {}) }, clock());
       // A message the engine would refuse for a secret never waits (nothing stored): it goes straight to the engine,
       // which refuses it before any row exists, exactly as when the lead is free.
-      if (scanForSecrets(message).length === 0 && store.leadRequestReceipt(leadSession.id, requestId) === null) {
-        const decided = queueIt();
+      if (scanForSecrets(rawMessage).length === 0 && store.leadRequestReceipt(leadSession.id, requestId) === null) {
+        let decided: ReturnType<typeof queueIt>;
+        try { decided = queueIt(); }
+        catch (err) { return said(400, err instanceof AttachmentError ? err.message : "An attachment isn't available any more. Attach it again.", leadSession.id); }
         if (decided.kind === "conflict") return said(409, "This message was already sent with different words. Reload the conversation to see it.", leadSession.id);
         if (decided.kind === "full") return said(409, decided.message, leadSession.id);
         if (decided.kind === "queued") {
@@ -1092,21 +1178,37 @@ export function createChatHandlers(
             : redirect(response, chatReturnWithLatest(back));
         }
       }
+      // Idle-turn attachments: prepare images + DATA entries before admission (so secret scanning & budget reservation
+      // cover them), bind rows atomically to `messageId` inside `onAdmitted`, and pass `attachments` for `get_attachment`.
+      const files = resolveAttachmentFiles();
+      const prepared = readyRows.length > 0 ? turnAttachmentsForRows(files, readyRows) : { images: [], entries: [] };
+      const turnImages = [...prepared.images, ...userImages].slice(0, LEAD_MAX_IMAGES_PER_MESSAGE);
       // The live display starts once this message holds a turn: a refusal (a secret, a turn still running) never blanks
       // the display of a reply that is still running in the same conversation.
       let onProgress: ((event: LeadProgress) => void) | undefined;
       // Partials are shaped as the final reply is: for this message, with this console's own addresses.
-      const liveShape: ShapeOptions = { asked: message, appOrigin: requestContext.getStore()?.appOrigins ?? null };
+      const liveShape: ShapeOptions = { asked: effectiveMessage, appOrigin: requestContext.getStore()?.appOrigins ?? null };
       const ended = (ok: boolean) => { if (onProgress !== undefined) endLiveTurn(opened.thread.id, ok, onProgress); };
       // JSON senders keep the draft until admission or queueing. Admission happens before the model runs.
       type Admission = { refused: string } | { queued: boolean };
       const { promise: admission, resolve: finishAdmission } = deferredAdmission<Admission>();
       // Detached work never carries this request's browser session (Passwordless reads it): it runs with no session facts.
-      const canActLocally = viewAllowed(request, who);
+      const canActLocally = who.via === "cookie" && viewAllowed(request, who);
       const wantsInstantLocal = canActLocally && body.get("instant") === "1";
-      void freshFacts.run(null, () => runLeadTurn({ store, who: principal, session: leadSession, thread: opened.thread, config: enabled.config, key: enabled.key, message,
-        ...(userImages.length > 0 ? { images: userImages } : {}),
-        onAdmitted: () => { onProgress = beginLiveTurn(opened.thread.id, liveShape); finishAdmission({ queued: false }); }, onProgress: event => onProgress?.(event), channel: "console", requestId,
+      const noteForCookie = (words: string): void => { if (who.via === "cookie") noteLead(who.session.csrf, null, words); };
+      void freshFacts.run(null, () => runLeadTurn({ store, who: principal, session: leadSession, thread: opened.thread, config: enabled.config, key: enabled.key, message: effectiveMessage,
+        ...(rawMessage === "" ? { queuedText: rawMessage } : {}),
+        ...(turnImages.length > 0 ? { images: turnImages } : {}),
+        ...(prepared.entries.length > 0 ? { attachmentFiles: prepared.entries } : {}),
+        ...(files !== null ? { attachments: files } : {}),
+        onAdmitted: (_turn, messageId) => {
+          if (messageId !== undefined) {
+            if (attachmentIds.length > 0) attachConsoleReady(store, who.name, attachmentIds, messageId, opened.thread.id, clock());
+            if (userImages.length > 0 && files !== null) attachConsoleImages(store, files, { account: who.name, message: messageId, thread: opened.thread.id, images: userImages }, clock());
+          }
+          onProgress = beginLiveTurn(opened.thread.id, liveShape);
+          finishAdmission({ queued: false });
+        }, onProgress: event => onProgress?.(event), channel: "console", requestId,
         // The workbench's look and safe reversible local actions are this computer's person's own: a browser session
         // from this computer, signed in as this computer's local owner, or as the one person of a single-person install.
         ...(canActLocally ? {
@@ -1118,33 +1220,43 @@ export function createChatHandlers(
         } : {}), ...(focusTask === null && chatProject !== null ? { context: `Current project: ${projectName(chatProject)} (${chatProject}). Keep this conversation about that project unless the operator explicitly asks to broaden it; use it as the repo for project tools.` } : {}), ...(focusTask === null ? {} : { context: `Current task: ${focusTask.id}. Read it with get_task before answering or proposing changes. Read its currentExecution next and bind new actions to that exact execution. Never replace the target of a prior proposal with a newer revision. Keep this turn about that task unless the operator explicitly asks to broaden it.${resultContext}${modeContext}` }), fetcher: chatFetcher, ...(options.subscriptionChatRunner === undefined ? {} : { subscriptionRunner: options.subscriptionChatRunner }), clock, evidenceRoot }))
         .then(outcome => {
           // Lost a race to another turn of this person's between deciding and admission: it waits instead of being refused.
-          if (!outcome.ok && "refused" in outcome && (outcome.refused === "concurrent" || outcome.refused === "backlog") && queueIt().kind === "queued") {
-            finishAdmission({ queued: true });
-            ended(false);
-            return;
+          if (!outcome.ok && "refused" in outcome && (outcome.refused === "concurrent" || outcome.refused === "backlog")) {
+            try {
+              if (queueIt().kind === "queued") {
+                finishAdmission({ queued: true });
+                ended(false);
+                return;
+              }
+            } catch { /* fall through to refusal */ }
           }
           // A turn that saved its outcome in the thread (one stopped at its deadline) is said there, once. Any other turn
           // that ended failed is said from its saved row (leadConversationRows `failure`), which a restart keeps; only a
           // refusal before any turn existed is said from memory.
-          if (!outcome.ok && !("saved" in outcome && outcome.saved === true) && !("turn" in outcome)) noteLead(who.session.csrf, null, outcome.message);
+          if (!outcome.ok && !("saved" in outcome && outcome.saved === true) && !("turn" in outcome)) noteForCookie(outcome.message);
           finishAdmission(outcome.ok ? { queued: false } : { refused: outcome.message });
           ended(outcome.ok);
         })
-        .catch(() => { finishAdmission({ refused: "Lead could not start this message. Try again." }); noteLead(who.session.csrf, null, "the turn failed unexpectedly"); ended(false); })
+        .catch(err => {
+          const msg = err instanceof AttachmentError ? err.message : "Lead could not start this message. Try again.";
+          finishAdmission({ refused: msg });
+          noteForCookie(err instanceof AttachmentError ? err.message : "the turn failed unexpectedly");
+          ended(false);
+        })
         // A personal turn ended: the next waiting message (this person's or anyone's) may start now.
         .finally(() => runtime.personalQueue.kick());
       if (wantsJson) {
-        // Browser clients poll their request receipt. The TUI treats this response as its acknowledgement.
-        const terminal = request.headers["x-toolroll-client"] === "terminal";
-        const result = terminal ? await admission : { queued: false };
+        // Browser clients poll their request receipt. The TUI and engine/chat/send treat this response as acknowledgement.
+        const waitForAdmission = mode.forceJson || request.headers["x-toolroll-client"] === "terminal";
+        const result = waitForAdmission ? await admission : { queued: false };
         if ("refused" in result) return said(409, result.refused, leadSession.id);
-        if (terminal && !store.leadRequestReceived(leadSession.id, requestId)) return said(409, "Lead did not receive the message. Send it again.", leadSession.id);
+        if (waitForAdmission && !result.queued && !store.leadRequestReceived(leadSession.id, requestId)) return said(409, "Lead did not receive the message. Send it again.", leadSession.id);
         return respond(response, 202, "application/json", JSON.stringify({ ok: true, ...(result.queued ? { queued: true } : {}),
           session: leadSession.id, task: focusTask?.id ?? "", ...(chatProject === null ? {} : { project: chatProject }), request: requestId }));
       }
       return redirect(response, chatReturnWithLatest(back));
     }
     if (wantsJson) return said(409, "This conversation ended. Reload to continue.");
+    if (who.via !== "cookie") return said(409, "Start a Lead conversation first.");
     if (focusTask !== null) {
       return redirect(response, chatReturnWithSaid(back, "Start the conversation first, then ask about this task without another password prompt."));
     }
@@ -1223,6 +1335,8 @@ export function createChatHandlers(
     void runChatTurn(opened.id, who.session, enabled, message, document, turnRepos);
     return redirect(response, "/chat#latest");
   }
+  const chatSend = (ctx: HandlerContext): Promise<void> => sendLeadMessage(ctx, { forceJson: false, allowBearer: false });
+  const engineChatSend = (ctx: HandlerContext): Promise<void> => sendLeadMessage(ctx, { forceJson: true, allowBearer: true });
   async function chatFile(ctx: HandlerContext): Promise<void> {
     const { url, who, response, now, posted } = ctx;
     const body = readForm(posted, CONSOLE_FORMS.chatFile);
@@ -1672,6 +1786,8 @@ export function createChatHandlers(
     "coordinator.proposal.confirm": coordinatorProposalAct("confirm"),
     "coordinator.proposal.dismiss": coordinatorProposalAct("dismiss"),
     "chat.send": chatSend,
+    "chat.attachments": chatUploadAttachment,
+    "engine.chat.send": engineChatSend,
     "chat.file": chatFile,
     "chat.ack-send": chatAckSend,
   });

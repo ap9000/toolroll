@@ -10,7 +10,7 @@
 import { createHash } from "node:crypto";
 import type { Store } from "./store.js";
 import { chatReceiptOf, insertChatOrigin, type ChatOrigin } from "./companion/chat-origin.js";
-import { attachConsoleImages, consoleImagesFit, imageHashes, type AttachmentFiles } from "./companion/attachments.js";
+import { attachConsoleImages, attachConsoleReady, consoleImagesFit, imageHashes, readyConsoleAttachments, type AttachmentFiles } from "./companion/attachments.js";
 import type { LeadImageAttachment } from "./converse.js";
 
 /** At most this many messages wait per person, and this many characters in all; a waiting message expires after 7 days. */
@@ -83,11 +83,12 @@ export class PersonalQueue {
    * queued or running, or something of theirs already waits.
    */
   sendOrQueue(input: { approver: string; approverGeneration: number; session: number; ceilingDigest: string; thread: number; text: string;
-    requestId: string; context: LeadQueueContext | null; images?: readonly LeadImageAttachment[] }, now: Date): SendDecision {
+    requestId: string; context: LeadQueueContext | null; images?: readonly LeadImageAttachment[]; attachmentIds?: readonly string[] }, now: Date): SendDecision {
     return this.store.transact(() => {
       const files = (input.images?.length ?? 0) > 0 ? this.attachments() : null;
       const images = files === null ? [] : input.images ?? [];
-      const hash = leadQueuePayloadHash(input.thread, input.text, input.context, imageHashes(images));
+      const attachmentIds = input.attachmentIds ?? [];
+      const hash = leadQueuePayloadHash(input.thread, input.text, input.context, [...imageHashes(images), ...attachmentIds]);
       const seen = this.db.prepare(`${SELECT} WHERE q.session = ? AND q.request_id = ?`).get(input.session, input.requestId);
       if (seen !== undefined) return String(seen["payload_hash"]) === hash ? { kind: "queued" as const, row: readRow(seen), already: true } : { kind: "conflict" as const };
       const live = this.db.prepare(`SELECT 1 FROM mate_turn WHERE approver = ? AND state IN ('queued','running')
@@ -102,11 +103,13 @@ export class PersonalQueue {
       if (images.length > 0 && !consoleImagesFit(this.store, input.approver, images)) {
         return { kind: "full" as const, message: "Your attachments use all the space Toolroll keeps for them. Send this without images, or wait for older conversations to end." };
       }
+      if (attachmentIds.length > 0) readyConsoleAttachments(this.store, input.approver, attachmentIds, now);
       const message = this.store.appendLeadMessage({ thread: input.thread, turn: null, role: "operator", text: input.text, pending: true }, now);
       this.db.prepare(`INSERT INTO lead_queue (message, thread, approver, approver_generation, session, ceiling_digest, request_id, payload_hash, context_json, status, created_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?)`).run(message, input.thread, input.approver, input.approverGeneration, input.session, input.ceilingDigest,
         input.requestId, hash, input.context === null ? null : JSON.stringify(canonical(input.context)), now.toISOString());
-      // The images it was sent with wait with it (this was the gap: a queued console message used to lose them).
+      // The images and uploaded attachments it was sent with wait with it.
+      if (attachmentIds.length > 0) attachConsoleReady(this.store, input.approver, attachmentIds, message, input.thread, now);
       if (files !== null && images.length > 0) attachConsoleImages(this.store, files, { account: input.approver, message, thread: input.thread, images }, now);
       return { kind: "queued" as const, row: this.get(message)!, already: false };
     });

@@ -58,7 +58,7 @@ import { composeSubscriptionLeadPrompt, performSubscriptionLeadRequest, type Sub
 import { LEAD_REPLY_LIMITS, leadContext, type LeadChannel } from './lead-context.js';
 import { shortenAsk } from './text-limits.js';
 import { envValue } from "./names.js";
-import { attachmentDataSection, attachmentNotes, type AttachmentDataEntry, type AttachmentFiles } from "./companion/attachments.js";
+import { attachmentDataSection, attachmentNotes, turnAttachments, type AttachmentDataEntry, type AttachmentFiles } from "./companion/attachments.js";
 import { deliverableClaim, deliverableRepair, dropDeliverableClaims, replyCarriesDeliverable } from "./reply-shape.js";
 
 export const LEAD_MESSAGE_MAX_CHARS = 2_000;
@@ -88,7 +88,7 @@ export type LeadTurnInput = {
    * delivery. Bind it to this turn instead of inserting a second copy. */
   queuedMessageId?: number;
   /** Called inside turn admission. A failed queue fence rolls admission back. */
-  onAdmitted?: (turn: number) => void;
+  onAdmitted?: (turn: number, messageId?: number) => void;
   /** A personal queue claim (lead-queue.ts) this turn runs: with `queuedMessageId`, the queued message of the person's
    * own thread this turn binds; admission lets it through the person's backlog (store.openLeadTurn). */
   queueClaim?: { message: number; runner: string; generation: number };
@@ -396,7 +396,7 @@ export async function runLeadTurn(input: LeadTurnInput): Promise<LeadTurnOutcome
     ...(input.evidenceRoot === undefined ? {} : { evidenceRoot: input.evidenceRoot }), ...(input.channel === undefined ? {} : { channel: input.channel }), ...(input.leadName === undefined ? {} : { leadName: input.leadName }) });
   // Attached files' contents are DATA too (the contract: untrusted, embedded commands ignored), after everything else.
   const attachmentData = input.attachmentFiles === undefined ? null : attachmentDataSection(input.attachmentFiles, text => redactForLead(text, view));
-  const document = attachmentData === null ? contextDocument : `${contextDocument}\n\n${attachmentData}`;
+  let document = attachmentData === null ? contextDocument : `${contextDocument}\n\n${attachmentData}`;
   // A team room names who wrote each message; a person's own queued message is just theirs.
   const authoredMessage = input.queuedMessageId === undefined || personalQueued ? message : `From ${who.name}:\n${message}`;
   const historyMessage = input.context === undefined ? authoredMessage : `${redactForLead(input.context, view)}\n\n${authoredMessage}`;
@@ -469,19 +469,31 @@ export async function runLeadTurn(input: LeadTurnInput): Promise<LeadTurnOutcome
     const started = store.startLeadTurn(turnId, now);
     if (!started.ok) throw new Error("new lead turn could not start");
     setLeadTurnRoute(store, turnId, started.generation, route);
-    if (input.queuedMessageId === undefined) store.appendLeadMessage({ thread: thread.id, turn: turnId, role: "operator", text: message }, now);
-    else {
+    let messageId: number;
+    if (input.queuedMessageId === undefined) {
+      messageId = store.appendLeadMessage({ thread: thread.id, turn: turnId, role: "operator", text: input.queuedText ?? message }, now);
+    } else {
       // Binding admits it: the same statement clears pending, so it joins history exactly when its turn exists (v128).
       const bound = store.handle.prepare("UPDATE lead_message SET turn=?, pending=0 WHERE id=? AND thread=? AND role='operator' AND turn IS NULL AND text=?")
         .run(turnId, input.queuedMessageId, thread.id, input.queuedText ?? message);
       if (Number(bound.changes) !== 1) throw new Error('The queued message changed before admission.');
+      messageId = input.queuedMessageId;
     }
-    input.onAdmitted?.(turnId);
+    input.onAdmitted?.(turnId, messageId);
     if (request !== undefined) store.replay({ idempotencyKey: `mate-send:${session.id}:${request}`, actor: who.name, at: now }, "mate-send", () => ({ digest, turn: turnId }));
-    return { ok: true as const, turnId, generation: started.generation };
+    return { ok: true as const, turnId, messageId, generation: started.generation };
   });
   if (!admitted.ok) return refuse(admitted.reason);
   if ("replayed" in admitted) return { ok: true, replayed: true, turn: admitted.turnId };
+  // Idle turns bind console attachments inside `onAdmitted` once `messageId` exists: refresh DATA handles from
+  // `pending.<n>` to `<messageId>.<n>` so `get_attachment` resolves them cleanly during the turn.
+  if (input.queuedMessageId === undefined && input.attachments !== undefined) {
+    const bound = turnAttachments(store, input.attachments, admitted.messageId);
+    if (bound.entries.length > 0) {
+      const boundData = attachmentDataSection(bound.entries, text => redactForLead(text, view));
+      if (boundData !== null) document = `${contextDocument}\n\n${boundData}`;
+    }
+  }
   const turnId = admitted.turnId;
   const started = { generation: admitted.generation };
   const turnStartedAt = now.getTime();

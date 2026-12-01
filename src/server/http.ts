@@ -473,7 +473,7 @@ export const chatPanelResultHref = (taskId: string, runId: number, tab: ResultTa
 
 // ---- request plumbing ------------------------------------------------------
 
-export async function form(request: IncomingMessage, cap = BODY_CAP): Promise<URLSearchParams> {
+export async function form(request: IncomingMessage, cap = BODY_CAP, allowJson = false): Promise<URLSearchParams> {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of request) {
@@ -481,7 +481,25 @@ export async function form(request: IncomingMessage, cap = BODY_CAP): Promise<UR
     if (size > cap) throw new Error("body too large");
     chunks.push(chunk as Buffer);
   }
-  return new URLSearchParams(Buffer.concat(chunks).toString("utf8"));
+  const raw = Buffer.concat(chunks).toString("utf8");
+  const contentType = String(request.headers["content-type"] ?? "");
+  if (allowJson && /^application\/json(?:\s*;|$)/i.test(contentType)) {
+    const params = new URLSearchParams();
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
+        for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+          if (typeof value === "string") params.set(key, value);
+          else if (typeof value === "number" || typeof value === "boolean") params.set(key, String(value));
+          else if (Array.isArray(value)) params.set(key, JSON.stringify(value));
+        }
+      }
+    } catch { /* malformed JSON: leaves params empty so route handler returns 400 */ }
+    const headerCsrf = request.headers["x-csrf-token"];
+    if (typeof headerCsrf === "string" && !params.has("csrf")) params.set("csrf", headerCsrf);
+    return params;
+  }
+  return new URLSearchParams(raw);
 }
 
 /** A refused chat setting (POST /chat/config): back on the lead's settings it is a ?problem=, which the page's section

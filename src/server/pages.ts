@@ -2,6 +2,7 @@ import { advancedShownNow } from "../advanced-view.js";
 import { detailShown, type LedgerEntry } from "../action-ledger.js";
 import { ACTIVITY_ACTORS, activityAge, activityLimit, activityMetrics, activityScope } from "../project-activity.js";
 import { admitRemoteTerminalRequest, isRemoteTerminalRequest, sendTerminalConnectionRefusal } from "../terminal-connection.js";
+import { remoteAllows } from "../operate-remote.js";
 import { spendLineOf } from "../settings-data.js";
 import { projectOutcomes } from '../project-outcomes.js';
 import { steerControlsFor } from "../steer-controls.js";
@@ -1157,15 +1158,29 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
 
   // The Live grid (docs/plans/agents-view.md §3), kept after every other handler.
   /** The Live grid's tiles (JSON, read-only): every role's running agents and those that just ended, that this viewer
-   * may see — the console's ceiling and the account's own access, proved per run, on every request. */
+   * may see — the console's ceiling and the account's own access, proved per run, on every request (browser sessions or
+   * admitted `terminal-remote` bearer tokens). */
   async function agentsLive(ctx: HandlerContext): Promise<void> {
     const { who, request, response } = ctx;
     response.setHeader("cache-control", "no-store");
-    // A browser session only (the route says so too): live output is never a token's to read.
-    if (who.via !== "cookie") return respond(response, 403, "application/json", JSON.stringify({ error: "session" }));
+    const remote = who.via === "bearer" && who.principal !== undefined && isRemoteTerminalRequest(request);
+    if (who.via !== "cookie" && !remote) return respond(response, 403, "application/json", JSON.stringify({ error: "session" }));
+    if (remote && who.via === "bearer" && who.principal !== undefined) {
+      const before = admitRemoteTerminalRequest(request, store, who.principal, clock);
+      if (!before.ok) return sendTerminalConnectionRefusal(request, response, before.status, before.error);
+      const principal = who.principal;
+      const canSee = (run: { taskRef: number }) => { const repo = taskRepoOf(run.taskRef); return repo !== null && visible(repo) && remoteAllows(store, principal, repo); };
+      const tiles = agentsLiveOf(store, clock(), { canSee, localRunner: options.localRunner, evidenceRoot: runtime.evidenceRoot });
+      const after = admitRemoteTerminalRequest(request, store, principal, clock);
+      if (!after.ok) return sendTerminalConnectionRefusal(request, response, after.status, after.error);
+      const shown = tiles.filter(tile => { const run = store.getRun(tile.runId); return run !== null && canSee(run); });
+      const account = store.accountOf(who.name);
+      const filed = account?.role === "approver" ? leadFiledLinks(store, who.name, shown.map(tile => tile.runId)) : new Map();
+      return respond(response, 200, "application/json", JSON.stringify({ tiles: shown.map(tile => ({ ...tile, filedBy: filed.get(tile.runId) ?? null })), leads: [] }));
+    }
     const browser = who as typeof who & { via: "cookie" };
     const canSee = (run: { taskRef: number }) => { const repo = taskRepoOf(run.taskRef); return repo !== null && visible(repo) && store.accountCanAccess(who.name, repo); };
-    const tiles = agentsLiveOf(store, clock(), { canSee, localRunner: options.localRunner });
+    const tiles = agentsLiveOf(store, clock(), { canSee, localRunner: options.localRunner, evidenceRoot: runtime.evidenceRoot });
     // The viewer's own lead turns, admitted as their chat is, from the session as it is saved now.
     const current = rereadBrowser(runtime, request, browser);
     const leads = current === null ? [] : leadTilesFor(runtime, current);
