@@ -468,7 +468,7 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
   "approveSetup": {
     "src/control-setup.ts#approveSetup@2": 1,
     "src/server/settings.ts#<module>": 2,
-    "src/server/settings.ts#createSettingsHandlers@1>controlAct@78><anonymous>@1": 1,
+    "src/server/settings.ts#createSettingsHandlers@1>controlAct@81><anonymous>@1": 1,
   },
   "approverHash": {
     "src/store.ts#<module>": 1,
@@ -488,8 +488,8 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/server/people-tokens.ts#createPeopleHandlers@2>rekeySend@26": 1,
     "src/server/people-tokens.ts#createPeopleHandlers@2>signupSend@13": 1,
     "src/server/settings.ts#<module>": 2,
-    "src/server/settings.ts#createSettingsHandlers@1>chatApprovalAct@81><anonymous>@1": 1,
-    "src/server/settings.ts#createSettingsHandlers@1>telegramPairAct@82><anonymous>@1": 1,
+    "src/server/settings.ts#createSettingsHandlers@1>chatApprovalAct@84><anonymous>@1": 1,
+    "src/server/settings.ts#createSettingsHandlers@1>telegramPairAct@85><anonymous>@1": 1,
     // Settings → Phone (settings-phone.ts): one typed-password check for its three acts.
     "src/server/settings-phone.ts#<module>": 2,
     "src/server/settings-phone.ts#createPhoneSettingsHandlers@6>passwordHolds@1": 1,
@@ -626,40 +626,40 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/server/people-tokens.ts#createPeopleHandlers@2>peopleRevoke@7": 1,
     "src/server/runtime.ts#<module>": 2,
     "src/server/settings.ts#createSettingsHandlers@1": 2,
-    "src/server/settings.ts#createSettingsHandlers@1>approvalSave@52": 1,
-    "src/server/settings.ts#createSettingsHandlers@1>backupsSave@61": 1,
-    "src/server/settings.ts#createSettingsHandlers@1>checksSave@59": 1,
-    "src/server/settings.ts#createSettingsHandlers@1>controlAct@78><anonymous>@1": 1,
-    "src/server/settings.ts#createSettingsHandlers@1>dataExport@62": 1,
-    "src/server/settings.ts#createSettingsHandlers@1>discordAct@84><anonymous>@1": 1,
-    "src/server/settings.ts#createSettingsHandlers@1>modeAct@95><anonymous>@1": 1,
+    "src/server/settings.ts#createSettingsHandlers@1>approvalSave@54": 1,
+    "src/server/settings.ts#createSettingsHandlers@1>backupsSave@63": 1,
+    "src/server/settings.ts#createSettingsHandlers@1>checksSave@61": 1,
+    "src/server/settings.ts#createSettingsHandlers@1>controlAct@81><anonymous>@1": 1,
+    "src/server/settings.ts#createSettingsHandlers@1>dataExport@64": 1,
+    "src/server/settings.ts#createSettingsHandlers@1>discordAct@87><anonymous>@1": 1,
+    "src/server/settings.ts#createSettingsHandlers@1>modeAct@98><anonymous>@1": 1,
     // Settings → Models (spend-dashboard slice 3): the editor's save and a preset's or switch's apply.
-    "src/server/settings.ts#createSettingsHandlers@1>modelsApply@114": 1,
+    "src/server/settings.ts#createSettingsHandlers@1>modelsApply@117": 1,
     // Easy-start C5: turning local mode off is an operator's step-up from a full session, proved inside the write's transaction.
-    "src/server/settings.ts#createSettingsHandlers@1>localModeOff@115>turned:store.transact(_)@1": 1,
-    "src/server/settings.ts#createSettingsHandlers@1>modelsSave@113": 1,
+    "src/server/settings.ts#createSettingsHandlers@1>localModeOff@118>turned:store.transact(_)@1": 1,
+    "src/server/settings.ts#createSettingsHandlers@1>modelsSave@116": 1,
     // Results routing (slice 2): Settings → Models → Suggested's step-up acts (accept, keep, suggestions on), last in
     // the handlers so the reviewed positions above stay as they were.
-    "src/server/settings.ts#createSettingsHandlers@1>modelsRuleAct@120><anonymous>@1": 1,
-    "src/server/settings.ts#createSettingsHandlers@1>policySave@51": 1,
-    "src/server/settings.ts#createSettingsHandlers@1>projectDelete@50": 1,
-    "src/server/settings.ts#createSettingsHandlers@1>projectLiveView@48": 1,
-    "src/server/settings.ts#createSettingsHandlers@1>pullRequestsSave@58": 1,
-    "src/server/settings.ts#createSettingsHandlers@1>requestLimitsSave@53": 1,
-    "src/server/settings.ts#createSettingsHandlers@1>retentionSave@56": 1,
-    "src/server/settings.ts#createSettingsHandlers@1>slackAct@79><anonymous>@1": 1,
-    "src/server/settings.ts#createSettingsHandlers@1>spendBudget@46": 1,
-    "src/server/settings.ts#createSettingsHandlers@1>storageAct@57><anonymous>@1": 1,
+    "src/server/settings.ts#createSettingsHandlers@1>modelsRuleAct@123><anonymous>@1": 1,
+    "src/server/settings.ts#createSettingsHandlers@1>policySave@53": 1,
+    "src/server/settings.ts#createSettingsHandlers@1>projectDelete@52": 1,
+    "src/server/settings.ts#createSettingsHandlers@1>projectLiveView@50": 1,
+    "src/server/settings.ts#createSettingsHandlers@1>pullRequestsSave@60": 1,
+    "src/server/settings.ts#createSettingsHandlers@1>requestLimitsSave@55": 1,
+    "src/server/settings.ts#createSettingsHandlers@1>retentionSave@58": 1,
+    "src/server/settings.ts#createSettingsHandlers@1>slackAct@82><anonymous>@1": 1,
+    "src/server/settings.ts#createSettingsHandlers@1>spendBudget@48": 1,
+    "src/server/settings.ts#createSettingsHandlers@1>storageAct@59><anonymous>@1": 1,
     // Settings → General: task sizing, an instance operator's step-up proved and written in one transaction.
-    "src/server/settings.ts#createSettingsHandlers@1>taskSizingAct@116>saved:store.transact(_)@2": 1,
+    "src/server/settings.ts#createSettingsHandlers@1>taskSizingAct@119>saved:store.transact(_)@2": 1,
     // Settings → General: interactive agent threads, an instance operator's step-up proved and written in one transaction.
     // Your own Claude sign-in for threads: checked again, or removed (yours, or an operator removing someone else's), each
     // proved in its own transaction.
-    "src/server/settings.ts#createSettingsHandlers@1>flexibleSignInCheckAct@151>proved:store.transact(_)@1": 1,
-    "src/server/settings.ts#createSettingsHandlers@1>flexibleSignInClearAct@152>removed:store.transact(_)@2": 1,
-    "src/server/settings.ts#createSettingsHandlers@1>flexibleSwitchAct@117>saved:store.transact(_)@2": 1,
-    "src/server/settings.ts#createSettingsHandlers@1>teamsAct@83><anonymous>@1": 1,
-    "src/server/settings.ts#createSettingsHandlers@1>updatesAct@55><anonymous>@1": 1,
+    "src/server/settings.ts#createSettingsHandlers@1>flexibleSignInCheckAct@154>proved:store.transact(_)@1": 1,
+    "src/server/settings.ts#createSettingsHandlers@1>flexibleSignInClearAct@155>removed:store.transact(_)@2": 1,
+    "src/server/settings.ts#createSettingsHandlers@1>flexibleSwitchAct@120>saved:store.transact(_)@2": 1,
+    "src/server/settings.ts#createSettingsHandlers@1>teamsAct@86><anonymous>@1": 1,
+    "src/server/settings.ts#createSettingsHandlers@1>updatesAct@57><anonymous>@1": 1,
     "src/server/tasks.ts#createTasksHandlers@2": 2,
     "src/server/tasks.ts#createTasksHandlers@2>codeAct@25><anonymous>@1": 1,
     "src/server/tasks.ts#createTasksHandlers@2>taskMutation@42": 3,
@@ -675,7 +675,7 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     // Passwordless (docs/plans/passwordless.md): reviewed new sites.
     "src/operate.ts#credentialApprover@125": 1,
     "src/scope.ts#proveCredential@41": 1,
-    "src/server/settings.ts#createSettingsHandlers@1>telegramPairAct@82><anonymous>@1": 1,
+    "src/server/settings.ts#createSettingsHandlers@1>telegramPairAct@85><anonymous>@1": 1,
     // "Approve it to keep it" (fast-start.ts) and a held release's Let it go on (release-next.ts): a person, proved now.
     "src/operate.ts#keepGrownCommand@225": 1,
     "src/server/tasks.ts#createReleaseSheetHandlers@6": 2,
@@ -775,7 +775,6 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/browser/team-chat.tsx#restore@2": 1,
     // Reviewed UI-only stepUp.fresh read for workspace forms (mirrors flow-view.tsx StepUp / stepUpReady).
     "src/browser/ui/step-up.tsx#ReauthProof@4": 1,
-    "src/browser/ui/step-up.tsx#StepUpField@3": 1,
     "src/browser/ui/step-up.tsx#stepUpReady@2": 1,
     "src/browser/views/flow-view.tsx#StepUp@45": 1,
     "src/browser/views/flow-view.tsx#stepUpReady@46": 1,
@@ -799,7 +798,7 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/flow-send.ts#keep@12": 5,
     "src/flow-send.ts#sendStep@14": 3,
     // The re-read card (`fresh`), never a password: its tasks are recorded for the step it admits (task-tidy.md).
-    "src/browser/views/settings-form.tsx#SettingsSectionForm@20>needsPasswordPrompt@9": 1,
+    "src/browser/views/settings-form.tsx#SettingsSectionForm@21>needsPasswordPrompt@9": 1,
     // `view.fresh` on ModelsPageView is the list of newly discovered models ("New models"), unrelated to password freshness.
     "src/browser/views/settings-pages-view.tsx#ModelsPageView@6": 2,
     // Reviewed UI-only stepUp.fresh / remembered-display attribute in ApprovalBox (mirrors StepUp/StepUpField; server re-verifies).
@@ -847,7 +846,7 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/server/remote.ts#createRemoteHandlers@1>oauthHttp:createOAuthHttp(_).session@10": 1,
     "src/server/request-context.ts#<module>": 1,
     "src/server/runtime.ts#<module>": 2,
-    "src/server/settings.ts#createSettingsHandlers@1>modelsView@101": 1,
+    "src/server/settings.ts#createSettingsHandlers@1>modelsView@104": 1,
     "src/server/task-views.ts#createTaskViews@1>taskViewData@12><anonymous>@18": 2,
     "src/server/tasks.ts#createReleaseSheetHandlers@6>sheetScreen@2>remembered@1": 2,
     "src/server/tasks.ts#createTasksHandlers@2>peekFragment@41>work@2": 11,
@@ -901,7 +900,7 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
   "freshFloor": {
     "src/serve.ts#buildDecisionServer@2>freshFactsOf@55>floor@6": 1,
     "src/server/session.ts#<module>": 1,
-    "src/server/settings.ts#createSettingsHandlers@1>forgetPassword@41": 1,
+    "src/server/settings.ts#createSettingsHandlers@1>forgetPassword@43": 1,
   },
   "freshScope": {
     "src/scope.ts#<module>": 1,
@@ -945,7 +944,7 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/server/people-tokens.ts#createPeopleHandlers@2>passwordSetSend@29": 1,
     "src/server/people-tokens.ts#createPeopleHandlers@2>signupSend@13": 1,
     "src/server/session.ts#<module>": 1,
-    "src/server/settings.ts#createSettingsHandlers@1>forgetPassword@41": 1,
+    "src/server/settings.ts#createSettingsHandlers@1>forgetPassword@43": 1,
   },
   "proveAccountNow": {
     "src/device-pair.ts#<module>": 2,
@@ -990,7 +989,7 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/serve.ts#buildDecisionServer@2>freshFactsOf@55>ssoNow@4": 1,
     "src/server/people-tokens.ts#createPeopleHandlers@2>ssoFinish@12": 1,
     "src/server/session.ts#<module>": 1,
-    "src/server/settings.ts#createSettingsHandlers@1>forgetPassword@41": 1,
+    "src/server/settings.ts#createSettingsHandlers@1>forgetPassword@43": 1,
   },
   "ssoNowAvailable": {
     "src/scope.ts#proveAccountNow@38": 1,
@@ -1012,7 +1011,7 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/serve.ts#buildDecisionServer@2>freshFactsOf@55>ssoReauthAt@3": 1,
     "src/server/people-tokens.ts#createPeopleHandlers@2>ssoFinish@12": 1,
     "src/server/session.ts#<module>": 1,
-    "src/server/settings.ts#createSettingsHandlers@1>forgetPassword@41": 1,
+    "src/server/settings.ts#createSettingsHandlers@1>forgetPassword@43": 1,
   },
   "verifyApproverByPassword": {
     // toolroll card: a read, signed in as flaky is.
@@ -1085,42 +1084,42 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/server/people-tokens.ts#createPeopleHandlers@2>peopleInvite@5": 1,
     "src/server/runtime.ts#<module>": 1,
     "src/server/settings.ts#createSettingsHandlers@1": 2,
-    "src/server/settings.ts#createSettingsHandlers@1>passwordlessSave@30": 1,
-    "src/server/settings.ts#createSettingsHandlers@1>signInSave@54": 1,
-    "src/server/settings.ts#createSettingsHandlers@1>slackAct@79><anonymous>@1": 1,
-    "src/server/settings.ts#createSettingsHandlers@1>teamsAct@83><anonymous>@1": 1,
-    "src/server/settings.ts#createSettingsHandlers@1>discordAct@84><anonymous>@1": 1,
-    "src/server/settings.ts#createSettingsHandlers@1>modeAct@95><anonymous>@1": 1,
+    "src/server/settings.ts#createSettingsHandlers@1>passwordlessSave@31": 1,
+    "src/server/settings.ts#createSettingsHandlers@1>signInSave@56": 1,
+    "src/server/settings.ts#createSettingsHandlers@1>slackAct@82><anonymous>@1": 1,
+    "src/server/settings.ts#createSettingsHandlers@1>teamsAct@86><anonymous>@1": 1,
+    "src/server/settings.ts#createSettingsHandlers@1>discordAct@87><anonymous>@1": 1,
+    "src/server/settings.ts#createSettingsHandlers@1>modeAct@98><anonymous>@1": 1,
     // Passwordless review round 1: reviewed new sites.
     "src/server/flows.ts#createFlowsHandlers@1>flowAct@31><anonymous>@1": 3,
     // Agent Baseline arc 1: Settings → Project → Network, a password typed now (reviewed new site).
-    "src/server/settings.ts#createSettingsHandlers@1>projectNetwork@49": 1,
-    "src/server/settings.ts#createSettingsHandlers@1>projectFallback@121": 1,
-    "src/server/settings.ts#createSettingsHandlers@1>projectFlexible@124": 1,
+    "src/server/settings.ts#createSettingsHandlers@1>projectNetwork@51": 1,
+    "src/server/settings.ts#createSettingsHandlers@1>projectFallback@124": 1,
+    "src/server/settings.ts#createSettingsHandlers@1>projectFlexible@127": 1,
     // Solo or team: "It's just me" is a credential act from a full session, proved inside the declaration's transaction.
-    "src/server/settings.ts#createSettingsHandlers@1>justMe@118>said:store.transact(_)@1": 1,
-    "src/server/settings.ts#createSettingsHandlers@1>projectWrites@104": 1,
-    "src/server/settings.ts#createSettingsHandlers@1>projectCheckAccess@105": 1,
+    "src/server/settings.ts#createSettingsHandlers@1>justMe@121>said:store.transact(_)@1": 1,
+    "src/server/settings.ts#createSettingsHandlers@1>projectWrites@107": 1,
+    "src/server/settings.ts#createSettingsHandlers@1>projectCheckAccess@108": 1,
     // Sandbox parity C9: Settings → Project → Home folder, a password typed now (reviewed new site).
-    "src/server/settings.ts#createSettingsHandlers@1>projectSandbox@106": 1,
+    "src/server/settings.ts#createSettingsHandlers@1>projectSandbox@109": 1,
     // Auto-approve green: Settings → Approval rules → Release approval, a password typed now (reviewed new site).
-    "src/server/settings.ts#createSettingsHandlers@1>releaseApprovalSave@107": 1,
+    "src/server/settings.ts#createSettingsHandlers@1>releaseApprovalSave@110": 1,
     // Solo or team (Codex round 1): connections, tools and their secrets, monitoring, Full access, pull requests on, a
     // coding session's additional access and a flow's key and browser are credential acts, never the session.
-    "src/server/settings.ts#createSettingsHandlers@1>monitoringSave@66": 1,
-    "src/server/settings.ts#createSettingsHandlers@1>permissionDefaultSave@86": 1,
-    "src/server/settings.ts#createSettingsHandlers@1>pullRequestsSave@58": 1,
-    "src/server/settings.ts#createSettingsHandlers@1>toolsChange@68": 1,
-    "src/server/settings.ts#createSettingsHandlers@1>toolsConnect@67": 1,
+    "src/server/settings.ts#createSettingsHandlers@1>monitoringSave@68": 1,
+    "src/server/settings.ts#createSettingsHandlers@1>permissionDefaultSave@89": 1,
+    "src/server/settings.ts#createSettingsHandlers@1>pullRequestsSave@60": 1,
+    "src/server/settings.ts#createSettingsHandlers@1>toolsChange@70": 1,
+    "src/server/settings.ts#createSettingsHandlers@1>toolsConnect@69": 1,
     "src/server/tasks.ts#createTasksHandlers@2": 2,
     "src/server/tasks.ts#createTasksHandlers@2>codeAct@25><anonymous>@1": 1,
     // Solo or team (Codex round 2): saving a provider key, the Telegram bot token, the mail account or a Google account.
-    "src/server/settings.ts#createSettingsHandlers@1>providerKeyAct@91><anonymous>@1": 1,
-    "src/server/settings.ts#createSettingsHandlers@1>telegramTokenSave@92": 1,
-    "src/server/settings.ts#createSettingsHandlers@1>emailAct@93><anonymous>@1": 1,
-    "src/server/settings.ts#createSettingsHandlers@1>googleAct@94><anonymous>@1": 1,
+    "src/server/settings.ts#createSettingsHandlers@1>providerKeyAct@94><anonymous>@1": 1,
+    "src/server/settings.ts#createSettingsHandlers@1>telegramTokenSave@95": 1,
+    "src/server/settings.ts#createSettingsHandlers@1>emailAct@96><anonymous>@1": 1,
+    "src/server/settings.ts#createSettingsHandlers@1>googleAct@97><anonymous>@1": 1,
     // Interactive agent threads on relays the person's Claude sign-in: a credential act, solo included (reviewed new site).
-    "src/server/settings.ts#createSettingsHandlers@1>flexibleSwitchAct@117>saved:store.transact(_)@2": 1,
+    "src/server/settings.ts#createSettingsHandlers@1>flexibleSwitchAct@120>saved:store.transact(_)@2": 1,
   },
   credentialApprover: {
     "src/operate.ts#runnerCommand@22": 2,
