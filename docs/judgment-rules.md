@@ -5,7 +5,7 @@ Each hard-coded rule in the core modules is sorted into one of two classes:
 - **KEEP** — a typed fact the host holds, consent, a physical or protocol limit, an outside fact, security, or self-healing.
 - **CANDIDATE** — a made-up threshold or heuristic that an agent could decide from facts it already has.
 
-A candidate is removed only when the agent already gets the facts it needs; its intent then moves into the agent's prompt or tool text. When in doubt, it stays. Line numbers are as of branch `loc-m6-core`.
+A candidate is removed only when the agent already gets the facts it needs; its intent then moves into the agent's prompt or tool text. When in doubt, it stays. Line numbers are as of branch `loc-m6-core`. On 2026-11-30 Alex ruled on the candidates first kept here: a limit stays only if the reference harness (Infinitary) has the same requirement.
 
 Columns: file:line — what it decides — class — kept / removed.
 
@@ -34,9 +34,9 @@ Columns: file:line — what it decides — class — kept / removed.
   - After: the machine still writes the commit from the agreed goal (never from the agent's prose), and the subject is the first sentence, uncut.
   - Where the intent went: the places the goal is shaped. The lead's `propose_task` description asks for a goal that opens with a short imperative sentence of about 50–72 characters, the commit subject; the planner's prompt says the same about the goal it writes.
 
-## Kept — CANDIDATE, but not confident enough to remove
+## Kept by Alex's ruling (matches the reference harness)
 
-- `src/invoke.ts:301` and `src/builder.ts:424` — the default 30-minute clock when no sealed timeout exists — CANDIDATE — kept. It is a stop rail on unattended spend.
+- `src/invoke.ts:301` and `src/builder.ts:425` — the default 30-minute clock when no sealed timeout exists — **KEEP, by Alex's ruling against the reference harness**. Infinitary has the equivalent: a 20-minute whole-turn backstop plus a 300 s per-request bound. With no default turn cap, this clock is what bounds unattended spend.
 
 ## Kept — KEEP
 
@@ -56,20 +56,20 @@ Columns: file:line — what it decides — class — kept / removed.
 - `:2892` — one retry of the project check after a missing program — KEEP (self-healing; auto-approval refuses retries).
 - `:3795` — 16 KiB of the malformed payload is quoted into a fresh repair prompt — KEEP (size bound).
 - `:4048`, `:4065`, `:4174` — prompt text: rerun a failing test once, offer 2–6 options, at most one plan revision. This is already prompt text, enforced by the decision and revision contracts — KEEP.
-- `:4410` and the SHA regex beside it — the import ref and shipped commit shapes — KEEP (security).
+- `:4407` and the SHA regex beside it — the import ref and shipped commit shapes — KEEP (security).
 
 ### claim.ts
 
-- `:151` — an external mirror's last full sync must be under 15 minutes old to admit work — KEEP (safety rail).
-- `:176` — 15-minute lease TTL — KEEP (lease).
-- `:290`, `:412` — sweep parallelism and runner capacity come from stored config — KEEP (fact).
-- `:909` — a planner repair chain is at most `STRUCTURED_REPAIR_ATTEMPTS` (2) edges deep. Previously a literal 2 — KEEP (self-healing).
-- `:974` and the other `oneLine(…, N)` calls — the length of notification and hold text — KEEP (display bound).
-- `:1083-1084`, `:1388-1391` — 3 strikes then stall; backoff of 1 m then 2 m. The unreachable 4/8/16 m entries are dropped — KEEP (self-healing).
-- `:1235` — auth-expired: no strike, the provider is paused — KEEP (outside fact from the gateway).
-- `:1250` — a commit failure goes straight to an incident and a hold — KEEP (security / fact).
-- `:1286` — the agent's own error stops at once and is never auto-retried (owner's rule, 2026-11-16) — KEEP (owner policy).
-- `:1457`, `:1498` — the planner amendment is capped at 1,000 characters; the plan-contract evidence cap — KEEP (storage bound).
+- `:150` — an external mirror's last full sync must be under 15 minutes old to admit work — KEEP (safety rail).
+- `:175` — 15-minute lease TTL — KEEP (lease).
+- `:289`, `:411` — sweep parallelism and runner capacity come from stored config — KEEP (fact).
+- `:882` — a planner repair chain is at most `STRUCTURED_REPAIR_ATTEMPTS` (2) edges deep. Previously a literal 2 — KEEP (self-healing).
+- `:947` and the other `oneLine(…, N)` calls — the length of notification and hold text — KEEP (display bound).
+- `:1056-1057`, `:1361-1364` — 3 strikes then stall; backoff of 1 m then 2 m. The unreachable 4/8/16 m entries are dropped — KEEP (self-healing).
+- `:1208` — auth-expired: no strike, the provider is paused — KEEP (outside fact from the gateway).
+- `:1223` — a commit failure goes straight to an incident and a hold — KEEP (security / fact).
+- `:1259` — the agent's own error stops at once and is never auto-retried (owner's rule, 2026-11-16) — KEEP (owner policy).
+- `:1430`, `:1471` — the planner amendment is capped at 1,000 characters; the plan-contract evidence cap — KEEP (storage bound).
 
 ### scope.ts
 
@@ -106,10 +106,10 @@ Columns: file:line — what it decides — class — kept / removed.
 
 - `planner.ts:74`, `:75` — a 20-minute planner clock; the turn ceiling is `CLAUDE_LIMITS` — KEEP (spend rail; sealed when profiled).
 - `planner.ts:151` — untrusted titles are neutralised and cut to 300 characters in the brief — KEEP (security).
-- `planner.ts:232` — prompt text "at most 12 items per list" — KEEP (already prompt text).
-- `planner.ts:338` — document-only repair eligibility, from structured problem codes — KEEP (fact).
-- `planner.ts:384` — a 64 KiB structured-output cap — KEEP (size bound).
-- `planner.ts:1057` — `STRUCTURED_REPAIR_ATTEMPTS` self-corrections — KEEP (self-healing).
-- `planner-source.ts:47`/`:314`, `:315`, `:312` — at most 32 touches, 200-character paths, an 8,000-character goal. These are the plan contract's own bounds — KEEP (contract / storage).
-- `planner-source.ts:39`/`:345` — the outside reference cap — KEEP (storage).
-- `planner-source.ts:371` — 80 characters per contract-change field at approval — KEEP (display).
+- `planner.ts:234` — prompt text "at most 12 items per list" — KEEP (already prompt text).
+- `planner.ts:340` — document-only repair eligibility, from structured problem codes — KEEP (fact).
+- `planner.ts:386` — a 64 KiB structured-output cap — KEEP (size bound).
+- `planner.ts:1059` — `STRUCTURED_REPAIR_ATTEMPTS` self-corrections — KEEP (self-healing).
+- `planner-source.ts:308`, `:309`, `:306` — at most 32 touches, 200-character paths, an 8,000-character goal. These are the plan contract's own bounds — KEEP (contract / storage).
+- `planner-source.ts:339` — the outside reference cap — KEEP (storage).
+- `planner-source.ts:365` — 80 characters per contract-change field at approval — KEEP (display).
