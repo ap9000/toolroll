@@ -75,7 +75,7 @@ function sendBrowserError(response: HandlerContext["response"], err: unknown): v
  * Validates navigation URLs before reaching Chrome: allows only http://, https://, or about:blank, and rejects
  * link-local / cloud metadata / unspecified addresses (SSRF guard).
  */
-export function validateBrowserUrl(raw: string): string {
+function validateBrowserUrl(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed) throw Object.assign(new Error("URL is required."), { code: "invalid_params" });
   if (trimmed.length > 2_000) throw Object.assign(new Error("URL is too long."), { code: "invalid_params" });

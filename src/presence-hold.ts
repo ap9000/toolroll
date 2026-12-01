@@ -32,7 +32,7 @@ export interface PresenceSnapshot {
 
 export type PresenceProbe = () => Promise<PresenceSnapshot> | PresenceSnapshot;
 
-export type PresenceReason =
+type PresenceReason =
   | "at_mac"
   | "local_heartbeat"
   | "screen_locked"
@@ -54,11 +54,6 @@ let globalLastLocalActivityMs: number | null = null;
 /** Record recent interactive activity on the Mac app or local Web UI. */
 export function markLocalActivity(nowMs: number = Date.now()): void {
   globalLastLocalActivityMs = nowMs;
-}
-
-/** Read the timestamp (ms) of the last recorded Mac/Web UI activity, or `null`. */
-export function getLastLocalActivityMs(): number | null {
-  return globalLastLocalActivityMs;
 }
 
 /** Test seam: reset the process-wide local activity timestamp. */
@@ -99,7 +94,7 @@ export function parseScreenLocked(stdout: string): boolean | null {
 }
 
 /** Default macOS presence probe using zero-dependency `ioreg` calls. */
-export async function probeMacPresence(platform: NodeJS.Platform = process.platform): Promise<PresenceSnapshot> {
+async function probeMacPresence(platform: NodeJS.Platform = process.platform): Promise<PresenceSnapshot> {
   if (platform !== "darwin") {
     return { screenLocked: null, idleMs: null };
   }

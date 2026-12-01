@@ -4,47 +4,59 @@ Each release opens with one line on its theme, then **New**, **Changed**, **Fixe
 the ones it has). Each item is at most two lines and says where to find it. Notes for maintainers (CI, the release
 tooling) go on the GitHub release, not here. Entries before 0.9.104 use the older format.
 
-## 0.9.133 — 2026-11-29
+## 0.9.133 — 2026-12-01
 
-Pages appear in a third of a second on a phone, the iPhone app answers and acts on the lead's cards, and the app runs
-on iPad with more than one Mac.
+A leaner, faster Toolroll: every decision in one sortable list, a live view of every agent, a shared browser that signs
+in with 1Password without showing agents your passwords, and much more you can do from an iPhone, iPad or Mac.
 
 ### New
+- Needs you: sort Newest first or Oldest first on the web, Mac, iPhone and iPad. Every waiting decision is listed.
+- Agents → Live: watch each agent's changes as they happen, open its inspector beside the grid, and see its subagents.
+  On the Mac: the Live Fleet grid (⇧⌘L) with hover previews.
+- Shared browser (Agents → Live, and on the Mac): one Chrome you and your agents share; take it over from your phone.
+  1Password fills sign-ins into real login fields, and agents only ever see masked values.
+- Settings → Standing directions: plain-language rules that every lead chat, plan, build and review follows, for all
+  projects or one.
+- Lead chat: take a message back within 60 seconds, attach files on the web and Mac, and dictate on the Mac and iPhone.
+- Mac: a floating card and lead overlay (⌃⇧O) to decide without switching windows; put a card off with Later.
+- First run finds the coding agents you already have installed and signed in, in the terminal, the console and the Mac.
+- New agents: Grok Build, GitHub Copilot, Kiro, Amp and Factory Droid; the Grok Bot MCP server is in the tool catalog.
+- iPhone notifications through Apple push: held while you're at your Mac, withdrawn once answered elsewhere. Needs an
+  APNs key in `~/.toolroll/apns.json`.
 - iPhone lead chat: confirm or dismiss the lead's cards; approve, accept or resume straight from a card, checked
-  against your Mac's own terms first.
-- iPhone: answer questions, release a hold, plan again, retry, steer and stop a running task without your Mac.
-- Approvals on the phone: choose at pairing to be asked every time, or once and then stay unlocked for 15 min, 1 hour
-  or 8 hours (change it in Settings → Phone). Phones paired before keep how they work today.
+  against your Mac's own terms first. Attach photos, files and PDFs; photo location and metadata are stripped.
+- iPhone: answer questions, release a hold, plan again, retry, steer and stop a running task, or file a new one (also
+  from a GitHub issue or pull request). Nothing is built until you approve its plan.
+- iPhone diffs: syntax colours, word-level changes, a file list, and line comments you send back as one revise.
+- iPhone widgets, Lock Screen and Dynamic Island show what needs you and what's running. Siri and Shortcuts: "What
+  needs me?" and "Ask the lead". Titles stay off the Lock Screen unless you turn them on.
+- Approvals on the phone: be asked every time, or once and then stay unlocked for 15 min, 1 hour or 8 hours
+  (Settings → Phone). Phones paired before keep how they work today.
 - iPad: sidebar and detail layout, keyboard shortcuts (⌘N, ⌘K, ⌘↵), and drag files into the lead chat.
 - Several Macs: pair up to 8, switch between them, and see what needs you on all of them; each Mac's data stays its own.
+- Canvas from the phone: pin canvases and capture your Mac's screen from an iPhone or iPad.
 
 ### Changed
-- Console pages are drawn on your Mac and show at once (about 0.3 s on a phone, first visit included), then become
-  interactive.
-
-## 0.9.132 — 2026-11-29
-
-Do more from your iPhone: attachments with the lead, new tasks, real diff review, widgets and Siri; pages load faster
-on a phone, and Toolroll keeps itself running through release checks and deploys.
-
-### New
-- iPhone Lead tab: attach photos, files and PDFs (the lead sees PDF pages as images); open the lead's images full
-  screen. Photo location and other metadata are stripped; files are checked for secrets on your Mac.
-- iPhone: file a new task, or start one from a GitHub issue or pull request. Nothing is built until you approve its plan.
-- iPhone diffs: syntax colours, word-level changes, a file list, and line comments you send back as one revise.
-- iPhone widgets, Lock Screen and Dynamic Island: what needs you and what's running. Siri and Shortcuts: "What needs
-  me?", "Ask the lead" (a draft you still send yourself). Titles stay off the Lock Screen unless you turn them on.
-
-### Changed
-- Console pages are smaller and compressed, and the Flows canvas loads only when opened; the Result tab loads each
-  file's diff when you open it (2.1 MB → under 400 KB). Settings changes in place.
+- Console pages show at once: about 0.3 s on a recent phone and about 0.6 s on a slow one, first visit included.
+  The Result tab loads each file's diff when you open it.
+- The installed package is about 20% smaller, and Toolroll's own code is far smaller, with the same features.
+- The lead reuses its cached prompt between steps, so each reply costs fewer tokens; memory notes use a smaller model.
+- When a plan's quota runs low, routine work steps down to a cheaper model. A model you picked always wins.
+- Builds no longer stop at a fixed turn limit, and commit subjects are no longer cut short.
 - While a release check runs on this Mac, other builds wait their turn, so the check isn't slowed into failure.
 - A deploy waits for chat answers to finish, and for a slow but healthy restart, instead of stopping.
 - A release whose command was interrupted is picked up again by your console when that's safe.
+- Mac: Demo mode no longer starts on its own.
 
 ### Fixed
+- Toolroll no longer triggers macOS password prompts when it reads this Mac's Tailscale name.
 - A deploy no longer stops with "console does not answer" when only this Mac's Tailscale name lookup dropped.
 - A builder that restarts tells you once it's back ("restarted automatically"), not before.
+- A failed task's page leads with Retry, as every other screen does.
+
+### Action needed
+- On Toolroll 0.9.130 or older? Install 0.9.131 and open it once (`npm i -g toolroll@0.9.131`), then update to this
+  release. This release won't open older databases. On 0.9.131 there's nothing to do.
 
 ## 0.9.131 — 2026-11-29
 

@@ -8,7 +8,6 @@ import { CHAT_ACTIONS, sharedActionNeedsReview, sharedActionPayload, sharedActio
 import { cardOfProposal, cardPlainOf, cardsFirst, isCardProposal } from "./chat-card.js";
 import { CHAT_CONTROLS, chatControlHref, isChatControl } from "./chat-controls.js";
 import { CHAT_TASK_ACTIONS, isChatTaskAction } from "./chat-task-actions.js";
-import { canTakeBackMessage, TAKE_BACK_WINDOW_MS, takeBackRemainingMs } from "./chat-take-back.js";
 import { isCheckLevel } from "./check-levels.js";
 import { ENGINE_API_VERSION, type LeadChat, type LeadChatCard, type LeadChatLink } from "./contracts/engine-api.js";
 import { closedQuestionReason } from "./decision.js";
@@ -472,5 +471,3 @@ export function leadChatOf(input: LeadChatReadInput): LeadChat {
     messages,
   };
 }
-
-export { canTakeBackMessage, TAKE_BACK_WINDOW_MS, takeBackRemainingMs };

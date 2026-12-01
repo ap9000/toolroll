@@ -208,7 +208,7 @@ describe("schema v194 baseline & v190..v194 live compatibility", () => {
   );
 
   test.each([189, -189, 107, -107, 47, 1])(
-    "version %s (< 190) fails closed before any DDL with upgrade-through-v0.9.133 guidance",
+    "version %s (< 190) fails closed before any DDL with upgrade-through-v0.9.131 guidance",
     version => {
       const dir = scratch();
       const file = baselineFile(join(dir, `old-${version}.db`), version);
@@ -216,7 +216,7 @@ describe("schema v194 baseline & v190..v194 live compatibility", () => {
       const before = snapshot(file);
       const steps: string[] = [];
 
-      expect(() => openStore(file, { migrationStep: step => steps.push(step) })).toThrow(/older than v190.*v0\.9\.133/);
+      expect(() => openStore(file, { migrationStep: step => steps.push(step) })).toThrow(/older than v190.*v0\.9\.131/);
       expect(steps).toEqual([]);
       expect(snapshot(file)).toEqual(before);
       expect(readFileSync(file).equals(originalBytes)).toBe(true);

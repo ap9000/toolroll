@@ -13,8 +13,6 @@ import type { Store } from "./store.js";
 
 export type ModelBucket = "premium" | "high" | "medium" | "low";
 
-export const MODEL_BUCKETS: readonly ModelBucket[] = Object.freeze(["premium", "high", "medium", "low"]);
-
 export type RoutingTaskKind =
   // low
   | "memory-extract"
@@ -34,11 +32,11 @@ export type RoutingTaskKind =
   | "lead-planning"
   | "deep-build";
 
-export type ProviderFamily = "claude" | "codex" | "gemini";
+type ProviderFamily = "claude" | "codex" | "gemini";
 
 export const DEFAULT_HEADROOM_FLOOR_PERCENT = 20;
 
-export const BUCKET_MODELS: Readonly<Record<ProviderFamily, Readonly<Record<ModelBucket, string>>>> = Object.freeze({
+const BUCKET_MODELS: Readonly<Record<ProviderFamily, Readonly<Record<ModelBucket, string>>>> = Object.freeze({
   claude: Object.freeze({
     low: "claude-haiku-4-5",
     medium: "claude-sonnet-4-6",
@@ -156,7 +154,7 @@ export function stepDownBucket(bucket: ModelBucket): ModelBucket {
 }
 
 /** Map a Toolroll provider id (and optional reference model for OpenRouter) to a routing family. */
-export function providerFamilyOf(provider: string, referenceModel?: string | null): ProviderFamily | null {
+function providerFamilyOf(provider: string, referenceModel?: string | null): ProviderFamily | null {
   const p = provider.trim().toLowerCase();
   if (p === "claude" || p === "claude-subscription" || p === "anthropic-api" || p === "anthropic") return "claude";
   if (p === "codex" || p === "codex-subscription" || p === "openai" || p === "openai-api") return "codex";
@@ -183,7 +181,7 @@ export function modelForBucket(provider: string, bucket: ModelBucket, referenceM
 }
 
 /** Convert a ProviderRoom (5-hour and weekly used percentages) into a HeadroomReading. */
-export function headroomReadingFromRoom(room: ProviderRoom): HeadroomReading {
+function headroomReadingFromRoom(room: ProviderRoom): HeadroomReading {
   const five = room.fiveHour;
   const week = room.weekly;
   if (five === null && week === null) {
@@ -350,7 +348,7 @@ export function routeWorkerModel(
 }
 
 /** Map a PhaseRoute's task sizing / quality signals to one of the 4 buckets for PlanSheet explanation. */
-export function bucketForPhaseRoute(route: PhaseRoute, phase: Phase = "build"): ModelBucket {
+function bucketForPhaseRoute(route: PhaseRoute, phase: Phase = "build"): ModelBucket {
   if (phase === "review") return "high";
   if (route.qualityMode === "strict" || route.size?.risky === true) return "high";
   if (route.size?.size === "large") return "high";

@@ -15,11 +15,9 @@ This branch (`refactor/loc-reduction`) is the base for everything below.
 - **Judgment rules:** the inventory is in `docs/judgment-rules.md`. Rule from Alex: a limit stays only if Infinitary (our reference harness) has the same requirement.
 
 ## Release order
-1. **0.9.133 first, as the bridge release.**
-   - This branch refuses databases older than v190 ("update through v0.9.133 first"), so 0.9.133 must ship before it.
-   - 0.9.133 = `release-0.9.133` + `fix/0.9.133-audit-polish` + `interactive-fast`.
-   - Needs Alex's yes to start CI.
-2. **This refactor next.**
+- This branch ships as 0.9.133. It already contains `release-0.9.133`, `fix/0.9.133-audit-polish` and the speed work.
+- No bridge release is needed: databases at v190 (0.9.131, published) upgrade in place. Older ones are refused with
+  "update through v0.9.131 first".
 
 ## Queued work, in Alex's order
 1. **Direct phone connection.** See `direct-phone-connection.md` (rev 3, reviewed by Codex twice; about 24 agent-days).

@@ -15,7 +15,7 @@ import { keyed } from "../mutation-key.js";
 import { cn } from "../ui/index.js";
 import { FormToken } from "../ui/post-form.js";
 
-export type SharedBrowserSession = {
+type SharedBrowserSession = {
   id: string;
   profile: string;
   url: string;
@@ -28,7 +28,7 @@ export type SharedBrowserSession = {
   updatedAt: string;
 };
 
-export type SharedBrowserProfile = {
+type SharedBrowserProfile = {
   id: string;
   label: string;
   allowedOrigins: string[];
@@ -49,7 +49,7 @@ export type SharedBrowserState = {
   } | null;
 };
 
-export type SharedBrowserCredentialItem = {
+type SharedBrowserCredentialItem = {
   id: string;
   title: string;
   vault: string;
@@ -57,7 +57,7 @@ export type SharedBrowserCredentialItem = {
   hasOtp: boolean;
 };
 
-export type SharedBrowserCredentialsResponse = {
+type SharedBrowserCredentialsResponse = {
   sessionId: string | null;
   origin: string;
   available: boolean;

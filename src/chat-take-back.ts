@@ -16,14 +16,14 @@ export const TAKE_BACK_WINDOW_MS = 60_000;
 export const TAKE_BACK_EXPIRED_MESSAGE = "That message can no longer be taken back.";
 const RESTORED_ATTACHMENT_TTL_MS = 24 * 3_600_000;
 
-export type TakeBackAttachment = {
+type TakeBackAttachment = {
   id: string;
   filename: string;
   mime: string;
   bytes: number;
 };
 
-export type TakeBackSuccess = {
+type TakeBackSuccess = {
   ok: true;
   messageId: number;
   threadId: number;
@@ -33,7 +33,7 @@ export type TakeBackSuccess = {
   attachments: TakeBackAttachment[];
 };
 
-export type TakeBackRefusal = {
+type TakeBackRefusal = {
   ok: false;
   status: 409;
   reason: string;

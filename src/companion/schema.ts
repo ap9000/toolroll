@@ -398,7 +398,6 @@ CREATE INDEX IF NOT EXISTS idx_companion_push_token_hex ON companion_push_token 
 `;
 
 export const V194_STEPS = Object.freeze(["companion-push-tokens"] as const);
-export const V194_TABLES = Object.freeze(["companion_push_token"] as const);
 
 const COMPANION_PUSH_TOKEN_V194: Column[] = [
   ["device_id", "TEXT", 1, 1],

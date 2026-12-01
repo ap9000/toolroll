@@ -70,7 +70,7 @@ describe("update-safe migrations", () => {
     expect(updateSafeSchema(192)).toBe(true);
     expect(updateSafeSchema(191)).toBe(true);
     expect(updateSafeSchema(190)).toBe(true);
-    // Below v190 nothing is carried: update through v0.9.133 first.
+    // Below v190 nothing is carried: update through v0.9.131 first.
     expect(updateSafeSchema(189)).toBe(false);
     expect(updateSafeSchema(107)).toBe(false);
     expect(updateSafeSchema(47)).toBe(false);
@@ -119,7 +119,7 @@ describe("update-safe migrations", () => {
     }
   });
 
-  test.each([189, 107, 47])("a v%s database (< 190) is refused in words that instruct updating through v0.9.133 first", async version => {
+  test.each([189, 107, 47])("a v%s database (< 190) is refused in words that instruct updating through v0.9.131 first", async version => {
     const dir = scratch();
     const file = join(dir, `v${version}.db`);
     seedPopulated(file, dir);
@@ -129,6 +129,6 @@ describe("update-safe migrations", () => {
 
     await expect(
       verifiedDatabaseBackup(file, join(dir, "older.backup.db"), GATE, undefined, undefined, updateSafeSchema),
-    ).rejects.toThrow(/older than v190 \(Toolroll 0\.9\.133\): update through v0\.9\.133 first/);
+    ).rejects.toThrow(/older than v190 \(Toolroll 0\.9\.131\): update through v0\.9\.131 first/);
   });
 });

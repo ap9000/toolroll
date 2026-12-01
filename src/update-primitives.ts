@@ -42,7 +42,7 @@ function connect(file: string, readOnly = false, accepts: SchemaAccepted = curre
   const schema = readSchemaVersion(db);
   if (!schema.ok || !accepts(schema.version)) {
     db.close();
-    if (schema.ok && schema.version !== null && Math.abs(schema.version) < MIN_COMPAT_SCHEMA_VERSION) throw Error(`This database is schema v${Math.abs(schema.version)}, older than v${MIN_COMPAT_SCHEMA_VERSION} (Toolroll 0.9.133): update through v0.9.133 first, then open it with this build. The installed app is unchanged.`);
+    if (schema.ok && schema.version !== null && Math.abs(schema.version) < MIN_COMPAT_SCHEMA_VERSION) throw Error(`This database is schema v${Math.abs(schema.version)}, older than v${MIN_COMPAT_SCHEMA_VERSION} (Toolroll 0.9.131): update through v0.9.131 first, then open it with this build. The installed app is unchanged.`);
     throw Error("This update needs the current database schema. Use the separate verified migration procedure; the installed app is unchanged.");
   }
   return db;

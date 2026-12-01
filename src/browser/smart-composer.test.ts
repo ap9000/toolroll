@@ -116,7 +116,7 @@ describe("smart-composer pure helpers", () => {
 });
 
 describe("LeadChat smart composer UI", () => {
-  let requests: { url: string; init?: RequestInit }[] = [];
+  let requests: { url: string; init?: RequestInit | undefined }[] = [];
   let responder: (url: string, init?: RequestInit) => Response;
 
   beforeEach(() => {

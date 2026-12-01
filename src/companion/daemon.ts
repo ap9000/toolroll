@@ -206,7 +206,7 @@ export const WORK_FEATURE = "work.v1";
 const WORK_V2_FEATURE = "work.v2";
 export const BROWSER_FEATURE = "browser.v1";
 export const PUSH_REGISTER_FEATURE = "push.register.v1";
-export const PAIRED_DEVICE_PUSH_ROUTES = new Set<string>([
+const PAIRED_DEVICE_PUSH_ROUTES = new Set<string>([
   "push.register.v1",
 ]);
 const PAIRED_DEVICE_BROWSER_ROUTES = new Set<string>([

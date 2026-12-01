@@ -33,7 +33,7 @@ export const APNS_SANDBOX_AUTHORITY = "https://api.sandbox.push.apple.com";
 
 /** Apple allows APNs provider tokens up to 60 minutes; rotate at 50 minutes. */
 export const APNS_JWT_MAX_AGE_MS = 50 * 60 * 1000;
-export const APNS_REQUEST_TIMEOUT_MS = 10_000;
+const APNS_REQUEST_TIMEOUT_MS = 10_000;
 export const APNS_DECISION_CATEGORY = "TOOLROLL_DECISION";
 
 /** Auto-discovery defaults for Toolroll's APNs key on disk (never contains key bytes). */
@@ -176,7 +176,7 @@ export function normalizeApnsToken(raw: string): string | null {
 const b64url = (buf: Buffer | string): string => Buffer.from(buf).toString("base64url");
 
 /** Mint one ES256 APNs provider JWT (`alg: ES256`, `kid`, `iss`, `iat`), IEEE-P1363 signature. */
-export function signApnsJwt(
+function signApnsJwt(
   key: KeyObject,
   keyId: string,
   teamId: string,
@@ -362,7 +362,7 @@ export class Http2ApnsTransport {
 
 // ---- Push payloads & invalidation classification ----------------------------
 
-export type ApnsInterruptionLevel = "passive" | "active" | "time-sensitive";
+type ApnsInterruptionLevel = "passive" | "active" | "time-sensitive";
 
 export interface ApnsAlertInput {
   notificationId: string;
@@ -420,7 +420,7 @@ export interface ApnsDeliveryResult {
 }
 
 /** Whether APNs rejected this device token permanently so it must be pruned from storage. */
-export function isInvalidApnsTokenResponse(res: Pick<ApnsResponse, "status" | "reason">): boolean {
+function isInvalidApnsTokenResponse(res: Pick<ApnsResponse, "status" | "reason">): boolean {
   if (res.status === 410) return true;
   if (res.status === 400 && (res.reason === "BadDeviceToken" || res.reason === "DeviceTokenNotForTopic")) {
     return true;
@@ -450,7 +450,7 @@ export function isTimeSensitiveNotification(input: { pushClass?: string | null; 
  * Generic words are always used unless `showTitles` is explicitly opted in, and even then
  * any string that fails `privateValue` falls back to generic words.
  */
-export function buildAlertApnsPayload(input: ApnsAlertInput): Record<string, unknown> {
+function buildAlertApnsPayload(input: ApnsAlertInput): Record<string, unknown> {
   const safeFallbackTitle = "Toolroll";
   const safeFallbackBody = "Toolroll needs your attention";
 
@@ -488,7 +488,7 @@ export function buildAlertApnsPayload(input: ApnsAlertInput): Record<string, unk
 }
 
 /** Build a silent background withdrawal payload so iOS clears stale Lock Screen alerts. */
-export function buildWithdrawalApnsPayload(notificationId: string, badge?: number | null): Record<string, unknown> {
+function buildWithdrawalApnsPayload(notificationId: string, badge?: number | null): Record<string, unknown> {
   const aps: Record<string, unknown> = { "content-available": 1 };
   if (typeof badge === "number" && Number.isSafeInteger(badge) && badge >= 0) {
     aps["badge"] = badge;
@@ -500,7 +500,7 @@ export function buildWithdrawalApnsPayload(notificationId: string, badge?: numbe
 }
 
 /** Build an ActivityKit remote push payload matching Swift `CompanionActivityContent`. */
-export function buildLiveActivityApnsPayload(input: ApnsLiveActivityInput, nowSec: number): Record<string, unknown> {
+function buildLiveActivityApnsPayload(input: ApnsLiveActivityInput, nowSec: number): Record<string, unknown> {
   const updatedUnixSec =
     input.contentState.updatedAt instanceof Date
       ? input.contentState.updatedAt.getTime() / 1000

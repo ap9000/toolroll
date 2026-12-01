@@ -72,7 +72,7 @@ describe("loadApnsConfig", () => {
     writeFileSync(
       join(toolrollDir, "apns.json"),
       JSON.stringify({
-        keyPath: "~/\.toolroll/AuthKey_ABCDE12345.p8".replace("\\.", "."),
+        keyPath: "~/.toolroll/AuthKey_ABCDE12345.p8",
         keyId: "ABCDE12345",
         teamId: "TEAM123456",
         bundleId: "dev.toolroll.ios.beta",

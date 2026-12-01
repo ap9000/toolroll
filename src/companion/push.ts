@@ -46,7 +46,7 @@ export interface CompanionPushTokenRow {
 }
 
 export interface CompanionPushHandlers {
-  register: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => Promise<unknown> | unknown;
+  register: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => unknown;
 }
 
 /** Max concurrent Live Activity tokens kept per paired device (oldest evicted first). */
@@ -61,7 +61,7 @@ function rpcError(code: string, message: string): Error & { code: string } {
 
 // ---- SQLite token persistence -----------------------------------------------
 
-export function upsertCompanionPushToken(
+function upsertCompanionPushToken(
   db: CompanionDb,
   row: {
     deviceId: string;
@@ -99,7 +99,7 @@ export function upsertCompanionPushToken(
   }
 }
 
-export function deleteCompanionPushToken(
+function deleteCompanionPushToken(
   db: CompanionDb,
   filter: { deviceId: string; kind: CompanionPushTokenKind; activityId?: string; tokenHex?: string },
 ): number {
@@ -121,13 +121,8 @@ export function deleteCompanionPushToken(
   );
 }
 
-/** Delete every stored push token for a device. */
-export function deleteDevicePushTokens(db: CompanionDb, deviceId: string): number {
-  return Number(db.prepare("DELETE FROM companion_push_token WHERE device_id = ?").run(deviceId).changes);
-}
-
 /** Auto-prune an invalidated token reported by APNs (`410 Unregistered` / `BadDeviceToken`). */
-export function prunePushTokenByHex(db: CompanionDb, tokenHex: string): number {
+function prunePushTokenByHex(db: CompanionDb, tokenHex: string): number {
   const normalized = normalizeApnsToken(tokenHex) ?? tokenHex.trim().toLowerCase();
   return Number(db.prepare("DELETE FROM companion_push_token WHERE token_hex = ?").run(normalized).changes);
 }

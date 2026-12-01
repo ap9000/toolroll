@@ -5,7 +5,7 @@ import type { Database } from "./store.js";
  * Schema v194: the baseline database shape for a new installation — every live
  * table, index, and trigger (372 user tables) plus deterministic singleton seed
  * rows. Databases at v190..v194 upgrade in place; older databases (< v190) are
- * refused before any DDL (update through v0.9.133 first).
+ * refused before any DDL (update through v0.9.131 first).
  */
 export const BASELINE_SCHEMA_VERSION = 194;
 

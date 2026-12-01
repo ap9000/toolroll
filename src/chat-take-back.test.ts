@@ -65,7 +65,6 @@ describe("chat-take-back unit rules", () => {
       thread: threadId,
       credentialKey: "cred-1",
       provider: "anthropic-api",
-      model: "claude-sonnet-5",
       reservedMicrousd: 500,
       dailyTurns: 50,
       weeklyCeilingMicrousd: 25_000_000,

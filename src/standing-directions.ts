@@ -13,10 +13,10 @@ import { scanForSecrets } from "./evidence.js";
 import type { Store } from "./store.js";
 
 export const STANDING_DIRECTION_MAX_CHARS = 500;
-export const STANDING_DIRECTION_SCOPE_MAX_CHARS = 256;
-export const STANDING_DIRECTIONS_MAX_COUNT = 200;
+const STANDING_DIRECTION_SCOPE_MAX_CHARS = 256;
+const STANDING_DIRECTIONS_MAX_COUNT = 200;
 
-export type StandingDirectionSource = "user" | "lead";
+type StandingDirectionSource = "user" | "lead";
 
 export type StandingDirection = {
   id: string;
@@ -87,7 +87,7 @@ export function normalizeDirectionScope(scope: string | null | undefined): strin
 }
 
 /** Validate and normalize a Standing Direction's plain-English rule text (max 500 chars, no secrets). */
-export function validateDirectionText(raw: unknown): { ok: true; text: string } | { ok: false; message: string } {
+function validateDirectionText(raw: unknown): { ok: true; text: string } | { ok: false; message: string } {
   if (typeof raw !== "string") return { ok: false, message: "Direction text is required." };
   const text = raw.replace(/\r\n?/g, "\n").trim();
   if (text.length === 0) return { ok: false, message: "Direction text is required." };
@@ -161,7 +161,7 @@ function scopeBase(value: string): string {
 }
 
 /** Whether a direction's scope matches a given project identifier (exact path, id, or project name). */
-export function directionMatchesProject(directionScope: string, project: string): boolean {
+function directionMatchesProject(directionScope: string, project: string): boolean {
   if (directionScope === "global") return false;
   const p = project.trim();
   if (p === "") return false;

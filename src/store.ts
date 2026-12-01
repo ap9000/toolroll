@@ -1635,7 +1635,7 @@ function initializeStore(db: Database, file: string, options: OpenOptions = {}):
 /** The refusal for a schema older than v190: words a person can act on, before anything is altered. */
 function olderThanBaseline(file: string, version: number): string {
   const what = version < 0 ? `an upgrade from schema v${-version} stopped partway` : `it is schema v${version}`;
-  return `${file}: refusing to open — ${what}, older than v${MIN_COMPAT_SCHEMA_VERSION} (Toolroll 0.9.133), and this build cannot upgrade it; update through v0.9.133 first, then open it with this build`;
+  return `${file}: refusing to open — ${what}, older than v${MIN_COMPAT_SCHEMA_VERSION} (Toolroll 0.9.131), and this build cannot upgrade it; update through v0.9.131 first, then open it with this build`;
 }
 
 /** A fresh file becomes the v193 baseline, its version row, installation facts, and workspace identity in one transaction. */

@@ -32,10 +32,10 @@ export const FIRST_RUN_TIER1_IDS = [
 ] as const satisfies readonly ProviderId[];
 
 export type FirstRunAgentId = (typeof FIRST_RUN_TIER1_IDS)[number];
-export type FirstRunAgentStatus = "ready" | "needs-sign-in" | "not-installed";
+type FirstRunAgentStatus = "ready" | "needs-sign-in" | "not-installed";
 
 /** Tight bounded timeout per CLI probe so startup never stalls on network or hung CLIs. */
-export const FIRST_RUN_DETECT_TIMEOUT_MS = 1_500;
+const FIRST_RUN_DETECT_TIMEOUT_MS = 1_500;
 
 export type FirstRunDetectedAgent = {
   id: FirstRunAgentId;
@@ -513,7 +513,7 @@ export function autoSelectFirstRunDefault(
   return { selected: pick, applied: false };
 }
 
-export type BrowserFirstRunAgentItem = {
+type BrowserFirstRunAgentItem = {
   id: FirstRunAgentId;
   name: string;
   status: FirstRunAgentStatus;
@@ -529,22 +529,6 @@ export type BrowserFirstRunAgentsSummary = {
 };
 
 const READY_CONNECTIONS = new Set<ProviderConnection["state"]>(["connected", "key-present", "key-works"]);
-
-/** Convert a `FirstRunDetection` directly into the browser onboarding payload. */
-export function toBrowserFirstRunAgents(detection: FirstRunDetection): BrowserFirstRunAgentsSummary {
-  return {
-    agents: detection.agents.map(one => ({
-      id: one.id,
-      name: one.name,
-      status: one.status,
-      recommended: one.recommended,
-      how: one.how,
-      command: one.status === "needs-sign-in" ? one.signInCommand : one.status === "not-installed" ? one.installCommand : null,
-    })),
-    recommendedDefault: detection.recommendedDefault,
-    summary: detection.readinessSummary,
-  };
-}
 
 /**
  * Derive the browser onboarding payload purely from already-cached runtime detection

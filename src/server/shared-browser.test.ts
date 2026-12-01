@@ -104,6 +104,7 @@ function mockCdp(initialUrl = "https://developer.apple.com/account") {
           });
           return { executionContextId: 7 + contexts.length - 1 };
         case "Runtime.callFunctionOn": {
+          // oxlint-disable-next-line typescript/no-implied-eval -- evaluates the CDP functionDeclaration the way Chrome does
           const fn = new Function(
             "document",
             "location",
