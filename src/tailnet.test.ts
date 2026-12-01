@@ -11,7 +11,7 @@ const UTUN = { utun4: [{ family: "IPv4" as const, address: "100.101.102.103", in
 function host(over: Partial<TailnetHost> = {}): TailnetHost & { ran: string[] } {
   const ran: string[] = [];
   return {
-    ran, platform: "darwin", cli: () => null, interfaces: () => ({}), appInstalled: () => false, reverse: async () => [],
+    ran, platform: "darwin", cli: () => null, interfaces: () => ({}), appInstalled: () => false, reverse: async () => [], forward: async () => [],
     ...over,
     run: async (file, args, options) => { ran.push(file); return over.run === undefined ? { code: null, stdout: "", notFound: true } : over.run(file, args, options); },
   };
@@ -60,10 +60,11 @@ test("the Mac app's binary is never run: not by its path, a link to it, nor a wr
 
 test("without a command line, a Mac reads its utun address and asks Tailscale's resolver for its name, starting nothing", async () => {
   const asked: string[] = [];
-  const mac = host({ interfaces: () => ({ en0: [{ ...UTUN.utun4[0]!, address: "100.64.0.9" }], ...UTUN }), reverse: async ip => { asked.push(ip); return ["Box.tail9.ts.net."]; } });
+  const mac = host({ interfaces: () => ({ en0: [{ ...UTUN.utun4[0]!, address: "100.64.0.9" }], ...UTUN }),
+    reverse: async ip => { asked.push(ip); return ["Box.tail9.ts.net."]; }, forward: async name => { asked.push(name); return ["100.101.102.103"]; } });
   expect(await readTailnetNames(mac)).toEqual(["box.tail9.ts.net", "box"]);
   expect(await readTailnetStatus(mac)).toEqual({ found: true, ipv4: "100.101.102.103" });
-  expect(asked).toEqual(["100.101.102.103"]);
+  expect(asked).toEqual(["100.101.102.103", "box.tail9.ts.net"]);
   expect(mac.ran).toEqual([]);
 });
 
@@ -76,6 +77,23 @@ test("a Mac without a tailnet address, or whose resolver fails or answers badly,
   // A PATH command line that fails still means installed; the Mac reads on without it.
   const failing = host({ cli: () => "/usr/local/bin/tailscale", run: async () => ({ code: 1, stdout: "" }), interfaces: () => UTUN });
   expect(await readTailnetStatus(failing)).toEqual({ found: true, ipv4: "100.101.102.103" });
+});
+
+test("a name from the resolver counts only when it is a MagicDNS name whose forward lookup gives back this address", async () => {
+  const names = (reverse: string[], forward: (name: string) => Promise<string[]>) => readTailnetNames(host({ interfaces: () => UTUN, reverse: async () => reverse, forward }));
+  const ours = async () => ["100.101.102.103"];
+  // Another VPN's resolver naming anything else: not a host the console answers to.
+  expect(await names(["evil.com."], ours)).toEqual([]);
+  expect(await names(["box.tail9.ts.net.evil.com."], ours)).toEqual([]);
+  expect(await names(["box.beta.tailscale.net."], ours)).toEqual([]);
+  // A MagicDNS-shaped name that points elsewhere, nowhere, or at more than this address.
+  expect(await names(["box.tail9.ts.net."], async () => ["100.101.102.104"])).toEqual([]);
+  expect(await names(["box.tail9.ts.net."], async () => { throw new Error("ENOTFOUND"); })).toEqual([]);
+  expect(await names(["box.tail9.ts.net."], async () => ["100.101.102.103", "203.0.113.9"])).toEqual([]);
+  // Confirmed: the full name, then its short form; a rejected name before it doesn't stop it.
+  expect(await names(["evil.com.", "Box.tail9.ts.net."], ours)).toEqual(["box.tail9.ts.net", "box"]);
+  // Rejected names still leave the address for phone access.
+  expect(await readTailnetStatus(host({ interfaces: () => UTUN, reverse: async () => ["evil.com."] }))).toEqual({ found: true, ipv4: "100.101.102.103" });
 });
 
 test("tests never reach this computer's own Tailscale: TOOLROLL_TAILNET=off reads nothing", async () => {
