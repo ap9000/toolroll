@@ -92,6 +92,8 @@ export const TOOL_CATALOG: readonly (ToolSpec & { label: string })[] = [
   // Figma's Dev Mode server, run by its desktop app on this computer and signed in as the app is: no key.
   { label: "Figma (desktop app)", name: "figma-desktop", transport: "http", command: null, args: [], url: "http://127.0.0.1:3845/mcp", secrets: [], bearer: null, headerSecrets: {},
     about: "Code, images, variables and metadata from what you select in the Figma desktop app." },
+  { label: "Grok Bot", name: "grokbot", transport: "stdio", command: "npx", args: ["-y", "grokbot-mcp@0.5.1"], url: null, secrets: [], bearer: null, headerSecrets: {},
+    about: "Briefs and coordinates your Grok Bot workforce using your Grok Bot desktop app or grokbot login." },
 ];
 
 /**

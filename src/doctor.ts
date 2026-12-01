@@ -25,7 +25,7 @@ import { GIT_FLOOR_WORDS, installedGitFloorProblem } from "./git-floor.js";
 import { run as runCommand } from "./exec.js";
 import { OWN_KEY_ENV } from "./keys.js";
 import { processIdentityProblem } from "./process-identity.js";
-import { ALL_CREDENTIAL_ENV } from "./provider.js";
+import { ALL_CREDENTIAL_ENV, PROVIDER_IDS } from "./provider.js";
 import { SANDBOX_RUNTIME, sandboxAdviceLines, sandboxRuntimeDiagnosis, sandboxRuntimeWords, UNCONFINED_OPT_IN } from "./sandbox-runtime.js";
 
 /** Something that holds a credential a build could read, by name only, and what the owner does about it. */
@@ -166,7 +166,7 @@ function reinstallCommand(args: readonly string[]): string | null {
   const freeform = new Set(["--runner", "--repo", "--token-file", "--pool", "--model", "--repair-model", "--plan-model"]);
   const numeric = new Set(["--max", "--turns", "--tick-every", "--bridge-every", "--reconcile-every", "--max-open-decisions"]);
   const enums: Record<string, readonly string[]> = {
-    "--provider": ["claude", "codex", "gemini", "openrouter", "opencode", "cursor", "cline", "qwen", "goose", "antigravity"],
+    "--provider": PROVIDER_IDS,
     "--plan-provider": ["claude", "codex", "gemini", "openrouter"],
     "--containment": ["observed", "preferred", "required"],
   };

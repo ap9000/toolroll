@@ -7,7 +7,7 @@
 import { createTestWorld } from "../test/test-world.js";
 import { beforeEach, expect, test } from "vitest";
 import { type Store } from "./store.js";
-import { addToolTo, catalogTool, projectToolsOf, setToolSecrets } from "./project-tools.js";
+import { addToolTo, catalogTool, projectToolsOf, setToolSecrets, validateToolSpec } from "./project-tools.js";
 import { connectedSpec } from "./mcp-connect.js";
 import { T0 } from "../test/serve-kit.js";
 
@@ -229,4 +229,14 @@ test.each(["revoked", "generation", "project access"] as const)("a Connect whose
   expect(back).toContain("That sign-in expired");
   expect(projectToolsOf(store, BENTO).map(one => one.name)).not.toContain("stripe");
   expect(store.subagentGrant(mate.id, "stripe")).toBeNull();
+});
+
+test("Grok Bot MCP server is offered in the pinned tool catalog on Settings → Tools", async () => {
+  const entry = catalogTool("grokbot");
+  expect(entry).toMatchObject({ label: "Grok Bot", name: "grokbot", transport: "stdio", command: "npx", args: ["-y", "grokbot-mcp@0.5.1"], secrets: [] });
+  expect(validateToolSpec(entry as unknown as Record<string, unknown>).name).toBe("grokbot");
+  const cookie = await login();
+  const html = await page(cookie, `?repo=${encodeURIComponent(BENTO)}`);
+  expect(html).toContain("Grok Bot");
+  expect(html).toContain('value="grokbot"');
 });

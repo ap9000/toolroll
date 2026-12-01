@@ -14,13 +14,13 @@
 import { z } from "zod";
 import { EVIDENCE_KINDS } from "./acceptance-terms.js";
 import { limited, parseContract, versioned, type ContractIssue, type ContractResult } from "./contract.js";
+import { PROVIDER_ID_VALUES } from "./provider.js";
 import { selectionSchema, type Selection } from "./route-results.js";
 
 /** The phases a route has a leg for, in the order its legs run. */
 export const ROUTE_PHASES = ["plan", "build", "repair", "review"] as const;
-/** provider.ts's provider ids, restated (provider.ts sits above phase-routing.ts in the module graph) and pinned to
- * them by the test suite. */
-export const ROUTE_PROVIDERS = ["claude", "codex", "openrouter", "gemini", "opencode", "cursor", "cline", "qwen", "goose", "antigravity"] as const;
+/** Shared provider ids from contracts/provider.ts so adding an ACP agent updates routes automatically. */
+export const ROUTE_PROVIDERS = PROVIDER_ID_VALUES;
 /** provider.ts's MODEL_ID, restated for the same reason: an exact model id is argv-safe — no leading dash, no
  * whitespace or control bytes. */
 export const MODEL_ID_SHAPE = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/;

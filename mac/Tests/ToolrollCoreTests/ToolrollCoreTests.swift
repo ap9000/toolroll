@@ -1354,6 +1354,7 @@ struct ToolrollCoreTests {
         let dirs = enriched.split(separator: ":").map(String.init)
         #expect(dirs.first == "/opt/homebrew/bin")
         #expect(dirs.contains("/Users/alex/.local/bin"))
+        #expect(dirs.contains("/Users/alex/.grok/bin"))
         #expect(dirs.contains("/Users/alex/.npm-global/bin"))
         #expect(dirs.contains("/Users/alex/Library/pnpm"))
         #expect(dirs.contains("/usr/bin"))
