@@ -86,6 +86,9 @@
     // Run by path (node_modules/@tailwindcss/cli/dist/index.mjs) from scripts/browser-build.mjs.
     "@tailwindcss/cli",
     "tailwindcss",
+    // Run from node_modules/.bin by scripts/clean-gates.mjs; oxlint loads oxlint-tsgolint for the type-aware rules.
+    "oxlint",
+    "oxlint-tsgolint",
     // Loaded through scripts/e2e-kit.mjs loadPlaywright(), installed by the journeys that need it.
     "playwright"
   ]

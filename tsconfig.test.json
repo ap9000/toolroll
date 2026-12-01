@@ -1,0 +1,18 @@
+{
+  // The tests, type-checked like the code they test. Never emits. Node 22's library (the engines floor), the DOM and
+  // JSX for the browser tests, and the scripts' own JavaScript read for the types the tests import from them.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "rootDir": ".",
+    "noEmit": true,
+    "declaration": false,
+    "declarationMap": false,
+    "allowJs": true,
+    "checkJs": false,
+    "jsx": "react-jsx",
+    "lib": ["es2024", "dom", "dom.iterable"],
+    "types": ["node", "react", "react-dom"]
+  },
+  "include": ["src/**/*.test.ts", "src/**/*.test.tsx", "test/**/*.ts", "vitest.config.ts"],
+  "exclude": ["node_modules", "dist"]
+}

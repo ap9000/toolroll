@@ -152,6 +152,10 @@ jobs:
         run: '"$RUNNER_TEMP/candidate" canary'
       - if: ${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}
         run: '"$RUNNER_TEMP/candidate" run -- npm run typecheck'
+      # The cleanliness ratchet (Oxlint, Knip, unused code and test types against scripts/clean-baseline.json): once
+      # per run, on the first shard.
+      - if: ${{ matrix.shard == 1 && !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}
+        run: '"$RUNNER_TEMP/candidate" run -- npm run check:clean'
       - if: ${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}
         run: '"$RUNNER_TEMP/candidate" run -- npm run build'
       # Vitest's own JSON report, back on fd 3 and converted on the trusted side: no candidate script summarizes it.
