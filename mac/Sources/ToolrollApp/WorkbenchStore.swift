@@ -329,14 +329,19 @@ public final class WorkbenchStore {
             self.workspaceMode = parsed
         }
         let loaded = profileStore.load()
-        if let active = loaded.active {
+        if CommandLine.arguments.contains("--demo") {
+            let demo = ProfileStore.demoProfile()
+            self.profiles = [demo]
+            self.activeProfile = demo
+            self.client = nil
+        } else if let active = loaded.active {
             self.profiles = loaded.profiles
             self.activeProfile = active
             self.client = ToolrollClient(profile: active)
         } else {
-            let demo = ProfileStore.demoProfile()
-            self.profiles = [demo]
-            self.activeProfile = demo
+            let local = ProfileStore.disconnectedLocalProfile()
+            self.profiles = [local]
+            self.activeProfile = local
             self.client = nil
         }
     }
@@ -2560,7 +2565,7 @@ public final class WorkbenchStore {
             self.workspaceMode = .workbench
             self.selectChatThread(threadId)
         }
-        if activeProfile.isDemo {
+        if !activeProfile.isDemo && client == nil {
             if await connectToLocalConsoleIfAvailable(silent: true) {
                 return
             }

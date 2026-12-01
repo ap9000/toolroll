@@ -48,6 +48,25 @@ struct WorkHomeView: View {
             if let notice = store.notice {
                 noticeBar(notice)
                 HairlineDivider()
+            } else if !store.activeProfile.isDemo && store.client == nil {
+                HStack(spacing: 10) {
+                    Circle()
+                        .fill(ToolrollPalette.muted)
+                        .frame(width: 6, height: 6)
+                    Text(store.busyLabel ?? "Local Toolroll isn't running.")
+                        .font(.system(size: 12))
+                        .foregroundStyle(ToolrollPalette.muted)
+                    Spacer()
+                    Button("Start Toolroll") {
+                        Task { await store.startLocalEngine(silent: false) }
+                    }
+                    .buttonStyle(TonalPillButtonStyle())
+                    .disabled(store.busyLabel != nil)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+                .background(ToolrollPalette.paper)
+                HairlineDivider()
             }
 
             if hasLeadConversation {

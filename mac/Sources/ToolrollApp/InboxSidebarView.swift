@@ -795,12 +795,6 @@ struct WorkspaceMenu: View {
             Button("Connect Remote Workspace…") { store.isPairSheetOpen = true }
             Button("Pair Phone (Telegram / Slack / Discord)…") { store.isPhonePairSheetOpen = true }
             Button("Appearance & Themes…") { store.isAppearanceSheetOpen = true }
-            if !store.activeProfile.isDemo {
-                Divider()
-                Button("Preview Demo Workspace") {
-                    Task { await store.switchProfile(name: "demo") }
-                }
-            }
         } label: {
             HStack(spacing: 7) {
                 ToolrollBrandMark(height: 16)
