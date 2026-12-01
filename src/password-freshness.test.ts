@@ -585,8 +585,8 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/release-cli.ts#runAuthorityCommand@10": 3,
     "src/scope.ts#approve@46>store.transact(_)@1": 1,
     "src/scope.ts#authenticateApprover@42": 1,
-    "src/serve.ts#buildDecisionServer@2": 3,
-    "src/serve.ts#buildDecisionServer@2>handlerRuntime.authenticateApprover@250": 2,
+    // The handler runtime names it once (a plain property of the container, no longer a getter).
+    "src/serve.ts#buildDecisionServer@2": 4,
     "src/server/chat.ts#createChatHandlers@1": 2,
     "src/server/chat.ts#createChatHandlers@1>chatAckSend@26": 1,
     "src/server/chat.ts#createChatHandlers@1>chatConfig@16": 1,
@@ -1067,8 +1067,8 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
   },
   // Passwordless (docs/plans/passwordless.md): the credential checks and the session reading, each site reviewed.
   authenticateCredential: {
-    "src/serve.ts#buildDecisionServer@2": 3,
-    "src/serve.ts#buildDecisionServer@2>handlerRuntime.authenticateCredential@309": 2,
+    // The handler runtime names it once (a plain property of the container, no longer a getter).
+    "src/serve.ts#buildDecisionServer@2": 4,
     "src/server/flows.ts#createFlowsHandlers@1": 2,
     "src/server/flows.ts#createFlowsHandlers@1>triggerAct@33><anonymous>@1": 2,
     "src/server/guards.ts#createSharedGuards@1>authenticateCredential@1": 1,
