@@ -4,46 +4,35 @@
  * refused), and only a signed-in approver's browser reaches it: a viewer, an API token and a missing form token are
  * refused. Turning it off is one click.
  */
-import { listenLocal } from "../test/test-world.js";
-import { afterEach, beforeEach, expect, test } from "vitest";
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { createTestWorld } from "../test/test-world.js";
+import { beforeEach, expect, test } from "vitest";
 import { join } from "node:path";
-import type { Server } from "node:http";
-import { openStore, type Store } from "./store.js";
+import { type Store } from "./store.js";
 import { addApprover } from "./scope.js";
 import { mintApiToken } from "./api-tokens.js";
-import { createDecisionServer } from "./serve.js";
 import { flowFromSteps } from "./flows.js";
 import { saveScript } from "./flow-scripts.js";
 import { T0, workspaceOf } from "../test/serve-kit.js";
 import { flowFingerprint } from "./flow-live.js";
 import { signFlowBrowser } from "./flow-browser.js";
 
+const w = createTestWorld({ phases: false, serve: false });
 let REPO: string;
-let store: Store, server: Server, base: string, home: string, token: string, flow: number, card: number;
+let store: Store, base: string, home: string, token: string, flow: number, card: number;
 
 const save = (body: string) => { const saved = saveScript(store, REPO, { name: "journeys", about: "Runs the journeys", body, timeoutMinutes: 2 }, "alex", T0); if (!saved.ok) throw new Error(saved.message); };
 
 beforeEach(async () => {
-  home = realpathSync(mkdtempSync(join(tmpdir(), "so-flow-browser-")));
+  ({ store, approverToken: token } = w);
+  home = w.dir("so-flow-browser-", true);
   REPO = home;
-  store = openStore(":memory:");
-  const added = addApprover(store, "alex", T0);
-  if (!added.ok) throw new Error("bootstrap failed");
-  token = added.token;
   save("node journeys.mjs");
   flow = store.createFlow({ repo: REPO, name: "Nightly journeys", by: "alex", definitionJson: JSON.stringify(flowFromSteps([
     { title: "Inbox", kind: "inbox" }, { id: "run", title: "Run journeys", kind: "check", script: "journeys", runIn: "folder", browser: true }], null)) }, T0);
   card = store.addFlowCard({ flow, title: "Tonight", description: null, stage: "run", by: "alex", byKind: "person" }, T0);
   store.updateFlowCard(card, { waiting: `Run journeys starts a browser, and no one has approved browser use for the Nightly journeys flow, so it didn't run. Approve it with: toolroll flows browser ${flow} on` }, T0);
-  server = createDecisionServer({ store, evidenceRoot: home, clock: () => T0, repos: [REPO] } as Parameters<typeof createDecisionServer>[0]);
-  base = await listenLocal(server);
-});
-afterEach(async () => {
-  await new Promise<void>(resolve => server.close(() => resolve()));
-  store.close();
-  rmSync(home, { recursive: true, force: true });
+  await w.boot({ evidenceRoot: home, clock: () => T0, repos: [REPO] } as Parameters<typeof w.boot>[0]);
+  base = w.base;
 });
 
 const login = async (name = "alex", secret = token) => {

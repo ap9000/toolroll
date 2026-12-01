@@ -4,21 +4,17 @@
  * bentoportfolio), names it, refuses a stale post, and a connected service
  * can be connected to another project by signing in there.
  */
-import { listenLocal } from "../test/test-world.js";
-import { afterEach, beforeEach, expect, test } from "vitest";
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { createTestWorld } from "../test/test-world.js";
+import { beforeEach, expect, test } from "vitest";
 import { join } from "node:path";
-import type { Server } from "node:http";
-import { openStore, type Store } from "./store.js";
-import { addApprover } from "./scope.js";
-import { createDecisionServer } from "./serve.js";
+import { type Store } from "./store.js";
 import { addToolTo, catalogTool, projectToolsOf, setToolSecrets } from "./project-tools.js";
 import { connectedSpec } from "./mcp-connect.js";
 import { T0 } from "../test/serve-kit.js";
 
 const BENTO = "/repo/bentoportfolio", ORDERS = "/repo/standing-orders";
-let store: Store, server: Server, base: string, home: string, token: string;
+const w = createTestWorld({ phases: false, serve: false });
+let store: Store, base: string, home: string, token: string;
 const signIns: string[] = [];
 
 /** Stripe's sign-in as its servers answer it; each registration is one sign-in started. */
@@ -40,19 +36,11 @@ const stripe = (async (input: string | URL | Request, init?: RequestInit) => {
 }) as typeof fetch;
 
 beforeEach(async () => {
+  ({ store, approverToken: token } = w);
   signIns.length = 0;
-  home = realpathSync(mkdtempSync(join(tmpdir(), "so-tools-page-")));
-  store = openStore(":memory:");
-  const added = addApprover(store, "alex", T0);
-  if (!added.ok) throw new Error("bootstrap failed");
-  token = added.token;
-  server = createDecisionServer({ store, evidenceRoot: home, clock: () => new Date(), repos: [BENTO, ORDERS], toolHome: home, connectFetch: stripe, codexToolList: async () => null } as Parameters<typeof createDecisionServer>[0]);
-  base = await listenLocal(server);
-});
-afterEach(async () => {
-  await new Promise<void>(resolve => server.close(() => resolve()));
-  store.close();
-  rmSync(home, { recursive: true, force: true });
+  home = w.dir("so-tools-page-", true);
+  await w.boot({ evidenceRoot: home, clock: () => new Date(), repos: [BENTO, ORDERS], toolHome: home, connectFetch: stripe, codexToolList: async () => null } as Parameters<typeof w.boot>[0]);
+  base = w.base;
 });
 
 const login = async () => {

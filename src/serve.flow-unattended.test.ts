@@ -2,37 +2,26 @@
  * "Runs on its own" over real HTTP: the flow page's view says it, signing takes the owner's password and the flow
  * they read, a wrong password and a stale page are refused, and revoking is one click with no password.
  */
-import { listenLocal } from "../test/test-world.js";
-import { afterEach, beforeEach, expect, test } from "vitest";
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { createTestWorld } from "../test/test-world.js";
+import { beforeEach, expect, test } from "vitest";
+import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { Server } from "node:http";
-import { openStore, type Store } from "./store.js";
-import { addApprover } from "./scope.js";
-import { createDecisionServer } from "./serve.js";
+import { type Store } from "./store.js";
 import { flowFromSteps } from "./flows.js";
 import { T0, workspaceOf } from "../test/serve-kit.js";
 
+const w = createTestWorld({ phases: false, serve: false });
 let REPO: string;
-let store: Store, server: Server, base: string, home: string, token: string, flow: number;
+let store: Store, base: string, home: string, token: string, flow: number;
 
 beforeEach(async () => {
-  home = realpathSync(mkdtempSync(join(tmpdir(), "so-flow-unattended-")));
+  ({ store, approverToken: token } = w);
+  home = w.dir("so-flow-unattended-", true);
   REPO = home;
-  store = openStore(":memory:");
-  const added = addApprover(store, "alex", T0);
-  if (!added.ok) throw new Error("bootstrap failed");
-  token = added.token;
   flow = store.createFlow({ repo: REPO, name: "Weekly upkeep", by: "alex", definitionJson: JSON.stringify(flowFromSteps([{ id: "update", title: "Update them", kind: "task", instructions: "Update the outdated dependencies." }], null)) }, T0);
   store.addFlowTrigger({ flow, kind: "schedule", configJson: JSON.stringify({ kind: "schedule", schedule: "monday 09:00", title: "Weekly upkeep", description: null, zone: null }), hookHash: null, cursor: null, nextAt: null, by: "alex" }, T0);
-  server = createDecisionServer({ store, evidenceRoot: home, clock: () => T0, repos: [REPO] } as Parameters<typeof createDecisionServer>[0]);
-  base = await listenLocal(server);
-});
-afterEach(async () => {
-  await new Promise<void>(resolve => server.close(() => resolve()));
-  store.close();
-  rmSync(home, { recursive: true, force: true });
+  await w.boot({ evidenceRoot: home, clock: () => T0, repos: [REPO] } as Parameters<typeof w.boot>[0]);
+  base = w.base;
 });
 
 const login = async () => {
