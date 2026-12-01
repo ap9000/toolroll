@@ -9,7 +9,7 @@
 import { z } from "zod";
 import type { TextLimitKey } from "../text-limits.js";
 import type { RepositoryContext } from "../repository-context.js";
-import { limited, readVersioned, versioned, type ContractResult } from "./contract.js";
+import { limited, pickKnown, readVersioned, versioned, type ContractResult } from "./contract.js";
 import { decisionLineSchema } from "./project-memory.js";
 import { isRecord } from "../is-record.js";
 
@@ -48,11 +48,7 @@ export const savedKnowledgeSchema = versioned(KNOWLEDGE_VERSION, knowledgeShape(
 export type Knowledge = Omit<z.infer<typeof knowledgeSchema>, "version">;
 export type KnowledgeReference = Knowledge["references"][number];
 
-function pick(body: Record<string, unknown>, fields: readonly string[]): Record<string, unknown> {
-  const out: Record<string, unknown> = {};
-  for (const field of fields) if (Object.prototype.hasOwnProperty.call(body, field)) out[field] = body[field];
-  return out;
-}
+const pick = (body: Record<string, unknown>, fields: readonly string[]) => pickKnown(body, fields, {}, true);
 
 const REFERENCE_FIELDS = Object.keys(referenceShape(saved));
 

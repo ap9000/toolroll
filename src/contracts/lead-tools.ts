@@ -29,7 +29,7 @@ import { proposeFlowInputSchema } from "./flow-propose.js";
 import { acceptanceCriterionSchema } from "./plan.js";
 
 const enumOf = (values: readonly string[]) => z.enum(values as [string, ...string[]]);
-const text = (key: TextLimitKey) => z.string().max(TEXT_LIMITS[key]);
+export const text = (key: TextLimitKey) => z.string().max(TEXT_LIMITS[key]);
 const id = z.int().min(1);
 const offset = z.int().min(0);
 const planning = z.enum(["auto", "required", "skip"]);
@@ -293,11 +293,12 @@ export const LEAD_TOOL_OPTIONS: Partial<Record<LeadToolName, ContractOptions>> =
 
 // ------------------------------------------------------------- outputs
 
-const str = z.string();
-const int = z.number().int();
-const list = z.array(z.unknown());
-const nullable = <T extends z.ZodType>(schema: T) => schema.nullable();
-const rows = <S extends z.ZodRawShape>(shape: S) => z.array(z.looseObject(shape));
+// Output building blocks, shared with the CLI and gateway contracts.
+export const str = z.string();
+export const int = z.number().int();
+export const list = z.array(z.unknown());
+export const nullable = <T extends z.ZodType>(schema: T) => schema.nullable();
+export const rows = <S extends z.ZodRawShape>(shape: S) => z.array(z.looseObject(shape));
 
 /** A proposal drafted as a card the operator confirms (propose_action, propose_flow, propose_subagent). */
 const cardDrafted = z.looseObject({ proposal: int, label: str, awaiting: str, executed: z.literal(false) });

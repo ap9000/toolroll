@@ -112,8 +112,6 @@ export const threadTerminalSchema = z.strictObject({
   rows: z.number().int().min(2).max(500),
 });
 
-export type ThreadTerminalFacts = z.infer<typeof threadTerminalSchema>;
-
 /** A Flexible thread's facts beside its window: its level, its agent, its current turn and that turn's cost so far (null
  * until a call is charged; `costBasis` says how sure), and that turn's questions. */
 export const threadFactsSchema = z.object({

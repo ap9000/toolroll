@@ -9,7 +9,7 @@
 
 import { z } from "zod";
 import { lengthIn, TEXT_LIMITS } from "../text-limits.js";
-import { limited, parseContract, type ContractResult } from "./contract.js";
+import { limited, parseContract, readJson, type ContractResult } from "./contract.js";
 
 const chat = z.object({ id: z.int(), type: z.string().optional() });
 const sender = z.object({ id: z.int(), username: z.string().optional(), first_name: z.string().optional() });
@@ -44,7 +44,6 @@ export const telegramUpdateSchema = z.object({
 });
 
 export type TelegramUpdate = z.infer<typeof telegramUpdateSchema>;
-export type TelegramMessage = z.infer<typeof telegramMessageSchema>;
 
 /** One update, as Telegram sent it (refused by path: `callback_query.message.chat.id: must be a number`). */
 export function readTelegramUpdate(input: unknown): ContractResult<TelegramUpdate> {
@@ -53,13 +52,7 @@ export function readTelegramUpdate(input: unknown): ContractResult<TelegramUpdat
 
 /** An inbox row's saved update: JSON first, then the schema. */
 export function parseTelegramUpdate(raw: string): ContractResult<TelegramUpdate> {
-  let body: unknown;
-  try {
-    body = JSON.parse(raw);
-  } catch {
-    return { ok: false, issues: [{ path: "payload", kind: "invalid", line: "payload: not JSON" }] };
-  }
-  return readTelegramUpdate(body);
+  return readJson(raw, readTelegramUpdate);
 }
 
 /**

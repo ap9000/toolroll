@@ -9,7 +9,7 @@
  */
 
 import { z } from "zod";
-import { parseContract, readVersioned, versioned, type ContractResult } from "./contract.js";
+import { parseContract, readJson, pickKnown, readVersioned, versioned, type ContractResult } from "./contract.js";
 import { chatCardSchema } from "./chat-card.js";
 
 const id = z.int().min(1);
@@ -78,29 +78,14 @@ export const savedChatPartSchema = versioned(CHAT_PART_VERSION, chatContentShape
 
 /** A saved body or part from before `version`, as version `version`: the fields its schema knows, nothing else. */
 function knownFields(version: number, fields: readonly string[]) {
-  return (body: Record<string, unknown>): Record<string, unknown> => {
-    const out: Record<string, unknown> = { version };
-    for (const field of fields) if (Object.hasOwn(body, field)) out[field] = body[field];
-    return out;
-  };
+  return (body: Record<string, unknown>): Record<string, unknown> => pickKnown(body, fields, { version }, true);
 }
 
 const PART_UPGRADES = { 0: knownFields(CHAT_PART_VERSION, Object.keys(chatContentShape)) } as const;
 
-/** JSON text, then the schema; `payload: not JSON` for bytes that aren't. */
-function fromJson<T>(raw: string, read: (body: unknown) => ContractResult<T>): ContractResult<T> {
-  let body: unknown;
-  try {
-    body = JSON.parse(raw);
-  } catch {
-    return { ok: false, issues: [{ path: "payload", kind: "invalid", line: "payload: not JSON" }] };
-  }
-  return read(body);
-}
-
 /** A saved part's content (`version` is the saved form's, not the content's). */
 export function readChatPart(raw: string): ContractResult<ChatContent> {
-  const read = fromJson(raw, body => readVersioned(savedChatPartSchema, body, PART_UPGRADES));
+  const read = readJson(raw, body => readVersioned(savedChatPartSchema, body, PART_UPGRADES));
   if (!read.ok) return read;
   const { version: _version, ...content } = read.value;
   return { ok: true, value: content };
@@ -163,17 +148,17 @@ const upgradeBody = (fields: readonly string[]) => ({ 0: knownFields(CHAT_EVENT_
 
 /** A pair event's body. */
 export function readChatPairBody(raw: string): ContractResult<ChatPairBody> {
-  return fromJson(raw, body => readVersioned(chatPairBodySchema, body, upgradeBody(["hash"])));
+  return readJson(raw, body => readVersioned(chatPairBodySchema, body, upgradeBody(["hash"])));
 }
 
 /** A message event's body. */
 export function readChatMessageBody(raw: string): ContractResult<ChatMessageBody> {
-  return fromJson(raw, body => readVersioned(chatMessageBodySchema, body, upgradeBody(Object.keys(chatMessageBodySchema.shape))));
+  return readJson(raw, body => readVersioned(chatMessageBodySchema, body, upgradeBody(Object.keys(chatMessageBodySchema.shape))));
 }
 
 /** An action event's body: a token, or the reason its callback couldn't be read. */
 export function readChatActionBody(raw: string): ContractResult<ChatActionBody> {
-  return fromJson(raw, (body): ContractResult<ChatActionBody> =>
+  return readJson(raw, (body): ContractResult<ChatActionBody> =>
     typeof body === "object" && body !== null && !Array.isArray(body) && Object.hasOwn(body, "problem")
       ? readVersioned(chatProblemBodySchema, body, upgradeBody(["problem"]))
       : readVersioned(chatTokenBodySchema, body, upgradeBody(["token"])));
@@ -184,5 +169,5 @@ export const heldWordsSchema = z.strictObject({ text: z.string(), originalLength
 export type HeldWords = z.infer<typeof heldWordsSchema>;
 
 export function readHeldWords(raw: string): ContractResult<HeldWords> {
-  return fromJson(raw, body => parseContract(heldWordsSchema, body));
+  return readJson(raw, body => parseContract(heldWordsSchema, body));
 }

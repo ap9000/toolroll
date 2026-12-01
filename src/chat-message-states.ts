@@ -2,7 +2,7 @@
  * An incoming chat message (a `chat_event` row of kind 'message'): what its states mean, the result words it is
  * settled with, and the one question "which replies have not reached the person yet".
  *
- * States (contracts/chat-tables.ts): queued, running, done, failed, dropped.
+ * States (chat_event in store-baseline.ts): queued, running, done, failed, dropped.
  *
  * What `done` means differs by app, and nothing should read more into it than this:
  *  - Telegram: done after every planned part of the reply was sent (or dropped as moot, such as a card whose

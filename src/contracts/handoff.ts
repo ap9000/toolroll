@@ -9,7 +9,7 @@
  */
 
 import { z } from "zod";
-import { readVersioned, versioned, type ContractResult } from "./contract.js";
+import { readJson, pickKnown, readVersioned, versioned, type ContractResult } from "./contract.js";
 
 export const ROUTE_PHASES = ["plan", "build", "repair", "review"] as const;
 export const ROUTE_CHOICES = ["recommended", "override", "pinned", "legacy", "fallback"] as const;
@@ -71,11 +71,7 @@ const HANDOFF_FIELDS = Object.keys(handoffSchema.shape).filter(field => field !=
  */
 export function upgradeSchemaOneHandoff(body: Record<string, unknown>): Record<string, unknown> {
   if (body["schema"] !== 1) return body;
-  const out: Record<string, unknown> = { version: HANDOFF_VERSION };
-  for (const field of HANDOFF_FIELDS) {
-    if (Object.prototype.hasOwnProperty.call(body, field) && body[field] !== undefined) out[field] = body[field];
-  }
-  return out;
+  return pickKnown(body, HANDOFF_FIELDS, { version: HANDOFF_VERSION });
 }
 
 export const HANDOFF_UPGRADES = { 0: upgradeSchemaOneHandoff } as const;
@@ -87,11 +83,5 @@ export function readHandoffArtifact(input: unknown): ContractResult<HandoffArtif
 
 /** Read a stored handoff's bytes: JSON first, then the schema. */
 export function parseHandoffArtifact(raw: string): ContractResult<HandoffArtifact> {
-  let body: unknown;
-  try {
-    body = JSON.parse(raw);
-  } catch {
-    return { ok: false, issues: [{ path: "payload", kind: "invalid", line: "payload: not JSON" }] };
-  }
-  return readHandoffArtifact(body);
+  return readJson(raw, readHandoffArtifact);
 }
