@@ -4,6 +4,7 @@ export {
   MenuView,
   NotFoundView,
   NoticePageView,
+  RefusalView,
   ProjectDetailView,
   ProjectBrowseView,
   ProjectGithubView,

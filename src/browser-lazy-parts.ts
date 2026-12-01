@@ -18,7 +18,7 @@ const PART_OF = new Map<string, LazyPart>([
     "people", "caps"].map(kind => [kind, "settings"] as const),
   ...["flows-list", "flow-import", "new-flow", "gallery-use", "kit",
     "subagents", "subagent", "recipe-run", "recipe-editor", "recipe-preview"].map(kind => [kind, "flows"] as const),
-  ...["ledger", "menu", "not-found", "notice-page",
+  ...["ledger", "menu", "not-found", "notice-page", "refusal",
     "project-detail", "project-browse", "project-github", "project-pick", "project-outside-add",
     "code-map", "flaky-tests", "archive-tasks", "new-task", "fast-start", "import-task",
     "run", "decision", "evidence", "release-sheet", "task-resume", "queue-order", "task-land", "task-history-problem",

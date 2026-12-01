@@ -2,13 +2,14 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { ServerResponse } from "node:http";
 import { provideAdvancedShown } from "../advanced-view.js";
-import { provideFormToken, providePasswordless, type Html } from "../html.js";
+import { provideFormToken, providePasswordless } from "../html.js";
+import type { BrowserRefusalView } from "../browser/views/extra-types.js";
 import type { workCountsByProject, WorkIndexPage } from "../work-index.js";
 
 export type RequestFacts = {
   appOrigins?: readonly (string | null)[];
   sso?: { label: string; fresh: boolean } | undefined;
-  refusal?: (response: ServerResponse, status: number, body: Html) => void;
+  refusal?: (response: ServerResponse, status: number, view: BrowserRefusalView) => void;
   theme?: "light" | "dark" | null;
   accent?: string | null;
   updateSeen?: string | null;

@@ -218,7 +218,8 @@ import { inPlaceRoute, prefetchRoute } from "./server/in-place.js";
 import { advancedShownFor } from "./advanced.js";
 import { LOCAL_OWNER_ELSEWHERE,asLocalOwner,localModeOn,localOwnerRefusal,localOwnerStandsNow,type LocalPrincipal } from "./local-owner.js";
 import { defaultAgentOf,fillDefaultRouting,fillRoutingOnSignIn } from "./model-choices.js";
-import { screen,type Chrome,type Crumb,type Screen } from "./server/screen.js";
+import { viewScreen,type Chrome,type Crumb,type Screen } from "./server/screen.js";
+import type { BrowserRefusalView } from "./browser/views/extra-types.js";
 import { bareDocument,focusDocument,pinnedTheme } from "./server/bare-document.js";
 import { DEMO_BANNER,DEMO_BANNER_SHORT } from "./server/chrome-helpers.js";
 import { refuse } from "./server/refuse.js";
@@ -1044,8 +1045,8 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
       // Cockpit B2: "fresh" is an explicit re-check made on request and not yet spent (read live; one step-up uses it).
       sso: who.via === 'cookie' && who.session.sso !== undefined ? { label: ssoSettings()?.label ?? "your identity provider",
         get fresh() { return freshFacts.getStore() != null && ssoNowAvailable(who.name); } } : undefined,
-      refusal: (answer: ServerResponse, status: number, body: Html) => sendScreen(answer, status,
-        screen(status === 404 ? "Not found" : "Request refused", body, { chrome: chromeFor(who.via === "cookie" ? who.session.project : null, "work") })),
+      refusal: (answer: ServerResponse, status: number, view: BrowserRefusalView) => sendScreen(answer, status,
+        viewScreen(status === 404 ? "Not found" : "Request refused", view, { chrome: chromeFor(who.via === "cookie" ? who.session.project : null, "work") })),
       workspaceRead,
       readPurpose: purpose,
       ...(workspaceRead && request.headers[PAGE_WORK_HEADER] === String(PAGE_WORK_VERSION) ? { appWork: true } : {}),

@@ -1,6 +1,6 @@
 /**
- * Console refusal response helper extracted from `src/server/chrome.ts`, backed by
- * `bareOutPage` (`src/server/bare-document.ts`) when no framed refusal handler is active.
+ * Console refusal response helper extracted from `src/server/chrome.ts`: inside the workspace it is the refusal view
+ * (browser/views/pages-extra-view.tsx RefusalView), else `bareOutPage` (`src/server/bare-document.ts`).
  */
 import type { ServerResponse } from "node:http";
 import { NOT_FOUND } from "../design/kit.js";
@@ -27,11 +27,13 @@ export function refuse(
   if (refusedInPlace(response, status, message)) return;
   const path = new URL(requestContext.getStore()?.returnTo ?? "/", "http://standing-orders.local").pathname;
   const generic = /^there'?s no page at this address\.?$/i.test(message.replace("\u2019", "'"));
-  const body = html`<div class="k-refusal">${status === 404
-    ? html`<header class="k-ph"><p class="k-ph-t">Not found</p></header><div class="k-tb"><h1>Not found</h1></div><div class="k-nf"><div class="k-empty"><p class="k-empty-t">${generic ? NOT_FOUND.title(path) : message}</p><p class="k-empty-x">${generic ? NOT_FOUND.text : "Work has every task and what needs you."}</p><div class="k-acts"><a class="k-btn k-btn-outline k-btn-sm" href="/"><span class="k-face">Go to Work</span></a></div></div></div>`
-    : html`<div class="k-doc"><a class="k-backlink" href="${backHref}">Back</a><header class="k-dh"><div><h1>Request refused</h1></div></header>${alertNotice(message)}<div class="k-acts">${act === undefined ? html`<a class="k-btn k-btn-outline" href="${backHref}"><span class="k-face">Go back</span></a>` : html`<a class="k-btn k-btn-primary" href="${act.href}"><span class="k-face">${act.label}</span></a>`}</div></div>`}</div>`;
   const framed = requestContext.getStore()?.refusal;
-  if (framed !== undefined && who.via === "cookie") return framed(response, status, body);
+  if (framed !== undefined && who.via === "cookie") {
+    return framed(response, status, {
+      kind: "refusal", message, backHref, act: act ?? null,
+      notFound: status === 404 ? { path, title: generic ? NOT_FOUND.title(path) : message, text: generic ? NOT_FOUND.text : "Work has every task and what needs you." } : null,
+    });
+  }
   return page(
     response,
     status,

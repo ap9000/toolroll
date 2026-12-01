@@ -14,6 +14,7 @@ import type {
   BrowserDecisionView, BrowserDemoChatView, BrowserDemoExchange, BrowserDemoResultView,
   BrowserEvidenceView, BrowserFastStartView, BrowserFlakyTestsView, BrowserImportTaskView,
   BrowserLedgerView, BrowserMenuView, BrowserNewTaskView, BrowserNotFoundView, BrowserNoticePageView,
+  BrowserRefusalView,
   BrowserProjectBrowseView, BrowserProjectDetailView, BrowserProjectGithubView, BrowserProjectOutsideAddView,
   BrowserProjectPickView, BrowserQueueOrderView, BrowserReleaseSheetView, BrowserRunView,
   BrowserSweepView, BrowserTaskHistoryProblemView, BrowserTaskLandView, BrowserTaskResumeView,
@@ -162,6 +163,15 @@ export function MenuView({ view }: { view: BrowserMenuView }) {
 
 export function NotFoundView({ view }: { view: BrowserNotFoundView }) {
   return <KNotFound path={view.path} title={view.title} {...(view.text === undefined ? {} : { text: view.text })} />;
+}
+
+/** A refused request, said in place: the same markup the server's own refusal page has (server/refuse.ts). */
+export function RefusalView({ view }: { view: BrowserRefusalView }) {
+  return <div className="k-refusal">{view.notFound !== null
+    ? <KNotFound path={view.notFound.path} title={view.notFound.title} text={view.notFound.text} />
+    : <div className="k-doc"><a className="k-backlink" href={view.backHref}>Back</a><header className="k-dh"><div><h1>Request refused</h1></div></header>
+      <KNotice>{view.message}</KNotice>
+      <KActs>{view.act === null ? <KLinkButton variant="outline" href={view.backHref} label="Go back" /> : <KLinkButton variant="primary" href={view.act.href} label={view.act.label} />}</KActs></div>}</div>;
 }
 
 export function NoticePageView({ view }: { view: BrowserNoticePageView }) {

@@ -34,6 +34,7 @@ import {
   NewTaskView,
   NotFoundView,
   NoticePageView,
+  RefusalView,
   PeopleView,
   ProjectBrowseView,
   ProjectDetailView,
@@ -161,6 +162,8 @@ function renderView(
       return <NotFoundView view={view} />;
     case "notice-page":
       return <NoticePageView view={view} />;
+    case "refusal":
+      return <RefusalView view={view} />;
     case "project-detail":
       return <ProjectDetailView view={view} />;
     case "project-browse":

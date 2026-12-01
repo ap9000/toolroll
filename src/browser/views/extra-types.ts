@@ -351,6 +351,16 @@ export type BrowserNotFoundView = {
   text?: string;
 };
 
+/** A refused request (server/refuse.ts), inside the workspace: why, and the one way on (Back, or the act it offers). */
+export type BrowserRefusalView = {
+  kind: "refusal";
+  message: string;
+  backHref: string;
+  act: { label: string; href: string } | null;
+  /** A 404: the not-found page's words instead. */
+  notFound: { path: string; title: string; text: string } | null;
+};
+
 export type BrowserNoticePageView = {
   kind: "notice-page";
   heading: string;
@@ -994,6 +1004,7 @@ export type ExtraBrowserView =
   | BrowserMenuView
   | BrowserNotFoundView
   | BrowserNoticePageView
+  | BrowserRefusalView
   | BrowserProjectDetailView
   | BrowserProjectBrowseView
   | BrowserProjectGithubView
