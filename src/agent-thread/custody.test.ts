@@ -158,7 +158,7 @@ describe("custody scan, identity-bound stopping, trustedPython, and real process
       expect(await stopCustody(seen, io)).toMatchObject({ verified: true }); await until(() => !alive(p2), "p2 exit");
 
       const l3 = leader("sleep 0.3"), launch3 = custody({ host: "here", bootId: null, leader: { pid: l3.pid, start: startIdentityOf(l3.pid, io)! }, folder });
-      await new Promise(d => setTimeout(d, 1_100)); const person = leader("sleep 30"); await l3.closed;
+      await new Promise(d => setTimeout(d, 1_100)); const person = leader("sleep 30"); await l3.closed; // guard: bound a process start is told apart only to the second, so the person starts in a later one
       expect(await stopCustody(launch3, io)).toMatchObject({ verified: false, blockers: expect.arrayContaining([expect.objectContaining({ pid: person.pid, why: "in-folder" })]) });
       expect(alive(person.pid)).toBe(true); process.kill(-person.pid, "SIGKILL"); await person.closed;
       expect(custodySettled(launch3, io)).toMatchObject({ verified: true });

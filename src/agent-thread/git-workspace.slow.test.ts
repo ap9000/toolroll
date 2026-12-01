@@ -199,7 +199,7 @@ describe("folded names, limits, and hostile thread repositories", () => {
     expect(foldName("ab")).not.toBe(foldName("a"));
 
     const many = Object.fromEntries(Array.from({ length: 10 }, (_, i) => [`many/f${i}.txt`, `${i}\n`]));
-    commit(many); await new Promise(r => setTimeout(r, 5));
+    commit(many);
     calls = [];
     expect(await importNow(1, null, tip(), { importMs: 0 })).toMatchObject({ ok: false, reason: "import-refused", check: "timed-out" });
     expect(calls).toEqual([]); expect(existsSync(join(paths.root, FLEXIBLE_IMPORTS_DIR))).toBe(false);

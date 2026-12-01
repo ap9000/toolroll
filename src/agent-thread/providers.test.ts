@@ -165,7 +165,7 @@ describe("turn starts, cache checks, start gate, lowering, network custody, cros
     expect(await startFlexibleTurn(world.store, startInput(waiting))).toMatchObject({ ok: false, reason: "turn-not-admitted" });
     expect(await lowerFlexibleThreadLevel(world.store, { thread: t2.id, by: { name: "alex", generation: gen() }, level: "full", clock: () => NOW })).toMatchObject({ ok: false, reason: "not-lower" });
 
-    const outsider = agent(t2.paths); await new Promise(d => setTimeout(d, 1_100));
+    const outsider = agent(t2.paths); await new Promise(d => setTimeout(d, 1_100)); // guard: bound a process start is told apart only to the second, so the next agent starts in a later one
     live(t2.id, agent(t2.paths).pid, startIdentityOf(children.at(-1)!.pid!, io)!, { level: "auto" });
     expect(await lowerFlexibleThreadLevel(world.store, { thread: t2.id, by: { name: "alex", generation: gen() }, level: "supervised", clock: () => NOW, io })).toMatchObject({ ok: true, stopped: "pending", message: expect.stringContaining("Some of the agent's processes are still running") });
     expect(alive(outsider.pid)).toBe(true); expect(unsettledLaunch(world.store, t2.id)!.state).toBe("unresolved");

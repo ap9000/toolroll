@@ -99,7 +99,7 @@ describe("sign-in relay forwarding, usage, guards, and redaction", () => {
     expect((await call({ body: { ...BODY, stream: true } })).status).toBe(200);
     expect(flexibleTurn(world.store, turn)).toMatchObject({ tokensIn: 100 + 20 + 2 * 10 + 12, tokensOut: 55 + 5, relayCalls: 3, costBasis: "estimated" });
 
-    script = (_q, s) => { s.writeHead(200, { "content-type": "text/event-stream" }); s.write(sse.slice(0, sse.indexOf("event: message_delta"))); setTimeout(() => s.destroy(), 20); };
+    script = (_q, s) => { s.writeHead(200, { "content-type": "text/event-stream" }); s.write(sse.slice(0, sse.indexOf("event: message_delta"))); setTimeout(() => s.destroy(), 20); }; // guard: bound the upstream drops mid-stream, after its first bytes
     await (await call({ body: { ...BODY, stream: true } })).text().catch(() => "");
     await until(() => calls().length === 4);
     expect(calls()[3]).toMatchObject({ status: "incomplete", tokens_in: 100, tokens_out: 1, cost_basis: "unknown" });
@@ -234,7 +234,7 @@ describe("sign-in relay forwarding, usage, guards, and redaction", () => {
     expect(errRes.headers.get("request-id")).toBe("[redacted]"); expect(errRes.headers.get("x-echo")).toBeNull();
     expect(errTxt).not.toContain(SETUP_TOKEN); expect(errTxt).not.toContain(API_KEY);
     const sseBody = `${START}event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"key ${SETUP_TOKEN}."}}\n\nevent: message_delta\ndata: {"type":"message_delta","usage":{"output_tokens":7}}\n\nevent: message_stop\ndata: {"type":"message_stop"}\n\n`;
-    script = (_q, s) => { s.writeHead(200, { "content-type": "text/event-stream" }); const m = sseBody.indexOf(SETUP_TOKEN) + 10; s.write(sseBody.slice(0, m)); setTimeout(() => s.end(sseBody.slice(m)), 15); };
+    script = (_q, s) => { s.writeHead(200, { "content-type": "text/event-stream" }); const m = sseBody.indexOf(SETUP_TOKEN) + 10; s.write(sseBody.slice(0, m)); setTimeout(() => s.end(sseBody.slice(m)), 15); }; // guard: bound the upstream splits the token across two network writes
     const stText = plain(await (await call({ body: { ...BODY, stream: true } })).text());
     expect(stText).not.toContain(SETUP_TOKEN); expect(stText).toContain("[redacted]");
 

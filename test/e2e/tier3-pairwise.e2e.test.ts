@@ -152,7 +152,7 @@ describe("Tier 3 — Cross-Feature Pairwise Combinations (P1–P20)", () => {
     for (let i = 0; i < 20; i++) {
       const p = await stale.getJson<{ projects: unknown[] }>("/engine/projects");
       if (p.status === 200 && p.data.projects.length > 0) break;
-      await new Promise(r => setTimeout(r, 50));
+      await new Promise(r => setTimeout(r, 50)); // guard: bound polls until the project is listed
     }
     const refused = await stale.postForm("/tasks/add", { title: "After restart stale", repo: world.repo });
     expect(refused.status).toBe(409);

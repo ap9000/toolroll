@@ -170,10 +170,8 @@ describe("LeadChat smart composer UI", () => {
       },
     });
 
-    await act(async () => {
-      box.dispatchEvent(pasteEvent);
-      await new Promise(done => setTimeout(done, 25));
-    });
+    await act(async () => { box.dispatchEvent(pasteEvent); });
+    await act(async () => { await vi.waitFor(() => expect(document.querySelector(`[data-composer-attachment="${"a".repeat(32)}"]`)).not.toBeNull()); });
 
     expect(pasteEvent.defaultPrevented).toBe(true);
     expect(box.value).toBe("");

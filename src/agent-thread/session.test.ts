@@ -158,7 +158,7 @@ describe("Flexible thread session runtime (host, relay, stdout/stdin, revocation
     const child: ChildProcess = spawn("/bin/sleep", ["30"], { detached: true, stdio: "ignore" });
     try {
       const pid = child.pid!, io = cust.defaultCustodyIO(); let start: string | null = null;
-      for (let i = 0; i < 50 && !start; i++) { start = cust.startIdentityOf(pid, io); if (!start) await new Promise(d => setTimeout(d, 20)); }
+      for (let i = 0; i < 50 && !start; i++) { start = cust.startIdentityOf(pid, io); if (!start) await new Promise(d => setTimeout(d, 20)); } // guard: bound polls for the child's start identity, 50 tries
       let locked!: () => void, release!: () => void; const isLocked = new Promise<void>(d => { locked = d; }), released = new Promise<void>(d => { release = d; });
       const holding = gw.withFlexibleThreadLock(T2, async () => { locked(); await released; }); await isLocked;
       const rec = s.recoverFlexibleHolders(world.store, sessions, { clock: () => NOW }); await settled();

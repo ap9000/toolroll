@@ -243,7 +243,7 @@ test("prepare/swap/recovery lifecycle, snapshot guards, competing writers, stuck
   const failed = await (async () => { const fl = await deployment(); await fl.rehearsed(); fl.services.starts = false; await expect(fl.phases.swap()).rejects.toThrow("did not come up"); fl.reset(); return fl; })();
   try { expect(quietly(() => failed.phases.recoverJournal())).toBe(true); expect([failed.journal().phase, failed.gateOwned(), migratedRows(failed)]).toEqual(["released", false, false]); } finally { failed.close(); }
 
-  const spawned: ChildProcess[] = [], tree: { supervisor: number; up: number; role: number }[] = [], pause = (ms: number) => new Promise(r => setTimeout(r, ms));
+  const spawned: ChildProcess[] = [], tree: { supervisor: number; up: number; role: number }[] = [], pause = (ms: number) => new Promise(r => setTimeout(r, ms)); // guard: bound the poll interval of waitP below, which waits on a pid and gives up at 8 s
   const sd = await deployment({ wrap: args => {
     const stopper = serviceStopper({ database: args["database"], spawnSync: realSpawnSync, kill: (p: number, s: NodeJS.Signals) => process.kill(p, s), sleep: pause, say: args["say"], loaded: () => false, graceMs: 300, termMs: 300, killMs: 2_000 }), fake = args["spawnSync"];
     return { ...args, leftFrom: stopper.leftFrom, processes: stopper.processes, stopProcesses: stopper.stopProcesses, verifyServiceStopped: (p: number[], dist: string) => stopper.verifyServiceStopped(p, dist),

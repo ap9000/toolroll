@@ -37,7 +37,7 @@ async function run(status: number, body: unknown, limitMs: number) {
   const child = spawn(SANDBOX, ["-f", sandbox, binary, "-p", "hi", "--model", "claude-sonnet-4-5"], { cwd, env: { ...env, ANTHROPIC_BASE_URL: `http://127.0.0.1:${port}`, ANTHROPIC_AUTH_TOKEN: `tr-relay-${randomBytes(24).toString("hex")}` }, stdio: ["ignore", "pipe", "pipe"] });
   children.push(child); let out = "", stopped = false;
   child.stdout!.on("data", c => { out += String(c); }); child.stderr!.on("data", c => { out += String(c); });
-  const guard = setTimeout(() => { stopped = true; child.kill("SIGKILL"); }, limitMs);
+  const guard = setTimeout(() => { stopped = true; child.kill("SIGKILL"); }, limitMs); // guard: bound kills a child that outlives its limit; the test waits on its exit
   const code = await new Promise<number | null>(d => child.once("exit", d)); clearTimeout(guard); expect(readdirSync(cwd)).toEqual([]);
   return { out, code, calls, stopped };
 }

@@ -84,6 +84,9 @@ export const ROLLBACK_FROM = "0.9.23";
 /** The oldest release that records a person's proof for each approval (0.9.64). A plane older than that can't say who
  * approved, so the deploy refuses its candidate (docs/plans/approval-policy.md; the changelog says to update first). */
 const PERSON_PROOF_FROM = "0.9.64";
+/** The release whose schema (v190) is the candidate's floor (MIN_COMPAT_SCHEMA_VERSION): a database older than the floor
+ * is refused by the candidate before anything changes, and updates through this release first (CHANGELOG 0.9.133). */
+const BRIDGE = "0.9.131";
 /** The deploy's refusal over a plane with no proof on record: the facts check must end in exactly this. */
 const NO_PROOF_REFUSAL = "A person has to approve this candidate's scope: no record shows a person approved these exact words; approve it again.";
 /** Whether `version` is at or after `from`. */
@@ -442,9 +445,10 @@ async function rollback({ dist, databaseFile, task, flow }) {
 /** Each build's own schema version, read in this child so the two never share a process. */
 async function schemas({ releaseDist, candidateDist }) {
   const release = (await load(releaseDist, "store.js")).SCHEMA_VERSION;
-  const candidate = spawnSync(process.execPath, ["--no-warnings", "--input-type=module", "-e", `import(${JSON.stringify(pathToFileURL(join(candidateDist, "store.js")).href)}).then(m => process.stdout.write(String(m.SCHEMA_VERSION)))`], { encoding: "utf8" });
+  const candidate = spawnSync(process.execPath, ["--no-warnings", "--input-type=module", "-e", `import(${JSON.stringify(pathToFileURL(join(candidateDist, "store.js")).href)}).then(m => process.stdout.write(m.SCHEMA_VERSION + " " + (m.MIN_COMPAT_SCHEMA_VERSION ?? 0)))`], { encoding: "utf8" });
   if (candidate.status !== 0) throw Error(`could not read the candidate's schema version: ${candidate.stderr}`);
-  return { release, candidate: Number(candidate.stdout) };
+  const [schema, floor] = candidate.stdout.split(" ").map(Number);
+  return { release, candidate: schema, floor: Number.isFinite(floor) ? floor : 0 };
 }
 
 /** After `toolroll update --rollback`: the release reads its own database (completed tasks whole), what the candidate
@@ -536,16 +540,18 @@ function registryIntegrity(version, env) {
  * tarballs: each is read once into memory, checked against the registry's integrity, and that same verified copy is
  * written to a run-owned file beside `prefix` that npm installs from — so a cached tarball swapped after the check is
  * never what gets installed. A cached tarball that doesn't match is discarded and fetched again; a fetched one that
- * doesn't match is never installed. Says whether the tarball came from the cache.
+ * doesn't match is never installed. Says whether the tarball came from the cache. `over` installs on top of the release
+ * already under `prefix`, as a person's `npm i -g` does (the bridge release below the floor).
  */
 export function installPublished(version, prefix, env, {
   cache = CACHE,
   integrity = v => registryIntegrity(v, env),
   fetch = into => { const out = must(sh("npm", ["pack", `toolroll@${version}`, "--json", "--pack-destination", into], { env }), `npm pack toolroll@${version}`); return join(into, JSON.parse(out)[0].filename); },
   install = (into, tarball) => must(sh("npm", ["install", "--global", "--prefix", into, tarball, "--no-audit", "--no-fund", "--no-color"], { env }), `npm install -g toolroll@${version}`),
+  over = false,
 } = {}) {
   if (!/^\d+\.\d+\.\d+$/.test(version)) throw Error(`${version} is not a release version.`);
-  if (existsSync(prefix)) throw Error(`${prefix} already exists.`);
+  if (existsSync(prefix) && !over) throw Error(`${prefix} already exists.`);
   const root = ownedCacheDir(cache);
   const kept = join(root, `toolroll-${version}.tgz`);
   const expected = integrity(version);
@@ -610,8 +616,31 @@ async function onePath(version, { candidate, candidateDist, candidateVersion, ta
     if (proved ? fact?.ok !== true : fact?.ok !== false || fact.why !== NO_PROOF_REFUSAL) throw Error(`the deploy's facts check over ${version} ended ${JSON.stringify(fact)}`);
   });
 
+  // Below the candidate's floor the candidate refuses the database by design: its updater stops before anything is
+  // switched and names the bridge release; that release, opened once, carries the database to the floor, and the path
+  // goes on from it. Both routes (toolroll update here, npm i -g below) take the same road.
+  let from = version, fromDist = installed;
+  const floor = step("floor", () => child("schemas", { releaseDist: installed, candidateDist }, env, "reading both schema versions"));
+  const belowFloor = Math.abs(floor.release) < floor.floor;
+  const bridge = (home, prefix, env, databaseFile) => {
+    step(`npm i -g ${BRIDGE}`, () => installPublished(BRIDGE, prefix, env, { over: true }));
+    step(`toolroll status (${BRIDGE})`, () => must(sh(join(prefix, "bin", "toolroll"), ["status", "--db", databaseFile], { env, timeout: 120_000 }), `${BRIDGE}'s toolroll status over ${version}'s database`));
+    return realpathSync(join(prefix, "lib", "node_modules", "toolroll", "dist"));
+  };
+  if (belowFloor) {
+    step("stage (below the floor)", () => child("stage", { candidateDist, stateDir, databaseFile: seeded.databaseFile, from: { version, dist: installed }, version: candidateVersion, tarball }, env, "staging the update"));
+    step("toolroll update refused (below the floor)", () => {
+      const result = sh(process.execPath, [join(candidateDist, "bin.js"), "update", "--resume", "--db", seeded.databaseFile], { env, timeout: UPDATE_LIMIT_MS });
+      const said = `${result.stdout ?? ""}\n${result.stderr ?? ""}\n${readJournalDetail(stateDir)}`;
+      if (result.status === 0 || !said.includes(`update through v${BRIDGE} first`)) throw Error(`toolroll update over ${version}'s v${floor.release} database (floor v${floor.floor}) ended ${result.status}, without naming ${BRIDGE}:\n${tail(said)}`);
+      if (realpathSync(join(prefix, "bin", "toolroll")) !== realpathSync(join(installed, "bin.js"))) throw Error("the refused update switched toolroll anyway");
+    });
+    fromDist = bridge(home, prefix, env, seeded.databaseFile);
+    from = BRIDGE;
+  }
+
   // toolroll update, by the candidate's own updater, then the switched command opens the database.
-  const staged = step("stage", () => child("stage", { candidateDist, stateDir, databaseFile: seeded.databaseFile, from: { version, dist: installed }, version: candidateVersion, tarball }, env, "staging the update"));
+  const staged = step("stage", () => child("stage", { candidateDist, stateDir, databaseFile: seeded.databaseFile, from: { version: from, dist: fromDist }, version: candidateVersion, tarball }, env, "staging the update"));
   step("toolroll update", () => {
     const result = sh(process.execPath, [join(candidateDist, "bin.js"), "update", "--resume", "--db", seeded.databaseFile], { env, timeout: UPDATE_LIMIT_MS });
     if (result.signal === "SIGTERM" || result.error?.code === "ETIMEDOUT") throw Error(`toolroll update was still waiting after ${UPDATE_LIMIT_MS / 60_000} minutes:\n${tail(result.stdout)}\n${tail(readJournalDetail(stateDir))}`);
@@ -635,12 +664,12 @@ async function onePath(version, { candidate, candidateDist, candidateVersion, ta
     // Without a schema change the release can still open the candidate's database (a reinstall of the older
     // package does exactly that): it reads the long text back whole. After a migration it refuses a newer schema by
     // design, so the only way back is the rollback below.
-    const schemas = step("schemas", () => child("schemas", { releaseDist: installed, candidateDist: staged.to }, env, "reading both schema versions"));
+    const schemas = step("schemas", () => child("schemas", { releaseDist: fromDist, candidateDist: staged.to }, env, "reading both schema versions"));
     if (schemas.release >= schemas.candidate) {
-      const read = step("rollback read", () => child("rollback", { dist: installed, databaseFile: seeded.databaseFile, task: wrote.task, flow: wrote.flow }, env, `${version} reading the candidate's long text`));
-      if (!read.flow) throw Object.assign(Error(`${version} couldn't load the flow whose zone has ${wrote.instructions} characters of instructions`), { step: "rollback read" });
-      if (read.goal !== wrote.goal || read.note !== wrote.note) throw Object.assign(Error(`${version} read a ${read.goal}-character goal and a ${read.note}-character note; the candidate wrote ${wrote.goal} and ${wrote.note}`), { step: "rollback read" });
-      step("toolroll status (rollback read)", () => must(sh(process.execPath, [join(installed, "bin.js"), "status", "--db", seeded.databaseFile], { env, timeout: 120_000 }), `${version}'s toolroll status over the candidate's database`));
+      const read = step("rollback read", () => child("rollback", { dist: fromDist, databaseFile: seeded.databaseFile, task: wrote.task, flow: wrote.flow }, env, `${from} reading the candidate's long text`));
+      if (!read.flow) throw Object.assign(Error(`${from} couldn't load the flow whose zone has ${wrote.instructions} characters of instructions`), { step: "rollback read" });
+      if (read.goal !== wrote.goal || read.note !== wrote.note) throw Object.assign(Error(`${from} read a ${read.goal}-character goal and a ${read.note}-character note; the candidate wrote ${wrote.goal} and ${wrote.note}`), { step: "rollback read" });
+      step("toolroll status (rollback read)", () => must(sh(process.execPath, [join(fromDist, "bin.js"), "status", "--db", seeded.databaseFile], { env, timeout: 120_000 }), `${from}'s toolroll status over the candidate's database`));
     }
     // What a person runs: `toolroll update --rollback` puts back the release and the database backed up before the update.
     const rolled = step("toolroll update --rollback", () => {
@@ -648,14 +677,14 @@ async function onePath(version, { candidate, candidateDist, candidateVersion, ta
       if (result.signal === "SIGTERM" || result.error?.code === "ETIMEDOUT") throw Error(`toolroll update --rollback was still waiting after ${UPDATE_LIMIT_MS / 60_000} minutes:\n${tail(result.stdout)}\n${tail(readJournalDetail(stateDir))}`);
       must(result, "toolroll update --rollback");
       const j = JSON.parse(readFileSync(join(stateDir, "toolroll-update.json"), "utf8"));
-      if (j.kind !== "rollback" || j.phase !== "complete" || j.to.version !== version || !j.backupPath) throw Error(`toolroll update --rollback ended ${j.kind} ${j.phase}: ${j.detail}`);
+      if (j.kind !== "rollback" || j.phase !== "complete" || j.to.version !== from || !j.backupPath) throw Error(`toolroll update --rollback ended ${j.kind} ${j.phase}: ${j.detail}`);
       const linked = realpathSync(join(prefix, "bin", "toolroll"));
-      if (linked !== realpathSync(join(installed, "bin.js"))) throw Error(`toolroll runs ${linked} after the rollback, not ${version}`);
+      if (linked !== realpathSync(join(fromDist, "bin.js"))) throw Error(`toolroll runs ${linked} after the rollback, not ${from}`);
       return { kept: j.backupPath };
     });
-    step("toolroll status (rolled back)", () => must(sh(join(prefix, "bin", "toolroll"), ["status", "--db", seeded.databaseFile], { env, timeout: 120_000 }), `${version}'s toolroll status after the rollback`));
-    step("toolroll ledger verify (rolled back)", () => must(sh(join(prefix, "bin", "toolroll"), ["ledger", "verify", "--db", seeded.databaseFile], { env, timeout: 120_000 }), `${version}'s toolroll ledger verify after the rollback`));
-    const back = step("inspect (rolled back)", () => child("rolledBack", { dist: installed, databaseFile: seeded.databaseFile, kept: rolled.kept, evidenceRoot: seeded.evidenceRoot, completed: seeded.completed, task: wrote.task, flow: wrote.flow }, env, `${version} reading its database after the rollback`));
+    step("toolroll status (rolled back)", () => must(sh(join(prefix, "bin", "toolroll"), ["status", "--db", seeded.databaseFile], { env, timeout: 120_000 }), `${from}'s toolroll status after the rollback`));
+    step("toolroll ledger verify (rolled back)", () => must(sh(join(prefix, "bin", "toolroll"), ["ledger", "verify", "--db", seeded.databaseFile], { env, timeout: 120_000 }), `${from}'s toolroll ledger verify after the rollback`));
+    const back = step("inspect (rolled back)", () => child("rolledBack", { dist: fromDist, databaseFile: seeded.databaseFile, kept: rolled.kept, evidenceRoot: seeded.evidenceRoot, completed: seeded.completed, task: wrote.task, flow: wrote.flow }, env, `${from} reading its database after the rollback`));
     const backProblems = completionProblems(seeded.completed, back.after);
     if (back.restoredHasTask) backProblems.push(`the restored database still holds ${wrote.task}, written after the update`);
     if (!back.keptHasTask) backProblems.push(`the copy set aside does not hold ${wrote.task}, written after the update`);
@@ -666,6 +695,7 @@ async function onePath(version, { candidate, candidateDist, candidateVersion, ta
   // npm i -g over the same release and database, then its toolroll status opens the database.
   const npmDatabase = join(npmState, "orders.db");
   const npmEnv = envFor(npmHome, npmPrefix);
+  if (belowFloor) bridge(npmHome, npmPrefix, npmEnv, npmDatabase);
   step("npm i -g candidate", () => must(sh("npm", ["install", "--global", "--prefix", npmPrefix, tarball, "--no-audit", "--no-fund", "--no-color"], { env: npmEnv }), "npm install -g of the candidate"));
   step("toolroll status (npm)", () => must(sh(join(npmPrefix, "bin", "toolroll"), ["status", "--db", npmDatabase], { env: npmEnv, timeout: 120_000 }), "toolroll status after npm i -g"));
   const npmDist = realpathSync(join(npmPrefix, "lib", "node_modules", "toolroll", "dist"));

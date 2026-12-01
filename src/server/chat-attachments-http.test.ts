@@ -277,7 +277,7 @@ describe("Idle-turn Lead attachment delivery (POST /chat & POST /engine/chat/sen
 
     // Wait for the background Lead turn to complete (3 LLM round-trips: find_tools + get_attachment + final text).
     for (let i = 0; i < 150 && llmBodies.length < 3; i++) {
-      await new Promise(resolve => setTimeout(resolve, 10));
+      await new Promise(resolve => setTimeout(resolve, 10)); // guard: bound polls for the model requests, 150 tries
     }
     expect(llmBodies.length).toBe(3);
 
@@ -324,7 +324,7 @@ describe("Idle-turn Lead attachment delivery (POST /chat & POST /engine/chat/sen
     expect(sendJson.request).toMatch(/^[a-f0-9]{32}$/);
 
     for (let i = 0; i < 150 && llmBodies.length < 1; i++) {
-      await new Promise(resolve => setTimeout(resolve, 10));
+      await new Promise(resolve => setTimeout(resolve, 10)); // guard: bound polls for the model requests, 150 tries
     }
     expect(llmBodies.length).toBe(1);
     const row = store.handle.prepare("SELECT state, message, thread FROM chat_attachment WHERE id = ?")

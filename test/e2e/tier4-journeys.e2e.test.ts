@@ -210,7 +210,7 @@ describe("Tier 4 — Real-World Multi-Step Application Journeys (1–6)", () => 
     for (let i = 0; i < 20; i++) {
       const p = await stale.getJson<{ projects: unknown[] }>("/engine/projects");
       if (p.status === 200 && p.data.projects.length > 0) break;
-      await new Promise(r => setTimeout(r, 50));
+      await new Promise(r => setTimeout(r, 50)); // guard: bound polls until the project is listed
     }
     expect((await stale.postForm("/tasks/add", { title: "Stale key post", repo: w.repo })).status).toBe(409);
     expect((await stale.postForm("/login/rekey", { token: PASS, return: "/" })).status).toBe(200);

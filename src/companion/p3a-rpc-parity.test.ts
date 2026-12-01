@@ -214,7 +214,7 @@ describe("Companion Gate 1 reads: agents.live, run.diff, run.window.read & run.w
       () => {},
     );
     expect(sub.ok).toBe(true);
-    await new Promise(resolve => setTimeout(resolve, 20));
+    await vi.waitFor(() => expect(watched.join("\n")).toContain("Subagent stream note"));
     if (sub.ok) sub.unsubscribe();
     expect(watched.join("\n")).toContain("Subagent stream note");
     expect(watched.join("\n")).not.toContain("Main stream note");

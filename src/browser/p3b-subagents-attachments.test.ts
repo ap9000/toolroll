@@ -47,8 +47,6 @@ afterEach(async () => {
   vi.useRealTimers();
 });
 
-const settle = () => act(async () => { await new Promise(done => setTimeout(done, 25)); });
-
 describe("Lead <KComposer> attachments", () => {
   const leadWorkspace = (): BrowserWorkspace => ({
     version: 1,
@@ -138,7 +136,7 @@ describe("Lead <KComposer> attachments", () => {
     const code = new File(["export const x = 1;"], "demo.ts", { type: "text/plain" });
     Object.defineProperty(fileInput, "files", { configurable: true, value: [png, code] });
     await act(async () => { fileInput.dispatchEvent(new Event("change", { bubbles: true })); });
-    await settle();
+    await act(async () => { await vi.waitFor(() => expect(document.querySelectorAll("[data-composer-attachment]")).toHaveLength(2)); });
 
     expect(uploads).toHaveLength(2);
     expect(uploads[0]!.csrfHeader).toBe("csrf-att");
@@ -167,7 +165,7 @@ describe("Lead <KComposer> attachments", () => {
     await act(async () => {
       document.querySelector<HTMLFormElement>("form[data-workspace-composer]")!.requestSubmit();
     });
-    await settle();
+    await act(async () => { await vi.waitFor(() => expect(chatPosts).toHaveLength(1)); });
 
     expect(chatPosts).toHaveLength(1);
     expect(chatPosts[0]!.get("message")).toBe("Please review this file");
