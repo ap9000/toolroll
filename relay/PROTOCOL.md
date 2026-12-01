@@ -4,7 +4,8 @@ A relay forwards end-to-end-encrypted Noise messages between one Mac (the **daem
 no Noise keys, never sees plaintext and cannot authorize any Toolroll act. On the Mac's own network the phone talks to
 the Mac directly; the relay is the path from elsewhere (`docs/plans/companion-app/noise-relay-protocol.md` §4a).
 
-Two implementations follow this document exactly:
+Both hosts run one protocol core (`src/companion/relay-core.ts`: tokens, claims, the connect order, admission calls,
+frame routing and closes, with no I/O) inside their own shell:
 
 - the **hosted relay**, a Cloudflare Worker with one Durable Object per machine (`relay/cloudflare/`);
 - the **reference relay**, plain Node.js for self-hosting and tests (`src/companion/relay-server.ts`,

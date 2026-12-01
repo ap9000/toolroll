@@ -12,6 +12,7 @@ on:
   pull_request:
     paths:
       - "relay/**"
+      - "src/companion/relay-core.ts"
       - "src/companion/relay-server.ts"
       - "src/companion/relay-auth.ts"
       - "src/companion/noise.ts"
