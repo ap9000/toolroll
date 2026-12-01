@@ -1097,6 +1097,20 @@ describe("workspace package 1: one navigation shell, Work views, and one truthfu
     expect(unrestricted.every(id => id.startsWith("unplaced-"))).toBe(true);
   });
 
+  test("a build's own record page links its result views to itself: See what failed opens that page's Checks", async () => {
+    const { run } = finished("t-record-checks", "Escape quotes", alpha, { verdict: "refuted", reasons: ["the repository's approved verification command exited 1"] });
+    const cookie = await login();
+    const record = await page(cookie, `/r/${run}?record=1`);
+    const hrefs = [...record.matchAll(/<a href="([^"]+)"[^>]*>See what failed<\/a>/g)].map(m => (m[1] as string).replaceAll("&amp;", "&"));
+    expect(hrefs.length).toBeGreaterThan(0);
+    for (const href of hrefs) {
+      expect(href).toBe(`/r/${run}?record=1&tab=checks`);
+      const opened = await fetch(url(href), { headers: { cookie }, redirect: "manual" });
+      expect(opened.status, href).toBe(200);
+      expect(drawnPage(await opened.text())).toMatch(/data-result-view="checks"(?![^>]*hidden)/);
+    }
+  });
+
   test("retired review records do not replace saved check results; older runs and acceptance retain exact history", async () => {
     // Two finished builds on one task: the older one (A) verified, and the
     // newer result (B) verified too — B is what every surface projects,
