@@ -703,7 +703,7 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/laptop-background.ts#<module>": 1,
     "src/operate.ts#recordRunnerProcess@184": 4,
     "src/operate.ts#upCommand@67": 1,
-    "src/operate.ts#upCommand@67>roleSpawned@22": 1,
+    "src/operate.ts#upCommand@67>roleSpawned@21": 1,
     "src/runner-process.ts#credentialDigest@4": 2,
     "src/runner-process.ts#holderProvedGone@12": 3,
     // Easy-start D: a runner's process record is checked against its stored credential hash (an HMAC key, never a

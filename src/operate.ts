@@ -7486,15 +7486,7 @@ async function watchCommand(
   if (!auth.ok) return fail(write, json, "watch", auth.reason, describeAuth(auth.reason, runner), EXIT.refused);
   const repo = repoFrom(flags);
 
-  // The envelope contract holds for long commands too (Codex M5-M8 audit,
-  // C-1): in --json mode every progress line goes to stderr, and stdout
-  // receives exactly the final envelope.
-  const progress = (line: string): void => {
-    // v99: with TOOLROLL_LOG_FORMAT=json, each line is one JSON event on stderr for a log shipper.
-    if (envValue(process.env, "LOG_FORMAT") === "json") return logEvent(/\b(fail|failed|died|stopped|error|red)\b/i.test(line) ? "warn" : "info", "worker", { message: line });
-    if (json) process.stderr.write(`${line}\n`);
-    else write(line);
-  };
+  const progress = longCommandProgress(write, json);
 
   // The historical signal shell, wrapped around the extracted loop: first
   // signal stops admission and starts the grace clock; the second — or the
@@ -7519,8 +7511,7 @@ async function watchCommand(
     wakeHubFor(context.store, read => briefly(context.store, read)).poke();
     graceTimer = setTimeout(hardStop, stopGraceMs);
   };
-  process.on("SIGINT", stop);
-  process.on("SIGTERM", stop);
+  const dropSignals = onStopSignals(stop);
 
   const startedAt = Date.now();
   let result: WatchLoopResult;
@@ -7540,8 +7531,7 @@ async function watchCommand(
     });
   } finally {
     if (graceTimer !== undefined) clearTimeout(graceTimer);
-    process.removeListener("SIGINT", stop);
-    process.removeListener("SIGTERM", stop);
+    dropSignals();
   }
 
   if (!result.ok) {
@@ -7904,12 +7894,7 @@ async function upCommand(
     return fail(write, json, "up", "usage", "--laptop serves this computer only: leave out --host, --allow-host and --public-url", EXIT.usage);
   }
 
-  const progress = (line: string): void => {
-    // v99: with TOOLROLL_LOG_FORMAT=json, each line is one JSON event on stderr for a log shipper.
-    if (envValue(process.env, "LOG_FORMAT") === "json") return logEvent(/\b(fail|failed|died|stopped|error|red)\b/i.test(line) ? "warn" : "info", "worker", { message: line });
-    if (json) process.stderr.write(`${line}\n`);
-    else write(line);
-  };
+  const progress = longCommandProgress(write, json);
 
   // 2. Load the machine's durable project registry. Repositories and the
   // folders they may be added from are installation state, not arguments a
@@ -8189,8 +8174,7 @@ async function upCommand(
     consoleRole?.send({ type: "stopping" });
     workerRole?.stop();
   };
-  process.on("SIGINT", stop);
-  process.on("SIGTERM", stop);
+  const dropStopSignals = onStopSignals(stop);
   // The process that started `up` gone (its service supervisor killed, or the IPC parent that ran it): nobody is left to
   // forward a stop, so `up` stops itself — it drains, retires its runner and ends instead of running on as an orphan.
   let parentGone = false;
@@ -8208,8 +8192,7 @@ async function upCommand(
   const labelled = split && (json || flags.has("verbose") || !(context.upSeams?.terminal ?? process.stdout.isTTY === true));
   const roleLine = (role: UpRoleName) => (line: string): void => progress(labelled ? `[${role}] ${line}` : line);
   const dropSignals = (): void => {
-    process.removeListener("SIGINT", stop);
-    process.removeListener("SIGTERM", stop);
+    dropStopSignals();
     process.removeListener("disconnect", onDisconnect);
     if (parentWatch !== undefined) clearInterval(parentWatch);
   };
@@ -8635,9 +8618,7 @@ async function bridgeCommand(
   // in-flight long poll is aborted, not waited out.
   if (flags.has("follow")) {
     const controller = new AbortController();
-    const stop = () => controller.abort();
-    process.on("SIGINT", stop);
-    process.on("SIGTERM", stop);
+    const dropSignals = onStopSignals(() => controller.abort());
     const runFor = text(flags, "for");
     const timer = runFor === undefined ? null : setTimeout(() => controller.abort(), Number(runFor));
     timer?.unref?.();
@@ -8673,8 +8654,7 @@ async function bridgeCommand(
     } finally {
       if (timer !== null) clearTimeout(timer);
       if (fence !== null) clearInterval(fence);
-      process.removeListener("SIGINT", stop);
-      process.removeListener("SIGTERM", stop);
+      dropSignals();
     }
   }
 
@@ -11862,13 +11842,9 @@ async function runCommand(
  */
 async function projectRulesCommand(positional: readonly string[], flags: Map<string, string | true>, context: Parameters<typeof taskCommand>[2]): Promise<number> {
   const command = "project rules";
-  const allowed = new Set(["repo", "not-requester", "protect", "protect-paths", "as", "token", "token-file", "token-env", "db", "json"]);
-  for (const name of flags.keys()) if (!allowed.has(name)) return fail(context.write, context.json, command, "usage", `--${name} is not a project rules option.`, EXIT.usage);
-  const repoFlag = text(flags, "repo");
-  if (positional.length > 1 || repoFlag === undefined) return fail(context.write, context.json, command, "usage", "Use project rules --repo <project path> [--not-requester on|off] [--protect none|project] [--protect-paths \"infra/**,migrations/**\"].", EXIT.usage);
   // The projects Settings shows: those with work, and those registered (enrolled) with none yet.
-  const repo = await knownProject(context, repoFlag, { listed: false, canonical: false });
-  if (repo === undefined) return fail(context.write, context.json, command, "not-found", "That isn't a project Toolroll knows.", EXIT.refused);
+  const repo = await projectAsked(context, flags, positional, command, { own: ["not-requester", "protect", "protect-paths"], most: 1, usage: "Use project rules --repo <project path> [--not-requester on|off] [--protect none|project] [--protect-paths \"infra/**,migrations/**\"].", match: { listed: false, canonical: false } });
+  if (typeof repo === "number") return repo;
   const current = context.store.approvalRules(repo);
   const changing = ["not-requester", "protect", "protect-paths"].some(name => flags.has(name));
   if (!changing) {
@@ -11901,13 +11877,9 @@ async function projectRulesCommand(positional: readonly string[], flags: Map<str
  */
 async function projectNetworkCommand(positional: readonly string[], flags: Map<string, string | true>, context: Parameters<typeof taskCommand>[2]): Promise<number> {
   const command = "project network";
-  const allowed = new Set(["repo", "allow", "remove", "open", "allowlist", "local", "request", "why", "by", "wait", "timeout", "as", "token", "token-file", "token-env", "db", "json"]);
-  for (const name of flags.keys()) if (!allowed.has(name)) return fail(context.write, context.json, command, "usage", `--${name} is not a project network option.`, EXIT.usage);
-  const repoFlag = text(flags, "repo");
   const local = flags.get("local");
-  if (positional.length > 1 || repoFlag === undefined || (flags.has("open") && flags.has("allowlist")) || (local !== undefined && local !== "any" && local !== "none")) return fail(context.write, context.json, command, "usage", "Use project network --repo <project path> [--allow host,…] [--remove host,…] [--open | --allowlist] [--local any|none] [--request <why>].", EXIT.usage);
-  const repo = await knownProject(context, repoFlag, { listed: true, canonical: true });
-  if (repo === undefined) return fail(context.write, context.json, command, "not-found", "That isn't a project Toolroll knows.", EXIT.refused);
+  const repo = await projectAsked(context, flags, positional, command, { own: ["allow", "remove", "open", "allowlist", "local", "request", "why", "by", "wait", "timeout"], most: 1, usage: "Use project network --repo <project path> [--allow host,…] [--remove host,…] [--open | --allowlist] [--local any|none] [--request <why>].", invalid: (flags.has("open") && flags.has("allowlist")) || (local !== undefined && local !== "any" && local !== "none"), match: { listed: true, canonical: true } });
+  if (typeof repo === "number") return repo;
   const current = context.store.projectNetwork(repo);
   const words = (one: ProjectNetwork): string[] => [
     `${repo}: ${one.mode === "open" ? "builds may reach any host" : `builds reach their agent's provider, the package registries the project uses${one.hosts.length === 0 ? "" : `, and ${one.hosts.join(", ")}`}`}.`,
@@ -11973,13 +11945,9 @@ async function projectNetworkCommand(positional: readonly string[], flags: Map<s
  */
 async function projectWritesCommand(positional: readonly string[], flags: Map<string, string | true>, context: Parameters<typeof taskCommand>[2]): Promise<number> {
   const command = "project writes";
-  const allowed = new Set(["repo", "as", "token", "token-file", "token-env", "db", "json"]);
-  for (const name of flags.keys()) if (!allowed.has(name)) return fail(context.write, context.json, command, "usage", `--${name} is not a project writes option.`, EXIT.usage);
-  const repoFlag = text(flags, "repo");
-  const wanted = positional[1];
-  if (positional.length > 2 || repoFlag === undefined || (wanted !== undefined && !isWritesMode(wanted))) return fail(context.write, context.json, command, "usage", "Use project writes --repo <project path> [workspace | anywhere].", EXIT.usage);
-  const repo = await knownProject(context, repoFlag, { listed: true, canonical: true });
-  if (repo === undefined) return fail(context.write, context.json, command, "not-found", "That isn't a project Toolroll knows.", EXIT.refused);
+  const wanted = positional[1] as WritesMode | undefined; // checked just below, before it is read
+  const repo = await projectAsked(context, flags, positional, command, { own: [], most: 2, usage: "Use project writes --repo <project path> [workspace | anywhere].", invalid: (wanted !== undefined && !isWritesMode(wanted)), match: { listed: true, canonical: true } });
+  if (typeof repo === "number") return repo;
   const words = (one: WritesMode): string[] => [`${repo}: builds write ${writesWords(one)}.`];
   const current = context.store.projectWrites(repo);
   if (wanted === undefined) return succeed(context.write, context.json, command, { repo, writes: current }, () => words(current));
@@ -12016,12 +11984,8 @@ async function unconfinedAgentsCommand(positional: readonly string[], flags: Map
 /** `project concurrency [<n>] --repo <p>`: how many of a project's tasks build at once. Changing it is an approver's act. */
 async function projectConcurrencyCommand(positional: readonly string[], flags: Map<string, string | true>, context: Parameters<typeof taskCommand>[2]): Promise<number> {
   const command = "project concurrency";
-  const allowed = new Set(["repo", "as", "token", "token-file", "token-env", "db", "json"]);
-  for (const name of flags.keys()) if (!allowed.has(name)) return fail(context.write, context.json, command, "usage", `--${name} is not a project concurrency option.`, EXIT.usage);
-  const repoFlag = text(flags, "repo");
-  if (positional.length > 2 || repoFlag === undefined) return fail(context.write, context.json, command, "usage", "Use project concurrency [<n>] --repo <project path>.", EXIT.usage);
-  const repo = await knownProject(context, repoFlag, { listed: false, canonical: true });
-  if (repo === undefined) return fail(context.write, context.json, command, "not-found", "That isn't a project Toolroll knows.", EXIT.refused);
+  const repo = await projectAsked(context, flags, positional, command, { own: [], most: 2, usage: "Use project concurrency [<n>] --repo <project path>.", match: { listed: false, canonical: true } });
+  if (typeof repo === "number") return repo;
   const workers = context.store.listRunners().filter(one => one.retiredAt === null && one.repos.includes(repo));
   const capacity = workers.length === 0 ? null : Math.max(...workers.map(one => one.capacity));
   const words = (n: number): string =>
@@ -12049,13 +12013,9 @@ async function projectConcurrencyCommand(positional: readonly string[], flags: M
  * finish close together (batch-checks.ts). Off by default; changing it is an approver's act, in the ledger. */
 async function projectChecksCommand(positional: readonly string[], flags: Map<string, string | true>, context: Parameters<typeof taskCommand>[2]): Promise<number> {
   const command = "project checks";
-  const allowed = new Set(["repo", "batch", "as", "token", "token-file", "token-env", "db", "json"]);
-  for (const name of flags.keys()) if (!allowed.has(name)) return fail(context.write, context.json, command, "usage", `--${name} is not a project checks option.`, EXIT.usage);
-  const repoFlag = text(flags, "repo");
   const wanted = flags.get("batch");
-  if (positional.length > 1 || repoFlag === undefined || (wanted !== undefined && wanted !== "on" && wanted !== "off")) return fail(context.write, context.json, command, "usage", "Use project checks [--batch on|off] --repo <project path>.", EXIT.usage);
-  const repo = await knownProject(context, repoFlag, { listed: true, canonical: true });
-  if (repo === undefined) return fail(context.write, context.json, command, "not-found", "That isn't a project Toolroll knows.", EXIT.refused);
+  const repo = await projectAsked(context, flags, positional, command, { own: ["batch"], most: 1, usage: "Use project checks [--batch on|off] --repo <project path>.", invalid: (wanted !== undefined && wanted !== "on" && wanted !== "off"), match: { listed: true, canonical: true } });
+  if (typeof repo === "number") return repo;
   const level = projectCheckLevel(context.store, repo).level;
   const words = (on: boolean): string[] => [
     `${repo}: batch checks are ${on ? "on" : "off"}. ${on ? BATCH_HINT : "Each result runs its own full check."}`,
@@ -12080,12 +12040,8 @@ async function projectChecksCommand(positional: readonly string[], flags: Map<st
  * screenshot. Changing it is an approver's act. */
 async function projectDemoCommand(positional: readonly string[], flags: Map<string, string | true>, context: Parameters<typeof taskCommand>[2]): Promise<number> {
   const command = "project demo";
-  const allowed = new Set(["repo", "as", "token", "token-file", "token-env", "db", "json"]);
-  for (const name of flags.keys()) if (!allowed.has(name)) return fail(context.write, context.json, command, "usage", `--${name} is not a project demo option.`, EXIT.usage);
-  const repoFlag = text(flags, "repo");
-  if (positional.length > 2 || repoFlag === undefined) return fail(context.write, context.json, command, "usage", "Use project demo [<url>|off] --repo <project path>.", EXIT.usage);
-  const repo = await knownProject(context, repoFlag, { listed: false, canonical: true });
-  if (repo === undefined) return fail(context.write, context.json, command, "not-found", "That isn't a project Toolroll knows.", EXIT.refused);
+  const repo = await projectAsked(context, flags, positional, command, { own: [], most: 2, usage: "Use project demo [<url>|off] --repo <project path>.", match: { listed: false, canonical: true } });
+  if (typeof repo === "number") return repo;
   const words = (url: string | null): string => url === null ? `${repo}: no demo; scouts screenshot public pages only.` : `${repo}: scouts may also screenshot ${url}.`;
   const given = positional[1];
   if (given === undefined) {
@@ -12861,13 +12817,9 @@ export function ownValueFlags(command: string, argv: readonly string[]): Readonl
  */
 async function projectCheckAccessCommand(positional: readonly string[], flags: Map<string, string | true>, context: Parameters<typeof taskCommand>[2]): Promise<number> {
   const command = "project check-access";
-  const allowed = new Set(["repo", "as", "token", "token-file", "token-env", "db", "json"]);
-  for (const name of flags.keys()) if (!allowed.has(name)) return fail(context.write, context.json, command, "usage", `--${name} is not a project check-access option.`, EXIT.usage);
-  const repoFlag = text(flags, "repo");
-  const wanted = positional[1];
-  if (positional.length > 2 || repoFlag === undefined || (wanted !== undefined && !isCheckAccess(wanted))) return fail(context.write, context.json, command, "usage", "Use project check-access --repo <project path> [sandboxed | sign-ins | unsandboxed].", EXIT.usage);
-  const repo = await knownProject(context, repoFlag, { listed: true, canonical: true });
-  if (repo === undefined) return fail(context.write, context.json, command, "not-found", "That isn't a project Toolroll knows.", EXIT.refused);
+  const wanted = positional[1] as CheckAccess | undefined; // checked just below, before it is read
+  const repo = await projectAsked(context, flags, positional, command, { own: [], most: 2, usage: "Use project check-access --repo <project path> [sandboxed | sign-ins | unsandboxed].", invalid: (wanted !== undefined && !isCheckAccess(wanted)), match: { listed: true, canonical: true } });
+  if (typeof repo === "number") return repo;
   const current = context.store.projectCheckAccess(repo);
   const platform = context.platform ?? process.platform;
   // How it actually runs here: with no OS fence and unconfined running allowed, without a sandbox whatever is saved; on
@@ -12916,12 +12868,8 @@ async function projectCheckAccessCommand(positional: readonly string[], flags: M
  */
 async function projectSandboxCommand(positional: readonly string[], flags: Map<string, string | true>, context: Parameters<typeof taskCommand>[2]): Promise<number> {
   const command = "project sandbox";
-  const allowed = new Set(["repo", "read-deny", "mach", "as", "token", "token-file", "token-env", "db", "json"]);
-  for (const name of flags.keys()) if (!allowed.has(name)) return fail(context.write, context.json, command, "usage", `--${name} is not a project sandbox option.`, EXIT.usage);
-  const repoFlag = text(flags, "repo");
-  if (positional.length > 1 || repoFlag === undefined) return fail(context.write, context.json, command, "usage", "Use project sandbox --repo <project path> [--read-deny <paths>] [--mach <services>] (comma-separated; empty clears).", EXIT.usage);
-  const repo = await knownProject(context, repoFlag, { listed: true, canonical: true });
-  if (repo === undefined) return fail(context.write, context.json, command, "not-found", "That isn't a project Toolroll knows.", EXIT.refused);
+  const repo = await projectAsked(context, flags, positional, command, { own: ["read-deny", "mach"], most: 1, usage: "Use project sandbox --repo <project path> [--read-deny <paths>] [--mach <services>] (comma-separated; empty clears).", match: { listed: true, canonical: true } });
+  if (typeof repo === "number") return repo;
   const words = (one: ProjectSandbox): string[] => [`${repo}: ${readDenyWords(one.readDeny)}`,
     ...(one.machLookup.length === 0 ? [] : [`macOS services also allowed: ${one.machLookup.join(", ")}`])];
   const current = context.store.projectSandbox(repo);
@@ -14876,14 +14824,10 @@ function followThroughContext(context: Context, flags: Map<string, string | true
  */
 async function projectFallbackCommand(positional: readonly string[], flags: Map<string, string | true>, context: Parameters<typeof taskCommand>[2]): Promise<number> {
   const command = "project fallback";
-  const allowed = new Set(["repo", "agents", "clear", "allow-paid", "no-paid", "as", "token", "token-file", "token-env", "db", "json"]);
-  for (const name of flags.keys()) if (!allowed.has(name)) return fail(context.write, context.json, command, "usage", `--${name} is not a project fallback option.`, EXIT.usage);
-  const repoFlag = text(flags, "repo");
   const agents = text(flags, "agents");
   const clearing = flags.has("clear"), allowing = flags.has("allow-paid"), withdrawing = flags.has("no-paid");
-  if (positional.length > 1 || repoFlag === undefined || (clearing && agents !== undefined) || (allowing && withdrawing)) return fail(context.write, context.json, command, "usage", "Use project fallback --repo <project path> [--agents provider:model:plan|api-key,…] [--clear] [--allow-paid|--no-paid].", EXIT.usage);
-  const repo = await knownProject(context, repoFlag, { listed: true, canonical: true });
-  if (repo === undefined) return fail(context.write, context.json, command, "not-found", "That isn't a project Toolroll knows.", EXIT.refused);
+  const repo = await projectAsked(context, flags, positional, command, { own: ["agents", "clear", "allow-paid", "no-paid"], most: 1, usage: "Use project fallback --repo <project path> [--agents provider:model:plan|api-key,…] [--clear] [--allow-paid|--no-paid].", invalid: (clearing && agents !== undefined) || (allowing && withdrawing), match: { listed: true, canonical: true } });
+  if (typeof repo === "number") return repo;
   const words = (): string[] => {
     const setting = fallbackSettingOf(context.store, repo);
     if (setting === null) return [`${repo}: no fallback agents. A task stops when its agent runs out of its plan.`];
@@ -16371,4 +16315,32 @@ function injectedSeams(options: OperateOptions): Pick<OperateOptions, Seam> {
   const seams: Record<string, unknown> = {};
   for (const key of SEAMS) if (options[key] !== undefined) seams[key] = options[key];
   return seams as Pick<OperateOptions, Seam>;
+}
+
+/** A \`project <setting> --repo <p>\` command's opening: only its own flags (beside --repo, the credential flags, --db and
+ * --json), at most \`most\` words and a well-formed ask, then a project Toolroll knows. The project, or the refusal's exit. */
+async function projectAsked(context: Context, flags: Map<string, string | true>, positional: readonly string[], command: string,
+  ask: { own: readonly string[]; most: number; usage: string; invalid?: boolean; match: { listed: boolean; canonical: boolean } }): Promise<string | number> {
+  for (const name of flags.keys()) if (!["repo", ...ask.own, "as", "token", "token-file", "token-env", "db", "json"].includes(name)) return fail(context.write, context.json, command, "usage", `--${name} is not a ${command} option.`, EXIT.usage);
+  const repoFlag = text(flags, "repo");
+  if (positional.length > ask.most || repoFlag === undefined || ask.invalid === true) return fail(context.write, context.json, command, "usage", ask.usage, EXIT.usage);
+  return await knownProject(context, repoFlag, ask.match) ?? fail(context.write, context.json, command, "not-found", "That isn't a project Toolroll knows.", EXIT.refused);
+}
+
+/** SIGINT and SIGTERM both call \`stop\`; the answer takes both handlers back. */
+function onStopSignals(stop: () => void): () => void {
+  process.on("SIGINT", stop);
+  process.on("SIGTERM", stop);
+  return () => { process.removeListener("SIGINT", stop); process.removeListener("SIGTERM", stop); };
+}
+
+/** A long command's progress lines (watch, up): the envelope contract holds for them too (Codex M5-M8 audit, C-1) — in
+ * --json mode every line goes to stderr and stdout receives exactly the final envelope; with TOOLROLL_LOG_FORMAT=json
+ * (v99) each line is one JSON event on stderr for a log shipper. */
+function longCommandProgress(write: Write, json: boolean): (line: string) => void {
+  return line => {
+    if (envValue(process.env, "LOG_FORMAT") === "json") return logEvent(/\b(fail|failed|died|stopped|error|red)\b/i.test(line) ? "warn" : "info", "worker", { message: line });
+    if (json) process.stderr.write(`${line}\n`);
+    else write(line);
+  };
 }
