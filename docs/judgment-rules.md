@@ -29,9 +29,13 @@ Columns: file:line — what it decides — class — kept / removed.
   - Before: such a build ran Claude with `--max-turns 40`, and live input closed after 40 turns.
   - After: no `--max-turns` and no live-input turn total unless a sealed profile (consent) or a person's `--turns` sets one. The default 30-minute clock still bounds the build.
 
+- `src/builder.ts:4325` (was) — the commit subject was the goal's first sentence, cut at 68 characters on a word boundary after character 20, with "…" — CANDIDATE — **removed by Alex's ruling against the reference harness** (Infinitary keeps commit naming as runbook guidance, not a host rule).
+  - Before: a long first sentence became a 68-character subject ending in "…".
+  - After: the machine still writes the commit from the agreed goal (never from the agent's prose), and the subject is the first sentence, uncut.
+  - Where the intent went: the places the goal is shaped. The lead's `propose_task` description asks for a goal that opens with a short imperative sentence of about 50–72 characters, the commit subject; the planner's prompt says the same about the goal it writes.
+
 ## Kept — CANDIDATE, but not confident enough to remove
 
-- `src/builder.ts:4325` — the commit subject is the goal's first sentence, cut at 68 characters on a word boundary — CANDIDATE — kept. The machine commits, never the agent; the 68-character subject is a git convention.
 - `src/invoke.ts:301` and `src/builder.ts:424` — the default 30-minute clock when no sealed timeout exists — CANDIDATE — kept. It is a stop rail on unattended spend.
 
 ## Kept — KEEP

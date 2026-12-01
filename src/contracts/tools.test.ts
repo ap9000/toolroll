@@ -56,6 +56,7 @@ const DESCRIPTION_CHANGES: Record<string, string> = {
   get_task: "v120: get_task says whether the agent has read the operator's notes",
   propose_steer: "v120: a running build's agent reads guidance when it next checks for notes, not only the next attempt",
   search_project_memory: "lead voice: name a decision by what it settled; ids when asked",
+  propose_task: "M6 judgment rules (Alex): the goal opens with a short imperative sentence, the commit subject; the host no longer cuts it",
 };
 const historicalName = (surface: Surface, tool: string) => RENAMED[surface][tool]?.from ?? tool;
 const historicalCall = (surface: Surface, tool: string, call: unknown): unknown => {

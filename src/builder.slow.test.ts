@@ -1970,6 +1970,14 @@ describe("the commit message", () => {
     expect(subject).not.toContain("**");
   });
 
+  test("the goal's first sentence is the whole subject, never cut (Alex, 2026-11-30: commit naming is guidance)", async () => {
+    const sentence = "Add comparison pages against every competing VA service, with a pricing table and a source link per row";
+    await buildWith(`${sentence}. Keep the existing layout.`, "Done.");
+    const subject = (committed[committed.indexOf("-m") + 1] ?? "").split("\n")[0] ?? "";
+    expect(subject).toBe(`t-1: ${sentence}`);
+    expect(sentence.length).toBeGreaterThan(68);
+  });
+
 });
 
 describe("the pulse", () => {

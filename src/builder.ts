@@ -4321,8 +4321,10 @@ async function commit(
   // markdown heading — the first real build produced the commit subject
   // "**Project:** my-shop · **Branch:** ... work is left uncommitted",
   // which was both unreadable and, by then, untrue. The goal is a sentence a
-  // person already agreed to, which is exactly what a subject line wants.
-  const message = [`${taskId}: ${firstSentence(scope.goal, 68)}`, "", summary].join("\n");
+  // person already agreed to, which is exactly what a subject line wants. It
+  // is never cut here: the filing and planning prompts ask for a short
+  // imperative first sentence (Alex's ruling: naming is guidance, not a host rule).
+  const message = [`${taskId}: ${firstSentence(scope.goal)}`, "", summary].join("\n");
   // Hooks are code the repository controls, and this commit is made by an
   // unattended agent that may well have just written some of it. A pre-commit
   // hook here would run outside every boundary above it — and an interactive
@@ -4387,16 +4389,11 @@ function firstLine(text: string): string {
   return line;
 }
 
-/** Enough of the goal to name the commit, cut on a word rather than mid-word. */
-function firstSentence(goal: string, limit: number): string {
+/** The goal's first sentence, whole, on one line: the commit's subject. */
+function firstSentence(goal: string): string {
   const flat = goal.replace(/\s+/g, " ").trim();
   const stop = flat.indexOf(". ");
-  const sentence = stop > 0 ? flat.slice(0, stop) : flat;
-  if (sentence.length <= limit) return sentence;
-
-  const cut = sentence.slice(0, limit);
-  const lastSpace = cut.lastIndexOf(" ");
-  return `${lastSpace > 20 ? cut.slice(0, lastSpace) : cut}…`;
+  return stop > 0 ? flat.slice(0, stop) : flat;
 }
 
 /**
