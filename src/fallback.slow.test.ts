@@ -41,6 +41,7 @@ import { PlanSheet } from "./browser/ui/index.js";
 import { approvalSheetPartsData } from "./server/task-view-data.js";
 import { OK, T0, AGENT_SAID, registerRunner, concludeDone } from "../test/tick-kit.js";
 import { termsArgs } from "../test/approval-terms.js";
+import { initRepo } from "../test/git-identity.js";
 
 const FIXTURE = JSON.parse(readFileSync(new URL("../test/fixtures/fallback/claude-subscription-weekly-limit.json", import.meta.url), "utf8")) as { terminal: { text: string } };
 const PARK = { urgency: "blocking", recap: "The guard needs a policy call: the payout path can fail open or fail closed.", question: "Fail open or fail closed on timeout?",
@@ -105,13 +106,7 @@ describe("a chain, against real git", () => {
     login.codex = "subscription"; login.claude = "subscription"; login.proxies = 0; login.read = [];
     base = realpathSync(await mkdtemp(join(tmpdir(), "toolroll-fallback-")));
     repo = join(base, "repo"); db = join(base, "queue.db"); pool = join(base, "pool"); runs = [];
-    await mkdir(repo, { recursive: true });
-    await git(["init", "-q", "-b", "main"]);
-    await git(["config", "user.email", "test@example.com"]);
-    await git(["config", "user.name", "Test"]);
-    await writeFile(join(repo, "README.md"), "hello\n");
-    await git(["add", "README.md"]);
-    await git(["commit", "-qm", "README"]);
+    await initRepo(git, repo, "README.md", "README");
   });
   afterEach(async () => { await rm(base, { recursive: true, force: true }); });
 

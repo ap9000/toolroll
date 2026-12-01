@@ -27,6 +27,7 @@ import { lastSweep } from "./storage-sweep.js";
 import { saveProjectConcurrency } from "./project-concurrency.js";
 import { presented, OK, T0, AGENT_SAID, registerRunner, concludeDone, proveChangedPath } from "../test/tick-kit.js";
 import { termsArgs } from "../test/approval-terms.js";
+import { initRepo } from "../test/git-identity.js";
 
 describe("watch — the loop, zero tokens idle", () => {
   let base: string;
@@ -79,13 +80,7 @@ describe("watch — the loop, zero tokens idle", () => {
     repo = join(base, "repo");
     db = join(base, "queue.db");
     pool = join(base, "pool");
-    await mkdir(repo, { recursive: true });
-    await git(["init", "-q", "-b", "main"]);
-    await git(["config", "user.email", "test@example.com"]);
-    await git(["config", "user.name", "Test"]);
-    await writeFile(join(repo, "README.md"), "hello\n");
-    await git(["add", "."]);
-    await git(["commit", "-qm", "first"]);
+    await initRepo(git, repo);
   });
 
   afterEach(async () => {

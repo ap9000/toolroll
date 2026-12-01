@@ -22,6 +22,7 @@ import type { Runner } from "./builder.js";
 import { bridgePass, hashPairingCode, mintPairingCode, PAIRING_TTL_MS, type TelegramTransport } from "./telegram.js";
 import { OK, T0, AGENT_SAID, registerRunner, concludeDone } from "../test/tick-kit.js";
 import { termsArgs } from "../test/approval-terms.js";
+import { initRepo } from "../test/git-identity.js";
 
 describe("the outbox", () => {
   let base: string;
@@ -305,13 +306,7 @@ describe("the park, end to end — a judgement call survives the night", () => {
     repo = join(base, "repo");
     db = join(base, "queue.db");
     pool = join(base, "pool");
-    await mkdir(repo, { recursive: true });
-    await git(["init", "-q", "-b", "main"]);
-    await git(["config", "user.email", "test@example.com"]);
-    await git(["config", "user.name", "Test"]);
-    await writeFile(join(repo, "README.md"), "hello\n");
-    await git(["add", "."]);
-    await git(["commit", "-qm", "first"]);
+    await initRepo(git, repo);
   });
 
   afterEach(async () => {
@@ -489,13 +484,7 @@ describe("decide, end to end — the morning answers and the machine hears it", 
     repo = join(base, "repo");
     db = join(base, "queue.db");
     pool = join(base, "pool");
-    await mkdir(repo, { recursive: true });
-    await git(["init", "-q", "-b", "main"]);
-    await git(["config", "user.email", "test@example.com"]);
-    await git(["config", "user.name", "Test"]);
-    await writeFile(join(repo, "README.md"), "hello\n");
-    await git(["add", "."]);
-    await git(["commit", "-qm", "first"]);
+    await initRepo(git, repo);
   });
 
   afterEach(async () => {
@@ -763,13 +752,7 @@ describe("the bridge, end to end — a tap on a phone resumes the night", () => 
     script.calls = [];
     script.updates = [];
     await saveRepos(join(base, "repos.json"), [repo]);
-    await mkdir(repo, { recursive: true });
-    await git(["init", "-q", "-b", "main"]);
-    await git(["config", "user.email", "test@example.com"]);
-    await git(["config", "user.name", "Test"]);
-    await writeFile(join(repo, "README.md"), "hello\n");
-    await git(["add", "."]);
-    await git(["commit", "-qm", "first"]);
+    await initRepo(git, repo);
   });
 
   afterEach(async () => {

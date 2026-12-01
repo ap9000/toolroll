@@ -20,6 +20,7 @@ import { OK, AGENT_SAID, registerRunner, concludeDone } from "../test/tick-kit.j
 import { termsArgs } from "../test/approval-terms.js";
 import { freePort } from "../test/free-port.js";
 import { installUpdateGate, removeUpdateGate } from "./update-gate.js";
+import { initRepo } from "../test/git-identity.js";
 
 /** A second process that takes SQLite's write lock, applies `sql` inside it (the gap a busy storm leaves), and holds it
  * until its stdin closes: then it commits. Its "locked" line is the fact the test waits on. */
@@ -84,13 +85,7 @@ describe("self-healing: the watch survives a busy storm", () => {
     repo = join(base, "repo");
     db = join(base, "queue.db");
     pool = join(base, "pool");
-    await mkdir(repo, { recursive: true });
-    await git(["init", "-q", "-b", "main"]);
-    await git(["config", "user.email", "test@example.com"]);
-    await git(["config", "user.name", "Test"]);
-    await writeFile(join(repo, "README.md"), "hello\n");
-    await git(["add", "."]);
-    await git(["commit", "-qm", "first"]);
+    await initRepo(git, repo);
     lines = [];
   });
   afterEach(async () => {

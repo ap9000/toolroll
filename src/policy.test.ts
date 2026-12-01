@@ -30,6 +30,7 @@ import { setAuthMode } from "./keys.js";
 import { buildPolicySections } from "./server/settings.js";
 import { SettingsAreaPageView } from "./browser/views/settings-pages-view.js";
 import { termsArgs } from "../test/approval-terms.js";
+import { initRepo } from "../test/git-identity.js";
 
 const T0 = new Date("2026-09-28T09:00:00.000Z");
 const REPO = "/repos/shop";
@@ -380,14 +381,8 @@ describe("the tick, against real git", () => {
     repo = join(base, "repo");
     db = join(base, "queue.db");
     pool = join(base, "pool");
-    await mkdir(repo, { recursive: true });
     const git = (args: string[]) => exec("git", args, { cwd: repo });
-    await git(["init", "-q", "-b", "main"]);
-    await git(["config", "user.email", "test@example.com"]);
-    await git(["config", "user.name", "Test"]);
-    await writeFile(join(repo, "README.md"), "hello\n");
-    await git(["add", "."]);
-    await git(["commit", "-qm", "first"]);
+    await initRepo(git, repo);
     argvs.length = 0;
   });
   afterEach(() => rmSync(base, { recursive: true, force: true }));
