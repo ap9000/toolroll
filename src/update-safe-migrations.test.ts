@@ -59,13 +59,15 @@ describe("update-safe migrations", () => {
     // v192 widens decision/run_stop via CHECK constraints to admit 'phone' while keeping every row.
     // v193 adds phone_approval_policy and widens approval_request decision choices additively.
     // v194 adds companion_push_token for paired iPhone APNs alert and Live Activity push tokens.
+    // v195 widens seven provider CHECKs to admit Grok, Copilot, Kiro, Amp and Droid while keeping every row.
     expect(MIN_COMPAT_SCHEMA_VERSION).toBe(190);
-    expect(SCHEMA_VERSION).toBe(194);
-    expect([...UPDATE_SAFE_MIGRATIONS]).toEqual([191, 192, 193, 194]);
+    expect(SCHEMA_VERSION).toBe(195);
+    expect([...UPDATE_SAFE_MIGRATIONS]).toEqual([191, 192, 193, 194, 195]);
   });
 
   test("a settled database reaches this build through update-safe migrations alone, or is refused", () => {
     expect(updateSafeSchema(SCHEMA_VERSION)).toBe(true);
+    expect(updateSafeSchema(194)).toBe(true);
     expect(updateSafeSchema(193)).toBe(true);
     expect(updateSafeSchema(192)).toBe(true);
     expect(updateSafeSchema(191)).toBe(true);
@@ -75,7 +77,7 @@ describe("update-safe migrations", () => {
     expect(updateSafeSchema(107)).toBe(false);
     expect(updateSafeSchema(47)).toBe(false);
 
-    for (const version of [null, -190, -191, -192, 0, SCHEMA_VERSION + 1, 1.5]) {
+    for (const version of [null, -190, -191, -192, -194, 0, SCHEMA_VERSION + 1, 1.5]) {
       expect(updateSafeSchema(version)).toBe(false);
     }
   });
@@ -85,13 +87,13 @@ describe("update-safe migrations", () => {
     const file = join(dir, "orders.db");
     seedPopulated(file, dir);
 
-    // Roll back v191..v194 tables and stamp schema_version = 190.
+    // Roll back v191..v194 tables and stamp schema_version = 190 (v195's CHECKs are already wide; its step leaves them).
     const raw = new DatabaseSync(file);
     raw.exec("DROP TABLE IF EXISTS chat_attachment; DROP TABLE IF EXISTS companion_upload; DROP TABLE IF EXISTS phone_approval_policy; DROP TABLE IF EXISTS companion_push_token;");
     raw.exec("UPDATE schema_version SET version = 190");
     raw.close();
 
-    // Default strict mode refuses non-current schema; updateSafeSchema admits 190..193.
+    // Default strict mode refuses non-current schema; updateSafeSchema admits 190..194.
     await expect(verifiedDatabaseBackup(file, join(dir, "strict.backup.db"), GATE)).rejects.toThrow(
       /separate verified migration procedure/,
     );
@@ -104,7 +106,7 @@ describe("update-safe migrations", () => {
     const beforeHistory = historySnapshot(copy);
     copy.close();
 
-    // Rehearsal migrates a copy to 193 and confirms history/chain conservation.
+    // Rehearsal migrates a copy to 195 and confirms history/chain conservation.
     const rehearsal = join(dir, "rehearsal.db");
     copyFileSync(backup, rehearsal);
     const migrated = openStore(rehearsal);

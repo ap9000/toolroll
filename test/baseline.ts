@@ -1,5 +1,5 @@
 /**
- * A database file at the v193 baseline (store-baseline.ts), stamped at `version`.
+ * A database file at the current baseline (store-baseline.ts), stamped at `version`.
  * Seeds a fresh workspace_identity row so >= v177 identity invariants hold.
  */
 import { randomBytes, randomUUID } from "node:crypto";
