@@ -436,6 +436,12 @@ public struct WindowGlassConfigurator: NSViewRepresentable {
         }
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
+        if window.toolbar == nil {
+            let toolbar = NSToolbar(identifier: "ToolrollUnifiedChrome")
+            toolbar.showsBaselineSeparator = false
+            window.toolbar = toolbar
+        }
+        window.toolbarStyle = .unified
         if window.isOpaque {
             window.isOpaque = false
             window.backgroundColor = .clear

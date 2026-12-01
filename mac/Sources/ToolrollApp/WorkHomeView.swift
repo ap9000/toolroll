@@ -285,16 +285,16 @@ struct WorkHomeView: View {
                 Spacer(minLength: 8)
                 if expandedFleetSection == "needs" && needsTotal > 1 { NeedsOrderMenu(order: $store.needsOrder) }
             }
-            .padding(.horizontal, 24)
-            .padding(.vertical, 8)
-            .frame(maxWidth: 848, alignment: .leading)
+            .padding(.horizontal, 28)
+            .padding(.vertical, 10)
+            .frame(maxWidth: 800, alignment: .leading)
             .frame(maxWidth: .infinity, alignment: .center)
 
             if expandedFleetSection == "updates" {
                 sinceAwayContinuityCard(compact: true)
-                    .padding(.horizontal, 24)
+                    .padding(.horizontal, 28)
                     .padding(.bottom, 10)
-                    .frame(maxWidth: 848)
+                    .frame(maxWidth: 800)
                     .frame(maxWidth: .infinity)
             } else if expandedFleetSection == "needs" && needsTotal > 0 {
                 VStack(alignment: .leading, spacing: 0) {

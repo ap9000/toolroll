@@ -196,7 +196,7 @@ public struct MainWorkbenchView: View {
 
     private var topChromeBar: some View {
         HStack(spacing: 8) {
-            Spacer().frame(width: 78)
+            Spacer().frame(width: 82)
 
             ChromeIconButton(systemName: "sidebar.left", isOn: store.isSidebarVisible, help: "Show or Hide Sidebar (⌘B)") {
                 withAnimation(WorkspaceThemeEngine.shared.snappyAnimation) { store.isSidebarVisible.toggle() }
@@ -266,8 +266,8 @@ public struct MainWorkbenchView: View {
                     Image(systemName: store.notificationBellBadgeCount > 0 ? "bell.badge" : "bell")
                         .font(.system(size: 12.5, weight: .medium))
                         .foregroundStyle(store.isNotificationBellOpen || store.notificationBellBadgeCount > 0 ? ToolrollPalette.ink : ToolrollPalette.muted)
-                        .frame(width: Self.chromeControlHeight, height: Self.chromeControlHeight)
-                        .contentShape(Circle())
+                        .frame(width: 32, height: Self.chromeControlHeight)
+                        .contentShape(Capsule())
                     if store.notificationBellBadgeCount > 0 {
                         Text("\(min(store.notificationBellBadgeCount, 99))")
                             .font(.system(size: 8.5, weight: .bold, design: .monospaced))
@@ -304,10 +304,10 @@ public struct MainWorkbenchView: View {
                 withAnimation(WorkspaceThemeEngine.shared.snappyAnimation) { store.isInspectorVisible.toggle() }
             }
         }
-        .padding(.top, 2)
-        .padding(.bottom, 6)
-        .padding(.trailing, 10)
-        .frame(height: 36)
+        .padding(.top, 10)
+        .padding(.bottom, 8)
+        .padding(.trailing, 14)
+        .frame(height: 46)
     }
 
     @ViewBuilder
@@ -531,7 +531,7 @@ struct ChromeIconButton: View {
                 }
             }
             .padding(.horizontal, badge == nil ? 0 : 10)
-            .frame(minWidth: 34)
+            .frame(minWidth: 32)
             .frame(height: MainWorkbenchView.chromeControlHeight)
             .contentShape(Capsule())
         }
