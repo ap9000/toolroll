@@ -96,7 +96,7 @@ test("the composer is one object: the chip says All projects and the lead, and C
   const plus = document.querySelector<HTMLButtonElement>(".k-composer-plus")!;
   await act(async () => plus.click());
   const menu = document.querySelector(".k-menu")!;
-  expect([...menu.querySelectorAll("button")].map(one => one.textContent)).toEqual(["Choose project", "Conversation settings"]);
+  expect([...menu.querySelectorAll("button")].map(one => one.textContent)).toEqual(["Attach a file", "Choose project", "Conversation settings"]);
   await act(async () => button("Conversation settings", menu)!.click());
   await settle();
   const panel = document.querySelector<HTMLElement>('[role="dialog"][aria-modal="true"]:not([hidden]) .lc-settings')!.closest<HTMLElement>('[role="dialog"]')!;

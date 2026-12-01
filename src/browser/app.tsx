@@ -9,9 +9,9 @@ import {
   Alert, Artifact, ArtifactContent, Disclosure, LocalStepUpContext, MessageContent, FormToken, Passwordless, PostForm, StepUpContext } from "./ui/index.js";
 import {
   awaitReceipt, carryDraft, editDraft, emptyDraft, isWorkspace, queuedDraft, readWorkspace, receiveDraft, rejectDraft,
-  parseWorkspaceText, restoreDraft, sameConversation, saveDraft, sendMessage, submitDraft, WorkspaceAuthError,
+  parseWorkspaceText, restoreDraft, sameConversation, saveDraft, sendMessage, setDraftAttachments, submitDraft, WorkspaceAuthError,
 } from "./workspace-client.js";
-import type { ChatDraft, DraftScope, DraftStorage } from "./workspace-client.js";
+import type { ChatAttachment, ChatDraft, DraftScope, DraftStorage } from "./workspace-client.js";
 import { LiveReplyBubble, useLiveReply } from "./live-reply.js";
 import { browserCrewFromIndex } from "../browser-crew.js";
 import type { TeamSnapshot } from "../team-contract.js";
@@ -142,7 +142,7 @@ export function useWorkspace(initial: BrowserWorkspace) {
     if (!hydrated.current) return;
     hydrated.current = false;
     const saved = startingDraft(initial, true);
-    if (saved.text !== "" || saved.pending !== null || saved.submitted) { state.current.draft = saved; setDraft(saved); }
+    if (saved.text !== "" || saved.pending !== null || saved.submitted || (saved.attachments?.length ?? 0) > 0) { state.current.draft = saved; setDraft(saved); }
     if (navigator.onLine === false) setOffline(true);
   }, []);
   useEffect(() => {
@@ -303,7 +303,7 @@ export function useWorkspace(initial: BrowserWorkspace) {
     event.preventDefault();
     const current = state.current;
     // A reply in progress no longer blocks a send: the server queues it (docs/plans/lead-message-queue.md).
-    if (sendLatch.current || current.stale || provisional.current || navigator.onLine === false || current.draft.pending || !current.draft.text.trim()) return "skipped";
+    if (sendLatch.current || current.stale || provisional.current || navigator.onLine === false || current.draft.pending || (!current.draft.text.trim() && (current.draft.attachments?.length ?? 0) === 0)) return "skipped";
     const next = submitDraft(current.draft);
     if (!next.pending) return "skipped";
     sendLatch.current = true;
@@ -428,7 +428,16 @@ export function useWorkspace(initial: BrowserWorkspace) {
   }, [clearRefreshRetry]);
 
   return { workspace, page, epoch, adopt, draft, notice, storageAvailable, sending, stale, offline, send, check, reconnect, steer,
-    edit: (text: string) => updateDraft(editDraft(state.current.draft, text)) };
+    edit: (text: string) => updateDraft(editDraft(state.current.draft, text)),
+    addAttachment: (attachment: ChatAttachment) => {
+      const existing = state.current.draft.attachments ?? [];
+      if (existing.some(one => one.id === attachment.id)) return;
+      updateDraft(setDraftAttachments(state.current.draft, [...existing, attachment]));
+    },
+    removeAttachment: (id: string) => {
+      const existing = state.current.draft.attachments ?? [];
+      updateDraft(setDraftAttachments(state.current.draft, existing.filter(one => one.id !== id)));
+    } };
 }
 
 /** "4m", "2h", "3d" since the task last changed; the exact minute is in the title. Recounted on each refresh. */

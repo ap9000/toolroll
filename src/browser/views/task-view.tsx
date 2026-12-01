@@ -19,7 +19,7 @@ import { replaceAddress } from "../navigate.js";
 import { TaskApprovalCard, TaskCancelForm, TaskLeadCard, TaskPlanCard, TaskSectionBody } from "./task-view-parts.js";
 import {
   KApprove, KButton, KChip, KCount, KDisclose, KDocHeader, KDock, KEmpty, KFacts, KHeadlineChip, KInfoLine, KLinkButton, KNote, KOverlay, KRow, KSelect,
-  KNotice, KSlots, KStepRows, KTextarea, KTiming, KWork, KWorkRecords, openOverlay, useConversation, useKMenu, usePasswordAsked, type KStepRowItem,
+  KNotice, KSlots, KStepRows, KTextarea, KTiming, KWork, KWorkRecords, KWorkSubagents, openOverlay, useConversation, useKMenu, usePasswordAsked, type KStepRowItem,
 } from "../ui/kit/index.js";
 import { RETRY_NOTE_LIMIT } from "../../needs-you.js";
 import { TEXT_LIMITS } from "../../text-limits.js";
@@ -811,6 +811,7 @@ function WorkPanel({ view, chat, csrf, open, onClose, onClick }: { view: Browser
     hidden={!open} data-task-panel="activity" data-work-state={work === null ? "none" : asked ? "paused" : off ? "off" : steering === null ? (work.live ? "watching" : "ended") : steering.controls.send ?? "no-notes"}
     foot={box}>
     {work !== null && <section aria-label="The agent's work" className="so-work-records" data-work-run={work.run}>
+      <KWorkSubagents runId={work.run} live={work.live} paused={asked || !open} />
       <KWorkRecords conversation={conversation} live={work.live} paused={asked} older={count => `${count} earlier ${count === 1 ? "note is" : "notes are"} in the task's history below.`} />
       {off && !asked && view.activity != null && <ActivityLine activity={view.activity} />}
     </section>}

@@ -11,11 +11,13 @@ import { ActionCards, CHAT_COMMANDS } from "./chat-cards.js";
 import { returnSends } from "./return-sends.js";
 import { FirstRequest, FirstRun, withSuggestion } from "./first-run.js";
 import { ChatMark, LiveReplyBubble, useLiveReply } from "./live-reply.js";
-import { KButton, KComposer, KLinkButton, KOverlay, KPageHeader } from "./ui/kit/index.js";
+import { KButton, KComposer, KLinkButton, KOverlay, KPageHeader, type KComposerAttachment } from "./ui/kit/index.js";
 import { fullWhen, shortWhen } from "../when.js";
 import type { useWorkspace } from "./app.js";
 import { keyed } from "./mutation-key.js";
 import { renderNow, renderZone } from "./render-env.js";
+import { ATTACHMENT_ACCEPT, formatAttachmentBytes, uploadChatAttachment, validateAttachmentFile } from "./chat-attachments.js";
+import type { ChatAttachment } from "./workspace-client.js";
 
 type Controller = ReturnType<typeof useWorkspace>;
 
@@ -90,7 +92,14 @@ function FaceButton({ label, act, ariaLabel }: { label: string; act: () => Promi
 }
 
 function YourMessage({ message, onEdit, arrived = false }: { message: BrowserMessage; onEdit: (() => void) | null; arrived?: boolean }) {
+  const attachments = (message as BrowserMessage & { attachments?: readonly ChatAttachment[] }).attachments ?? [];
   return <article className={arrived ? "lc-msg lc-you lc-new" : "lc-msg lc-you"} data-message-id={message.id} aria-label="You">
+    {attachments.length > 0 && <ul className="lc-msg-files" aria-label="Attachments" data-message-attachments>
+      {attachments.map(one => <li key={one.id} className="lc-msg-file">
+        <span className="lc-msg-file-name" title={one.filename}>{one.filename}</span>
+        <span className="lc-msg-file-size">{formatAttachmentBytes(one.bytes)}</span>
+      </li>)}
+    </ul>}
     <div className="lc-bubble"><ReplyBlocks blocks={message.blocks} /></div>
     <div className="lc-meta"><When at={message.createdAt} />
       {onEdit && <KButton variant="ghost" sm className="lc-act" label="Edit" aria-label="Edit: put these words back in the message box" onClick={onEdit} />}
@@ -245,16 +254,49 @@ export function LeadChat({ controller, docked = null }: { controller: Controller
   const commandList = useId();
   // A refused send keeps the words in the box with the reason under it (KIT.md "Composer").
   const [refused, setRefused] = useState(false);
+  // Pending attachment uploads & attachment-specific validation/upload errors.
+  const [uploading, setUploading] = useState<KComposerAttachment[]>([]);
+  const [attachError, setAttachError] = useState<string | null>(null);
+  const uploadSeq = useRef(0);
+  const cancelledUploads = useRef<Set<string>>(new Set());
   // Stop: idle, on its way, or why it didn't go through.
   const [stopping, setStopping] = useState<string>("idle");
   const focusBox = () => requestAnimationFrame(() => { const node = box.current; if (node) { node.focus(); node.setSelectionRange(node.value.length, node.value.length); } });
-  const edit = (text: string) => { setRefused(false); controller.edit(text); };
+  const edit = (text: string) => { setRefused(false); setAttachError(null); controller.edit(text); };
   const applyCommand = (one: { text: string }) => { edit(one.text); setCommandIndex(0); focusBox(); };
   // Watch once the send has returned (the server has begun the turn), or
   // while a turn is known to be running.
   const live = useLiveReply(chat, busy || (draft.pending !== null && !sending), () => { void controller.check(); });
+  const readyAttachments = draft.attachments ?? [];
+  const attachmentChips: KComposerAttachment[] = [
+    ...readyAttachments.map(one => ({ id: one.id, filename: one.filename, mime: one.mime, bytes: one.bytes })),
+    ...uploading,
+  ];
+  const attachmentIds = readyAttachments.map(one => one.id);
+  const attachFile = (file: File) => {
+    setAttachError(null);
+    const problem = validateAttachmentFile(file);
+    if (problem !== null) { setAttachError(problem); return; }
+    const tempId = `uploading-${++uploadSeq.current}`;
+    setUploading(previous => [...previous, { id: tempId, filename: file.name || "attachment", mime: file.type, bytes: file.size, uploading: true }]);
+    void uploadChatAttachment(file, workspace.csrf).then(result => {
+      setUploading(previous => previous.filter(one => one.id !== tempId));
+      if (cancelledUploads.current.delete(tempId)) return;
+      if (!result.ok) { setAttachError(result.error); return; }
+      controller.addAttachment(result.attachment);
+    });
+  };
+  const removeAttachment = (id: string) => {
+    setAttachError(null);
+    if (id.startsWith("uploading-")) {
+      cancelledUploads.current.add(id);
+      setUploading(previous => previous.filter(one => one.id !== id));
+      return;
+    }
+    controller.removeAttachment(id);
+  };
   // A reply in progress doesn't block sending: the next message waits in the lead queue.
-  const sendBlocked = sending || stale || offline || draft.pending !== null;
+  const sendBlocked = sending || stale || offline || draft.pending !== null || uploading.length > 0;
   const delivery = offline ? "Offline. Your draft stays in this tab." : sending ? "Sending…" : refused ? "" : notice;
   // A desk opens ready to type; a phone waits for a tap (no keyboard over the thread), and nothing steals focus later.
   useEffect(() => {
@@ -266,6 +308,7 @@ export function LeadChat({ controller, docked = null }: { controller: Controller
   const [settingsFrom, setSettingsFrom] = useState<HTMLElement | null>(null);
   const submit = async (event: FormEvent) => {
     setRefused(false);
+    setAttachError(null);
     if ((await controller.send(event)) === "refused") setRefused(true);
   };
   // Stop the lead's running turn through the conversation's own door (/chat/mate/stop, the one the page without script
@@ -348,6 +391,7 @@ export function LeadChat({ controller, docked = null }: { controller: Controller
         <input type="hidden" name="request-session" value={String(chat.sessionId)} />
         {chat.taskId && <input type="hidden" name="task" value={chat.taskId} />}
         {!chat.taskId && chat.project && <input type="hidden" name="project" value={chat.project} />}
+        {attachmentIds.length > 0 && <input type="hidden" name="attachmentIds" value={JSON.stringify(attachmentIds)} />}
         {commandMatches.length > 0 && <ul id={commandList} role="listbox" aria-label="Commands" className="lc-slash">
           {commandMatches.map((one, index) => <li key={one.command} role="option" aria-selected={index === Math.min(commandIndex, commandMatches.length - 1)}
             onMouseDown={event => { event.preventDefault(); applyCommand(one); }}>
@@ -358,7 +402,8 @@ export function LeadChat({ controller, docked = null }: { controller: Controller
           placeholder={dock?.placeholder ?? (projectName ? `Ask about ${projectName}…` : "Ask Toolroll…")} value={draft.text}
           onChange={value => { setCommandsClosed(false); edit(value); }} onSend={() => form.current?.requestSubmit()} submit
           sendDisabled={sendBlocked} sendLabel={busy ? "Queue message" : "Send message"}
-          working={busy && draft.text.trim() === ""} onStop={() => { void stop(); }} stopLabel={stopping === "busy" ? "Stopping…" : "Stop"}
+          working={busy && draft.text.trim() === "" && readyAttachments.length === 0} onStop={() => { void stop(); }} stopLabel={stopping === "busy" ? "Stopping…" : "Stop"}
+          attach={attachFile} accept={ATTACHMENT_ACCEPT} attachments={attachmentChips} onRemoveAttachment={removeAttachment}
           {...(!dock && !chat.taskId ? { project: { current: projectName ?? ALL_PROJECTS, sub: leadName, items: [ALL_PROJECTS, ...workspace.projects.map(one => one.name)] }, onProject: (name: string) => {
             if (name === ALL_PROJECTS) { if (chat.project) window.location.assign("/chat"); return; }
             const chosen = workspace.projects.find(one => one.name === name);
@@ -367,7 +412,7 @@ export function LeadChat({ controller, docked = null }: { controller: Controller
           {...(!dock && workspace.controls != null ? { menu: [{ label: "Conversation settings", act: () => setSettingsFrom(document.querySelector<HTMLElement>('[data-k-composer="lead-chat"] .k-composer-plus')) }] } : {})}
           combobox={commandMatches.length > 0 ? { expanded: true, controls: commandList } : null}
           onKeyDown={onKeyDown} enterSends={event => returnSends() || event.metaKey || event.ctrlKey}
-          note={warning} error={refused && notice ? notice : null} />
+          note={warning} error={attachError ?? (refused && notice ? notice : null)} />
       </PostForm>
       {/* The conversation's settings (crew updates, details, End the conversation) open from the composer's + menu,
           so the box stays one object; the page without script still draws them under its form. */}
