@@ -1,28 +1,8 @@
 import React from "react";
 import type { PeopleView as PeopleDataView } from "../../settings-data.js";
-import {
-  KActs,
-  KButton,
-  KChip,
-  KDisclose,
-  KFacts,
-  KLinkButton,
-  KNote,
-  KSettingsShell,
-} from "../ui/kit/index.js";
-import {
-  KCode,
-  KSettingsRecord,
-  KSettingsSection,
-  SettingsAnswer,
-  SettingsSectionForm,
-} from "./settings-form.js";
-import type {
-  PeopleAuditData,
-  SettingsBrowserView,
-  SettingsFormSpec,
-  SessionsViewData,
-} from "./settings-types.js";
+import { KActs, KButton, KChip, KDisclose, KFacts, KLinkButton, KNote, KSettingsShell } from "../ui/kit/index.js";
+import { KCode, KSettingsRecord, KSettingsSection, SettingsAnswer, SettingsSectionForm } from "./settings-form.js";
+import type { PeopleAuditData, SettingsBrowserView, SettingsFormSpec, SessionsViewData } from "./settings-types.js";
 
 function roleWords(approver: boolean): string {
   return approver ? "Can manage and approve" : "Can view";
@@ -30,18 +10,9 @@ function roleWords(approver: boolean): string {
 
 function PeopleListView({ view }: { view: PeopleDataView }): React.ReactElement {
   return (
-    <KSettingsShell
-      group="access"
-      title="People"
-      lead="Who can see and approve work in this Toolroll."
-      back="/settings/access"
-    >
+    <KSettingsShell group="access" title="People" lead="Who can see and approve work in this Toolroll." back="/settings/access">
       <SettingsAnswer said={view.said} problem={view.problem} />
-      <KSettingsSection
-        id="people"
-        title="People"
-        state={` · ${view.people.filter((p) => p.revoked === null).length}`}
-      >
+      <KSettingsSection id="people" title="People" state={` · ${view.people.filter((p) => p.revoked === null).length}`}>
         <div className="k-srecs">
           {view.people.map((person, index) => {
             const slug = `person-${index}`;
@@ -119,8 +90,7 @@ function PeopleListView({ view }: { view: PeopleDataView }): React.ReactElement 
                 title={
                   <>
                     {person.name}
-                    {person.you ? <span className="k-muted"> (you)</span> : null}{" "}
-                    {person.revoked !== null ? <KChip word="Removed" /> : null}
+                    {person.you ? <span className="k-muted"> (you)</span> : null} {person.revoked !== null ? <KChip word="Removed" /> : null}
                   </>
                 }
                 sub={person.revoked ?? `${roleWords(person.approver)} · ${person.projectNames}`}
@@ -129,16 +99,10 @@ function PeopleListView({ view }: { view: PeopleDataView }): React.ReactElement 
               >
                 {canEdit || view.operator ? (
                   <KDisclose summary={`Edit ${person.name}`}>
-                    <KNote>
-                      {person.acts.length === 0
-                        ? "No recorded acts yet."
-                        : `Recent: ${person.acts.slice(0, 3).join(" · ")}`}
-                    </KNote>
+                    <KNote>{person.acts.length === 0 ? "No recorded acts yet." : `Recent: ${person.acts.slice(0, 3).join(" · ")}`}</KNote>
                     {canEdit ? <SettingsSectionForm form={accessForm} /> : null}
                     {canEdit && closeForm ? <SettingsSectionForm form={closeForm} /> : null}
-                    {canEdit && clearThreadSignInForm ? (
-                      <SettingsSectionForm form={clearThreadSignInForm} />
-                    ) : null}
+                    {canEdit && clearThreadSignInForm ? <SettingsSectionForm form={clearThreadSignInForm} /> : null}
                   </KDisclose>
                 ) : null}
               </KSettingsRecord>
@@ -239,23 +203,14 @@ function PeopleListView({ view }: { view: PeopleDataView }): React.ReactElement 
       ) : null}
 
       {view.filers.length > 0 ? (
-        <KSettingsSection
-          id="agent-filers"
-          title="Agent filers"
-          lead="Agents that can propose tasks. You approve what runs."
-        >
+        <KSettingsSection id="agent-filers" title="Agent filers" lead="Agents that can propose tasks. You approve what runs.">
           <div className="k-srecs">
             {view.filers.map((filer) => (
-              <KSettingsRecord
-                key={filer.name}
-                title={<span className="k-mono">{filer.name}</span>}
-                sub={filer.words}
-              />
+              <KSettingsRecord key={filer.name} title={<span className="k-mono">{filer.name}</span>} sub={filer.words} />
             ))}
           </div>
           <KNote>
-            To revoke one, run <KCode>toolroll coordinator revoke &lt;cid&gt; --as you</KCode> on
-            this computer.
+            To revoke one, run <KCode>toolroll coordinator revoke &lt;cid&gt; --as you</KCode> on this computer.
           </KNote>
         </KSettingsSection>
       ) : null}
@@ -263,21 +218,13 @@ function PeopleListView({ view }: { view: PeopleDataView }): React.ReactElement 
   );
 }
 
-function OwnAccessView({
-  ownAccess,
-}: {
-  ownAccess: { name: string; approver: boolean; projects: readonly string[]; activity: string };
-}): React.ReactElement {
+function OwnAccessView({ ownAccess }: { ownAccess: { name: string; approver: boolean; projects: readonly string[]; activity: string } }): React.ReactElement {
   return (
     <KSettingsShell group="access" title="Your access" sub back="/settings/access">
       <KSettingsSection
         id="your-access"
         title={`${ownAccess.name} · ${roleWords(ownAccess.approver)}`}
-        lead={
-          ownAccess.approver
-            ? "You can create, manage and approve work in these projects."
-            : "You can read work in these projects."
-        }
+        lead={ownAccess.approver ? "You can create, manage and approve work in these projects." : "You can read work in these projects."}
       >
         <div className="k-srecs">
           {ownAccess.projects.map((proj) => (
@@ -295,13 +242,7 @@ function OwnAccessView({
 
 function PersonAuditView({ audit }: { audit: PeopleAuditData }): React.ReactElement {
   return (
-    <KSettingsShell
-      group="access"
-      title={audit.name}
-      lead="API tokens and remote activity"
-      sub
-      back={audit.backHref}
-    >
+    <KSettingsShell group="access" title={audit.name} lead="API tokens and remote activity" sub back={audit.backHref}>
       <KSettingsSection id="person-tokens" title={`API tokens (${audit.tokens.length})`}>
         {audit.tokens.length === 0 ? (
           <KNote>No API tokens.</KNote>
@@ -312,8 +253,7 @@ function PersonAuditView({ audit }: { audit: PeopleAuditData }): React.ReactElem
                 key={tok.id}
                 title={
                   <>
-                    {tok.name}{" "}
-                    {tok.revoked ? <KChip word="Revoked" tone="failed" /> : <KChip word={tok.access} />}
+                    {tok.name} {tok.revoked ? <KChip word="Revoked" tone="failed" /> : <KChip word={tok.access} />}
                   </>
                 }
                 sub={`Expires ${tok.expires}${tok.revoked ? ` · ${tok.revoked}` : ""}`}
@@ -330,11 +270,7 @@ function PersonAuditView({ audit }: { audit: PeopleAuditData }): React.ReactElem
           </div>
         )}
       </KSettingsSection>
-      <KSettingsSection
-        id="person-events"
-        title="Remote activity"
-        lead={audit.tokenFilter ? `Filtered by token: ${audit.tokenFilter}` : undefined}
-      >
+      <KSettingsSection id="person-events" title="Remote activity" lead={audit.tokenFilter ? `Filtered by token: ${audit.tokenFilter}` : undefined}>
         {audit.events.length === 0 ? (
           <KNote>No remote actions recorded.</KNote>
         ) : (
@@ -345,10 +281,7 @@ function PersonAuditView({ audit }: { audit: PeopleAuditData }): React.ReactElem
                 title={
                   <>
                     {ev.action}{" "}
-                    <KChip
-                      word={ev.outcome}
-                      tone={ev.outcome === "ok" ? "done" : ev.outcome === "refused" || ev.outcome === "error" ? "failed" : ""}
-                    />
+                    <KChip word={ev.outcome} tone={ev.outcome === "ok" ? "done" : ev.outcome === "refused" || ev.outcome === "error" ? "failed" : ""} />
                   </>
                 }
                 sub={`${ev.detail}${ev.project ? ` · ${ev.project}` : ""}`}
@@ -372,11 +305,7 @@ function PersonAuditView({ audit }: { audit: PeopleAuditData }): React.ReactElem
   );
 }
 
-export function PeopleView({
-  view,
-}: {
-  view: Extract<SettingsBrowserView, { kind: "people" }>;
-}): React.ReactElement {
+export function PeopleView({ view }: { view: Extract<SettingsBrowserView, { kind: "people" }> }): React.ReactElement {
   if (view.mode === "own-access" && view.ownAccess) {
     return <OwnAccessView ownAccess={view.ownAccess} />;
   }
@@ -393,24 +322,10 @@ export function PeopleView({
   );
 }
 
-export function SessionsView({
-  data,
-  said,
-  problem,
-}: {
-  data: SessionsViewData;
-  said: string | null;
-  problem: string | null;
-}): React.ReactElement {
+export function SessionsView({ data, said, problem }: { data: SessionsViewData; said: string | null; problem: string | null }): React.ReactElement {
   const activeTokens = data.tokens.filter((t) => t.revoked === null);
   return (
-    <KSettingsShell
-      group="access"
-      title="Sessions and tokens"
-      lead="Signed-in browsers and remote API tokens."
-      sub
-      back="/settings/access"
-    >
+    <KSettingsShell group="access" title="Sessions and tokens" lead="Signed-in browsers and remote API tokens." sub back="/settings/access">
       <SettingsAnswer said={said} problem={problem} />
       {data.canSeeEveryone ? (
         <KActs>
@@ -432,8 +347,7 @@ export function SessionsView({
                 key={sess.idHash}
                 title={
                   <>
-                    {data.everyone ? `${sess.account} · ${sess.label}` : sess.label}{" "}
-                    {sess.current ? <KChip word="This browser" tone="done" /> : null}
+                    {data.everyone ? `${sess.account} · ${sess.label}` : sess.label} {sess.current ? <KChip word="This browser" tone="done" /> : null}
                   </>
                 }
                 sub={`Signed in ${sess.created}`}
@@ -475,11 +389,7 @@ export function SessionsView({
         ) : null}
       </KSettingsSection>
 
-      <KSettingsSection
-        id="tokens"
-        title="API tokens"
-        lead="For scripts, CLI, and remote tools acting as you."
-      >
+      <KSettingsSection id="tokens" title="API tokens" lead="For scripts, CLI, and remote tools acting as you.">
         {data.limitsNote ? <KNote>{data.limitsNote}</KNote> : null}
         {data.tokens.length === 0 ? (
           <KNote>No API tokens.</KNote>
@@ -492,11 +402,7 @@ export function SessionsView({
                 title={
                   <>
                     {data.everyone ? `${tok.account} · ${tok.name}` : tok.name}{" "}
-                    {tok.revoked ? (
-                      <KChip word="Revoked" tone="failed" />
-                    ) : (
-                      <KChip word={tok.access} />
-                    )}
+                    {tok.revoked ? <KChip word="Revoked" tone="failed" /> : <KChip word={tok.access} />}
                   </>
                 }
                 sub={`Expires ${tok.expires}${tok.revoked ? ` · ${tok.revoked}` : ""}`}

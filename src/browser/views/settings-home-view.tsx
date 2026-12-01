@@ -4,39 +4,10 @@ import { SETTINGS_GROUP_ICONS, SETTINGS_GROUPS, plural, type KitIcon } from "../
 import { digestTimes } from "../../digest-times.js";
 import { qualityModeTitle } from "../../quality.js";
 import { HUB_ANCHORS } from "../../settings-anchors.js";
-import {
-  flagsOf,
-  groupTitle,
-  needsByGroup,
-  RESULT_SHOT_CHOICES,
-  settingsNeeds,
-} from "../../settings-shared.js";
-import type {
-  EmailFacts,
-  ProviderFacts,
-  SettingsFacts,
-  SettingsGroup,
-} from "../../settings-data.js";
-import {
-  KActs,
-  KButton,
-  KChip,
-  KDisclose,
-  KFormRow,
-  KIcon,
-  KLinkButton,
-  KNeedsPanel,
-  KNote,
-  KSettingsShell,
-} from "../ui/kit/index.js";
-import {
-  HiddenPostForm,
-  KCode,
-  KSettingsRecord,
-  KSettingsSection,
-  SettingsAnswer,
-  SettingsSectionForm,
-} from "./settings-form.js";
+import { flagsOf, groupTitle, needsByGroup, RESULT_SHOT_CHOICES, settingsNeeds } from "../../settings-shared.js";
+import type { EmailFacts, ProviderFacts, SettingsFacts, SettingsGroup } from "../../settings-data.js";
+import { KActs, KButton, KChip, KDisclose, KFormRow, KIcon, KLinkButton, KNeedsPanel, KNote, KSettingsShell } from "../ui/kit/index.js";
+import { HiddenPostForm, KCode, KSettingsRecord, KSettingsSection, SettingsAnswer, SettingsSectionForm } from "./settings-form.js";
 
 const CHAT_APPS = [
   ["telegram", "Telegram"],
@@ -46,9 +17,7 @@ const CHAT_APPS = [
 ] as const;
 
 function andNames(names: readonly string[]): string {
-  return names.length > 1
-    ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`
-    : (names[0] ?? "");
+  return names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : (names[0] ?? "");
 }
 
 function advancedOn(facts: SettingsFacts): boolean {
@@ -64,43 +33,29 @@ function themeWords(theme: string): string {
 }
 
 function agentsWords(facts: SettingsFacts): string {
-  const signed =
-    facts.providers?.find((one) => one.connection !== null && one.tone === "ok") ??
-    facts.providers?.find((one) => one.tone === "ok");
-  return signed
-    ? `${signed.name}: ${signed.words}`
-    : facts.providers === null
-      ? "Models, chat and tools"
-      : "No agent signed in yet";
+  const signed = facts.providers?.find((one) => one.connection !== null && one.tone === "ok") ?? facts.providers?.find((one) => one.tone === "ok");
+  return signed ? `${signed.name}: ${signed.words}` : facts.providers === null ? "Models, chat and tools" : "No agent signed in yet";
 }
 
 function computersWords(facts: SettingsFacts): string {
   if (facts.workers === null) return "Connect a builder: the computer that does the work";
   const taking = facts.workers.filter((one) => one.tone === "ok").length;
-  return taking === 0
-    ? "Nothing is taking work yet"
-    : `${plural(taking, "computer", "computers")} taking work`;
+  return taking === 0 ? "Nothing is taking work yet" : `${plural(taking, "computer", "computers")} taking work`;
 }
 
 function alertsWords(facts: SettingsFacts): string {
   const configured = facts.messaging?.configured ?? [];
   if (configured.length === 0) return "No chat app yet: alerts stay in Toolroll";
-  const receiving =
-    facts.messaging?.channel ?? (configured.length === 1 ? configured[0]! : null);
+  const receiving = facts.messaging?.channel ?? (configured.length === 1 ? configured[0]! : null);
   const name = (id: string) => CHAT_APPS.find(([one]) => one === id)?.[1] ?? id;
-  return [
-    receiving ? `${name(receiving)}: alerts go here` : "Several chat apps: choose one",
-    facts.telegram.failing ? "Telegram is failing" : null,
-  ]
+  return [receiving ? `${name(receiving)}: alerts go here` : "Several chat apps: choose one", facts.telegram.failing ? "Telegram is failing" : null]
     .filter(Boolean)
     .join(" · ");
 }
 
 function approvalWords(facts: SettingsFacts): string {
   return [
-    facts.permission
-      ? `New tasks: ${facts.permission.mode === "bypassPermissions" ? "Full access" : "Auto"}`
-      : null,
+    facts.permission ? `New tasks: ${facts.permission.mode === "bypassPermissions" ? "Full access" : "Auto"}` : null,
     facts.quality ? `${qualityModeTitle(facts.quality.mode)} quality` : null,
     "Who approves, and what runs without asking",
   ]
@@ -113,21 +68,12 @@ function accessWords(facts: SettingsFacts): string {
     facts.people === null
       ? null
       : [
-          facts.people.approvers.length
-            ? `${andNames(facts.people.approvers)} can manage and approve`
-            : "",
+          facts.people.approvers.length ? `${andNames(facts.people.approvers)} can manage and approve` : "",
           facts.people.viewers.length ? `${andNames(facts.people.viewers)} can view` : "",
         ]
           .filter(Boolean)
           .join(" · ");
-  return [
-    people || "Who can get in",
-    facts.passwordless === null || passwordFree(facts)
-      ? null
-      : facts.passwordless
-        ? "Passwordless on"
-        : "Passwordless off",
-  ]
+  return [people || "Who can get in", facts.passwordless === null || passwordFree(facts) ? null : facts.passwordless ? "Passwordless on" : "Passwordless off"]
     .filter(Boolean)
     .join(" · ");
 }
@@ -142,13 +88,7 @@ function systemWords(facts: SettingsFacts): string {
       : latest !== null && latest?.newer
         ? `Toolroll ${facts.updates.current} · ${latest.version} is available`
         : `Toolroll ${facts.updates.current}`;
-  return [
-    facts.backup?.failed ? "The last backup failed" : null,
-    version,
-    "backups, storage, retention, monitoring",
-  ]
-    .filter(Boolean)
-    .join(" · ");
+  return [facts.backup?.failed ? "The last backup failed" : null, version, "backups, storage, retention, monitoring"].filter(Boolean).join(" · ");
 }
 
 function SettingsNavLink({
@@ -185,13 +125,7 @@ function SettingsNavLink({
   );
 }
 
-function SettingsNavList({
-  label,
-  children,
-}: {
-  label?: string;
-  children: React.ReactNode;
-}): React.ReactElement {
+function SettingsNavList({ label, children }: { label?: string; children: React.ReactNode }): React.ReactElement {
   return (
     <nav className="k-slinks" aria-label={label ?? "Settings links"}>
       {children}
@@ -199,13 +133,7 @@ function SettingsNavList({
   );
 }
 
-function HubView({
-  facts,
-  flags,
-}: {
-  facts: SettingsFacts;
-  flags: Record<string, boolean>;
-}): React.ReactElement {
+function HubView({ facts, flags }: { facts: SettingsFacts; flags: Record<string, boolean> }): React.ReactElement {
   useEffect(() => {
     const raw = window.location.hash.slice(1);
     if (!raw) return;
@@ -250,13 +178,7 @@ function HubView({
         items={items.map((item, index) => ({
           title: item.title,
           text: item.text,
-          action: (
-            <KLinkButton
-              href={item.action[1]}
-              variant={index === 0 ? "primary" : "outline"}
-              label={item.action[0]}
-            />
-          ),
+          action: <KLinkButton href={item.action[1]} variant={index === 0 ? "primary" : "outline"} label={item.action[0]} />,
         }))}
       />
       {facts.local?.owner === true && !facts.local.passwordSet ? (
@@ -296,11 +218,7 @@ function ProviderRecord({ one }: { one: ProviderFacts }): React.ReactElement {
           {one.name} <KChip word={one.words} tone={chipTone} />
         </>
       }
-      sub={
-        one.connection === null
-          ? one.usage
-          : `${one.connection.words}${one.connection.facts ? ` · ${one.connection.facts}` : ""}`
-      }
+      sub={one.connection === null ? one.usage : `${one.connection.words}${one.connection.facts ? ` · ${one.connection.facts}` : ""}`}
     >
       <KDisclose summary={`Manage ${one.name}`}>
         <SettingsSectionForm
@@ -367,13 +285,7 @@ function ProviderRecord({ one }: { one: ProviderFacts }): React.ReactElement {
   );
 }
 
-function AgentsGroupView({
-  facts,
-  flags,
-}: {
-  facts: SettingsFacts;
-  flags: Record<string, boolean>;
-}): React.ReactElement {
+function AgentsGroupView({ facts, flags }: { facts: SettingsFacts; flags: Record<string, boolean> }): React.ReactElement {
   return (
     <KSettingsShell
       group="agents"
@@ -403,54 +315,18 @@ function AgentsGroupView({
       {facts.workers !== null ? (
         <div id="workers">
           <SettingsNavList label="Computers">
-            <SettingsNavLink
-              href="/settings/computers?section=builders"
-              title="Computers that build"
-              status="In Settings → Computers"
-            />
+            <SettingsNavLink href="/settings/computers?section=builders" title="Computers that build" status="In Settings → Computers" />
           </SettingsNavList>
         </div>
       ) : null}
       <SettingsNavList label="In this group">
-        <SettingsNavLink
-          href="/settings/models"
-          title="Models"
-          status="Which model plans, builds and reviews"
-        />
-        <SettingsNavLink
-          href="/settings/lead"
-          title="Chat"
-          status="The assistant you chat with"
-        />
-        {advancedOn(facts) ? (
-          <SettingsNavLink
-            href="/settings/lead/subagents"
-            title="Subagents"
-            status="Helpers the lead looks after"
-          />
-        ) : null}
-        <SettingsNavLink
-          href="/settings/tools"
-          title="Tools"
-          status="What builds can use, per project"
-        />
-        <SettingsNavLink
-          href="/settings/skills"
-          title="Skills"
-          status="Reusable instructions for agents"
-        />
-        <SettingsNavLink
-          href="/settings/knowledge"
-          title="Knowledge"
-          status="What agents know about each project"
-        />
-        {advancedOn(facts) ? (
-          <SettingsNavLink
-            href="/settings/learning"
-            title="Learning"
-            status="Lessons kept from finished work"
-          />
-        ) : null}
+        <SettingsNavLink href="/settings/models" title="Models" status="Which model plans, builds and reviews" />
+        <SettingsNavLink href="/settings/lead" title="Chat" status="The assistant you chat with" />
+        {advancedOn(facts) ? <SettingsNavLink href="/settings/lead/subagents" title="Subagents" status="Helpers the lead looks after" /> : null}
+        <SettingsNavLink href="/settings/tools" title="Tools" status="What builds can use, per project" />
+        <SettingsNavLink href="/settings/skills" title="Skills" status="Reusable instructions for agents" />
+        <SettingsNavLink href="/settings/knowledge" title="Knowledge" status="What agents know about each project" />
+        {advancedOn(facts) ? <SettingsNavLink href="/settings/learning" title="Learning" status="Lessons kept from finished work" /> : null}
       </SettingsNavList>
     </KSettingsShell>
   );
@@ -478,10 +354,7 @@ function usePushSubscription(available: boolean): string {
         const keyResp = await fetch("/push/key");
         const keyJson = (await keyResp.json()) as { key: string };
         const reg = await navigator.serviceWorker.ready;
-        const appKey = Uint8Array.from(
-          atob(keyJson.key.replace(/-/g, "+").replace(/_/g, "/")),
-          (c) => c.charCodeAt(0),
-        );
+        const appKey = Uint8Array.from(atob(keyJson.key.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
         const sub = await reg.pushManager.subscribe({
           userVisibleOnly: true,
           applicationServerKey: appKey,
@@ -492,16 +365,10 @@ function usePushSubscription(available: boolean): string {
         const authInput = form.querySelector("[name=auth]") as HTMLInputElement | null;
         if (endpointInput) endpointInput.value = sub.endpoint;
         if (p256Input) {
-          p256Input.value = (raw.keys?.p256dh ?? "")
-            .replace(/\+/g, "-")
-            .replace(/\//g, "_")
-            .replace(/=+$/, "");
+          p256Input.value = (raw.keys?.p256dh ?? "").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
         }
         if (authInput) {
-          authInput.value = (raw.keys?.auth ?? "")
-            .replace(/\+/g, "-")
-            .replace(/\//g, "_")
-            .replace(/=+$/, "");
+          authInput.value = (raw.keys?.auth ?? "").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
         }
         return null;
       } catch {
@@ -536,12 +403,7 @@ function EmailSection({ email }: { email: EmailFacts }): React.ReactElement {
         ? `From ${email.from} through ${email.host}${email.imapHost === "" ? "" : ` · reads ${email.imapHost}`}`
         : "Not set up";
   return (
-    <KSettingsSection
-      id="email"
-      title="Email"
-      state={` · ${status}`}
-      lead="Send email steps send from this account, and Email inbox triggers read it."
-    >
+    <KSettingsSection id="email" title="Email" state={` · ${status}`} lead="Send email steps send from this account, and Email inbox triggers read it.">
       {google !== null ? (
         <HiddenPostForm action="/settings/google/disconnect">
           <KNote>
@@ -549,21 +411,13 @@ function EmailSection({ email }: { email: EmailFacts }): React.ReactElement {
           </KNote>
           <KActs>
             <KButton sm type="submit" formAction="/settings/email-test" label="Send a test email" />
-            <KButton
-              sm
-              type="submit"
-              formAction="/settings/email-read-test"
-              label="Check the inbox"
-            />
+            <KButton sm type="submit" formAction="/settings/email-read-test" label="Check the inbox" />
             <KButton sm variant="ghost" type="submit" label="Disconnect Google" />
           </KActs>
         </HiddenPostForm>
       ) : (
         <>
-          <KDisclose
-            summary={email.set ? "Change the mail server" : "Set up a mail server"}
-            open={!email.set && email.google.clientId === ""}
-          >
+          <KDisclose summary={email.set ? "Change the mail server" : "Set up a mail server"} open={!email.set && email.google.clientId === ""}>
             <SettingsSectionForm
               form={{
                 id: "email-form",
@@ -656,43 +510,25 @@ function EmailSection({ email }: { email: EmailFacts }): React.ReactElement {
               <HiddenPostForm action="/settings/email-test">
                 <KActs>
                   <KButton sm type="submit" label="Send a test email" />
-                  {email.imapHost !== "" ? (
-                    <KButton
-                      sm
-                      type="submit"
-                      formAction="/settings/email-read-test"
-                      label="Check the inbox"
-                    />
-                  ) : null}
+                  {email.imapHost !== "" ? <KButton sm type="submit" formAction="/settings/email-read-test" label="Check the inbox" /> : null}
                 </KActs>
               </HiddenPostForm>
             ) : null}
           </KDisclose>
-          <KDisclose
-            summary="Or sign in with a Google account"
-            open={email.google.clientId !== "" && !email.set}
-          >
+          <KDisclose summary="Or sign in with a Google account" open={email.google.clientId !== "" && !email.set}>
             <ol className="k-note">
               <li>
-                In Google Cloud Console, make an OAuth client of type Web application, and set the
-                consent screen to In production (while it’s in Testing, Google ends the connection
-                after 7 days).
+                In Google Cloud Console, make an OAuth client of type Web application, and set the consent screen to In production (while it’s in Testing,
+                Google ends the connection after 7 days).
               </li>
               {email.google.redirect === null ? (
-                <li>
-                  Open these settings on this computer (localhost) or at your https address to see
-                  the redirect address to add.
-                </li>
+                <li>Open these settings on this computer (localhost) or at your https address to see the redirect address to add.</li>
               ) : (
                 <li>
-                  Add this as an authorized redirect address:{" "}
-                  <KCode data-google-redirect="">{email.google.redirect}</KCode>
+                  Add this as an authorized redirect address:{" "}<KCode data-google-redirect="">{email.google.redirect}</KCode>
                 </li>
               )}
-              <li>
-                Paste the client ID and secret here, then connect. Google warns that it hasn’t
-                verified the app: it’s your own, so continue.
-              </li>
+              <li>Paste the client ID and secret here, then connect. Google warns that it hasn’t verified the app: it’s your own, so continue.</li>
             </ol>
             <SettingsSectionForm
               form={{
@@ -728,26 +564,14 @@ function EmailSection({ email }: { email: EmailFacts }): React.ReactElement {
   );
 }
 
-function AlertsGroupView({
-  facts,
-  flags,
-}: {
-  facts: SettingsFacts;
-  flags: Record<string, boolean>;
-}): React.ReactElement {
+function AlertsGroupView({ facts, flags }: { facts: SettingsFacts; flags: Record<string, boolean> }): React.ReactElement {
   const pushMessage = usePushSubscription(facts.push?.available === true);
   const configured = facts.messaging?.configured ?? [];
-  const receiving =
-    facts.messaging?.channel ?? (configured.length === 1 ? configured[0]! : null);
+  const receiving = facts.messaging?.channel ?? (configured.length === 1 ? configured[0]! : null);
   const appName = (id: string) => CHAT_APPS.find(([one]) => one === id)?.[1] ?? id;
 
   return (
-    <KSettingsShell
-      group="alerts"
-      title="Chat apps and alerts"
-      lead="What reaches you, where, and how."
-      flags={flags}
-    >
+    <KSettingsShell group="alerts" title="Chat apps and alerts" lead="What reaches you, where, and how." flags={flags}>
       <SettingsAnswer said={facts.said} problem={facts.problem} />
       {facts.messaging?.legacyWarning ? (
         <KNote>
@@ -763,11 +587,7 @@ function AlertsGroupView({
         </KNote>
       ) : null}
 
-      <KSettingsSection
-        id="chat-apps"
-        title="Chat apps"
-        lead="Get alerts on your phone and answer from it. Each app has its own steps."
-      >
+      <KSettingsSection id="chat-apps" title="Chat apps" lead="Get alerts on your phone and answer from it. Each app has its own steps.">
         <SettingsNavList label="Chat apps">
           {CHAT_APPS.map(([id, name]) => (
             <SettingsNavLink
@@ -870,16 +690,13 @@ function AlertsGroupView({
         </KSettingsSection>
       ) : null}
 
-      {facts.messaging !== null &&
-      (facts.messaging.configured.length >= 2 || facts.messaging.implicit) ? (
+      {facts.messaging !== null && (facts.messaging.configured.length >= 2 || facts.messaging.implicit) ? (
         <KSettingsSection
           id="alert-service"
           title="Where alerts go"
           lead="Alerts go through one app, so you are never notified twice. Telegram still takes taps and replies when another app sends alerts."
         >
-          {facts.messaging.implicit ? (
-            <KNote>Several are connected and none was chosen. Pick one.</KNote>
-          ) : null}
+          {facts.messaging.implicit ? <KNote>Several are connected and none was chosen. Pick one.</KNote> : null}
           <SettingsSectionForm
             form={{
               id: "messaging-form",
@@ -895,10 +712,7 @@ function AlertsGroupView({
                   items: facts.messaging.configured.map((one) => ({
                     value: one,
                     label: appName(one),
-                    text:
-                      one === "telegram"
-                        ? "Answer buttons and replies"
-                        : "Messages with links; acting stays here",
+                    text: one === "telegram" ? "Answer buttons and replies" : "Messages with links; acting stays here",
                   })),
                 },
               ],
@@ -908,11 +722,7 @@ function AlertsGroupView({
       ) : null}
 
       {facts.digest !== null ? (
-        <KSettingsSection
-          id="telegram-digest"
-          title="Telegram digest"
-          lead="Bundle routine updates. Anything that needs you still arrives at once."
-        >
+        <KSettingsSection id="telegram-digest" title="Telegram digest" lead="Bundle routine updates. Anything that needs you still arrives at once.">
           <SettingsSectionForm
             form={{
               id: "digest-form",
@@ -953,22 +763,11 @@ function AlertsGroupView({
                 <KSettingsRecord
                   key={dev.id}
                   title={dev.words}
-                  sub={
-                    dev.state === "ok"
-                      ? undefined
-                      : dev.state === "failing"
-                        ? "Failing"
-                        : "Expired"
-                  }
+                  sub={dev.state === "ok" ? undefined : dev.state === "failing" ? "Failing" : "Expired"}
                   action={
                     dev.removable ? (
                       <HiddenPostForm action="/push/remove" hiddenFields={{ id: String(dev.id) }}>
-                        <KButton
-                          sm
-                          variant="ghost"
-                          type="submit"
-                          label={`Remove ${dev.words.split(" · ")[0] ?? "device"}`}
-                        />
+                        <KButton sm variant="ghost" type="submit" label={`Remove ${dev.words.split(" · ")[0] ?? "device"}`} />
                       </HiddenPostForm>
                     ) : undefined
                   }
@@ -1023,8 +822,8 @@ function AlertsGroupView({
               </>
             ) : (
               <>
-                Start Toolroll with <KCode>{facts.phone.tailnet.restart}</KCode>, then on your phone
-                open <KCode>{facts.phone.tailnet.address}</KCode> and sign in.
+                Start Toolroll with <KCode>{facts.phone.tailnet.restart}</KCode>, then on your phone open <KCode>{facts.phone.tailnet.address}</KCode> and sign
+                in.
               </>
             )}
           </p>
@@ -1034,11 +833,7 @@ function AlertsGroupView({
       {facts.email !== null ? <EmailSection email={facts.email} /> : null}
 
       {facts.approver && facts.browser && facts.installation ? (
-        <KSettingsSection
-          id="telegram-token"
-          title="Telegram bot token"
-          state={` · ${facts.telegram.state}`}
-        >
+        <KSettingsSection id="telegram-token" title="Telegram bot token" state={` · ${facts.telegram.state}`}>
           <KNote>Current: {facts.telegram.current}</KNote>
           {facts.telegram.delivery !== null ? (
             <p className="k-note" data-telegram-delivery="">
@@ -1064,8 +859,7 @@ function AlertsGroupView({
             }}
           />
           <KNote>
-            In Telegram, send <KCode>/status</KCode>, <KCode>/task &lt;id&gt;</KCode> or{" "}
-            <KCode>/help</KCode>; these use no AI model.
+            In Telegram, send <KCode>/status</KCode>, <KCode>/task &lt;id&gt;</KCode> or{" "}<KCode>/help</KCode>; these use no AI model.
           </KNote>
         </KSettingsSection>
       ) : null}
@@ -1073,20 +867,9 @@ function AlertsGroupView({
   );
 }
 
-function ProjectsGroupView({
-  facts,
-  flags,
-}: {
-  facts: SettingsFacts;
-  flags: Record<string, boolean>;
-}): React.ReactElement {
+function ProjectsGroupView({ facts, flags }: { facts: SettingsFacts; flags: Record<string, boolean> }): React.ReactElement {
   return (
-    <KSettingsShell
-      group="projects"
-      title="Projects"
-      lead="Each project has its own network, writes, checks, pull requests and tools."
-      flags={flags}
-    >
+    <KSettingsShell group="projects" title="Projects" lead="Each project has its own network, writes, checks, pull requests and tools." flags={flags}>
       <SettingsAnswer said={facts.said} problem={facts.problem} />
       {facts.projectsFolder && facts.projectsFolder.folders.length > 0 ? (
         <KSettingsSection
@@ -1124,26 +907,10 @@ function ProjectsGroupView({
             ))}
           </SettingsNavList>
           <SettingsNavList label="For each project">
-            <SettingsNavLink
-              href="/settings/checks"
-              title="Checks"
-              status="What runs after each build"
-            />
-            <SettingsNavLink
-              href="/settings/pull-requests"
-              title="Pull requests"
-              status="How finished work reaches GitHub"
-            />
-            <SettingsNavLink
-              href="/settings/tools"
-              title="Tools"
-              status="What builds can use"
-            />
-            <SettingsNavLink
-              href="/control"
-              title="Builder setup"
-              status="Agent, model and preparation command"
-            />
+            <SettingsNavLink href="/settings/checks" title="Checks" status="What runs after each build" />
+            <SettingsNavLink href="/settings/pull-requests" title="Pull requests" status="How finished work reaches GitHub" />
+            <SettingsNavLink href="/settings/tools" title="Tools" status="What builds can use" />
+            <SettingsNavLink href="/control" title="Builder setup" status="Agent, model and preparation command" />
           </SettingsNavList>
         </>
       )}
@@ -1151,21 +918,10 @@ function ProjectsGroupView({
   );
 }
 
-function AccessGroupView({
-  facts,
-  flags,
-}: {
-  facts: SettingsFacts;
-  flags: Record<string, boolean>;
-}): React.ReactElement {
+function AccessGroupView({ facts, flags }: { facts: SettingsFacts; flags: Record<string, boolean> }): React.ReactElement {
   const people = facts.people;
   return (
-    <KSettingsShell
-      group="access"
-      title="People and sign-in"
-      lead="Who can get in, how they sign in, and the ways in they hold."
-      flags={flags}
-    >
+    <KSettingsShell group="access" title="People and sign-in" lead="Who can get in, how they sign in, and the ways in they hold." flags={flags}>
       <SettingsAnswer said={facts.said} problem={facts.problem} />
       <SettingsNavList label="People and sign-in">
         <SettingsNavLink
@@ -1176,9 +932,7 @@ function AccessGroupView({
               ? "Your own access"
               : [
                   accessWords({ ...facts, passwordless: null }),
-                  people.invites === 0
-                    ? "no open invites"
-                    : plural(people.invites, "open invite", "open invites"),
+                  people.invites === 0 ? "no open invites" : plural(people.invites, "open invite", "open invites"),
                 ].join(" · ")
           }
         />
@@ -1187,42 +941,24 @@ function AccessGroupView({
           title="Sessions and tokens"
           status={`${plural(facts.access.sessions, "session", "sessions")} signed in · ${plural(facts.access.tokens, "API token", "API tokens")}`}
         />
-        {facts.approver ? (
-          <SettingsNavLink
-            href="/settings/phone"
-            title="Phone"
-            status="The Toolroll iPhone app: pair, rename and remove phones"
-          />
-        ) : null}
+        {facts.approver ? <SettingsNavLink href="/settings/phone" title="Phone" status="The Toolroll iPhone app: pair, rename and remove phones" /> : null}
         {facts.operator && (advancedOn(facts) || facts.sso !== null) ? (
           <SettingsNavLink
             href="/settings/sign-in"
             title="Sign-in with a provider"
-            status={
-              facts.sso === null
-                ? "Not set up: everyone uses a password"
-                : `People sign in with ${facts.sso}`
-            }
+            status={facts.sso === null ? "Not set up: everyone uses a password" : `People sign in with ${facts.sso}`}
           />
         ) : null}
         {facts.operator && (advancedOn(facts) || facts.passwordless === true) ? (
           <SettingsNavLink
             href="/settings/passwordless"
             title="Passwordless"
-            status={
-              facts.passwordless
-                ? "On: most approvals need no password"
-                : "Off: approvals ask for your password"
-            }
+            status={facts.passwordless ? "On: most approvals need no password" : "Off: approvals ask for your password"}
           />
         ) : null}
         {facts.local?.canTurnOff === true ? (
           <div id="local-mode">
-            <SettingsNavLink
-              href="/settings/general?section=local-mode"
-              title="Local mode"
-              status="On · in General"
-            />
+            <SettingsNavLink href="/settings/general?section=local-mode" title="Local mode" status="On · in General" />
           </div>
         ) : null}
       </SettingsNavList>
@@ -1233,20 +969,10 @@ function AccessGroupView({
 function UpdatesSummarySection({ updates }: { updates: BrowserUpdates }): React.ReactElement {
   const latest = updates.latest;
   const newer = latest !== null && latest.newer ? latest : null;
-  const state = newer
-    ? `${newer.version} is available`
-    : !updates.check.on
-      ? "Checks are off"
-      : latest === null
-        ? "Not checked yet"
-        : "Up to date";
+  const state = newer ? `${newer.version} is available` : !updates.check.on ? "Checks are off" : latest === null ? "Not checked yet" : "Up to date";
   return (
     <KSettingsSection id="updates" title="Updates" state={` · ${state}`}>
-      <KFormRow
-        label="This version"
-        hint={newer?.security ? "The newer version has security fixes." : undefined}
-        variant="inline"
-      >
+      <KFormRow label="This version" hint={newer?.security ? "The newer version has security fixes." : undefined} variant="inline">
         <span className="k-mono">{updates.current}</span>
       </KFormRow>
       {newer !== null ? (
@@ -1264,15 +990,8 @@ function UpdatesSummarySection({ updates }: { updates: BrowserUpdates }): React.
         </>
       ) : null}
       {updates.check.canManage && !updates.check.byEnv ? (
-        <HiddenPostForm
-          action="/settings/updates/checks"
-          hiddenFields={{ check: updates.check.on ? "off" : "on" }}
-        >
-          <KFormRow
-            label="Check once a day"
-            hint="One anonymous request to npm and GitHub. Nothing about you is sent."
-            variant="inline"
-          >
+        <HiddenPostForm action="/settings/updates/checks" hiddenFields={{ check: updates.check.on ? "off" : "on" }}>
+          <KFormRow label="Check once a day" hint="One anonymous request to npm and GitHub. Nothing about you is sent." variant="inline">
             <KButton sm type="submit" label={updates.check.on ? "Turn off" : "Turn on"} />
           </KFormRow>
         </HiddenPostForm>
@@ -1280,12 +999,7 @@ function UpdatesSummarySection({ updates }: { updates: BrowserUpdates }): React.
         <KNote>Daily checks are off by TOOLROLL_NO_UPDATE_CHECK.</KNote>
       ) : null}
       {updates.workers.map((one) => (
-        <KFormRow
-          key={one.name}
-          label={one.name}
-          hint={one.older ? "Older than this computer" : undefined}
-          variant="inline"
-        >
+        <KFormRow key={one.name} label={one.name} hint={one.older ? "Older than this computer" : undefined} variant="inline">
           <span className="k-mono">{one.version ?? "Version not reported"}</span>
         </KFormRow>
       ))}
@@ -1293,20 +1007,9 @@ function UpdatesSummarySection({ updates }: { updates: BrowserUpdates }): React.
   );
 }
 
-function SystemGroupView({
-  facts,
-  flags,
-}: {
-  facts: SettingsFacts;
-  flags: Record<string, boolean>;
-}): React.ReactElement {
+function SystemGroupView({ facts, flags }: { facts: SettingsFacts; flags: Record<string, boolean> }): React.ReactElement {
   return (
-    <KSettingsShell
-      group="system"
-      title={groupTitle("system")}
-      lead="This Toolroll’s version, backups, storage and what leaves this computer."
-      flags={flags}
-    >
+    <KSettingsShell group="system" title={groupTitle("system")} lead="This Toolroll’s version, backups, storage and what leaves this computer." flags={flags}>
       <SettingsAnswer said={facts.said} problem={facts.problem} />
       {facts.updates !== null ? <UpdatesSummarySection updates={facts.updates} /> : null}
       <SettingsNavList label="In this group">
@@ -1315,11 +1018,7 @@ function SystemGroupView({
             <SettingsNavLink
               href="/settings/updates"
               title="Updates"
-              status={
-                facts.updates === null
-                  ? "Toolroll’s own version"
-                  : `Toolroll ${facts.updates.current}`
-              }
+              status={facts.updates === null ? "Toolroll’s own version" : `Toolroll ${facts.updates.current}`}
             />
             <SettingsNavLink
               href="/settings/backups"
@@ -1327,53 +1026,23 @@ function SystemGroupView({
               status={facts.backup?.words ?? "When and where the database is copied"}
               needs={facts.backup?.failed ? 1 : 0}
             />
-            <SettingsNavLink
-              href="/settings/storage"
-              title="Storage"
-              status="Task folders on this computer, and cleaning them up"
-            />
-            <SettingsNavLink
-              href="/settings/retention"
-              title="Retention"
-              status="How long run logs and chats are kept"
-            />
+            <SettingsNavLink href="/settings/storage" title="Storage" status="Task folders on this computer, and cleaning them up" />
+            <SettingsNavLink href="/settings/retention" title="Retention" status="How long run logs and chats are kept" />
             {advancedOn(facts) ? (
-              <SettingsNavLink
-                href="/settings/monitoring"
-                title="Monitoring"
-                status="Send the audit stream and traces to your own systems"
-              />
+              <SettingsNavLink href="/settings/monitoring" title="Monitoring" status="Send the audit stream and traces to your own systems" />
             ) : null}
-            <SettingsNavLink
-              href="/settings/data"
-              title="Data export"
-              status="Everything except secrets, as one download"
-            />
-            <SettingsNavLink
-              href="/settings/integrations"
-              title="Integrations"
-              status="Which connected services work"
-            />
+            <SettingsNavLink href="/settings/data" title="Data export" status="Everything except secrets, as one download" />
+            <SettingsNavLink href="/settings/integrations" title="Integrations" status="Which connected services work" />
           </>
         ) : (
-          <SettingsNavLink
-            href="/settings/integrations"
-            title="Integrations"
-            status="Which connected services work"
-          />
+          <SettingsNavLink href="/settings/integrations" title="Integrations" status="Which connected services work" />
         )}
       </SettingsNavList>
     </KSettingsShell>
   );
 }
 
-export function SettingsHomeView({
-  group,
-  facts,
-}: {
-  group: SettingsGroup;
-  facts: SettingsFacts;
-}): React.ReactElement {
+export function SettingsHomeView({ group, facts }: { group: SettingsGroup; facts: SettingsFacts }): React.ReactElement {
   const flags = flagsOf(needsByGroup(settingsNeeds(facts)));
   switch (group) {
     case "hub":
