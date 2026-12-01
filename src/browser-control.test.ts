@@ -42,12 +42,13 @@ function mockCdp(initialUrl = "https://developer.apple.com/account") {
   let url = initialUrl;
   let title = "Apple Developer";
   const calls: Array<{ method: string; params: Record<string, unknown> }> = [];
+  const onCall: (method: string, params: Record<string, unknown>) => void = () => {};
   /** The page: what has focus, whether the fill's world is the top frame, extra AX nodes, a hook on every call. */
   const page = {
     focused: element("INPUT", { type: "password", autocomplete: "current-password" }) as FakeElement | null,
     topFrame: true,
     extraNodes: [] as Array<Record<string, unknown>>,
-    onCall: (_method: string, _params: Record<string, unknown>) => {},
+    onCall,
   };
   const transport: CdpTransport = {
     async send(method, params = {}) {
@@ -66,7 +67,7 @@ function mockCdp(initialUrl = "https://developer.apple.com/account") {
           return { executionContextId: 7 };
         case "Runtime.callFunctionOn": {
           // The real in-page check, run against this fake page's DOM.
-          const fn = new Function("document", "location", "window", "InputEvent", "Event", `return (${String(params["functionDeclaration"])});`);
+          const fn = new Function("document", "location", "window", "InputEvent", "Event", `return (${String(params["functionDeclaration"])});`); // oxlint-disable-line typescript/no-implied-eval -- Exercise the isolated-world script that Chrome requires as a string.
           const win: Record<string, unknown> = {};
           win["top"] = page.topFrame ? win : {};
           const run = fn({ activeElement: page.focused }, { origin: new URL(url).origin }, win, FakeInputEvent, Event) as (...args: unknown[]) => unknown;
