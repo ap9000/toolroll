@@ -15,9 +15,10 @@ import { addApprover, approve, hashPassword, propose } from "./scope.js";
 import { storeEvidence } from "./evidence.js";
 import { createDecisionServer, earlierVersionsWords } from "./serve.js";
 import { assignmentOf } from "./assignment.js";
-import { Window, type Element, type HTMLAnchorElement, type HTMLFormElement } from "happy-dom";
+import { Window } from "happy-dom";
 import { presented, workListOf, workspaceOf, sealScopeFixture } from "../test/serve-kit.js";
 import { handoffBytes } from "../test/handoff-fixture.js";
+import type { BrowserWorkspace } from "./browser-workspace.js";
 import { workIndexPage } from "./work-index.js";
 import { drawnPage } from "../test/native-page.js";
 
@@ -100,6 +101,12 @@ describe("workspace package 1: one navigation shell, Work views, and one truthfu
     const archived = /<a href="\/\?view=archived[^"]*">Archived tasks · (?:<!-- -->)?(\d+)<\/a>/.exec(html)?.[1];
     return { ...shown, ...(ready === undefined ? {} : { Ready: ready.count }), ...(archived === undefined ? {} : { Archived: Number(archived) }) };
   };
+  /** A result's status card as drawn (result-view.tsx): the task's status marker and its headline. */
+  const resultMarksOf = (html: string): { token: string | undefined; label: string | undefined }[] =>
+    [...html.matchAll(/<[a-z]+ [^>]*aria-label="Result status"[^>]*>/g)].map(m => ({ token: /data-work-status="([^"]+)"/.exec(m[0])?.[1], label: /data-headline="([^"]+)"/.exec(m[0])?.[1] }));
+  /** A project's own page's live and queued counts (its peek, projectFamilyPeek), as words. */
+  const peekOf = async (cookie: string, project: string): Promise<string> =>
+    (/<h3 id="p-now">Now<\/h3>([\s\S]*?)<\/section>/.exec(await page(cookie, `/projects/${basename(project)}`))?.[1] ?? "").replace(/<[^>]*>/g, "");
   /** The Needs-you count the shell's rail wears on Work (shell.tsx), or null when it wears none. */
   const railNeedsOf = (html: string): string | null =>
     /<a class="so-nav" href="\/"[^>]*>(?:(?!<\/a>)[\s\S])*?<span class="so-nav-l">Work<\/span><span class="k-count[^"]*"[^>]*data-needs-count="true">(\d+)<\/span>/.exec(html)?.[1] ?? null;
@@ -175,7 +182,7 @@ describe("workspace package 1: one navigation shell, Work views, and one truthfu
     const earlier = new Date(now.getTime() - 3_600_000);
     register(store, { name: "worker", host: "test", repos: [alpha], capacity: 1, now: earlier });
     const run = store.startRun({ taskRef: ref, leaseId: "question-lease", runner: "worker", branch: "task/question", worktree: "/pool/question", now: earlier, ...presented(store, ref, "builder") });
-    const decision = store.saveDecision({ run, urgency: "blocking", recap: "Set a limit for failed webhook deliveries.", question: "Should failed webhooks retry three times?", options: [{ id: "three", label: "Three retries", consequence: "Keeps the existing idempotency key.", reversible: true }], recommendation: "three" }, earlier);
+    const decision = store.saveDecision({ run, urgency: "blocking", recap: "Set a limit for failed webhook deliveries.", question: "Should failed webhooks retry three times?", options: [{ id: "three", label: "Three retries", consequence: "Keeps the existing idempotency key.", reversible: true }], recommendation: "three", deadline: null }, earlier);
     store.finishRun(run, { outcome: "parked", now: earlier });
     const cookie = await login();
     const asked = workListOf(workspaceOf(await page(cookie, "/"))).rows.find(row => row.id === "t-question");
@@ -466,7 +473,9 @@ describe("workspace package 1: one navigation shell, Work views, and one truthfu
     // Approve & start), the opened task and chat show that act; the safe
     // status fragment keeps the navigation label. While the work only waits or
     // runs, the task page, where it is shown, offers no act.
-    const agree = async (taskId: string, token: string, action: string, act?: string): Promise<void> => {
+    // `here`: what the task page itself offers where the others link to it: a failed task's Retry (behind Review and
+    // retry), or nothing where the link opens what the page already shows (a result's failed check, under its status).
+    const agree = async (taskId: string, token: string, action: string, act?: string, here?: string | null): Promise<void> => {
       // Work's row (its list, as the page's own snapshot carries it): the status, and the one act a row that waits on
       // the person offers (other rows open the task, beside the list).
       const listed = workListOf(workspaceOf(await page(cookie, "/"))).rows.find(row => row.id === taskId)!;
@@ -484,7 +493,7 @@ describe("workspace package 1: one navigation shell, Work views, and one truthfu
       const task = await readStanding(await page(cookie, `/t/${taskId}`));
       if (task.token === null) expect(task.label, "task: its current step").toBe(work.label);
       else expect({ token: task.token, label: task.label }, "task").toEqual(work);
-      expect(task.action, "task").toBe(["ready", "waiting-dependency", "running"].includes(token) ? null : act ?? action);
+      expect(task.action, "task").toBe(["ready", "waiting-dependency", "running"].includes(token) ? null : here !== undefined ? here : act ?? action);
     };
     await agree(id, "needs-approval", "Review plan", "Approve");
     approve(store, id, "alex", now, store.getScope(id)!.digest, approverToken);
@@ -559,76 +568,18 @@ describe("workspace package 1: one navigation shell, Work views, and one truthfu
     await agree('t-scope-status', 'needs-approval', 'Review plan', 'Approve');
     expect(store.getScope('t-scope-status')!.approvedDigest).toBe(signed.approvedDigest);
     store.setTaskState('t-scope-status', 'failed', now);
-    await agree('t-scope-status', 'failed', 'Review and retry');
+    // Failed leads over the changed plan's approval (the shared status: a failure never yields to an approval).
+    await agree('t-scope-status', 'failed', 'Review and retry', undefined, 'Retry');
     finished('t-status-check', 'Failed check', alpha, { verdict: 'refuted', reasons: ["the repository's approved verification command exited 1"] });
-    await agree('t-status-check', 'checks-failed', 'Open the failed check');
+    await agree('t-status-check', 'checks-failed', 'Open the failed check', undefined, null);
+    expect(await page(cookie, '/t/t-status-check')).toMatch(/data-status-detail="checks"[^>]*>(?:<[^>]+>)*Failed/);
     finished('t-status-missing', 'Missing proof', alpha, null);
-    await agree('t-status-missing', 'verification-needed', 'Run checks');
+    await agree('t-status-missing', 'verification-needed', 'Run checks', undefined, null);
+    expect(await page(cookie, '/t/t-status-missing')).toMatch(/data-status-detail="checks"[^>]*>(?:<[^>]+>)*Didn&#x27;t run/);
     const oldResultScope = store.getScope('t-status-check')!;
     propose(store, { taskId: 't-status-check', goal: 'A new scope after the failed check', touches: oldResultScope.touches, acceptance: oldResultScope.acceptance, now });
     store.setTaskState('t-status-check', 'queued', now);
     await agree('t-status-check', 'needs-approval', 'Review plan', 'Approve');
-  });
-
-  test("pilot 2: a pending status refresh preserves focused controls, open details and dirty inputs; the composer keeps its draft and selection", async () => {
-    seedTask('t-refresh-status', 'Refresh safely', alpha);
-    sealScopeFixture(store, 't-refresh-status', approverToken, 'Keep the draft');
-    const cookie = await login();
-    await openProject(cookie, alpha);
-    const html = await page(cookie, '/chat?task=t-refresh-status');
-    const fragment = await page(cookie, '/chat/task-status?task=t-refresh-status');
-    const window = new Window();
-    try {
-      window.document.body.innerHTML = html;
-      const source = [...window.document.querySelectorAll('script[nonce]:not([type])')].map(one => one.textContent ?? "").find(text => text.includes('var taskLive=')) ?? "";
-      const start = source.indexOf('var taskLive=');
-      const end = source.indexOf('var box=', start);
-      expect(start).toBeGreaterThan(0);
-      expect(end).toBeGreaterThan(start);
-      const cycles: (() => void)[] = [];
-      const timer = setTimeout(() => {}, 0);
-      clearTimeout(timer);
-      window.setTimeout = (callback, _delay, ...args) => { cycles.push(() => callback(...args)); return timer; };
-      let requests = 0;
-      let deliver!: (response: InstanceType<typeof window.Response>) => void;
-      window.fetch = () => { requests++; return new Promise(resolve => { deliver = resolve; }); };
-      const region = window.document.querySelector('#task-chat-live')!;
-      const composer = window.document.createElement('textarea');
-      window.document.body.append(composer);
-      composer.value = 'An unsent chat draft';
-      window.eval(source.slice(start, end));
-      cycles.shift()!();
-      expect(requests).toBe(1);
-      const control = region.querySelector<HTMLAnchorElement>('[data-primary-action]')!;
-      control.focus();
-      deliver(new window.Response(fragment));
-      await new Promise<void>(resolve => setImmediate(resolve));
-      expect(window.document.querySelector('#task-chat-live')).toBe(region);
-      expect(window.document.activeElement).toBe(control);
-      control.blur();
-      const details = region.querySelector('details')!;
-      details.open = true;
-      cycles.shift()!();
-      expect(requests).toBe(1);
-      details.open = false;
-      const note = window.document.createElement('input');
-      region.append(note); note.value = 'Unsubmitted decision note';
-      cycles.shift()!();
-      expect(requests).toBe(1);
-      expect(note.value).toBe('Unsubmitted decision note');
-      note.value = '';
-      composer.focus(); composer.setSelectionRange(3, 8);
-      cycles.shift()!();
-      expect(requests).toBe(2);
-      deliver(new window.Response(fragment));
-      await new Promise<void>(resolve => setImmediate(resolve));
-      expect(window.document.querySelector('#task-chat-live')).not.toBe(region);
-      expect(window.document.activeElement).toBe(composer);
-      expect(composer.value).toBe('An unsent chat draft');
-      expect([composer.selectionStart, composer.selectionEnd]).toEqual([3, 8]);
-      // A status refresh only GETs its fragment. No submit or model send.
-      expect(source.slice(start, end)).not.toContain('requestSubmit');
-    } finally { await window.happyDOM.close(); }
   });
 
   test("a held task shows its reason on Work, chat, and task details; viewing keeps the hold and only Remove hold releases it", async () => {
@@ -1098,6 +1049,20 @@ describe("workspace package 1: one navigation shell, Work views, and one truthfu
     expect(unrestricted.every(id => id.startsWith("unplaced-"))).toBe(true);
   });
 
+  test("a build's own record page links its result views to itself: See what failed opens that page's Checks", async () => {
+    const { run } = finished("t-record-checks", "Escape quotes", alpha, { verdict: "refuted", reasons: ["the repository's approved verification command exited 1"] });
+    const cookie = await login();
+    const record = await page(cookie, `/r/${run}?record=1`);
+    const hrefs = [...record.matchAll(/<a href="([^"]+)"[^>]*>See what failed<\/a>/g)].map(m => (m[1] as string).replaceAll("&amp;", "&"));
+    expect(hrefs.length).toBeGreaterThan(0);
+    for (const href of hrefs) {
+      expect(href).toBe(`/r/${run}?record=1&tab=checks`);
+      const opened = await fetch(url(href), { headers: { cookie }, redirect: "manual" });
+      expect(opened.status, href).toBe(200);
+      expect(drawnPage(await opened.text())).toMatch(/data-result-view="checks"(?![^>]*hidden)/);
+    }
+  });
+
   test("retired review records do not replace saved check results; older runs and acceptance retain exact history", async () => {
     // Two finished builds on one task: the older one (A) verified, and the
     // newer result (B) verified too — B is what every surface projects,
@@ -1120,11 +1085,11 @@ describe("workspace package 1: one navigation shell, Work views, and one truthfu
       const review = await page(cookie, "/t/t-rev?tab=result");
       const reviewed = (workspaceOf(review).view as import("./browser-workspace.js").BrowserTaskView).result?.selected;
       const run = await page(cookie, `/r/${latest}?record=1`);
-      expect(statusOf(run)).toHaveLength(1); // The header says it once; Checks keeps the recorded verdict.
+      expect(resultMarksOf(run)).toHaveLength(1); // The header says it once; Checks keeps the recorded verdict.
       // The title never repeats the box (concise revision): the h1 is the
-      // bare title, and the receipt is the page's only status line.
-      expect(task).toContain('<h1 class="task-main-title">Review me</h1>');
-      const current = /<section class="card assignment-summary"[^>]*data-work-status="([^"]+)"[^>]*><h2 class="assignment-state status-headline"><i aria-hidden="true"><\/i>([^<]+)<\/h2>/.exec(task);
+      // bare title, and the status box is the page's only status line.
+      expect(task).toContain('<h1>Review me</h1>');
+      const current = /<div class="k-sec" data-task-status="true" data-work-status="([^"]+)" data-headline="([^"]+)"/.exec(task);
       expect(current).not.toBeNull();
       return {
         work: { token: work?.token, label: work?.label },
@@ -1134,7 +1099,7 @@ describe("workspace package 1: one navigation shell, Work views, and one truthfu
           label: /<h2 class="assignment-state status-headline"><i aria-hidden="true"><\/i>([^<]+)<\/h2>/.exec(chat)?.[1],
         },
         cockpit: { token: reviewed?.status.token, label: reviewed?.status.label },
-        run: { token: /<header class="result-head">[\s\S]*?data-work-status="([^"]+)"/.exec(run)?.[1], label: statusOf(run)[0]?.label },
+        run: resultMarksOf(run)[0] ?? { token: undefined, label: undefined },
       };
     };
     const agree = (seen: Record<string, { token: string | undefined; label: string | undefined }>, token: string, label: string): void => {
@@ -1156,12 +1121,12 @@ describe("workspace package 1: one navigation shell, Work views, and one truthfu
     expect(queuedTask).toContain('check failed against this build (exit 1)');
     expect(await page(cookie, "/t/t-rev?tab=result")).toContain('data-review-state="queued"');
     // The receipt's criteria label still reads from the stored verdict.
-    expect(queuedTask).toContain("the agent's own word — not checked");
+    expect(queuedTask).toContain("the agent&#x27;s own word — not checked");
     expect((await viewsOf(cookie))["t-rev"]).toEqual(["all", "needs-you", "ready"]);
     // The older run keeps its own record: nothing masks a selected result. Its verdict recorded a pass, but it saved
     // no check this page can read, so it is never called passed (task-status.ts approvedCheckOf).
     const olderPage = await page(cookie, `/r/${older}?record=1`);
-    expect(/<header class="result-head">[\s\S]*?data-work-status="([^"]+)"/.exec(olderPage)?.[1]).toBe("check-unreadable");
+    expect(resultMarksOf(olderPage).map(one => one.token)).toEqual(["check-unreadable"]);
     expect(olderPage).not.toContain("Waiting for review");
 
     // A live historical reviewer does not turn current work into Reviewing.
@@ -1171,24 +1136,25 @@ describe("workspace package 1: one navigation shell, Work views, and one truthfu
     expect((await viewsOf(cookie))["t-rev"]).toEqual(["all", "needs-you", "ready"]);
     expect(rowsOf(await page(cookie, "/?view=running")).map(row => row.id)).not.toContain("t-rev");
     const liveTask = await page(cookie, "/t/t-rev");
-    expect(liveTask).toContain('<a href="/runs">0 live</a>');
-    expect(await page(cookie, "/projects")).not.toContain('>1 running</a>');
+    expect(await peekOf(cookie, alpha)).toContain("0 running");
+    expect(await page(cookie, "/projects")).not.toContain("1 running");
     const historyWindow = new Window();
     try {
       historyWindow.document.body.innerHTML = liveTask;
       const attempts = historyWindow.document.querySelector('#attempts')!;
       expect(attempts.textContent).not.toContain("never finished");
       expect(attempts.querySelector('.badge-running')?.textContent).toBe("Running");
-      expect(liveTask).toContain(`review #${admitted.reviewerRunId}</a> · running`);
+      // The reviewer's run is named as the review it is, and is the one running.
+      expect(liveTask).toMatch(new RegExp(`<a href="/r/${admitted.reviewerRunId}" class="mono">Review #${admitted.reviewerRunId}</a> <span class="[^"]*badge-running">Running</span>`));
     } finally { await historyWindow.happyDOM.close(); }
     expect(await page(cookie, "/chat?task=t-rev")).not.toContain('class="card task-journey"');
     // A lost reviewer stays unfinished; a null outcome alone is no proof
     // that it is still working. Restore the heartbeat for the next case.
     store.touchRunner('night-shift-1', new Date(now.getTime() - 3_600_000));
     const orphan = await page(cookie, '/t/t-rev');
-    expect(orphan).toContain(`review #${admitted.reviewerRunId}</a> · never finished`);
-    expect(orphan).toContain('<a href="/runs">0 live</a>');
-    expect(orphan).toContain('<h2 class="assignment-state status-headline"><i aria-hidden="true"></i>Needs you</h2>');
+    expect(orphan).toMatch(new RegExp(`<a href="/r/${admitted.reviewerRunId}" class="mono">Review #${admitted.reviewerRunId}</a> <span class="[^"]*">Never finished</span>`));
+    expect(await peekOf(cookie, alpha)).toContain("0 running");
+    expect(orphan).toContain('data-task-status="true" data-work-status="assignment-needs-decision" data-headline="Needs you"');
     store.touchRunner('night-shift-1', now);
 
     // A failed historical reviewer does not offer another review attempt.

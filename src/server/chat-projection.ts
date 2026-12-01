@@ -263,8 +263,7 @@ export function taskChatFocusData(
     id: focus.id,
     executionId: focus.executionId,
     title: focus.title,
-    source: `/chat/task-status?task=${encodeURIComponent(focus.id)}`,
-    polling,
+    live: polling ? { room: `task:${encodeURIComponent(focus.family.root.id)}` } : null,
     approvalDigest: focus.approval?.digest ?? "",
     planState: focus.plan ?? "",
     journey: focus.guide === true && focus.state !== "cancelled"

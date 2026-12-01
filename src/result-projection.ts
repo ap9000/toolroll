@@ -1518,7 +1518,9 @@ function cockpitStatusOf(view: ReviewCockpitView): DisplayStatus {
   return resultHeadlineOf(receiptStatus);
 }
 
-export type ResultHost = { kind: "review" } | { kind: "task"; base: string; alone?: boolean };
+/** Where a result is shown: the review list, a task page's Result section (`base` its address, query begun; the view
+ * is `section=`), or its build's own record page (`/r/N?record=1`, the view is `tab=`). */
+export type ResultHost = { kind: "review" } | { kind: "task"; base: string; alone?: boolean } | { kind: "run" };
 
 function reviewNextActionOf(view: ReviewCockpitView, csrf: string, back?: string): { kind: string; title: string; detail: string; control: BrowserResultNextControl } | null {
   const run = view.run;
@@ -1591,7 +1593,7 @@ export function reviewCockpitDetailData(
     chatHref: taskChatHref(view.taskId),
     status: { label: status.label, tone: status.tone, token: status.token },
     problem: view.detail === null ? view.historyProblem : null,
-    next: reviewNextActionOf(view, csrf, host.kind === "task" && run !== null ? `${host.base}&run=${run.id}` : undefined),
+    next: reviewNextActionOf(view, csrf, host.kind === "task" && run !== null ? `${host.base}&run=${run.id}` : host.kind === "run" && run !== null ? `/r/${run.id}?record=1` : undefined),
     complete: null,
     decision: null,
     checks: null,
@@ -1631,7 +1633,9 @@ export function reviewCockpitDetailData(
     return { ...selected, noRun: "This task has no finished build record, so there are no captured changes or checks to review." };
   }
   const at = (section: ResultTab = "summary"): string =>
-    host.kind === "task" ? `${host.base}&run=${run.id}${section === "summary" ? "" : `&section=${section}`}` : taskLinkOf({ task: view.taskId, run: run.id, section });
+    host.kind === "task" ? `${host.base}&run=${run.id}${section === "summary" ? "" : `&section=${section}`}`
+    : host.kind === "run" ? `/r/${run.id}?record=1${section === "summary" ? "" : `&tab=${section}`}`
+    : taskLinkOf({ task: view.taskId, run: run.id, section });
   const assignment = view.assignment === null ? null : assignmentWithEvidence(view.assignment, receiptStatusOf(view.detail.receipt), run.id);
   const saved = assignment?.receipt?.checks;
   const checks = saved === undefined || assignment?.receipt == null ? undefined : { ...saved, ...receiptChecksOf(assignment.receipt), detail: saved.detail };
@@ -1646,12 +1650,14 @@ export function reviewCockpitDetailData(
       ? null
       : host.kind === "task" && ownOr(view.failure.link.href)?.startsWith("&section=") === true
         ? { ...view.failure.link, href: `${host.base}&run=${run.id}${ownOr(view.failure.link.href)!}` }
+        : host.kind === "run" && ownOr(view.failure.link.href)?.startsWith("&section=") === true
+        ? { ...view.failure.link, href: `/r/${run.id}?record=1${ownOr(view.failure.link.href)!.replace(/^&section=/, "&tab=")}` }
         : view.failure.link,
     ...(view.failure.acceptAnyway == null ? {} : { acceptAnyway: { ...view.failure.acceptAnyway, returnTo: at() } }),
   };
   const panelData = resultPanelData(view.detail, {
     ...(host.kind === "task" && host.alone === true && failure !== null ? { failed: { line: failure.line, evidence: failure.evidence, link: failure.link } } : {}),
-    place: host.kind === "task" && host.base.startsWith("/r/") ? "run" : "review",
+    place: host.kind === "run" ? "run" : "review",
     tab,
     csrf,
     user,
@@ -1677,7 +1683,7 @@ export function reviewCockpitDetailData(
   const confirm = assignment?.state === "complete" && assignment.completion !== null && assignment.completion.person === undefined && assignment.completion.historical !== true
     && assignment.completion.landed === undefined && assignment.receipt !== null && assignment.completion.digest === assignment.receipt.digest && youCheck != null;
   const complete = hardStop === null && (assignment?.state === "ready-to-check" || confirm) && assignment?.receipt != null && canRetryReview && csrf !== ""
-    ? { action: `${taskHref(view.taskId)}/complete`, receipt: assignment.receipt.digest, run: run.id, accept: owed, ...(host.kind === "task" ? { returnTo: at() } : {}) }
+    ? { action: `${taskHref(view.taskId)}/complete`, receipt: assignment.receipt.digest, run: run.id, accept: owed, ...(host.kind !== "review" ? { returnTo: at() } : {}) }
     : null;
   const acceptsHere = complete !== null || panelData.need?.accept != null || youCheck?.accept != null;
   const matrix = proof === null || proof.proofProblem !== null ? [] : proof.matrix;

@@ -533,7 +533,7 @@ export function TaskSectionBody({ section, className }: { section: BrowserTaskSe
       return <div className={cn("attempts-list", className)}>
         {c.heading && <h4>Attempts</h4>}
         {c.rows.map(row => <p key={row.id} className="row">
-          <a href={`/r/${row.id}`} className="mono">Build #{row.id}</a>{" "}
+          <a href={`/r/${row.id}`} className="mono">{`${row.noun} #${row.id}`}</a>{" "}
           <span className={cn("badge", row.badgeClass)}>{row.badgeWord}</span>{" "}
           {row.reason !== null && <span>{row.reason} </span>}
           {row.bits.length > 0 && <span className="meta">{row.bits.join(" · ")} · </span>}

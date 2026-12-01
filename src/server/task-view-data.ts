@@ -1000,7 +1000,7 @@ export function buildTaskView(data: TaskViewInput): BrowserTaskView {
           : live ? "Running" : sentenceCase(run.outcome ?? "never finished");
         const badgeClass = live ? "badge badge-running" : !live && (wasInterrupted(run) || (run.role === "planner" && run.reason === "plan-drafted")) ? "badge" : `badge badge-${run.outcome ?? "cut"}`;
         const bits = [run.provider, run.model, minutesOf(run), tokensOf(run), runCostWords(run, run.id === liveRunId), run.parentRun !== null ? `↳ of #${run.parentRun}` : null].filter((b): b is string => b !== null);
-        return { id: run.id, badgeWord, badgeClass, reason: run.reason === null ? null : reasonWords(run.reason), bits, startedAt: run.startedAt };
+        return { id: run.id, noun: `${runNoun(run)[0]!.toUpperCase()}${runNoun(run).slice(1)}`, badgeWord, badgeClass, reason: run.reason === null ? null : reasonWords(run.reason), bits, startedAt: run.startedAt };
       }),
     }, data.assignment == null, data.runs.length, "attempts");
   }
@@ -1664,7 +1664,9 @@ export function buildTaskView(data: TaskViewInput): BrowserTaskView {
     earlier,
     approval: approvalView,
     approvalPlacement: approvalLeads ? "lead" : "plan",
-    approve: data.archived != null || sheetInput === null || dependencyChoiceNeeded || data.csrf === "" ? null : approveKitOf(sheetInput, data.approvalFresh ?? null),
+    // A failed task's one act is its retry, as the shared status says on every surface (workspace-projection.ts: a
+    // failure never yields to an approval); a plan that changed meanwhile is approved once the retry asks for it.
+    approve: data.archived != null || sheetInput === null || dependencyChoiceNeeded || data.csrf === "" || retry != null ? null : approveKitOf(sheetInput, data.approvalFresh ?? null),
     approved: scope !== null && approval.approved ? approvedKitOf(scope, approval, data.approvalProof ?? null) : null,
     more,
     audit: facts.some(one => one.label === "Audit") ? { label: "Full record", href: taskLinkOf({ task: rootOf, record: true }) } : null,

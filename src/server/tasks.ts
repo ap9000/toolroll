@@ -853,7 +853,7 @@ export function createTasksHandlers(runtime: ServerRuntime) {
     const selectedResult = result === null || taskRow === null || refRow === null ? null : (() => {
       const cRow = resultRowOf(taskRow, refRow.repo, familyOf(taskId)?.problem ?? null, found);
       const rView = reviewCockpitViewOf({ ...cRow, ciFailing: ciRepair !== null, priority: reviewPriorityOf({ ...cRow, ciFailing: ciRepair !== null }) }, who, now);
-      return reviewCockpitDetailData(rView, csrf, noted, who.via === "cookie" && who.role === "approver", result.tab, result.user, { kind: "task", base: `/r/${found.id}`, alone: false });
+      return reviewCockpitDetailData(rView, csrf, noted, who.via === "cookie" && who.role === "approver", result.tab, result.user, { kind: "run" });
     })();
     const view = runViewData({
       run: found,

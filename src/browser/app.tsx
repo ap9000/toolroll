@@ -27,7 +27,7 @@ import { shortAge } from "../when.js";
 import { setLiveQuiet, useLiveRoom } from "./live.js";
 import { knownWork, usePageWork } from "./page-work.js";
 import { createChime } from "./chime.js";
-import { ActivityLine, WORKSPACE_NUDGE } from "./live-task.js";
+import { ActivityLine, useLiveTask, WORKSPACE_NUDGE } from "./live-task.js";
 import { closeAll, installKitBehavior } from "./ui/kit/behavior.js";
 import { Icon } from "./icons.js";
 import { LeadChat, returnSends } from "./lead-chat.js";
@@ -187,8 +187,11 @@ export function useWorkspace(initial: BrowserWorkspace) {
     if (owner) setStorageAvailable(saveDraft(browserStorage(), owner, next));
   }, []);
 
-  // A task page follows its task's room (live-task.tsx); a conversation or a live page follows the workspace's.
-  const liveTask = page.view?.kind === "task" && page.view.live != null && !page.sensitive;
+  // A task page follows its task's room (live-task.tsx), and so does the task a chat page is focused on while its
+  // status can still move; a conversation or a live page follows the workspace's.
+  const focusLive = page.view?.kind !== "task" && !page.sensitive ? page.focus?.live ?? null : null;
+  useLiveTask(focusLive);
+  const liveTask = (page.view?.kind === "task" && page.view.live != null || focusLive !== null) && !page.sensitive;
   // The Agents board follows the workspace too, and its opened agent's own room nudges it (agents-view.tsx).
   // Work follows the workspace the same way: its counts and rows move as work does, and an act given in place re-reads it.
   const agentsBoard = (page.view?.kind === "agents" || page.view?.kind === "work") && !page.sensitive;

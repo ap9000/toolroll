@@ -470,7 +470,7 @@ export type BrowserTaskSectionContent =
       planStopped: { line: string; problems: string[] | null; agentSaid: string[] | null } | null;
       items: { id: number; words: string; planAgain: { action: string; fields: Record<string, string> } | null; resolveAction: string | null; resolvedBy: string | null }[];
     }
-  | { kind: 'attempts'; heading: boolean; rows: { id: number; badgeWord: string; badgeClass: string; reason: string | null; bits: string[]; startedAt: string }[] }
+  | { kind: 'attempts'; heading: boolean; rows: { id: number; noun: string; badgeWord: string; badgeClass: string; reason: string | null; bits: string[]; startedAt: string }[] }
   | { kind: 'spend'; rows: { provider: string; summary: string }[] }
   | { kind: 'steering'; notes: { author: string; createdAt: string; standingWords: string; readAt: string | null; note: string }[]; form: { action: string; run: number | null; key: string | null; destinationWords: string } | null }
   | { kind: 'findings'; taskHref: string; canAct: boolean; items: { id: number; state: string; line: string; standing: string; from: string; action: string; answered: boolean }[] }
@@ -1626,8 +1626,9 @@ export type BrowserFocusTask = {
   id: string;
   executionId: string;
   title: string;
-  source: string;
-  polling: boolean;
+  /** The task's live room while its status can still move under the reader (live-task.tsx): the page reads itself
+   * again on its change; null once nothing more is coming (done, cancelled, or an approval form open). */
+  live: { room: string } | null;
   approvalDigest: string;
   planState: string;
   journey: JourneyStep[] | null;
