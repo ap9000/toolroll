@@ -373,7 +373,8 @@ export function approvalSheetPartsData(input: ApprovalSheetInput): {
       usualSummary: usualSummaryText,
       usual: summary.usual.map(one => ({ label: one.label, words: one.words })),
       versionShort: scope.digest.slice(0, 8),
-      recordRun: contract !== null && contract !== undefined && !("problem" in contract) && (contract.filed || contract.revision === true) && !hasAmendment ? contract.run : null,
+      record: contract !== null && contract !== undefined && !("problem" in contract) && (contract.filed || contract.revision === true) && !hasAmendment
+        ? { run: contract.run, words: contract.revision === true ? "Same terms as the previous version." : "The plan keeps exactly what you filed." } : null,
     },
   };
   const editorData: BrowserPlanEditor | null = edit === null ? null : {

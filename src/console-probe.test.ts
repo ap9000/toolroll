@@ -1,8 +1,8 @@
-// The deployment's HTTPS console check when this Mac can't resolve its own tailnet name (scripts/console-probe.mjs).
+// The deployment's HTTPS console check when this Mac can't resolve its own tailnet name (scripts/deploy-console-probe.mjs).
 // Nothing here resolves a real name, reads a real interface, or opens a connection off this machine.
 import { describe, expect, test } from 'vitest';
 import { createServer } from 'node:net';
-import { getVia, isTailnetName, ownTailnetAddresses, reachConsole } from '../scripts/console-probe.mjs';
+import { getVia, isTailnetName, ownTailnetAddresses, reachConsole } from '../scripts/deploy-console-probe.mjs';
 
 const URL_TS = 'https://console.example.ts.net/t/task';
 const OWN = '100.101.102.103';

@@ -12,3 +12,10 @@ export function nativePage(html: string): string {
   const end = opened.lastIndexOf("</noscript>");
   return `${opened.slice(0, end)}</div>${opened.slice(end + "</noscript>".length)}`;
 }
+
+/** The document as a browser with script first paints it: the server's drawing of the workspace beside its data and
+ * scripts, the native page (whole inside its one <noscript>) left out. A document the server did not draw comes back as
+ * it is. */
+export function drawnPage(html: string): string {
+  return html.replace(/<noscript data-so-native>[\s\S]*<\/noscript>/, "");
+}

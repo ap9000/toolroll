@@ -43,7 +43,7 @@ const sheetOf = (lead: string, digest = "d1"): import("../browser-workspace.js")
   originNote: null, revisionLead: null, revising: false, unparsedDocument: null, goalShown: null, briefShown: null,
   revisionCard: null, release: null, steps: [], doneWhen: { criteria: [], extraProof: [] },
   before: { amendment: null, summaryWarnings: [], revisionNotes: [], revisionChanges: [], warnings: [], riskyRows: [], risks: [], dependencies: [], contractNote: null },
-  mayDo: { decisions: [], whyModel: null, usualSummary: "", usual: [], versionShort: digest.slice(0, 8), recordRun: null },
+  mayDo: { decisions: [], whyModel: null, usualSummary: "", usual: [], versionShort: digest.slice(0, 8), record: null },
 });
 const editorOf = (open = false): import("../browser-workspace.js").BrowserPlanEditor => ({
   action: "/t/t-1/scope", open, problem: null, sawDigest: "d1", goalBrief: null, permissionMode: "ask",

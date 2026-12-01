@@ -120,7 +120,7 @@ test('every keymap action is mapped or deliberately excluded, and every mapped k
   expect(keymapSpecs(keymap).length).toBeGreaterThan(50);
   expect(() => validateMap(featureMap, keymap.replace('"new-task"', '"another-action"'))).toThrow();
   // Dialog keys deliberately live outside the remappable action table.
-  const app = readFileSync(new URL('../tui/crates/toolroll-tui/src/app.rs', import.meta.url), 'utf8');
+  const app = readFileSync(new URL('../tui/crates/toolroll-tui/src/app/keys.rs', import.meta.url), 'utf8');
   expect(app).toMatch(/KeyCode::Char\('f'\) =>[\s\S]*?build_unfold = !self.build_unfold/);
   const changed = structuredClone(featureMap);
   changed.features[0].keys = ['invented-key'];

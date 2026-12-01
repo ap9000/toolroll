@@ -25,7 +25,7 @@ const sheetOf = (lead: string): BrowserPlanSheet => ({
   originNote: null, revisionLead: null, revising: false, unparsedDocument: null, goalShown: null, briefShown: null,
   revisionCard: null, release: null, steps: [], doneWhen: { criteria: [], extraProof: [] },
   before: { amendment: null, summaryWarnings: [], revisionNotes: [], revisionChanges: [], warnings: [], riskyRows: [], risks: [], dependencies: [], contractNote: null },
-  mayDo: { decisions: [], whyModel: null, usualSummary: "", usual: [], versionShort: DIGEST(1).slice(0, 8), recordRun: null },
+  mayDo: { decisions: [], whyModel: null, usualSummary: "", usual: [], versionShort: DIGEST(1).slice(0, 8), record: null },
 });
 const SHEET = sheetOf("Dedupe the listings.");
 

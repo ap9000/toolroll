@@ -146,8 +146,8 @@ export function PlanSheet({ sheet, className }: { sheet: BrowserPlanSheet; class
         <dl className="approval-rows">{mayDo.usual.map((one, index) => <div key={index} className="approval-row"><dt>{one.label}</dt><dd><p>{one.words}</p></dd></div>)}</dl>
       </details>}
       <p className="plan-sheet-foot" data-plan-version="">
-        Plan version <span className="mono">{mayDo.versionShort}</span>
-        {mayDo.recordRun !== null && <> · <a href={`/r/${mayDo.recordRun}`}>Planner’s record</a></>}
+        {mayDo.record !== null && <>{mayDo.record.words} </>}Plan version <span className="mono">{mayDo.versionShort}</span>
+        {mayDo.record !== null && <> · <a href={`/r/${mayDo.record.run}`}>Planner’s record</a></>}
       </p>
     </section>
   </article>;

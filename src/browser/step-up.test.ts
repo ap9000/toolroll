@@ -228,7 +228,7 @@ const SAMPLE_SHEET: BrowserPlanSheet = {
     usualSummary: "Normal",
     usual: [],
     versionShort: "v1",
-    recordRun: null,
+    record: null,
   },
 };
 

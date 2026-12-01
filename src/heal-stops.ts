@@ -19,7 +19,7 @@ export type HealStop = { file: string; words: string; policy: HealPolicy; why: s
 /** The files whose words this inventory covers. */
 export const HEAL_STOP_FILES: readonly string[] = [
   "scripts/deploy-phases.mjs", "scripts/deploy-browser.mjs", "scripts/deploy-stop.mjs", "scripts/deploy-candidate.mjs", "scripts/deploy-check.mjs",
-  "scripts/deploy-recovery.mjs", "scripts/console-probe.mjs", "src/console-instance.ts", "src/update-primitives.ts",
+  "scripts/deploy-recovery.mjs", "scripts/deploy-console-probe.mjs", "src/console-instance.ts", "src/update-primitives.ts",
   "src/up-processes.ts", "src/builder-restart.ts", "src/laptop-background.ts", "src/release-adapters.ts", "src/deploy-rescue.ts", "src/release-gate.ts",
   "src/release-next.ts", "src/release-resume.ts", "src/builder-notice.ts", "src/release-quiet.ts",
 ];

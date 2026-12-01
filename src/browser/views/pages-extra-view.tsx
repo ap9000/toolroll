@@ -2379,8 +2379,8 @@ export function WelcomeView({ view }: { view: BrowserWelcomeView }) {
           </div>
           <KNote>
             {view.project.totalCount === 0 ? "A git repository on this computer for agents to work in."
-              : view.project.notTakingWork ? `${plural(view.project.totalCount, "project added")}. Tasks can't start yet: this computer isn't taking work for them.`
-              : `${plural(view.project.totalCount, "project added")}.`}
+              : view.project.notTakingWork ? `${plural(view.project.totalCount, "project")} added. Tasks can't start yet: this computer isn't taking work for them.`
+              : `${plural(view.project.totalCount, "project")} added.`}
           </KNote>
           {view.project.listed.length > 0 && (
             <div className="welcome-rows">

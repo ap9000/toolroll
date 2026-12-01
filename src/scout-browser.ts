@@ -313,11 +313,14 @@ const sha256 = (text: string): string => createHash("sha256").update(text).diges
 /** The pinned lockfile's digest, recorded when the helper is installed and checked before every use. */
 export const SCOUT_BROWSER_LOCK_DIGEST = sha256(JSON.stringify(SCOUT_BROWSER_LOCK));
 
-/** The npm of the Node running Toolroll (`lib/node_modules/npm/bin/npm-cli.js` beside it), run by that Node by path:
- * never an `npm` found on PATH. Null where this Node has none beside it (a bundled runtime). */
+/** The npm of the Node running Toolroll (`lib/node_modules/npm/bin/npm-cli.js` beside it; Homebrew's keg keeps it under
+ * `libexec/lib`), run by that Node by path: never an `npm` found on PATH. Null where this Node has none beside it (a
+ * bundled runtime). */
 export function ownNpm(execPath: string = process.execPath): string | null {
-  const cli = join(dirname(dirname(execPath)), "lib", "node_modules", "npm", "bin", "npm-cli.js");
-  try { return realpathSync(cli); } catch { return null; }
+  for (const lib of [["lib"], ["libexec", "lib"]]) {
+    try { return realpathSync(join(dirname(dirname(execPath)), ...lib, "node_modules", "npm", "bin", "npm-cli.js")); } catch { /* the next layout */ }
+  }
+  return null;
 }
 
 /**

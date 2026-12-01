@@ -355,7 +355,7 @@ async function main() {
     const scope = sqlite(`SELECT approved_at FROM task_scope WHERE task_id = '${task?.id ?? ""}'`)[0] ?? null;
     report.approved = scope?.approved_at ?? null;
     // 4. Its changes (Enter opens the Diff tab), then accept it with a: the dialog names the attempt it accepts
-    // (view.rs "Accept the result of attempt N"); a with no diff of that build on screen shows the changes first.
+    // (view/dialogs.rs "Accept the result of attempt N"); a with no diff of that build on screen shows the changes first.
     term.write("\r");
     await waitFor(/src\/math\.js/, "the result's changes", 20_000);
     step("Enter: the result's changes");
