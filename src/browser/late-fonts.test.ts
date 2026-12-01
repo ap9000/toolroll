@@ -19,11 +19,13 @@ beforeEach(() => {
 afterEach(clearCookie);
 
 test("the head marks the document only when the typefaces aren't known to be cached", () => {
-  new Function(FONT_WAIT_SCRIPT)();
+  // The head script ships as a string the page runs inline; the test runs that same string.
+  const runHead = new Function(FONT_WAIT_SCRIPT); // oxlint-disable-line typescript/no-implied-eval -- runs the inline head script exactly as shipped
+  runHead();
   expect(document.documentElement.hasAttribute(FONT_WAIT_ATTRIBUTE)).toBe(true);
   document.documentElement.removeAttribute(FONT_WAIT_ATTRIBUTE);
   document.cookie = "so-fonts=1; Path=/";
-  new Function(FONT_WAIT_SCRIPT)();
+  runHead();
   expect(document.documentElement.hasAttribute(FONT_WAIT_ATTRIBUTE)).toBe(false);
 });
 
