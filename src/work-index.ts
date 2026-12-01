@@ -613,7 +613,9 @@ export class WorkIndexCursorError extends Error {
 }
 
 /** `rank`: the row's place in the list (ORDER), not its status rank. */
-type Cursor = { version: 2; scope: string; rank: number; at: string; root: number };
+/** Version 3: `at` is the row's listed time (when it began waiting, for a waiting row), no longer its last change; a
+ * version 2 cursor from before is refused (the page opens again at its first page) rather than paged by the other time. */
+type Cursor = { version: 3; scope: string; rank: number; at: string; root: number };
 function cursorScope(access: WorkSummaryAccess, options: WorkIndexOptions, view: WorkView): string {
   return createHash('sha256').update(JSON.stringify({ principal: access.principal,
     repos: access.repos === null ? null : [...new Set(access.repos)].sort(),
@@ -627,7 +629,7 @@ function readCursor(value: string | null | undefined, scope: string): Cursor | n
   try {
     if (value.length > 1024 || !/^[\w-]+$/.test(value)) throw Error();
     const c = JSON.parse(Buffer.from(value, 'base64url').toString()) as Cursor;
-    if (c.version !== 2 || c.scope !== scope || !Number.isSafeInteger(c.rank) || c.rank < 0 || c.rank > 4 ||
+    if (c.version !== 3 || c.scope !== scope || !Number.isSafeInteger(c.rank) || c.rank < 0 || c.rank > 4 ||
       !Number.isSafeInteger(c.root) || c.root < 1 || typeof c.at !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(c.at)) throw Error();
     return c;
   } catch { throw new WorkIndexCursorError(); }
@@ -735,7 +737,7 @@ function readWorkIndexPage(store: Store, now: Date, access: WorkSummaryAccess, o
   const rows = projectionRows(store, now, access, options, custody, reads, (_, kept) => ({ cached: true, sql: kept ? keptSql() : plain(), params: { $taskId: taskId, $roots: options.roots === undefined ? null : JSON.stringify(options.roots), $cursorRoot: cursor?.root ?? 0, $cursorRank: cursor?.rank ?? 0, $cursorAt: cursor?.at ?? '', $oldest: options.order === 'oldest' ? 1 : 0, $limit: limit + 1, $completedSince: options.completedSince ?? null, $recent: new Date(now.getTime()-86_400_000).toISOString() } }));
   const selected = rows.filter(row => n(row, 'is_row') === 1).map(row => JSON.parse(String(row['row_json'])) as Row);
   const page = selected.slice(0, limit), last = page.at(-1);
-  const nextCursor = selected.length > limit && last !== undefined ? Buffer.from(JSON.stringify({ version: 2, scope,
+  const nextCursor = selected.length > limit && last !== undefined ? Buffer.from(JSON.stringify({ version: 3, scope,
     rank: n(last, 'list_order'), at: s(last, 'list_at'), root: n(last, 'root_ref') })).toString('base64url') : null;
   const projects = rows.filter(row => n(row, 'is_project') === 1).sort((a, b) => n(a, 'repo_rank') - n(b, 'repo_rank')).map(row => ({ repo: s(row, 'repo'),
     totals: counts(Object.fromEntries(TOTAL_NAMES.map(name => [name, row[`project_${name}`]]))), queued: n(row, 'project_queued'), doneRecently: n(row, 'project_done_recently') }));

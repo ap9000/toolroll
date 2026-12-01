@@ -77,3 +77,17 @@ test("the order a request asks for: the address, else the browser's cookie, else
   expect(workOrderOf(url("?order=oldest"), undefined)).toBe("oldest");
   expect(workOrderOf(url("?order=sideways"), "xso-needs-order=oldest")).toBe("newest");
 });
+
+test("a cursor from before the listed time (version 2, which paged by last change) is refused, and the list restarts whole", () => {
+  const fresh = workIndexPage(store, NOW, access, { view: "needs-you", limit: 40 }).nextCursor!;
+  const decoded = JSON.parse(Buffer.from(fresh, "base64url").toString()) as Record<string, unknown>;
+  expect(decoded["version"]).toBe(3);
+  // The same place, as a page opened before the deploy wrote it: its own version, its time a last change.
+  const old = Buffer.from(JSON.stringify({ ...decoded, version: 2, at: NOW.toISOString() })).toString("base64url");
+  expect(() => workIndexPage(store, NOW, access, { view: "needs-you", limit: 40, cursor: old })).toThrow(WorkIndexCursorError);
+  // From page 1 again: every decision once, the one edited after its ask included only once.
+  const restarted = pages("newest").flat();
+  expect(restarted.length).toBe(DECISIONS);
+  expect(new Set(restarted).size).toBe(DECISIONS);
+  expect(restarted.filter(id => id === "plan-99")).toEqual(["plan-99"]);
+});
