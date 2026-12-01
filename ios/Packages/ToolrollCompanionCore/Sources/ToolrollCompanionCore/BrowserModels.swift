@@ -154,10 +154,12 @@ public struct BrowserCloseResponse: Codable, Equatable, Sendable {
     public let closed: Bool
 }
 
+/// A person's input to a session they have taken over (the Mac refuses it otherwise with `takeover_required`).
 public enum BrowserInputCommand: Sendable {
     case tap(x: Double, y: Double)
     case scroll(x: Double, y: Double, deltaY: Double)
-    case text(String)
+    /// `secure`: typed in the secure field, so the Mac masks it in every later agent snapshot.
+    case text(String, secure: Bool = false)
     case key(String)
     case navigate(String)
     case back
@@ -198,6 +200,7 @@ public struct LiveBrowserSource: BrowserDataSource {
         let text: String?
         let key: String?
         let url: String?
+        var secure: Bool? = nil
     }
 
     public func profiles() async throws -> BrowserProfilesResponse {
@@ -221,8 +224,8 @@ public struct LiveBrowserSource: BrowserDataSource {
             params = InputParams(session: session, kind: "tap", x: x, y: y, deltaY: nil, text: nil, key: nil, url: nil)
         case .scroll(let x, let y, let deltaY):
             params = InputParams(session: session, kind: "scroll", x: x, y: y, deltaY: deltaY, text: nil, key: nil, url: nil)
-        case .text(let text):
-            params = InputParams(session: session, kind: "text", x: nil, y: nil, deltaY: nil, text: text, key: nil, url: nil)
+        case .text(let text, let secure):
+            params = InputParams(session: session, kind: "text", x: nil, y: nil, deltaY: nil, text: text, key: nil, url: nil, secure: secure ? true : nil)
         case .key(let key):
             params = InputParams(session: session, kind: "key", x: nil, y: nil, deltaY: nil, text: nil, key: key, url: nil)
         case .navigate(let url):

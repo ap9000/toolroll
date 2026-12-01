@@ -11,6 +11,7 @@
 import { execFile } from "node:child_process";
 import { statSync } from "node:fs";
 import { join } from "node:path";
+import { parse } from "tldts";
 
 export type CredentialField = "username" | "password" | "otp";
 
@@ -31,9 +32,6 @@ export interface CredentialBrokerDeps {
 const OP_TIMEOUT_MS = 15_000;
 const LIST_CACHE_TTL_MS = 15_000;
 const ITEM_ID = /^[A-Za-z0-9_-]{8,64}$/;
-
-/** Known multi-label public suffixes that must never match as a root domain. */
-const MULTI_LABEL_TLDS = new Set(["co.uk", "org.uk", "ac.uk", "com.au", "net.au", "co.jp", "co.nz", "com.br", "com.cn", "co.kr"]);
 
 export function findOpCli(): string | null {
   const dirs = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", ...(process.env["PATH"] ?? "").split(":")];
@@ -58,48 +56,37 @@ function normalizeDomain(raw: string): string | null {
   }
 }
 
-function isRegistrableDomain(host: string): boolean {
-  const parts = host.split(".");
-  if (parts.length < 2) return false;
-  if (parts.length === 2 && MULTI_LABEL_TLDS.has(host)) return false;
-  return true;
+/**
+ * A host's registrable domain under the full Public Suffix List, private suffixes included (github.io, vercel.app,
+ * s3.amazonaws.com, pages.dev…, so one customer's site never matches another's), or null when there is none or it's
+ * ambiguous: an IP, a bare public suffix, localhost, or a TLD the list doesn't know.
+ */
+function registrableDomain(host: string): string | null {
+  const parsed = parse(host, { allowPrivateDomains: true });
+  if (parsed.isIp !== false || !(parsed.isIcann || parsed.isPrivate) || parsed.hostname !== host) return null;
+  return parsed.domain;
 }
 
 /**
  * Strict domain check between a CDP-verified tab origin and a 1Password item's domains.
  * - Requires `https:` (or `http:` strictly on `localhost` / `127.0.0.1`).
- * - Matches exact hostname or subdomain of a registrable domain (e.g. `idmsa.apple.com` matches `apple.com`,
- *   or `developer.apple.com` matches `developer.apple.com`), never partial suffix (`badapple.com`).
+ * - Matches the exact hostname, or any host under the same registrable domain (eTLD+1 by the Public Suffix List) when
+ *   the item's domain has one: `idmsa.apple.com` matches `developer.apple.com`, never `badapple.com`, and
+ *   `a.github.io` never matches `b.github.io`. Anything ambiguous matches its exact host only.
  */
 export function domainMatchesOrigin(currentOrigin: string, itemDomains: readonly string[]): boolean {
   let url: URL;
   try { url = new URL(currentOrigin); } catch { return false; }
-  const host = url.hostname.toLowerCase().replace(/\.$/, "");
+  const host = url.hostname.replace(/\.$/, ""); // `apple.com.` is `apple.com`, as item domains are read
   const isLocal = host === "localhost" || host === "127.0.0.1";
   if (url.protocol !== "https:" && !(url.protocol === "http:" && isLocal)) return false;
-
-  for (const raw of itemDomains) {
+  const hostRoot = registrableDomain(host);
+  return itemDomains.some(raw => {
     const allowed = normalizeDomain(raw);
-    if (allowed === null) continue;
-    if (host === allowed) return true;
-    if (isRegistrableDomain(allowed) && host.endsWith(`.${allowed}`)) return true;
-    // Also allow sibling subdomains when the item stored a specific subdomain (e.g. login.example.com -> app.example.com)
-    // ONLY if both share a valid registrable eTLD+1 root (never for bare multi-label TLDs or localhost).
-    if (!isLocal) {
-      const aParts = allowed.split(".");
-      const hParts = host.split(".");
-      if (aParts.length >= 2 && hParts.length >= 2) {
-        const suffix2 = aParts.slice(-2).join(".");
-        const rootLen = MULTI_LABEL_TLDS.has(suffix2) ? 3 : 2;
-        if (aParts.length >= rootLen && hParts.length >= rootLen) {
-          const aRoot = aParts.slice(-rootLen).join(".");
-          const hRoot = hParts.slice(-rootLen).join(".");
-          if (aRoot === hRoot && isRegistrableDomain(aRoot)) return true;
-        }
-      }
-    }
-  }
-  return false;
+    if (allowed === null) return false;
+    const root = registrableDomain(allowed);
+    return host === allowed || (root !== null && root === hostRoot);
+  });
 }
 
 function defaultExecOp(opBin: string): (args: readonly string[], timeoutMs: number) => Promise<string> {

@@ -5,23 +5,26 @@
  * (`~/.local/share/toolroll/browser-profiles/<slug>/`) so your daily Chrome profile is never touched, cookies persist
  * cleanly across sessions, and zero RAM is consumed while idle.
  *
- * Drives Chrome over pure Node 22 WebSocket CDP (zero extra npm dependencies):
+ * Drives Chrome over its own CDP pipe (`--remote-debugging-pipe`: no debugging port for anything else to reach):
  * - Accessibility-tree snapshots (`Accessibility.getFullAXTree`) with compact interactive refs (`e1..e80`), stripping
  *   password field values so secrets never leak to agents.
  * - Batched multi-step actions (`click`, `type`, `press`, `scroll`, `navigate`, `wait`) with host-verified `{ url, origin, title }`.
  * - Live compressed JPEG frame streaming + direct human input (`tap`, `scroll`, `key`, `text`, `navigate`, `back`, `forward`, `reload`).
  * - Human Takeover lock: while taken over, agent mutations are refused (`takeover_active`) and human secure text goes
  *   straight to CDP `Input.insertText` without entering LLM transcripts.
- * - Host-side 1Password injection via `CredentialBroker` (domain-checked against CDP-verified origin).
+ * - Host-side 1Password injection via `CredentialBroker` (domain-checked against CDP-verified origin), only into the
+ *   focused field of that kind in the top frame; filled secrets and secure human text stay masked in later snapshots.
  */
 
-import { spawn, type ChildProcess } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import http from "node:http";
+import { spawn } from "node:child_process";
+import { createHmac, randomBytes } from "node:crypto";
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import type { Readable, Writable } from "node:stream";
 import { findHeadlessBrowser } from "./canvas-capture.js";
 import type { CredentialBroker, CredentialField } from "./credential-broker.js";
+import { withoutProtectedEnv } from "./protected-storage.js";
 
 export interface BrowserProfileInfo {
   id: string;
@@ -71,10 +74,13 @@ export type BrowserBatchAction =
   | { op: "scroll"; deltaY: number; x?: number; y?: number }
   | { op: "wait"; ms: number };
 
+/** Who acts: an agent is refused while a person has taken over; a person acts only while they have. */
+export type BrowserActor = "agent" | "human";
+
 export type BrowserHumanInput =
   | { kind: "tap"; x: number; y: number }
   | { kind: "scroll"; x: number; y: number; deltaY: number }
-  | { kind: "text"; text: string }
+  | { kind: "text"; text: string; secure?: boolean }
   | { kind: "key"; key: string }
   | { kind: "navigate"; url: string }
   | { kind: "back" }
@@ -102,6 +108,28 @@ const DEFAULT_HEIGHT = 820;
 const DEFAULT_IDLE_MS = 5 * 60_000;
 const CDP_CALL_TIMEOUT_MS = 20_000;
 const MAX_AX_NODES = 80;
+const MASK = "••••••";
+
+/**
+ * Runs in an isolated world of the CDP-verified top frame, so page script can't patch the DOM bindings it uses. Finds the
+ * focused element (through open shadow roots, never into a frame: a focused frame is its own <iframe> element) and
+ * accepts only an enabled <input> of the field's kind on the expected origin. Given a value it fills that same element
+ * in the same step, so no focus change or navigation can come between the check and the write.
+ */
+const FOCUSED_FIELD_FILL = `function (field, origin, value) {
+  let el = document.activeElement;
+  while (el && el.shadowRoot && el.shadowRoot.activeElement) el = el.shadowRoot.activeElement;
+  if (window !== window.top || location.origin !== origin || !el || el.tagName !== "INPUT" || el.disabled || el.readOnly) return false;
+  const type = el.type, auto = String(el.getAttribute("autocomplete") || "").toLowerCase().split(/\\s+/);
+  const pw = auto.includes("current-password") || auto.includes("new-password");
+  const ok = field === "password" ? type === "password" || (pw && type === "text")
+    : !pw && (field === "username" ? ["text", "email", "tel"] : ["text", "tel", "number", "password"]).includes(type);
+  if (!ok || value === null) return ok;
+  el.value = value;
+  el.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertReplacementText" }));
+  el.dispatchEvent(new Event("change", { bubbles: true }));
+  return true;
+}`;
 
 const DEFAULT_PROFILES: ReadonlyArray<{ id: string; label: string }> = [
   { id: "default", label: "Default" },
@@ -135,65 +163,63 @@ function normalizeNavUrl(raw: string): string {
   return u.href;
 }
 
-/** Pure Node 22 WebSocket client for Chrome DevTools Protocol (loopback only). */
-export class WebSocketCdpClient implements CdpTransport {
-  private ws: WebSocket;
+const coded = (code: string, message: string): Error => Object.assign(new Error(message), { code });
+
+/**
+ * Chrome DevTools Protocol over the browser's own pipe (`--remote-debugging-pipe`, fds 3 and 4): Chrome opens no
+ * debugging port, so nothing else on the Mac (another account, a web page, an agent's shell) can find or drive it.
+ * Messages are NUL-terminated JSON; page commands ride the attached target's flattened session.
+ */
+export class PipeCdpClient implements CdpTransport {
+  sessionId: string | null = null;
   private nextId = 1;
+  private partial = Buffer.alloc(0);
   private readonly pending = new Map<number, { resolve: (v: Record<string, unknown>) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> }>();
   private closed = false;
 
-  private constructor(ws: WebSocket) {
-    this.ws = ws;
-    ws.addEventListener("message", ev => {
-      try {
-        const text = typeof ev.data === "string" ? ev.data : Buffer.from(ev.data as ArrayBuffer).toString("utf8");
-        const msg = JSON.parse(text) as { id?: number; result?: Record<string, unknown>; error?: { message?: string } };
-        if (typeof msg.id !== "number") return;
-        const entry = this.pending.get(msg.id);
-        if (!entry) return;
-        this.pending.delete(msg.id);
-        clearTimeout(entry.timer);
-        if (msg.error) entry.reject(new Error(msg.error.message ?? "CDP error"));
-        else entry.resolve(msg.result ?? {});
-      } catch { /* ignore malformed frame */ }
+  constructor(private readonly toChrome: Writable, fromChrome: Readable) {
+    fromChrome.on("data", (chunk: Buffer) => {
+      let buf = Buffer.concat([this.partial, chunk]);
+      for (let end = buf.indexOf(0); end !== -1; end = buf.indexOf(0)) {
+        this.receive(buf.subarray(0, end).toString("utf8"));
+        buf = buf.subarray(end + 1);
+      }
+      this.partial = buf;
     });
-    ws.addEventListener("close", () => this.failAll("Browser connection closed."));
-    ws.addEventListener("error", () => this.failAll("Browser connection error."));
+    fromChrome.on("close", () => this.failAll("Browser connection closed."));
+    fromChrome.on("error", () => this.failAll("Browser connection error."));
+    toChrome.on("error", () => this.failAll("Browser connection error."));
   }
 
-  static connect(wsUrl: string, timeoutMs = 10_000): Promise<WebSocketCdpClient> {
-    return new Promise((resolveConn, rejectConn) => {
-      const ws = new WebSocket(wsUrl);
-      const timer = setTimeout(() => { try { ws.close(); } catch { /* ignore */ } rejectConn(new Error("Timed out connecting to Chrome DevTools.")); }, timeoutMs);
-      ws.addEventListener("open", () => {
-        clearTimeout(timer);
-        resolveConn(new WebSocketCdpClient(ws));
-      }, { once: true });
-      ws.addEventListener("error", () => {
-        clearTimeout(timer);
-        rejectConn(new Error("Couldn't connect to Chrome DevTools."));
-      }, { once: true });
-    });
+  private receive(text: string): void {
+    let msg: { id?: number; result?: Record<string, unknown>; error?: { message?: string } };
+    try { msg = JSON.parse(text) as typeof msg; } catch { return; }
+    const entry = typeof msg.id === "number" ? this.pending.get(msg.id) : undefined;
+    if (!entry) return;
+    this.pending.delete(msg.id!);
+    clearTimeout(entry.timer);
+    if (msg.error) entry.reject(new Error(msg.error.message ?? "CDP error"));
+    else entry.resolve(msg.result ?? {});
   }
 
   send(method: string, params: Record<string, unknown> = {}): Promise<Record<string, unknown>> {
     if (this.closed) return Promise.reject(new Error("Browser session is closed."));
     const id = this.nextId++;
+    const session = this.sessionId !== null && !method.startsWith("Target.") ? { sessionId: this.sessionId } : {};
     return new Promise((resolveCall, rejectCall) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         rejectCall(new Error(`Browser timed out on ${method}.`));
       }, CDP_CALL_TIMEOUT_MS);
       this.pending.set(id, { resolve: resolveCall, reject: rejectCall, timer });
-      this.ws.send(JSON.stringify({ id, method, params }));
+      this.toChrome.write(`${JSON.stringify({ id, method, params, ...session })}\0`);
     });
   }
 
   close(): void {
     if (this.closed) return;
-    this.closed = true;
-    try { this.ws.close(); } catch { /* ignore */ }
     this.failAll("Browser session closed.");
+    try { this.toChrome.end(); } catch { /* ignore */ }
   }
 
   private failAll(message: string): void {
@@ -206,27 +232,13 @@ export class WebSocketCdpClient implements CdpTransport {
   }
 }
 
-function httpGetJson(url: string, timeoutMs = 2_000): Promise<unknown> {
-  return new Promise((resolveJson, rejectJson) => {
-    const req = http.get(url, { timeout: timeoutMs }, res => {
-      let body = "";
-      res.setEncoding("utf8");
-      res.on("data", chunk => { body += chunk; });
-      res.on("end", () => {
-        try { resolveJson(JSON.parse(body)); } catch (err) { rejectJson(err); }
-      });
-    });
-    req.on("error", rejectJson);
-    req.on("timeout", () => { req.destroy(); rejectJson(new Error("CDP probe timed out")); });
-  });
-}
-
 async function launchChromeCdp(browserBin: string, profileDir: string, startUrl: string): Promise<{ transport: CdpTransport; closeProcess: () => void }> {
-  mkdirSync(profileDir, { recursive: true });
+  // The profile holds the session's cookies: this account's alone.
+  mkdirSync(profileDir, { recursive: true, mode: 0o700 });
+  chmodSync(profileDir, 0o700);
   const args = [
     "--headless=new",
-    "--remote-debugging-port=0",
-    "--remote-debugging-address=127.0.0.1",
+    "--remote-debugging-pipe",
     `--user-data-dir=${profileDir}`,
     "--no-first-run",
     "--no-default-browser-check",
@@ -234,60 +246,38 @@ async function launchChromeCdp(browserBin: string, profileDir: string, startUrl:
     `--window-size=${DEFAULT_WIDTH},${DEFAULT_HEIGHT}`,
     startUrl,
   ];
-  const child: ChildProcess = spawn(browserBin, args, {
-    stdio: ["ignore", "ignore", "pipe"],
-    env: { ...process.env, HOME: homedir() },
+  const child = spawn(browserBin, args, {
+    stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"],
+    env: { ...withoutProtectedEnv(process.env), HOME: homedir() }, // no 1Password session or chat token in the browser
   });
-
-  let debugPort: number | null = null;
-  const portReady = new Promise<number>((resolvePort, rejectPort) => {
-    const timer = setTimeout(() => rejectPort(new Error("Chrome didn't open its DevTools port in time.")), 15_000);
-    let stderrBuf = "";
-    child.stderr?.on("data", (chunk: Buffer) => {
-      stderrBuf += chunk.toString("utf8");
-      const m = /DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)\//.exec(stderrBuf);
-      if (m && debugPort === null) {
-        debugPort = Number(m[1]);
-        clearTimeout(timer);
-        resolvePort(debugPort);
-      }
-    });
-    child.on("error", err => { clearTimeout(timer); rejectPort(err); });
-    child.on("exit", code => {
-      if (debugPort === null) {
-        clearTimeout(timer);
-        rejectPort(new Error(`Chrome exited before starting (code ${code ?? "unknown"}).`));
-      }
-    });
-  });
-
+  const client = new PipeCdpClient(child.stdio[3] as Writable, child.stdio[4] as Readable);
+  child.on("error", () => client.close());
   const killChild = () => {
     try { child.kill("SIGTERM"); } catch { /* ignore */ }
   };
 
   try {
-    const port = await portReady;
-    let wsUrl: string | null = null;
-    for (let attempt = 0; attempt < 25 && wsUrl === null; attempt += 1) {
-      try {
-        const list = await httpGetJson(`http://127.0.0.1:${port}/json/list`);
-        if (Array.isArray(list)) {
-          const page = list.find(one => one && typeof one === "object" && (one as Record<string, unknown>)["type"] === "page" && typeof (one as Record<string, unknown>)["webSocketDebuggerUrl"] === "string") as Record<string, unknown> | undefined;
-          if (page) wsUrl = String(page["webSocketDebuggerUrl"]);
-        }
-      } catch { /* retry */ }
-      if (wsUrl === null) await new Promise(r => setTimeout(r, 150));
+    let targetId: string | null = null;
+    for (let attempt = 0; attempt < 25 && targetId === null; attempt += 1) {
+      const listed = await client.send("Target.getTargets");
+      const page = (Array.isArray(listed["targetInfos"]) ? listed["targetInfos"] as Array<Record<string, unknown>> : [])
+        .find(one => one["type"] === "page" && typeof one["targetId"] === "string");
+      if (page) targetId = String(page["targetId"]);
+      else await new Promise(r => setTimeout(r, 150));
     }
-    if (wsUrl === null) throw new Error("Couldn't find an active page target in Chrome.");
-    const transport = await WebSocketCdpClient.connect(wsUrl);
-    await transport.send("Page.enable");
-    await transport.send("DOM.enable");
-    await transport.send("Accessibility.enable");
-    await transport.send("Emulation.setDeviceMetricsOverride", {
+    if (targetId === null) throw new Error("Couldn't find an active page target in Chrome.");
+    const attached = await client.send("Target.attachToTarget", { targetId, flatten: true });
+    if (typeof attached["sessionId"] !== "string") throw new Error("Couldn't attach to the page in Chrome.");
+    client.sessionId = attached["sessionId"];
+    await client.send("Page.enable");
+    await client.send("DOM.enable");
+    await client.send("Accessibility.enable");
+    await client.send("Emulation.setDeviceMetricsOverride", {
       width: DEFAULT_WIDTH, height: DEFAULT_HEIGHT, deviceScaleFactor: 1, mobile: false,
     });
-    return { transport, closeProcess: killChild };
+    return { transport: client, closeProcess: killChild };
   } catch (err) {
+    client.close();
     killChild();
     throw err;
   }
@@ -306,6 +296,10 @@ interface ActiveSession {
   lastTitle: string;
   lastActivityMs: number;
   refToBackendNodeId: Map<string, number>;
+  /** Keyed digests of the secrets filled here and the text a person typed securely: snapshots mask any text holding
+   * one. The key is this session's own and only digests are kept, never the secret. */
+  secretKey: Buffer;
+  secrets: Map<number, Set<string>>;
 }
 
 interface StoredProfileConfig {
@@ -362,7 +356,7 @@ export class BrowserControlManager {
     const hit = list.find(one => one.id === profile);
     if (hit) hit.allowedOrigins = origins;
     else list.push({ id: profile, label: profile, allowedOrigins: origins });
-    mkdirSync(this.profilesRoot(), { recursive: true });
+    mkdirSync(this.profilesRoot(), { recursive: true, mode: 0o700 });
     writeFileSync(join(this.profilesRoot(), "profiles.json"), `${JSON.stringify({ profiles: list }, null, 2)}\n`, { mode: 0o600 });
   }
 
@@ -416,6 +410,62 @@ export class BrowserControlManager {
     return s;
   }
 
+  /** The takeover lock: an agent is refused while a person has the session, a person until they take it over. */
+  private requireActor(s: ActiveSession, actor: BrowserActor): void {
+    if (actor === "agent" && s.takeover) throw coded("takeover_active", "A person has taken over this browser session. Wait until they hand it back.");
+    if (actor === "human" && !s.takeover) throw coded("takeover_required", "Take over this browser session before controlling it.");
+  }
+
+  private mac(s: ActiveSession, text: string): string {
+    return createHmac("sha256", s.secretKey).update(text).digest("base64");
+  }
+
+  /** Kept for the session's life (never evicted), by length. */
+  private remember(s: ActiveSession, secret: string): void {
+    if (secret.length === 0) return;
+    const macs = s.secrets.get(secret.length) ?? new Set<string>();
+    s.secrets.set(secret.length, macs.add(this.mac(s, secret)));
+  }
+
+  /** `raw` cut to `limit`, or the mask when what is shown (or a secret running past the cut) holds a remembered secret. */
+  private redact(s: ActiveSession, raw: string, limit: number): string {
+    for (const [len, macs] of s.secrets) {
+      for (let i = 0; i < limit && i + len <= raw.length; i += 1) if (macs.has(this.mac(s, raw.slice(i, i + len)))) return MASK;
+    }
+    return raw.slice(0, limit);
+  }
+
+  /** What an agent gets back about the session: the page's own URL and title masked like any other text. */
+  private agentSummary(s: ActiveSession): BrowserSessionSummary {
+    return { ...this.summaryOf(s), url: this.redact(s, s.lastUrl, s.lastUrl.length), title: this.redact(s, s.lastTitle, s.lastTitle.length) };
+  }
+
+  /** One CDP input step, refused the moment the actor no longer holds the session (a takeover or hand-back that
+   * lands while an earlier step was awaited). */
+  private async input(s: ActiveSession, actor: BrowserActor, method: string, params: Record<string, unknown>): Promise<void> {
+    this.requireActor(s, actor);
+    await s.transport.send(method, params);
+  }
+
+  /** The top frame's id and origin as Chrome reports them now, never a URL a caller or the page claimed. */
+  private async verifiedTop(s: ActiveSession): Promise<{ frameId: string; origin: string }> {
+    const tree = await s.transport.send("Page.getFrameTree");
+    const frame = (tree["frameTree"] as Record<string, unknown> | undefined)?.["frame"] as Record<string, unknown> | undefined;
+    const frameId = typeof frame?.["id"] === "string" ? frame["id"] : "";
+    const origin = safeOriginOf(typeof frame?.["url"] === "string" ? frame["url"] : "");
+    const claimed = frame?.["securityOrigin"];
+    if (!frameId || !origin || (typeof claimed === "string" && claimed !== origin)) {
+      throw coded("invalid_params", "Open a website before filling a 1Password login.");
+    }
+    return { frameId, origin };
+  }
+
+  /** The tab's CDP-verified top-frame origin, or "" when no website is open. */
+  async verifiedOrigin(sessionId: string): Promise<string> {
+    const s = this.requireSession(sessionId);
+    return this.verifiedTop(s).then(top => top.origin, () => "");
+  }
+
   private checkOriginAllowed(profile: string, url: string): void {
     if (url === "about:blank") return;
     const cfg = this.loadProfileConfigs().find(p => p.id === profile);
@@ -438,7 +488,7 @@ export class BrowserControlManager {
     return { canGoBack: idx > 0, canGoForward: idx < entries.length - 1 };
   }
 
-  async openSession(opts: { profile?: string; url?: string } = {}): Promise<BrowserSessionSummary> {
+  async openSession(opts: { profile?: string; url?: string } = {}, actor: BrowserActor = "agent"): Promise<BrowserSessionSummary> {
     const profile = opts.profile?.trim().toLowerCase() || "default";
     if (!PROFILE_SLUG.test(profile)) throw Object.assign(new Error("Profile name must be lowercase letters, digits, or dashes."), { code: "invalid_params" });
     const startUrl = opts.url ? normalizeNavUrl(opts.url) : "about:blank";
@@ -448,6 +498,7 @@ export class BrowserControlManager {
     if (existing) {
       existing.lastActivityMs = this.nowMs();
       if (opts.url) {
+        this.requireActor(existing, actor);
         await existing.transport.send("Page.navigate", { url: startUrl });
         await this.refreshMeta(existing);
       }
@@ -477,6 +528,8 @@ export class BrowserControlManager {
       lastTitle: startUrl === "about:blank" ? "New Tab" : startUrl,
       lastActivityMs: this.nowMs(),
       refToBackendNodeId: new Map(),
+      secretKey: randomBytes(32),
+      secrets: new Map(),
     };
     this.sessions.set(id, session);
     this.ensureReaper();
@@ -485,11 +538,14 @@ export class BrowserControlManager {
     return this.summaryOf(session);
   }
 
-  /** Antigravity-style accessibility tree snapshot: compact interactive refs, password values stripped. */
-  async snapshot(sessionId: string): Promise<BrowserSnapshot> {
+  /** Antigravity-style accessibility tree snapshot: compact interactive refs, password values and remembered secrets
+   * masked. An agent reads none while a person has taken over. */
+  async snapshot(sessionId: string, actor: BrowserActor = "agent"): Promise<BrowserSnapshot> {
     const s = this.requireSession(sessionId);
+    this.requireActor(s, actor);
     await this.refreshMeta(s);
     const res = await s.transport.send("Accessibility.getFullAXTree");
+    this.requireActor(s, actor); // taken over while the tree was read: nothing goes back
     const rawNodes = Array.isArray(res["nodes"]) ? res["nodes"] as Array<Record<string, unknown>> : [];
     s.refToBackendNodeId.clear();
     const nodes: BrowserAxNode[] = [];
@@ -500,20 +556,20 @@ export class BrowserControlManager {
       const role = typeof roleObj?.["value"] === "string" ? roleObj["value"].toLowerCase() : "";
       if (!INTERACTIVE_ROLES.has(role)) continue;
       const nameObj = raw["name"] as Record<string, unknown> | undefined;
-      const name = typeof nameObj?.["value"] === "string" ? nameObj["value"].trim().slice(0, 140) : "";
+      const name = typeof nameObj?.["value"] === "string" ? this.redact(s, nameObj["value"].trim(), 140) : "";
       const backendId = typeof raw["backendDOMNodeId"] === "number" ? raw["backendDOMNodeId"] : null;
       const props = Array.isArray(raw["properties"]) ? raw["properties"] as Array<Record<string, unknown>> : [];
       const isPassword = props.some(p => p["name"] === "isPassword" && (p["value"] as Record<string, unknown> | undefined)?.["value"] === true)
         || /password|passcode|secret|otp|token/i.test(name);
       const focused = props.some(p => p["name"] === "focused" && (p["value"] as Record<string, unknown> | undefined)?.["value"] === true);
       const valObj = raw["value"] as Record<string, unknown> | undefined;
-      const rawVal = typeof valObj?.["value"] === "string" ? valObj["value"].slice(0, 120) : null;
+      const rawVal = typeof valObj?.["value"] === "string" ? this.redact(s, valObj["value"], 120) : null;
       const ref = `e${counter++}`;
       if (backendId !== null) s.refToBackendNodeId.set(ref, backendId);
-      nodes.push({ ref, role, name, value: isPassword ? (rawVal ? "••••••" : null) : rawVal, focused });
+      nodes.push({ ref, role, name, value: isPassword ? (rawVal ? MASK : null) : rawVal, focused });
       if (nodes.length >= MAX_AX_NODES) break;
     }
-    return { session: this.summaryOf(s), nodes };
+    return { session: this.agentSummary(s), nodes };
   }
 
   private async centerOfRef(s: ActiveSession, ref: string): Promise<{ x: number; y: number }> {
@@ -528,13 +584,13 @@ export class BrowserControlManager {
     return { x, y };
   }
 
-  private async clickPoint(s: ActiveSession, x: number, y: number): Promise<void> {
-    await s.transport.send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
-    await s.transport.send("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", clickCount: 1 });
-    await s.transport.send("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", clickCount: 1 });
+  private async clickPoint(s: ActiveSession, actor: BrowserActor, x: number, y: number): Promise<void> {
+    await this.input(s, actor, "Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
+    await this.input(s, actor, "Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", clickCount: 1 });
+    await s.transport.send("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", clickCount: 1 }); // never leave it pressed
   }
 
-  private async pressKey(s: ActiveSession, key: string): Promise<void> {
+  private async pressKey(s: ActiveSession, actor: BrowserActor, key: string): Promise<void> {
     const map: Record<string, { code: string; key: string; keyCode: number; text?: string }> = {
       Enter: { code: "Enter", key: "Enter", keyCode: 13, text: "\r" },
       Backspace: { code: "Backspace", key: "Backspace", keyCode: 8 },
@@ -544,7 +600,7 @@ export class BrowserControlManager {
       ArrowUp: { code: "ArrowUp", key: "ArrowUp", keyCode: 38 },
     };
     const spec = map[key] ?? { code: key, key, keyCode: 0 };
-    await s.transport.send("Input.dispatchKeyEvent", {
+    await this.input(s, actor, "Input.dispatchKeyEvent", {
       type: "keyDown", key: spec.key, code: spec.code, windowsVirtualKeyCode: spec.keyCode, nativeVirtualKeyCode: spec.keyCode,
       ...(spec.text ? { text: spec.text } : {}),
     });
@@ -554,53 +610,54 @@ export class BrowserControlManager {
   }
 
   /** Executes a batch of browser actions in one round-trip (Cua / Antigravity style). */
-  async actBatch(sessionId: string, actions: readonly BrowserBatchAction[], actor: "agent" | "human" = "agent"): Promise<{ session: BrowserSessionSummary; stepsRun: number }> {
+  async actBatch(sessionId: string, actions: readonly BrowserBatchAction[], actor: BrowserActor = "agent"): Promise<{ session: BrowserSessionSummary; stepsRun: number }> {
     const s = this.requireSession(sessionId);
-    if (actor === "agent" && s.takeover) {
-      throw Object.assign(new Error("A person has taken over this browser session. Wait until they hand it back."), { code: "takeover_active" });
-    }
+    this.requireActor(s, actor);
     if (actions.length > 20) throw Object.assign(new Error("At most 20 actions per batch."), { code: "invalid_params" });
     let stepsRun = 0;
     for (const act of actions) {
+      this.requireActor(s, actor); // a takeover mid-batch stops the rest
       switch (act.op) {
         case "navigate": {
           const url = normalizeNavUrl(act.url);
           this.checkOriginAllowed(s.profile, url);
-          await s.transport.send("Page.navigate", { url });
+          await this.input(s, actor, "Page.navigate", { url });
           break;
         }
         case "click": {
           const pt = act.ref ? await this.centerOfRef(s, act.ref)
             : (typeof act.x === "number" && typeof act.y === "number" ? { x: act.x, y: act.y } : null);
           if (!pt) throw Object.assign(new Error("click requires ref or (x, y)."), { code: "invalid_params" });
-          await this.clickPoint(s, pt.x, pt.y);
+          await this.clickPoint(s, actor, pt.x, pt.y);
           break;
         }
         case "type": {
           if (act.ref) {
             const pt = await this.centerOfRef(s, act.ref);
-            await this.clickPoint(s, pt.x, pt.y);
+            await this.clickPoint(s, actor, pt.x, pt.y);
           }
-          await s.transport.send("Input.insertText", { text: act.text });
+          await this.input(s, actor, "Input.insertText", { text: act.text });
           break;
         }
         case "press":
-          await this.pressKey(s, act.key);
+          await this.pressKey(s, actor, act.key);
           break;
         case "scroll":
-          await s.transport.send("Input.dispatchMouseEvent", {
+          await this.input(s, actor, "Input.dispatchMouseEvent", {
             type: "mouseWheel", x: act.x ?? s.width / 2, y: act.y ?? s.height / 2, deltaX: 0, deltaY: act.deltaY,
           });
           break;
         case "wait":
           await new Promise(r => setTimeout(r, Math.min(5_000, Math.max(0, act.ms))));
           break;
+        default:
+          throw coded("invalid_params", "Unknown browser action.");
       }
       stepsRun += 1;
     }
     await this.refreshMeta(s);
     this.onUpdated?.();
-    return { session: this.summaryOf(s), stepsRun };
+    return { session: this.agentSummary(s), stepsRun };
   }
 
   /** Captures a compressed JPEG frame of the live browser for Mac/Web/iPhone viewing. */
@@ -619,14 +676,16 @@ export class BrowserControlManager {
     };
   }
 
-  /** Direct human input (from Mac, Web, or remote iPhone): never logged to LLM transcripts. */
+  /** Direct human input (from Mac, Web, or remote iPhone) while taken over: never logged to LLM transcripts, and secure
+   * text stays masked in later agent snapshots. */
   async humanInput(sessionId: string, input: BrowserHumanInput): Promise<BrowserSessionSummary> {
     const s = this.requireSession(sessionId);
+    this.requireActor(s, "human");
     switch (input.kind) {
       case "tap": {
         const px = Math.round(Math.min(1, Math.max(0, input.x)) * s.width);
         const py = Math.round(Math.min(1, Math.max(0, input.y)) * s.height);
-        await this.clickPoint(s, px, py);
+        await this.clickPoint(s, "human", px, py);
         break;
       }
       case "scroll": {
@@ -638,10 +697,11 @@ export class BrowserControlManager {
         break;
       }
       case "text":
+        if (input.secure === true) this.remember(s, input.text);
         await s.transport.send("Input.insertText", { text: input.text });
         break;
       case "key":
-        await this.pressKey(s, input.key);
+        await this.pressKey(s, "human", input.key);
         break;
       case "navigate": {
         const url = normalizeNavUrl(input.url);
@@ -685,16 +745,36 @@ export class BrowserControlManager {
   }
 
   /**
-   * Injects a 1Password credential field straight into the focused browser field inside the trusted host process.
-   * Secret bytes NEVER leave the Mac or enter any LLM context.
+   * Fills a 1Password field inside the trusted host process: the secret goes from `op` straight into the focused field
+   * of that kind (a real password field for a password) in the CDP-verified top frame, whose origin the item must
+   * match. Never a text box, textarea, editable region, frame or another site. Secret bytes NEVER leave the Mac or
+   * enter any LLM context, and later snapshots mask them.
    */
-  async fillCredential(sessionId: string, itemId: string, field: CredentialField, broker: CredentialBroker): Promise<{ ok: true; filled: CredentialField; origin: string }> {
+  async fillCredential(
+    sessionId: string, itemId: string, field: CredentialField, broker: CredentialBroker, actor: BrowserActor = "agent",
+    /** The caller's own standing, proved again right before the secret is written (throws to refuse). */
+    stillAllowed: () => void = () => {},
+  ): Promise<{ ok: true; filled: CredentialField; origin: string }> {
     const s = this.requireSession(sessionId);
-    await this.refreshMeta(s);
-    const origin = safeOriginOf(s.lastUrl);
-    if (!origin) throw Object.assign(new Error("Open a website before filling a 1Password login."), { code: "invalid_params" });
+    this.requireActor(s, actor);
+    const { frameId, origin } = await this.verifiedTop(s);
+    const world = await s.transport.send("Page.createIsolatedWorld", { frameId, worldName: "toolroll-credential-fill" });
+    const executionContextId = world["executionContextId"];
+    if (typeof executionContextId !== "number") throw coded("unavailable", "Couldn't reach the page to fill the login.");
+    const inFocusedField = async (value: string | null): Promise<boolean> => {
+      const res = await s.transport.send("Runtime.callFunctionOn", {
+        functionDeclaration: FOCUSED_FIELD_FILL, executionContextId, returnByValue: true, silent: true,
+        arguments: [{ value: field }, { value: origin }, { value }],
+      });
+      return res["exceptionDetails"] === undefined && (res["result"] as Record<string, unknown> | undefined)?.["value"] === true;
+    };
+    const refused = () => coded("field_mismatch", `Refused: select the site's ${field === "otp" ? "one-time code" : field} field on ${origin} first (not a text box, a frame or another site).`);
+    if (!(await inFocusedField(null))) throw refused();
     const secret = await broker.fetchFieldForOrigin(itemId, origin, field);
-    await s.transport.send("Input.insertText", { text: secret });
+    this.requireActor(s, actor); // the lock or the caller's standing may have changed while 1Password answered
+    stillAllowed();
+    this.remember(s, secret);
+    if (!(await inFocusedField(secret))) throw refused();
     return { ok: true, filled: field, origin };
   }
 

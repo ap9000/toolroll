@@ -469,6 +469,12 @@ export function createMockCdp(initialUrl = "https://developer.apple.com/account"
           return {};
         case "Page.getNavigationHistory":
           return { currentIndex: 0, entries: [{ id: 1, url, title }] };
+        case "Page.getFrameTree":
+          return { frameTree: { frame: { id: "main", url, securityOrigin: new URL(url).origin } } };
+        case "Page.createIsolatedWorld":
+          return { executionContextId: 1 };
+        case "Runtime.callFunctionOn": // the focused field is a password field on the page's own origin
+          return { result: { value: true } };
         case "Page.captureScreenshot":
           return { data: Buffer.from("fake-jpeg").toString("base64") };
         case "Accessibility.getFullAXTree":

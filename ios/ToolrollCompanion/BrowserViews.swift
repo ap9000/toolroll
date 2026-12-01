@@ -275,7 +275,12 @@ struct BrowserHomeView: View {
         Task {
             defer { openingProfile = nil }
             do {
-                let session = try await appState.browserFetch { try await $0.open(profile: profileId, url: target?.isEmpty == true ? nil : target) }
+                let url = target?.isEmpty == true ? nil : target
+                // Sending a live session somewhere new is controlling it: take it over first, which pauses its agent.
+                if url != nil, let live = profiles.first(where: { $0.id == profileId })?.activeSession, !live.takeover {
+                    _ = try await appState.browserFetch { try await $0.setTakeover(session: live.id, active: true, reason: "Human takeover from \(CompanionDeviceName.current)") }
+                }
+                let session = try await appState.browserFetch { try await $0.open(profile: profileId, url: url) }
                 activeSession = session
             } catch {
                 self.error = loadFailureMessage(error)
@@ -470,7 +475,7 @@ struct BrowserSessionView: View {
                 .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(ToolrollTheme.border, lineWidth: 1))
 
                 if onePasswordAvailable {
-                    Button { showCredentials = true } label: {
+                    Button { Task { if await takeOverIfNeeded() { showCredentials = true } } } label: {
                         Image(systemName: "key.fill")
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(appearance.signalText)
@@ -519,13 +524,22 @@ struct BrowserSessionView: View {
         let value = inputText
         guard !value.isEmpty else { return }
         inputText = ""
-        send(.text(value))
+        send(.text(value, secure: secureInput))
+    }
+
+    /// The Mac takes a person's input only while they have taken the session over: the first touch takes it over
+    /// (pausing the agent), as the Take over button would.
+    private func takeOverIfNeeded() async -> Bool {
+        guard !session.takeover else { return true }
+        await toggleTakeover()
+        return session.takeover
     }
 
     private func send(_ command: BrowserInputCommand) {
         sending = true
         Task {
             defer { sending = false }
+            guard await takeOverIfNeeded() else { return }
             do {
                 session = try await appState.browserFetch { try await $0.input(session: session.id, command: command) }
                 if case .navigate = command { urlDraft = session.url }
