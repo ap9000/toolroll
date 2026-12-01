@@ -244,7 +244,7 @@ const SAMPLE_FOCUS: BrowserFocusTask = {
   assignment: null,
   assignmentSentence: null,
   resultHref: null,
-  status: { headline: "Ready", detail: [], tone: "attention", action: null, more: [] },
+  status: { token: "assignment-ready", label: "Ready", detail: "", tone: "attention", action: null },
   hideStatusAction: false,
   liveRunId: null,
   dispatch: null,
@@ -288,7 +288,7 @@ describe("M3 step-up & /control form regressions", () => {
           setup: {
             repo: "/repo/demo",
             repoName: "demo",
-            projects: [{ path: "/repo/demo", name: "demo" }],
+            projects: [{ repo: "/repo/demo", name: "demo" }],
             provider: "claude",
             providers: [["claude", "Claude"]],
             model: "",

@@ -15,9 +15,7 @@ import {
   type FlexibleAnswerPayload, type FlexibleRequestInput,
 } from "./answers.js";
 import { seedFlexibleTerms, tid, until } from "../../test/flexible-thread-world.js";
-// @ts-expect-error plain ESM script without declarations
 import { checkedEnv, ownRoot } from "../../scripts/e2e-kit.mjs";
-// @ts-expect-error plain ESM script without declarations
 import { isolatedEnvironment } from "../../scripts/isolated-env.mjs";
 import { admitBeginTurn, cleanTempDirs, insertFakeLaunch, mkTempDir } from "./_test-kit.js";
 

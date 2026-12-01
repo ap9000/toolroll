@@ -2,11 +2,12 @@
 // Nothing here resolves a real name, reads a real interface, or opens a connection off this machine.
 import { describe, expect, test } from 'vitest';
 import { createServer } from 'node:net';
+import type { NetworkInterfaceInfoIPv4 } from 'node:os';
 import { getVia, isTailnetName, ownTailnetAddresses, reachConsole } from '../scripts/console-probe.mjs';
 
 const URL_TS = 'https://console.example.ts.net/t/task';
 const OWN = '100.101.102.103';
-const iface = (address: string, extra: Record<string, unknown> = {}) => ({ address, family: 'IPv4', internal: false, netmask: '255.255.255.255', mac: '00:00:00:00:00:00', cidr: `${address}/32`, ...extra });
+const iface = (address: string, extra: Partial<NetworkInterfaceInfoIPv4> = {}): NetworkInterfaceInfoIPv4 => ({ address, family: 'IPv4', internal: false, netmask: '255.255.255.255', mac: '00:00:00:00:00:00', cidr: `${address}/32`, ...extra });
 const interfaces = () => ({ utun4: [iface(OWN)], en0: [iface('192.168.1.20')], lo0: [iface('127.0.0.1', { internal: true })] });
 const unresolved = async () => { throw Object.assign(new Error('getaddrinfo ENOTFOUND'), { code: 'ENOTFOUND' }); };
 const resolvedOk = async () => ({ address: OWN, family: 4 });
@@ -20,7 +21,7 @@ describe('which names and addresses count', () => {
     expect(isTailnetName('evil.ts.net.example.com')).toBe(false);
     expect(ownTailnetAddresses(interfaces())).toEqual([OWN]);
     // CGNAT is 100.64.0.0/10 only; internal and IPv6 addresses never count.
-    expect(ownTailnetAddresses({ a: [iface('100.63.0.1'), iface('100.128.0.1'), iface('100.64.0.1', { internal: true }), { ...iface('fd7a:115c:a1e0::1'), family: 'IPv6' }] })).toEqual([]);
+    expect(ownTailnetAddresses({ a: [iface('100.63.0.1'), iface('100.128.0.1'), iface('100.64.0.1', { internal: true }), { ...iface('fd7a:115c:a1e0::1'), family: 'IPv6', scopeid: 0 }] })).toEqual([]);
   });
 });
 

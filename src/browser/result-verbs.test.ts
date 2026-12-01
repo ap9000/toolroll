@@ -51,7 +51,7 @@ describe("each verb is today's post, relabelled", () => {
   });
 
   test("Retry: a failed build's Retry posts the same requeue with its note", () => {
-    render(base({ status: { label: "Failed", tone: "danger", token: "failed" },
+    render(base({ status: { label: "Failed", tone: "problem", token: "failed" },
       failure: { line: "The agent failed.", evidence: null, suggestion: "Say what to do differently this time.", link: null, retry: { action: "/t/t-1/requeue", note: "Say what to do differently this time." } },
       acts: { primary: "retry", secondary: null, line: null } }));
     const form = host.querySelector<HTMLFormElement>('[data-result-acts] form[action="/t/t-1/requeue"]');

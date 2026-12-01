@@ -23,13 +23,13 @@ class Events extends EventTarget {
 const NOW = Date.parse("2026-10-07T12:00:00.000Z");
 const ago = (seconds: number) => new Date(NOW - seconds * 1000).toISOString();
 const card: AssignmentCard = {
-  token: "assignment-working", tone: "info", label: "Building",
-  status: { headline: "Building", tone: "info", sentence: "Step 2 of 4: Add the guard", details: [], primaryAction: null, why: [] },
+  token: "assignment-working", tone: "live", label: "Building",
+  status: { headline: "Building", tone: "live", sentence: "Step 2 of 4: Add the guard", details: [], primaryAction: null, why: [] },
   action: null, reasons: [], diagnostics: [], notices: null, attempts: [], lead: null,
 };
 const taskView = (extra: Partial<BrowserTaskView> = {}): BrowserTaskView => ({
   kind: "task", id: "t-1", title: "Guard the payout path", project: null, scout: false, tabs: [], version: null,
-  status: card, statusHtml: "", approval: "", lead: [], questions: "", facts: [], sections: [], manage: [], cancel: null, thread: [], ...extra,
+  status: card, approval: null, lead: [], facts: [], sections: [], manage: [], cancel: null, thread: [], ...extra,
 });
 const workspace = (view: BrowserTaskView, refreshSeconds?: number): BrowserWorkspace => ({
   version: 1, path: "/t/t-1", title: "Task", user: "alex", csrf: "csrf", sensitive: false, refreshUrl: "/t/t-1", receipt: null,

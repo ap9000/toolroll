@@ -6,6 +6,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { BrowserResultPanel, BrowserTaskView } from "../browser-workspace.js";
+import type { RunEfficiency } from "../run-efficiency.js";
 import type { AssignmentCard } from "../assignment-presentation.js";
 import { TaskView } from "./views/task-view.js";
 import { SelectedResult } from "./views/result-view.js";
@@ -164,7 +165,7 @@ test("How it ran stays whenever it has a number or a reason: only a run that kep
   const none = { version: 1, time: { waitMs: null, agentMs: null }, turns: null,
     usage: { in: null, out: null, cacheRead: null, cacheWrite: null, cacheShare: null, provider: "claude", model: null },
     steps: { state: "absent" as const, reason: "No step records were kept for this run.", total: null, failed: null, unknownDuration: null, byKind: {}, longest: [], repeats: null, repeatsReason: null } };
-  const shown = (efficiency: typeof none | Omit<typeof none, "steps"> & { steps: Omit<typeof none["steps"], "state"> & { state: "truncated" | "expired" | "absent" } }) => {
+  const shown = (efficiency: RunEfficiency) => {
     act(() => root!.render(createElement(SelectedResult, { selected: selectedOf(7, { efficiency }), csrf: "c" })));
     return host.querySelector("#how-it-ran");
   };

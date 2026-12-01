@@ -8,11 +8,12 @@ const row = (label: string, detail: string): WorkIndexItem => ({
   versionCount: 1, earlierActiveCount: 0, familyProblem: null, liveRunId: null, unfinishedRunId: null,
   resultRunId: null, resultTaskId: null, resultOutcome: null, publicationUrl: null,
   status: { label, detail, token: 'assignment-queued', tone: 'neutral', action: null, views: ['all'], rank: 0 },
-  ask: null, chip: null, primaryAction: null, completion: null, evidence: 'recorded',
+  ask: null, askGroup: null, chip: null, primaryAction: null, completion: null, evidence: 'recorded',
 });
 const page = (items: WorkIndexItem[]): WorkIndexPage => ({
-  items, totals: { all: items.length, 'needs-you': 0, running: 0, completed: 0 },
+  items, totals: { all: items.length, 'needs-you': 0, ready: 0, running: 0, queued: 0, completed: 0, archived: 0 },
   groups: { decide: 0, review: 0, unblock: 0, building: 0, rest: items.length },
+  asks: { release: 0, approve: 0, answer: 0, wrong: 0, review: 0, other: 0 }, completedSince: 0, builderWaits: 0,
   projects: [], nextCursor: null, limit: 40, view: 'all',
 });
 const crew = (label: string, detail: string) => browserCrewFromIndex(page([row(label, detail)])).crew[0]!;

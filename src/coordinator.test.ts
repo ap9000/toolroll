@@ -189,7 +189,7 @@ describe("the coordinator quarantine", () => {
     // A concrete scope row to seal — the primitive tests drive
     // sealScopeApproval directly, the way claim.test's approveScopeFor does.
     store.saveScope({
-      taskId, goal: "the work", outOfScope: null, touches: [], acceptance: [],
+      taskId, goal: "the work", outOfScope: null, touches: [], budgetMicrousd: null, acceptance: [],
       proposedAt: T0.toISOString(), digest: `dg-${taskId}`,
       approvedAt: null, approvedBy: null, approvedDigest: null,
     });
@@ -214,7 +214,7 @@ describe("the coordinator quarantine", () => {
     const ordinary = store.createConsoleTask({ title: "ordinary", repo: REPO, filedVia: "console" }, T0);
     if (!ordinary.ok) throw new Error("filing failed");
     store.saveScope({
-      taskId: ordinary.id, goal: "ordinary work", outOfScope: null, touches: [], acceptance: [],
+      taskId: ordinary.id, goal: "ordinary work", outOfScope: null, touches: [], budgetMicrousd: null, acceptance: [],
       proposedAt: T0.toISOString(), digest: `dg-${ordinary.id}`,
       approvedAt: null, approvedBy: null, approvedDigest: null,
     });
@@ -467,7 +467,7 @@ describe("the outstanding caps and credential-scoped reads", () => {
     // A live SEAL stops counting: scope + password seal on ids[2] opens a slot.
     const sealed = ids[2] as string;
     store.saveScope({
-      taskId: sealed, goal: "sealed work", outOfScope: null, touches: [], acceptance: [],
+      taskId: sealed, goal: "sealed work", outOfScope: null, touches: [], budgetMicrousd: null, acceptance: [],
       proposedAt: T0.toISOString(), digest: `dg-${sealed}`,
       approvedAt: null, approvedBy: null, approvedDigest: null,
     });

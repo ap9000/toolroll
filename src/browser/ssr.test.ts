@@ -30,7 +30,7 @@ test("one viewer's page never reaches the next: the second render is exactly a f
   expect(second).not.toMatch(/alexsecret|csrf-alex/);
   expect(second).toBe((await fresh()).renderWorkspace(sam, env));
   // A password page too, after an ordinary one.
-  const locked = viewer("sam", "samsecret", { sensitive: true, projectStates: undefined });
+  const { projectStates: _states, ...locked } = viewer("sam", "samsecret", { sensitive: true });
   expect(shared.renderWorkspace(locked, env)).toBe((await fresh()).renderWorkspace(locked, env));
 });
 

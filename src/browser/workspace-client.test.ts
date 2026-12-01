@@ -37,7 +37,7 @@ const workspaceChanged = (at: string) => act(async () => Events.latest!.emit("ch
 test("Crew reasons disclose plain text separately from navigation, without repeating the lead", async () => {
   const workspace = fixture();
   const detail = 'Checks failed on payout rounding. Maya is on it. <script>not markup</script>';
-  const item = { id: 'payouts', title: 'Fix payout rounding', state: 'failed' as const, label: 'Failed', tone: 'problem' as const,
+  const item = { id: 'payouts', title: 'Fix payout rounding', state: 'working' as const, label: 'Failed', tone: 'problem' as const,
     updatedAt: '2026-10-05T10:00:00Z', project: '/projects/payments', href: '/chat?task=payouts',
     resultHref: '/chat?task=payouts&result=9', action: null, detail, lead: 'Maya is on it.' };
   const host = document.createElement('div'); document.body.append(host); root = createRoot(host);

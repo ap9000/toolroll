@@ -66,8 +66,8 @@ describe("the snapshot", () => {
     expect(() => JSON.parse(brief.slice(record))).not.toThrow();
   });
   test.each([
-    ["off", () => { seed(); store.handle.prepare("UPDATE project SET code_map = 0").run(); }, "map"],
-    ["none", () => undefined, "map"],
+    ["off", (): void => { seed(); store.handle.prepare("UPDATE project SET code_map = 0").run(); }, "map"],
+    ["none", (): void => undefined, "map"],
     ["remote-changed", () => { seed(); store.handle.prepare("UPDATE project SET remote_url = 'https://other.example/x.git'").run(); }, "map"],
     ["holdout", () => { seed(); }, "holdout"],
   ] as const)("the state %s gets no map, and the build goes on", (state, arrange, arm) => {

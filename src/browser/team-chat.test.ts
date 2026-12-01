@@ -44,7 +44,7 @@ test('author attribution, queued edit controls and revoked access stay explicit'
 });
 test('provider spend terms appear before enabling replies and Send stays disabled', async () => {
   const snapshot = fixture(); snapshot.chatAuthorization = { enabled: false, provider: 'openrouter-api', model: 'configured-model', dailyTurns: 20, weeklyCeilingUsd: 10, conversationCeilingUsd: 2, termsDigest: 'terms-v1' };
-  const fetcher = vi.fn(async () => json(snapshot)); vi.stubGlobal('fetch', fetcher);
+  const fetcher = vi.fn(async (_url: string, _init?: RequestInit) => json(snapshot)); vi.stubGlobal('fetch', fetcher);
   sessionStorage.setItem('standing-orders:team-draft:alex:room', JSON.stringify({ text: 'Plan the work', requestId: 'one', uncertain: false }));
   await mount(snapshot); expect(button('Send').disabled).toBe(true); expect(document.body.textContent).toContain('$10 per week and $2 for this conversation');
   await act(async () => button('Enable chat').click());

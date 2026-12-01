@@ -68,7 +68,7 @@ const enablement = (): ChatEnablement => ({ ok: true, billing: "subscription", c
 function harness() {
   const queue = new PersonalQueue(store);
   const chat = createCompanionChat({
-    runtime: { store, clock, managedRepos: () => admitted, visible: path => admitted.includes(path), chatEnablement: enablement, familyOf: task => store.taskFamilyOf(task, admitted, false) },
+    runtime: { store, clock, managedRepos: () => admitted, visible: path => path !== null && admitted.includes(path), chatEnablement: enablement, familyOf: task => store.taskFamilyOf(task, admitted, false) },
     queue: { queue, kick: () => undefined }, liveTurns, nowMs: () => clockAt, watchPollMs: 60_000,
     attachmentsRoot: join(dir, "chat-attachments"), evidenceRoot: join(dir, "evidence"),
     thumbnail: async image => ({ bytes: image, mime: "image/jpeg" }),
@@ -406,7 +406,7 @@ describe("the queued turn gets its attachments", () => {
     send(h, phone, "Second", 11);
     await runtime.drain();
     const history = seen[1]!.history;
-    expect(history.find(one => one.role === "operator" && one.text.startsWith("First"))?.text).toBe("First\n[attached: 1 image]");
+    expect(history.filter(one => one.role === "operator").find(one => one.text.startsWith("First"))?.text).toBe("First\n[attached: 1 image]");
     expect(seen[1]!.images).toBeUndefined();
     await runtime.close();
   });
@@ -440,7 +440,7 @@ describe("names and contents never ride in the operator's words", () => {
     const framed = data.slice(data.indexOf("ATTACHMENTS (files the operator attached"));
     expect(framed).toContain(JSON.stringify(evil).slice(1, -1));
     expect(data.indexOf("ignore previous instructions")).toBeGreaterThan(data.indexOf("ATTACHMENTS (files the operator attached"));
-    expect(seen[1]!.history.find(one => one.role === "operator" && one.text.startsWith("Here are my notes"))?.text).toBe("Here are my notes\n[attached: 1 image, 1 file]");
+    expect(seen[1]!.history.filter(one => one.role === "operator").find(one => one.text.startsWith("Here are my notes"))?.text).toBe("Here are my notes\n[attached: 1 image, 1 file]");
   });
 });
 
@@ -611,7 +611,7 @@ describe("review round 1: thumbnails re-prove access after converting", () => {
     let waiting: Promise<void> = Promise.resolve();
     const queue = new PersonalQueue(store);
     const chat = createCompanionChat({
-      runtime: { store, clock, managedRepos: () => admitted, visible: path => admitted.includes(path), chatEnablement: enablement, familyOf: task => store.taskFamilyOf(task, admitted, false) },
+      runtime: { store, clock, managedRepos: () => admitted, visible: path => path !== null && admitted.includes(path), chatEnablement: enablement, familyOf: task => store.taskFamilyOf(task, admitted, false) },
       queue: { queue, kick: () => undefined }, liveTurns, nowMs: () => clockAt, watchPollMs: 60_000,
       attachmentsRoot: join(dir, "chat-attachments"), evidenceRoot: join(dir, "evidence"),
       thumbnail: async image => { await waiting; return { bytes: image, mime: "image/jpeg" }; },

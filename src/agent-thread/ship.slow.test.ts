@@ -58,7 +58,7 @@ function github(head: string, d: { view?: () => void; merge?: () => void; mergeD
     if (line.startsWith("gh pr list")) return ok("[]"); if (line.startsWith("gh pr create")) return ok("https://github.com/alex/shop/pull/7\n");
     if (line.startsWith("gh pr merge")) { d.merge?.(); if (d.mergeDies === "before") { died = true; throw new Error("died"); } merged = true; mergedByCall = true; if (d.mergeDies === "after") { died = true; throw new Error("died"); } return ok(); }
     if (line.startsWith("gh pr view")) {
-      if (!merged && line.includes("statusCheckRollup")) { const h = d.view; d.view = undefined; h?.(); }
+      if (!merged && line.includes("statusCheckRollup")) { const h = d.view; delete d.view; h?.(); }
       const base = died && d.baseAfterDeath !== undefined ? d.baseAfterDeath : mergedByCall && d.baseOnMerge !== undefined ? d.baseOnMerge : d.base ?? "main";
       return ok(JSON.stringify({ state: merged ? "MERGED" : "OPEN", isDraft: false, headRefOid: d.alreadyMerged ? d.mergedHead ?? head : head, statusCheckRollup: rollup, mergeCommit: merged ? { oid: "c".repeat(40) } : null, baseRefName: base, url: "https://github.com/alex/shop/pull/7" }));
     }
@@ -247,10 +247,10 @@ describe("Ship (team & armed merge)", () => {
     await publishPass(store, { repo: world.project, exec: diesGh.exec, clock: () => NOW, evidenceRoot: root });
     expect(await pass(diesGh.exec)).toMatchObject({ ok: true, merged: 0 }); expect(shipState(one.ship)).toBe("merging");
     expect(await pass(diesGh.exec)).toMatchObject({ ok: true, reconciled: 0 });
-    const later = new Date(NOW.getTime() + 16 * 60_000), secondGh = dies === "before" && !opts.baseAfterDeath ? github(one.candidate) : diesGh;
+    const later = new Date(NOW.getTime() + 16 * 60_000), secondGh = dies === "before" && !("baseAfterDeath" in opts) ? github(one.candidate) : diesGh;
     expect(await pass(secondGh.exec, later)).toMatchObject({ ok: true, reconciled: expectedReconciled, merged: expectedMerged }); expect(shipState(one.ship)).toBe(finalState);
     if (detailText) expect(store.handle.prepare("SELECT detail FROM flexible_ship WHERE id = ?").get(one.ship)?.["detail"]).toEqual(expect.stringContaining(detailText));
-    if (opts.baseAfterDeath) expect(store.handle.prepare("SELECT COUNT(*) AS n FROM action_ledger WHERE action = 'flexible merge released'").get()!["n"]).toBe(0);
+    if ("baseAfterDeath" in opts) expect(store.handle.prepare("SELECT COUNT(*) AS n FROM action_ledger WHERE action = 'flexible merge released'").get()!["n"]).toBe(0);
   });
 
   test.each([
@@ -260,7 +260,7 @@ describe("Ship (team & armed merge)", () => {
     const one = await shipped(); built(one.taskId, one.candidate);
     const openGh = github(one.candidate, isDuringMerge ? opts : {}); expect(await step(one.taskId, openGh.exec)).toMatchObject({ ok: true, state: "completed" });
     await publishPass(store, { repo: world.project, exec: openGh.exec, clock: () => NOW, evidenceRoot: root });
-    if (!isDuringMerge && opts.alreadyMerged) store.handle.prepare("UPDATE pull_request_follow SET merge_commit = ? WHERE publication = ?").run("e".repeat(40), store.publicationForRun(store.runsFor(store.lookupRef(one.taskId)!.id).at(-1)!.id)!.id);
+    if (!isDuringMerge && "alreadyMerged" in opts) store.handle.prepare("UPDATE pull_request_follow SET merge_commit = ? WHERE publication = ?").run("e".repeat(40), store.publicationForRun(store.runsFor(store.lookupRef(one.taskId)!.id).at(-1)!.id)!.id);
     const gh = isDuringMerge ? openGh : github(one.candidate, opts);
     expect(await step(one.taskId, gh.exec)).toMatchObject({ ok: false, reason: "cancelled", message: expect.stringContaining(words) }); expect(shipState(one.ship)).toBe("cancelled");
     expect(store.handle.prepare("SELECT COUNT(*) AS n FROM action_ledger WHERE action IN ('pull request merged', 'flexible merged')").get()!["n"]).toBe(0);

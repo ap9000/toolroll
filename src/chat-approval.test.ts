@@ -13,7 +13,7 @@ import { openStore, type Store } from "./store.js";
 import { addApprover, propose } from "./scope.js";
 import { createDecisionServer } from "./serve.js";
 import { runOperate } from "./operate.js";
-import { ALL_PROJECTS, chatApprovalSettings, effectiveChatApproval, setChatApproval } from "./chat-approval.js";
+import { ALL_PROJECTS, chatApprovalSettings, effectiveChatApproval, setChatApproval, type ChatApprovalLimits } from "./chat-approval.js";
 import { chatApproveMode, planInChat } from "./chat-decide.js";
 import { register } from "./runner.js";
 
@@ -36,7 +36,7 @@ beforeEach(() => {
 afterEach(() => { store.close(); rmSync(root, { recursive: true, force: true }); });
 
 const ledger = () => store.handle.prepare("SELECT actor, repo, action, outcome, detail FROM action_ledger WHERE action = 'chat approval setting' ORDER BY id").all();
-const on = (scope: string, limits = { fullAccess: false, capMicrousd: 5_000_000 }) => setChatApproval(store, { approver: "owner", scope, enabled: true, limits, via: "test" }, NOW);
+const on = (scope: string, limits: ChatApprovalLimits = { fullAccess: false, capMicrousd: 5_000_000 }) => setChatApproval(store, { approver: "owner", scope, enabled: true, limits, via: "test" }, NOW);
 
 describe("the lasting setting", () => {
   test("is on with no limits until a person says otherwise (owner's decision); a project's own row outranks all projects; it still holds weeks later", () => {

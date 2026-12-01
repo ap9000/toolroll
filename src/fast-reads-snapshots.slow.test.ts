@@ -100,7 +100,7 @@ async function start(): Promise<void> {
   const { createDecisionServer } = await import("./serve.js");
   const refuse = async (): Promise<never> => { throw Error("these reads never call a model or the network"); };
   server = createDecisionServer({
-    store, evidenceRoot: world.evidenceRoot, repos: world.repos, clock: () => new Date(), connectionHome: root, toolHome: root, fenceAvailable: false, readWorkers: 1,
+    store, evidenceRoot: world.evidenceRoot, repos: world.repos, clock: () => new Date(), connectionHome: root, toolHome: root, fenceAvailable: () => false, readWorkers: 1,
     connectionProbe: async () => ({ code: 1, stdout: JSON.stringify({ loggedIn: false }), stderr: "", timedOut: false, notFound: false }),
     modelCatalogFetcher: refuse as typeof fetch, chatFetcher: refuse as typeof fetch, subscriptionChatRunner: refuse,
     modelRunner: async () => ({ code: 1, stdout: "", stderr: "" }),
@@ -210,7 +210,7 @@ test("after each write, every part of the next visit is as now or one revision a
       // A lagged snapshot serves its own parts (the sidebar, the counts, the lists) as they were one revision ago while
       // the rest of the page reads now: each part of every visit is the part as it is now or as it was before the write.
       for (const got of seen) {
-        if (staleParts(got, now, before.get(`${who} ${path}`)!).length > 0) for (const [side, text] of [["got", got], ["now", now], ["before", before.get(`${who} ${path}`)!]]) writeFileSync(join(process.env["FAST_READS_OUT"] ?? tmpdir(), `snapshots-${name.replace(/\W+/g, "-")}-${who}-${side}.txt`), text);
+        if (staleParts(got, now, before.get(`${who} ${path}`)!).length > 0) for (const [side, text] of [["got", got], ["now", now], ["before", before.get(`${who} ${path}`)!]] as const) writeFileSync(join(process.env["FAST_READS_OUT"] ?? tmpdir(), `snapshots-${name.replace(/\W+/g, "-")}-${who}-${side}.txt`), text);
         expect(staleParts(got, now, before.get(`${who} ${path}`)!), `${name}: ${who} ${path}`).toEqual([]);
       }
     }

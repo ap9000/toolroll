@@ -1,9 +1,7 @@
 import { afterEach, expect, test, vi } from "vitest";
 import * as fs from "node:fs";
 import { execFileSync } from "node:child_process";
-// @ts-expect-error plain ESM isolation kit
 import { isolatedEnvironment } from "../scripts/isolated-env.mjs";
-// @ts-expect-error plain ESM isolation kit
 import { checkedEnv, ownRoot } from "../scripts/e2e-kit.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,7 +11,7 @@ import { runOperate, EXIT } from "./operate.js";
 import { flexibleSignInBilling, signInForTurn, signInStandsAt, signInHoldsFor, signInForInteractiveStands, signInEpochOf } from "./agent-thread/sign-in.js";
 import { onRelayCancel } from "./agent-thread/guards.js";
 import * as storeModule from "./store.js";
-import { Store, openStore } from "./store.js";
+import { Store, openStore, type PublicationCapability } from "./store.js";
 import { addApprover } from "./scope.js";
 import { mintApiToken } from "./api-tokens.js";
 import { mintCoordinator, authenticateCoordinator } from "./coordinator.js";
@@ -180,7 +178,7 @@ test("regular source swapped to FIFO between lstat and open refuses synchronousl
 
 function publications(store: Store, now: Date) {
   const repo = root!;
-  const args = { repo, githubRepo: "synthetic/example", remote: "origin", headPrefix: "toolroll/", base: "main", capabilities: ["push-branch", "open-pr"], selector: "all" as const, draft: true, grantedBy: "synthetic" };
+  const args = { repo, githubRepo: "synthetic/example", remote: "origin", headPrefix: "toolroll/", base: "main", capabilities: ["push-branch", "open-pr"] satisfies PublicationCapability[], selector: "all" as const, draft: true, grantedBy: "synthetic" };
   store.savePublicationGrant(args, now); store.revokePublicationGrant(repo, "earlier", now);
   store.savePublicationGrant(args, now); // A historic revoked grant and the restored live grant both survive.
   for (const state of ["intended", "pushed"] as const) {

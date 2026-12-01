@@ -6,10 +6,10 @@ import type { BrowserTaskThreadItem, BrowserTaskView } from "../browser-workspac
 import { TaskView } from "./views/task-view.js";
 
 const reply = (key: string, title: string, text: string | null): BrowserTaskThreadItem =>
-  ({ key, at: "2026-10-02T10:00:00.000Z", kind: "reply", who: "person", author: "You", title, text, link: null, html: "", more: null });
+  ({ key, at: "2026-10-02T10:00:00.000Z", kind: "reply", who: "person", author: "You", title, text, link: null, more: null });
 const view = (thread: BrowserTaskThreadItem[]): BrowserTaskView => ({
   kind: "task", id: "t-1", title: "Guard the payout path", project: null, scout: false, tabs: [], version: null,
-  status: null, statusHtml: "", approval: "", lead: [], questions: "", facts: [], sections: [], manage: [], cancel: null, thread,
+  status: null, approval: null, lead: [], facts: [], sections: [], manage: [], cancel: null, thread,
 });
 
 describe("the task thread", () => {

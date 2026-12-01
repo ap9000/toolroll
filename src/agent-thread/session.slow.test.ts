@@ -46,7 +46,7 @@ describe("turned off while an agent runs", () => {
     const server: Server = createDecisionServer({ store: world.store, evidenceRoot: join(world.dir, "evidence"), repos: [world.project], clock: () => new Date() });
     try {
       expect(groupGone(child.pid!)).toBe(false); setFlexibleSetting(world.store, false, "alex", new Date());
-      await until(() => launchState(launch) === "exited", 20_000); await until(() => groupGone(child.pid!), 5_000);
+      await until(() => launchState(launch) === "exited", "the launch to exit"); await until(() => groupGone(child.pid!), "the process group to go");
       expect(flexibleTurn(world.store, turn)!.status).toBe("interrupted");
     } finally { await new Promise<void>(r => server.close(() => r())); }
   }, 60_000);
@@ -65,7 +65,7 @@ describe("turned off while an agent runs", () => {
       expect(groupGone(child.pid!)).toBe(false); expect(launchState(launch)).toBe("unresolved"); expect(sessions.threads.has(thread)).toBe(true);
       blocked = false;
       expect(await settleFlexibleStops(world.store, sessions)).toEqual({ ok: true, stopped: 1, pending: 0 });
-      await until(() => groupGone(child.pid!), 5_000);
+      await until(() => groupGone(child.pid!), "the process group to go");
       expect(launchState(launch)).toBe("exited"); expect(sessions.threads.has(thread)).toBe(false); expect(flexibleTurn(world.store, turn)!.status).toBe("interrupted");
     } finally { for (const o of sessions.threads.values()) await o.relay?.close(); sessions.catalog.close(); }
   }, 60_000);
@@ -74,7 +74,7 @@ describe("turned off while an agent runs", () => {
     const child = agent(), { turn, launch } = launched(child, `console:${fakePid(9)}:${"0".repeat(16)}`); const lines: string[] = [], words: string[] = [];
     expect(await runOperate("config", ["set", "flexible", "off", "--json", "--as", "alex", "--token", password], l => lines.push(l), { databaseFile: world.databaseFile })).toBe(EXIT.ok);
     expect(JSON.parse(lines.join("\n"))).toMatchObject({ ok: true, flexible: { on: false }, stopped: [{ thread, network: false }], survivors: [] });
-    expect(flexibleAvailable(world.store)).toBe(false); await until(() => groupGone(child.pid!), 5_000);
+    expect(flexibleAvailable(world.store)).toBe(false); await until(() => groupGone(child.pid!), "the process group to go");
     expect(launchState(launch)).toBe("exited"); expect(flexibleTurn(world.store, turn)!.status).toBe("interrupted");
     expect(await runOperate("config", ["set", "flexible", "off", "--as", "alex", "--token", password], l => words.push(l), { databaseFile: world.databaseFile })).toBe(EXIT.ok);
     expect(words.join("\n")).toContain("Interactive agent threads (beta) are off.");

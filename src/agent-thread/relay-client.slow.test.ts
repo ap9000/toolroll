@@ -8,7 +8,6 @@ import { dirname, join } from "node:path";
 import { listenLocal, mkTempDir } from "./_test-kit.js";
 import { signInRefusedWords } from "./sign-in.js";
 import { RELAY_CALL_ANSWERS } from "./relay.js";
-// @ts-expect-error plain ESM script without declarations
 import { assertIsolated, isolatedEnvironment } from "../../scripts/isolated-env.mjs";
 
 const CLAUDE = process.env["TOOLROLL_TEST_REAL_CLAUDE"], SANDBOX = "/usr/bin/sandbox-exec";
@@ -48,14 +47,14 @@ describe("the real Claude Code against the relay's answers", () => {
   test("every turn-ending refusal the relay sends is Toolroll's own 403", () => {
     for (const reason of ["unsettled", "check-failed", "no-sign-in", "sign-in-refused", "threads-off", "billing-mismatch"] as const) expect(RELAY_CALL_ANSWERS[reason], reason).toMatchObject({ status: 403, type: "permission_error" });
   });
-  test.for(TURN_ENDING)("%s: the relay's 403 is shown once, in Toolroll's words, with no retry and no /login", async ([, error], ctx) => {
+  test.for(TURN_ENDING)("%s: the relay's 403 is shown once, in Toolroll's words, with no retry and no /login", { timeout: 120_000 }, async ([, error], ctx) => {
     if (WHY_NOT !== null) { ctx.skip(WHY_NOT); return; }
     const seen = await run(403, { type: "error", error }, 90_000);
     expect(seen.stopped).toBe(false); expect(seen.calls).toBe(1); expect(seen.code).not.toBe(0); expect(seen.out).toContain(error.message); expect(seen.out).not.toMatch(/\/login/);
-  }, 120_000);
-  test.for([[401, "authentication_error"], [503, "api_error"]] as const)("why not answer %i: the real client retries it and shows nothing while it does", async ([status, type], ctx) => {
+  });
+  test.for([[401, "authentication_error"], [503, "api_error"]] as const)("why not answer %i: the real client retries it and shows nothing while it does", { timeout: 60_000 }, async ([status, type], ctx) => {
     if (WHY_NOT !== null) { ctx.skip(WHY_NOT); return; }
     const seen = await run(status, { type: "error", error: { type, message: "no" } }, 30_000);
     expect(seen.calls).toBeGreaterThan(1);
-  }, 60_000);
+  });
 });

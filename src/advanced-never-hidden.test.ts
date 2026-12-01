@@ -12,6 +12,7 @@ import { browserNavigationOf } from "./browser-workspace.js";
 import { FormToken } from "./browser/ui/index.js";
 import { SettingsHomeView } from "./browser/views/settings-home-view.js";
 import { ApprovalPageView, ModelsPageView, SettingsAreaPageView } from "./browser/views/settings-pages-view.js";
+import type { ProviderKeyRow } from "./browser/views/settings-types.js";
 import type { ApprovalRulesView, ModelsView, SettingsFacts } from "./settings-data.js";
 import { requestContext } from "./server/request-context.js";
 import { settingsRows, workToolRows } from "./server/screen.js";
@@ -105,7 +106,7 @@ describe("with Advanced off, never hidden", () => {
     expect(hub).toContain("The last backup failed");
   });
   test("ModelsPageView gates provider status by advancedOn", () => {
-    const providers = [{ provider: "claude", name: "Claude", statusWords: "Ready", statusTone: "ok" as const, detail: "Key saved" }];
+    const providers: ProviderKeyRow[] = [{ provider: "claude", name: "Claude", mode: "api-key", subscriptionCapable: true, statusWords: "Ready", statusTone: "ok", detail: "Key saved", keyStored: true, envName: "ANTHROPIC_API_KEY" }];
     const off = renderElement(createElement(ModelsPageView, {
       view: MODELS_VIEW, projects: [], repo: "/r", providerKeys: providers, openrouter: null, advancedOn: false, said: null, problem: null,
     }));

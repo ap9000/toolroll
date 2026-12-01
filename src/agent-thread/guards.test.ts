@@ -8,6 +8,7 @@ import { declareNewInstallSolo } from "../install-mode.js";
 import { OPEN_POLICY } from "../policy.js";
 import { addApprover, hashPassword } from "../scope.js";
 import { spendItems } from "../spend.js";
+import type { DatabaseSync } from "node:sqlite";
 import { openStore, type Store } from "../store.js";
 import { seedFlexibleTerms, tid } from "../../test/flexible-thread-world.js";
 import { fakePid } from "../../test/fake-pid.js";
@@ -162,7 +163,7 @@ describe("Flexible project terms, lapse, lowering, delegation, and unreadable ro
     expect(at("pat", lowered.digest, "full")).toMatchObject({ ok: false, reason: "above-max" });
     expect(g.lowerFlexible(store, { repo: REPO, by: "pat", max: "full", now: NOW })).toMatchObject({ ok: false, reason: "not-lower" });
     expect(g.lowerFlexible(store, { repo: REPO, by: "pat", max: "auto", now: NOW })).toMatchObject({ ok: true, changed: false, digest: lowered.digest });
-    let inside = false; const orig = store.handle.prepare.bind(store.handle), spy = vi.spyOn(store.handle, "prepare").mockImplementation(sql => { if (String(sql).includes("FROM flexible_terms")) inside = store.handle.isTransaction; return orig(sql); });
+    let inside = false; const orig = store.handle.prepare.bind(store.handle), spy = vi.spyOn(store.handle, "prepare").mockImplementation(sql => { if (String(sql).includes("FROM flexible_terms")) inside = (store.handle as DatabaseSync).isTransaction; return orig(sql); });
     at("pat", lowered.digest); spy.mockRestore(); expect(inside).toBe(true);
     expect(g.turnFlexibleOff(store, { repo: REPO, by: "vic", now: NOW })).toMatchObject({ ok: false, reason: "not-an-approver" });
     expect(g.turnFlexibleOff(store, { repo: REPO, by: "pat", now: NOW })).toEqual({ ok: true, changed: true });

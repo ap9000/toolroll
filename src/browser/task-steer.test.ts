@@ -11,14 +11,14 @@ import { TaskView } from "./views/task-view.js";
 import { saveDraft } from "./views/steer-composer.js";
 
 const card: AssignmentCard = {
-  token: "assignment-working", tone: "info", label: "Building",
-  status: { headline: "Building", tone: "info", sentence: "Step 2 of 4: Add the guard", details: [], primaryAction: null, why: [] },
+  token: "assignment-working", tone: "live", label: "Building",
+  status: { headline: "Building", tone: "live", sentence: "Step 2 of 4: Add the guard", details: [], primaryAction: null, why: [] },
   action: null, reasons: [], diagnostics: [], notices: null, attempts: [], lead: null,
 };
 const pauseOf = (run: number) => ({ action: "/t/t-1/pause", run, state: null, requests: [`web-a${run}`, `web-b${run}`, `web-c${run}`] as [string, string, string], until: null, limitMs: null });
 const taskView = (run: number, recent: number[] = []): BrowserTaskView => ({
   kind: "task", id: "t-1", title: "Guard the payout path", project: null, scout: false, tabs: [], version: null,
-  status: card, statusHtml: "", approval: "", lead: [], questions: "", facts: [], sections: [], manage: [], cancel: null, thread: [],
+  status: card, approval: null, lead: [], facts: [], sections: [], manage: [], cancel: null, thread: [],
   stop: { action: "/t/t-1/stop", run }, pause: pauseOf(run), ...(recent.length === 0 ? {} : { steerRecent: recent }),
 });
 

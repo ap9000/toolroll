@@ -65,9 +65,10 @@ describe("leadChatOf", () => {
         },
         state: "pending",
         outcome: null,
+        ceilingDigest: "c".repeat(64),
         createdAt: "2026-04-12T10:00:02.000Z",
-        decidedAt: null,
-        decidedBy: null,
+        resolvedAt: null,
+        resolvedBy: null,
       },
       {
         id: 12,
@@ -77,9 +78,10 @@ describe("leadChatOf", () => {
         payload: { title: "Add retry tests", goal: "Cover backoff behavior.", repoId: "shop", checks: "quick" },
         state: "pending",
         outcome: null,
+        ceilingDigest: "c".repeat(64),
         createdAt: "2026-04-12T10:00:02.000Z",
-        decidedAt: null,
-        decidedBy: null,
+        resolvedAt: null,
+        resolvedBy: null,
       },
     ];
 

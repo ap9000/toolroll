@@ -173,7 +173,7 @@ test("prepare/swap/recovery lifecycle, snapshot guards, competing writers, stuck
     const backupFile = join(d.stage, "orders.backup.db"); d.hooks.freeze = d.appearCatalog;
     d.hooks.facts = () => { d.log.push(`facts ${existsSync(backupFile) ? "after" : "before"}`); if (!existsSync(backupFile)) { const w = d.orders(); try { w.exec("INSERT OR REPLACE INTO watch_lease VALUES('worker','/repo','owner',1,'now','later','now')"); } finally { w.close(); } } };
     await d.phases.prepare({ packageSha256: "staged" });
-    expect(d.journals["admission-paused"].codingCatalogExpected).toBe(false); expect(d.journals.frozen.codingCatalogExpected).toBe(true);
+    expect(d.journals["admission-paused"]!.codingCatalogExpected).toBe(false); expect(d.journals.frozen!.codingCatalogExpected).toBe(true);
     expect(d.journal()).toMatchObject({ phase: "backup-verified", backupSha256: expect.stringMatching(/^[a-f0-9]{64}$/), codingBackupHash: expect.stringMatching(/^[a-f0-9]{64}$/) });
     expect(d.gateOwned()).toBe(true);
   } finally { d.close(); }

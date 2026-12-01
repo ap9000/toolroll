@@ -48,7 +48,7 @@ function agent(paths: FlexibleThreadPaths, script = "sleep 30") {
   const c = spawn("/bin/sh", ["-c", script], { cwd: paths.repo, detached: true, stdio: "ignore" }); children.push(c); spawnedHere.set(c.pid!, c);
   return { pid: c.pid!, start: startIdentityOf(c.pid!, io)!, closed: new Promise<void>(d => c.once("close", () => d())) };
 }
-function live(id: string, pid: number, start: string, over: { level?: string; state?: string; holder?: string; fence?: string; held?: boolean } = {}) {
+function live(id: string, pid: number, start: string, over: { level?: string; state?: string; holder?: string; fence?: string | undefined; held?: boolean } = {}) {
   const launch = `${pid.toString(16).padStart(8, "0")}${randomBytes(12).toString("hex")}`;
   world.store.handle.prepare(`INSERT INTO flexible_thread_launch (id, thread, provider, level, fence_digest, holder, host, marker, leader_pid, leader_start, state, started_at) VALUES (?, ?, 'claude', ?, ?, ?, 'here', ?, ?, ?, ?, ?)`).run(launch, id, over.level ?? "full", over.fence ?? "f".repeat(32), over.holder ?? "h1", "9".repeat(32), pid, start, over.state ?? "live", NOW.toISOString());
   world.store.handle.prepare("UPDATE flexible_thread SET live_pid = ?, live_since = ? WHERE id = ?").run(pid, NOW.toISOString(), id);

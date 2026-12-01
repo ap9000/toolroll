@@ -16,8 +16,8 @@ import { saveDraft } from "./views/steer-composer.js";
 const NOW = Date.parse("2026-11-10T12:00:00.000Z");
 const at = (seconds: number) => new Date(NOW + seconds * 1000).toISOString();
 const card: AssignmentCard = {
-  token: "assignment-working", tone: "info", label: "Building",
-  status: { headline: "Building", tone: "info", sentence: "Step 2 of 3: Add the test", details: [], primaryAction: null, why: [] },
+  token: "assignment-working", tone: "live", label: "Building",
+  status: { headline: "Building", tone: "live", sentence: "Step 2 of 3: Add the test", details: [], primaryAction: null, why: [] },
   action: null, reasons: [], diagnostics: [], notices: null, attempts: [], lead: null,
 };
 const RECORDS = "/r/5?fragment=transcript&shape=records";
@@ -37,6 +37,8 @@ const liveView = (over: Partial<BrowserTaskView> = {}): BrowserTaskView => ({
 const ended = (over: Partial<BrowserTaskView> = {}): BrowserTaskView => liveView({
   work: { run: 5, live: false, agent: "Claude Sonnet", transcript: RECORDS }, stop: null, steering: null, steerRecent: [5], activity: null, ...over,
 });
+/** The view with no panel asked for by the address. */
+const untabbed = ({ tab: _tab, ...view }: BrowserTaskView): BrowserTaskView => view;
 const leadChat: ThreadChat = { entries: [], footer: createElement("form", { "data-lead-box": "", action: "/chat" },
   createElement("label", { htmlFor: "lead" }, "Message the lead"), createElement("textarea", { id: "lead", name: "message" })) };
 
@@ -176,7 +178,7 @@ describe("the work panel's states", () => {
   });
 
   test("open or closed is this viewer's, kept when it can be, and the page works when storage refuses", async () => {
-    await show(liveView({ tab: undefined }));
+    await show(untabbed(liveView()));
     expect(panel().hidden).toBe(true);
     // A closed panel reads nothing.
     expect(fetched).toEqual([]);
@@ -195,12 +197,12 @@ describe("the work panel's states", () => {
       onchange: null, addListener: () => {}, removeListener: () => {}, addEventListener: () => {}, removeEventListener: () => {}, dispatchEvent: () => false }) as MediaQueryList);
     wide(true);
     root = createRoot(host);
-    await show(liveView({ tab: undefined }));
+    await show(untabbed(liveView()));
     expect(panel().hidden).toBe(false);
     await act(async () => root!.unmount());
     wide(false);
     root = createRoot(host);
-    await show(liveView({ tab: undefined }));
+    await show(untabbed(liveView()));
     expect(panel().hidden).toBe(true);
     await act(async () => root!.unmount());
     vi.restoreAllMocks();
@@ -208,7 +210,7 @@ describe("the work panel's states", () => {
     vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => { throw new Error("blocked"); });
     vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("blocked"); });
     root = createRoot(host);
-    await show(liveView({ tab: undefined }));
+    await show(untabbed(liveView()));
     expect(panel().hidden).toBe(true);
     await act(async () => host.querySelector<HTMLButtonElement>("[data-open-activity]")!.click());
     expect(panel().hidden).toBe(false);
@@ -256,7 +258,7 @@ describe("below 1100px the panel lies over the page", () => {
     screen(true);
     // happy-dom lays nothing out; the kit asks for an element's boxes to know it can take the focus back.
     vi.spyOn(HTMLElement.prototype, "getClientRects").mockReturnValue([{}] as unknown as DOMRectList);
-    await show(liveView({ tab: undefined }));
+    await show(untabbed(liveView()));
     const open = host.querySelector<HTMLButtonElement>("[data-open-activity]")!;
     const doc = host.querySelector<HTMLElement>(".k-doc")!;
     expect(closedState(doc)).toEqual({ hidden: true, scrim: false, inert: false, modal: false });
@@ -440,7 +442,7 @@ test("a draft outlives its attempt: never sent to the lead, kept as that attempt
 
 test("a note saved for an earlier attempt shows in the status box while the panel is closed", async () => {
   saveDraft(4, { text: "use the read replica", key: "k-unsent-0004", submitted: true });
-  await show(ended({ tab: undefined, steerRecent: [5, 4] }));
+  await show(untabbed(ended({ steerRecent: [5, 4] })));
   expect(panel().hidden).toBe(true);
   expect(host.querySelectorAll('[data-steer-unsent="4"]')).toHaveLength(1);
   expect(panel().querySelector("[data-steer-unsent]")).toBeNull();
