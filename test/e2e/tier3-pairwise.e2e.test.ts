@@ -247,7 +247,7 @@ describe("Tier 3 — Cross-Feature Pairwise Combinations (P1–P20)", () => {
     const s = await mgr.openSession({ profile: "work", url: "https://idmsa.apple.com" });
     mgr.setTakeover(s.id, true);
     await expect(mgr.actBatch(s.id, [{ op: "click", ref: "e3" }], "agent")).rejects.toMatchObject({ code: "takeover_active" });
-    const res = await mgr.fillCredential(s.id, "itemapple12345", "password", broker);
+    const res = await mgr.fillCredential(s.id, "itemapple12345", "password", broker, "human");
     expect(res).toEqual({ ok: true, filled: "password", origin: "https://idmsa.apple.com" });
     expect(withoutProtectedEnv({ OP_SESSION_1: "secret", KEEP: "ok" })).toEqual({ KEEP: "ok" });
     mgr.closeAll();

@@ -1,11 +1,12 @@
 /**
  * Companion RPC handlers for the Shared Human + Agent Browser (`browser.v1`, ADR 0007).
  *
- * Approver-only, Noise E2EE over the companion daemon:
+ * Approver-only (Gate 1 before and after every call), Noise E2EE over the companion daemon. Every act here is a
+ * person's: input, navigation and fills need the session taken over (`takeover_required`), which pauses agents.
  *  - browser.profiles {}                              isolated profiles, active sessions, 1Password availability
  *  - browser.open {profile?, url?}                    open or focus a profile session
  *  - browser.frame {session, quality?}                latest compressed JPEG frame + host-verified URL/origin/takeover
- *  - browser.input {session, kind, ...}               human tap / scroll / text / key / navigate / back / forward / reload
+ *  - browser.input {session, kind, ...}               human tap / scroll / text (secure?) / key / navigate / back / forward / reload
  *  - browser.takeover {session, active?, close?}      take over from agent, hand back, or close session
  *  - browser.credentials {session}                    1Password logins matching the tab's CDP-verified origin (metadata only)
  *  - browser.credential.fill {session, itemId, field} host-side 1Password injection via CDP (zero secret bytes over wire)
@@ -76,7 +77,7 @@ export function createCompanionBrowser(deps: CompanionBrowserDeps): CompanionBro
         if (typeof text !== "string" || text.length === 0 || text.length > 4_000) {
           throw err("invalid_params", "text must be 1..4000 characters");
         }
-        return { kind: "text", text };
+        return { kind: "text", text, secure: params["secure"] === true };
       }
       case "key": {
         const key = params["key"];
@@ -109,7 +110,7 @@ export function createCompanionBrowser(deps: CompanionBrowserDeps): CompanionBro
       case "browser.open": {
         const profile = typeof params["profile"] === "string" ? params["profile"] : undefined;
         const url = typeof params["url"] === "string" && params["url"].trim() !== "" ? params["url"] : undefined;
-        const session = await manager.openSession({ ...(profile ? { profile } : {}), ...(url ? { url } : {}) });
+        const session = await manager.openSession({ ...(profile ? { profile } : {}), ...(url ? { url } : {}) }, "human");
         return { session };
       }
       case "browser.frame": {
@@ -140,9 +141,9 @@ export function createCompanionBrowser(deps: CompanionBrowserDeps): CompanionBro
       case "browser.credentials": {
         const sessionId = typeof params["session"] === "string" ? params["session"] : "";
         if (!sessionId) throw err("invalid_params", "session is required");
-        const frame = await manager.frame(sessionId, 30);
-        const items = frame.origin ? await broker.listMatching(frame.origin) : [];
-        return { origin: frame.origin, available: broker.isAvailable(), items };
+        const origin = await manager.verifiedOrigin(sessionId);
+        const items = origin ? await broker.listMatching(origin) : [];
+        return { origin, available: broker.isAvailable(), items };
       }
       case "browser.credential.fill": {
         const sessionId = typeof params["session"] === "string" ? params["session"] : "";
@@ -150,7 +151,7 @@ export function createCompanionBrowser(deps: CompanionBrowserDeps): CompanionBro
         const fieldRaw = params["field"];
         const field: CredentialField | null = fieldRaw === "username" || fieldRaw === "password" || fieldRaw === "otp" ? fieldRaw : null;
         if (!sessionId || !itemId || field === null) throw err("invalid_params", "session, itemId, and field (username|password|otp) are required");
-        const res = await manager.fillCredential(sessionId, itemId, field, broker);
+        const res = await manager.fillCredential(sessionId, itemId, field, broker, "human", () => requireApprover(principal));
         store.recordAction({
           at: runtime.clock().toISOString(), actor: principal.accountName, repo: null, taskId: null, runId: null,
           action: "1Password credential filled in remote browser", outcome: "filled", source: "work",

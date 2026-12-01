@@ -68,6 +68,8 @@ export const PROTECTED_STORAGE: readonly ProtectedApp[] = [
   { app: "Zen", darwin: [`${AS}/zen`], linux: [".zen", ".var/app/app.zen_browser.zen"] },
   { app: "Vivaldi", darwin: [`${AS}/Vivaldi`, `${AS}/Vivaldi Snapshot`], linux: [".config/vivaldi", ".config/vivaldi-snapshot"] },
   { app: "Opera", darwin: [`${AS}/com.operasoftware.Opera`], linux: [".config/opera"] },
+  // Toolroll's own shared browser (ADR 0007): its profiles hold the sessions a person signed in to.
+  { app: "Toolroll shared browser", darwin: [".local/share/toolroll/browser-profiles"], linux: [".local/share/toolroll/browser-profiles"] },
   { app: "Orion", darwin: [`${AS}/Orion`], linux: [] },
   { app: "Safari", darwin: ["Library/Safari", `${CONTAINERS}/com.apple.Safari`, `${CONTAINERS}/com.apple.Safari.WebApp`, "Library/Cookies", "Library/HTTPStorages", "Library/WebKit"], linux: [] },
 ];

@@ -198,10 +198,10 @@ describe("F8, F9 & F10 — Companion E2EE (Noise + Relay), Gate 1/2 Passkeys, Ca
         expect(JSON.stringify(creds)).not.toContain("s3cr3t-p@ss-never-leaves");
       });
 
-      test("Tier 1 #6: fillCredential injects password via CDP Input.insertText and clearing takeover resumes agent", async () => {
-        const filled = await manager.fillCredential(sessionId, "itemapple12345", "password", broker);
+      test("Tier 1 #6: fillCredential injects password into the focused field via CDP and clearing takeover resumes agent", async () => {
+        const filled = await manager.fillCredential(sessionId, "itemapple12345", "password", broker, "human");
         expect(filled).toEqual({ ok: true, filled: "password", origin: "https://developer.apple.com" });
-        expect(cdp.calls.some(c => c.method === "Input.insertText" && c.params["text"] === "s3cr3t-p@ss-never-leaves")).toBe(true);
+        expect(cdp.calls.some(c => c.method === "Runtime.callFunctionOn" && JSON.stringify(c.params["arguments"]).includes("s3cr3t-p@ss-never-leaves"))).toBe(true);
         manager.setTakeover(sessionId, false);
         expect((await manager.actBatch(sessionId, [{ op: "click", ref: "e3" }], "agent")).stepsRun).toBe(1);
       });

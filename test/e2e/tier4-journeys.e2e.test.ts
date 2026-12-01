@@ -180,11 +180,11 @@ describe("Tier 4 — Real-World Multi-Step Application Journeys (1–6)", () => 
     await expect(mgr.actBatch(br.id, [{ op: "click", ref: "e3" }], "agent")).rejects.toMatchObject({ code: "takeover_active" });
     const list = await broker.listMatching("https://idmsa.apple.com");
     expect(JSON.stringify(list)).not.toContain("j4-secret-never-serialized");
-    expect(await mgr.fillCredential(br.id, "itemapple12345", "password", broker)).toEqual({ ok: true, filled: "password", origin: "https://idmsa.apple.com" });
+    expect(await mgr.fillCredential(br.id, "itemapple12345", "password", broker, "human")).toEqual({ ok: true, filled: "password", origin: "https://idmsa.apple.com" });
 
     // Phishing navigation -> origin_mismatch
     await mgr.humanInput(br.id, { kind: "navigate", url: "https://badapple.com" });
-    await expect(mgr.fillCredential(br.id, "itemapple12345", "password", broker)).rejects.toMatchObject({ code: "origin_mismatch" });
+    await expect(mgr.fillCredential(br.id, "itemapple12345", "password", broker, "human")).rejects.toMatchObject({ code: "origin_mismatch" });
     mgr.setTakeover(br.id, false);
     expect((await mgr.actBatch(br.id, [{ op: "click", ref: "e3" }], "agent")).stepsRun).toBe(1);
     mgr.closeAll();
