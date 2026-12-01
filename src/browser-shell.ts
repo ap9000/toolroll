@@ -342,7 +342,10 @@ export function browserWorkspaceDocument(document: Html, workspace: BrowserWorks
   drawn: { markup: Html; env: { now: number; zone: string; locale: string; width: number } } | null = null): Html {
   // The kit's script runs here (html.k-js, kit.css): said before the first paint, so a page the server drew is laid out
   // as the app will keep it (a gated form's idle save bar hidden), never re-laid out once the bundle arrives.
-  const scripted = drawn === null ? "" : "document.documentElement.classList.add('k-js');";
+  // And the browser's date formatting (ICU, some 30 ms on a phone the first time anything formats a date or reads the time
+  // zone) is warmed right after the first paint, while the scripts are still on the way, rather than inside the app's
+  // own start, where it would hold up the hydration.
+  const scripted = drawn === null ? "" : `document.documentElement.classList.add('k-js');${WARM_DATES}`;
   const initialize = `${scripted}window.addEventListener('standing-orders:workspace-rendered',function initializeWorkspace(){window.removeEventListener('standing-orders:workspace-rendered',initializeWorkspace);${functionalScript}});`;
   // A cross-page fade the browser gives up on rejects its promises; settle them from the head, before the
   // first frame (the app's own listener arrives too late when a page is revealed before the bundle runs).
@@ -350,18 +353,26 @@ export function browserWorkspaceDocument(document: Html, workspace: BrowserWorks
   // Each insertion is markup built here; the page's own markup (and its data) is never re-read as a pattern.
   // A page showing a password keeps to its one script (the sensitivity contract), so it goes without. Ahead of the
   // stylesheets: an inline script after one waits for it, and the document's parsing with it.
-  const head = workspace.sensitive ? null : scriptElement(scripted + settleFades, { nonce });
+  // The chunks the bundle imports, and those of a split view this page shows, fetched beside it rather than after it. A
+  // password page too: its Settings view is a chunk the bundle would import the moment it ran, a round trip later; the
+  // asking rides in its one script, so it gains no script of its own.
+  const preloads = browserPreloadPaths(lazyPartsOf(workspace));
+  const entry = browserAssetPath('workspace.js');
+  // A page the server drew paints from its markup and stylesheets alone, so its scripts never share the line with what
+  // the first paint waits on, over HTTP/1.1 or HTTP/2 (where a front interleaves every stream alike). They are asked for
+  // (modulepreload: fetched, not run) as soon as the first stylesheet has arrived: a request takes a round trip to
+  // answer, by which time the last stylesheet has arrived too, so the line never stands idle between them. An inline
+  // script right after the stylesheets asks too, should no stylesheet say it loaded (it waits for them all). The body's
+  // own script runs the bundle, so a cached bundle never runs ahead of the first paint. A password page keeps to its one
+  // script: its asking rides in that script, at the body's end.
+  const ahead = drawn !== null && !workspace.sensitive;
+  const head = workspace.sensitive ? null : scriptElement(scripted + settleFades + (ahead ? scriptFetcher([entry, ...preloads]) : ''), { nonce });
+  const fetchAhead = ahead ? scriptElement(FETCH_NOW, { nonce }) : null;
   let early = false;
   let out = head === null ? document : replaceMarkup(document, /<meta charset="utf-8">/, () => { early = true; return html`<meta charset="utf-8">${head}`; });
-  out = replaceMarkup(out, /<\/head>/, () => html`<link rel="stylesheet" href="${browserAssetPath('workspace.css')}">${head === null || early ? "" : head}</head>`);
-  // The chunks the bundle imports, and those of a split view this page shows, fetched beside it rather than after it (a
-  // password page takes only what its bundle imports at once, as it would anyway).
-  const preloads = browserPreloadPaths(workspace.sensitive ? [] : lazyPartsOf(workspace));
-  // A page the server drew paints from its markup and stylesheets alone, so its scripts are asked for only once the
-  // stylesheets have arrived (an inline script waits for them): they never share the line with what the first paint
-  // waits on, over HTTP/1.1 or HTTP/2 (where a front interleaves every stream alike). The asking rides in the page's
-  // one inline script (a password page keeps to one). Any other page fetches them at once, beside the bundle.
-  const own = drawn === null ? initialize : initialize + scriptLoader(browserAssetPath('workspace.js'), preloads);
+  out = replaceMarkup(out, /<\/head>/, () => html`<link rel="stylesheet" href="${browserAssetPath('workspace.css')}">${head === null || early ? "" : head}${fetchAhead ?? ""}</head>`);
+  // Any other page fetches them at once, beside the bundle.
+  const own = drawn === null ? initialize : initialize + scriptLoader(entry, fetchAhead === null ? preloads : []);
   const data = html`${beside}${jsonScript(workspace, { id: "standing-orders-workspace-data", nonce })}${scriptElement(own, { nonce })}`;
   const scripts = drawn !== null ? data : html`${data}<script type="module" src="${browserAssetPath('workspace.js')}" nonce="${nonce}"></script>`;
   if (drawn === null) out = replaceMarkup(out, /<\/head>/, () => html`${preloads.map(path => html`<link rel="modulepreload" href="${path}" nonce="${nonce}">`)}</head>`);
@@ -382,11 +393,27 @@ export function browserWorkspaceDocument(document: Html, workspace: BrowserWorks
   return replaceMarkup(out, /<\/body>/, () => html`</div>${scripts}</body>`);
 }
 
+/** Reads the time zone once after the first frame (requestAnimationFrame runs just before it; the timeout, after it). */
+const WARM_DATES = "requestAnimationFrame(function(){setTimeout(function(){try{Intl.DateTimeFormat().resolvedOptions()}catch(e){}})});";
+const quoted = (path: string) => JSON.stringify(path).replace(/</g, '\\u003c');
 /** The inline script that asks for the workspace bundle and the chunks it needs (with this script's own nonce, which the
  * page's policy admits them by). The addresses are this build's hashed asset paths, JSON-quoted, never able to close
  * the element. */
 function scriptLoader(entry: string, preloads: readonly string[]): string {
-  const quoted = (path: string) => JSON.stringify(path).replace(/</g, '\\u003c');
   return `(function(){var n=document.currentScript.nonce,h=document.head;[${preloads.map(quoted).join(',')}].forEach(function(p){var l=document.createElement('link');l.rel='modulepreload';l.href=p;l.nonce=n;h.appendChild(l)});`
     + `var s=document.createElement('script');s.type='module';s.src=${quoted(entry)};s.nonce=n;document.body.appendChild(s)})();`;
 }
+/** The head script's part, ahead of the stylesheets: fetch the bundle and its chunks (modulepreload, with this script's
+ * nonce), without running them, once, when the first stylesheet has loaded (a load event, caught on its way down; not
+ * when this build's scripts are known to be cached, SCRIPTS_CACHED_KEY) or when FETCH_NOW asks. Addresses quoted as in
+ * scriptLoader. */
+function scriptFetcher(paths: readonly string[]): string {
+  return `(function(){var n=document.currentScript.nonce,h=document.head,done=false;function f(){if(done)return;done=true;document.removeEventListener('load',o,true);[${paths.map(quoted).join(',')}].forEach(function(p){var l=document.createElement('link');l.rel='modulepreload';l.href=p;l.nonce=n;h.appendChild(l)})}`
+    + `function o(e){var t=e.target;if(t&&t.tagName==='LINK'&&t.rel==='stylesheet')f()}var c=false;try{c=localStorage.getItem('${SCRIPTS_CACHED_KEY}')===${quoted(paths[0] ?? '')}}catch(e){}if(!c)document.addEventListener('load',o,true);window.__soFetchScripts=f})();`;
+}
+/** Set by the app once this build's bundle has run (app.tsx): its scripts are in this browser's cache, so a page asks for
+ * them only after the stylesheets (FETCH_NOW), where compiling them from the cache can't hold up the first frame; the
+ * early ask on the first stylesheet's load is for a first visit, whose scripts have a round trip to make. */
+export const SCRIPTS_CACHED_KEY = 'so-scripts';
+/** After the stylesheets (an inline script waits for them all): ask now, if no stylesheet's load asked already. */
+const FETCH_NOW = 'if(window.__soFetchScripts)window.__soFetchScripts();';

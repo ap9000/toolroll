@@ -25,9 +25,19 @@ function partsIn(at: Date, zone: string): { year: number; month: number; day: nu
 }
 const dayNumber = (p: { year: number; month: number; day: number }) => Math.floor(Date.UTC(p.year, p.month - 1, p.day) / DAY_MS);
 
-/** The viewer's own time zone (a browser's); UTC where there is none to read. */
+/** The viewer's own time zone (a browser's); UTC where there is none to read. Read once per task: each read builds a
+ * formatter (a fraction of a millisecond on a phone, and a render reads it for every time it shows), and the zone can
+ * only change between tasks (the computer's clock settings, a trip). */
+let zoneThisTask: string | null = null;
 export function viewerZone(): string {
-  try { return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"; } catch { return "UTC"; }
+  if (zoneThisTask !== null) return zoneThisTask;
+  let zone: string;
+  try { zone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"; } catch { zone = "UTC"; }
+  // Only in a page: a server's zone is read as before.
+  if (typeof window === "undefined") return zone;
+  zoneThisTask = zone;
+  setTimeout(() => { zoneThisTask = null; }, 0);
+  return zone;
 }
 
 /** The one formatter for a time a person reads, on every surface: "16:39" today, "Yesterday 16:39" /

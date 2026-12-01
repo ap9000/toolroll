@@ -33,15 +33,24 @@ describe("the workspace document", () => {
     expect(page.match(/<noscript\b/g)).toHaveLength(1);
     // The nonce is only ever the attribute of the shell's own scripts: never text inside the no-script page.
     expect(page.split("n0nce").length - 1).toBe(page.match(/<script\b[^>]*\bnonce="n0nce"/g)!.length);
-    // Its scripts never take the line from what the first paint waits on: the page's one inline script, after the
-    // stylesheets (an inline script waits for them), asks for them with its own nonce; every script is the shell's own.
+    // Its scripts never take the line from what the first paint waits on: the head's script, ahead of the stylesheets,
+    // asks for every one of them (modulepreload, its own nonce, never run) once the first stylesheet has loaded, and a
+    // script right after the stylesheets (an inline script waits for them all) asks should none have said so. The
+    // body's script runs the bundle. Every script is the shell's own.
     expect(page).not.toMatch(/<link rel="modulepreload"|<script type="module"/);
     const scripts = [...page.matchAll(/<script\b([^>]*)>/g)].map(one => one[1]!);
-    expect(scripts).toHaveLength(3);
+    expect(scripts).toHaveLength(4);
     for (const attrs of scripts) expect(attrs).toContain('nonce="n0nce"');
-    expect(page).toContain(`s.src="${browserAssetPath("workspace.js")}"`);
-    for (const path of browserPreloadPaths(["views"])) expect(page).toContain(JSON.stringify(path));
-    expect(page.lastIndexOf('rel="stylesheet"')).toBeLessThan(page.indexOf("document.currentScript.nonce"));
+    const head = page.slice(0, page.indexOf("</head>"));
+    for (const path of [browserAssetPath("workspace.js"), ...browserPreloadPaths(["views"])]) expect(head).toContain(JSON.stringify(path));
+    expect(head).toContain("document.addEventListener('load',o,true)");
+    expect(head.slice(head.lastIndexOf('rel="stylesheet"'))).toContain("window.__soFetchScripts()");
+    expect(head).not.toContain("type='module'");
+    expect(page.slice(page.indexOf("</head>"))).toContain(`s.src="${browserAssetPath("workspace.js")}"`);
+    // With a charset, the head's script comes ahead of the stylesheets, so it hears the first one load.
+    const charset = htmlString(browserWorkspaceDocument(html`<html><head><meta charset="utf-8"><title>Work</title></head><body><main>x</main></body></html>`,
+      { sensitive: false, view: { kind: "work" } } as unknown as BrowserWorkspace, "n0nce", "", html``, { markup: reactMarkup('<div class="so-workspace">drawn</div>'), env }));
+    expect(charset.indexOf("document.addEventListener('load',o,true)")).toBeLessThan(charset.indexOf('rel="stylesheet"'));
   });
 });
 
@@ -155,10 +164,9 @@ describe("the browser bundles", () => {
     const doc = (workspace: object) => htmlString(browserWorkspaceDocument(html`<html><head></head><body><main>x</main></body></html>`, workspace as unknown as BrowserWorkspace, "n0nce", ""));
     const flowPage = doc({ sensitive: false, view: { kind: "flow" } });
     for (const path of [...atOnce, ...flow]) expect(flowPage).toContain(`<link rel="modulepreload" href="${path}" nonce="n0nce">`);
-    // A password page takes only what its bundle imports at once.
+    // A password page names them too (the bundle would import them the moment it ran).
     const sensitive = doc({ sensitive: true, view: { kind: "flow" } });
-    for (const path of flow) expect(sensitive).not.toContain(path);
-    for (const path of atOnce) expect(sensitive).toContain(path);
+    for (const path of [...atOnce, ...flow]) expect(sensitive).toContain(`<link rel="modulepreload" href="${path}" nonce="n0nce">`);
     // Every chunk the bundle (or a chunk) imports is one this server serves, by the digest of its bytes, kept for good.
     const seen = new Set<string>(), queue = [browserAssetPath("workspace.js")];
     while (queue.length > 0) {

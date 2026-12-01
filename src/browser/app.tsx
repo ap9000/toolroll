@@ -41,7 +41,7 @@ import { documentLeaving, installNavigation, loadDocument, pageHeld, whenStayed 
 import { ActionCards, FirstRun, FocusTaskCard, LeadChat, LineSteer, lazyPartsReady, TeamChat, Toaster, WorkspaceResult } from "./lazy-views.js";
 import { installLazyDiffs } from "./lazy-diff.js";
 import { PresenceSeed } from "./presence.js";
-import { differsFromBrowser, hydrated, ON_SERVER, releaseHydration, PagePath, pathnameOf, pinForHydration, rememberViewport, rememberZone, renderNow, renderNowMs, renderPinned, searchOf, whenHydrated, type RenderEnv } from "./render-env.js";
+import { differsFromBrowser, hydrated, ON_SERVER, releaseHydration, PagePath, pathnameOf, pinForHydration, rememberViewport, rememberZone, renderMatches, renderNow, renderNowMs, renderPinned, searchOf, useBrowserState, whenHydrated, type RenderEnv } from "./render-env.js";
 
 
 function isSettingsFrame(pathname: string): boolean {
@@ -793,6 +793,21 @@ export function isKitPage(workspace: BrowserWorkspace): boolean {
   return false;
 }
 
+/** The rail's width (workspace.css hides `.so-sidebar` at 760px and narrower): a phone never draws it, so the server
+ * leaves it out of the page and the app never hydrates it; turned wider (a phone on its side), it appears. Read as the
+ * server drew it while the page hydrates (render-env.ts), then from the browser. */
+const PHONE_QUERY = "(max-width: 760px)";
+function useDeskWidth(): boolean {
+  const [phone, setPhone] = useBrowserState(() => renderMatches(PHONE_QUERY), () => window.matchMedia(PHONE_QUERY).matches);
+  useEffect(() => {
+    const query = window.matchMedia(PHONE_QUERY);
+    const sync = () => setPhone(query.matches);
+    query.addEventListener("change", sync);
+    return () => query.removeEventListener("change", sync);
+  }, []);
+  return !phone;
+}
+
 /** The root has hydrated (render-env.ts pinForHydration lets go of the server's env once every boundary has too); a
  * page whose env read differently from this browser's own draws again with its own (start). */
 let redrawWorkspace: (() => void) | null = null;
@@ -871,6 +886,7 @@ export function WorkspaceApp({ initial }: { initial: BrowserWorkspace }) {
   const [phoneDismissed, setPhoneDismissed] = useState(false);
   const phone = isChat && workspace.conversation !== null && !docked && taskView === null && !phoneDismissed ? workspace.phone ?? null : null;
   const states = useProjectStates(workspace);
+  const desk = useDeskWidth();
   const current = currentProjectOf(workspace)?.path ?? null;
   useEffect(notifyWorkspaceRendered, [epoch]);
   useWindowStaysPut(epoch);
@@ -907,7 +923,7 @@ export function WorkspaceApp({ initial }: { initial: BrowserWorkspace }) {
   }, [sheet]);
   return <FormToken.Provider value={workspace.csrf}><Passwordless.Provider value={workspace.passwordless === true}><StepUpContext.Provider value={workspace.stepUp}><LocalStepUpContext.Provider value={workspace.localStepUp}><PresenceSeed.Provider value={workspace.presence ?? null}><PagePath.Provider value={workspace.path}><Toaster /><AttentionMarks workspace={workspace} /><div className={`so-workspace${hidePanel ? " so-workspace--single" : ""}${kitPage ? " so-workspace--kit" : ""}${settingsFrame ? " so-workspace--settings" : ""}${docked || (taskView !== null && !kitPage) ? " so-workspace--docked" : ""}${taskView !== null && !kitPage ? " so-workspace--details" : ""}`} data-workspace-shell data-workspace-phone-view={phoneView} data-workspace-has-result={workspace.result !== null}>
     <a href="#workspace-main" className="so-skip-link">Skip to content</a>
-    <aside className="so-sidebar"><Rail workspace={workspace} states={states} current={current} /></aside>
+    <aside className="so-sidebar">{desk && <Rail workspace={workspace} states={states} current={current} />}</aside>
     <div ref={mainColumn} className={`so-main-column${isChat ? " so-main-column--chat" : ""}`}>
       <PhoneHeader workspace={workspace} title={crumbs.length > 0 ? crumbs[crumbs.length - 1]!.label : section} states={states} current={current} trailing={<>
         {isChat && hasWork && <ViewButton variant="outline" size="sm" className="so-phone-work-button h-11 min-h-11" onClick={() => setPhoneView("work")}>Open work</ViewButton>}
@@ -1032,6 +1048,15 @@ function installPageBehavior(): void {
   installLazyDiffs();
 }
 
+/** This build's bundle has run, so its scripts are cached: the next page's head asks for them only after its stylesheets
+ * (browser-shell.ts SCRIPTS_CACHED_KEY). The value is this bundle's own address, so a new build is a first visit again. */
+function rememberScriptsCached(): void {
+  try {
+    const entry = new URL(import.meta.url).pathname;
+    if (localStorage.getItem("so-scripts") !== entry) localStorage.setItem("so-scripts", entry);
+  } catch { /* No storage: every page asks early, as a first visit does. */ }
+}
+
 /** Said once a page drawn by the server has hydrated in full, before the workspace's rendered event. */
 export const WORKSPACE_HYDRATED = "standing-orders:workspace-hydrated";
 
@@ -1042,6 +1067,9 @@ function start(): void {
   // The viewer's zone and width, for the next document the server draws (workspace-ssr.ts reads and checks them).
   rememberZone();
   rememberViewport();
+  // The width now, while the page is as the server drew it: read once hydration has changed the page, it would make the
+  // browser lay the whole page out on the spot just to answer.
+  const width = Math.round(window.innerWidth);
 
   const mount = document.getElementById("standing-orders-workspace");
   const data = document.getElementById("standing-orders-workspace-data");
@@ -1063,7 +1091,8 @@ function start(): void {
       // they are let go once the page has hydrated, and it renders again with this browser's own if they differ.
       pinForHydration(env, mount, () => {
         installPageBehavior();
-        if (differsFromBrowser(env)) redrawWorkspace?.();
+        rememberScriptsCached();
+        if (differsFromBrowser(env, width)) redrawWorkspace?.();
         window.dispatchEvent(new CustomEvent(WORKSPACE_HYDRATED));
       });
       let mismatches = 0;

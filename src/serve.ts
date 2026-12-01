@@ -20,7 +20,7 @@ import { signInsUnavailableWords } from "./check-access.js";
 import { LIVE_VIEW_CONSENT, liveCommandsShown, liveViewConsentDigest } from "./live-detail.js";
 import { html, htmlString, textHtml, type Html } from "./html.js";
 import type { RunActivity } from "./activity-line.js";
-import { browserAssetsAvailable,browserWorkspaceDocument } from './browser-shell.js';
+import { browserAssetPath,browserAssetsAvailable,browserWorkspaceDocument,WORKSPACE_STYLE } from './browser-shell.js';
 import { drawView, drawWorkspace, viewerOf } from './workspace-ssr.js';
 import { presenceSeedOf } from './multiplayer-presence.js';
 import { accessKey, countsKey, indexKey, projectSummaryOf, RevisionCache, summaryKey } from './console-chrome.js';
@@ -1864,6 +1864,9 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
           : drawView(extras.view, requestFacts.csrf, viewer, clock().getTime(), { passwordless: requestFacts.passwordless === true, ...(browserStepUp === undefined ? {} : { stepUp: browserStepUp }), ...(localStepUp === undefined ? {} : { localStepUp }) }) ?? bodyNow);
       const document = bareDocument({ title: s.title, body: fallbackBody });
       const drawn = requestFacts.viewer === undefined ? null : drawWorkspace(workspace, requestFacts.viewer);
+      // The stylesheets the first paint waits on, named with the answer's headers: the browser asks for them as the
+      // headers arrive, a round trip's worth of the document sooner than its head would have it (phone speed).
+      response.setHeader('Link', `<${WORKSPACE_STYLE.path}>; rel=preload; as=style, <${browserAssetPath('workspace.css')}>; rel=preload; as=style`);
       return page(response, status, browserWorkspaceDocument(document, workspace, nonce,
         functional + MOBILE_VIEWPORT_SCRIPT + keyFill, html``, drawn), nonce, true, compression);
     }

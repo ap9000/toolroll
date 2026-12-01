@@ -145,8 +145,8 @@ export function rememberViewport(): void {
   window.addEventListener("resize", () => { if (queued) return; queued = true; setTimeout(() => { queued = false; save(); }, 500); }, { passive: true });
 }
 /** Whether a pinned env reads differently from this browser's own (its zone, or its locale's clock words). */
-export function differsFromBrowser(env: RenderEnv): boolean {
-  try { return env.zone !== viewerZone() || env.locale !== Intl.DateTimeFormat().resolvedOptions().locale || env.width !== Math.round(window.innerWidth); } catch { return true; }
+export function differsFromBrowser(env: RenderEnv, width?: number): boolean {
+  try { return env.zone !== viewerZone() || env.locale !== Intl.DateTimeFormat().resolvedOptions().locale || env.width !== (width ?? Math.round(window.innerWidth)); } catch { return true; }
 }
 
 /** State a render pinned to the server's env can't know (browser storage, a fresh random key): it starts as `pinned()`
