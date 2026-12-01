@@ -21,6 +21,7 @@ import { join } from "node:path";
 import { daemonStatus, installedServiceDefinition, planDaemon, type ServiceDefinition, type SupervisorRunner } from "./daemon.js";
 import { scanForSecrets } from "./evidence.js";
 import { envelopeJson } from "./envelope.js";
+import { detectFirstRunAgents, formatFirstRunAgentsTable, type FirstRunDetection } from "./first-run-detect.js";
 import { GIT_FLOOR_WORDS, installedGitFloorProblem } from "./git-floor.js";
 import { run as runCommand } from "./exec.js";
 import { OWN_KEY_ENV } from "./keys.js";
@@ -45,7 +46,9 @@ export type DoctorReport = { ok: boolean; checked: string[]; findings: DoctorFin
   processIdentity?: { problem: string | null };
   /** Self-healing: projects whose builder checks in while its loop there stopped (no live watch lease), each with the
    * queued tasks waiting on it. Absent when the database couldn't be read; Toolroll restarts these by itself. */
-  builders?: { project: string; repo: string; ready: number }[] };
+  builders?: { project: string; repo: string; ready: number }[];
+  /** Fast parallel Tier-1 coding CLI detection (first-run-detect.ts): ready, needs-sign-in, and not-installed agents. */
+  firstRunAgents?: FirstRunDetection };
 
 export type DoctorDeps = {
   platform?: NodeJS.Platform;
@@ -66,6 +69,8 @@ export type DoctorDeps = {
   agentProblems?: () => Promise<{ name: string; problem: string }[]>;
   /** A test's stand-in for process-identity.ts processIdentityProblem. */
   processIdentityProblem?: string | null;
+  /** A test's stand-in for first-run-detect.ts detectFirstRunAgents. */
+  detectFirstRun?: () => Promise<FirstRunDetection>;
 };
 
 /** Claude Code's and Codex's installs on `env`'s PATH that Toolroll won't run for their sign-in check, with the repair. */
@@ -432,6 +437,7 @@ export function doctorLines(report: DoctorReport): string[] {
   for (const one of report.builders ?? []) {
     lines.push("", `Builder: ${one.project}'s builder stopped; Toolroll is restarting it.${one.ready === 0 ? "" : ` ${one.ready === 1 ? "1 ready task waits" : `${one.ready} ready tasks wait`} for it.`}`);
   }
+  if (report.firstRunAgents !== undefined) lines.push("", ...formatFirstRunAgentsTable(report.firstRunAgents));
   if (report.checked.length > 0) lines.push("", "Checked:", ...report.checked.map(one => `  ${one}`));
   return lines;
 }
@@ -459,6 +465,11 @@ export async function runDoctorCommand(argv: readonly string[], write: (line: st
   // read says nothing here (the other checks stand on their own); a stalled builder is reported, not failed on.
   const builders = await stalledBuilders(deps.databaseFile, deps.env ?? process.env, deps.home ?? homedir());
   if (builders !== null) report.builders = builders;
+  report.firstRunAgents = await (deps.detectFirstRun ?? (() => detectFirstRunAgents({
+    env: deps.env ?? process.env,
+    home: deps.home ?? homedir(),
+    allowCliProbe: deps.home === undefined,
+  })))();
   if (json) write(envelopeJson({ command: "doctor", ...report }));
   else for (const line of doctorLines(report)) write(line);
   return report.ok ? 0 : 1;

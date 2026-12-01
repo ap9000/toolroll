@@ -104,21 +104,41 @@ function useRecheck(href: string | null | undefined) {
 export function FirstRun({ firstRun }: { firstRun: BrowserFirstRun }) {
   useRecheck(firstRun.recheck);
   const waiting = firstRun.recheck != null;
+  const detected = firstRun.detectedAgents ?? null;
+  const projectStep = firstRun.steps.find(one => one.key === "project");
+  const projectDone = projectStep?.done ?? false;
   return <section className="so-first-run" aria-labelledby="first-run-title" data-first-run>
     <h2 id="first-run-title">Get to your first result</h2>
+    {detected !== null && <div className="so-first-run-agents" data-first-run-agents>
+      <p className="so-first-run-summary" data-readiness-summary>{detected.summary}</p>
+      <ul className="so-first-run-pills" aria-label="Detected coding agents" data-detected-agents>
+        {detected.agents.map(agent => <li key={agent.id} className="so-first-run-pill" data-agent-pill={agent.id} data-status={agent.status} data-default={agent.recommended ? "true" : "false"}>
+          <span className="so-first-run-pill-dot" aria-hidden="true" />
+          <span className="so-first-run-pill-name">{agent.name}</span>
+          {agent.recommended
+            ? <span className="so-first-run-default-tag" data-default-badge>Default</span>
+            : agent.status === "needs-sign-in"
+              ? <span className="so-first-run-pill-note">Sign in</span>
+              : agent.status === "not-installed"
+                ? <span className="so-first-run-pill-note">Not installed</span>
+                : null}
+        </li>)}
+      </ul>
+      {detected.recommendedDefault !== null && !projectDone && <div className="so-first-run-cta">
+        <Button className="max-[901px]:h-11 max-[901px]:min-h-11" asChild size="sm">
+          <a href="/projects" data-pick-repo-cta>Pick a repository and start</a>
+        </Button>
+      </div>}
+    </div>}
     <p className="so-first-run-setup" data-first-run-setup><a className="k-link" href="/welcome">Open setup</a></p>
     <ol className="so-first-run-steps">
       {firstRun.steps.map(step => <li key={step.key} data-step={step.key} data-done={step.done}>
         <span className="so-first-run-mark" aria-hidden="true">{step.done ? "✓" : ""}</span>
         <span className="so-first-run-title">{step.title}<span className="so-sr-only">{step.done ? ": done" : step.checking ? ": checking" : ": not yet"}</span></span>
         {step.checking && <span className="so-first-run-checking" aria-hidden="true">Checking…</span>}
-        {step.action !== null && (step.key === "agent" && firstRun.sandbox !== null ? null
-          : step.action.kind === "link" ? <Button className="max-[901px]:h-11 max-[901px]:min-h-11" asChild variant="outline" size="sm"><a href={step.action.href}>{step.action.label}</a></Button>
+        {step.action !== null && (step.action.kind === "link"
+          ? <Button className="max-[901px]:h-11 max-[901px]:min-h-11" asChild variant="outline" size="sm"><a href={step.action.href}>{step.action.label}</a></Button>
           : <Command command={step.action.command} />)}
-        {step.key === "agent" && !step.done && firstRun.sandbox !== null && step.action?.kind === "command" && <div className="so-first-run-choices" data-first-run-choices>
-          <div data-sign-in-command><p className="so-first-run-choice-title">Sign in an agent</p><p className="so-first-run-choice-hint">Run this on this computer. Chat turns on by itself once you’re signed in.</p><Command command={step.action.command} /></div>
-          <div><p className="so-first-run-choice-title">Or try the sandbox</p><p className="so-first-run-choice-hint">Sample tasks, no spend.</p><Command command={firstRun.sandbox} /></div>
-        </div>}
       </li>)}
     </ol>
     {waiting && <p className="so-first-run-recheck" role="status" data-first-run-recheck><span className="so-live-dot" aria-hidden="true" />Checking for a signed-in agent</p>}

@@ -378,4 +378,49 @@ describe("macOS process environment boundaries", () => {
     expect((JSON.parse(none[0]!) as { builders?: unknown }).builders).toBeUndefined();
   });
 
+  test("doctor prints crisp detected-agents readiness table and emits firstRunAgents in JSON", async () => {
+    const { detectFirstRunAgents } = await import("./first-run-detect.js");
+    const mockDetect = () =>
+      detectFirstRunAgents({
+        home,
+        env: { PATH: "/usr/bin", ANTHROPIC_API_KEY: "test-key" },
+        resolveBinary: binary => (binary === "claude" || binary === "codex" ? `/opt/homebrew/bin/${binary}` : null),
+        filePresent: () => false,
+        readDir: () => [],
+        probe: async () => ({ code: 1, stdout: "Not logged in\n", stderr: "", timedOut: false, notFound: false }),
+      });
+    const { run } = supervisor((file, args) => args[0] === "getenv" ? { code: 0, stdout: "" } : undefined);
+    const lines: string[] = [];
+    await runDoctorCommand([], line => lines.push(line), {
+      platform: "darwin",
+      home,
+      run,
+      env: {},
+      databaseFile: join(home, "missing.db"),
+      agentProblems: async () => [],
+      gitFloorProblem: null,
+      processIdentityProblem: null,
+      detectFirstRun: mockDetect,
+    });
+    expect(lines).toContain("Agents: 1 agent ready (Claude Code) — pick a repo to start.");
+    expect(lines).toContain("  ✓ Claude Code (ready, default)");
+    expect(lines).toContain("  ○ Codex (run: codex login)");
+
+    const jsonLines: string[] = [];
+    await runDoctorCommand(["--json"], line => jsonLines.push(line), {
+      platform: "darwin",
+      home,
+      run,
+      env: {},
+      databaseFile: join(home, "missing.db"),
+      agentProblems: async () => [],
+      gitFloorProblem: null,
+      processIdentityProblem: null,
+      detectFirstRun: mockDetect,
+    });
+    const parsed = JSON.parse(jsonLines[0]!) as { firstRunAgents?: { recommendedDefault: string | null; readinessSummary: string } };
+    expect(parsed.firstRunAgents?.recommendedDefault).toBe("claude");
+    expect(parsed.firstRunAgents?.readinessSummary).toBe("1 agent ready (Claude Code) — pick a repo to start.");
+  });
+
 });

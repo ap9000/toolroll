@@ -743,6 +743,20 @@ html[data-mobile-keyboard] { --safe-bottom: 0px; }
 /* The first run in Chat: three steps to a first result, then first tasks to try. */
 .so-first-run { display: flex; flex-direction: column; gap: 14px; width: 100%; max-width: 560px; margin: 6vh 0 var(--so-space-3xl); }
 .so-first-run h2 { margin: 0; color: var(--so-ink); font-size: 26px; line-height: 1.15; font-weight: 600; letter-spacing: -.035em; text-wrap: balance; }
+.so-first-run-agents { display: flex; flex-direction: column; gap: 10px; padding: var(--so-space-md); border: 1px solid var(--so-line); border-radius: var(--so-radius-card); background: var(--so-paper); }
+.so-first-run-summary { margin: 0; font-size: 13.5px; line-height: 1.45; color: var(--so-ink); font-weight: 500; }
+.so-first-run-pills { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.so-first-run-pill { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border: 1px solid var(--so-line); border-radius: var(--so-radius-full); background: var(--so-raised); color: var(--so-ink); font-size: 12.5px; line-height: 1.3; font-weight: 500; }
+.so-first-run-pill-dot { width: 7px; height: 7px; border-radius: 50%; flex: none; background: var(--so-input-line); }
+.so-first-run-pill[data-status="ready"] { border-color: var(--so-success); background: var(--so-success-soft); color: var(--so-success); }
+.so-first-run-pill[data-status="ready"] .so-first-run-pill-dot { background: var(--so-success); }
+.so-first-run-pill[data-default="true"] { border-color: var(--so-ink); box-shadow: inset 0 0 0 1px var(--so-ink); }
+.so-first-run-pill[data-status="needs-sign-in"] { border-color: var(--so-input-line); background: var(--so-raised); color: var(--so-ink); }
+.so-first-run-pill[data-status="needs-sign-in"] .so-first-run-pill-dot { background: transparent; border: 1.5px solid var(--so-muted); }
+.so-first-run-pill[data-status="not-installed"] { border-color: var(--so-line); background: var(--so-neutral-soft); color: var(--so-muted); }
+.so-first-run-pill-note { font-size: 11.5px; color: var(--so-muted); font-weight: 400; }
+.so-first-run-default-tag { padding: 1px 6px; border-radius: var(--so-radius-full); background: var(--so-ink); color: var(--so-on-accent); font-size: 11px; font-weight: 600; letter-spacing: .01em; }
+.so-first-run-cta { display: flex; align-items: center; padding-top: 2px; }
 .so-first-run-steps { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; border-top: 1px solid var(--so-line); }
 .so-first-run-steps > li { display: flex; flex-wrap: wrap; align-items: center; gap: var(--so-space-sm) var(--so-space-md); min-height: 48px; padding: var(--so-space-sm) 0; border-bottom: 1px solid var(--so-line); }
 .so-first-run-mark { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 20px; height: 20px; border: 1.5px solid var(--so-input-line); border-radius: 50%; font-size: 11px; font-weight: 600; line-height: 1; }
