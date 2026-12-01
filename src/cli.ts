@@ -1517,7 +1517,9 @@ async function runDemoCommand(argv: readonly string[], write: Write, seams: Main
   store.close();
   if (!keep) {
     const { rmSync } = await import("node:fs");
-    rmSync(sandbox, { recursive: true, force: true });
+    // A background check can still be writing its last file as the server closes (ENOTEMPTY): Node's own bounded
+    // retry for exactly that, so Ctrl-C never ends the demo on an error.
+    rmSync(sandbox, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
     if (!json) write("Sandbox deleted.");
   } else if (!json) {
     write(`Sandbox kept at ${sandbox} — reopen it any time: toolroll serve --db ${join(sandbox, "orders.db")}`);

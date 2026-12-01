@@ -226,6 +226,31 @@ export async function waitFor(locator, what, { timeoutMs = 30_000, state = "visi
   }
 }
 
+/** Pages that already listen for the workspace's own "rendered" event (set once per page, kept across its loads). */
+const listening = new WeakSet();
+/**
+ * Wait until the page's own script has drawn it (app.tsx dispatches standing-orders:workspace-rendered once hydrated):
+ * a menu, popover or keyboard shortcut is that script, so pressing it before then does nothing on a slow runner.
+ * Call `watchHydration` before the load, then `untilHydrated` after it.
+ */
+export async function watchHydration(page) {
+  if (listening.has(page)) { await page.evaluate(() => { globalThis.__soRendered = false; }).catch(() => undefined); return; }
+  listening.add(page);
+  await page.addInitScript(() => { globalThis.__soRendered = false; addEventListener("standing-orders:workspace-rendered", () => { globalThis.__soRendered = true; }); });
+}
+export async function untilHydrated(page, timeoutMs = 30_000) {
+  await page.waitForFunction(() => globalThis.__soRendered === true, null, { timeout: timeoutMs });
+}
+/** page.goto, where the page's own script may load the same address again mid-navigation (a live page following its
+ * task): that interruption is the page arriving, so it waits for the load instead of failing. */
+export async function gotoSettled(page, url) {
+  try { await page.goto(url); }
+  catch (error) {
+    if (!/interrupted by another navigation/.test(String(error?.message ?? error))) throw error;
+    await page.waitForLoadState("load");
+  }
+}
+
 /**
  * Save a kit settings section (form.k-sform, settings-kit.ts kitSectionForm) the way a person does: press its Save
  * (or `button`), type the password in the popover when it asks for one, confirm, and wait for the page the server
