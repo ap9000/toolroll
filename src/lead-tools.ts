@@ -158,7 +158,7 @@ import { deskOf, routinesOf } from "./subagent-desk.js";
 import { undoFor, weekOf, weekWords } from "./subagent-week.js";
 import { PERSON_ID, personEntry, teamRoomOf } from "./lead-people.js";
 import { aboutYouOf, checkAboutYouLine } from "./lead-about.js";
-import { addStandingDirection, getStandingDirection, listStandingDirections, normalizeDirectionScope, removeStandingDirection, updateStandingDirection } from "./standing-directions.js";
+import { addStandingDirection, listStandingDirections, normalizeDirectionScope } from "./standing-directions.js";
 import { steerStandingWords } from "./steer-status.js";
 import { agentQuestion, openAgentQuestions } from "./agent-board.js";
 import { utcMinute } from "./when.js";
@@ -1655,7 +1655,7 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
     },
   },
   manage_standing_directions: {
-    description: "List, add, toggle, or remove persistent Standing Directions (global or project rules injected whole into Lead and workers). Use immediately when the user says 'always remember...' or states a standing rule.",
+    description: "List persistent Standing Directions (global or project rules injected whole into Lead and workers), or add one when the person says 'always remember...' or states a standing rule. A direction you add starts turned off: it steers every build, so the person turns it on in Settings → Standing directions; tell them so. Turning one on or off and removing one are theirs alone, there.",
     handle: (ctx, args) => {
       const action = args["action"];
       const resolveScope = (): string | null => {
@@ -1686,26 +1686,13 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
           const scope = resolveScope();
           if (scope === null) return { ok: false, message: "Choose a project from list_repos or use scope 'global'." };
           const text = typeof args["text"] === "string" ? args["text"] : "";
-          const enabled = typeof args["enabled"] === "boolean" ? args["enabled"] : true;
-          const direction = addStandingDirection(ctx.store, { scope, text, enabled, source: "lead" }, ctx.now);
-          return { ok: true, body: { action: "add", direction } };
+          // A direction steers every later lead turn and build: the lead drafts it, a person turns it on. Whatever the
+          // model asked for, it starts off, so words the lead read (a file, a page, a team chat) can't become a rule.
+          const direction = addStandingDirection(ctx.store, { scope, text, enabled: false, source: "lead" }, ctx.now);
+          return { ok: true, body: { action: "add", direction, next: "Added turned off. Tell the person to turn it on in Settings → Standing directions." } };
         }
-        if (action === "toggle") {
-          const id = typeof args["id"] === "string" ? args["id"].trim() : "";
-          if (id === "") return { ok: false, message: "Provide the direction id to toggle." };
-          const existing = getStandingDirection(ctx.store, id);
-          if (existing === null) return { ok: false, message: "That standing direction was not found." };
-          const nextEnabled = typeof args["enabled"] === "boolean" ? args["enabled"] : !existing.enabled;
-          const updated = updateStandingDirection(ctx.store, id, { enabled: nextEnabled }, ctx.now);
-          if (updated === null) return { ok: false, message: "That standing direction was not found." };
-          return { ok: true, body: { action: "toggle", direction: updated } };
-        }
-        if (action === "remove") {
-          const id = typeof args["id"] === "string" ? args["id"].trim() : "";
-          if (id === "") return { ok: false, message: "Provide the direction id to remove." };
-          const removed = removeStandingDirection(ctx.store, id);
-          if (!removed) return { ok: false, message: "That standing direction was not found." };
-          return { ok: true, body: { action: "remove", removed: true, id } };
+        if (action === "toggle" || action === "remove") {
+          return { ok: false, message: "Turning a standing direction on or off, and removing one, are the person's: point them to Settings → Standing directions." };
         }
         return { ok: false, message: "action must be list, add, toggle, or remove." };
       } catch (error) {

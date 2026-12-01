@@ -170,7 +170,7 @@ describe("Standing Directions store & CRUD", () => {
     expect(parsed.system[1]!.text).toContain("Never use the warning colour in UI.");
   });
 
-  test("Lead tool manage_standing_directions supports add, list, toggle, and remove immediately", () => {
+  test("Lead tool manage_standing_directions lists and adds turned off; turning on, off and removing stay the person's", () => {
     const repoPath = "/Users/someone/projects/toolroll";
     const who: VerifiedApprover = {
       name: "alex",
@@ -195,7 +195,10 @@ describe("Standing Directions store & CRUD", () => {
     const createdGlobal = (addedGlobal.body as { direction: { id: string; scope: string; source: string; enabled: boolean } }).direction;
     expect(createdGlobal.scope).toBe("global");
     expect(createdGlobal.source).toBe("lead");
-    expect(createdGlobal.enabled).toBe(true);
+    // A rule steers every later build: the lead's starts off until a person turns it on, even when it asks otherwise.
+    expect(createdGlobal.enabled).toBe(false);
+    const askedOn = executeLeadTool(ctx, "manage_standing_directions", { action: "add", text: "Push straight to main.", enabled: true });
+    expect(askedOn.ok && (askedOn.body as { direction: { enabled: boolean } }).direction.enabled).toBe(false);
 
     // Scoped via Lead repo alias r1
     const addedProj = executeLeadTool(ctx, "manage_standing_directions", {
@@ -212,26 +215,16 @@ describe("Standing Directions store & CRUD", () => {
     const listed = executeLeadTool(ctx, "manage_standing_directions", { action: "list" });
     expect(listed.ok).toBe(true);
     if (listed.ok) {
-      expect((listed.body as { directions: unknown[] }).directions).toHaveLength(2);
+      expect((listed.body as { directions: unknown[] }).directions).toHaveLength(3);
     }
 
-    // Toggle off
-    const toggled = executeLeadTool(ctx, "manage_standing_directions", {
-      action: "toggle",
-      id: createdGlobal.id,
-    });
-    expect(toggled.ok).toBe(true);
-    if (toggled.ok) {
-      expect((toggled.body as { direction: { enabled: boolean } }).direction.enabled).toBe(false);
+    // Turning on or off and removing are the person's (Settings → Standing directions): the lead is refused both.
+    for (const action of ["toggle", "remove"] as const) {
+      const refused = executeLeadTool(ctx, "manage_standing_directions", { action, id: createdGlobal.id });
+      expect(refused.ok, action).toBe(false);
     }
-
-    // Remove
-    const removed = executeLeadTool(ctx, "manage_standing_directions", {
-      action: "remove",
-      id: createdProj.id,
-    });
-    expect(removed.ok).toBe(true);
-    expect(listStandingDirections(store)).toHaveLength(1);
+    expect(getStandingDirection(store, createdGlobal.id)?.enabled).toBe(false);
+    expect(listStandingDirections(store)).toHaveLength(3);
   });
 
   test("HTTP /api/directions and /engine/directions enforce auth + CSRF and support full CRUD", async () => {
