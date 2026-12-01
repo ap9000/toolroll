@@ -530,7 +530,9 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/operate.ts#continueTask@110": 1,
     "src/operate.ts#coordinatorCommand@23": 1,
     "src/operate.ts#decideCommand@32": 1,
-    "src/operate.ts#dispatch@14": 2,
+    // knowledge apply and models: the switch cases moved verbatim into their own handlers (the command table).
+    "src/operate.ts#knowledgeCommand@299": 1,
+    "src/operate.ts#modelsCommand@300": 1,
     "src/operate.ts#incidentCommand@39": 1,
     "src/operate.ts#intakeCommand@52": 1,
     "src/operate.ts#leadCommand@104": 1,
@@ -585,8 +587,8 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/release-cli.ts#runAuthorityCommand@10": 3,
     "src/scope.ts#approve@46>store.transact(_)@1": 1,
     "src/scope.ts#authenticateApprover@42": 1,
-    "src/serve.ts#buildDecisionServer@2": 3,
-    "src/serve.ts#buildDecisionServer@2>handlerRuntime.authenticateApprover@250": 2,
+    // The handler runtime names it once (a plain property of the container, no longer a getter).
+    "src/serve.ts#buildDecisionServer@2": 4,
     "src/server/chat.ts#createChatHandlers@1": 2,
     "src/server/chat.ts#createChatHandlers@1>chatAckSend@26": 1,
     "src/server/chat.ts#createChatHandlers@1>chatConfig@16": 1,
@@ -701,7 +703,7 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/laptop-background.ts#<module>": 1,
     "src/operate.ts#recordRunnerProcess@184": 4,
     "src/operate.ts#upCommand@67": 1,
-    "src/operate.ts#upCommand@67>roleSpawned@22": 1,
+    "src/operate.ts#upCommand@67>roleSpawned@21": 1,
     "src/runner-process.ts#credentialDigest@4": 2,
     "src/runner-process.ts#holderProvedGone@12": 3,
     // Easy-start D: a runner's process record is checked against its stored credential hash (an HMAC key, never a
@@ -1028,7 +1030,8 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     // now); Approve checks it again with the exact terms in Build's own transaction.
     "src/operate.ts#newTaskCommand@224": 1,
     "src/operate.ts#agentsCommand@43": 1,
-    "src/operate.ts#dispatch@14": 1,
+    // memory: the switch case moved verbatim into its own handler (the command table).
+    "src/operate.ts#memoryCommand@301": 1,
     "src/operate.ts#proposalsCommand@121": 1,
     "src/operate.ts#taskAction@87>runTaskOutcomeCommand(action,rest,flags,_).operator@1": 1,
     "src/operate.ts#verifyApproverByPassword@127": 1,
@@ -1067,8 +1070,8 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
   },
   // Passwordless (docs/plans/passwordless.md): the credential checks and the session reading, each site reviewed.
   authenticateCredential: {
-    "src/serve.ts#buildDecisionServer@2": 3,
-    "src/serve.ts#buildDecisionServer@2>handlerRuntime.authenticateCredential@309": 2,
+    // The handler runtime names it once (a plain property of the container, no longer a getter).
+    "src/serve.ts#buildDecisionServer@2": 4,
     "src/server/flows.ts#createFlowsHandlers@1": 2,
     "src/server/flows.ts#createFlowsHandlers@1>triggerAct@33><anonymous>@1": 2,
     "src/server/guards.ts#createSharedGuards@1>authenticateCredential@1": 1,

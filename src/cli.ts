@@ -57,6 +57,7 @@ import { renderReport, renderPulls, renderGraph, type PullGroup, type RemoteMap 
 import { DEFAULT_MAX_DEPTH } from "./scan.js";
 import { HELP, INTERNALS_HELP, SCAN_HELP } from "./cli-help.js";
 import { withTaskAlias } from "./task-aliases.js";
+import { OPERATE_COMMANDS } from "./operate-commands.js";
 import { quickAnswer } from "./cli-fast.js";
 import {
   BIN_NAME,
@@ -156,88 +157,8 @@ export function parseArgs(argv: readonly string[]): ParseResult {
   };
 }
 
-/** The commands that operate the queue rather than report on the world. */
-export const OPERATE_COMMANDS = new Set([
-  "up",
-  "evals",
-  // Only `lead token` reaches here; the central service's lead verbs answer first.
-  "lead",
-  // Only `release approve` reaches here: every other `release` form is release-cli.ts, routed before this set.
-  "release",
-  "onboard",
-  "status",
-  "ready",
-  "task",
-  // A person's own interactive agent threads (threads for everyday use, S8): list, show, end, remove, ship.
-  "thread",
-  "project",
-  "ledger",
-  "audit",
-  "storage",
-  "monitoring",
-  "integrations",
-  "check-progress",
-  "spend",
-  "budget",
-  "retention",
-  "notifications",
-  "backup",
-  "restore",
-  "export",
-  "policy",
-  "review",
-  "assignment",
-  "knowledge",
-  "map",
-  "memory",
-  "flaky",
-  "card",
-  // Follow-through (follow-through-cli.ts): findings and saved provider failures.
-  "finding",
-  "captures",
-  "models",
-  "claim",
-  "heartbeat",
-  "worker",
-  "reap",
-  "enroll",
-  "grants",
-  "revoke",
-  "runner",
-  "approver",
-  "coordinator",
-  "mcp",
-  "build",
-  "tick",
-  "cap",
-  "gaps",
-  "outbox",
-  "peek",
-  "brief",
-  "decide",
-  "incident",
-  "serve",
-  "watch",
-  "daemon",
-  "background",
-  "stop",
-  "open",
-  "welcome",
-  "password",
-  "bridge",
-  "publish",
-  "reconcile",
-  "run",
-  "flows",
-  "config", "chat", "proposals", "request", "mode", "chat-approval", "people", "tokens", "keys", "agents",
-  "setup",
-  "verify",
-  "intake",
-  "providers",
-  "template",
-  "webhook",
-  "sync",
-]);
+/** The commands that operate the queue rather than report on the world (operate-commands.ts names them). */
+export { OPERATE_COMMANDS };
 
 /** binSource exists so tests can exercise linking without depending on a build. */
 export type MainOptions = {

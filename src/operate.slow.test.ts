@@ -13,7 +13,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { runOperate, EXIT } from "./operate.js";
+import { runOperate, EXIT, COMMANDS } from "./operate.js";
 import { termsArgs } from "../test/approval-terms.js";
 
 
@@ -1866,13 +1866,8 @@ describe("the CLI router", () => {
     // config/providers shipped reachable only through runOperate —
     // the real `toolroll` binary refused them (found by the console
     // polish pass). The two lists must never drift again.
-    const { readFileSync } = await import("node:fs");
-    const operate = readFileSync("src/operate.ts", "utf8");
-    const cli = readFileSync("src/cli.ts", "utf8");
-    const body = operate.slice(operate.indexOf("function dispatch("), operate.indexOf("\n}", operate.indexOf("function dispatch(")));
-    const dispatched = [...body.matchAll(/case "([a-z-]+)":/g)].map(one => one[1] as string);
-    const routed = /const OPERATE_COMMANDS = new Set\(\[([^\]]+)\]\)/.exec(cli)?.[1] ?? "";
-    const missing = [...new Set(dispatched)].filter(verb => !routed.includes(`"${verb}"`));
+    const { OPERATE_COMMANDS } = await import("./cli.js");
+    const missing = Object.keys(COMMANDS).filter(verb => !OPERATE_COMMANDS.has(verb));
     expect(missing).toEqual([]);
   });
 });
