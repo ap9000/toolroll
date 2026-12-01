@@ -120,6 +120,9 @@ const ssr = await build({
   charset: "utf8",
   legalComments: "eof",
   metafile: true,
+  // The ES module builds, as the browser bundle takes them: Node's default (main first) took lucide-react's CommonJS
+  // build, which can't be tree-shaken, so every icon (~750 KB) went in. Each icon renders the same markup from either.
+  mainFields: ["module", "main"],
   loader: { ".css": "empty" },
   external: ["/fonts/*"],
   define: mode.define,

@@ -8,7 +8,7 @@
  * link` makes a symlink to this file and the shell refuses to run it without.
  */
 
-import { chmod, copyFile, mkdir, readdir, rm, stat } from "node:fs/promises";
+import { chmod, copyFile, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { realpathSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { dirname, resolve } from "node:path";
@@ -33,6 +33,20 @@ await copyFile(resolve(root, "src", "deploy-phase-data.json"), resolve(root, "di
 // they would ship and leave this dist unlike a clean build's.
 for (const name of await readdir(resolve(root, "dist"), { recursive: true })) {
   if (/\.d\.ts(?:\.map)?$/.test(name)) await rm(resolve(root, "dist", name));
+}
+
+// tsc emits the server one file per module, unminified. Each ships minified, whitespace and syntax only: no name is
+// renamed, so a stack trace names the source's functions (and a function serialized with toString stays whole).
+// dist/browser and ssr-workspace.js are esbuild bundles, minified already; dist/tui holds the workbench binaries.
+{
+  const { transform } = await import("esbuild");
+  const dist = resolve(root, "dist");
+  const modules = (await readdir(dist, { recursive: true })).filter(name => name.endsWith(".js") && !/^(browser|tui)[\\/]/.test(name) && name !== "ssr-workspace.js");
+  await Promise.all(modules.map(async name => {
+    const file = resolve(dist, name);
+    const { code } = await transform(await readFile(file, "utf8"), { loader: "js", minifyWhitespace: true, minifySyntax: true, charset: "utf8", target: "esnext", sourcefile: name });
+    await writeFile(file, code);
+  }));
 }
 
 if (process.platform !== "win32") {

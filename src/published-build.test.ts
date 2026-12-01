@@ -32,6 +32,7 @@ describe("the published build", () => {
     for (const name of ["bin.js", "cli.js", "serve.js", "store.js"]) {
       const text = readFileSync(join(DIST, name), "utf8");
       expect(text.includes("/**"), name).toBe(false);
+      expect(/^[ \t]+(?:const|let|return|if)\b/m.test(text), `${name} is minified`).toBe(false);
       if (name === "bin.js" || name === "cli.js") expect(text.startsWith("#!/usr/bin/env node\n"), name).toBe(true);
     }
   });
