@@ -62,7 +62,7 @@ export function encodeQr(data: string | Uint8Array, ecc: QrEcc = "M"): QrCode {
   appendBits(bits, 0, (8 - (bits.length % 8)) % 8);
   for (let pad = 0xec; bits.length < capacityBits; pad ^= 0xec ^ 0x11) appendBits(bits, pad, 8);
 
-  const dataCodewords = new Array<number>(bits.length / 8).fill(0);
+  const dataCodewords = Array.from({ length: bits.length / 8 }, () => 0);
   bits.forEach((bit, i) => { dataCodewords[i >>> 3] = (dataCodewords[i >>> 3] ?? 0) | (bit << (7 - (i & 7))); });
 
   const symbol = new QrSymbol(version, level);
@@ -111,7 +111,7 @@ function rsMultiply(x: number, y: number): number {
 }
 
 function rsDivisor(degree: number): number[] {
-  const result = new Array<number>(degree).fill(0);
+  const result = Array.from({ length: degree }, () => 0);
   result[degree - 1] = 1;
   let root = 1;
   for (let i = 0; i < degree; i++) {
@@ -141,8 +141,8 @@ class QrSymbol {
 
   constructor(readonly version: number, readonly ecc: QrEcc) {
     this.size = version * 4 + 17;
-    this.modules = Array.from({ length: this.size }, () => new Array<boolean>(this.size).fill(false));
-    this.isFunction = Array.from({ length: this.size }, () => new Array<boolean>(this.size).fill(false));
+    this.modules = Array.from({ length: this.size }, () => Array.from({ length: this.size }, () => false));
+    this.isFunction = Array.from({ length: this.size }, () => Array.from({ length: this.size }, () => false));
   }
 
   private set(x: number, y: number, dark: boolean): void {

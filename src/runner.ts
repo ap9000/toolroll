@@ -25,7 +25,7 @@ import { isAcpProvider, type AcpProviderId } from "./acp-agents.js";
 import { verifyLaunch } from "./acp-attest.js";
 import type { AcpAttestation } from "./store.js";
 import { inspectAcpAgent, inspectionWords } from "./acp-inspect.js";
-import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
 import { resolve } from "node:path";
 import { canonicalProject } from "./project.js";
 import { lifecycleOf, reportLifecycle, reviveWatchLease, watchLeaseRow, type Store, type Mutation } from "./store.js";

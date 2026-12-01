@@ -74,7 +74,7 @@ export function parseExecutionPlanDocument(raw: string): ExecutionPlanDocumentRe
     if (heading !== null) {
       const name = (heading[1] ?? "").trim().toLowerCase();
       if (!EXECUTION_PLAN_SECTIONS.includes(name as (typeof EXECUTION_PLAN_SECTIONS)[number])) {
-        problems.push({ reason: "plan-unknown-section", message: `plan section \"${heading[1]}\" is not one of Approach, Milestones, Dependencies, Risks, or Proof` });
+        problems.push({ reason: "plan-unknown-section", message: `plan section "${heading[1]}" is not one of Approach, Milestones, Dependencies, Risks, or Proof` });
         current = null;
         continue;
       }
@@ -119,7 +119,7 @@ export function parseExecutionPlanDocument(raw: string): ExecutionPlanDocumentRe
       }
       items.push(item);
     }
-    if (items.length === 0) problems.push({ reason: `plan-empty-${name}`, message: `${name} needs at least one item (use \"None found.\" when honest)` });
+    if (items.length === 0) problems.push({ reason: `plan-empty-${name}`, message: `${name} needs at least one item (use "None found." when honest)` });
     if (items.length > EXECUTION_PLAN_LIST_CAP) problems.push({ reason: `plan-too-many-${name}`, message: `${name} is capped at ${EXECUTION_PLAN_LIST_CAP} items` });
     return items;
   };

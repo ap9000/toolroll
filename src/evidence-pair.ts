@@ -11,7 +11,7 @@
 import { readVerificationView } from "./contracts/verification-view.js";
 import { followUpChecksOf, requestFollowUpChecks, type RunLevel } from "./result-follow-ups.js";
 import { readingFleet } from "./fleet-schema.js";
-import { cleanFindingText, familyRootOf, NOT_ON_TASK, runOnTask } from "./findings.js";
+import { familyRootOf, NOT_ON_TASK, runOnTask } from "./findings.js";
 import { runCheckLevel } from "./check-levels.js";
 import { failedVerificationEvidence, verificationEvidence } from "./verification-evidence.js";
 import type { Run, Store } from "./store.js";

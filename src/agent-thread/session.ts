@@ -771,7 +771,7 @@ export function flexibleThreadsOf(store: Store, sessions: FlexibleSessions, inpu
   const rows = qAll(store, "SELECT id FROM flexible_thread WHERE created_by = ? AND state = 'ready' ORDER BY created_at DESC, id LIMIT 50", input.owner).map(r => String(r["id"]));
   return { ok: true, threads: rows.map(id => flexibleThread(store, id)).filter(o => o !== null).map(thread => { const session = sessions.threads.get(thread.id), facts = factsOf(store, sessions, thread, session); return { ...facts, id: thread.id, repo: thread.repo, live: session?.agent != null, waiting: facts.questions.filter(o => o.answerable).length, stopPending: flexibleStopPending(store, thread.id) }; }) };
 }
-export function admitFlexibleThreadOwner(store: Store, sessions: FlexibleSessions, input: { thread: string; viewer: { name: string }; canAccess: (repo: string) => boolean }): { ok: true; repo: string } | FlexibleSessionRefusal {
+export function admitFlexibleThreadOwner(store: Store, input: { thread: string; viewer: { name: string }; canAccess: (repo: string) => boolean }): { ok: true; repo: string } | FlexibleSessionRefusal {
   const thread = ownThread(store, input.thread, input.viewer);
   return thread === null || !input.canAccess(thread.repo) ? refuse("thread-unknown") : { ok: true, repo: thread.repo };
 }

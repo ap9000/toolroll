@@ -76,7 +76,7 @@ try {
   }
   const listed = run("tar", ["-tzvf", tarball]);
   const entry = listed.stdout.split("\n").find(line => line.endsWith(` package/dist/tui/${key}/toolroll-tui`)) ?? "";
-  check(`the tarball holds dist/tui/${key}/toolroll-tui, executable`, /^-rwxr-xr-x/.test(entry), entry.trim() || "missing");
+  check(`the tarball holds dist/tui/${key}/toolroll-tui, executable`, entry.startsWith("-rwxr-xr-x"), entry.trim() || "missing");
 
   const installed = run("npm", ["install", "--global", "--ignore-scripts", "--no-audit", "--no-fund", tarball]);
   check("npm i -g <tarball> into the throwaway prefix", installed.code === 0, installed.code === 0 ? prefix : tail(installed.stderr || installed.stdout));

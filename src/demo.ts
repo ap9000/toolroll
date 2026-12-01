@@ -985,7 +985,7 @@ function unifiedDiff(file: DemoFile): { patch: string; additions: number; deleti
   const split = (text: string | null): string[] => (text === null ? [] : text.replace(/\n$/, "").split("\n"));
   const a = split(file.before);
   const b = split(file.after);
-  const lcs: number[][] = Array.from({ length: a.length + 1 }, () => new Array<number>(b.length + 1).fill(0));
+  const lcs: number[][] = Array.from({ length: a.length + 1 }, () => Array.from({ length: b.length + 1 }, () => 0));
   for (let i = a.length - 1; i >= 0; i--) {
     for (let j = b.length - 1; j >= 0; j--) lcs[i]![j] = a[i] === b[j] ? lcs[i + 1]![j + 1]! + 1 : Math.max(lcs[i + 1]![j]!, lcs[i]![j + 1]!);
   }

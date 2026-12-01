@@ -932,7 +932,7 @@ export function checkoutGit(inner: Runner = run, mode: "build" | "read" = "build
     let view: GitView;
     try { view = gitView(cwd, mode === "read" ? "read" : "write", binding, "git", undefined, checkoutDoing(args)); } catch (error) { return refused(error instanceof Error ? error.message : "the checkout couldn't be read"); }
     try {
-      const viewed = { ...options, env: { ...(options?.env ?? {}), ...view.env } };
+      const viewed = { ...options, env: { ...options?.env, ...view.env } };
       // The checkout's own config may name no command. Read with this runner's own bounds (internalOptions).
       const own = await inner("git", ["--no-optional-locks", "config", "--list", "--show-scope", "-z"], internalOptions(options, viewed.env));
       if (own.code !== 0) return refused(listingFailure(own));

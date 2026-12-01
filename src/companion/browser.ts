@@ -40,7 +40,7 @@ export function createCompanionBrowser(deps: CompanionBrowserDeps): CompanionBro
   const { runtime } = deps;
   const store = runtime.store;
   const manager = deps.manager ?? new BrowserControlManager({
-    ...(deps.browser ?? {}),
+    ...deps.browser,
     onUpdated: () => {
       deps.browser?.onUpdated?.();
       deps.onMutated?.();

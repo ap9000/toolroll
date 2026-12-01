@@ -112,7 +112,7 @@ function inPage({ which, opts }) {
         if (missing.length > 0) out.push({ detail: `${describe(input)} misses ${missing.join(", ")}` });
       }
       // The SMTP username sits next to a secret: it mustn't ask the password manager for the Toolroll sign-in.
-      if (/^\/settings\/email/.test(form) && /^(user|username)$/.test(name) && ac === "username") out.push({ detail: `${describe(input)} asks for autocomplete="username" (the Toolroll sign-in)` });
+      if (form.startsWith("/settings/email") && /^(user|username)$/.test(name) && ac === "username") out.push({ detail: `${describe(input)} asks for autocomplete="username" (the Toolroll sign-in)` });
     }
     return out;
   }

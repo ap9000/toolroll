@@ -1,18 +1,14 @@
 {
   "oxlint": {
-    "eslint(no-constant-binary-expression)": 1,
     "eslint(no-loss-of-precision)": 3,
     "eslint(no-unneeded-ternary)": 1,
-    "eslint(no-unsafe-finally)": 1,
-    "eslint(no-unsafe-optional-chaining)": 9,
-    "eslint(no-unused-expressions)": 4,
-    "eslint(no-unused-vars)": 556,
+    "eslint(no-unused-vars)": 414,
     "eslint(no-useless-computed-key)": 2,
     "eslint(no-useless-concat)": 10,
-    "eslint(no-useless-escape)": 33,
+    "eslint(no-useless-escape)": 6,
     "eslint(no-useless-return)": 8,
     "eslint(no-var)": 8,
-    "eslint(prefer-const)": 18,
+    "eslint(prefer-const)": 12,
     "oxc(no-accumulating-spread)": 4,
     "typescript(await-thenable)": 54,
     "typescript(no-duplicate-type-constituents)": 1,
@@ -32,31 +28,27 @@
     "typescript(require-array-sort-compare)": 81,
     "typescript(switch-exhaustiveness-check)": 31,
     "typescript(unbound-method)": 191,
-    "unicorn(no-new-array)": 9,
-    "unicorn(no-thenable)": 5,
+    "unicorn(no-new-array)": 2,
     "unicorn(no-typeof-undefined)": 1,
-    "unicorn(no-useless-fallback-in-spread)": 48,
-    "unicorn(no-useless-length-check)": 1,
-    "unicorn(no-useless-spread)": 95,
+    "unicorn(no-useless-fallback-in-spread)": 9,
     "unicorn(prefer-array-flat-map)": 4,
     "unicorn(prefer-array-some)": 5,
     "unicorn(prefer-date-now)": 1,
     "unicorn(prefer-includes)": 9,
-    "unicorn(prefer-optional-catch-binding)": 2,
+    "unicorn(prefer-optional-catch-binding)": 1,
     "unicorn(prefer-regexp-test)": 2,
-    "unicorn(prefer-string-starts-ends-with)": 62
+    "unicorn(prefer-string-starts-ends-with)": 16
   },
   "knip": {
     "devDependencies": 8,
     "duplicates": 7,
-    "exports": 1623,
+    "exports": 1636,
     "files": 5,
-    "types": 440,
+    "types": 441,
     "unresolved": 1
   },
   "tsc": {
     "type errors in attack tests": 51,
-    "type errors in tests": 819,
-    "unused locals and parameters": 321
+    "type errors in tests": 819
   }
 }

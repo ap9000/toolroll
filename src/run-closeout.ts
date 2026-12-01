@@ -142,7 +142,7 @@ export async function closeOutRuns(store: Store, clock: () => Date, options: Clo
   const runs = db.prepare(`SELECT DISTINCT p.run AS run FROM run_process p JOIN run r ON r.id = p.run JOIN task_ref t ON t.id = r.task_ref
     WHERE p.exited_at IS NULL AND p.pid IS NOT NULL AND p.containment IS NULL AND p.container IS NULL AND ${local.sql}
       AND r.outcome IS NOT NULL${options.repo === undefined ? "" : " AND t.repo = ?"} ORDER BY p.run`)
-    .all(...[...local.params, ...(options.repo === undefined ? [] : [options.repo])]).map(row => Number(row["run"]));
+    .all(...local.params, ...(options.repo === undefined ? [] : [options.repo])).map(row => Number(row["run"]));
   const out: { runId: number; done: Stopped }[] = [];
   if (runs.length === 0) return out;
   let census: ProcessRow[] | null = null;

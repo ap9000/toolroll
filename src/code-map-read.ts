@@ -17,7 +17,7 @@ export type MapStatus = { state: MapStateName; words: string; version: VersionRo
 const short = (commit: string): string => commit.slice(0, 7);
 
 /** The project's map state, as every surface states it. `at` renders a time; tests and the CLI use the plain ISO. */
-export function codeMapStatus(store: Store, repo: string, now: Date, at: (iso: string) => string = iso => iso): MapStatus {
+export function codeMapStatus(store: Store, repo: string, at: (iso: string) => string = iso => iso): MapStatus {
   const identity = trustedRemoteIdentity(store, repo);
   const refresh = readRefresh(store, repo);
   const base = { version: null as VersionRow | null, nextTry: null as string | null, movedTo: null as string | null, refresh };

@@ -94,7 +94,7 @@ export function versionOnly(file, before, after) {
   const rest = text => {
     const json = JSON.parse(text);
     // Match the plane: duplicate keys, rounded numbers and non-string versions owe the full check.
-    const tokens = value => JSON.stringify(value.match(/"(?:\\.|[^"\\])*"|[^\s"{}\[\]:,]+|[{}\[\]:,]/g));
+    const tokens = value => JSON.stringify(value.match(/"(?:\\.|[^"\\])*"|[^\s"{}[\]:,]+|[{}[\]:,]/g));
     if (tokens(text) !== tokens(JSON.stringify(json))) throw new Error("ambiguous JSON");
     if (json === null || typeof json !== "object" || Array.isArray(json)) throw new Error("not an object");
     if (typeof json.version !== "string") throw new Error("not a version string");
@@ -547,7 +547,7 @@ const took = ms => ms < 60_000 ? `${Math.round(ms / 1000)} s` : `${Math.round(ms
 export function enclosingLaunchOf(temp = tmpdir()) {
   let path;
   try { path = realpathSync(temp); } catch { return null; }
-  for (let at = path; dirname(at) !== at; at = dirname(at)) if (/^so-cmd-/.test(basename(at))) return at;
+  for (let at = path; dirname(at) !== at; at = dirname(at)) if (basename(at).startsWith("so-cmd-")) return at;
   return null;
 }
 

@@ -4,10 +4,10 @@ import { acceptanceEvidenceText } from "./chat-acceptance.js";
 import { sharedActionPayload } from "./chat-actions.js";
 import { cardOfProposal, cardPlainOf, cardsFirst, cardWithin, isCardProposal } from "./chat-card.js";
 import {
-  channelRepos as telegramConversationRepos, confirmedLink, couldNotAnswerText,
-  focusContextFor, handoffCardText, NO_PHONE_LINK, NO_TASK_LINK, phoneProposalLink,
-  phoneProposalPreview, proposalOutcomeText, proposalPreview, replyContextFor,
-  resolveChannelLead as resolveTelegramLead, startedTaskLink, taskInCeiling, tooLongText, whichTaskText,
+  channelRepos as telegramConversationRepos, couldNotAnswerText,
+  focusContextFor, handoffCardText, phoneProposalLink,
+  phoneProposalPreview, proposalPreview, replyContextFor,
+  startedTaskLink, taskInCeiling, tooLongText, whichTaskText,
   type PhoneLink,
 } from "./chat-channel.js";
 import {
@@ -31,7 +31,7 @@ import {
   flowConfirmOf, flowDecisionAt, flowDecisionText, flowSendKeyboardRow, flowSentContent,
 } from "./chat-flow.js";
 import { connectChannel, FLOW_WORDS, takeChannelMessage, watchedChannel } from "./chat-inbox.js";
-import { chatOutcome, type ChatDoneOutcome } from "./chat-message-states.js";
+import { chatOutcome } from "./chat-message-states.js";
 import { enqueueEveningDigests, finishedView, isTaskFact, joinsBatch, needsPerson, quietCardView, type QuietView } from "./chat-quiet.js";
 import {
   applyRoomInbound, conversationRow, roomGrantAllowed, roomMessagesAfter,
@@ -52,12 +52,11 @@ import { renderReply, shapeReplyParts, telegramReply, type TelegramEntity } from
 import { isShotsKind, resultShotsFor, type ResultShot } from "./result-shots.js";
 import {
   CONFIRM_TTL_MS, isLifecycleNotification, isTelegramProgressNotification, LEAD_ASK_OTHER,
-  TELEGRAM_HOLD_REASONS, type Decision, type LeadAsk, type LeadProposal, type Store,
-  type TelegramBinding, type TelegramConversation, type TelegramDelivery,
+  TELEGRAM_HOLD_REASONS, type Decision, type LeadAsk, type Store,
+  type TelegramBinding, type TelegramDelivery,
 } from "./store.js";
 import { applyTelegramQuestionReply, openQuestionOf, telegramQuestionButtons } from "./subagent-question.js";
 import type { SubscriptionLeadRunner } from "./subscription-chat.js";
-import { TeamLeads } from "./team-leads.js";
 import { chatResultHref } from "./chat-controls.js";
 import { createTelegramLiveDraft, forgetWaitingDraft, telegramAck, telegramWaitingDraft, type TelegramLiveTiming } from "./telegram-live.js";
 import { telegramProgressCard, type ProgressEntity } from "./telegram-progress.js";
@@ -824,7 +823,7 @@ export async function deliverTelegramTeam(
         if (state.room(botId, chat.chat)?.id !== chat.id) return null;
         const domain = teamDomain(store, enrolled);
         const asRoom = { id: chat.id, chatId: chat.chat, kind: chat.kind, conversation: chat.conversation, boundBy: chat.boundBy, binding: chat.binding, cursor: chat.cursor };
-        if (!roomGrantAllowed(store, domain, backend, asRoom)) return null;
+        if (!roomGrantAllowed(domain, backend, asRoom)) return null;
         const grant = state.bindingById(chat.binding)!;
         return domain.access({ name: grant.approver, generation: grant.generation }, chat.conversation, chat.kind === "group" ? "manager" : "viewer").conversation.projects;
       } catch { return null; }
@@ -937,7 +936,7 @@ export async function processTelegramConversations(args: TurnArgs & { signal?: A
         };
         await telegramWaitingDraft({ store, botId, transport, clock, chatId: row.chatId, binding: row.binding, draftId: row.id, allowed: still, ...(options.liveTiming === undefined ? {} : { timing: options.liveTiming }) });
       },
-      editStartCard: async (row, binding, cardMessage, taskId, repos) => {
+      editStartCard: async (_row, binding, cardMessage, taskId, repos) => {
         if (state.bindingById(binding.id)?.generation !== binding.generation || store.accountOf(binding.approver)?.role !== "approver") return;
         const link = tryOriginButton(options.phoneOrigin, startedTaskLink(store, taskId, repos));
         try { await transport("editMessageText", { chat_id: binding.channel, message_id: Number(cardMessage), text: `✓ ${TYPED_START_STARTED}`, link_preview_options: { is_disabled: true }, reply_markup: { inline_keyboard: link === null ? [] : [link] } }); } catch { /* */ }

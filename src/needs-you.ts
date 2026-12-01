@@ -76,7 +76,7 @@ export const NEEDS: Readonly<Record<NeedKey, Need>> = {
     useReason: reason => /didn't finish|did not finish|before it finished/i.test(reason), withReason: reason => {
       // A reason that already says what to do is said once.
       const said = reason.replace(/[.\s]*$/, ".");
-      return /Fix or remove it so this one can start\.$/.test(said) ? said : `${said} Fix or remove it so this one can start.`;
+      return said.endsWith("Fix or remove it so this one can start.") ? said : `${said} Fix or remove it so this one can start.`;
     } },
   "add-requirement": { sentence: () => "This project is missing something the task needs. Add it so a builder can start.", action: { code: "repair-capability", label: "Add the requirement" } },
   "connect-builder": { sentence: () => "No builder works on this project yet. Connect one so the task can start.", action: { code: "start-worker", label: "Connect a builder" } },

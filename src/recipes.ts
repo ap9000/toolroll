@@ -74,7 +74,7 @@ export function recipeFromForm(body: URLSearchParams): RecipeDocument {
     if (!statement && !how) continue;
     acceptance.push({ id: body.get(`criterion-${i}-id`) || `c${i + 1}`, statement, how: how || null, evidence: body.getAll(`criterion-${i}-evidence`) as AcceptanceCriterion["evidence"] });
   }
-  for (const key of body.keys()) if (/^criterion-/.test(key) && (!/^criterion-(?:[0-9]|1[01])-(?:statement|how|id|evidence)$/.test(key))) throw new RecipeError("A recipe supports at most 12 success checks.");
+  for (const key of body.keys()) if (key.startsWith("criterion-") && (!/^criterion-(?:[0-9]|1[01])-(?:statement|how|id|evidence)$/.test(key))) throw new RecipeError("A recipe supports at most 12 success checks.");
   const inputs: RecipeInput[] = [];
   for (let i = 0; i < RECIPE_INPUT_LIMIT; i++) {
     for (const key of ["key", "label", "default"]) if (body.getAll(`input-${i}-${key}`).length > 1) throw new RecipeError("A question has duplicated fields.");
@@ -123,9 +123,9 @@ function structureError(issues: readonly ContractIssue[]): RecipeError {
   }
   if (field === "inputs") {
     const advice = first.path === "inputs" ? "Add between 1 and 8 questions, or remove the empty questions to save a fixed recipe."
-      : /\.key$/.test(first.path) ? "Give each question a unique key: lowercase letters, numbers, or underscores, starting with a letter (up to 32 characters)."
-      : /\.label$/.test(first.path) ? "Give each question a readable label of up to 80 characters."
-      : /\.defaultValue$/.test(first.path) && first.kind !== "required" ? "Default answers must be plain text up to 500 characters, without input placeholders."
+      : first.path.endsWith(".key") ? "Give each question a unique key: lowercase letters, numbers, or underscores, starting with a letter (up to 32 characters)."
+      : first.path.endsWith(".label") ? "Give each question a readable label of up to 80 characters."
+      : first.path.endsWith(".defaultValue") && first.kind !== "required" ? "Default answers must be plain text up to 500 characters, without input placeholders."
       : "Questions contain only a key, label, and optional default answer.";
     return new RecipeError(`${first.line}. ${advice}`);
   }

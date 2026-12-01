@@ -28,7 +28,7 @@ import { dirname } from "node:path";
 import { FLEXIBLE_UNAVAILABLE, flexibleAvailable, laptopShipProblem } from "../agent-thread/guards.js";
 import { threadsStatusNote, tidyFlexibleSignIns } from "../agent-thread/sign-in.js";
 import { flexibleSavedWords, flexibleUncommittedFiles, saveFlexibleBranch } from "../agent-thread/ship.js";
-import { FLEXIBLE_NEXT_WORDS, FLEXIBLE_WAIT_MS, admitFlexibleThreadOwner, answerFlexibleRequest, cancelFlexibleThreadShip, closeFlexibleSessions, closeFlexibleThread, continueFlexibleThread, flexibleReadiness, flexibleShipNeedsFor, flexibleStartCard, flexibleThreadChangeOf, flexibleThreadChanges, flexibleThreadEdited, flexibleThreadLiveOf, flexibleThreadShipTerms, flexibleThreadTipOf, flexibleThreadsExist, flexibleThreadsOf, flexibleWorkOpen, latestFlexibleShip, openFlexibleSessions, recoverFlexibleHolders, removeFlexibleThreadCopy, sendBackFlexibleThread, settleFlexibleStops, shipFlexibleThread, startFlexibleThread, tickFlexibleSessions, tidyEndedFlexibleThreads, waitFlexibleThreadChange, type FlexibleChoice, type FlexibleSessions } from "../agent-thread/session.js";
+import { FLEXIBLE_NEXT_WORDS, FLEXIBLE_WAIT_MS, admitFlexibleThreadOwner, answerFlexibleRequest, cancelFlexibleThreadShip, closeFlexibleSessions, closeFlexibleThread, continueFlexibleThread, flexibleReadiness, flexibleShipNeedsFor, flexibleStartCard, flexibleThreadChangeOf, flexibleThreadChanges, flexibleThreadEdited, flexibleThreadLiveOf, flexibleThreadShipTerms, flexibleThreadTipOf, flexibleThreadsExist, flexibleThreadsOf, flexibleWorkOpen, latestFlexibleShip, openFlexibleSessions, recoverFlexibleHolders, sendBackFlexibleThread, settleFlexibleStops, shipFlexibleThread, startFlexibleThread, tickFlexibleSessions, tidyEndedFlexibleThreads, waitFlexibleThreadChange, type FlexibleChoice, type FlexibleSessions } from "../agent-thread/session.js";
 import { createFlexibleLauncher, type FlexibleLauncher } from "../agent-thread/fence.js";
 import { summaryLines, type ApprovalSummary } from "../approval-summary.js";
 import { termsOfLines } from "../fast-terms.js";
@@ -206,9 +206,9 @@ export function createEngineHandlers(runtime: ServerRuntime) {
   /** Ended threads' copies are being tidied (one pass at a time). */
   let tidyingEnded = false;
   /** A thread `who` owns, ready, in a project still theirs, read again from their saved session: its project, or null. */
-  const ownedThread = (request: IncomingMessage, who: Who & { via: "cookie" }, sessions: FlexibleSessions, thread: string): string | null => {
+  const ownedThread = (request: IncomingMessage, who: Who & { via: "cookie" }, thread: string): string | null => {
     if (rereadBrowser(runtime, request, who) === null) return null;
-    const admitted = admitFlexibleThreadOwner(store, sessions, { thread, viewer: { name: who.name }, canAccess: repo => store.accountCanAccess(who.name, repo) });
+    const admitted = admitFlexibleThreadOwner(store, { thread, viewer: { name: who.name }, canAccess: repo => store.accountCanAccess(who.name, repo) });
     return admitted.ok ? admitted.repo : null;
   };
   /** An act's answer as data (`{ outcome, words }`): a thread's acts are a terminal's or an API client's, never a page's. */
@@ -234,20 +234,20 @@ export function createEngineHandlers(runtime: ServerRuntime) {
     if (query === null) return refusal(response, 400, "request");
     const id = url.pathname.slice("/agents/live/thread/".length);
     // Admitted before the read and again after it: someone else's thread, or one gone from view, gets nothing read.
-    if (ownedThread(request, who, flexible, id) === null) return refusal(response, 404, "thread");
+    if (ownedThread(request, who, id) === null) return refusal(response, 404, "thread");
     // `wait=1` (a client holding the facts' version and a cursor): when nothing it shows moved, the read waits for the
     // thread's next change on this host (or FLEXIBLE_WAIT_MS, or the client going away), then reads again under the same
     // checks. The change count is taken before the first read, so a change in between wakes it at once.
     const since = flexibleThreadChangeOf(flexible, { thread: id });
     let read = flexibleThreadLiveOf(store, flexible, { thread: id, viewer: { name: who.name }, file: query.file, cursor: query.cursor });
-    if (!read.ok || ownedThread(request, who, flexible, id) === null) return refusal(response, 404, "thread");
+    if (!read.ok || ownedThread(request, who, id) === null) return refusal(response, 404, "thread");
     if (wait === "1" && since.ok && read.facts.version === known && read.window.ok && read.window.records.length === 0 && !read.window.restarted && !read.window.more) {
       const waited = waitFlexibleThreadChange(flexible, { thread: id, since: since.change, ms: FLEXIBLE_WAIT_MS, abandoned: stop => { response.once("close", stop); } });
       if ("then" in waited) await waited;
       if (response.destroyed || response.writableEnded) return;
-      if (ownedThread(request, who, flexible, id) === null) return refusal(response, 404, "thread");
+      if (ownedThread(request, who, id) === null) return refusal(response, 404, "thread");
       read = flexibleThreadLiveOf(store, flexible, { thread: id, viewer: { name: who.name }, file: query.file, cursor: query.cursor });
-      if (!read.ok || ownedThread(request, who, flexible, id) === null) return refusal(response, 404, "thread");
+      if (!read.ok || ownedThread(request, who, id) === null) return refusal(response, 404, "thread");
     }
     const body: LiveSessionWindow = { version: ENGINE_API_VERSION, session: { kind: "thread", id, task: null }, room: `thread:${id}`, live: read.live, file: query.file, window: read.window,
       ...(known === read.facts.version ? {} : { thread: read.facts }) };
@@ -279,10 +279,10 @@ export function createEngineHandlers(runtime: ServerRuntime) {
     const flexible = threadsRead();
     if (flexible === null) return refusal(response, 404, "thread");
     const id = url.pathname.slice("/agents/live/thread/".length, -"/diff".length);
-    if (ownedThread(request, who, flexible, id) === null) return refusal(response, 404, "thread");
+    if (ownedThread(request, who, id) === null) return refusal(response, 404, "thread");
     const changes = await threadChanges(id);
     const turn = Number(store.handle.prepare("SELECT max(seq) AS seq FROM thread_turn WHERE thread = ? AND status <> 'withdrawn'").get(id)?.["seq"] ?? 0);
-    if (ownedThread(request, who, flexible, id) === null) return refusal(response, 404, "thread");
+    if (ownedThread(request, who, id) === null) return refusal(response, 404, "thread");
     if (fileParam === null) return sendChecked(response, 200, "resultDiff", threadDiffOf(id, turn, changes, { edited: flexibleThreadEdited(flexible, { thread: id }) }));
     const one = threadDiffFileOf(id, turn, changes, Number(fileParam));
     return one === null ? refusal(response, 404, "file") : sendChecked(response, 200, "resultDiffFile", one);
@@ -316,7 +316,7 @@ export function createEngineHandlers(runtime: ServerRuntime) {
     if (flexible === null) return acted(response, 404, "refused", FLEXIBLE_UNAVAILABLE);
     if (who.via !== "cookie") return acted(response, 403, "refused", "Only a person signed in here can answer an agent.");
     const id = url.pathname.slice("/agents/live/thread/".length, -"/answer".length);
-    if (ownedThread(request, who, flexible, id) === null) return acted(response, 404, "refused", "There's no such thread.");
+    if (ownedThread(request, who, id) === null) return acted(response, 404, "refused", "There's no such thread.");
     const body = readForm(posted, CONSOLE_FORMS.threadAnswer);
     const decision = body.get("decision"), question = body.get("question"), answer = body.get("answer");
     const choice: FlexibleChoice | null = decision === "accept" || decision === "decline" ? { decision } : question !== null && answer !== null && decision === null ? { question, answer } : null;
@@ -327,7 +327,7 @@ export function createEngineHandlers(runtime: ServerRuntime) {
     // generation and role, the same immutable bindings (authority, local-mode generation, key epoch and key hash,
     // creation), still held in memory, within its lifetime (an expired row that wasn't deleted yet refuses), and the
     // account's standing and the thread's project unchanged.
-    const held = sessionHeld(who, flexible, id);
+    const held = sessionHeld(who, id);
     if (held === null) return acted(response, 403, "refused", "Only a person signed in here can answer an agent.");
     const done = await answerFlexibleRequest(store, flexible, { thread: id, request: body.get("request") ?? "", shownDigest: body.get("card") ?? "",
       by: { kind: "person", name: who.name, generation: who.session.generation }, choice, held });
@@ -388,7 +388,7 @@ export function createEngineHandlers(runtime: ServerRuntime) {
 
   /** GET /t/<task>/steps: the task's step cards. */
   async function taskSteps(ctx: HandlerContext): Promise<void> {
-    const { url, request, response, who } = ctx;
+    const { url, response, who } = ctx;
     // One query key is known: `choices=1` (the model picker's read); anything else is refused as before.
     const keys = [...url.searchParams.keys()];
     const withChoices = url.searchParams.get("choices") === "1";
@@ -454,7 +454,7 @@ export function createEngineHandlers(runtime: ServerRuntime) {
   /** GET /t/<task>/diff[?run=<id>[&file=<n>[&from=<line>&count=<n>]]]: the result's files, one file's hunks (which needs
    * the run it is of), or at most DIFF_CONTEXT_MAX lines of that file around them (which need the file). */
   async function taskDiff(ctx: HandlerContext): Promise<void> {
-    const { url, request, response, who } = ctx;
+    const { url, response } = ctx;
     const params = url.searchParams, runParam = params.get("run"), fileParam = params.get("file"), fromParam = params.get("from"), countParam = params.get("count");
     if ([...params.keys()].some(key => key !== "run" && key !== "file" && key !== "from" && key !== "count")
       || ["run", "file", "from", "count"].some(key => params.getAll(key).length > 1)
@@ -487,7 +487,7 @@ export function createEngineHandlers(runtime: ServerRuntime) {
 
   /** GET /t/<task>/result[?run=<id>]: the task's verified human-readable result (scout report, builder handoff, and screenshots). */
   async function taskResult(ctx: HandlerContext): Promise<void> {
-    const { url, request, response, who } = ctx;
+    const { url, response } = ctx;
     const params = url.searchParams, runParam = params.get("run");
     if ([...params.keys()].some(key => key !== "run")
       || params.getAll("run").length > 1
@@ -557,7 +557,7 @@ export function createEngineHandlers(runtime: ServerRuntime) {
    * role, the same immutable bindings (authority, local-mode generation, key epoch and key hash, creation), still held
    * in memory, within its lifetime (an expired row that wasn't deleted yet refuses), and the account's standing and the
    * thread's project unchanged. Null when the session isn't saved here at all. */
-  const sessionHeld = (who: Who & { via: "cookie" }, flexible: FlexibleSessions, id: string): (() => boolean) | null => {
+  const sessionHeld = (who: Who & { via: "cookie" }, id: string): (() => boolean) | null => {
     const sessionHash = runtime.sessions.hashOf(who.session);
     const admitted = sessionHash === null ? null : store.webSession(sessionHash);
     if (admitted === null || admitted.account !== who.name) return null;
@@ -567,7 +567,7 @@ export function createEngineHandlers(runtime: ServerRuntime) {
         && saved.authority === admitted.authority && saved.localGeneration === admitted.localGeneration && saved.keyEpoch === admitted.keyEpoch && saved.keyHash === admitted.keyHash
         && saved.createdAt === admitted.createdAt && sessionWithinLifetime(saved, Date.now()) && runtime.sessions.holds(who.session)
         && account !== null && account.revokedAt === null && account.generation === saved.generation && account.generation === who.session.generation && account.role === saved.role
-        && admitFlexibleThreadOwner(store, flexible, { thread: id, viewer: { name: who.name }, canAccess: repo => store.accountCanAccess(who.name, repo) }).ok;
+        && admitFlexibleThreadOwner(store, { thread: id, viewer: { name: who.name }, canAccess: repo => store.accountCanAccess(who.name, repo) }).ok;
     };
   };
   /**
@@ -583,7 +583,7 @@ export function createEngineHandlers(runtime: ServerRuntime) {
     if (flexible === null) return acted(response, 404, "refused", FLEXIBLE_UNAVAILABLE);
     if (who.via !== "cookie" || rereadBrowser(runtime, request, who) === null) return acted(response, 403, "refused", "Only a person signed in here can reply to a thread.");
     const id = url.pathname.slice("/agents/live/thread/".length, -"/turn".length);
-    const repo = ownedThread(request, who, flexible, id);
+    const repo = ownedThread(request, who, id);
     if (repo === null) return acted(response, 404, "refused", "There's no such thread.");
     if (launcher === null) return acted(response, 409, "refused", "This console can't give a thread its network, so nothing was sent.");
     const body = readForm(posted, CONSOLE_FORMS.threadTurn);
@@ -592,7 +592,7 @@ export function createEngineHandlers(runtime: ServerRuntime) {
     const proved = authenticateApprover(store, who.name, body.get("password") ?? "", repo);
     if (!proved.ok || !START_PROOFS.has(proved.method)) return acted(response, 403, "refused", "Replying here needs your password. Nothing was sent.");
     if (proved.method === "local-owner" && localActNow(store, "reply-thread") === null) return acted(response, 403, "refused", "Replying here needs your password. Nothing was sent.");
-    const held = sessionHeld(who, flexible, id);
+    const held = sessionHeld(who, id);
     if (held === null) return acted(response, 403, "refused", "Only a person signed in here can reply to a thread.");
     const sent = await continueFlexibleThread(store, flexible, { thread: id, by: { name: who.name, generation: who.session.generation }, message, key, freshProof: FRESH_PROOFS.has(proved.method),
       held, launcher });
@@ -651,7 +651,7 @@ export function createEngineHandlers(runtime: ServerRuntime) {
     if (key === "") return json(response, 200, { outcome: "ship-terms", key: shown.summary.key, digest: shown.digest, lines: summaryLines(shown.summary), laptop, ...(laptop ? {} : { command }) });
     if (!laptop) return acted(response, 403, "refused", `Shipping needs your password typed now. Run \`${command}\` in a terminal. Nothing was shipped.`);
     if (localActNow(store, "ship-thread") === null) return acted(response, 403, "refused", "Shipping from here needs your own act at this computer. Nothing was shipped.");
-    const held = sessionHeld(who, flexible, id);
+    const held = sessionHeld(who, id);
     if (held === null || !held()) return acted(response, 403, "refused", "Only a person signed in here can ship a thread's work.");
     // The session goes with the proof: asked again inside the consent's own transaction, after the lock, the agent's
     // stop and the reads of the thread's branch (a session that ended meanwhile consents to nothing).
@@ -678,7 +678,7 @@ export function createEngineHandlers(runtime: ServerRuntime) {
     if (flexible === null) return acted(response, 404, "refused", FLEXIBLE_UNAVAILABLE);
     if (who.via !== "cookie" || rereadBrowser(runtime, request, who) === null) return acted(response, 403, "refused", "Only a person signed in here can do that.");
     const id = url.pathname.slice("/agents/live/thread/".length, -"/ship/send-back".length);
-    const repo = ownedThread(request, who, flexible, id);
+    const repo = ownedThread(request, who, id);
     if (repo === null) return acted(response, 404, "refused", "There's no such thread.");
     const body = readForm(posted, CONSOLE_FORMS.threadSendBack);
     const feedback = body.get("feedback") ?? "", key = body.get("key") ?? "";
@@ -686,7 +686,7 @@ export function createEngineHandlers(runtime: ServerRuntime) {
     const proved = authenticateApprover(store, who.name, body.get("password") ?? "", repo);
     if (!proved.ok || !START_PROOFS.has(proved.method)) return acted(response, 403, "refused", "Sending back here needs your password. Nothing was sent.");
     if (proved.method === "local-owner" && localActNow(store, "reply-thread") === null) return acted(response, 403, "refused", "Sending back here needs your password. Nothing was sent.");
-    const held = sessionHeld(who, flexible, id);
+    const held = sessionHeld(who, id);
     if (held === null) return acted(response, 403, "refused", "Only a person signed in here can do that.");
     const sent = await sendBackFlexibleThread(store, flexible, { thread: id, by: { name: who.name, generation: who.session.generation }, feedback, key, freshProof: FRESH_PROOFS.has(proved.method),
       held, launcher, now: new Date() });
@@ -721,9 +721,9 @@ export function createEngineHandlers(runtime: ServerRuntime) {
     if (flexible === null) { acted(response, 404, "refused", "There's no such thread."); return null; }
     if (who.via !== "cookie" || rereadBrowser(runtime, request, who) === null) { acted(response, 403, "refused", words); return null; }
     const id = url.pathname.slice("/agents/live/thread/".length, -suffix.length);
-    if (ownedThread(request, who, flexible, id) === null) { acted(response, 404, "refused", "There's no such thread."); return null; }
+    if (ownedThread(request, who, id) === null) { acted(response, 404, "refused", "There's no such thread."); return null; }
     if (localAct !== undefined && who.authority === "local-owner" && localActNow(store, localAct) === null) { acted(response, 403, "refused", "Sign in with your password to do this."); return null; }
-    const held = needHeld ? sessionHeld(who, flexible, id) : null;
+    const held = needHeld ? sessionHeld(who, id) : null;
     if (needHeld && (held === null || !held())) { acted(response, 403, "refused", words); return null; }
     return { response, who, flexible, id, held };
   };

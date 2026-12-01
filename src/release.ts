@@ -602,7 +602,7 @@ export function ownerApproval(gate: GateState, digest: string | null): { ok: tru
   if (digest === null || approval.digest !== digest) return { ok: false, why: "the approval is for different scope text" };
   if (approval.basis === "lead") return { ok: false, why: "approved by the lead, not by a person" };
   if (approval.basis !== "password" && approval.basis !== "chat") return { ok: false, why: `approved by ${approval.basis ?? "an unknown road"}, not by a person` };
-  if (/ \(AI\)$/.test(approval.by) || /^mode /.test(approval.by) || /^lead\b/.test(approval.by) || approval.by === "routine") return { ok: false, why: `approved as ${approval.by}, not by a person` };
+  if (approval.by.endsWith(" (AI)") || approval.by.startsWith("mode ") || /^lead\b/.test(approval.by) || approval.by === "routine") return { ok: false, why: `approved as ${approval.by}, not by a person` };
   if (approval.role !== "approver" || !approval.active) return { ok: false, why: `approved by ${approval.by}, who is not an active approver` };
   // A person's proof, recorded for these exact bytes (approval policy §1.5): a lead token or a remote API token sealed
   // through the person's road before the fix said `password` too. A plane that can't say is not a yes.

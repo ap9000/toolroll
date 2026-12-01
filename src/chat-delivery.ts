@@ -17,7 +17,6 @@ import {
   replyContextFor,
   mirrorToTaskChat,
   focusContextFor,
-  startedTaskLink,
   taskInCeiling,
   tooLongText,
 } from "./chat-channel.js";
@@ -31,7 +30,6 @@ import {
   confirmLeadProposal,
   confirmTypedStart,
   dismissLeadProposal,
-  TYPED_START_STARTED,
 } from "./lead-doors.js";
 import { ceilingDigestOf, verifyApproverStanding } from "./principal.js";
 import {
@@ -46,10 +44,10 @@ import {
 } from "./chat-delivery-state.js";
 import { readChatActionBody, readChatMessageBody, readChatPairBody, readChatPart } from "./contracts/chat-content.js";
 import { readProposalActionRow } from "./contracts/chat-callback-rows.js";
-import { readTelegramButtonData, telegramButton } from "./contracts/telegram-callback.js";
+import { telegramButton } from "./contracts/telegram-callback.js";
 import { cardContent, cardPart } from "./chat-card-part.js";
 import { flowDoneCard } from "./flow-result-card.js";
-import { cardPlainOf, cardsFirst, isCardProposal } from "./chat-card.js";
+import { cardsFirst, isCardProposal } from "./chat-card.js";
 import {
   answerChatFlowPrompt,
   answerChoiceMessage,
@@ -1520,7 +1518,7 @@ export async function planRoomMessages(options: ChatDeliveryOptions): Promise<vo
   const live = state.bindings(identity.installation).filter(one => state.live(one));
   for (const room of rooms) {
     const asRoom = { id: room.id, chatId: room.chat, kind: room.kind, conversation: room.conversation, boundBy: room.boundBy, binding: room.binding, cursor: room.cursor };
-    if (!roomGrantAllowed(store, domain, backend, asRoom)) continue;
+    if (!roomGrantAllowed(domain, backend, asRoom)) continue;
     const row = conversationRow(store, room.conversation);
     if (row === null) continue;
     for (const message of roomMessagesAfter(store, row.thread, room.cursor)) {

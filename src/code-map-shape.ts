@@ -252,7 +252,7 @@ export function buildCodeMap(input: BuildInput): CodeMap {
 
   const areas = new Map<string, MapArea>();
   for (const file of files) {
-    const info = [...[areaOf.get(file.path)!]][0]!;
+    const info = areaOf.get(file.path)!;
     const area = areas.get(file.area) ?? { id: info.id, name: info.name, root: idOf(info.root), package: idOf(info.package), files: 0, bytes: 0, languages: {}, tests: 0, entryPoints: [] };
     area.files++; area.bytes += file.bytes; area.languages[file.lang] = (area.languages[file.lang] ?? 0) + 1;
     if (isTest(file.path)) area.tests++;

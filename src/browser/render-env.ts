@@ -37,17 +37,17 @@ export function pinForHydration(env: RenderEnv, mount: Node, released: () => voi
   let boundaries = 0;
   const walker = mount.ownerDocument!.createTreeWalker(mount, 128 /* NodeFilter.SHOW_COMMENT */);
   for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) if ((node as Comment).data === "$" || (node as Comment).data === "$!") boundaries++;
-  hydration = { waiting: boundaries + 1, released, then: [] };
+  hydration = { waiting: boundaries + 1, released, queued: [] };
 }
-let hydration: { waiting: number; released: () => void; then: (() => void)[] } | null = null;
+let hydration: { waiting: number; released: () => void; queued: (() => void)[] } | null = null;
 /** The root, or one Suspense boundary, has hydrated (app.tsx, HydrationMark). */
 export function hydrated(): void {
   if (hydration === null || --hydration.waiting > 0) return;
-  const { released, then } = hydration;
+  const { released, queued } = hydration;
   hydration = null;
   pinned = null;
   released();
-  for (const one of then) one();
+  for (const one of queued) one();
 }
 /** Let go now: React reported a mismatch and draws that part afresh, so a boundary may never say it hydrated. */
 export function releaseHydration(): void {
@@ -58,7 +58,7 @@ export function releaseHydration(): void {
 /** Run `after` once the page has hydrated in full (at once when nothing is hydrating): what touches the server's markup
  * from outside React (localizing times, a page's own script) waits until React has adopted all of it. */
 export function whenHydrated(after: () => void): void {
-  if (hydration === null) after(); else hydration.then.push(after);
+  if (hydration === null) after(); else hydration.queued.push(after);
 }
 /** Inside every Suspense boundary the server may draw: says when that boundary has hydrated. Renders nothing. */
 export function HydrationMark(): null {

@@ -902,7 +902,7 @@ export async function deriveReviewContext(
   // signed scope may widen its context; read exact committed paths/directories,
   // under the same existing size/item bounds. Unsupported patterns stay gaps.
   if (generalPaths.length === 0 && sourceScopeVerified) {
-    const paths = sourceScope!.touches.filter(path => safeContextPath(path.replace(/\/$/, "")) && !/[?*\[\]]/.test(path));
+    const paths = sourceScope!.touches.filter(path => safeContextPath(path.replace(/\/$/, "")) && !/[?*[\]]/.test(path));
     if (paths.length > 0) {
       const listed = await git("git", [...gitRead(), "ls-tree", "-r", "-z", "--name-only", args.head, "--", ...paths], { cwd: args.worktree, maxBuffer: 4 * 1024 * 1024 });
       if (listed.code === 0) generalPaths.push(...[...new Set(listed.stdout.split("\0").filter(safeContextPath))].sort());

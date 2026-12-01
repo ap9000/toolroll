@@ -99,7 +99,7 @@ export async function runMemoryCommand(positional: readonly string[], options: M
       return ok({ proposals, cleanups }, proposals.length + cleanups.length === 0 ? ['No proposals waiting. Run memory propose after more sessions.'] : [...proposals.map(proposalLine), ...cleanups.map(tidyLine)]);
     }
     if (action === 'tidy') {
-      const analyzer = context.tidyAnalyzer ?? defaultTidyAnalyzer(context.store, { ...(context.configDir === undefined ? {} : { configDir: context.configDir }) });
+      const analyzer = context.tidyAnalyzer ?? defaultTidyAnalyzer(context.store, context.configDir === undefined ? {} : { configDir: context.configDir });
       const report = await proposeTidy(context.store, { repo, actor: context.actor, analyzer }, context.now);
       return ok({ report }, [`New clean-up suggestions: ${report.made}`, ...(report.problem === null ? [] : [report.problem]), 'Review them with memory review.']);
     }
@@ -126,7 +126,7 @@ export async function runMemoryCommand(positional: readonly string[], options: M
       const sessions = text('sessions');
       const max = sessions === null ? 100 : Number(sessions);
       if (!Number.isSafeInteger(max) || max < 1 || max > 1000) return fail('usage', '--sessions takes a whole number from 1 to 1000.');
-      const analyzer = context.analyzer ?? defaultAnalyzer(context.store, { ...(context.configDir === undefined ? {} : { configDir: context.configDir }) });
+      const analyzer = context.analyzer ?? defaultAnalyzer(context.store, context.configDir === undefined ? {} : { configDir: context.configDir });
       const report = await runMemoryPass(context.store, { repo, actor: context.actor, analyzer, maxSessions: max, local: !options.has('no-local'), ...(context.evidenceRoot === undefined ? {} : { evidenceRoot: context.evidenceRoot }), ...(context.home === undefined ? {} : { home: context.home }) }, context.now);
       return ok({ report }, [`Sessions: ${report.sessions} found, ${report.analyzed} analysed now, ${report.cached} already analysed, ${report.failed} failed`, `Open gaps: ${report.gaps} · new proposals: ${report.proposals}`, ...report.problems.slice(0, 5).map(p => `  problem: ${p}`), report.proposals > 0 ? 'Review them with memory review, then memory apply <id> --decision accept|reject.' : 'Nothing to propose yet: a gap needs the same mistake in two distinct sessions.']);
     }

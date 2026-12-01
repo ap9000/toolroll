@@ -25,8 +25,8 @@ const tally = keys => {
   for (const key of keys) counts[key] = (counts[key] ?? 0) + 1;
   return counts;
 };
-/** Each `file(line,col): error TSnnnn:` line's file and code. */
-const tscErrors = stdout => [...stdout.matchAll(/^(.+?)\(\d+,\d+\): error TS(\d+):/gm)].map(([, file, code]) => ({ file, code }));
+/** Each `file(line,col): error TSnnnn:` line's place, file and code. */
+const tscErrors = stdout => [...stdout.matchAll(/^((.+?)\(\d+,\d+\)): error TS(\d+):/gm)].map(([, at, file, code]) => ({ at, file, code }));
 
 async function measure() {
   const [oxlint, knip, unusedNode, unusedBrowser, tests, attacks] = await Promise.all([
@@ -41,7 +41,8 @@ async function measure() {
   const dead = JSON.parse(knip).issues.flatMap(file => Object.entries(file)
     .filter(([kind]) => kind !== "file" && kind !== "owners")
     .flatMap(([kind, found]) => Array.from({ length: Array.isArray(found) ? found.length : Object.keys(found ?? {}).length }, () => kind)));
-  const unused = [...tscErrors(unusedNode), ...tscErrors(unusedBrowser)].filter(one => UNUSED_CODES.has(one.code)).length;
+  // The browser project reaches shared node modules too: a place both report counts once.
+  const unused = new Set([...tscErrors(unusedNode), ...tscErrors(unusedBrowser)].filter(one => UNUSED_CODES.has(one.code)).map(one => one.at)).size;
   return { oxlint: tally(lint), knip: tally(dead), tsc: { "unused locals and parameters": unused, "type errors in tests": tscErrors(tests).length,
     // The attack program also reaches the helpers and code it imports; those errors are counted where they belong.
     "type errors in attack tests": tscErrors(attacks).filter(one => one.file.startsWith("test/attacks/")).length } };

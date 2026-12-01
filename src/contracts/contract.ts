@@ -149,7 +149,7 @@ function issuesOf(issue: z.core.$ZodIssue, where: Where = {}): ContractIssue[] {
       });
     }
     case "invalid_type": {
-      const missing = "input" in issue ? issue.input === undefined : / received undefined$/.test(issue.message);
+      const missing = "input" in issue ? issue.input === undefined : issue.message.endsWith(" received undefined");
       // Keep required-null wording for required fields; an optional field given null has the wrong type, and so does
       // any null when the caller distinguishes null from missing.
       const optional = where.schema !== undefined && nodeAt(where.schema as unknown as Node, where.input, issue.path)?.optional === true;

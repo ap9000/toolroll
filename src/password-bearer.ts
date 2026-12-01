@@ -18,7 +18,7 @@ export const PASSWORD_BEARER_REFUSED = `Toolroll no longer accepts a password on
 
 /** Whether an Authorization header is a password bearer: a name and a secret, never an API token. */
 export function isPasswordBearer(authorization: string | undefined): boolean {
-  return authorization !== undefined && /^Bearer (.+):(.+)$/.test(authorization) && !/^Bearer so_/.test(authorization);
+  return authorization !== undefined && /^Bearer (.+):(.+)$/.test(authorization) && !authorization.startsWith("Bearer so_");
 }
 
 const parts = (version: string): number[] => (/^(\d+)\.(\d+)\.(\d+)/.exec(version) ?? [0, 0, 0, 0]).slice(1).map(Number);

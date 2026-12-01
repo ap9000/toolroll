@@ -245,7 +245,7 @@ export function refineFiledSizing(store: Store, taskId: string, input: SizingInp
 
 /** Wait for every classification still in flight (each is bounded by the budget). */
 export async function settleSizings(): Promise<void> {
-  while (pending.size > 0) await Promise.allSettled([...pending]);
+  while (pending.size > 0) await Promise.allSettled(pending);
 }
 
 // ---- the setting (Settings → General, `toolroll config set task-sizing`) -------------------------------------------

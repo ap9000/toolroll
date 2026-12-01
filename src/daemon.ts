@@ -164,7 +164,7 @@ export function launchdPlist(args: { label: string; command: readonly string[]; 
   if (entry?.endsWith(".js")) {
     try { for (const file of readdirSync(dirname(entry)).filter(name => /\.(js|ps1)$/.test(name)).sort()) digest.update(file).update(readFileSync(join(dirname(entry), file))); } catch { digest.update("unreadable-package"); }
   }
-  const environment = Object.entries({ PATH: args.pathEnv, ...(args.environment ?? {}), ...envTwins("SERVICE_DIGEST", digest.digest("hex")) })
+  const environment = Object.entries({ PATH: args.pathEnv, ...args.environment, ...envTwins("SERVICE_DIGEST", digest.digest("hex")) })
     .map(([key, value]) => `    <key>${xml(key)}</key>\n    <string>${xml(value)}</string>`)
     .join("\n");
   return `<?xml version="1.0" encoding="UTF-8"?>

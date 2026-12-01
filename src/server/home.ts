@@ -52,8 +52,8 @@ export type HomeFacts = {
   asks?: HomeAsks;
   /** Why this task's plan can't take a yes right now (render-tasks.ts consentDoorOf), or null when it can. */
   closedDoor: (taskId: string) => { title: string; why: string; road: "scope" | "agents" } | null;
-  /** The lead's last message in this person's main thread, already read through the chat's own access check
-   * (pages.ts leadLastMessage); null when there is none or this person may not read that thread. */
+  /** The lead's last message in this person's main thread, already read through the chat's own access check; null
+   * when there is none or this person may not read that thread. */
   leadMessage?: { text: string; at: string } | null;
 };
 

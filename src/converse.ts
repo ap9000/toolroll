@@ -968,7 +968,7 @@ export async function performChatRequest(
       redirect: "error",
       signal: args.signal,
     });
-  } catch (error) {
+  } catch {
     return { ok: false, problem: args.signal.aborted ? "timeout" : "network" };
   }
   if (response.status !== 200) return { ok: false, problem: `status-${response.status}` };

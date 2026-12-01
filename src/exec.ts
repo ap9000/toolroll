@@ -571,7 +571,7 @@ function resolveChildEnv(options: RunOptions): Record<string, string | undefined
     }
     return picked;
   }
-  const merged: Record<string, string | undefined> = { ...process.env, ...(env ?? {}) };
+  const merged: Record<string, string | undefined> = { ...process.env, ...env };
   for (const name of omitEnv ?? []) delete merged[name];
   for (const name of CHAT_KEYS_NEVER_INHERITED) {
     if (env?.[name] === undefined) delete merged[name];
@@ -1942,7 +1942,7 @@ export function cumulativeLiveResult(previous: Record<string, unknown>, latest: 
   const usageOf = (event: Record<string, unknown>): Record<string, unknown> | null =>
     event["usage"] !== null && typeof event["usage"] === "object" && !Array.isArray(event["usage"]) ? event["usage"] as Record<string, unknown> : null;
   const before = usageOf(previous), now = usageOf(latest);
-  const usage: Record<string, unknown> = { ...(now ?? {}) };
+  const usage: Record<string, unknown> = { ...now };
   for (const key of LIVE_SUMMED_USAGE) {
     const a = before === null ? null : count(before[key]), b = now === null ? null : count(now[key]);
     if (a !== null || b !== null) usage[key] = (a ?? 0) + (b ?? 0);

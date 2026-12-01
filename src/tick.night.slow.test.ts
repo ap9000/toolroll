@@ -808,7 +808,7 @@ describe("the bridge, end to end — a tap on a phone resumes the night", () => 
       call => call.method === "sendMessage" && call.params["reply_markup"] !== undefined,
     );
     const buttons = (
-      keyboarded[keyboarded.length - 1]?.params["reply_markup"] as {
+      keyboarded[keyboarded.length - 1]!.params["reply_markup"] as {
         inline_keyboard: { text: string; callback_data: string }[][];
       }
     ).inline_keyboard.flat();
@@ -886,7 +886,7 @@ describe("the bridge, end to end — a tap on a phone resumes the night", () => 
       call => call.method === "sendMessage" && call.params["reply_markup"] !== undefined,
     );
     const buttons = (
-      keyboarded[keyboarded.length - 1]?.params["reply_markup"] as {
+      keyboarded[keyboarded.length - 1]!.params["reply_markup"] as {
         inline_keyboard: { text: string; callback_data: string }[][];
       }
     ).inline_keyboard.flat();

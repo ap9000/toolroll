@@ -38,7 +38,7 @@ import { newestPullRequestOf,publishingOf,pullRequestBlocker } from '../pull-req
 import { structuredHandoffView,terminalDiffView } from "../result-evidence-readers.js";
 import { resultCheckLevel } from '../result-follow-ups.js';
 import { projectCheckSet } from '../check-levels.js';
-import type { TaskFamily, TaskArchive } from "../store.js";
+import type { TaskFamily } from "../store.js";
 import { archiveOf } from "../store.js";
 import { runActivityOf } from "../task-activity.js";
 import { taskFingerprint } from "../task-live.js";
@@ -74,7 +74,7 @@ type Scope
 import { oneLineOf } from "../plain-words.js";
 import { type Chrome, type Screen } from "./screen.js";
 import { refuse } from "./refuse.js";
-import { chatResultHref,refusedInPlace,reviewHref,taskChatHref,taskHref,type ServeOptions } from "./http.js";
+import { chatResultHref,refusedInPlace,taskChatHref,taskHref,type ServeOptions } from "./http.js";
 import { decisionsFor, type TaskChatFocus } from "./chat-projection.js";
 import { type ProjectPeek,type WorkRow } from "../task-projection.js";
 import { completionReceiptView,diffFileAnchor,evidenceLinksFor,followUpsFor,orderChangedFiles,parseReviewDiff,proofBundleView,receiptStatusOf,withinSignedTouches,type CompletionReceiptView,type ResultDetail,type TaskPullRequest } from "../result-projection.js";
@@ -1455,7 +1455,6 @@ export function shipViewOf(ship: ShipChecks | null, now: Date): NonNullable<Brow
   });
   const passed = ship.checks.filter(one => one.state === "passed" || one.state === "skipped" || one.state === "neutral").length;
   const failed = ship.checks.filter(one => one.state === "failed" || one.state === "cancelled").length;
-  const running = ship.checks.length - passed - failed;
   // The overall status is the observation's own (the one merges read); the rows only time each check.
   // `none` (the pull request closed or merged, or GitHub reported no checks) is never painted as passed.
   const state = ship.observed === "failing" ? "failed" as const : ship.observed === "passing" ? "passed" as const : ship.observed === "running" ? "running" as const : "none" as const;

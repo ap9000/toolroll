@@ -309,8 +309,8 @@ export function replyPieces(shaped: string): ReplyPiece[] {
 const slack = (value: string): string => value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 /** Discord's presentation syntax, escaped; mentions are broken so nothing pings. */
 export const discordPlain = (text: string): string =>
-  text.replace(/([\\`*_~|>#\[\]])/g, "\\$1").replace(/@/g, "@\u200b");
-const teams = (value: string): string => value.replace(/([\\`*_\[\]<>#])/g, "\\$1");
+  text.replace(/([\\`*_~|>#[\]])/g, "\\$1").replace(/@/g, "@\u200b");
+const teams = (value: string): string => value.replace(/([\\`*_[\]<>#])/g, "\\$1");
 
 /** One line of a shaped reply as console HTML (the console lays out paragraphs and lists itself). */
 export function replyHtmlInline(shapedLine: string): Html {

@@ -216,7 +216,7 @@ export async function publishPass(
     }
 
     if (publication.state === "pushed") {
-      const outcome = await openOrAdopt(store, publication, grant as PublicationGrant, exec, clock);
+      const outcome = await openOrAdopt(store, publication, exec, clock);
       if (!outcome.ok) {
         const attempts = store.recordPublicationError(publication.id, outcome.why, clock());
         report.problems.push(`publication ${publication.id}: ${outcome.why}`);
@@ -253,7 +253,6 @@ export function permitsPublication(
 async function openOrAdopt(
   store: Store,
   publication: Publication,
-  grant: PublicationGrant,
   exec: PublishExec,
   clock: () => Date,
 ): Promise<{ ok: true; adopted: boolean } | { ok: false; why: string }> {

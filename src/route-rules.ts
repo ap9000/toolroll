@@ -503,7 +503,7 @@ function resolveRuleNotices(store: Store, ruleId: number, now: Date): void {
 
 /** Hold a task approved under a rule that switched itself off: nothing starts on it (no strike: nothing ran) until a
  * person approves it again — the hold goes with that yes (store.ts sealScopeApproval). */
-export function holdRuleOff(store: Store, taskRef: number, taskId: string, model: string, now: Date): void {
+export function holdRuleOff(store: Store, taskRef: number, model: string, now: Date): void {
   const name = modelName(store, model);
   store.holdOwned({ taskRef, ownerKind: "backoff", ownerId: `rule-off:${taskRef}`, reason: `Results for ${name} dropped after you approved this. Approve it again or re-file it.`, until: null }, now);
 }
@@ -554,7 +554,7 @@ export function routeRulesPass(store: Store, repo: string, now: Date): { switche
         if (approved) {
           const held = ruleHoldOf(store, taskId);
           if (held === null) return;
-          holdRuleOff(store, ref, taskId, held.model, now);
+          holdRuleOff(store, ref, held.model, now);
           counts.held++;
         } else if (proposed?.kind === "rule" ? live.has(proposed.rule) : proposed?.kind === "trial" ? trialPlaceLive(store, proposed, ref) : true) {
           return;

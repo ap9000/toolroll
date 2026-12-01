@@ -47,8 +47,6 @@ export function flexibleThreadPaths(state: string, id: string): FlexibleThreadPa
   return { root, folder, repo: join(folder, "repo"), tmp: join(folder, "tmp"), cache: join(folder, "cache"), home: join(folder, "home") };
 }
 const qGet = (s: Store, sql: string, ...a: unknown[]) => s.handle.prepare(sql).get(...a) as Record<string, unknown> | undefined;
-const qAll = (s: Store, sql: string, ...a: unknown[]) => s.handle.prepare(sql).all(...a) as Record<string, unknown>[];
-const qRun = (s: Store, sql: string, ...a: unknown[]) => s.handle.prepare(sql).run(...a);
 
 function readThread(r: Record<string, unknown> | undefined): FlexibleThreadRow | null {
   return r === undefined ? null : { id: String(r["id"]), repo: String(r["repo"]), baseSha: String(r["base_sha"]), keepRef: String(r["keep_ref"]), folder: String(r["folder"]), createdBy: String(r["created_by"]), createdAt: String(r["created_at"]), state: String(r["state"]) as FlexibleThreadState, endedAt: r["ended_at"] === null ? null : String(r["ended_at"]), endDetail: r["end_detail"] === null ? null : String(r["end_detail"]), livePid: r["live_pid"] == null ? null : Number(r["live_pid"]) };
@@ -266,7 +264,7 @@ const refused = (check: FlexibleImportCheck, detail?: string): FlexibleImportRef
 
 export const FLEXIBLE_IMPORT_LIMITS = Object.freeze({ commits: 1_000, objects: 50_000, blobBytes: 16 * 1024 * 1024, diskBytes: 256 * 1024 * 1024, patchBytes: 64 * 1024 * 1024, fetchMs: 120_000, objectEntries: 500_000, inflatedBytes: 512 * 1024 * 1024, treeEntries: 200_000, importMs: 300_000 });
 export type FlexibleImportLimits = { readonly [K in keyof typeof FLEXIBLE_IMPORT_LIMITS]: number };
-const limitsOf = (over: Partial<FlexibleImportLimits> | undefined): FlexibleImportLimits => ({ ...FLEXIBLE_IMPORT_LIMITS, ...(over ?? {}) });
+const limitsOf = (over: Partial<FlexibleImportLimits> | undefined): FlexibleImportLimits => ({ ...FLEXIBLE_IMPORT_LIMITS, ...over });
 export const FLEXIBLE_IMPORTS_DIR = ".imports", FLEXIBLE_CHANGES_LIMITS = Object.freeze({ readMs: 30_000, patchBytes: 4 * 1024 * 1024 });
 const SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 export const flexibleImportRef = (thread: string, seq: number): string => `refs/toolroll/import/${thread}/${seq}`;
@@ -853,7 +851,7 @@ export async function runHardenedMainGitAsync(args: readonly string[], repoCwd: 
 }
 export function runTrustedCloneGit(binding: TrustedCloneBinding, args: readonly string[], input?: string, extraEnv?: Record<string, string>): string {
   const v = assertTrustedCloneGit(binding); if (!v.ok) throw new Error(v.error);
-  return execFileSync("git", [...EXTRA_DIRECT_CHAT_GIT_FLAGS, `--git-dir=${v.realGitDir}`, `--work-tree=${v.realClone}`, ...args], { cwd: v.realClone, encoding: "utf8", env: cleanGitEnv({ GIT_COMMON_DIR: v.realGitDir, ...(extraEnv ?? {}) }), input, maxBuffer: MAIN_GIT_BUFFER, stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"] });
+  return execFileSync("git", [...EXTRA_DIRECT_CHAT_GIT_FLAGS, `--git-dir=${v.realGitDir}`, `--work-tree=${v.realClone}`, ...args], { cwd: v.realClone, encoding: "utf8", env: cleanGitEnv({ GIT_COMMON_DIR: v.realGitDir, ...extraEnv }), input, maxBuffer: MAIN_GIT_BUFFER, stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"] });
 }
 export function cloneCommitIdentity(binding: TrustedCloneBinding | null): GitIdentity {
   if (binding === null) return DIRECT_CHAT_IDENTITY;

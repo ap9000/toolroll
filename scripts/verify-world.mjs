@@ -2,7 +2,7 @@
 import { randomBytes } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, realpathSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, join, sep } from 'node:path';
+import { join, sep } from 'node:path';
 // Suppress only SQLite's experimental notice in this reader, preserving every other warning.
 const emitWarning = process.emitWarning;
 process.emitWarning = function (warning, ...args) {

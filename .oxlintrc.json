@@ -17,7 +17,12 @@
     // columns with String() on purpose; these two rules flag every such read (about 650) without finding a bug.
     "typescript/no-base-to-string": "off",
     "typescript/restrict-template-expressions": "off",
+    // Off: what it still flags is `for (const x of [...set])`, the snapshot that lets a loop change the Set, Map or
+    // URLSearchParams it walks (or run listeners that subscribe more); the genuinely useless copies are gone.
+    "unicorn/no-useless-spread": "off",
 
+    // `const { omitted: _, ...rest } = row` is how a field is dropped from a copy.
+    "eslint/no-unused-vars": ["error", { "ignoreRestSiblings": true }],
     "eslint/no-var": "error",
     "eslint/prefer-const": "error",
     "eslint/no-useless-concat": "error",

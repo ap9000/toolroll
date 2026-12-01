@@ -124,7 +124,7 @@ export function createCompanionCanvas(deps: CompanionCanvasDeps): CompanionCanva
   const limiter = new CanvasLimiter(deps.limits, deps.nowMs);
   const captures = new CanvasCaptureManager({
     ...(deps.reads?.home !== undefined ? { home: deps.reads.home } : {}),
-    ...(deps.capture ?? {}),
+    ...deps.capture,
     onUpdated: () => {
       deps.capture?.onUpdated?.();
       deps.onMutated?.();

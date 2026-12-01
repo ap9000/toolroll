@@ -104,7 +104,7 @@ export async function runCode(run: CodeRun): Promise<CodeResult> {
     // first without breaking anything. Only our own paths are in the command; the card is only data.
     const ran = await run.shell("/bin/sh", ["-c", 'exec "$@" < "$FLOW_INPUT"', "flow-script", runtime.file, ...runtime.args], {
       cwd: run.cwd, timeoutMs: script.timeoutMinutes * 60_000, envAllowlist: SETUP_ENV_ALLOWLIST, omitEnv: SETUP_ENV_DENYLIST, processGroup: true,
-      env: { ...run.env, ...run.secrets, ...(run.launch?.env ?? {}), FLOW_INPUT: inputFile }, ...(run.launch?.fence ?? {}),
+      env: { ...run.env, ...run.secrets, ...run.launch?.env, FLOW_INPUT: inputFile }, ...run.launch?.fence,
       ...(run.beforeSpawn === undefined ? {} : { beforeSpawn: run.beforeSpawn }),
     });
     const printed = codeOutput(ran.stdout, run.secrets);

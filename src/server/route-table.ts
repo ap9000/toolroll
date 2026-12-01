@@ -854,7 +854,7 @@ post("settings", "settings.learning-change", "/settings/learning/change", { proj
 // A page shows the last check; these ask again (docs/plans/get-side-effects.md).
 post("settings", "control.models-refresh", "/control/models-refresh", anyApprover("Project setup requires an approver."));
 post("settings", "settings.connection-check", "/settings/connection/check", anyApprover("An approver checks a sign-in.", "/settings"));
-for (const one of ["setup-preview", "setup-approve", "instructions-preview", "instructions-approve"]) post("settings", `control.${one}`, `/control/${one}`, { ...(one.endsWith("approve") ? { scope: "step-up" as const } : {}) });
+for (const one of ["setup-preview", "setup-approve", "instructions-preview", "instructions-approve"]) post("settings", `control.${one}`, `/control/${one}`, one.endsWith("approve") ? { scope: "step-up" as const } : {});
 for (const [service, name] of [["slack", "Slack"], ["teams", "Teams"], ["discord", "Discord"]] as const) {
   for (const one of ["connect", "pair", "unpair", "disconnect", "alerts"]) post("settings", `settings.${service}-${one}`, `/settings/${service}/${one}`, { scope: "step-up", ...approver(`An installation approver can connect ${name}.`, "/settings") });
 }

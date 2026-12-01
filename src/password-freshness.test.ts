@@ -655,8 +655,8 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     // Settings → General: interactive agent threads, an instance operator's step-up proved and written in one transaction.
     // Your own Claude sign-in for threads: checked again, or removed (yours, or an operator removing someone else's), each
     // proved in its own transaction.
-    "src/server/settings.ts#createSettingsHandlers@1>flexibleSignInCheckAct@154>proved:store.transact(_)@1": 1,
-    "src/server/settings.ts#createSettingsHandlers@1>flexibleSignInClearAct@155>removed:store.transact(_)@2": 1,
+    "src/server/settings.ts#createSettingsHandlers@1>flexibleSignInCheckAct@153>proved:store.transact(_)@1": 1,
+    "src/server/settings.ts#createSettingsHandlers@1>flexibleSignInClearAct@154>removed:store.transact(_)@2": 1,
     "src/server/settings.ts#createSettingsHandlers@1>flexibleSwitchAct@120>saved:store.transact(_)@2": 1,
     "src/server/settings.ts#createSettingsHandlers@1>teamsAct@86><anonymous>@1": 1,
     "src/server/settings.ts#createSettingsHandlers@1>updatesAct@57><anonymous>@1": 1,

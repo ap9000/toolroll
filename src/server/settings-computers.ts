@@ -175,13 +175,11 @@ function buildersSection(deps: ComputersDeps, subject: ComputersSubject): Sectio
             sub: `${one.host} · ${lineOf(one, ctx.now, deps.ago)}`,
             badge: one.retired ? "Retired" : RESOURCE[one.state].word,
             badgeTone: one.retired ? "neutral" : one.state === "offline" ? "bad" : "ok",
-            links: [
-              ...(detail !== null && "one" in detail && detail.one.name === one.name
+            links: (detail !== null && "one" in detail && detail.one.name === one.name
                 ? (retire && summary.manage && !one.retired
                     ? [{ label: `Retire ${one.name}`, href: changeHref(retire, null, { computer: one.name }), variant: "danger" as const }]
                     : [])
                 : [{ label: "Details", href: `${sectionHref(declaration, { open: true, extra: { computer: one.name } })}#builders`, variant: "ghost" as const }]),
-            ],
           })),
         },
       ];

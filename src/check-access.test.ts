@@ -260,7 +260,7 @@ describe("sign-ins: on wherever the OS fence is (0.9.70, sandbox parity C10: the
     mkdirSync(join(dir, "home", ".codex"), { recursive: true });
     (await import("node:fs")).writeFileSync(join(dir, "home", ".codex", "auth.json"), "{}");
     try {
-    const result = await signInsLaunch(store, own, join(own, "tmp"), dir, { version: 1, mode: "open", hosts: [], loopback: "proxy-only" }, []);
+    const result = await signInsLaunch(join(own, "tmp"), dir, { version: 1, mode: "open", hosts: [], loopback: "proxy-only" });
     if ("problem" in result) throw new Error(result.problem);
     const { homedir } = await import("node:os");
     const { realpathSync } = await import("node:fs");
@@ -276,7 +276,7 @@ describe("sign-ins: on wherever the OS fence is (0.9.70, sandbox parity C10: the
     const own = join(dir, "launch-keychain");
     mkdirSync(join(own, "tmp"), { recursive: true });
     const fake: Record<string, string> = { "Claude Code-credentials": JSON.stringify({ claudeAiOauth: { accessToken: "sk-ant-oat01-synthetic-token", refreshToken: "never-passed" } }), "gh:github.com": `go-keyring-base64:${Buffer.from("gho_synthetic123456").toString("base64")}` };
-    const result = await signInsLaunch(store, own, join(own, "tmp"), dir, { version: 1, mode: "open", hosts: [], loopback: "proxy-only" }, [], "darwin", () => keychainSignIns("darwin", service => fake[service] ?? null));
+    const result = await signInsLaunch(join(own, "tmp"), dir, { version: 1, mode: "open", hosts: [], loopback: "proxy-only" }, "darwin", () => keychainSignIns("darwin", service => fake[service] ?? null));
     if ("problem" in result) throw new Error(result.problem);
     expect(result.env).toMatchObject({ CLAUDE_CODE_OAUTH_TOKEN: "sk-ant-oat01-synthetic-token", GH_TOKEN: "gho_synthetic123456" });
     expect(JSON.stringify(result.env)).not.toContain("never-passed");

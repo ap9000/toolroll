@@ -515,7 +515,7 @@ export function fitFlowText(template: string, card: FlowFillCard, limit = FLOW_G
   const build = () => { let at = 0; return template.replace(FILLED, () => { const i = at++; return attached.has(i) ? marks[i]! : values[i]!; }).trim(); };
   let goal = build();
   // The longest first, so the fewest values leave the goal.
-  const order = values.map((value, i) => i).filter(i => values[i]!.length > marks[i]!.length).sort((a, b) => values[b]!.length - values[a]!.length);
+  const order = values.map((_, i) => i).filter(i => values[i]!.length > marks[i]!.length).sort((a, b) => values[b]!.length - values[a]!.length);
   for (const i of order) {
     if (goal.length <= limit) break;
     attached.add(i);
@@ -718,7 +718,7 @@ export function flowFromSteps(input: unknown, previous: FlowDefinition | null = 
       ...(kind === "subagent" ? step.routes !== undefined ? routesOf(step.routes) : old?.routes === undefined ? {} : { routes: old.routes } : {}),
       ...(kind === "subagent" && (step.reply ?? old?.reply) === true ? { reply: true as const } : {}),
       ...(kind === "choose" ? { options: choicesFromStep(step, old?.options ?? null, at, find) } : {}),
-      ...(kind === "task" && (step.repo ?? old?.repo) !== undefined && (step.repo ?? old?.repo)!.trim() !== "" ? { repo: (step.repo ?? old?.repo)!.trim() } : {}),
+      ...(kind === "task" && (step.repo ?? old?.repo ?? "").trim() !== "" ? { repo: (step.repo ?? old?.repo ?? "").trim() } : {}),
       ...(() => {
         // "If no reply" on a choice is where it moves once the reminder comes.
         const asked = kind === "choose" && step.thenMoveTo === undefined && typeof step.ifNoReply === "string" ? { ...step, thenMoveTo: step.ifNoReply } : step;
@@ -865,7 +865,7 @@ export function flowTerms(definition: FlowDefinition, previous: FlowDefinition |
       if (stage.sort.notes.length > 0) lines.push(`Also notes: ${stage.sort.notes.map(one => one.kind === "score" ? `${one.question} (${one.levels?.join(" / ")})` : `${one.question} (yes or no)`).join("; ")}`);
     }
     else if (stage.kind === "pull-request") {
-      const approval = [...definition.stages.slice(0, index)].reverse().find(one => one.kind === "approval");
+      const approval = definition.stages.slice(0, index).reverse().find(one => one.kind === "approval");
       lines.push("Opens a pull request for the card's built result, then waits for CI.",
         `Checks pass → ${stage.merge === undefined ? to(stage.next) : `merges it (${stage.merge}) and deletes its branch, only when a person approved it${approval === undefined ? "" : ` at ${approval.title}`} since it was built. Then → ${to(stage.next)}`}`,
         `Checks fail → ${stage.onFail === null ? "waits there, naming the failing check." : `${to(stage.onFail)} The failing check is named on the card.`}`);

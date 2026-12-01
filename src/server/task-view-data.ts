@@ -13,7 +13,6 @@ import type { AssignmentSnapshot } from "../assignment.js";
 import { holdOwnerWords } from "../board.js";
 import type {
   BrowserAgentControls,
-  BrowserCoordinatorProposal,
   BrowserDecisionCard,
   BrowserFamilyHistory,
   BrowserPlanDocEditor,
@@ -52,9 +51,8 @@ import { starterForWork } from "../flow-starters.js";
 import type { Gap } from "../gaps.js";
 import { handoverHasContent, handoverLines, handoverNoteOf } from "../handover-note.js";
 import { passwordlessRendering } from "../html.js";
-import { SUBSCRIPTION_CAPABLE } from "../keys.js";
 import { failedAttemptSentence, retryNoteOf, START_BUILDER_COMMAND, startBuilderHref, STORAGE_HOLD_PREFIX, type FailureExplanation } from "../needs-you.js";
-import { chosenWords, PHASES as ROUTE_PHASES, TASK_SIZES } from "../phase-routing.js";
+import { PHASES as ROUTE_PHASES, TASK_SIZES } from "../phase-routing.js";
 import { oneLineOf } from "../plain-words.js";
 import { parseExecutionPlanDocument } from "../plan.js";
 import { projectName } from "../project.js";
@@ -68,7 +66,7 @@ import type { ReleaseView } from "../release-view.js";
 import { completionReceiptData, homePhaseWords, incidentWords, reasonWords, receiptStatusOf, runNoun, verificationExplanation, verificationRecovered, type CompletionReceiptView, type EvidenceLinkMap, type TaskPullRequest } from "../result-projection.js";
 import { evidenceShortenedWords } from "../result-review.js";
 import { wasInterrupted } from "../run-ending.js";
-import { acceptanceToLines, approvalOf, freshUntil, liveChainFromJson, releaseAsksAgainWords, releaseCheckSentence, releaseTermsSentence, type AcceptanceCriterion, type Scope, type UnattendedPermissionMode } from "../scope.js";
+import { acceptanceToLines, approvalOf, freshUntil, type Scope, type UnattendedPermissionMode } from "../scope.js";
 import { steerDestinationWords, steerStandingParts } from "../steer-status.js";
 import type { CheckProgress, CoordinatorProposal, Decision, ExternalMirror, Hold, Incident, Publication, PublicationGrant, RepairChainRow, ReviewRetryState, Run, SteerNote, Store, Task } from "../store.js";
 import { runCostWords } from "../summary.js";
@@ -77,7 +75,6 @@ import type { TaskControlView } from "../task-control.js";
 import { safePrUrl, taskLinkFromLegacy, taskLinkOf } from "../task-link.js";
 import {
   agentNameWords,
-  agentsStandingWords,
   agentsSummaryWords,
   approvalProofWords,
   approvedKitOf,
@@ -85,7 +82,6 @@ import {
   cancelPinsOf,
   consentDoorOf,
   earlierVersionsWords,
-  EVIDENCE_PLAIN,
   EVIDENCE_SHEET,
   milestoneStateWord,
   publicationFactsOf,
@@ -108,7 +104,6 @@ import { assignmentStageOf, demoChecksOf, requirementWordOf, stageOfCode, STATUS
 import { archivedWords } from "../tidy.js";
 import { buildProgressOf, dispatchActionLabel, earlierAttemptsWords, receiptPublicationWords, resultStatusOf, REVIEW_TOKENS, stepRowsOf, workStatusOf, type DisplayStatus, type ReviewFacts, type WorkStatus } from "../workspace-projection.js";
 import { writesWords } from "../writes-mode.js";
-import { permissionPlainWords } from "../chat-decide.js";
 import { isOverdue } from "./chrome-helpers.js";
 import { reviewHref, taskChatHref, taskHref } from "./http.js";
 import { sentenceCase } from "./screen.js";
@@ -1217,7 +1212,7 @@ export function buildTaskView(data: TaskViewInput): BrowserTaskView {
   if (data.family != null && data.family.root.id !== task.id) links.push({ label: "Parent", parts: [{ label: data.family.root.title, href: `${taskHref(data.family.root.id)}?version=${encodeURIComponent(data.family.root.id)}` }] });
   const blockers = data.waitsFor ?? [];
   if (blockers.length > 0) links.push({ label: "Blocked by", parts: blockers.flatMap((one, index) => [...(index === 0 ? [] : [", "]), one.admitted ? { label: one.title ?? one.id, href: taskHref(one.id) } : one.id]) });
-  const laterVersions = (data.family?.versions ?? []).filter((one, index, all) => index > all.findIndex(version => version.id === task.id) && all.findIndex(version => version.id === task.id) >= 0);
+  const laterVersions = (data.family?.versions ?? []).filter((_, index, all) => index > all.findIndex(version => version.id === task.id) && all.findIndex(version => version.id === task.id) >= 0);
   if (laterVersions.length > 0) links.push({ label: "Follow-ups", parts: laterVersions.flatMap((one, index) => [...(index === 0 ? [] : [", "]), { label: one.title, href: `${taskHref(data.family!.root.id)}?version=${encodeURIComponent(one.id)}` }]) });
   const published = facts.find(one => one.label === "Published");
   if (published !== undefined) links.push({ ...published, label: "Pull request" });
@@ -1435,7 +1430,7 @@ export function buildTaskView(data: TaskViewInput): BrowserTaskView {
       peekable: data.degraded === undefined && data.peekable === true,
     });
   }
-  const dispatchMatrix = (matrix: readonly CriterionMatrixRow[], runId: number, links: EvidenceLinkMap, verdict: ProofVerdict | null): BrowserResultChecksView["matrix"] => {
+  const dispatchMatrix = (matrix: readonly CriterionMatrixRow[], links: EvidenceLinkMap, verdict: ProofVerdict | null): BrowserResultChecksView["matrix"] => {
     const checkKinds: Record<"check" | "changed-path" | "screenshot" | "manual-review", string> = { check: "Checks", "changed-path": "Changed files", screenshot: "Screenshots", "manual-review": "You check" };
     return matrix.map(row => {
       const state = row.state;
@@ -1525,7 +1520,7 @@ export function buildTaskView(data: TaskViewInput): BrowserTaskView {
         runId: proof.runId,
         accepted: acc === null ? null : { approver: acc.approver, note: acc.note },
         reasons: [...new Set(proof.proofReasons.map(plainReasonWords))],
-        matrix: dispatchMatrix(proof.proofMatrix, proof.runId, proof.proofMatrixLinks, proof.proofVerdict),
+        matrix: dispatchMatrix(proof.proofMatrix, proof.proofMatrixLinks, proof.proofVerdict),
         semanticCoverage: !proof.proofMatrix.some(r => r.review != null || r.assessment !== undefined) ? null : {
           satisfied: cov.satisfied === true ? "satisfied" : cov.satisfied === null ? "unsettled" : "unsatisfied",
           policy: cov.policy, upheldCount: cov.upheld.length, total: cov.total,
@@ -1548,7 +1543,7 @@ export function buildTaskView(data: TaskViewInput): BrowserTaskView {
     const cov = proof.proofMatrix.some(r => r.review != null || r.assessment !== undefined) ? semanticCoverage(proof.proofMatrix, proof.qualityMode ?? "default") : null;
     const proofDetails = proof.proofMatrix.length === 0 && !conflict && proof.repairChain == null ? null : {
       summary: proof.proofMatrix.length === 0 ? "Verification details" : `${proof.proofMatrix.length} requirement${proof.proofMatrix.length === 1 ? "" : "s"} · View details`,
-      matrix: dispatchMatrix(proof.proofMatrix, proof.runId, proof.proofMatrixLinks, proof.proofVerdict),
+      matrix: dispatchMatrix(proof.proofMatrix, proof.proofMatrixLinks, proof.proofVerdict),
       runId: proof.runId,
       semanticCoverage: cov === null ? null : { satisfied: cov.satisfied === true ? ("satisfied" as const) : cov.satisfied === null ? ("unsettled" as const) : ("unsatisfied" as const), policy: cov.policy, upheldCount: cov.upheld.length, total: cov.total },
       reviewConflict: conflict,

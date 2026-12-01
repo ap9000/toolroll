@@ -165,7 +165,7 @@ const machineUnknown = (error: unknown): boolean =>
 
 /** A daemon token for a relay: `aud` its host; an HTTP admission call's also names its method and exact path. */
 function daemonTokenFor(keys: CompanionHostKeys, aud: string, call?: { htm: "PUT" | "POST" | "DELETE"; htu: string }): string {
-  return signRelayToken(keys.relayPriv, { role: "daemon", machineId: keys.machineId, aud, ...(call ?? {}), ttlSec: 60 });
+  return signRelayToken(keys.relayPriv, { role: "daemon", machineId: keys.machineId, aud, ...call, ttlSec: 60 });
 }
 
 /**

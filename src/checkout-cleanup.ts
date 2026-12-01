@@ -351,7 +351,7 @@ export function checkoutKeepWhy(pool: WorktreePool, row: WorktreeRow, statuses: 
 }
 
 async function eachAtMost<T, R>(items: readonly T[], limit: number, work: (item: T) => Promise<R>): Promise<R[]> {
-  const out: R[] = new Array(items.length);
+  const out: R[] = [];
   let next = 0;
   await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async () => {
     while (next < items.length) { const at = next++; out[at] = await work(items[at]!); }

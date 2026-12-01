@@ -192,7 +192,7 @@ export function completeAndOpenPullRequest(
     // A laptop's local owner (no password) never opens a pull request: it publishes outside this computer. Refused
     // before anything is read or written, whatever the result (local-owner slice 0).
     const local = currentLocalOwner();
-    if (local !== null) return refuse("local-owner", `Opening a pull request needs your password. ${store.accountOf(local.account)?.passwordSet === true ? "Sign in with your password to do this." : "Set a password first: run \`toolroll password set\`."}`);
+    if (local !== null) return refuse("local-owner", `Opening a pull request needs your password. ${store.accountOf(local.account)?.passwordSet === true ? "Sign in with your password to do this." : "Set a password first: run `toolroll password set`."}`);
     const current = assignmentOf(store, input.taskId, now, { principal: "operator", repos: input.who.repos }, input.root);
     const receipt = current?.receipt ?? null;
     if (current === null || receipt === null || receipt.runId !== input.runId || receipt.digest !== input.digest) {

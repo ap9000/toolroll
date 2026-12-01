@@ -329,7 +329,7 @@ function detailsOf(headline: Headline, facts: TaskStatusFacts): StatusDetail[] {
   const pr = facts.pullRequest;
   if (pr != null) {
     const name = pr.number === null ? "Pull request" : `#${pr.number}`;
-    const github = pr.url !== null && /^https:\/\/github\.com\//.test(pr.url) ? pr.url : null;
+    const github = pr.url !== null && pr.url.startsWith("https://github.com/") ? pr.url : null;
     if (pr.state === "none") row("pull-request", "Pull request", "None", "none");
     else if (pr.state === "opening") row("pull-request", "Pull request", "Opening…", "running", { why: pr.error });
     else if (pr.state === "merged") row("pull-request", "Pull request", `${name} merged`, "ok", { href: github, why: pr.note ?? null });
@@ -429,7 +429,7 @@ export function stageOfCode(code: string, options: { needsPerson?: boolean; plan
 export function pullRequestFactOf(publication: { state: string; prNumber?: number | null; prUrl: string | null; remoteState: string | null; lastCheckState?: string | null; lastError?: string | null; merged?: boolean;
   githubRepo?: string; base?: string; head?: string } | null): PullRequestFact | null {
   if (publication === null) return null;
-  const safe = (part: string | undefined) => part !== undefined && /^[A-Za-z0-9_.\/-]+$/.test(part) && !part.includes("..") ? part : null;
+  const safe = (part: string | undefined) => part !== undefined && /^[A-Za-z0-9_./-]+$/.test(part) && !part.includes("..") ? part : null;
   const repo = safe(publication.githubRepo), from = safe(publication.base), to = safe(publication.head);
   const compareUrl = repo !== null && /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo) && from !== null && to !== null ? `https://github.com/${repo}/compare/${from}...${to}?expand=1` : null;
   const seen = publication.lastCheckState;

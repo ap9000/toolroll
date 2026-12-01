@@ -11,7 +11,6 @@ import type { TaskRooms } from '../task-live.js';
 import { type IncomingMessage,type ServerResponse } from "node:http";
 import { type AssignmentSnapshot } from '../assignment.js';
 import { type BrowserPhoneCard,type BrowserResultView,type BrowserTaskTab,type BrowserUpdates } from '../browser-workspace.js';
-import type { Html } from '../html.js';
 import { CodingWorkspace } from '../agent-thread/coding-compat.js';
 import { type FormFieldOf,type FormView } from "../contracts/console-api.js";
 import type { DemoLead } from "../demo.js";

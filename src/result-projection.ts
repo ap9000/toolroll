@@ -45,7 +45,7 @@ import type { AcceptanceCriterion, approvalOf } from "./scope.js";
 import type { Artifact, DiffComment, Publication, RepairChainRow, ReviewRetryState, Run, Store, TaskState, TypedNote } from "./store.js";
 import { safePrUrl, taskLinkOf } from "./task-link.js";
 import { publicationFactsOf, statusActionHref } from "./task-projection.js";
-import { approvedCheckOf, approvedCheckStateOf, checkBackingOf, CHECK_COMMAND_CHANGED, CHECKED_AT_RELEASE, checksFactOf, CHECK_UNREADABLE, demoChecksOf, pullRequestFactOf, receiptChecksOf, requirementsOf, requirementWordOf, type ChecksFact, type PullRequestFact, type TaskStatus } from "./task-status.js";
+import { approvedCheckOf, approvedCheckStateOf, checkBackingOf, CHECKED_AT_RELEASE, checksFactOf, CHECK_UNREADABLE, demoChecksOf, pullRequestFactOf, receiptChecksOf, requirementsOf, requirementWordOf, type ChecksFact, type PullRequestFact, type TaskStatus } from "./task-status.js";
 import { ACCEPT_NEEDS_REASON as WORKSPACE_ACCEPT_NEEDS_REASON, acceptWordsOf, cantAcceptYetOf, evidenceProblemOf, MISMATCH_HEADLINE, receiptHeadingOf, receiptPublicationWords, reportMismatchesOf, RESULT_DECISION_SENTENCE, resultHeadlineOf, resultStatusOf, REVIEW_TOKENS, type DisplayStatus, type PublicationFacts, type ReviewFacts } from "./workspace-projection.js";
 import { when } from "./server/chrome-helpers.js";
 import { chatResultHref, reviewHref, taskChatHref, taskHref } from "./server/http.js";
@@ -1634,7 +1634,7 @@ export function reviewCockpitDetailData(
     host.kind === "task" ? `${host.base}&run=${run.id}${section === "summary" ? "" : `&section=${section}`}` : taskLinkOf({ task: view.taskId, run: run.id, section });
   const assignment = view.assignment === null ? null : assignmentWithEvidence(view.assignment, receiptStatusOf(view.detail.receipt), run.id);
   const saved = assignment?.receipt?.checks;
-  const checks = saved === undefined || assignment?.receipt == null ? undefined : { ...saved, ...(receiptChecksOf(assignment.receipt) ?? {}), detail: saved.detail };
+  const checks = saved === undefined || assignment?.receipt == null ? undefined : { ...saved, ...receiptChecksOf(assignment.receipt), detail: saved.detail };
   const own = taskLinkOf({ task: view.taskId, run: run.id });
   const ownOr = (href: string): string | null => href === own || /^[&#]/.test(href.slice(own.length)) && href.startsWith(own) ? href.slice(own.length) : null;
   const failure = view.failure == null ? null : {

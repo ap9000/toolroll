@@ -110,9 +110,9 @@ export const MODEL_PATHS: readonly RegExp[] = Object.freeze([
 /** Whether a changed path can affect an upgrade: the plane's copy of scripts/release-check.mjs needsUpgrade. Its
  * version-only exception is decided apart, from verified blobs (versionOnlyChange), never from the path alone. */
 export function upgradeRelevant(file: string): boolean {
-  if (/^(docs|evidence|design|output)\//.test(file) || /\.md$/.test(file) || file === "LICENSE") return false;
-  if (/\.test\.[cm]?[jt]sx?$/.test(file) || /^test\//.test(file)) return false;
-  if (/^src\/(browser|design)\//.test(file) || /\.css$/.test(file)) return false;
+  if (/^(docs|evidence|design|output)\//.test(file) || file.endsWith(".md") || file === "LICENSE") return false;
+  if (/\.test\.[cm]?[jt]sx?$/.test(file) || file.startsWith("test/")) return false;
+  if (/^src\/(browser|design)\//.test(file) || file.endsWith(".css")) return false;
   if (/^scripts\/(app-e2e|flows-e2e|e2e-parallel)\.mjs$/.test(file)) return false;
   return true;
 }
@@ -437,7 +437,7 @@ export function versionOnlyChange(path: string, before: Buffer | null, after: Bu
     const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
     const json = JSON.parse(text) as unknown;
     // Parsing is lossy for duplicate keys and rounded numbers. Such bytes never earn an exemption.
-    const tokens = (value: string) => JSON.stringify(value.match(/"(?:\\.|[^"\\])*"|[^\s"{}\[\]:,]+|[{}\[\]:,]/g));
+    const tokens = (value: string) => JSON.stringify(value.match(/"(?:\\.|[^"\\])*"|[^\s"{}[\]:,]+|[{}[\]:,]/g));
     if (tokens(text) !== tokens(JSON.stringify(json))) throw new Error("ambiguous JSON");
     if (json === null || typeof json !== "object" || Array.isArray(json)) throw new Error("not an object");
     const object = json as Record<string, unknown>;

@@ -139,7 +139,7 @@ import { CHECK_RECOVERY_HELD, readCheckRecoveryHoldsForTaskRef } from "./check-r
 import { currentRuntime, driftWords, releaseStalledUpdate, serviceDriftHere, waitingUpdate } from "./toolroll-update.js";
 import { dur } from "./design/kit.js";
 import {
-  requeueEligibility, type ClosedState, checkoutIdle, setCheckoutIdle, leadQuickAnswersOn, setLeadQuickAnswers, openStore, openStoreNoMigrate, initLocalMode, localModeCandidate, consoleServingNow, consoleComponent, consoleRowForPort, openConsoleRows, enrollOwnerPassword, installationCreatedBy, laptopPortOf, recordLaptopPort, localModeOf, localOwnerBinding, type InitLocalModeResult, archiveTaskFamily, restoreTaskFamily, shipChecksForTask, elapsedSeconds, CONCURRENT_WRITER_WAIT_MS, isDatabaseBusy, briefly, databasePath, BUILT_IN, parseCapabilityKey, verifiedAuthor, isDigestTime, predecessorWatches, RESULT_SCREENSHOTS, lifecycleOf, reportLifecycle, beatLifecycle, type ResultScreenshots, type Capability, type ReviewRetryState, type Store, type TaskState, type Publication,
+  requeueEligibility, type ClosedState, checkoutIdle, setCheckoutIdle, leadQuickAnswersOn, setLeadQuickAnswers, openStore, openStoreNoMigrate, initLocalMode, localModeCandidate, consoleServingNow, consoleComponent, consoleRowForPort, openConsoleRows, enrollOwnerPassword, installationCreatedBy, laptopPortOf, recordLaptopPort, localModeOf, localOwnerBinding, type InitLocalModeResult, archiveTaskFamily, restoreTaskFamily, shipChecksForTask, elapsedSeconds, CONCURRENT_WRITER_WAIT_MS, isDatabaseBusy, briefly, databasePath, BUILT_IN, parseCapabilityKey, verifiedAuthor, isDigestTime, predecessorWatches, RESULT_SCREENSHOTS, reportLifecycle, beatLifecycle, type ResultScreenshots, type Capability, type ReviewRetryState, type Store, type TaskState, type Publication,
 } from "./store.js";
 import { createHash, randomBytes, randomInt, randomUUID } from "node:crypto";
 import { claimInstance, clearInstance, instanceRunDir, openInstanceSocket, prepareRunDir, proveLiveConsole } from "./console-instance.js";
@@ -345,7 +345,7 @@ import { TEMPLATES, templateByName } from "./templates.js";
 import { isDirectChatProvider, isSubscriptionChatProvider, priceOf, PRICED_MODELS } from "./converse.js";
 import { clearFallbackChain, dispatchEntryOf, entryMovesOnWords, entryWords, fallbackSettingOf, parseEntry, reconcileWalks, setFallbackChain, setPaidGrant, type FallbackEntry } from "./fallback.js";
 import { resolvePhaseAgent, resolveScopeProfile, resolveRouteCandidates, routeOfTask, INSTALLATION_SCOPE, type TaskRoute } from "./agentconfig.js";
-import { applyModelChoices, stateDigest, type ApplyResult, type ExtraWrite, type ModelChange, type Slot, type SlotPhase } from "./model-choices.js";
+import { applyModelChoices, type ApplyResult, type ExtraWrite, type ModelChange, type Slot, type SlotPhase } from "./model-choices.js";
 import { isTaskSize, legOf, projectRoute, readinessRefuses, routeDigestOf, routeWords, TASK_SIZES, PHASES as ROUTE_PHASES, type TaskSize, type ReadinessLookup, type ReadinessObservation, type RouteOverride, type RouteStamp } from "./phase-routing.js";
 import { observeProviderReadiness, reportProviderReadinessAuthed } from "./runner.js";
 import { retryVanishedWhenStopped } from "./vanished-retry.js";
@@ -1420,7 +1420,7 @@ export async function runOperateAs(
   // The task a `task add` filed is only known once it runs; the final history line names it.
   let filed: string | null = null;
   const run: RemoteRun = Object.freeze({ account: principal.account, scope: proved.scope, tokenName: proved.tokenName, source, secret: remoteSecret(), allows,
-    lens: remoteLensOf(store, scope, allows), noteTask: (taskId: string) => { filed = taskId; }, files: Object.freeze({ ...(opts.files ?? {}) }) });
+    lens: remoteLensOf(store, scope, allows), noteTask: (taskId: string) => { filed = taskId; }, files: Object.freeze({ ...opts.files }) });
   record("requested", project.repo, project.taskId, null);
   let code: number;
   try {
@@ -2897,7 +2897,7 @@ async function tickCommand(
     if (!wantsPlan && !wantsScout) {
       const ruleHeld = ruleHoldOf(store, id);
       if (ruleHeld !== null) {
-        holdRuleOff(store, ref.id, id, ruleHeld.model, clock());
+        holdRuleOff(store, ref.id, ruleHeld.model, clock());
         dispatched.push({ id, outcome: "skipped", reason: "rule-switched-off", detail: `${id}: results for ${ruleHeld.model} dropped after this was approved — approve it again or re-file it` });
         continue;
       }
@@ -4332,7 +4332,7 @@ async function decideCommand(
   const acting = await askCredentials(flags, context);
   const verified = acting === null ? null : authenticateApprover(store, acting.name, acting.token);
   if (acting === null || !verified?.ok) return refuseApprover(context, "decide", verified, "answering takes `--as <you> --token <t>` — who decided is recorded, not asserted", String(id));
-  const { name: asWho, token } = acting;
+  const { name: asWho } = acting;
 
   const note = text(flags, "note");
   const answered = store.answerDecision(
@@ -4599,7 +4599,7 @@ async function requeueTask(
   const acting = await askCredentials(flags, context);
   const verified = acting === null ? null : authenticateApprover(store, acting.name, acting.token);
   if (acting === null || !verified?.ok) return refuseApprover(context, "task requeue", verified, "requeueing takes `--as <you> --token <t>` — who overrode the stall is recorded, not asserted", id);
-  const { name: asWho, token } = acting;
+  const { name: asWho } = acting;
 
   const result = store.requeueTask(id, asWho, clock());
   if (!result.ok) {
@@ -4776,7 +4776,7 @@ async function incidentCommand(
   const acting = await askCredentials(flags, context);
   const verified = acting === null ? null : authenticateApprover(store, acting.name, acting.token);
   if (acting === null || !verified?.ok) return refuseApprover(context, "incident resolve", verified, "resolving takes `--as <you> --token <t>` — who looked is recorded, not asserted", String(id));
-  const { name: asWho, token } = acting;
+  const { name: asWho } = acting;
 
   const resolved = store.resolveIncident(id, asWho, clock());
   if (!resolved) return fail(write, json, "incident resolve", "unknown-or-resolved", `no unresolved incident ${id}`, EXIT.refused);
@@ -5178,7 +5178,7 @@ async function keysCommand(
       return fail(write, json, "keys set", "usage", `cannot read \`${file}\``, EXIT.usage);
     }
   } else {
-    if (process.stdin.isTTY) return fail(write, json, "keys set", "usage", "pipe the key in (\`toolroll keys set gemini < key.txt\` or via --key-file) — a key on an argv is visible to every process list", EXIT.usage);
+    if (process.stdin.isTTY) return fail(write, json, "keys set", "usage", "pipe the key in (`toolroll keys set gemini < key.txt` or via --key-file) — a key on an argv is visible to every process list", EXIT.usage);
     const chunks: Buffer[] = [];
     for await (const chunk of process.stdin) chunks.push(chunk as Buffer);
     value = Buffer.concat(chunks).toString("utf8");
@@ -6734,7 +6734,7 @@ function startTelegramFollower(args: {
   signal: AbortSignal;
   progress: (line: string) => void;
   label: string;
-  died: { prefix: string; then: string };
+  died: { prefix: string; next: string };
   owner?: string;
 }): Promise<FollowReport | null> | null {
   const { context, progress, label } = args;
@@ -6771,7 +6771,7 @@ function startTelegramFollower(args: {
       );
     },
   }).catch(error => {
-    progress(`${args.died.prefix}the telegram follower died — ${describe(error)}; ${args.died.then}`);
+    progress(`${args.died.prefix}the telegram follower died — ${describe(error)}; ${args.died.next}`);
     return null;
   });
 }
@@ -6975,7 +6975,7 @@ async function runWatchLoop(args: {
   const serviceBridge = args.serviceBridge === true;
   const follower: Promise<FollowReport | null> | null = serviceBridge
     ? null
-    : startTelegramFollower({ context, publicUrl: text(flags, "public-url"), signal: followController.signal, progress, label: "watch: bridge", died: { prefix: "watch: ", then: "taps wait for the next watch" } });
+    : startTelegramFollower({ context, publicUrl: text(flags, "public-url"), signal: followController.signal, progress, label: "watch: bridge", died: { prefix: "watch: ", next: "taps wait for the next watch" } });
 
   const slackFollower = superviseChatFollower("Slack", followController.signal, progress, () => followSlack({store,dir:dirname(context.databaseFile),signal:followController.signal,
     readProjects:telegramReadProjects(context),evidenceRoot:context.evidenceRoot,
@@ -7072,9 +7072,7 @@ async function runWatchLoop(args: {
       }
       if (!stopping() && store.openedPublications().length > 0) {
         try {
-          const checks = await observeChecks(store, {
-            ...(context.publishExec === undefined ? {} : { exec: context.publishExec }),
-          });
+          const checks = await observeChecks(store, context.publishExec === undefined ? {} : { exec: context.publishExec });
           if (checks.failing > 0) progress(`watch: CI is red on ${checks.failing} published PR(s) — the outbox has it`);
           const followed = await followPullRequests(store, checks.seen, {
             evidenceRoot: context.evidenceRoot,
@@ -8800,7 +8798,7 @@ async function publishCommand(
     // A standing grant to push is a credential act, as turning pull requests on is.
     const verified = acting === null ? null : credentialApprover(store, acting.name, acting.token);
     if (acting === null || !verified?.ok) return refuseApprover(context, "publish grant", verified, "granting takes --as <you> --token <your password> — pushing your repos is a person's yes", acting?.name);
-    const { name: asWho, token } = acting;
+    const { name: asWho } = acting;
 
     store.savePublicationGrant({ ...spec, grantedBy: asWho }, clock());
     return succeed(write, json, "publish grant", { granted: true, grant: spec }, () => [
@@ -8814,7 +8812,7 @@ async function publishCommand(
     const acting = await askCredentials(flags, context);
     const verified = acting === null ? null : authenticateApprover(store, acting.name, acting.token);
     if (acting === null || !verified?.ok) return refuseApprover(context, "publish revoke", verified, "`--as <you> --token <your password>`", acting?.name);
-    const { name: asWho, token } = acting;
+    const { name: asWho } = acting;
     const revoked = store.revokePublicationGrant(repo, asWho, clock());
     return succeed(write, json, "publish revoke", { revoked }, () => [
       revoked
@@ -9974,9 +9972,7 @@ async function capCommand(
     for (const key of only) {
       if (parseCapabilityKey(key) === null) return fail(write, json, "cap probe", "usage", `\`${key}\` is not a capability key — say kind:name`, EXIT.usage);
     }
-    const outcomes = await probeRepo(store, repo, `operator@${hostname()}`, clock(), {
-      ...(only.length === 0 ? {} : { only: new Set(only) }),
-    });
+    const outcomes = await probeRepo(store, repo, `operator@${hostname()}`, clock(), only.length === 0 ? {} : { only: new Set(only) });
     if (outcomes.length === 0) return fail(write, json, "cap probe", "empty", `nothing to probe for ${repo}`, EXIT.refused);
 
     const unverified = outcomes.filter(one => one.status !== "verified");
@@ -13629,7 +13625,7 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
     while (!stopping && !telegramController.signal.aborted) {
       const follower = startTelegramFollower({
         context, publicUrl: config.publicUrl ?? undefined, signal: telegramController.signal, progress, label: "telegram:",
-        died: { prefix: "", then: "starting it again" }, owner: `service-${randomUUID()}`,
+        died: { prefix: "", next: "starting it again" }, owner: `service-${randomUUID()}`,
       });
       if (follower !== null) await follower;
       // Without a token (or on a fenced network) look again shortly; the fence line is said once.
@@ -13823,8 +13819,8 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
   await stopped;
   if (readinessTimer !== undefined) clearInterval(readinessTimer);
   await registrySupervisor;
-  await Promise.all([...relaunches.values()]);
-  await Promise.all([...loopResults.values()]);
+  await Promise.all(relaunches.values());
+  await Promise.all(loopResults.values());
   await stopLiveBackups?.();
   // The follower was aborted with the stop. A send or a chat turn it is still finishing keeps its own durable record;
   // the service does not wait past this for it.
@@ -15112,7 +15108,7 @@ async function localPlanCommand(positional: readonly string[], flags: Map<string
   const command = "task plan";
   if (flags.has("provider") || flags.has("model")) {
     const passwordSet = store.accountOf(currentLocalOwner()?.account ?? "")?.passwordSet === true;
-    return fail(write, json, command, "local-owner", `Choosing which agent plans needs your password. ${passwordSet ? "Sign in with your password to do this." : "Set a password first: run \`toolroll password set\`."}`, EXIT.refused);
+    return fail(write, json, command, "local-owner", `Choosing which agent plans needs your password. ${passwordSet ? "Sign in with your password to do this." : "Set a password first: run `toolroll password set`."}`, EXIT.refused);
   }
   for (const name of flags.keys()) if (!["json", "db", "digest", "incident"].includes(name)) return fail(write, json, command, "usage", `--${name} is not a ${command} option.`, EXIT.usage);
   const id = positional[0], digest = flags.get("digest"), incident = flags.get("incident");

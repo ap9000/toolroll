@@ -112,7 +112,7 @@ export function fileSaysOk(name, said) {
   const { os, cpu } = PLATFORMS[name];
   if (os === "darwin") return /Mach-O 64-bit/.test(said) && (cpu === "arm64" ? /\barm64\b/.test(said) && !/x86_64/.test(said) : /x86_64/.test(said) && !/\barm64\b/.test(said));
   const machine = cpu === "x64" ? /x86-64/.test(said) : /aarch64/.test(said);
-  return /^ELF 64-bit LSB/.test(said) && machine && /(statically linked|static-pie linked)/.test(said);
+  return said.startsWith("ELF 64-bit LSB") && machine && /(statically linked|static-pie linked)/.test(said);
 }
 
 /** Problems with one bundled binary's file and header (empty: none). `file`, `lipo` and `codesign`: what this

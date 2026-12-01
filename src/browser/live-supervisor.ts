@@ -155,8 +155,8 @@ export const browserSupervisorDeps = (): SupervisorDeps => ({
 /** This computer or the local network, by the page's own host name (a tailnet or public name is far). */
 export function nearHost(hostname: string): boolean {
   const host = hostname.replace(/^\[|\]$/g, "").toLowerCase();
-  return host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") || host === "::1" || /^fe80:/.test(host) || /^f[cd][0-9a-f]{2}:/.test(host)
-    || /^127\./.test(host) || /^10\./.test(host) || /^192\.168\./.test(host) || /^172\.(1[6-9]|2[0-9]|3[01])\./.test(host) || /^169\.254\./.test(host);
+  return host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") || host === "::1" || host.startsWith("fe80:") || /^f[cd][0-9a-f]{2}:/.test(host)
+    || host.startsWith("127.") || host.startsWith("10.") || host.startsWith("192.168.") || /^172\.(1[6-9]|2[0-9]|3[01])\./.test(host) || host.startsWith("169.254.");
 }
 
 /** Whether this browser can read a stream with fetch. */

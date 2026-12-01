@@ -409,7 +409,7 @@ export function planFlowImport(store: Store, repo: string, file: FlowFile, given
     if (current.digest !== scriptDigest(draft)) refuse(`This project already has a different script called ${script.name}. Rename it in the file (and in the zones that run it), then import.`);
     kept.push(script.name);
   }
-  const named = new Set([...file.scripts.map(one => one.name)]);
+  const named = new Set(file.scripts.map(one => one.name));
   for (const stage of definition.stages) if (stage.kind === "check" && stage.script !== null && !named.has(stage.script) && store.flowScript(repo, stage.script) === null) refuse(`${stage.title} runs a script called ${stage.script}, which isn't in the file or this project.`);
   const draft: FlowRow = { id: 0, repo, name: file.name, definitionJson: JSON.stringify(definition), revision: 1, state: "active", createdBy: actor, createdAt: "", updatedBy: actor, updatedAt: "", owner: actor };
   const triggers = (fill(file.triggers, values) as Record<string, unknown>[]).map(one => Object.fromEntries(Object.entries(one).filter(([, value]) => value !== null)));

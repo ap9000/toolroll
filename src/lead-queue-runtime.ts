@@ -206,7 +206,7 @@ export function createPersonalQueueRuntime(options: PersonalQueueRuntimeOptions)
      * looked (a phone's send answers after its message was offered to the queue) and for tests. */
     async drain(): Promise<void> {
       await pass();
-      await Promise.allSettled([...active]);
+      await Promise.allSettled(active);
     },
     start(): void {
       if (timer !== null || closed) return;
@@ -214,6 +214,6 @@ export function createPersonalQueueRuntime(options: PersonalQueueRuntimeOptions)
       // A pass that fails (a busy database) is tried again on the next beat: a rejection from a timer would end the process.
       detached.runInAsyncScope(() => { timer = setInterval(() => { void pass().catch(() => undefined); }, options.everyMs ?? 2_000); timer.unref(); });
     },
-    async close(): Promise<void> { closed = true; if (timer !== null) clearInterval(timer); timer = null; await Promise.allSettled([...active]); },
+    async close(): Promise<void> { closed = true; if (timer !== null) clearInterval(timer); timer = null; await Promise.allSettled(active); },
   };
 }

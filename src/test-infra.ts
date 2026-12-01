@@ -131,7 +131,7 @@ function specifiersOf(path: string, text: string): { literal: string[]; computed
   const tsc = typescript();
   const literal = tsc.preProcessFile(text, true, true).importedFiles.map(one => one.fileName);
   const computed: (string | null)[] = [], soft: string[] = [];
-  const source = tsc.createSourceFile(path, text, tsc.ScriptTarget.Latest, false, /x$/.test(path) ? tsc.ScriptKind.TSX : tsc.ScriptKind.TS);
+  const source = tsc.createSourceFile(path, text, tsc.ScriptTarget.Latest, false, path.endsWith("x") ? tsc.ScriptKind.TSX : tsc.ScriptKind.TS);
   // Names bound to createRequire(…) anywhere in the file (a loader by another name).
   const requires = new Set<string>(["require"]);
   const isCreateRequire = (node: ts.Node): boolean => tsc.isCallExpression(node) && ((tsc.isIdentifier(node.expression) && node.expression.text === "createRequire")

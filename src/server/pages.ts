@@ -22,7 +22,7 @@ import type {
 import { createHmac,randomBytes } from "node:crypto";
 import { type ServerResponse } from "node:http";
 import { homedir,hostname } from "node:os";
-import { basename,dirname,join,resolve } from "node:path";
+import { dirname,join,resolve } from "node:path";
 import { builderReadyFor, firstRunBuilderRepo } from "../dispatch.js";
 import { withBuilderStep } from "../first-run.js";
 import { folderFacts,listFolder,localOrigins } from "../folder-look.js";
@@ -42,10 +42,7 @@ import { LEDGER_CSV_HEADER, ledgerCsvRows } from "../ledger-csv.js";
 import { agentRowOf, agentsListOf, agentFactsFor, sealedDiffOf } from "../agents-board.js";
 import { computersOf, phasesOf, systemOf } from "./agents-computers.js";
 import { agentsLiveOf } from "../agents-live.js";
-import { readChildWindow } from "../live-children-read.js";
 import { leadFiledLinks } from "./agents-live-filed.js";
-import { readMainWindow } from "../live-main-read.js";
-import { runLiveCommands } from "../store.js";
 import type { BrowserAgentDetail, BrowserAgentsView, BrowserHomeRow, BrowserProjectCloneReview, BrowserProjectRow, BrowserProjectsView, BrowserWorkView } from "../browser-workspace.js";
 import { prometheusMetrics } from "../metrics.js";
 import { readMonitoring } from "../monitoring-settings.js";
@@ -55,7 +52,6 @@ import { admitProject,proveProjectRoot,releaseProject } from "../project-admissi
 import { typedPasswordNow } from "../scope.js";
 import {
 authorizedProject,
-canonicalProject,
 expandHomePath,
 isGitRepo,
 comparisonPaths,
@@ -64,20 +60,18 @@ folderRefusal,
 type FolderComparisons,
 type FolderIdentity,
 type FolderSeen,
-projectName,
-sameRepo
+projectName
 } from "../project.js";
 import { publishingOf } from '../pull-request-flow.js';
 import { register as registerRunner } from "../runner.js";
 import { healthWords } from "../server-telemetry.js";
-import { tally } from "../summary.js";
 import type { EdgeContext,HandlerContext } from './handler-context.js';
 import { serveInstallAsset } from "./pages-assets.js";
 import { healthz } from "./remote-hooks.js";
 import { slowRequestLines, SLOW_REQUEST_MS } from "../latency-timeline.js";
 import type { ServerRuntime } from './runtime.js';
 import { leadsStillAdmitted, leadTilesFor } from './agents-live-lead.js';
-import { approvalFactsNow, settingsRows, viewScreen, workToolRows, type Screen } from "./screen.js";
+import { approvalFactsNow, settingsRows, viewScreen, workToolRows } from "./screen.js";
 import { relativeAge as relativeAgeOf } from "./chrome-helpers.js";
 import { refuse } from "./refuse.js";
 import { redirect,refusedInPlace,respond,safeReturn,SAFETY,taskHref } from "./http.js";
@@ -88,13 +82,13 @@ import { retiredRedirect } from "./retired-routes.js";
 import { RUNNER_REGISTER } from "./settings-computers.js";
 import { areaRows, areaView, codeMapStatus, fileView, openMap, searchMap, type MapStatus } from "../code-map-read.js";
 import { requestRefresh } from "../code-map-store.js";
-import { codeMapReport, NOT_ENOUGH, reportRows } from "../code-map-report.js";
+import { codeMapReport, reportRows } from "../code-map-report.js";
 import type { CodeMap, MapWarning } from "../code-map-shape.js";
 import { githubRepoOf } from "../pull-request-flow.js";
 import { FLAKY_WINDOW_DAYS, fixTaskOf, flakyList, flakyShow, type FlakyList, type FlakyObservation, type FlakyRow } from "../flaky.js";
 import { flakyCoverageWords, flakyStatusWords } from "../flaky-cli.js";
 import { configBase, NAMES } from "../names.js";
-import { capsViewData, shortPathOf, projectHref, unknownProject, peekWords, waitingWords, type AddLocalFacts, type ProblemAt, type ProjectPageTask } from "../settings-data.js";
+import { capsViewData, shortPathOf, projectHref, unknownProject, peekWords, type AddLocalFacts, type ProblemAt, type ProjectPageTask } from "../settings-data.js";
 import { consentDoorOf, githubIdentityOf, type OnboardCardState, type ProjectPeek } from "../task-projection.js";
 import { type ProjectOutcomes } from "../project-outcomes.js";
 import { CHECK_LEVEL_WORDS } from "../check-levels.js";
@@ -116,7 +110,7 @@ const PICKER_PLACES = ["Developer", "Documents", "code", "Projects"] as const;
 export type WorkListDeps = { listFor: (ctx: HandlerContext) => Promise<WorkList | null>; showOrder: (ctx: HandlerContext) => Promise<void> };
 
 export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) {
-  const { identities, clock, lastChecks, store, visible, consoleProjects, restricted, ceiling, options, projectFamilyPeek, sendScreen, chromeFor, unscopedMode, admissionList, taskRepoOf, taskViewData, runVisible, evidenceRoot, workAccess, identify, liveCeiling, sessions, deletedRepos, authenticateApprover, authenticateCredential, consumeApprovalNonce, projectOf, lookupSession, firstRunStepsNow, chatEnablement, leadPrincipal, leadConversationRows, outsideAdmissions } = runtime;
+  const { identities, clock, lastChecks, store, visible, consoleProjects, restricted, ceiling, options, projectFamilyPeek, sendScreen, chromeFor, unscopedMode, admissionList, taskRepoOf, runVisible, evidenceRoot, workAccess, identify, liveCeiling, sessions, deletedRepos, authenticateApprover, authenticateCredential, consumeApprovalNonce, projectOf, lookupSession, firstRunStepsNow, outsideAdmissions } = runtime;
 
   // The filesystem browser (operator request): pick a project folder by
   // looking, not typing. CONFINED to exactly what opening allows —
@@ -228,7 +222,7 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
   // reads it through the task's own page, whose resource admission decides. A first run with nothing filed yet keeps its
   // checklist in the chat; the queue's order view is its own page.
   async function homeRedirect(ctx: HandlerContext): Promise<void> {
-    const { url, who, response, now, project } = ctx;
+    const { url, who, response, now } = ctx;
     if (url.searchParams.get("view") === "order") return work.showOrder(ctx);
     // Only Work itself: an address that names a view, a project or a task is that list, even before the first task.
     if (who.via === "cookie" && url.search === "" && firstRunStepsNow(now) !== null && !store.hasAnyWork()) return redirect(response, "/chat");
@@ -1093,7 +1087,7 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
     }
     const asked = url.searchParams.get("v");
     const pinned = asked !== null && /^[1-9][0-9]{0,14}$/.test(asked) ? Number(asked) : undefined;
-    const status = codeMapStatus(store, found.path, now, iso => new Date(iso).toISOString().slice(11, 16));
+    const status = codeMapStatus(store, found.path, iso => new Date(iso).toISOString().slice(11, 16));
     const opened = status.state === "off" || status.state === "not-available" ? null : openMap(store, found.path, pinned);
     const held = opened !== null && opened.ok ? opened : null;
     const repoed = opened !== null && !opened.ok && pinned !== undefined ? openMap(store, found.path) : null;
@@ -1260,22 +1254,6 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
     "edge.font": fontAsset,
     "edge.desktop-health": desktopHealth,
   });
-  /** The lead's last message in this person's main thread, for Home's one line above the message box. The thread is
-   * read only through the gate a docked conversation uses (serve.ts dockedConversation): an approver in a browser
-   * session, chat enabled, the approver's standing re-proved now (leadPrincipal), their lead session under the current
-   * ceiling and generation; and then through leadConversationRows, the very rows /chat renders, which keep only a thread
-   * under this person's current ceiling. Null at any refusal, and when the lead has said nothing yet. */
-  function leadLastMessage(who: Who & { via: "cookie" }, now: Date): { text: string; at: string } | null {
-    if (who.role !== "approver") return null;
-    const enabled = chatEnablement();
-    const principal = enabled.ok ? leadPrincipal(who) : null;
-    if (!enabled.ok || principal === null) return null;
-    const found = store.activeLeadSession(who.name, enabled.credentialKey);
-    const notStarted = (found === null || found.ceilingDigest !== principal.ceilingDigest) && enabled.billing === "subscription";
-    if (!notStarted && (found === null || found.ceilingDigest !== principal.ceilingDigest || found.approverGeneration !== principal.generation)) return null;
-    const said = leadConversationRows(who, principal, null, now, null).messages.filter(one => one.role === "assistant" && one.pending !== true).at(-1);
-    return said === undefined ? null : { text: said.text, at: said.createdAt };
-  }
   /** What else waits on this person at Home (home-asks.ts): releases and held publications in the work index's own
    * access, flow cards in the projects this person may pick (the Flows list's admission, each flow's project re-checked
    * against the account), and the first-run steps with the builder step as Chat reads them. Approvers only. */

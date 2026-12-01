@@ -33,9 +33,9 @@
  * touches it).
  */
 import { execFileSync, execFile } from "node:child_process";
-import { chmodSync, closeSync, constants as fsConstants, existsSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync, writeSync } from "node:fs";
+import { chmodSync, closeSync, constants as fsConstants, existsSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { cpus, homedir, release, totalmem, type as osType, arch } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 
 // The kit reads its options when it loads: a run that names no --journeys is scripted here (the kit's own default is
@@ -440,7 +440,7 @@ async function browserFor(inst) {
   return on;
 }
 /** The one-time sign-in address the terminal's `w` (or `toolroll --web`) handed the browser. */
-async function openedLink(inst, after = 0) {
+async function openedLink(inst, _after = 0) {
   const plain = join(inst.root, "plain-opened.txt");
   const link = await until(`${inst.name}: the browser to be opened`, async () => {
     if (existsSync(plain) && readFileSync(plain, "utf8").includes("/login/once/")) throw new GiveUp("TOOLROLL_BROWSER_COMMAND was handed a sign-in link");

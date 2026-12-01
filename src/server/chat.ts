@@ -36,8 +36,7 @@ type DemoResultView = BrowserDemoResultView;
 import type { DemoExchange } from "../demo.js";
 import { builderReadyFor,firstRunBuilderRepo,withDispatchDiagnoses } from "../dispatch.js";
 import { readVerifiedArtifact,scanForSecrets } from "../evidence.js";
-import { run as execRun } from "../exec.js";
-import { findFirstTasks,firstTaskSuggestions,HOW_IT_WORKS,SANDBOX_COMMAND,START_COMMAND,withBuilderStep,type FirstTaskSuggestion } from "../first-run.js";
+import { firstTaskSuggestions,HOW_IT_WORKS,SANDBOX_COMMAND,START_COMMAND,withBuilderStep,type FirstTaskSuggestion } from "../first-run.js";
 import { leadBriefData } from '../lead-context.js';
 import { configureLeadFollow,leadFollowStatus } from '../lead-follow.js';
 import { leadActivity } from "../lead-voice.js";
@@ -47,7 +46,7 @@ import type { LeadProgress } from "../lead-progress.js";
 import { createLiveReply } from "../live-reply.js";
 import type { ShapeOptions } from "../reply-shape.js";
 import { LEAD_MESSAGE_MAX_CHARS,runLeadTurn } from "../lead.js";
-import { livePin,modelOptions } from "../model-catalog.js";
+import { livePin } from "../model-catalog.js";
 import { verifyApproverByPassword,verifyApproverStanding,type VerifiedApprover } from "../principal.js";
 import {
 projectName
@@ -57,16 +56,15 @@ import { providerName } from "../provider-auth.js";
 import { validModelId } from "../provider.js";
 import { loadOrCreateVapidKeys,loadVapidKeys,validatePushEndpoint } from "../push.js";
 import {
-parseResultTab,
-RESULT_REVIEW_SCRIPT
+parseResultTab
 } from "../result-review.js";
 import type { ChatConfig, ChatTurn, CoordinatorProposal, Decision, DirectChatProviderId, LeadSession } from "../store.js";
 import {
 type Store
 } from "../store.js";
 import { runActivityOf } from "../task-activity.js";
-import { loadBotToken,redactToken } from "../telegram.js";
-import { WORK_INDEX_MAX_LIMIT,workIndexPage,type WorkIndexItem } from "../work-index.js";
+import { loadBotToken } from "../telegram.js";
+import { WORK_INDEX_MAX_LIMIT,type WorkIndexItem } from "../work-index.js";
 import type { HandlerContext } from './handler-context.js';
 import type { ServerRuntime } from './runtime.js';
 import { binaryViewRunner, viewAllowedFor } from '../view-tools.js';
@@ -90,7 +88,7 @@ export function createChatHandlers(
     publishDirectChat?: (threadId: string) => void;
   },
 ) {
-  const { firstRunStepsNow, managedRepos, leadWords, store, options, phoneSetup, visible, liveTurns, leadSaid, evidenceRoot, clock, sessions, CHAT_CANDIDATE_TTL_MS, chatFetcher, CHAT_CANDIDATES_PER_APPROVER, chatCeilingDigest, workAccess, familyOf, firstTasks, leadPrincipal, taskChatFocus, chatScopeOf, leadConversationRows, demoLeadHere, sendScreen, chromeFor, teamBrowserReply, team, teamChatProvider, runVisible, runIsLive, resultDetailOf, pullRequestTargetOf, chatEnablement, sharedIndexPage, startLeadConversation, projectFamilyPeek, needsYouBadge, liveRefreshSeconds, chatKeyFor, chatCatalog, chatCatalogKnown, providerHome, mintApprovalNonce, checkLocalAgents, agentSignInCommand, bustBadge, authenticateApprover, revisionDestination, armTaskResume, consumeApprovalNonce } = runtime;
+  const { firstRunStepsNow, managedRepos, leadWords, store, options, phoneSetup, visible, liveTurns, leadSaid, evidenceRoot, clock, sessions, CHAT_CANDIDATE_TTL_MS, chatFetcher, CHAT_CANDIDATES_PER_APPROVER, chatCeilingDigest, workAccess, familyOf, firstTasks, leadPrincipal, taskChatFocus, chatScopeOf, leadConversationRows, demoLeadHere, sendScreen, chromeFor, teamBrowserReply, team, teamChatProvider, runVisible, runIsLive, resultDetailOf, pullRequestTargetOf, chatEnablement, sharedIndexPage, startLeadConversation, projectFamilyPeek, needsYouBadge, liveRefreshSeconds, chatCatalog, mintApprovalNonce, checkLocalAgents, agentSignInCommand, bustBadge, authenticateApprover, revisionDestination, armTaskResume, consumeApprovalNonce } = runtime;
 
 
   // The read-only refresh (package 2): the same JSON status as before —

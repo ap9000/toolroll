@@ -966,7 +966,7 @@ export async function plan(store: Store, request: PlanRequest): Promise<PlanOutc
 
     const firstProof = await proveAfterInvocation();
     if (firstProof !== null) return firstProof;
-    let payload = plannerPayload(worktree, mailbox, planFile, request.source, invoked.kind === "ran" ? (invoked.outcome.structuredOutput ?? null) : null);
+    const payload = plannerPayload(worktree, mailbox, planFile, request.source, invoked.kind === "ran" ? (invoked.outcome.structuredOutput ?? null) : null);
     const initialEligible =
       invoked.kind === "ran" &&
       !invoked.outcome.timedOut &&

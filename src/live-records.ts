@@ -114,7 +114,7 @@ function finishEscape(line: string, carry: EscapeCarry): { rest: string; carry: 
 function escapeLeftOpen(line: string): EscapeCarry {
   if (/(?:\x1b\[|\u009b)[0-?]*[ -/]*$/.test(line)) return "C";
   if (/(?:\x1b\]|\u009d)[^\x07\x1b\u009c]*$/.test(line)) return "O";
-  return /\x1b$/.test(line) ? "E" : "";
+  return line.endsWith("\x1B") ? "E" : "";
 }
 
 /**

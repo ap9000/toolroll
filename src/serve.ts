@@ -157,7 +157,6 @@ import { verifyApproverStanding,type VerifiedApprover } from "./principal.js";
 import { PROJECT_CONCURRENCY_DEFAULT,projectConcurrency } from "./project-concurrency.js";
 import { projectHoldings,projectRunning } from "./project-delete.js";
 import {
-canonicalProject,
 projectName,
 resolveCeiling,
 rowVisible
@@ -213,7 +212,7 @@ import { inPlaceRoute, prefetchRoute } from "./server/in-place.js";
 import { advancedShownFor } from "./advanced.js";
 import { LOCAL_OWNER_ELSEWHERE,asLocalOwner,localModeOn,localOwnerRefusal,localOwnerStandsNow,type LocalPrincipal } from "./local-owner.js";
 import { defaultAgentOf,fillDefaultRouting,fillRoutingOnSignIn } from "./model-choices.js";
-import { QUEUE_VIEW,screen,type Chrome,type Crumb,type Screen } from "./server/screen.js";
+import { screen,type Chrome,type Crumb,type Screen } from "./server/screen.js";
 import { bareDocument,focusDocument,pinnedTheme } from "./server/bare-document.js";
 import { DEMO_BANNER,DEMO_BANNER_SHORT } from "./server/chrome-helpers.js";
 import { refuse } from "./server/refuse.js";
@@ -688,7 +687,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     ...(options.subscriptionChatRunner ? { subscriptionRunner: options.subscriptionChatRunner } : {}),
   });
   // Only browser sessions receive HTML cards. The CLI keeps its summary contract.
-  const teamBrowserReply = (reply: TeamResponse, actor: { name: string; generation: number }, csrf: string): TeamResponse => {
+  const teamBrowserReply = (reply: TeamResponse, actor: { name: string; generation: number }, _csrf: string): TeamResponse => {
     const snapshot = reply.snapshot;
     if (!snapshot?.selected || !snapshot.proposals) return reply;
     return { ...reply, snapshot: { ...snapshot, proposals: snapshot.proposals.map(summary => {

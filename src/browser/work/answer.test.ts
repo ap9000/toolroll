@@ -69,7 +69,7 @@ describe.each([asApp])("answering a question in place: $name", form => {
     expect(posts(calls).length).toBe(1);
     expect(calls[0]?.url).toBe(`${location.origin}/d/7/answer`);
     expect(calls[0]?.init.credentials).toBe("same-origin");
-    expect((calls[0]?.init.headers as Record<string, string>)["content-type"]).toBe("application/x-www-form-urlencoded");
+    expect((calls[0]!.init.headers as Record<string, string>)["content-type"]).toBe("application/x-www-form-urlencoded");
     expect(String(calls[0]?.init.body)).toContain("choice=keep");
     expect(String(calls[0]?.init.body)).toContain("csrf=deadbeef");
     const card = document.querySelector('[data-decision-id="7"]');

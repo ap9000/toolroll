@@ -23,7 +23,7 @@
  * Result-writing authority is this module's alone: a world never gets a handle on the plane's database.
  */
 import { identityProvider, lstartToIso, processIdentity } from "./process-identity.js";
-import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { closeSync, constants, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, realpathSync, rmSync, writeSync } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
@@ -449,7 +449,7 @@ function folderFilesDeep(dir: string): string {
       const path = join(at, name);
       const stat = lstatSync(path);
       if (stat.isDirectory()) walk(path);
-      else if (stat.isFile() && /\.(js|ts|mjs|json)$/.test(name) && !/\.test\.ts$/.test(name)) hash.update(relative(dir, path)).update("\0").update(sha256(readNoFollow(path, 64 * 1024 * 1024) ?? Buffer.from("unreadable"))).update("\0");
+      else if (stat.isFile() && /\.(js|ts|mjs|json)$/.test(name) && !name.endsWith(".test.ts")) hash.update(relative(dir, path)).update("\0").update(sha256(readNoFollow(path, 64 * 1024 * 1024) ?? Buffer.from("unreadable"))).update("\0");
       else if (stat.isSymbolicLink()) hash.update(relative(dir, path)).update("\0link\0");
     }
   };

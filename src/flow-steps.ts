@@ -385,7 +385,7 @@ async function runCheck(store: Store, flow: FlowRow, stage: FlowStage, script: F
     if (setup !== null) {
       const shell = approvedCommandShell(setup.command);
       const prepared = await io.shell(shell.file, shell.args, { cwd: path, timeoutMs: setup.timeoutMs, envAllowlist: SETUP_ENV_ALLOWLIST, omitEnv: SETUP_ENV_DENYLIST, processGroup: true,
-        ...(launch === null ? {} : { env: launch.env, ...(setupFence ?? {}) }) });
+        ...(launch === null ? {} : { env: launch.env, ...setupFence }) });
       log += `$ ${setup.command}\n${prepared.stdout}${prepared.stderr}\n`;
       if (prepared.code !== 0) return { state: "failed", said: `The project's setup failed before ${script.name} ran (exit ${prepared.code}).\n${tail(`${prepared.stdout}\n${prepared.stderr}`)}`, log, exitCode: prepared.code };
     }

@@ -198,7 +198,7 @@ export function factLinkLabel(path: string): string {
   if (/^\/t\/[^?#]+#merge$/.test(path)) return "Merge";
   if (/^\/chat\?task=[^&]+&result=/.test(path) || /^\/t\/[^?#]+\?tab=result\b/.test(path)) return "Open result";
   if (/^\/(?:chat\?task=|t\/)/.test(path)) return "Open task";
-  if (/^\/d\//.test(path)) return "Open decision";
+  if (path.startsWith("/d/")) return "Open decision";
   return "Open console";
 }
 

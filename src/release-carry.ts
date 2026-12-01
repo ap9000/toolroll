@@ -67,7 +67,7 @@ export const CARRY_RULES = Object.freeze({
     { why: "it configures agents or CI", matches: (path: string) => /(^|\/)\.(claude|codex|gemini|cursor|github)(\/|$)/i.test(path) },
     // Docs agents are told to follow (AGENTS.md names the testing guide; plans are the input documents tasks build
     // from). Nothing under docs/ is read by the product itself: its guides are compiled into src/guides.ts.
-    { why: "agents follow it as instructions", matches: (path: string) => /^docs\/plans\//.test(path) || path === "docs/testing.md" },
+    { why: "agents follow it as instructions", matches: (path: string) => path.startsWith("docs/plans/") || path === "docs/testing.md" },
     { why: "it's part of the test harness, a helper or a fixture", matches: (path: string) => path.startsWith("test/") },
     { why: "it's part of the test harness", matches: (path: string) => path.startsWith("scripts/") && !JOURNEY_SCRIPTS.includes(path) },
     { why: "it's part of the test harness", matches: (path: string) => /(^|\/)vitest\.config\.[cm]?[jt]s$/.test(path) },

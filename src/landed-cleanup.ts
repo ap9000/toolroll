@@ -707,7 +707,7 @@ export async function landedBacklog(store: Store, git: Git, remotes: RemoteMains
     const results = await landedResults(store, git, remotes, repo, root, now, { before: cutoff });
     plan.results.push(...results.found);
     plan.kept.push(...results.kept, ...results.found.flatMap(one => one.keeps));
-    const taken = new Set([...results.found.flatMap(one => [...one.targets.map(target => target.target), ...one.keeps.map(keep => keep.what)])]);
+    const taken = new Set(results.found.flatMap(one => [...one.targets.map(target => target.target), ...one.keeps.map(keep => keep.what)]));
     // A result that stays already says why: its branches don't say it again.
     const staying = new Set(results.kept.map(one => one.what));
     const [branches, out] = await Promise.all([localBranches(git, repo), checkedOut(git, repo)]);

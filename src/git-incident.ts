@@ -62,7 +62,7 @@ const noticed = new WeakSet<object>();
  * else "a project"), and the person is pointed to the incident record file, where the paths are. Returns the
  * unsubscribe.
  */
-export function noticeGitIncidents(outbox: IncidentOutbox, now: () => Date = () => new Date(), record = "~/.toolroll/git-incidents.jsonl"): () => void {
+export function noticeGitIncidents(outbox: IncidentOutbox, now: () => Date = () => new Date(), _record = "~/.toolroll/git-incidents.jsonl"): () => void {
   if (noticed.has(outbox)) return () => {};
   noticed.add(outbox);
   /** Distinct changes told today, by day and checkout (only today's are kept). */

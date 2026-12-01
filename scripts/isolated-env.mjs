@@ -74,7 +74,7 @@ export const JOURNEY_NAMES = Object.freeze(["TOOLROLL_DB", "STANDING_ORDERS_DB",
 export const CREDENTIAL_NAME = /(_TOKEN|_KEY|_SECRET|_PASSWORD)$|^(ANTHROPIC|OPENAI|AWS|GH)_|^GITHUB_TOKEN$/;
 /** Startup hooks: a variable that makes a shell or interpreter run something before the program. */
 export function startupHook(name, value) {
-  if (["BASH_ENV", "ENV", "PYTHONSTARTUP", "PERL5OPT", "LD_PRELOAD", "LD_AUDIT"].includes(name) || /^DYLD_/.test(name)) return true;
+  if (["BASH_ENV", "ENV", "PYTHONSTARTUP", "PERL5OPT", "LD_PRELOAD", "LD_AUDIT"].includes(name) || name.startsWith("DYLD_")) return true;
   return name === "NODE_OPTIONS" && String(value ?? "") !== "";
 }
 
@@ -173,7 +173,7 @@ const identity = path => { const target = realpathSync(path); const info = statS
   ...(target.startsWith(realpathSync(dirname(path))) ? { sha256: createHash("sha256").update(readFileSync(target)).digest("hex") } : {}) }; };
 function recordTools(dir) {
   // What was recorded when the folder was first made stands; only tools new since then are recorded now.
-  const manifest = { ...(toolManifest(dir) ?? {}) };
+  const manifest = { ...toolManifest(dir) };
   for (const name of readdirSync(dir)) if (name !== MANIFEST && manifest[name] === undefined && executable(join(dir, name))) manifest[name] = identity(join(dir, name));
   TOOL_MANIFESTS.set(real(dir), manifest);
   writeFileSync(join(dir, MANIFEST), JSON.stringify(manifest), { mode: 0o600 });

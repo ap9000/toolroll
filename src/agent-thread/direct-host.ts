@@ -13,7 +13,7 @@ import { effectiveSkillsForRepo, materializeProjectSkills } from "../project-ski
 import { formatSkillsBrief } from "../skill-library.js";
 import type { SkillsManifest } from "../skills-manifest.js";
 import type { Store } from "../store.js";
-import { captureNewWorkspaceArtifacts, extractBase64ImagesFromLine, getDirectChatArtifact, listArtifactsForThread, saveDirectChatArtifact, snapshotWorkspaceImages, type DirectChatArtifactRow, type WorkspaceImageSnapshot } from "./artifacts.js";
+import { captureNewWorkspaceArtifacts, extractBase64ImagesFromLine, getDirectChatArtifact, listArtifactsForThread, saveDirectChatArtifact, snapshotWorkspaceImages, type WorkspaceImageSnapshot } from "./artifacts.js";
 import { assessProcessCustody, defaultCustodyIO, lookupProcessSpawn, type CustodyIO, type ProcRow } from "./custody.js";
 import { directChatFence, type DirectChatFenceFn, type DirectChatTurnFence } from "./fence.js";
 import { applyMainDirtyPatch, assertManagedClonePath, assertTrustedCloneGit, cloneCommitIdentity, cloneIsolatedRepoAsync, cloneSafeNodeModulesAsync, pinnedConfigBackupPath, repairCloneGitBinding, runTrustedCloneGit, type ApplyMainDirtyPatchResult, type TrustedCloneBinding } from "./git-workspace.js";
@@ -180,7 +180,7 @@ export class DirectChatHost {
       try { this.store.handle.prepare("UPDATE direct_chat_turn SET error_text = CASE WHEN error_text IS NULL OR error_text = '' THEN ? ELSE error_text || char(10) || ? END WHERE id = ?").run(said, said, turnId); } catch {}
     }));
   }
-  async drainPendingCleanups() { while (this.pendingCleanups.size > 0) await Promise.allSettled([...this.pendingCleanups]); }
+  async drainPendingCleanups() { while (this.pendingCleanups.size > 0) await Promise.allSettled(this.pendingCleanups); }
   private trackCleanup(task: Promise<void>) { const w = task.catch(() => {}).finally(() => { this.pendingCleanups.delete(w); }); this.pendingCleanups.add(w); }
   private scheduleAsyncDelete(targetPath: string) {
     if (!existsSync(targetPath)) return;

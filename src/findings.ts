@@ -313,7 +313,7 @@ function fileAt(worktree: string, head: string, path: string): boolean {
  * Accepted needs a commit past the revision the finding was sent about. Rejected needs a file that exists at the run's
  * commit. A refused answer leaves the finding open, and the next attempt gets it again.
  */
-export function settleFindingAnswers(store: Store, runId: number, worktree: string, now: Date): number {
+export function settleFindingAnswers(store: Store, runId: number, worktree: string, _now: Date): number {
   return readingFleet(() => {
     const run = store.getRun(runId);
     if (run === null) return 0;

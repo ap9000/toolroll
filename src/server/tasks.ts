@@ -3,8 +3,6 @@ import type {
   BrowserCodeShippingView,
   BrowserCodeThreadView,
   BrowserDecisionView,
-  BrowserFastStartView,
-  BrowserImportTaskView,
   BrowserNewTaskView,
   BrowserQueueOrderView,
   BrowserReleaseSheetView,
@@ -34,7 +32,6 @@ function returnedFlow(value: string | null): { flow: number; card: number } | nu
   const match = /^flow:([1-9][0-9]{0,9}):([1-9][0-9]{0,9})$/.exec(value ?? "");
   return match === null ? null : { flow: Number(match[1]), card: Number(match[2]) };
 }
-import { originOf } from "../task-source.js";
 import { ACP_AGENTS, isAcpProvider } from "../acp-agents.js";
 import { handlersOf } from './handler-registry.js';
 import { DEPRECATED_PAGE } from "../deprecations.js";
@@ -47,13 +44,11 @@ import { withActor } from "../actor.js";
 import { gateWords } from "../approval-policy.js";
 import { acceptAndCompleteAsOperator,assignmentOf,checkAssignmentAsOperator,owedAcceptance } from '../assignment.js';
 import { ACCEPT_NEEDS_REASON } from '../result-acts.js';
-import { attentionCardForUnverifiedDone,classify } from "../board.js";
-import { nightlyNeedsYou } from "../nightly-github.js";
 import { codingHandoffPreview, createCodingHandoff, CodingActionError, type CodingRequest, type CodingSession, type CodingSnapshot } from '../agent-thread/coding-compat.js';
 import { checkResponse, CONSOLE_FORMS, readForm } from "../contracts/console-api.js";
 import { AGENTS_PICK_AGAIN, LOCAL_TASK_CHANGED, localOwnerChangeAgents, PLAN_AGAIN_FIRST, planAgainAsLocalOwner, planSourceOf, RESOLVE_INCIDENT_FIRST, requestPlanAsLocalOwner, retryAsLocalOwner, retryPinsOf, type AgentPickWhen } from "../local-owner-acts.js";
-import { builderReadyFor,diagnoseTaskDispatch,firstRunBuilderRepo } from "../dispatch.js";
-import { firstTaskSuggestions,withBuilderStep } from "../first-run.js";
+import { diagnoseTaskDispatch } from "../dispatch.js";
+import { firstTaskSuggestions } from "../first-run.js";
 import { fastTermsRows } from "../fast-terms.js";
 import { fileGithubItem, readGithubItem } from "../github-import.js";
 import { allowAutoPublish, autoPublishHeld } from "../release-auto.js";
@@ -65,7 +60,6 @@ import { fastStartBuild, keepGrownChange, prepareFastStart, type PasswordFacts }
 import { evidencePack } from "../evidence-pack.js";
 import { readVerifiedArtifact,readVerifiedReport,scanForSecrets,writeEvidenceFile } from "../evidence.js";
 import type { BrowserLivePeek, BrowserResultView } from "../browser-workspace.js";
-import { computeGaps } from "../gaps.js";
 import { limitsView } from "../settings-data.js";
 import { liveWindowLines, liveWindowRecords, readLiveWindow } from "../live.js";
 import { validKeyTail } from "../live-records.js";
@@ -79,7 +73,7 @@ import { applyModeToNewFiling,authorizePlanUnderMode } from "../plan-auto.js";
 import { milestonesOf,parseExecutionPlanDocument } from "../plan.js";
 import { levelOfProfile } from "../policy.js";
 import {
-  authorizedProject, canonicalProject, projectName,
+  authorizedProject, projectName,
 } from "../project.js";
 import { fileTaskProposal } from "../proposal.js";
 import { isProviderId,PROVIDER_IDS,validateSpec,type ProviderId } from "../provider.js";
@@ -94,7 +88,6 @@ isRevisionFeedback,
 parseResultTab,
 resultReturnTarget
 } from "../result-review.js";
-import { isAlive as runnerAlive } from "../runner.js";
 import { soloNow } from "../install-mode.js";
 import { passwordlessSessionFor,
 acceptanceLinesToInput,
@@ -135,13 +128,13 @@ import { refuse } from "./refuse.js";
 import { retiredHandler, retiredRedirect, TASK_VIEW_REDIRECTS } from "./retired-routes.js";
 import { answersInPlace,refusedInPlace,chatReturnWithSaid,matchTaskPath,redirect,respond,reviewHref,safeChatReturn,safeReturn,SAFETY,taskChatHref,taskHref } from "./http.js";
 import { taskLinkOf } from "../task-link.js";
-import { consentDoorOf,QUEUE_FRONT,TASK_STATES,type PeekAdmission,type TaskComposerPrefill } from "../task-projection.js";
+import { QUEUE_FRONT,TASK_STATES,type PeekAdmission,type TaskComposerPrefill } from "../task-projection.js";
 import { runEfficiencyOf } from "../run-efficiency.js";
 import { timingFor } from "../latency-timeline.js";
 import { ACCEPT_ANYWAY_NEEDS_REASON,diffFileAnchor,editorFileHref,evidenceWords,parseReviewDiff,phaseWords,proofBundleView,rankReviewQueue,reasonWords,RESULT_REFUSALS,REVIEW_QUEUE_CAP,reviewCockpitDetailData,reviewCockpitViewData,reviewPriorityOf,runAgentWords,runNoun,withRefusal,type CompletedWorkRow,type RankedReviewRow,type ReviewCockpitView,type ReviewDiffFile } from "../result-projection.js";
 import { wasInterrupted } from "../run-ending.js";
 import { approvalSummaryFor } from "../approval-summary.js";
-import { approvalFormDigest,approveRefusalWords,nonceHashOf,PermissionsWouldChange,publicationFactsOf,requirementsFromEditor,resumeDigestOf,taskOf } from "../task-projection.js";
+import { approvalFormDigest,approveRefusalWords,nonceHashOf,PermissionsWouldChange,requirementsFromEditor,resumeDigestOf,taskOf } from "../task-projection.js";
 import { type Who } from "./session.js";
 import { drawView,viewerOf } from "../workspace-ssr.js";
 import { handoffWords, land, landedLine, landingWords, publishesThroughPullRequests, PULL_REQUESTS_INSTEAD, readLanding } from "../local-landing.js";
@@ -156,7 +149,7 @@ import { plural } from "../design/kit.js";
  * conclude) and a margin. */
 export const FIRST_TASK_DETECT_WAIT_MS = 8_000;
 export function createTasksHandlers(runtime: ServerRuntime) {
-  const { identities, store, peekSay, peekCache, PEEK_CACHE_TTL_MS, peekInFlight, PEEK_GLOBAL_INFLIGHT, peekBySession, PEEK_SESSION_INFLIGHT, clock, peekName, PEEK_FRAGMENT_BYTES, peekEvict, evidenceRoot, sendScreen, chromeFor, visible, consumeApprovalNonce, authenticateApprover, authenticateCredential, options, mintApprovalNonce, taskScreen, unscopedMode, admissionList, planViewOf, revisionViewOf, runIsTaskResult, leadPrincipal, familyOf, armTaskResume, runIsLive, revisionLedgerOf, resultDetailOf, reviewFactsFor, taskRepoOf, runVisible, restricted, codingActorAllowed, codingProjectAllowed, managedRepos, routeViewOf, workAccess, firstRunStepsNow, revisionDocOf, failureOf, dockedConversation, planContractViewOf, familiesInView, explainAttempt, taskChatFocus, familyTasksInView, liveCeiling, projectOf, ceiling, bustBadge, revisionDestination } = runtime;
+  const { identities, store, peekSay, peekCache, PEEK_CACHE_TTL_MS, peekInFlight, PEEK_GLOBAL_INFLIGHT, peekBySession, PEEK_SESSION_INFLIGHT, clock, peekName, PEEK_FRAGMENT_BYTES, peekEvict, evidenceRoot, sendScreen, chromeFor, visible, consumeApprovalNonce, authenticateApprover, authenticateCredential, options, taskScreen, unscopedMode, admissionList, planViewOf, revisionViewOf, runIsTaskResult, leadPrincipal, familyOf, armTaskResume, runIsLive, revisionLedgerOf, resultDetailOf, reviewFactsFor, taskRepoOf, runVisible, restricted, codingActorAllowed, codingProjectAllowed, managedRepos, workAccess, revisionDocOf, failureOf, dockedConversation, familiesInView, explainAttempt, taskChatFocus, liveCeiling, projectOf, ceiling, bustBadge, revisionDestination } = runtime;
 
   /** A row admitted the address but its path parameter does not parse: the console's unknown page. */
   function noPage(who: Who, response: ServerResponse): void {

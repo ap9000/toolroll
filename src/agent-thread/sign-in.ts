@@ -43,7 +43,7 @@ export function setupTokenFromPaste(paste: string): { ok: true; token: string } 
   if (typeof paste !== "string") return refuse("invalid-request");
   const token = paste.replace(/\s+/g, "");
   if (SETUP_TOKEN.shape.test(token)) return { ok: true, token };
-  if (API_KEY.shape.test(token) || /^sk-ant-api/.test(token)) return refuse("api-key");
+  if (API_KEY.shape.test(token) || token.startsWith("sk-ant-api")) return refuse("api-key");
   return refuse("shape");
 }
 

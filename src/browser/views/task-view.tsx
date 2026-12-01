@@ -7,10 +7,10 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode, type SyntheticEvent } from "react";
 import { freshDraft, loadDraft, saveDraft, SteerNote, UnsentNote, type SteerDraft } from "./steer-composer.js";
 import { HEADLINE_TONE, HEADLINES, type Headline } from "../../task-status.js";
-import { FormToken, Passwordless, PlanEditor, PlanSheet, PostForm, StepUpContext } from "../ui/index.js";
+import { FormToken, PlanEditor, PlanSheet, PostForm, StepUpContext } from "../ui/index.js";
 import { CheckProgressLine, CompletionReceiptCard, MilestoneProgressCard, TaskStatusFallbackCard } from "../ui/task-parts.js";
 import type { AssignmentCard } from "../../assignment-presentation.js";
-import type { BrowserPlanSheet, BrowserTaskApproval, BrowserTaskDetailGroup, BrowserTaskFact, BrowserTaskLeadBlock, BrowserTaskMore, BrowserTaskSection, BrowserTaskTab, BrowserTaskThreadItem, BrowserTaskView } from "../../browser-workspace.js";
+import type { BrowserPlanSheet, BrowserTaskApproval, BrowserTaskDetailGroup, BrowserTaskFact, BrowserTaskLeadBlock, BrowserTaskMore, BrowserTaskSection, BrowserTaskThreadItem, BrowserTaskView } from "../../browser-workspace.js";
 import { approvalAsk, termsOf, type StepItem } from "../../design/kit.js";
 import { mintedNonce, mintRead, postInPlace, sentence, snapshotOf } from "../act.js";
 import type { JourneyStep } from "../../first-run.js";

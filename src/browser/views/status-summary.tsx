@@ -4,11 +4,11 @@
  * muted icon and one action on its own row (ink is for Needs you); red belongs to Failed alone. The
  * exact technical reasons sit behind More. */
 import { StatusGlyph, type GlyphKind } from "../ui/status-glyph.js";
-import { PostForm, Reauth } from "../ui/index.js";
+import { PostForm } from "../ui/index.js";
 import { AlertTriangle, Check, Circle, CircleDot, X } from "lucide-react";
 import type { ReactNode } from "react";
 import { type DetailMark, type HeadlineTone, type StatusDetail, type TaskStatus } from "../../task-status.js";
-import { Button, Input, cn } from "../ui/index.js";
+import { Button, cn } from "../ui/index.js";
 
 export const HEADLINE_DOT: Record<HeadlineTone, string> = {
   neutral: "bg-muted-foreground", live: "bg-info", attention: "bg-attention",
@@ -95,7 +95,7 @@ export function HeadlineBadge({ label, tone, className, ...rest }: { label: stri
 
 /** Check again, for a build Toolroll couldn't prove stopped from this computer: the one form for the task and result
  * pages. It asks Toolroll to look at this computer's processes now (stop-proof.ts); nobody vouches, so no password. */
-export function RecheckStoppedForm({ form, csrf, label = "Check again" }: { form: { action: string; run: number; returnTo?: string }; csrf: string; label?: string }) {
+export function RecheckStoppedForm({ form, label = "Check again" }: { form: { action: string; run: number; returnTo?: string }; label?: string }) {
   return <PostForm action={form.action} id="recheck-stopped" data-recheck-stopped={form.run} className="flex flex-wrap items-center gap-2 phone:w-full">
     <input type="hidden" name="run" value={String(form.run)} />
     {form.returnTo !== undefined && <input type="hidden" name="return" value={form.returnTo} />}
@@ -105,7 +105,7 @@ export function RecheckStoppedForm({ form, csrf, label = "Check again" }: { form
 
 /** Build again, for a result built to an earlier plan: one filled button, the
  * task page's requeue (it runs again on the same filing, under the current plan). */
-export function RebuildForm({ action, csrf, label = "Retry", className, pins }: { action: string; csrf: string; label?: string; className?: string; pins?: RetryPins | null | undefined }) {
+export function RebuildForm({ action, label = "Retry", className, pins }: { action: string; label?: string; className?: string; pins?: RetryPins | null | undefined }) {
   return <PostForm action={action} data-rebuild className="phone:w-full">
     <RetryPinFields pins={pins} />
     <Button type="submit" variant="attention" className={cn("phone:w-full", className)} data-primary-action>{label}</Button>

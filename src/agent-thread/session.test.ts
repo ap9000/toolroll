@@ -131,8 +131,8 @@ describe("Flexible thread session runtime (host, relay, stdout/stdin, revocation
     expect(await s.answerFlexibleRequest(world.store, sessions, { held: () => true, thread: T1, request: q1.request, shownDigest: q1.digest, by: pat(), choice: { decision: "accept" }, clock: () => NOW, writeMs: 20 })).toMatchObject({ ok: false, reason: "uncertain" });
     expect(stuck.destroyed).toBe(true);
     expect(s.flexibleThreadLiveOf(world.store, sessions, { thread: T1, viewer: { name: "alex" }, file: "main", cursor: null })).toMatchObject({ ok: false, reason: "thread-unknown" });
-    expect(s.admitFlexibleThreadOwner(world.store, sessions, { thread: T1, viewer: { name: "pat" }, canAccess: () => false })).toMatchObject({ ok: false, reason: "thread-unknown" });
-    expect(s.admitFlexibleThreadOwner(world.store, sessions, { thread: T1, viewer: { name: "pat" }, canAccess: () => true })).toEqual({ ok: true, repo: world.project });
+    expect(s.admitFlexibleThreadOwner(world.store, { thread: T1, viewer: { name: "pat" }, canAccess: () => false })).toMatchObject({ ok: false, reason: "thread-unknown" });
+    expect(s.admitFlexibleThreadOwner(world.store, { thread: T1, viewer: { name: "pat" }, canAccess: () => true })).toEqual({ ok: true, repo: world.project });
     expect(s.flexibleThreadsOf(world.store, sessions, { owner: "pat" })).toMatchObject({ ok: true, threads: [{ id: T1, project: "shop", level: "full", live: true }] });
     expect(await s.startFlexibleThread(world.store, sessions, { repo: world.project, by: { name: "pat", generation: gen("pat") }, digest, message: "Fix", model: "claude-sonnet-4-5", billing: "subscription", startKey: "5".repeat(32), launcher: null })).toMatchObject({ ok: false, reason: "no-network" });
     const since = s.flexibleThreadChangeOf(sessions, { thread: T1 }); if (!since.ok) throw new Error("since");

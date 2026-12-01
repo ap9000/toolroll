@@ -1988,7 +1988,7 @@ export async function settleProviderOutcome(captured: CapturedBuild, result: Age
   if (captured.rubric !== undefined) {
     try { unlinkSync(join(captured.worktree, captured.rubric)); } catch { /* The commit gate still excludes it. */ }
   }
-  const { store, request, agent, git, worktree, branch, baseRevision, taskId, taskRef, runner, provider, scope, effective, answers, timeoutMs, root, mailbox, done, clock } = captured;
+  const { store, request, agent, git, worktree, branch, baseRevision, taskId, taskRef, provider, scope, effective, answers, timeoutMs, root, mailbox, done, clock } = captured;
   // THE STOP FENCE after the provider (v52): a stop recorded while the
   // agent ran ends the attempt HERE, before any handoff is read, any park
   // sealed, or any commit made — whatever the process wrote is preserved

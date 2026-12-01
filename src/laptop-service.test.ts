@@ -222,7 +222,7 @@ describe.runIf(process.platform !== "win32")("services laptop mode must not run 
 
   for (const platform of ["darwin", "linux"] as const) {
     test(`${platform}: a watch on this database conflicts, under either label; one on another database does not`, () => {
-      platform === "darwin" ? agents() : units();
+      if (platform === "darwin") agents(); else units();
       const other = join(home, "elsewhere");
       mkdirSync(other);
       const mine = watch(platform, "/work/my repo", state);
@@ -236,7 +236,7 @@ describe.runIf(process.platform !== "win32")("services laptop mode must not run 
     });
 
     test(`${platform}: the database folder is compared through realpath`, () => {
-      platform === "darwin" ? agents() : units();
+      if (platform === "darwin") agents(); else units();
       symlinkSync(state, join(home, "state-link"));
       watch(platform, "/work/repo", join(home, "state-link"));
       const found = detectOtherServices({ platform, home, db });

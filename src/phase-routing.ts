@@ -243,7 +243,7 @@ export function headroomFrom(
     const used = value(one);
     if (one.window === "five_hour") room.fiveHour = used;
     else if (one.window === "seven_day") room.weekly = used;
-    else if (/^seven_day_/.test(one.window) && used !== null && room.weekly === null) room.weekly = used;
+    else if (one.window.startsWith("seven_day_") && used !== null && room.weekly === null) room.weekly = used;
     out.set(one.provider, room);
   }
   // A plan-wide week beats a model's week: re-read seven_day last.

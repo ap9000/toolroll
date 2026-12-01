@@ -334,12 +334,12 @@ export async function checkCheckoutGit({ provider, worktree, databaseFile, repos
         : macosFenceAvailable() || linuxFenceAvailable() ? sandboxedSpawn("git", gitArgs, fence, grants, worktree) : null;
       if (wrapped === null || fence.length === 0) { skipped = true; if (args[0] === "rev-parse") head = control.stdout.trim(); continue; }
       const checked = await execute(wrapped.file, wrapped.args, { cwd: worktree,
-        env: { ...env, ...(wrapped.env ?? {}) } });
+        env: { ...env, ...wrapped.env } });
       if (checked.code !== 0) {
         const trivial = provider === "codex"
           ? { file: "codex", args: ["sandbox", ...codexFenceArgv(fence, false, grants), "-P", "standing-orders", "--", "true"] }
           : sandboxedSpawn("true", [], fence, grants, worktree);
-        const sandbox = await execute(trivial.file, trivial.args, { cwd: worktree, env: { ...env, ...(trivial.env ?? {}) } });
+        const sandbox = await execute(trivial.file, trivial.args, { cwd: worktree, env: { ...env, ...trivial.env } });
         throw new Error(sandbox.code === 0 ? `The build fence blocks this checkout's own Git data. git ${args.join(" ")}: ${checked.stderr}` : `The provider sandbox could not run its control: ${sandbox.stderr}`);
       }
       if (checked.stdout !== control.stdout) throw new Error(`fenced git ${args.join(" ")} disagrees with its control`);
@@ -505,7 +505,7 @@ async function main() {
         throw new Error(`builder did not complete the task: ${JSON.stringify(built)}`);
       }
 
-      let final = await cli("read the terminal task and proof", ["task", "show", TASK_ID]);
+      const final = await cli("read the terminal task and proof", ["task", "show", TASK_ID]);
       if (final.task?.state !== "done") throw new Error(`task ended ${String(final.task?.state ?? "without a state")}`);
       const buildRun = Array.isArray(final.runs)
         ? final.runs.find(runRow => runRow?.role === "builder" && runRow?.outcome === "built")

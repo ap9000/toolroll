@@ -56,7 +56,7 @@ export async function monitoringPass(store: Store, settings: MonitoringSettings,
   const heads: Delivered["head"][] = [];
   const audit = (delivered: Delivered) => { if (delivered.head !== null) heads.push(delivered.head); return delivered.count; };
   // A new destination gets the whole audit history; traces start from now.
-  if (settings.webhook !== null) sent.webhook = audit(await deliver(store, "webhook", targetOf(settings.webhook.url), () => 0, deps, entries => postSigned(settings.webhook!, entries, store, deps)));
+  if (settings.webhook !== null) sent.webhook = audit(await deliver(store, "webhook", targetOf(settings.webhook.url), () => 0, deps, entries => postSigned(settings.webhook!, entries, deps)));
   if (settings.folder !== null) sent.folder = audit(await deliver(store, "folder", targetOf(settings.folder.path), () => 0, deps, async entries => { appendFolder(settings.folder!.path, entries, deps.instance); return entries.length; }));
   if (settings.traces !== null) sent.traces = (await deliver(store, "traces", targetOf(settings.traces.endpoint), () => store.ledgerHeadId(), deps, entries => postTraces(settings.traces!, entries, store, deps))).count;
   checkpointSent(store, heads, (deps.now ?? (() => new Date()))());
@@ -116,7 +116,7 @@ async function post(url: string, body: string, headers: Record<string, string>, 
   if (response.status < 200 || response.status > 299) throw new Error(`${new URL(url).host} answered ${response.status}`);
 }
 
-async function postSigned(webhook: NonNullable<MonitoringSettings["webhook"]>, entries: SealedLedgerEntry[], store: Store, deps: MonitoringDeps): Promise<number> {
+async function postSigned(webhook: NonNullable<MonitoringSettings["webhook"]>, entries: SealedLedgerEntry[], deps: MonitoringDeps): Promise<number> {
   const last = entries[entries.length - 1]!;
   const body = JSON.stringify({ events: entries.map(one => auditEvent(one, deps.instance)), chain: { through: last.id, head: last.seal?.hash ?? null } });
   const timestamp = Math.floor((deps.now ?? (() => new Date()))().getTime() / 1000);

@@ -261,7 +261,7 @@ if (isMain) {
     writeFileSync(join(out, "report.json"), JSON.stringify(report, null, 1));
     writeFileSync(join(out, "report.md"), markdown(report, out));
     if (args.includes("--write-allowlist")) {
-      const next = { ...Object.fromEntries(Object.entries(allowlist).filter(([key]) => !report.burned.includes(key))) };
+      const next = Object.fromEntries(Object.entries(allowlist).filter(([key]) => !report.burned.includes(key)));
       for (const one of report.fresh) next[findingKey(one)] ??= `known at S1 (${one.detail.slice(0, 100)})`;
       writeFileSync(ALLOWLIST_FILE, JSON.stringify(Object.fromEntries(Object.entries(next).sort(([a], [b]) => a.localeCompare(b))), null, 1) + "\n");
       console.log(`allowlist: ${Object.keys(next).length} line(s) written to ${relative(ROOT, ALLOWLIST_FILE)}`);

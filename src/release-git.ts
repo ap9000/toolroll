@@ -101,7 +101,7 @@ export function releaseConfigProblem(listing: string): string | null {
     if (key.includes(RELEASE_REMOTE)) return key;
     if (key === "core.fsmonitor" && /^(false|no|off|0)$/i.test(value)) continue;
     if (!RELEASE_KEYS.some(pattern => pattern.test(key))) return key;
-    if (/^remote\./.test(key) && /^[A-Za-z][A-Za-z0-9+.-]*::/.test(value)) return key;
+    if (key.startsWith("remote.") && /^[A-Za-z][A-Za-z0-9+.-]*::/.test(value)) return key;
   }
   return null;
 }

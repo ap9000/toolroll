@@ -68,7 +68,7 @@ export function toolCallsOf(event: Record<string, unknown>): { opened: { id: str
   } else if (type === "item.started" || type === "item.completed") {
     const item = object(event["item"]);
     const id = callId(item?.["id"]), kind = CODEX_TOOL_ITEMS.get(item?.["type"]);
-    if (id !== null && kind !== undefined) (type === "item.started" ? opened.push({ id, kind }) : closed.push(id));
+    if (id !== null && kind !== undefined) { if (type === "item.started") opened.push({ id, kind }); else closed.push(id); }
   }
   return { opened, closed };
 }

@@ -79,7 +79,7 @@ export async function runMapCommand(positional: readonly string[], options: Map<
   const cursor = options.get("cursor");
   if (cursor === true) return fail("usage", "--cursor takes the value the last answer gave.");
   if (action === "") {
-    const status = codeMapStatus(store, wanted, now);
+    const status = codeMapStatus(store, wanted);
     if (status.version === null) return ok({ map: { v: 1, ok: false, state: status.state, message: status.words }, state: status.state }, [status.words]);
     const answer = answerMap(store, { repo: wanted, view: "overview", ...(cursor === undefined ? {} : { cursor }) });
     if (!answer.ok) return ok({ map: answer, state: status.state }, [answer.message]);

@@ -78,7 +78,7 @@ export function assignmentPresentationOf(assignment: AssignmentSnapshot, options
       return current.length === 1 && current[0]!.id === Number(saved[2]) ? saved[1] === 'terminal-diff' ? 'diff' : saved[1]! : `artifact:${saved[2]}`;
     }
     if (/^The (?:retained verification log|check log|check output) /.test(detail)) return 'check-log';
-    if (/^The sealed diff /.test(detail)) return 'diff';
+    if (detail.startsWith('The sealed diff ')) return 'diff';
     if (/^The report (?:was |is |cannot |no longer )/.test(detail)) return 'report';
     return null;
   };

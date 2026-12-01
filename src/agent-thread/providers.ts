@@ -518,7 +518,7 @@ const isReqId = (v: unknown): v is number | string => typeof v === "string" || (
 const INVOKING_CODEX_ENV = new Set(["CODEX_INTERNAL_ORIGINATOR_OVERRIDE", "CODEX_SESSION_ID", "CODEX_THREAD_ID", "CODEX_SHELL", "CODEX_CI", "CODEX_VERSION", "CODEX_SAGE_BACKFILL_TRACKER_TAB_REUSE"]);
 export function codingEnvironment(): NodeJS.ProcessEnv {
   const env = { ...process.env };
-  for (const k of Object.keys(env)) if (isOwnEnv(k) || isProtectedEnvName(k) || /^CODEX_APP_TOOLS_/.test(k) || INVOKING_CODEX_ENV.has(k) || k === "NODE_OPTIONS" || k === "NODE_PATH") delete env[k];
+  for (const k of Object.keys(env)) if (isOwnEnv(k) || isProtectedEnvName(k) || k.startsWith("CODEX_APP_TOOLS_") || INVOKING_CODEX_ENV.has(k) || k === "NODE_OPTIONS" || k === "NODE_PATH") delete env[k];
   return env;
 }
 

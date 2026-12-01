@@ -56,7 +56,7 @@ export function parseSoul(text: string): { ok: true; soul: Soul } | { ok: false;
     const [title, ...rest] = part.split("\n");
     sections.push({ title: title!.trim(), body: rest.join("\n").trim() });
   }
-  if (sections.length === 0 || sections.every(one => one.body === "")) return { ok: false, problem: "Write at least one section, like “## Who you are”, saying who the subagent is." };
+  if (sections.every(one => one.body === "")) return { ok: false, problem: "Write at least one section, like “## Who you are”, saying who the subagent is." };
   return { ok: true, soul: { name, role, sections } };
 }
 

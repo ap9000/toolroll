@@ -184,7 +184,7 @@ export function applyRoomInbound(input: RoomInbound): boolean {
   if (row === null) { backend.unbind(chatId, "system"); report.ignored++; return true; }
   // A current sender must not queue into a destination whose sharing grant
   // ended: it could run successfully while every reply is withheld.
-  if (!roomGrantAllowed(store, domain, backend, room)) {
+  if (!roomGrantAllowed(domain, backend, room)) {
     say(isGroup ? `This ${noun}'s connection ended. Ask a conversation manager to send /team and connect it again.` : "This chat's connection ended. Send /team and choose the conversation again.");
     report.chatRefused = (report.chatRefused ?? 0) + 1;
     return true;
@@ -210,7 +210,7 @@ export function applyRoomInbound(input: RoomInbound): boolean {
 /** Whether the pairing a room was granted from still holds: live, the same
  * person, still a manager of a team conversation for a group (a viewer for a
  * private selection). */
-export function roomGrantAllowed(store: Store, domain: TeamLeads, backend: RoomBackend, room: Room): boolean {
+export function roomGrantAllowed(domain: TeamLeads, backend: RoomBackend, room: Room): boolean {
   const grant = backend.grant(room.binding);
   if (grant === null || grant.approver !== room.boundBy || (room.kind === "private" && grant.chatId !== room.chatId)) return false;
   try {

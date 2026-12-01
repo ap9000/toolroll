@@ -79,7 +79,7 @@ export function versionOnly(path, before, after) {
   const rest = bytes => {
     const text = utf8.decode(bytes);
     const json = JSON.parse(text);
-    const tokens = value => JSON.stringify(value.match(/"(?:\\.|[^"\\])*"|[^\s"{}\[\]:,]+|[{}\[\]:,]/g));
+    const tokens = value => JSON.stringify(value.match(/"(?:\\.|[^"\\])*"|[^\s"{}[\]:,]+|[{}[\]:,]/g));
     if (tokens(text) !== tokens(JSON.stringify(json))) throw new Error("ambiguous JSON");
     if (json === null || typeof json !== "object" || Array.isArray(json)) throw new Error("not an object");
     if (typeof json.version !== "string") throw new Error("not a version string");

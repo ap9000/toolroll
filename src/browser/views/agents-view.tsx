@@ -17,7 +17,7 @@ import { useNow, WORKSPACE_NUDGE } from "../live-task.js";
 import { FormToken, PostForm } from "../ui/index.js";
 import type { ComponentType } from "react";
 import { freshDraft, loadDraft, saveDraft, type SteerDraft } from "./steer-composer.js";
-import { keyed, markAgentSeen, watchAgent } from "../mutation-key.js";
+import { markAgentSeen, watchAgent } from "../mutation-key.js";
 import { pageHeld } from "../navigate.js";
 
 export { elapsedWords } from "./elapsed-words.js";

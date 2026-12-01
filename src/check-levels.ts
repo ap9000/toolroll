@@ -164,7 +164,7 @@ export function suggestQuickCommand(repo: string): string | null {
   try {
     const parsed = JSON.parse(readFileSync(file, "utf8")) as { scripts?: Record<string, unknown>; devDependencies?: Record<string, unknown>; dependencies?: Record<string, unknown> };
     scripts = parsed.scripts ?? {};
-    deps = { ...(parsed.dependencies ?? {}), ...(parsed.devDependencies ?? {}) };
+    deps = { ...parsed.dependencies, ...parsed.devDependencies };
   } catch { return null; }
   const has = (name: string) => typeof scripts[name] === "string";
   const runner = existsSync(join(repo, "pnpm-lock.yaml")) ? "pnpm" : existsSync(join(repo, "yarn.lock")) ? "yarn" : "npm";
