@@ -7,7 +7,7 @@
  * transforms; those checks run in plain code after parsing, with a named error).
  */
 
-import { z } from "zod";
+import * as z from "zod";
 import { limitRule, TEXT_LIMITS, type TextLimitKey } from "../text-limits.js";
 import { isRecord } from "../is-record.js";
 

@@ -13,7 +13,7 @@
  * keeps its defaults, trimming, string-secret shorthand and plain-word refusals; the spec it returns is this schema.
  */
 
-import { z } from "zod";
+import * as z from "zod";
 import { parseContract, type ContractResult } from "./contract.js";
 import { isRecord } from "../is-record.js";
 
