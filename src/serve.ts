@@ -73,7 +73,7 @@ import { createTeamRuntime } from './team-runtime.js';
 import { createPersonalQueueRuntime } from './lead-queue-runtime.js';
 import type { LeadQueueRow } from './lead-queue.js';
 import { WORK_INDEX_MAX_LIMIT, workCountsByProject, workIndexPage, type WorkIndexOptions, type WorkIndexPage } from "./work-index.js";
-import { askedPages, prefetchedPage, providePages, withWorkReads } from "./work-reads.js";
+import { askedPages, prefetchedPage, providePages, readerOf, withWorkReads } from "./work-reads.js";
 import { WorkSnapshots, type SnapshotJob, type SnapshotPage } from "./work-snapshots.js";
 import { createEngineHandlers } from "./server/engine-api.js";
 import { enterRehearsal } from "./rehearsal.js";
@@ -261,7 +261,9 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   // stays unresolved, kept restrictive. Without them (embedders, tests) the old synchronous reads apply.
   const identities = options.identities ?? syncProjectIdentities();
   const { projectFamilyPeek, familiesInView, familyTasksInView, revisionDestination, runIsLive, runIsTaskResult, revisionViewOf, taskViewData, routeViewOf, taskChatFocus, pullRequestTargetOf, failureOf, explainAttempt, taskScreen, armTaskResume, planViewOf, planContractViewOf, revisionDocOf, revisionLedgerOf, resultDetailOf } = createTaskViews({
-    get store() { return store; },
+    // Within a request, its pure reads answered once (work-reads.ts readerOf): a task page reads the same rows, refs and
+    // families for each version, attempt and finding (the Result tab ran ~1,700 statements).
+    get store() { return readerOf(store); },
     get projectCounts() { return projectCounts; },
     get admissionList() { return admissionList; },
     get visible() { return visible; },
