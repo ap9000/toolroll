@@ -590,16 +590,16 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     // The handler runtime names it once (a plain property of the container, no longer a getter).
     "src/serve.ts#buildDecisionServer@2": 4,
     "src/server/chat.ts#createChatHandlers@1": 2,
-    "src/server/chat.ts#createChatHandlers@1>chatAckSend@26": 1,
+    "src/server/chat.ts#createChatHandlers@1>chatAckSend@34": 1,
     "src/server/chat.ts#createChatHandlers@1>chatConfig@16": 1,
-    "src/server/chat.ts#createChatHandlers@1>chatFile@25": 1,
-    "src/server/chat.ts#createChatHandlers@1>chatSend@24>opened:spendingOnlyOnSuccess(_,_)@9>withFreshness(chat-send,_)@1": 1,
+    "src/server/chat.ts#createChatHandlers@1>chatFile@33": 1,
+    "src/server/chat.ts#createChatHandlers@1>sendLeadMessage@30>opened:spendingOnlyOnSuccess(_,_)@10>withFreshness(chat-send,_)@1": 1,
     "src/server/chat.ts#createChatHandlers@1>pushSubscribe@13": 1,
     // Starting a Flexible thread (pre-enable): the person's yes to its terms card, proved as an approval's is.
     "src/server/engine-api.ts#<module>": 2,
-    "src/server/engine-api.ts#createEngineHandlers@6>threadStart@15": 1,
-    "src/server/engine-api.ts#createEngineHandlers@6>threadTurn@23": 1,
-    "src/server/engine-api.ts#createEngineHandlers@6>threadShipSendBack@27": 1,
+    "src/server/engine-api.ts#createEngineHandlers@6>threadStart@16": 1,
+    "src/server/engine-api.ts#createEngineHandlers@6>threadTurn@24": 1,
+    "src/server/engine-api.ts#createEngineHandlers@6>threadShipSendBack@28": 1,
     "src/server/flows.ts#createFlowsHandlers@1": 2,
     // The widening step-ups (chat-management.md §0a.3): a subagent's suggested looser rule, a gallery flow from anyone,
     // a trigger from anyone, the kit's GitHub issues, a tool grant and a looser rule; ordinary step-ups, never fresh.
@@ -779,7 +779,7 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/browser/views/flow-view.tsx#StepUp@45": 1,
     "src/browser/views/flow-view.tsx#stepUpReady@46": 1,
     // Runtime client schema check on BrowserWorkspace.stepUp.fresh.
-    "src/browser/workspace-client.ts#isWorkspace@17": 1,
+    "src/browser/workspace-client.ts#isWorkspace@21": 1,
     "src/budget-alerts.ts#budgetAlertPass@1": 2,
     "src/chat-decide.ts#decideOfferUnchecked@18": 5,
     "src/chat-decide.ts#staleWhy@41": 6,
@@ -895,7 +895,7 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     // Passwordless (docs/plans/passwordless.md): reviewed new sites.
     "src/scope.ts#passwordlessSessionFor@39": 1,
     "src/server/chat.ts#<module>": 2,
-    "src/server/chat.ts#createChatHandlers@1>chatSend@24": 1,
+    "src/server/chat.ts#createChatHandlers@1>sendLeadMessage@30": 1,
   },
   "freshFloor": {
     "src/serve.ts#buildDecisionServer@2>freshFactsOf@55>floor@6": 1,
@@ -966,8 +966,8 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/chat-actions.ts#executeSharedAction@177": 1,
     "src/scope.ts#spendingOnlyOnSuccess@33": 1,
     "src/server/chat.ts#<module>": 2,
-    "src/server/chat.ts#createChatHandlers@1>chatProposalAct@22><anonymous>@1": 1,
-    "src/server/chat.ts#createChatHandlers@1>chatSend@24": 1,
+    "src/server/chat.ts#createChatHandlers@1>chatProposalAct@25><anonymous>@1": 1,
+    "src/server/chat.ts#createChatHandlers@1>sendLeadMessage@30": 1,
     "src/server/tasks.ts#<module>": 2,
     "src/server/tasks.ts#createReleaseSheetHandlers@6>approveFromSheet@5": 1,
     // Build is the fast path's approval door (fast-start.ts): the same refund as the task page's.
@@ -1049,7 +1049,7 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/chat-actions.ts#ACTION_HANDLERS.scope_approve.run@149": 1,
     "src/scope.ts#withFreshness@34": 1,
     "src/server/chat.ts#<module>": 2,
-    "src/server/chat.ts#createChatHandlers@1>chatSend@24>opened:spendingOnlyOnSuccess(_,_)@9": 1,
+    "src/server/chat.ts#createChatHandlers@1>sendLeadMessage@30>opened:spendingOnlyOnSuccess(_,_)@10": 1,
     "src/server/chat.ts#createChatHandlers@1>sharedActionReview@5>freshSince@1": 1,
     "src/server/task-views.ts#<module>": 2,
     "src/server/task-views.ts#createTaskViews@1>taskViewData@12><anonymous>@18": 1,
