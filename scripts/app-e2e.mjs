@@ -1300,8 +1300,15 @@ await journey("console", SCRIPTED, "Network: a project's page says what its buil
 
 await journey("console", SCRIPTED, "Knowledge: instructions saved for a project are kept for future tasks", [], async () => {
   await page.goto(`${base}/settings/knowledge?repo=${encodeURIComponent(repo)}`);
-  await page.evaluate(() => { for (const one of document.querySelectorAll("details")) one.open = true; });
-  await page.fill('textarea[name="instructions"]', "Use plain ES modules. Every function gets a test.");
+  // Opened the way a person opens it: forcing every <details> open from the DOM races the page's own render on a slow
+  // runner (it draws them closed again), leaving the field hidden.
+  const editor = page.locator('textarea[name="instructions"]');
+  await page.locator("summary", { hasText: /^(Add|Edit) instructions$/ }).first().click();
+  await editor.waitFor({ state: "visible", timeout: 15_000 }).catch(async () => {
+    await page.locator("summary", { hasText: /^(Add|Edit) instructions$/ }).first().click();
+    await editor.waitFor({ state: "visible", timeout: 15_000 });
+  });
+  await editor.fill("Use plain ES modules. Every function gets a test.");
   await Promise.all([page.waitForNavigation(), page.click('button:has-text("Save instructions")')]);
   const said = await page.locator('p[role="status"]').first().innerText().catch(() => "");
   if (!/Saved for future tasks/.test(said)) throw new Error(`saving said: ${said}`);

@@ -746,7 +746,7 @@ async function main() {
       let pending = "";
       const show = lines => { if (lines.length > 0) process.stdout.write(lines.map(line => `[${version}] ${line}\n`).join("")); };
       const one = await runSuite({ command: process.execPath,
-        args: [SELF, "--path", JSON.stringify({ version, candidate, candidateDist, candidateVersion, tarball, work })],
+        args: [SELF, "--path", JSON.stringify({ version, candidate, candidateDist, candidateVersion, tarball, work, keep: args.includes("--keep") })],
         signal: abort.signal,
         onData: chunk => { own.push(chunk); const lines = (pending + String(chunk)).split("\n"); pending = lines.pop(); show(lines); },
         onExit: (code, facts) => {
@@ -771,10 +771,13 @@ async function main() {
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === SELF) {
-  const modes = { path: async ({ version, ...options }) => {
+  const modes = { path: async ({ version, keep, ...options }) => {
     const at = Date.now();
     const steps = await onePath(version, options);
     console.log(`✓ ${version} → ${options.candidateVersion}: ${steps.join(", ")}; ${Math.round((Date.now() - at) / 1000)} s`);
+    // A passed version's homes (two installs, and the bridge release below the floor) go now, not at the end: the full
+    // path is 130-odd versions and keeping them all filled CI's disk. --keep keeps them; a failed one keeps its own.
+    if (keep !== true) for (const home of [`home-${version}`, `home-${version}-npm`]) rmSync(join(options.work, home), { recursive: true, force: true });
     return { version };
   }, seed, fresh, baseline, facts, stage, inspect, hold, release, longText, rollback, schemas, rolledBack };
   const mode = Object.keys(modes).find(name => args[0] === `--${name}`);
