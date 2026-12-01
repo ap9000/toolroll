@@ -10,7 +10,7 @@
 
 import { DurableObject } from "cloudflare:workers";
 import {
-  admissionTarget, BAD_REQUEST, bearerToken, jsonResponse, LIMITS, mintChallenge, principalOf, maxUses, rateKeyOf, readJsonObject, refusalResponse, RelayRoom,
+  acceptWith, admissionTarget, BAD_REQUEST, bearerToken, jsonResponse, LIMITS, mintChallenge, principalOf, maxUses, rateKeyOf, readJsonObject, refusalResponse, RelayRoom,
   routeOf, SHED, socketDeadline, timingFrom, verifyRegistration, type MachineRow, type Refusal, type RoomHost, type SocketState, type Timing,
 } from "./contract.js";
 
@@ -366,16 +366,13 @@ export class MachineRoomDO extends DurableObject<Env> {
     const parsed = bearerToken(request.headers.get("authorization"));
     const decided = await this.room.connect(parsed);
     if ("refusal" in decided) return refuse("/v1/connect", decided.refusal, parsed === null ? {} : { role: parsed.role, machine: machineTag(parsed.machineId) });
-    // The room reserved a phone's slot with its decision; accept takes it, re-reading the room as it is now.
-    const pair = new WebSocketPair();
-    const [client, server] = [pair[0], pair[1]];
-    try {
-      this.state.acceptWebSocket(server, [decided.role === "daemon" ? "daemon" : "phone"]);
-    } catch (error) {
-      decided.cancel(); // no socket came of it: the room's reservation goes back
-      throw error;
-    }
-    decided.accept(server);
+    // The room reserved this admission with its decision: the socket is made and accepted here, and if it can't be made
+    // the reservation is cancelled (exactly once) before the error goes on.
+    const [client] = acceptWith(decided, () => {
+      const pair = new WebSocketPair();
+      this.state.acceptWebSocket(pair[1], [decided.role === "daemon" ? "daemon" : "phone"]);
+      return [pair[0], pair[1]] as const;
+    }, made => made[1]);
     const response = new Response(null, { status: 101, webSocket: client });
     await this.armBy(Date.now() + (decided.role === "daemon" ? this.timing.daemonSilenceMs : this.timing.phoneFirstFrameMs));
     return response;
