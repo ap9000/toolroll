@@ -2599,7 +2599,8 @@ export function KnowledgePageView({ state }: { state: Extract<SettingsBrowserVie
         </KSettingsSection>
       ) : null}
 
-      <KSettingsSection id="instructions" title="Instructions" lead="What every task in this project reads first.">
+      {/* Saved knowledge from before a change: one notice and one action above; editing waits until it is applied. */}
+      {v.stale ? null : <KSettingsSection id="instructions" title="Instructions" lead="What every task in this project reads first.">
         <pre className="k-scode">{v.instructions || "No project instructions yet."}</pre>
         <KDisclose summary={v.instructions ? "Edit instructions" : "Add instructions"} open={state.draft?.instructions !== undefined}>
           <HiddenPostForm
@@ -2616,7 +2617,7 @@ export function KnowledgePageView({ state }: { state: Extract<SettingsBrowserVie
             </KActs>
           </HiddenPostForm>
         </KDisclose>
-      </KSettingsSection>
+      </KSettingsSection>}
 
       <KSettingsSection id="knowledge-index" title="Relevant code" state={` · ${v.indexStatus}`}>
         <form method="get" action="/settings/knowledge" className="k-acts k-picker" role="search">
