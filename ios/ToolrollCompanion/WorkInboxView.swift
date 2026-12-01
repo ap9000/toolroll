@@ -378,14 +378,16 @@ struct WorkInboxView: View {
             }
             .accessibilityLabel("Show \(label(for: filter))")
         } else {
-            // Newest / Oldest first ends the same row while two or more wait (never a row of its own).
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(WorkFilter.allCases) { item in pill(item) }
-                    if sortable { NeedsOrderMenu(order: $appState.needsOrder) }
+            // Newest / Oldest first ends the same row, always in view, while two or more wait (never a row of its own).
+            HStack(spacing: 8) {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(WorkFilter.allCases) { item in pill(item) }
+                    }
                 }
+                .scrollClipDisabled(!sortable)
+                if sortable { NeedsOrderMenu(order: $appState.needsOrder, compact: true) }
             }
-            .scrollClipDisabled()
         }
     }
 
