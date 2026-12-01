@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 pub const API_VERSION: u32 = 1;
 pub const CONTRACT_DIGEST: &str =
-    "8cc6268ed5948e436240b7dd0a68ef1ef03d70a27a7915311b9b0b5d64aa144b";
+    "e494a45c594181bfcf01e66f50cc12a44c29cf54381c914189054376e052cf57";
 pub const CONTRACT_RESPONSES: &[&str] = &[
     "agents",
     "approvalCard",
@@ -397,6 +397,8 @@ pub struct NeedRow {
     pub href: String,
     pub project: Option<String>,
     pub age: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<String>,
     pub state: String,
     pub ask: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

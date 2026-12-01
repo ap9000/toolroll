@@ -288,3 +288,92 @@ test("a command to type reads as code, never with its backticks, in a row and in
   expect(pane().querySelector(".so-open-x")?.textContent).toBe("Run claude auth login in a terminal.");
   expect(pane().querySelector(".so-open-x code")?.textContent).toBe("claude auth login");
 });
+
+/** 60 decisions raised a minute apart (d0 the oldest), half waiting tasks on the list's own rows, half asks that are no
+ * task's row, and two results to review: more than any old cap, every one listed. */
+const many = (): BrowserWorkView => {
+  const at = (n: number) => new Date(Date.parse("2026-11-29T10:00:00.000Z") + n * 60_000).toISOString();
+  const decide = Array.from({ length: 60 }, (_, n) => row(`d${n}`, { at: at(n) }));
+  const tasks = decide.filter((_, n) => n % 2 === 0), asks = decide.filter((_, n) => n % 2 === 1).map(one => ({ ...one, id: `flow:${one.id}`, ask: "flow" as const }));
+  const review = [row("r0", { ask: "review", group: "review", at: at(5) }), row("r1", { ask: "review", group: "review", at: at(70) })];
+  return view({ list: list({ tabs: list().tabs.map(one => ({ ...one, active: one.key === "needs-you" })),
+    rows: [...tasks, ...review].map(need => ({ ...taskRow(need.id, 0, "Plan", "needs"), need })) }),
+    needs: [{ key: "decide", label: "Decide", count: 60, rows: asks }, { key: "review", label: "Review", count: 2, rows: [] }] });
+};
+const order = (group: string) => [...document.querySelectorAll(`[data-group="${group}"] [data-row]`)].map(one => one.getAttribute("data-row")!.replace("flow:", ""));
+const newest = Array.from({ length: 60 }, (_, n) => `d${59 - n}`);
+
+test("Needs you lists every decision, Newest first unless this browser keeps Oldest first, sorted inside each group", async () => {
+  localStorage.clear();
+  await mount(many());
+  // No cap: all 60 decisions and both results are rows, Newest first by when each was raised.
+  expect(order("decide")).toEqual(newest);
+  expect(order("review")).toEqual(["r1", "r0"]);
+  const select = document.querySelector<HTMLSelectElement>(".so-work-sort select")!;
+  expect([...select.options].map(one => one.textContent)).toEqual(["Newest first", "Oldest first"]);
+  expect(select.getAttribute("aria-label")).toBe("Sort");
+  await act(async () => { select.value = "oldest"; select.dispatchEvent(new Event("change", { bubbles: true })); });
+  expect(order("decide")).toEqual([...newest].reverse());
+  expect(order("review")).toEqual(["r0", "r1"]);
+  // The groups keep their order; arrows walk the rows as shown.
+  expect([...document.querySelectorAll("[data-group]")].map(one => one.getAttribute("data-group"))).toEqual(["decide", "review"]);
+  expect(localStorage.getItem("toolroll.needs.order")).toBe("oldest");
+  // Kept in this browser: the next Work drawn here is Oldest first too.
+  await act(async () => root!.unmount()); root = null; document.body.innerHTML = "";
+  await mount(many());
+  expect(order("decide")[0]).toBe("d0");
+  localStorage.clear();
+});
+
+test("one decision needs no sort, and a row with no time keeps its place after the timed ones", async () => {
+  await mount(view({ needs: [{ key: "decide", label: "Decide", count: 1, rows: [row("only")] }], list: list({ rows: [] }) }));
+  expect(document.querySelector(".so-work-sort")).toBeNull();
+  const { byRaised } = await import("./needs-order.js");
+  const rows = [{ id: "x" }, { id: "b", at: "2026-01-02" }, { id: "y" }, { id: "a", at: "2026-01-01" }];
+  expect(byRaised(rows, one => one.at, "newest").map(one => one.id)).toEqual(["b", "a", "x", "y"]);
+  expect(byRaised(rows, one => one.at, "oldest").map(one => one.id)).toEqual(["a", "b", "x", "y"]);
+});
+
+test("the server draws Newest first; a browser that keeps Oldest first hydrates that markup without a mismatch, then shows its order", async () => {
+  const { renderToString } = await import("react-dom/server");
+  const { hydrateRoot } = await import("react-dom/client");
+  const { hydrated, pinForHydration, withRenderEnv } = await import("./render-env.js");
+  const env = { now: Date.parse("2026-11-29T12:00:00Z"), zone: "UTC", locale: "en-US", width: 1280 };
+  const element = createElement(FormToken.Provider, { value: "csrf-1" }, createElement(WorkView, { view: many() }));
+  localStorage.clear();
+  const markup = withRenderEnv(env, () => renderToString(element));
+  const host = document.createElement("div"); host.innerHTML = markup; document.body.append(host);
+  expect(order("decide")).toEqual(newest);
+  expect(host.querySelector(".so-work-sort select option[selected]")?.textContent).toBe("Newest first");
+  localStorage.setItem("toolroll.needs.order", "oldest");
+  const mismatches: unknown[] = [], errors: string[] = [];
+  vi.spyOn(console, "error").mockImplementation((...args: unknown[]) => { errors.push(args.map(String).join(" ")); });
+  pinForHydration(env, host, () => undefined);
+  await act(async () => { root = hydrateRoot(host, element, { onRecoverableError: error => { mismatches.push(error); } }); });
+  await act(async () => { hydrated(); });
+  expect(mismatches).toEqual([]);
+  expect(errors.filter(one => /hydrat|didn't match/i.test(one))).toEqual([]);
+  expect(order("decide")).toEqual([...newest].reverse());
+  expect(host.querySelector<HTMLSelectElement>(".so-work-sort select")!.value).toBe("oldest");
+  localStorage.clear();
+});
+
+test("the phone's Needs-you sheet lists every waiting task and ask, in the order this browser keeps", async () => {
+  const { NeedsDock } = await import("./shell.js");
+  const workspace = { navigation: [], needsYou: { count: 62, saturated: false, scope: null, label: "62 need you", href: "/?view=needs-you" } } as unknown as import("../browser-workspace.js").BrowserWorkspace;
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ view: many() }), { status: 200 })));
+  localStorage.setItem("toolroll.needs.order", "oldest");
+  const host = document.createElement("div"); document.body.append(host); root = createRoot(host);
+  await act(async () => root!.render(createElement(NeedsDock, { workspace })));
+  await act(async () => { host.querySelector<HTMLButtonElement>(".k-dock-needs")!.click(); });
+  await act(async () => { await new Promise(done => setTimeout(done, 0)); });
+  const sheet = document.querySelector(".so-needs-sheet")!;
+  const titles = () => [...sheet.querySelectorAll(".so-ti-t")].map(one => one.textContent!.replace("Task ", "").replace("flow:", ""));
+  // The waiting tasks (on the list's own rows) are listed too, not only the other asks; nothing is cut off.
+  expect(titles()).toEqual([...[...newest].reverse(), "r0", "r1"]);
+  expect(sheet.textContent).not.toContain("See them all in Work");
+  const select = sheet.querySelector<HTMLSelectElement>("select")!;
+  await act(async () => { select.value = "newest"; select.dispatchEvent(new Event("change", { bubbles: true })); });
+  expect(titles()).toEqual([...newest, "r1", "r0"]);
+  localStorage.clear();
+});

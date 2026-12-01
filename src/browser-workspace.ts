@@ -1800,6 +1800,8 @@ export type BrowserHomeAsk = 'release' | 'approve' | 'answer' | 'flow' | 'wrong'
 export type BrowserHomeRow = {
   /** A task row's family id; a row that isn't a task is namespaced (`release:<task>`, `flow:<card>`, `setup:<step>`). */
   id: string; title: string; href: string; project: string | null; age: string;
+  /** When it began waiting, as ISO time (the moment `age` counts from); absent when unknown. Newest / Oldest first sorts by it. */
+  at?: string;
   /** Which list it is in: it needs you, it runs, it waits its turn, or it finished. */
   state: 'needs' | 'running' | 'queued' | 'done';
   /** What it asks of you (its group), or null when it doesn't wait on you. */

@@ -180,6 +180,8 @@ const workAskSchema = z.enum(["release", "approve", "answer", "flow", "wrong", "
 /** A Needs-you row as Work says it (browser-workspace.ts BrowserHomeRow). */
 const needRowSchema = z.object({
   id: z.string(), title: z.string(), href: z.string(), project: z.string().nullable(), age: z.string(),
+  /** When it began waiting (the moment `age` counts from); absent when unknown. What Newest / Oldest first sorts by. */
+  at: iso.optional(),
   state: z.enum(["needs", "running", "queued", "done"]),
   ask: workAskSchema.nullable(),
   group: z.enum(["decide", "review", "unblock"]).optional(),

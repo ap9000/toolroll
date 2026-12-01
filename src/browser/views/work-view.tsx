@@ -25,6 +25,7 @@ import { AgentReport } from "./agent-report.js";
 import { ShellOverlay } from "../shell.js";
 import { RestoreAct, TaskBoard, ToolsMenu, usageSummary } from "./tasks-view.js";
 import { TaskVitals, WithCode } from "./task-view.js";
+import { NeedsOrderSelect, useNeedsOrder, workNeedGroups, type NeedsOrder } from "../needs-order.js";
 import { ON_SERVER, renderMatches, searchOf, useBrowserState, usePagePath } from "../render-env.js";
 
 const nudge = () => window.dispatchEvent(new CustomEvent(WORKSPACE_NUDGE));
@@ -130,15 +131,13 @@ const REST: readonly { key: string; label: string; ranks: readonly number[]; act
 
 /** The sections this view shows: All leads with Needs you, then the rest; Needs you is its groups; any other view is
  * the list's own rows. */
-export function sectionsOf(view: BrowserWorkView, gone: ReadonlySet<string>): Section[] {
+export function sectionsOf(view: BrowserWorkView, gone: ReadonlySet<string>, order: NeedsOrder = "newest"): Section[] {
   const current = view.list.tabs.find(tab => tab.active)?.key ?? "all";
-  // A group's rows: the list's own waiting rows (each carrying what it asks), then the asks that are no task's row.
-  const waitingRows = view.list.rows.flatMap(row => row.need === undefined ? [] : [row.need]);
   // The specific chip each task row's source gave it (Plan didn't pass, No builder, Builder offline…).
   const chipOf = new Map(view.list.rows.map(row => [row.id, row.chip ?? null] as const));
-  const groupOfRow = (row: BrowserHomeRow): string => row.group ?? (row.ask === "review" ? "review" : row.ask === "wrong" || row.ask === "setup" || row.ask === "other" ? "unblock" : "decide");
-  const needs: Section[] = view.needs.map(group => {
-    const all = [...waitingRows.filter(row => groupOfRow(row) === group.key), ...group.rows];
+  // Every group lists every row it holds, in the person's order (no cap: the list's own pages hold later tasks).
+  const needs: Section[] = workNeedGroups(view, order).map(group => {
+    const all = group.rows;
     const items = all.filter(row => !gone.has(row.id)).map(row => homeItem(row, chipOf.get(row.id) ?? null));
     return { key: group.key, label: group.label, count: Math.max(0, group.count - (all.length - items.length)), items };
   }).filter(section => section.items.length > 0 || section.count > 0);
@@ -178,8 +177,9 @@ export function WorkView({ view }: { view: BrowserWorkView }) {
   const [said, setSaid] = useState<Said>(null);
   const presence = useWorkspacePresence();
   const [teamFilter, setTeamFilter] = useState<TeamFilter>("everyone");
+  const [order, setOrder] = useNeedsOrder();
   useEffect(() => { setGone(new Set()); }, [view]);
-  const rawSections = sectionsOf(view, gone);
+  const rawSections = sectionsOf(view, gone, order);
   const sections = teamFilter === "everyone" || presence === null || presence.seeded === true
     ? rawSections
     : rawSections
@@ -257,7 +257,9 @@ export function WorkView({ view }: { view: BrowserWorkView }) {
           : board ? <TaskBoard view={view.list} match={() => true} />
           : sections.length === 0 ? <KEmpty title={current === "needs-you" ? "Nothing needs you." : view.list.empty?.text ?? "Nothing here."}
             {...(view.list.empty?.action && current !== "needs-you" ? { action: <KLinkButton sm label={view.list.empty.action.label} href={view.list.empty.action.href} /> } : {})} />
-          : sections.map(section => <section key={section.key} className="so-work-grp" aria-label={`${section.label}, ${section.count}`} data-group={section.key}>
+          : <>{sections.reduce((n, section) => n + (isNeeds(section.key) ? section.items.length : 0), 0) > 1
+            && <div className="so-work-sort" data-needs-order={order}><NeedsOrderSelect order={order} onChange={setOrder} /></div>}
+          {sections.map(section => <section key={section.key} className="so-work-grp" aria-label={`${section.label}, ${section.count}`} data-group={section.key}>
             <KGroup label={section.label} count={<KCount n={section.count} ink={isNeeds(section.key)} />} />
             {section.items.map(item => <div key={item.id} data-row={item.id} data-selected={item.id === shownId && !oneColumn ? "" : undefined}
               className={`so-work-row${item.id === leaving ? " so-ti-leave" : ""}`}
@@ -273,7 +275,7 @@ export function WorkView({ view }: { view: BrowserWorkView }) {
                 meta={[item.meta, presenceSummary(presence?.tasks[item.id])].filter(Boolean).join(" · ")}
                 action={item.task?.tidy?.label === "Restore" ? <RestoreAct tidy={item.task.tidy} /> : <KLinkButton sm label={item.act} href={item.href} tabIndex={-1} />} />
             </div>)}
-          </section>)}
+          </section>)}</>}
         {usageTiles && <p className="k-foot so-work-pages" data-usage-summary>Usage: <a href="/spend">{usageTiles.map((one, idx) => <Fragment key={one.key}>{idx > 0 && " · "}<span data-limit={one.key}>{one.text}</span></Fragment>)}</a></p>}
         {!board && current === "completed" && view.list.archived && !view.list.archived.active && <p className="k-foot so-work-pages"><a href={view.list.archived.href}>Archived tasks · {view.list.archived.count}</a></p>}
         {!board && (view.list.pages.first || view.list.pages.next) && <p className="k-foot so-work-pages">
