@@ -22,7 +22,7 @@ const COOKIE_ONLY_POSTS = [
   'tasks.fast', 'task.act.keep-grown', 'task.release.go-on',
   // Findings, a repair's draft and evidence from a browser: a person's act, and none of them an approval.
   'task.act.follow-through',
-  'chat.config', 'chat.mate-mint', 'chat.mate-follow', 'chat.mate-end', 'chat.mate-stop',
+  'chat.config', 'chat.mate-mint', 'chat.mate-follow', 'chat.mate-end', 'chat.mate-stop', 'chat.mate-take-back',
   // The lead queue: removing your own waiting message, from a browser.
   'chat.queued-remove',
   'agents.seen', 'agents.watch',

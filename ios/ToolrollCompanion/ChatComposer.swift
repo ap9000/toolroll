@@ -28,6 +28,7 @@ struct ChatComposer: View {
     var onRemoveAttachment: (UUID) -> Void = { _ in }
     var onRetryAttachment: (UUID) -> Void = { _ in }
     let onSend: () -> Void
+    @State private var voice = VoiceInputController()
     @FocusState private var focused: Bool
     @ScaledMetric(relativeTo: .body) private var arrowSize: CGFloat = 32
 
@@ -38,6 +39,7 @@ struct ChatComposer: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
+            VoiceListeningBanner(controller: voice)
             VStack(alignment: .leading, spacing: 0) {
                 if !attachments.isEmpty {
                     ComposerAttachmentTray(attachments: attachments, onRemove: onRemoveAttachment, onRetry: onRetryAttachment)
@@ -53,6 +55,7 @@ struct ChatComposer: View {
                         .padding(.vertical, 11)
                         .accessibilityLabel("Message")
                         .accessibilityHint(caption ?? "")
+                    VoiceInputButton(controller: voice, text: $text)
                     Button(action: send) {
                         Group {
                             if uploading && canSend {
@@ -102,6 +105,9 @@ struct ChatComposer: View {
                 .padding(.horizontal, 6)
             }
         }
+        .onDisappear {
+            if voice.isListening { voice.stop() }
+        }
     }
 
     private var attachMenu: some View {
@@ -134,6 +140,7 @@ struct ChatComposer: View {
 
     private func send() {
         guard sendable else { return }
+        if voice.isListening { voice.stop() }
         onSend()
     }
 }

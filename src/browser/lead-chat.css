@@ -52,8 +52,10 @@
 /* Time and the message's acts: shown on hover or focus at a desk, always on touch. */
 .lc .lc-meta { display: flex; align-items: center; gap: 2px; min-height: 28px; margin-top: calc(-1 * var(--so-space-xs)); opacity: 0; transition: opacity var(--m-quick) var(--m-ease); }
 .lc .lc-lead .lc-meta { padding-left: var(--so-space-2xl); }
-.lc .lc-msg:hover .lc-meta, .lc .lc-msg:focus-within .lc-meta { opacity: 1; }
+.lc .lc-msg:hover .lc-meta, .lc .lc-msg:focus-within .lc-meta, .lc .lc-meta.lc-meta-undo { opacity: 1; }
 .lc .k-btn.lc-act { height: 24px; padding: 0 var(--so-space-sm); font-size: 12px; }
+.lc .k-btn.lc-take-back { color: var(--so-muted); }
+.lc .k-btn.lc-take-back:hover { color: var(--so-ink); }
 .lc .lc-said { padding-left: 30px; }
 .lc .lc-you .lc-said { padding-left: 0; }
 

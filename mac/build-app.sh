@@ -130,6 +130,10 @@ cat > "$CONTENTS_DIR/Info.plist" <<PLIST
   <string>14.0</string>
   <key>NSDocumentsFolderUsageDescription</key>
   <string>Toolroll accesses your local project repositories to discover routes, open Markdown artifacts, and run local Canvas previews.</string>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>Toolroll uses the microphone for on-device voice dictation into the Lead composer.</string>
+  <key>NSSpeechRecognitionUsageDescription</key>
+  <string>Toolroll uses Apple Speech on-device to transcribe your voice into the Lead composer.</string>
   <key>NSHighResolutionCapable</key>
   <true/>
   <key>NSPrincipalClass</key>

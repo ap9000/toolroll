@@ -211,6 +211,10 @@ struct LeadMessageRow: View {
     var account: String = ""
     var leadName: String = "Lead"
     var wide: Bool = false
+    var canTakeBack: Bool = false
+    var takeBackSecondsLeft: Int = 0
+    var isTakingBack: Bool = false
+    var onTakeBack: (() -> Void)? = nil
     var onSelectAskOption: ((String) -> Void)? = nil
     var onConfirmProposal: ((LeadChatCard) -> Void)? = nil
     var onDismissProposal: ((LeadChatCard) -> Void)? = nil
@@ -244,6 +248,27 @@ struct LeadMessageRow: View {
                     }
                 }
                 Spacer(minLength: 0)
+                if canTakeBack, let onTakeBack {
+                    Button {
+                        onTakeBack()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "arrow.uturn.backward")
+                                .font(.system(size: 9.5, weight: .semibold))
+                            Text(isTakingBack ? "Taking back…" : "Take back")
+                                .font(.system(size: 10.5, weight: .medium))
+                        }
+                        .foregroundStyle(ToolrollPalette.muted)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3.5)
+                        .background(ToolrollPalette.paper.opacity(0.85), in: Capsule())
+                        .overlay(Capsule().strokeBorder(ToolrollPalette.line, lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isTakingBack)
+                    .help("Take back this message (\(takeBackSecondsLeft)s left)")
+                    .accessibilityLabel("Take back message, \(takeBackSecondsLeft) seconds left")
+                }
             }
             .padding(.horizontal, wide ? 13 : 11)
             .padding(.vertical, wide ? 10 : 8)

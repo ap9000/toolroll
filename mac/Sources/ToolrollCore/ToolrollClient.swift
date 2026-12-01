@@ -1338,6 +1338,35 @@ public actor ToolrollClient {
         )
     }
 
+    public func takeBackLeadMessage(
+        messageId: Int? = nil,
+        project: String? = nil
+    ) async throws -> LeadTakeBackResponse {
+        struct Payload: Encodable {
+            let messageId: String?
+            let project: String?
+        }
+        let encoded = try JSONEncoder().encode(
+            Payload(
+                messageId: messageId.map(String.init),
+                project: (project?.isEmpty == false) ? project : nil
+            )
+        )
+        let req = try makeRequest(
+            path: "/engine/chat/take-back",
+            method: "POST",
+            body: encoded,
+            contentType: "application/json",
+            includeMutationKey: true
+        )
+        let reply = try await send(req, as: LeadTakeBackResponse.self)
+        if !reply.ok {
+            let msg = reply.said ?? reply.error ?? "That message can no longer be taken back."
+            throw ToolrollClientError.refused(msg)
+        }
+        return reply
+    }
+
     // MARK: - Native In-App Approvals, Reviews, Questions & Task Lifecycle
 
     public func approveTask(taskId: String, digest: String, nonce: String, password: String = "") async throws -> String {

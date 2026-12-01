@@ -1428,6 +1428,54 @@ public struct LeadMessage: Codable, Sendable, Equatable, Identifiable {
         if !cards.isEmpty { try c.encode(cards, forKey: .cards) }
         try c.encodeIfPresent(ask, forKey: .ask)
     }
+
+    public static let takeBackWindowSeconds: TimeInterval = 60
+
+    public var createdDate: Date? {
+        guard let raw = at, !raw.isEmpty else { return nil }
+        if raw == "now" { return Date() }
+        let isoWithFraction = ISO8601DateFormatter()
+        isoWithFraction.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let parsed = isoWithFraction.date(from: raw) {
+            return parsed
+        }
+        let isoPlain = ISO8601DateFormatter()
+        isoPlain.formatOptions = [.withInternetDateTime]
+        return isoPlain.date(from: raw)
+    }
+
+    public func takeBackRemainingSeconds(now: Date = Date()) -> Int {
+        guard let sent = createdDate else { return 0 }
+        let elapsed = now.timeIntervalSince(sent)
+        if elapsed > Self.takeBackWindowSeconds { return 0 }
+        if elapsed < 0 { return Int(Self.takeBackWindowSeconds) }
+        return max(0, Int(ceil(Self.takeBackWindowSeconds - elapsed)))
+    }
+}
+
+public struct LeadTakeBackResponse: Codable, Sendable, Equatable {
+    public let ok: Bool
+    public let messageId: Int?
+    public let restoredText: String?
+    public let attachmentIds: [String]?
+    public let said: String?
+    public let error: String?
+
+    public init(
+        ok: Bool,
+        messageId: Int? = nil,
+        restoredText: String? = nil,
+        attachmentIds: [String]? = nil,
+        said: String? = nil,
+        error: String? = nil
+    ) {
+        self.ok = ok
+        self.messageId = messageId
+        self.restoredText = restoredText
+        self.attachmentIds = attachmentIds
+        self.said = said
+        self.error = error
+    }
 }
 
 public struct LeadChatResponse: Codable, Sendable, Equatable {

@@ -18,6 +18,7 @@ import type {
 } from "../browser/views/extra-types.js";
 import { browserWorkActionHref,type BrowserCatchUpBrief,type BrowserCatchUpItem,type BrowserChatControls,type BrowserFirstRun,type BrowserHome,type BrowserHomeCount,type BrowserPhoneCard } from '../browser-workspace.js';
 import { CHAT_ACTIONS,mintSharedActionReview,sharedActionPayload,sharedActionReviewPath } from '../chat-actions.js';
+import { TAKE_BACK_EXPIRED_MESSAGE, takeBackLeadMessage } from '../chat-take-back.js';
 import { CONSOLE_FORMS,readForm } from "../contracts/console-api.js";
 import {
   attachConsoleImages,
@@ -842,6 +843,58 @@ export function createChatHandlers(
     noteLead(who.session.csrf, live.id, "stopped — the conversation is still open");
     return redirect(response, chatReturnWithLatest(back));
   }
+  async function takeBackLead(ctx: HandlerContext, mode: { allowBearer: boolean }): Promise<void> {
+    const { who, response, now, posted } = ctx;
+    if (!mode.allowBearer && who.via !== "cookie") return refuse(response, who, 403, "the lead is a browser surface");
+    const body = readForm(posted, CONSOLE_FORMS.leadTakeBack);
+    const principal = resolveLeadPrincipal(who);
+    if (principal === null) {
+      return respond(response, 403, "application/json", JSON.stringify({ ok: false, said: "Your sign-in changed. Sign in again.", error: "standing" }));
+    }
+    const rawTask = body.get("task");
+    const requestedTask = rawTask === null || rawTask.trim() === "" ? null : rawTask.trim();
+    const focusTask = requestedTask === null ? null : taskChatFocus(requestedTask, now, who, { mintNonce: false });
+    if (requestedTask !== null && focusTask === null) {
+      return respond(response, 404, "application/json", JSON.stringify({ ok: false, said: "That task is not available in this workspace.", error: "not-found" }));
+    }
+    const chatProject = focusTask !== null ? null : chatProjectOf(body.getAll("project").filter(one => one !== ""));
+    if (chatProject === undefined) {
+      return respond(response, 404, "application/json", JSON.stringify({ ok: false, said: "That project is not available in this workspace.", error: "not-found" }));
+    }
+    const rawMessageId = body.get("messageId");
+    let messageId: number | null = null;
+    if (rawMessageId !== null && rawMessageId.trim() !== "") {
+      const parsed = Number(rawMessageId.trim());
+      if (!Number.isSafeInteger(parsed) || parsed <= 0) {
+        return respond(response, 400, "application/json", JSON.stringify({ ok: false, said: "Invalid message id.", error: "invalid_params" }));
+      }
+      messageId = parsed;
+    }
+    const found = store.liveLeadThreadFor(who.name, chatScopeOf(focusTask, chatProject));
+    if (found === null || found.ceilingDigest !== principal.ceilingDigest) {
+      return respond(response, 409, "application/json", JSON.stringify({ ok: false, said: TAKE_BACK_EXPIRED_MESSAGE, error: TAKE_BACK_EXPIRED_MESSAGE }));
+    }
+    const result = takeBackLeadMessage(store, { approver: who.name, threadId: found.id, messageId, now });
+    if (!result.ok) {
+      return respond(response, result.status, "application/json", JSON.stringify({ ok: false, said: result.reason, error: result.reason }));
+    }
+    endLiveTurn(result.threadId, false);
+    const live = liveTurns.get(result.threadId);
+    if (live !== undefined) {
+      if (live.expiry) clearTimeout(live.expiry);
+      liveTurns.delete(result.threadId);
+    }
+    runtime.personalQueue.kick();
+    return respond(response, 200, "application/json", JSON.stringify({
+      ok: true,
+      messageId: result.messageId,
+      restoredText: result.restoredText,
+      attachmentIds: result.attachmentIds,
+      attachments: result.attachments,
+    }));
+  }
+  const leadTakeBack = (ctx: HandlerContext): Promise<void> => takeBackLead(ctx, { allowBearer: false });
+  const engineChatTakeBack = (ctx: HandlerContext): Promise<void> => takeBackLead(ctx, { allowBearer: true });
   const chatProposalAct = (op: "confirm" | "dismiss") => async (ctx: HandlerContext): Promise<void> => {
     const { url, who, request, response, now, posted } = ctx;
     const body = readForm(posted, CONSOLE_FORMS.leadProposal);
@@ -1780,6 +1833,7 @@ export function createChatHandlers(
     "chat.mate-follow": leadFollow,
     "chat.mate-end": leadEnd,
     "chat.mate-stop": leadStop,
+    "chat.mate-take-back": leadTakeBack,
     "chat.queued-remove": leadQueuedRemove,
     "chat.proposal.confirm": chatProposalAct("confirm"),
     "chat.proposal.dismiss": chatProposalAct("dismiss"),
@@ -1788,6 +1842,7 @@ export function createChatHandlers(
     "chat.send": chatSend,
     "chat.attachments": chatUploadAttachment,
     "engine.chat.send": engineChatSend,
+    "engine.chat.take-back": engineChatTakeBack,
     "chat.file": chatFile,
     "chat.ack-send": chatAckSend,
   });
