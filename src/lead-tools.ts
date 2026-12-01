@@ -1465,7 +1465,7 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
         return { ok: true, body: { card: run.card, entry: run.entry, script: run.script, version: run.scriptVersion, state: run.state, result: run.result, exitCode: run.exitCode, durationMs: run.durationMs, log: (run.log ?? "").slice(-6000) } };
       }
       const seen = flowInsights(ctx.store, flow, ctx.now, days);
-      return { ok: true, body: { ...seen, runs: seen.runs.slice(0, 15), rule: "Read a run's log with card and entry before explaining why it failed." } };
+      return { ok: true, body: { ...seen, runs: seen.runs.slice(0, 15), rule: "Read a run's log with card and entry before explaining why it failed. A sort zone's bands say how often Jev was right at each sureness: when cards it sent on alone at or above sureAt are often wrong, suggest a higher sureAt; when cards just below it were nearly always right, suggest letting it act alone from there. Say how many cards back the call, and don't suggest one from a handful." } };
     },
   },
   get_skills: {

@@ -33,7 +33,6 @@ export type SortInsight = {
   /** How often Jev was right, by how sure it was: [from, to) in whole percents. */
   bands: { from: number; to: number; right: number; of: number }[];
   costUsd: number;
-  suggestion: string | null;
 };
 export type StepRunInsight = {
   card: number; cardTitle: string; entry: number; zone: string; zoneTitle: string; kind: "check" | "update" | "sort" | "draft" | "request" | "email" | "tool" | "subagent";
@@ -144,7 +143,7 @@ function sortInsight(stage: FlowStage, runs: ReturnType<Store["flowStepRuns"]>, 
   const sort = stage.sort!;
   const targets = new Set(sort.answers.map(one => one.to));
   const bands = BANDS.map(([from, to]) => ({ from, to: Math.min(to, 100), right: 0, of: 0 }));
-  const insight: SortInsight = { zone: stage.id, title: stage.title, sureAt: sort.sureAt, sorted: 0, alone: 0, notSure: 0, corrected: 0, bands, costUsd: 0, suggestion: null };
+  const insight: SortInsight = { zone: stage.id, title: stage.title, sureAt: sort.sureAt, sorted: 0, alone: 0, notSure: 0, corrected: 0, bands, costUsd: 0 };
   for (const run of runs) {
     if (run.kind !== "sort" || run.stage !== stage.id || run.state !== "passed") continue;
     const decision = parseSortDecision(run.decisionJson);
@@ -168,13 +167,6 @@ function sortInsight(stage: FlowStage, runs: ReturnType<Store["flowStepRuns"]>, 
     if (band !== undefined) { band.of++; if (right) band.right++; }
   }
   insight.costUsd = Math.round(insight.costUsd * 1_000_000) / 1_000_000;
-  // Say so only with enough cards behind it.
-  const at = Math.round(sort.sureAt * 100);
-  const below = bands.find(one => one.to <= at && one.to > at - 15 && one.of >= 5);
-  const above = bands.filter(one => one.from >= at && one.of >= 5);
-  const shaky = above.find(one => one.right / one.of < 0.8);
-  if (shaky !== undefined) insight.suggestion = `Jev was wrong on ${shaky.of - shaky.right} of ${shaky.of} cards it sent on alone at ${shaky.from}–${shaky.to}% sure. Consider asking for ${Math.min(95, shaky.to)}%.`;
-  else if (below !== undefined && below.right / below.of >= 0.9) insight.suggestion = `Cards Jev was ${below.from}–${below.to}% sure about were right ${below.right} of ${below.of} times. You could let it act alone from ${below.from}%.`;
   return insight;
 }
 
