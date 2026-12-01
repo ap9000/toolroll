@@ -431,7 +431,7 @@ private func macSnapshot(_ machine: String, label: String, needs: [WorkRow], run
 func glanceAcrossMacs() throws {
     let a = macSnapshot("m-a", label: "Studio Mac", needs: [try glanceRow("t-1", "Fix login", rank: 0)], running: [try glanceRow("t-2", "Docs", rank: 1)], at: 2000)
     // The same task id on the other Mac is a different task.
-    let b = macSnapshot("m-b", label: "Alex's MacBook", needs: [try glanceRow("t-1", "Other Mac's task", rank: 0)], running: [], at: 1000)
+    let b = macSnapshot("m-b", label: "Desk Mac", needs: [try glanceRow("t-1", "Other Mac's task", rank: 0)], running: [], at: 1000)
 
     let off = try #require(CompanionGlance(sources: [("aaaa", a), ("bbbb", b)], showTitles: false))
     #expect(off.needsCount == 2 && off.runningCount == 1)

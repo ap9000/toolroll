@@ -28,7 +28,7 @@ private func row(_ id: String, _ title: String, rank: Int) throws -> WorkRow {
     ])
 }
 
-private func snapshot(label: String = "Alice's MacBook Pro") throws -> CompanionSnapshot {
+private func snapshot(label: String = "Studio Mac") throws -> CompanionSnapshot {
     CompanionSnapshot(
         machineId: "m", deviceId: "d", savedAt: Date(timeIntervalSince1970: 1_800_000_000), workspaceLabel: label,
         needsCount: 1,
@@ -79,8 +79,8 @@ func genericLabelWithTitlesOff() throws {
         #expect(!String(decoding: json, as: UTF8.self).contains("Alice"))
     }
     let on = CompanionGlance(snapshot: try snapshot(), showTitles: true)
-    #expect(on.workspaceLabel == "Alice's MacBook Pro")
-    #expect(CompanionActivityContent(glance: on).workspaceLabel == "Alice's MacBook Pro")
+    #expect(on.workspaceLabel == "Studio Mac")
+    #expect(CompanionActivityContent(glance: on).workspaceLabel == "Studio Mac")
     #expect(on.hidingTitles().workspaceLabel == CompanionGlance.genericLabel)
 }
 
