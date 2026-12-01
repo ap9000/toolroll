@@ -166,11 +166,7 @@ function PeopleListView({ view }: { view: PeopleDataView }): React.ReactElement 
                           kind: "checkboxes" as const,
                           name: "projects",
                           label: "Projects",
-                          items: view.projects.map((p) => ({
-                            value: p.repo,
-                            label: p.name,
-                            checked: view.openProject === p.repo,
-                          })),
+                          items: view.projects.map((p) => ({ value: p.repo, label: p.name, checked: view.openProject === p.repo })),
                         },
                       ]),
                 ],

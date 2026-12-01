@@ -333,10 +333,7 @@ function usePushSubscription(available: boolean): string {
         const keyJson = (await keyResp.json()) as { key: string };
         const reg = await navigator.serviceWorker.ready;
         const appKey = Uint8Array.from(atob(keyJson.key.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
-        const sub = await reg.pushManager.subscribe({
-          userVisibleOnly: true,
-          applicationServerKey: appKey,
-        });
+        const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: appKey });
         const raw = sub.toJSON();
         const endpointInput = form.querySelector("[name=endpoint]") as HTMLInputElement | null;
         const p256Input = form.querySelector("[name=p256dh]") as HTMLInputElement | null;

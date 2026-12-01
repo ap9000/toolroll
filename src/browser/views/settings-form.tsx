@@ -511,13 +511,7 @@ export function SettingsSectionForm({ form, children }: { form: SettingsFormSpec
     for (const [name, value] of [...snapshot, ...proof]) body.append(name, value);
     let response: Response;
     try {
-      response = await fetch(actionAttr, {
-        method: "POST",
-        body,
-        credentials: "same-origin",
-        redirect: "follow",
-        headers: keyed({ accept: "text/html" }),
-      });
+      response = await fetch(actionAttr, { method: "POST", body, credentials: "same-origin", redirect: "follow", headers: keyed({ accept: "text/html" }) });
     } catch {
       leavingRef.current = true;
       window.location.assign(formId ? unconfirmedHref() : window.location.href);

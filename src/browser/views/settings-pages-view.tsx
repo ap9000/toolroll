@@ -343,11 +343,7 @@ export function ModePageReactView({ view }: { view: ModePageView }): React.React
                 name="auto-approve"
                 aria-label="Tasks I file"
                 defaultValue=""
-                items={[
-                  ["", "The preset’s choice"],
-                  ["1", "Approve them as I file them"],
-                  ["0", "Wait for their own approval"],
-                ]}
+                items={[["", "The preset’s choice"], ["1", "Approve them as I file them"], ["0", "Wait for their own approval"]]}
               />
             </KFormRow>
             <KFormRow label="Plans" hint="Needs tasks to approve as you file them. Changed scope and open questions still wait for you.">
@@ -355,10 +351,7 @@ export function ModePageReactView({ view }: { view: ModePageView }): React.React
                 name="plan-auto"
                 aria-label="Plans"
                 defaultValue="0"
-                items={[
-                  ["0", "Wait for a person"],
-                  ["1", "Approve plans that keep what I filed"],
-                ]}
+                items={[["0", "Wait for a person"], ["1", "Approve plans that keep what I filed"]]}
               />
             </KFormRow>
             <KFormRow
@@ -369,10 +362,7 @@ export function ModePageReactView({ view }: { view: ModePageView }): React.React
                 name="chat-approve"
                 aria-label="Approving from a chat app"
                 defaultValue=""
-                items={[
-                  ["", "Here, with my password"],
-                  ["1", "In my paired chat app, two taps"],
-                ]}
+                items={[["", "Here, with my password"], ["1", "In my paired chat app, two taps"]]}
               />
             </KFormRow>
             <KFormRow label="Failed checks" hint="A repair stays inside the plan you approved. When it can't, or the tries run out, it comes to you.">
@@ -380,10 +370,7 @@ export function ModePageReactView({ view }: { view: ModePageView }): React.React
                 name="repair-auto"
                 aria-label="Failed checks"
                 defaultValue=""
-                items={[
-                  ["", "Wait for me to start a repair"],
-                  ["1", "Repair them, up to 2 tries"],
-                ]}
+                items={[["", "Wait for me to start a repair"], ["1", "Repair them, up to 2 tries"]]}
               />
             </KFormRow>
             <KActs>
@@ -2621,13 +2608,7 @@ export function UpdatesPageView({
         </div>
       ) : null}
       <KSettingsSection id="updates-status" title="Version">
-        <KFacts
-          rows={[
-            ["Installed", <KCode>{view.current}</KCode>],
-            ["Latest", latestText],
-            ["Install method", view.method],
-          ]}
-        />
+        <KFacts rows={[["Installed", <KCode>{view.current}</KCode>], ["Latest", latestText], ["Install method", view.method]]} />
         <KActs>
           <PostButton action="/settings/updates/check" label="Check now" />
           {view.rollbackTo ? (
@@ -2724,13 +2705,7 @@ export function KnowledgePageView({ state }: { state: Extract<SettingsBrowserVie
             <pre className="recap">{h.selected.instructions}</pre>
             <HiddenPostForm
               action="/settings/knowledge/change"
-              hiddenFields={{
-                repo: h.repo,
-                action: "restore",
-                identity: "",
-                revision: String(h.selected.revision),
-                restore: String(h.selected.revision),
-              }}
+              hiddenFields={{ repo: h.repo, action: "restore", identity: "", revision: String(h.selected.revision), restore: String(h.selected.revision) }}
             >
               <KActs>
                 <KButton variant="primary" type="submit" label={`Restore version ${h.selected.revision}`} />
@@ -2781,12 +2756,7 @@ export function KnowledgePageView({ state }: { state: Extract<SettingsBrowserVie
           {v.stale.instructions ? <pre className="recap">{v.stale.instructions}</pre> : null}
           <HiddenPostForm
             action="/settings/knowledge/change"
-            hiddenFields={{
-              repo: v.repo,
-              action: "apply",
-              identity: v.identity,
-              revision: String(v.revision),
-            }}
+            hiddenFields={{ repo: v.repo, action: "apply", identity: v.identity, revision: String(v.revision) }}
           >
             <KActs>
               <KButton variant="primary" type="submit" label="Apply saved knowledge" />
@@ -2798,12 +2768,7 @@ export function KnowledgePageView({ state }: { state: Extract<SettingsBrowserVie
       <KSettingsSection id="knowledge-instructions" title="Project instructions">
         <HiddenPostForm
           action="/settings/knowledge/change"
-          hiddenFields={{
-            repo: v.repo,
-            action: "instructions",
-            identity: v.identity,
-            revision: String(v.revision),
-          }}
+          hiddenFields={{ repo: v.repo, action: "instructions", identity: v.identity, revision: String(v.revision) }}
         >
           <KFormRow label="Instructions" variant="wide">
             <KTextarea id="knowledge-instructions-input" name="instructions" defaultValue={state.draft?.instructions ?? v.instructions} rows={8} />
@@ -3196,13 +3161,7 @@ export function ChatApprovalConfirmPageView({ view }: { view: Extract<SettingsBr
         <HiddenPostForm
           action="/settings/chat-approval/save"
           className="card approve-form"
-          hiddenFields={{
-            nonce: view.nonce,
-            digest: view.digest,
-            scope: view.scope,
-            "full-access": view.fullAccess,
-            "cap-usd": view.capUsd,
-          }}
+          hiddenFields={{ nonce: view.nonce, digest: view.digest, scope: view.scope, "full-access": view.fullAccess, "cap-usd": view.capUsd }}
         >
           <p>Your own taps in your paired chat approve plans and merges until you turn this off. It doesn't expire.</p>
           <p className="recap">Limits: {view.limitsWords}.</p>
@@ -3252,14 +3211,7 @@ export function SkillsPageView({ state }: { state: Extract<SettingsBrowserView, 
     return (
       <KSettingsShell group="agents" title={`Revise ${rev.name}`} sub back={rev.backHref}>
         {rev.note ? <KNote>{rev.note}</KNote> : null}
-        <HiddenPostForm
-          action="/settings/skills/revise"
-          hiddenFields={{
-            name: rev.name,
-            sha: rev.sha,
-            ...(state.repo ? { repo: state.repo } : {}),
-          }}
-        >
+        <HiddenPostForm action="/settings/skills/revise" hiddenFields={{ name: rev.name, sha: rev.sha, ...(state.repo ? { repo: state.repo } : {}) }}>
           <KFormRow label="SKILL.md" variant="wide">
             <KTextarea id="skill-revise-content" name="content" defaultValue={rev.content} rows={18} className="k-mono" />
           </KFormRow>
@@ -3314,11 +3266,7 @@ export function SkillsPageView({ state }: { state: Extract<SettingsBrowserView, 
         <KDisclose summary="Add a skill">
           <HiddenPostForm
             action="/settings/skills/change"
-            hiddenFields={{
-              action: "import-skill",
-              method: "paste",
-              ...(state.repo ? { repo: state.repo } : {}),
-            }}
+            hiddenFields={{ action: "import-skill", method: "paste", ...(state.repo ? { repo: state.repo } : {}) }}
           >
             <KFormRow label="SKILL.md content" variant="wide">
               <KTextarea id="skill-paste-content" name="content" defaultValue={state.pasteDraft ?? ""} rows={10} className="k-mono" />
@@ -3329,13 +3277,7 @@ export function SkillsPageView({ state }: { state: Extract<SettingsBrowserView, 
           </HiddenPostForm>
         </KDisclose>
         <KDisclose summary="Import a GitHub skill bundle" open={Boolean(state.bundleUrl) || (lib.bundles.length === 0 && lib.skills.length === 0)}>
-          <HiddenPostForm
-            action="/settings/skills/library"
-            hiddenFields={{
-              action: "import-bundle",
-              ...(state.repo ? { repo: state.repo } : {}),
-            }}
-          >
+          <HiddenPostForm action="/settings/skills/library" hiddenFields={{ action: "import-bundle", ...(state.repo ? { repo: state.repo } : {}) }}>
             <KFormRow label="GitHub repository URL" hint="Imports every SKILL.md found in the repository, pinned to its exact commit SHA." variant="wide">
               <KInput
                 id="bundle-url"
@@ -3962,12 +3904,7 @@ export function CapsView({ data }: { data: CapsViewData }): React.ReactElement {
                 sub={gap.sub}
               >
                 <KDisclose summary="How to check and fill">
-                  <KFacts
-                    rows={[
-                      ["Check", <KCode>{gap.verify}</KCode>],
-                      ["How to fill it", gap.instructions],
-                    ]}
-                  />
+                  <KFacts rows={[["Check", <KCode>{gap.verify}</KCode>], ["How to fill it", gap.instructions]]} />
                 </KDisclose>
               </KSettingsRecord>
             ))}
