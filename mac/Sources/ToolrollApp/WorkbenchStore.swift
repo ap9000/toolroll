@@ -28,6 +28,7 @@ public enum InspectorTab: String, CaseIterable, Identifiable, Sendable {
 
 public enum WorkspaceMode: String, CaseIterable, Identifiable, Sendable {
     case workbench = "Workbench"
+    case fleet = "Fleet"
     case canvas = "Canvas"
     case automations = "Automations"
     public var id: String { rawValue }
@@ -115,7 +116,15 @@ public final class WorkbenchStore {
     public var pendingModelPick: ModelPick?
 
     public var workspaceMode: WorkspaceMode = .workbench {
-        didSet { UserDefaults.standard.set(workspaceMode.rawValue, forKey: "toolroll.workspaceMode") }
+        didSet {
+            UserDefaults.standard.set(workspaceMode.rawValue, forKey: "toolroll.workspaceMode")
+            if workspaceMode != oldValue {
+                restartSSE()
+                if workspaceMode == .fleet {
+                    Task { await refreshLiveFleet() }
+                }
+            }
+        }
     }
     public var selectedProject: String? = nil
     public var activeProject: String? = nil
@@ -224,6 +233,15 @@ public final class WorkbenchStore {
     public private(set) var selectedLiveRunId: Int? = nil
     public private(set) var liveRunRecords: [LiveAgentRecord] = []
     public private(set) var liveRunRecordsById: [Int: [LiveAgentRecord]] = [:]
+    public private(set) var liveRunSubRecords: [LiveAgentRecord] = []
+    public private(set) var liveRunSubRecordsById: [Int: [LiveAgentRecord]] = [:]
+    private var liveRunMainCursorById: [Int: String] = [:]
+    private var liveRunSubCursorById: [Int: String] = [:]
+    public private(set) var liveFleetTiles: [LiveFleetTile] = []
+    public private(set) var isLoadingLiveFleet: Bool = false
+    public private(set) var liveRunDiff: ResultDiffResponse? = nil
+    public private(set) var pausedRunIds: Set<Int> = []
+    private var lastLiveDiffFetchAt: [Int: Date] = [:]
     public private(set) var isLoadingLiveRun: Bool = false
     public private(set) var approvalCard: ApprovalCard?
     public var approvalPasswordPrompt: String?
@@ -1157,8 +1175,47 @@ public final class WorkbenchStore {
         selectedChatThreadId = nil
         selectedTaskId = nil
         stepCards = nil
+        liveRunDiff = nil
         isChatDiffDrawerOpen = false
         composerFocusTick &+= 1
+        restartSSE()
+    }
+
+    public func openLiveFleet() {
+        isComposingNewWork = false
+        selectedCliThreadId = nil
+        selectedChatThreadId = nil
+        workspaceMode = .fleet
+        restartSSE()
+        Task { await refreshLiveFleet() }
+    }
+
+    public var isShowingLiveRunDiff: Bool {
+        guard selectedDiffRunId == nil else { return false }
+        guard let live = liveRunDiff, !live.files.isEmpty else { return false }
+        if stepCards?.liveRun != nil || selectedRow?.status == .running {
+            return true
+        }
+        return diffResponse?.files.isEmpty ?? true
+    }
+
+    public var effectiveDiffResponse: ResultDiffResponse? {
+        if isShowingLiveRunDiff {
+            return liveRunDiff
+        }
+        return diffResponse
+    }
+
+    public func liveTile(forTaskId taskId: String) -> LiveFleetTile? {
+        if let active = liveFleetTiles.first(where: { $0.taskId == taskId && $0.isActive }) {
+            return active
+        }
+        return liveFleetTiles.first(where: { $0.taskId == taskId })
+    }
+
+    public func isRunPaused(runId: Int) -> Bool {
+        if pausedRunIds.contains(runId) { return true }
+        return liveFleetTiles.first(where: { $0.runId == runId })?.isPaused ?? false
     }
 
     public func openNewWorkCanvas() {
@@ -2836,6 +2893,7 @@ public final class WorkbenchStore {
             presence = DemoFixtures.presence
             if leadChat.messages.isEmpty { leadChat = DemoFixtures.leadChat }
             await refreshDirectChats()
+            await refreshLiveFleet()
             sseConnected = true
             if let id = selectedTaskId {
                 await loadSelectedTaskDetails(taskId: id)
@@ -2853,6 +2911,7 @@ public final class WorkbenchStore {
             async let agentsReq = client.fetchAgents()
             async let modelsReq = client.fetchModels()
             async let archivedReq = client.fetchWorkRows(view: "archived")
+            async let fleetReq = client.fetchAgentsLive()
 
             let rows = try await rowsReq
             if order == needsOrder {
@@ -2864,6 +2923,9 @@ public final class WorkbenchStore {
             if let chat = try? await leadReq { leadChat = chat }
             if let ag = try? await agentsReq { agentsRead = ag }
             if let mod = try? await modelsReq { modelsRead = mod }
+            if let fleet = try? await fleetReq {
+                applyLiveFleetResponse(fleet)
+            }
             automations = try? await client.fetchAutomations()
             projectsRead = try? await client.fetchProjects()
             if let archived = try? await archivedReq { archivedRows = archived.rows }
@@ -2872,6 +2934,7 @@ public final class WorkbenchStore {
             if let id = selectedTaskId {
                 await loadSelectedTaskDetails(taskId: id)
             }
+            restartSSE()
             maybeAutoRefreshSubscriptionUsage()
         } catch {
             guard order == needsOrder else { return }
@@ -2895,6 +2958,12 @@ public final class WorkbenchStore {
         selectedLiveRunId = nil
         liveRunRecords = []
         liveRunRecordsById = [:]
+        liveRunSubRecords = []
+        liveRunSubRecordsById = [:]
+        liveRunMainCursorById = [:]
+        liveRunSubCursorById = [:]
+        liveRunDiff = nil
+        lastLiveDiffFetchAt = [:]
         selectedDiffPath = nil
         selectedDiffFile = nil
         selectedDiffRunId = nil
@@ -2910,16 +2979,132 @@ public final class WorkbenchStore {
         if let cached = liveRunRecordsById[runId] {
             liveRunRecords = cached
         }
+        if let cachedSub = liveRunSubRecordsById[runId] {
+            liveRunSubRecords = cachedSub
+        } else {
+            liveRunSubRecords = []
+        }
         guard !activeProfile.isDemo, let client else { return }
+        _ = client
         isLoadingLiveRun = true
         defer { isLoadingLiveRun = false }
-        if let live = try? await client.fetchLiveRunWindow(runId: runId) {
-            liveRunRecordsById[runId] = live.records
-            if selectedLiveRunId == runId {
-                liveRunRecords = live.records
-            }
-        } else if liveRunRecordsById[runId] == nil, selectedLiveRunId == runId {
+        await pollLiveRunIncremental(runId: runId, includeDiff: stepCards?.liveRun == runId)
+        if liveRunRecordsById[runId] == nil, selectedLiveRunId == runId {
             liveRunRecords = []
+        }
+        if liveRunSubRecordsById[runId] == nil, selectedLiveRunId == runId {
+            liveRunSubRecords = []
+        }
+    }
+
+    private func mergeLiveRecords(existing: [LiveAgentRecord], incoming: LiveRunWindowResponse, cap: Int = 2000) -> [LiveAgentRecord] {
+        var combined = incoming.restarted ? incoming.records : (existing + incoming.records)
+        if combined.count > cap {
+            combined = Array(combined.suffix(cap))
+        }
+        return combined
+    }
+
+    public func pollLiveRunIncremental(runId: Int, includeDiff: Bool = true) async {
+        guard !activeProfile.isDemo, let client else { return }
+        let mainCursor = liveRunMainCursorById[runId]
+        let subCursor = liveRunSubCursorById[runId]
+        async let mainReq = client.fetchLiveRunWindow(runId: runId, file: "main", cursor: mainCursor)
+        async let subReq = client.fetchLiveRunWindow(runId: runId, file: "sub", cursor: subCursor)
+
+        if let main = try? await mainReq {
+            if mainCursor == nil || main.restarted || !main.records.isEmpty {
+                let updated = mergeLiveRecords(existing: mainCursor == nil ? [] : (liveRunRecordsById[runId] ?? []), incoming: main)
+                liveRunRecordsById[runId] = updated
+                if selectedLiveRunId == runId {
+                    liveRunRecords = updated
+                }
+            }
+            if let nextCursor = main.cursor, !nextCursor.isEmpty {
+                liveRunMainCursorById[runId] = nextCursor
+            }
+        }
+
+        if let sub = try? await subReq {
+            if subCursor == nil || sub.restarted || !sub.records.isEmpty {
+                let updatedSub = mergeLiveRecords(existing: subCursor == nil ? [] : (liveRunSubRecordsById[runId] ?? []), incoming: sub)
+                liveRunSubRecordsById[runId] = updatedSub
+                if selectedLiveRunId == runId {
+                    liveRunSubRecords = updatedSub
+                }
+            }
+            if let nextSubCursor = sub.cursor, !nextSubCursor.isEmpty {
+                liveRunSubCursorById[runId] = nextSubCursor
+            }
+        }
+
+        if includeDiff && (stepCards?.liveRun == runId || selectedRow?.status == .running) {
+            await refreshLiveRunDiff(runId: runId, force: false)
+        }
+    }
+
+    public func refreshLiveRunDiff(runId: Int, force: Bool = false) async {
+        guard !activeProfile.isDemo, let client else { return }
+        if !force, let last = lastLiveDiffFetchAt[runId], Date().timeIntervalSince(last) < 2.5 {
+            return
+        }
+        lastLiveDiffFetchAt[runId] = Date()
+        guard let diff = try? await client.fetchLiveRunDiff(runId: runId) else { return }
+        guard stepCards?.liveRun == runId || selectedLiveRunId == runId else { return }
+        liveRunDiff = diff
+        if !diff.files.isEmpty {
+            if let current = selectedDiffPath, diff.files.contains(where: { $0.path == current }) {
+                await selectDiffFile(path: current)
+            } else if let first = diff.files.first?.path {
+                await selectDiffFile(path: first)
+            }
+        }
+    }
+
+    private func applyLiveFleetResponse(_ response: LiveFleetResponse) {
+        liveFleetTiles = response.tiles
+        let activeRunIds = Set(response.tiles.compactMap(\.runId))
+        pausedRunIds = pausedRunIds.intersection(activeRunIds)
+        for tile in response.tiles {
+            if let runId = tile.runId {
+                if tile.isPaused {
+                    pausedRunIds.insert(runId)
+                } else if tile.isWorking {
+                    pausedRunIds.remove(runId)
+                }
+            }
+        }
+    }
+
+    public func refreshLiveFleet() async {
+        if activeProfile.isDemo {
+            let tiles = runningRows.enumerated().map { idx, row in
+                LiveFleetTile(
+                    runId: 100 + idx,
+                    taskId: row.id,
+                    title: row.title,
+                    project: row.project,
+                    role: "builder",
+                    provider: "claude",
+                    model: "claude-sonnet-4-6",
+                    state: pausedRunIds.contains(100 + idx) ? "paused" : "working",
+                    now: row.detail ?? "Editing worktree and verifying checks",
+                    subagentCount: idx == 0 ? 2 : 0,
+                    changedFiles: idx == 0 ? 4 : 1,
+                    insertions: idx == 0 ? 124 : 28,
+                    deletions: idx == 0 ? 18 : 4,
+                    startedAt: ISO8601DateFormatter().string(from: Date().addingTimeInterval(-Double(180 + idx * 95))),
+                    local: true
+                )
+            }
+            liveFleetTiles = tiles
+            return
+        }
+        guard let client else { return }
+        isLoadingLiveFleet = true
+        defer { isLoadingLiveFleet = false }
+        if let fleet = try? await client.fetchAgentsLive() {
+            applyLiveFleetResponse(fleet)
         }
     }
 
@@ -2927,10 +3112,28 @@ public final class WorkbenchStore {
         if activeProfile.isDemo {
             stepCards = DemoFixtures.steps(for: taskId)
             liveRunRecords = (taskId == "t-handoff-rebase") ? DemoFixtures.liveRunRecords : []
+            liveRunSubRecords = (taskId == "t-handoff-rebase")
+                ? [
+                    LiveAgentRecord(k: "child", at: "2026-12-01T10:00:00Z", desc: "Check auth test coverage", subIndex: 1),
+                    LiveAgentRecord(k: "step", at: "2026-12-01T10:00:05Z", stepId: "s-1", kind: "read", target: "src/auth.test.ts", subIndex: 1),
+                    LiveAgentRecord(k: "done", at: "2026-12-01T10:00:08Z", stepId: "s-1", ok: true, out: ["18 passing assertions"], subIndex: 1),
+                    LiveAgentRecord(k: "end", at: "2026-12-01T10:00:10Z", ok: true, subIndex: 1),
+                ]
+                : []
             approvalCard = demoApprovedTasks.contains(taskId) ? nil : DemoFixtures.approvalCard(for: taskId)
             candidatesResponse = DemoFixtures.candidates(for: taskId)
             diffResponse = DemoFixtures.diff(for: taskId)
-            if let firstPath = diffResponse?.files.first?.path {
+            liveRunDiff = (taskId == "t-handoff-rebase")
+                ? ResultDiffResponse(
+                    version: 1,
+                    task: taskId,
+                    run: stepCards?.liveRun,
+                    totals: diffResponse?.totals,
+                    files: diffResponse?.files ?? [],
+                    live: true
+                )
+                : nil
+            if let firstPath = effectiveDiffResponse?.files.first?.path {
                 selectedDiffPath = firstPath
                 selectedDiffFile = DemoFixtures.diffFile(path: firstPath)
             }
@@ -2947,8 +3150,10 @@ public final class WorkbenchStore {
         async let diffReq = client.fetchDiff(taskId: taskId)
         async let resultReq = client.fetchTaskResult(taskId: taskId)
 
+        var activeLiveRun: Int? = nil
         if let steps = try? await stepsReq {
             stepCards = steps
+            activeLiveRun = steps.liveRun
             let allRunIds = Set(steps.cards.flatMap(\.runs) + [steps.liveRun, steps.review?.run].compactMap { $0 })
             let targetRun: Int?
             if let pinned = selectedLiveRunId, allRunIds.contains(pinned) {
@@ -2957,11 +3162,17 @@ public final class WorkbenchStore {
                 targetRun = steps.liveRun ?? steps.review?.run ?? steps.cards.flatMap(\.runs).max()
             }
             selectedLiveRunId = targetRun
-            if let runId = targetRun, let live = try? await client.fetchLiveRunWindow(runId: runId) {
-                liveRunRecordsById[runId] = live.records
-                liveRunRecords = live.records
+            if let runId = targetRun {
+                await pollLiveRunIncremental(runId: runId, includeDiff: false)
+                if liveRunRecordsById[runId] == nil {
+                    liveRunRecords = []
+                }
+                if liveRunSubRecordsById[runId] == nil {
+                    liveRunSubRecords = []
+                }
             } else {
                 liveRunRecords = []
+                liveRunSubRecords = []
             }
 
             let needsApproval = steps.cards.contains(where: { $0.needsYou && $0.terms != nil })
@@ -2986,10 +3197,18 @@ public final class WorkbenchStore {
         if let cands = try? await candsReq { candidatesResponse = cands }
         if let diff = try? await diffReq {
             diffResponse = diff
-            if let first = diff.files.first?.path, selectedDiffPath == nil || !diff.files.contains(where: { $0.path == selectedDiffPath }) {
-                await selectDiffFile(path: first)
-            }
         }
+        if let runId = activeLiveRun {
+            await refreshLiveRunDiff(runId: runId, force: true)
+        } else {
+            liveRunDiff = nil
+        }
+        if let activeDiff = effectiveDiffResponse,
+           let first = activeDiff.files.first?.path,
+           selectedDiffPath == nil || !activeDiff.files.contains(where: { $0.path == selectedDiffPath }) {
+            await selectDiffFile(path: first)
+        }
+        restartSSE()
         syncTaskArtifacts()
     }
 
@@ -3150,6 +3369,15 @@ public final class WorkbenchStore {
             return
         }
         guard let client, let taskId = selectedTaskId else { return }
+        if isShowingLiveRunDiff,
+           let live = liveRunDiff,
+           let runId = live.run ?? stepCards?.liveRun {
+            let fileIndex = live.files.first(where: { $0.path == path })?.fileIndex ?? 0
+            if let liveFile = try? await client.fetchLiveRunDiffFile(runId: runId, fileIndex: fileIndex) {
+                selectedDiffFile = liveFile
+                return
+            }
+        }
         let fileIndex = diffResponse?.files.first(where: { $0.path == path })?.fileIndex ?? 0
         do {
             selectedDiffFile = try await client.fetchDiffFile(taskId: taskId, fileIndex: fileIndex, runId: diffResponse?.run)
@@ -3360,6 +3588,63 @@ public final class WorkbenchStore {
             await refreshAll()
         } catch {
             notice = WorkbenchNotice(kind: .refusal, message: error.localizedDescription)
+        }
+    }
+
+    public func pauseRun(taskId: String, runId: Int, note: String? = nil) async {
+        if activeProfile.isDemo {
+            pausedRunIds.insert(runId)
+            notice = WorkbenchNotice(kind: .info, message: "Build paused (demo).")
+            await refreshLiveFleet()
+            return
+        }
+        busyLabel = "Pausing…"
+        defer { busyLabel = nil }
+        guard let client else { return }
+        do {
+            let reply = try await client.pauseTask(taskId: taskId, runId: runId, note: note)
+            pausedRunIds.insert(runId)
+            notice = WorkbenchNotice(kind: .info, message: reply)
+            await refreshLiveFleet()
+            if selectedTaskId == taskId {
+                await loadSelectedTaskDetails(taskId: taskId)
+            }
+        } catch {
+            notice = WorkbenchNotice(kind: .refusal, message: error.localizedDescription)
+        }
+    }
+
+    public func resumeRun(taskId: String, runId: Int) async {
+        if activeProfile.isDemo {
+            pausedRunIds.remove(runId)
+            notice = WorkbenchNotice(kind: .info, message: "Build resumed (demo).")
+            await refreshLiveFleet()
+            return
+        }
+        busyLabel = "Resuming…"
+        defer { busyLabel = nil }
+        guard let client else { return }
+        do {
+            let reply = try await client.resumeTask(taskId: taskId, runId: runId)
+            pausedRunIds.remove(runId)
+            notice = WorkbenchNotice(kind: .info, message: reply)
+            await refreshLiveFleet()
+            if selectedTaskId == taskId {
+                await loadSelectedTaskDetails(taskId: taskId)
+            }
+        } catch {
+            notice = WorkbenchNotice(kind: .refusal, message: error.localizedDescription)
+        }
+    }
+
+    public func pauseOrResumeSelectedRun() async {
+        guard let taskId = stepCards?.task.id ?? selectedTaskId,
+              let runId = stepCards?.liveRun
+        else { return }
+        if isRunPaused(runId: runId) {
+            await resumeRun(taskId: taskId, runId: runId)
+        } else {
+            await pauseRun(taskId: taskId, runId: runId)
         }
     }
 
@@ -3913,30 +4198,120 @@ public final class WorkbenchStore {
         return uploads
     }
 
+    private func leadAttachmentMimeType(for attachment: ComposerAttachment) -> String {
+        let ext = URL(fileURLWithPath: attachment.path).pathExtension.lowercased()
+        switch ext {
+        case "pdf": return "application/pdf"
+        case "png": return "image/png"
+        case "jpg", "jpeg": return "image/jpeg"
+        case "webp": return "image/webp"
+        case "gif": return "image/gif"
+        case "svg": return "image/svg+xml"
+        case "md", "markdown": return "text/markdown"
+        case "json": return "application/json"
+        case "csv": return "text/csv"
+        case "html", "htm": return "text/html"
+        case "xml": return "application/xml"
+        case "txt", "log", "swift", "ts", "tsx", "js", "jsx", "py", "rs", "go", "rb", "sh", "yaml", "yml", "toml", "css", "scss", "sql", "c", "h", "cpp", "hpp", "java", "kt":
+            return "text/plain"
+        default:
+            if attachment.kind == .image { return "image/png" }
+            if let utType = UTType(filenameExtension: ext), let mime = utType.preferredMIMEType {
+                return mime
+            }
+            return "application/octet-stream"
+        }
+    }
+
+    private func uploadLeadAttachments(
+        _ attachments: [ComposerAttachment],
+        using client: ToolrollClient
+    ) async -> (attachmentIds: [String], endpointMissing: Bool, unuploaded: [ComposerAttachment]) {
+        var ids: [String] = []
+        var unuploaded: [ComposerAttachment] = []
+        let uploadable = attachments.filter { $0.kind != .folder }.prefix(8)
+        let folderItems = attachments.filter { $0.kind == .folder }
+        unuploaded.append(contentsOf: folderItems)
+
+        for item in uploadable {
+            let url = URL(fileURLWithPath: item.path)
+            let uploadData: Data?
+            let mime: String
+            if item.kind == .image, let encoded = encodeLeadImages(from: [item]).first, let decoded = Data(base64Encoded: encoded.dataBase64) {
+                uploadData = decoded
+                mime = encoded.mediaType
+            } else if let raw = try? Data(contentsOf: url), raw.count <= 12_000_000 {
+                uploadData = raw
+                mime = leadAttachmentMimeType(for: item)
+            } else {
+                uploadData = nil
+                mime = leadAttachmentMimeType(for: item)
+            }
+            guard let data = uploadData, !data.isEmpty else {
+                unuploaded.append(item)
+                continue
+            }
+            do {
+                let res = try await client.uploadLeadAttachment(filename: item.displayName, mime: mime, data: data)
+                if let attId = res.attachment?.id, !attId.isEmpty {
+                    ids.append(attId)
+                } else {
+                    unuploaded.append(item)
+                }
+            } catch ToolrollClientError.httpStatus(404, _) {
+                return (attachmentIds: [], endpointMissing: true, unuploaded: attachments)
+            } catch {
+                unuploaded.append(item)
+            }
+        }
+        return (attachmentIds: ids, endpointMissing: false, unuploaded: unuploaded)
+    }
+
     @discardableResult
     public func sendLeadMessage(_ text: String, attachments: [ComposerAttachment] = [], projectOverride: String? = nil) async -> String? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
+        guard !trimmed.isEmpty || !attachments.isEmpty else { return nil }
+        let baseMessage = trimmed.isEmpty
+            ? ComposerAttachmentStore.composeSubmission(text: "", attachments: attachments).combinedMessage
+            : trimmed
         busyLabel = "Sending to Lead…"
         defer { busyLabel = nil }
 
         if activeProfile.isDemo {
             var msgs = leadChat.messages
             let nextId = (msgs.last?.id ?? 0) + 1
-            msgs.append(LeadMessage(id: nextId, role: "user", text: trimmed, at: "now"))
+            msgs.append(LeadMessage(id: nextId, role: "user", text: baseMessage, at: "now"))
             msgs.append(LeadMessage(id: nextId + 1, role: "assistant", text: "Demo mode: start local Toolroll (`toolroll up`) or connect a remote workspace (`⌘⇧P`) to chat with your real central Lead.", at: "now"))
             leadChat = LeadChatResponse(leadName: leadChat.leadName, canSend: true, busy: false, messages: msgs)
             return nil
         }
         guard let client else { return "Not connected to Toolroll." }
         let targetProject = projectOverride ?? selectedProject
-        let imageUploads = encodeLeadImages(from: attachments)
+
+        var attachmentIds: [String] = []
+        var fallbackAttachments = attachments
+        if !attachments.isEmpty {
+            let upload = await uploadLeadAttachments(attachments, using: client)
+            attachmentIds = upload.attachmentIds
+            fallbackAttachments = upload.endpointMissing ? attachments : upload.unuploaded
+        }
+
+        let imageUploads = encodeLeadImages(from: fallbackAttachments)
+        var finalMessage = baseMessage
+        if !fallbackAttachments.isEmpty && !finalMessage.contains("Attached context:") {
+            let block = ComposerAttachmentStore.formatContextBlock(for: fallbackAttachments)
+            if !block.isEmpty {
+                finalMessage = "\(finalMessage)\n\n\(block)"
+            }
+        }
+
         do {
             _ = try await client.sendLeadMessage(
-                message: trimmed,
+                message: finalMessage,
                 project: targetProject,
                 session: leadChat.session,
-                images: imageUploads
+                images: imageUploads,
+                attachmentIds: attachmentIds
             )
             if let refreshed = try? await client.fetchLeadChat(project: selectedProject) {
                 leadChat = refreshed
@@ -4455,6 +4830,12 @@ public final class WorkbenchStore {
         if let taskId = selectedTaskId {
             rooms.append("task:\(taskId)")
         }
+        if let liveRunId = stepCards?.liveRun, selectedTaskId != nil {
+            rooms.append("agent:\(liveRunId)")
+        }
+        if workspaceMode == .fleet || !runningRows.isEmpty {
+            rooms.append("agents-live")
+        }
         if let chatId = selectedChatThreadId, !chatId.hasPrefix("pending-") {
             rooms.append("direct-chat:\(chatId)")
         }
@@ -4518,6 +4899,13 @@ public final class WorkbenchStore {
     private func handleLiveSignal(room: String) async {
         if room == "workspace" || room == "home" {
             await refreshAll()
+        } else if room == "agents-live" {
+            await refreshLiveFleet()
+        } else if room.hasPrefix("agent:") {
+            let rawId = String(room.dropFirst("agent:".count))
+            if let runId = Int(rawId) {
+                await pollLiveRunIncremental(runId: runId, includeDiff: true)
+            }
         } else if room == "chat" || room.hasPrefix("chat?"), let client {
             if let chat = try? await client.fetchLeadChat(project: selectedProject) {
                 leadChat = chat
@@ -4553,6 +4941,7 @@ public final class WorkbenchStore {
             if let client, let pres = try? await client.fetchPresence() {
                 presence = pres
             }
+            restartSSE()
         }
     }
 }

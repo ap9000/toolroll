@@ -36,6 +36,7 @@ public struct TaskCockpitView: View {
     @State private var sendBackOpen: Bool = false
     @State private var sendBackNote: String = ""
     @State private var expandedSteps: Set<String> = []
+    @State private var expandedSubagentIds: Set<Int> = []
     @State private var showAllSteps: Bool = false
     @State private var isModelPickerOpen: Bool = false
     @State private var modelPickerInitialRole: String = "build"
@@ -168,6 +169,7 @@ public struct TaskCockpitView: View {
             sendBackOpen = false
             sendBackNote = ""
             showFullApprovalChecks = false
+            expandedSubagentIds = []
             showApprovalDetails = false
             showReviewDetails = false
             showFailureDetails = false
@@ -520,7 +522,11 @@ public struct TaskCockpitView: View {
                     Task { await store.retrySelectedTask() }
                 }
             }
-            if store.stepCards?.liveRun != nil {
+            if let liveRunId = store.stepCards?.liveRun {
+                let paused = store.isRunPaused(runId: liveRunId)
+                Button(paused ? "Resume Active Run" : "Pause Active Run") {
+                    Task { await store.pauseOrResumeSelectedRun() }
+                }
                 Button("Stop Active Run") {
                     Task { await store.stopSelectedTask() }
                 }
@@ -2159,7 +2165,7 @@ public struct TaskCockpitView: View {
         }()
         let hasStreamForSelectedRun = selectedRunId != nil
             && selectedRunId == store.selectedLiveRunId
-            && !store.liveRunRecords.isEmpty
+            && (!store.liveRunRecords.isEmpty || !store.liveRunSubRecords.isEmpty)
         let shouldCollapseByDefault = hasHumanDeliverable && row.status != .running
         let isLogExpanded = !shouldCollapseByDefault || showAgentWorkLog
 
@@ -2462,18 +2468,22 @@ public struct TaskCockpitView: View {
                 .fixedSize(horizontal: false, vertical: true)
 
             HStack(spacing: 8) {
-                if let diff = store.diffResponse, !diff.files.isEmpty {
+                if let diff = store.effectiveDiffResponse, !diff.files.isEmpty {
                     Button {
                         store.isInspectorVisible = true
                         store.inspectorTab = .diff
                     } label: {
                         HStack(spacing: 4) {
-                            Text("Inspect Diff (\(diff.files.count) \(diff.files.count == 1 ? "file" : "files"))")
+                            Text(store.isShowingLiveRunDiff ? "Live Diff (\(diff.files.count) \(diff.files.count == 1 ? "file" : "files"))" : "Inspect Diff (\(diff.files.count) \(diff.files.count == 1 ? "file" : "files"))")
                             Image(systemName: "arrow.right")
                                 .font(.system(size: 9, weight: .semibold))
                         }
                     }
                     .buttonStyle(KitButtonStyle(.ghost, compact: true))
+                }
+
+                if let liveRunId = store.stepCards?.liveRun, liveRunId == runId || runId == nil {
+                    liveRunControlButtons(runId: liveRunId)
                 }
 
                 if step?.label.lowercased().contains("plan") == true {
@@ -2599,16 +2609,69 @@ public struct TaskCockpitView: View {
         .help("Change \(prefix) model (Claude, Gemini, or Codex)")
     }
 
+    @ViewBuilder
+    private func liveRunControlButtons(runId: Int) -> some View {
+        let paused = store.isRunPaused(runId: runId)
+        HStack(spacing: 6) {
+            Button {
+                Task { await store.pauseOrResumeSelectedRun() }
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: paused ? "play.fill" : "pause.fill")
+                        .font(.system(size: 9, weight: .semibold))
+                    Text(paused ? "Resume" : "Pause")
+                        .font(.system(size: 11, weight: .semibold))
+                }
+                .foregroundStyle(paused ? ToolrollPalette.signal : ToolrollPalette.ink)
+                .padding(.horizontal, 8)
+                .frame(height: 22)
+                .background(
+                    paused ? ToolrollPalette.signalSoft : ToolrollPalette.paper,
+                    in: Capsule()
+                )
+                .overlay(
+                    Capsule().strokeBorder(
+                        paused ? ToolrollPalette.signal.opacity(0.35) : ToolrollPalette.line,
+                        lineWidth: 1
+                    )
+                )
+            }
+            .buttonStyle(.plain)
+            .help(paused ? "Resume paused build" : "Pause active build without stopping")
+
+            Button {
+                Task { await store.stopSelectedTask() }
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "stop.fill")
+                        .font(.system(size: 8.5, weight: .semibold))
+                    Text("Stop")
+                        .font(.system(size: 11, weight: .semibold))
+                }
+                .foregroundStyle(ToolrollPalette.danger)
+                .padding(.horizontal, 8)
+                .frame(height: 22)
+                .background(ToolrollPalette.danger.opacity(0.08), in: Capsule())
+                .overlay(Capsule().strokeBorder(ToolrollPalette.danger.opacity(0.28), lineWidth: 1))
+            }
+            .buttonStyle(.plain)
+            .help("Stop active run")
+        }
+    }
+
     private func liveStreamSection(records: [LiveAgentRecord], step: StepCard?, runId: Int?) -> some View {
         let isRunning = (store.stepCards?.liveRun != nil && store.stepCards?.liveRun == runId)
             || (runId == nil && store.selectedRow?.status == .running)
         let timeline = LiveActivityTimeline.build(from: records, isLive: isRunning)
+        let subagents = (runId != nil && runId == store.selectedLiveRunId)
+            ? LiveSubagentGroup.build(from: store.liveRunSubRecords, isLive: isRunning)
+            : []
         return VStack(alignment: .leading, spacing: 8) {
             VStack(alignment: .leading, spacing: 8) {
                 if step != nil || runId != nil {
                     HStack(spacing: 7) {
                         Circle()
-                            .fill(isRunning ? ToolrollPalette.live : ToolrollPalette.muted)
+                            .fill(isRunning ? (runId.map { store.isRunPaused(runId: $0) } == true ? ToolrollPalette.signal : ToolrollPalette.live) : ToolrollPalette.muted)
                             .frame(width: 6, height: 6)
                         Text(step?.label ?? "Agent")
                             .font(.system(size: 11.5, weight: .semibold))
@@ -2653,7 +2716,18 @@ public struct TaskCockpitView: View {
                                 .font(.system(size: 10.5, design: .monospaced))
                                 .foregroundStyle(ToolrollPalette.muted)
                         }
+                        if !subagents.isEmpty {
+                            Text(subagents.count == 1 ? "1 helper" : "\(subagents.count) helpers")
+                                .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(ToolrollPalette.signal)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(ToolrollPalette.signalSoft, in: Capsule())
+                        }
                         Spacer()
+                        if isRunning, let activeLiveRunId = store.stepCards?.liveRun {
+                            liveRunControlButtons(runId: activeLiveRunId)
+                        }
                         if let cost = step?.costUsd, cost > 0 {
                             Text(String(format: "$%.2f", cost))
                                 .font(.system(size: 10.5, design: .monospaced))
@@ -2742,6 +2816,12 @@ public struct TaskCockpitView: View {
                     }
                 }
 
+                if !subagents.isEmpty {
+                    HairlineDivider()
+                        .padding(.top, 4)
+                    nestedSubagentsSection(subagents)
+                }
+
                 if timeline.hasHiddenCommands {
                     HairlineDivider()
                         .padding(.top, 4)
@@ -2777,6 +2857,124 @@ public struct TaskCockpitView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(ToolrollPalette.line, lineWidth: 1))
+        }
+    }
+
+    private func nestedSubagentsSection(_ subagents: [LiveSubagentItem]) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Image(systemName: "arrow.turn.down.right")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(ToolrollPalette.signal)
+                Text(subagents.count == 1 ? "Helper agent" : "Helper agents (\(subagents.count))")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(ToolrollPalette.ink)
+                Spacer()
+            }
+            .padding(.top, 2)
+
+            ForEach(subagents) { sub in
+                let isExpanded = expandedSubagentIds.contains(sub.index) || sub.status == .running
+                VStack(alignment: .leading, spacing: 6) {
+                    Button {
+                        withAnimation(WorkspaceThemeEngine.shared.snappyAnimation) {
+                            if expandedSubagentIds.contains(sub.index) {
+                                expandedSubagentIds.remove(sub.index)
+                            } else {
+                                expandedSubagentIds.insert(sub.index)
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 7) {
+                            Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                                .font(.system(size: 8.5, weight: .semibold))
+                                .foregroundStyle(ToolrollPalette.muted)
+                                .frame(width: 10)
+                            liveStepStatusIcon(sub.status)
+                            Text(sub.title)
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(ToolrollPalette.ink)
+                                .lineLimit(1)
+                            if let latest = sub.latestLine, !latest.isEmpty {
+                                Text("· \(latest)")
+                                    .font(.system(size: 11, design: .monospaced))
+                                    .foregroundStyle(ToolrollPalette.muted)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                            }
+                            Spacer(minLength: 4)
+                            Text(sub.status == .running ? "Live" : (sub.status == .failed ? "Failed" : "Done"))
+                                .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(
+                                    sub.status == .running
+                                        ? ToolrollPalette.signal
+                                        : (sub.status == .failed ? ToolrollPalette.danger : ToolrollPalette.muted)
+                                )
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(
+                                    sub.status == .running ? ToolrollPalette.signalSoft : ToolrollPalette.ground,
+                                    in: Capsule()
+                                )
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+
+                    if isExpanded && !sub.timeline.items.isEmpty {
+                        VStack(alignment: .leading, spacing: 4) {
+                            ForEach(Array(sub.timeline.items.suffix(12))) { item in
+                                switch item {
+                                case .message(_, let text):
+                                    Text(text)
+                                        .font(.system(size: 11.5))
+                                        .foregroundStyle(ToolrollPalette.ink.opacity(0.9))
+                                        .lineLimit(4)
+                                case .step(_, let kind, let summary, let status, let outputPreview):
+                                    HStack(spacing: 6) {
+                                        liveStepStatusIcon(status)
+                                        Text(kind)
+                                            .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                            .foregroundStyle(ToolrollPalette.muted)
+                                        Text(summary)
+                                            .font(.system(size: 11, design: .monospaced))
+                                            .foregroundStyle(ToolrollPalette.ink)
+                                            .lineLimit(1)
+                                            .truncationMode(.middle)
+                                        if let out = outputPreview.first, !out.isEmpty {
+                                            Text("· \(out)")
+                                                .font(.system(size: 10.5, design: .monospaced))
+                                                .foregroundStyle(ToolrollPalette.muted)
+                                                .lineLimit(1)
+                                        }
+                                    }
+                                case .hiddenSteps(_, let kind, let count, let failedCount, let runningCount):
+                                    Text(LiveActivityItem.hiddenStepLabel(kind: kind, count: count, failedCount: failedCount, runningCount: runningCount))
+                                        .font(.system(size: 10.5, design: .monospaced))
+                                        .foregroundStyle(ToolrollPalette.muted)
+                                case .output(_, let ok, let lines):
+                                    Text("\(ok ? "✓" : "✗") \(lines.joined(separator: " · "))")
+                                        .font(.system(size: 10.5, design: .monospaced))
+                                        .foregroundStyle(ok ? ToolrollPalette.muted : ToolrollPalette.danger)
+                                        .lineLimit(1)
+                                }
+                            }
+                        }
+                        .padding(.leading, 18)
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .background(ToolrollPalette.paper, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(
+                            sub.status == .running ? ToolrollPalette.signal.opacity(0.28) : ToolrollPalette.line,
+                            lineWidth: 1
+                        )
+                )
+                .padding(.leading, sub.via != nil ? 16 : 0)
+            }
         }
     }
 

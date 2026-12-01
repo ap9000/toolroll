@@ -890,13 +890,39 @@ public actor ToolrollClient {
         )
     }
 
-    public func fetchLiveRunWindow(runId: Int, cursor: String? = nil) async throws -> LiveRunWindowResponse {
-        var path = "/agents/live/run/\(runId)?file=main"
-        if let cursor, !cursor.isEmpty,
-           let enc = cursor.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
-            path += "&cursor=\(enc)"
+    public static func liveRunWindowPath(runId: Int, file: String = "main", cursor: String? = nil) -> String {
+        let safeFile = (file == "sub") ? "sub" : "main"
+        var path = "/agents/live/run/\(runId)?file=\(safeFile)"
+        if let cursor, !cursor.isEmpty {
+            var allowed = CharacterSet.alphanumerics
+            allowed.insert(charactersIn: "-._~")
+            if let enc = cursor.addingPercentEncoding(withAllowedCharacters: allowed) {
+                path += "&cursor=\(enc)"
+            }
         }
+        return path
+    }
+
+    public func fetchLiveRunWindow(runId: Int, file: String = "main", cursor: String? = nil) async throws -> LiveRunWindowResponse {
+        let path = Self.liveRunWindowPath(runId: runId, file: file, cursor: cursor)
         return try await send(try makeRequest(path: path), as: LiveRunWindowResponse.self)
+    }
+
+    public func fetchLiveRunDiff(runId: Int, file: Int? = nil) async throws -> ResultDiffResponse {
+        var path = "/agents/live/run/\(runId)/diff"
+        if let file {
+            path += "?file=\(file)"
+        }
+        return try await send(try makeRequest(path: path), as: ResultDiffResponse.self)
+    }
+
+    public func fetchLiveRunDiffFile(runId: Int, fileIndex: Int) async throws -> ResultDiffFileResponse {
+        let path = "/agents/live/run/\(runId)/diff?file=\(fileIndex)"
+        return try await send(try makeRequest(path: path), as: ResultDiffFileResponse.self)
+    }
+
+    public func fetchAgentsLive() async throws -> LiveFleetResponse {
+        return try await send(try makeRequest(path: "/agents/live"), as: LiveFleetResponse.self)
     }
 
     public func saveRunComment(runId: Int, note: String, path filePath: String = "", line: Int? = nil) async throws -> String {
@@ -1207,14 +1233,42 @@ public actor ToolrollClient {
         }
     }
 
+    public func uploadLeadAttachment(filename: String, mime: String, data: Data) async throws -> LeadAttachmentUploadResponse {
+        struct Payload: Encodable {
+            let filename: String
+            let mime: String
+            let dataBase64: String
+        }
+        let body = try JSONEncoder().encode(
+            Payload(filename: filename, mime: mime, dataBase64: data.base64EncodedString())
+        )
+        let req = try makeRequest(
+            path: "/chat/attachments",
+            method: "POST",
+            body: body,
+            contentType: "application/json",
+            includeMutationKey: true
+        )
+        let reply = try await send(req, as: LeadAttachmentUploadResponse.self)
+        if !reply.ok, let problem = reply.problem ?? reply.error, !problem.isEmpty {
+            throw ToolrollClientError.refused(problem)
+        }
+        return reply
+    }
+
     public func sendLeadMessage(
         message: String,
         project: String? = nil,
         session: Int? = nil,
-        images: [LeadImageUpload] = []
+        images: [LeadImageUpload] = [],
+        attachmentIds: [String] = []
     ) async throws -> String {
         let imagesJson: String? = {
             guard !images.isEmpty, let data = try? JSONEncoder().encode(images) else { return nil }
+            return String(data: data, encoding: .utf8)
+        }()
+        let attachmentIdsJson: String? = {
+            guard !attachmentIds.isEmpty, let data = try? JSONEncoder().encode(attachmentIds) else { return nil }
             return String(data: data, encoding: .utf8)
         }()
         if case .localSession(let s) = transport {
@@ -1226,6 +1280,7 @@ public actor ToolrollClient {
             if let session { fields.append(("request-session", String(session))) }
             if let project, !project.isEmpty { fields.append(("project", project)) }
             if let imagesJson { fields.append(("images", imagesJson)) }
+            if let attachmentIdsJson { fields.append(("attachmentIds", attachmentIdsJson)) }
             _ = s
             return try await sendFormAct(path: "/chat", fields: fields, defaultDone: "Sent to Lead.")
         }
@@ -1240,6 +1295,9 @@ public actor ToolrollClient {
         }
         if let imagesJson {
             items.append(URLQueryItem(name: "images", value: imagesJson))
+        }
+        if let attachmentIdsJson {
+            items.append(URLQueryItem(name: "attachmentIds", value: attachmentIdsJson))
         }
         var comps = URLComponents()
         comps.queryItems = items
@@ -1389,6 +1447,46 @@ public actor ToolrollClient {
             path: "/t/\(enc)/unhold",
             fields: [("hold", String(holdId))],
             defaultDone: "Resumed."
+        )
+    }
+
+    public func pauseTask(taskId: String, runId: Int, note: String? = nil) async throws -> String {
+        let enc = taskId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? taskId
+        if !transport.isLocalSession {
+            return try await runRemoteCli(argv: ["task", "hold", taskId], defaultDone: "Build paused.")
+        }
+        var fields: [(String, String)] = [
+            ("run", String(runId)),
+            ("request", "mac-\(UUID().uuidString.lowercased())"),
+            ("return", "task"),
+        ]
+        if let note {
+            let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                fields.append(("note", trimmed))
+            }
+        }
+        return try await sendFormAct(
+            path: "/t/\(enc)/pause",
+            fields: fields,
+            defaultDone: "Pausing active build."
+        )
+    }
+
+    public func resumeTask(taskId: String, runId: Int) async throws -> String {
+        let enc = taskId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? taskId
+        if !transport.isLocalSession {
+            return try await runRemoteCli(argv: ["task", "unhold", taskId], defaultDone: "Build resumed.")
+        }
+        return try await sendFormAct(
+            path: "/t/\(enc)/pause",
+            fields: [
+                ("run", String(runId)),
+                ("mode", "resume"),
+                ("request", "mac-\(UUID().uuidString.lowercased())"),
+                ("return", "task"),
+            ],
+            defaultDone: "Resuming build."
         )
     }
 
