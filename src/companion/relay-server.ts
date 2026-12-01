@@ -364,12 +364,21 @@ export async function startReferenceRelay(opts: ReferenceRelayOptions = {}): Pro
   /** WS /v1/connect — relay/PROTOCOL.md "Connect order" (relay-core.ts RelayRoom.connect), after this relay's own
    * limits: the whole-relay budget, sockets per address, then per address and per machine + address. */
   httpServer.on("upgrade", (req: IncomingMessage, socket: Duplex, head: Buffer) => {
-    const reject = (refusal: Refusal, extra: Record<string, unknown> = {}): void => rejectUpgrade(socket, refused("/v1/connect", refusal, extra));
+    /** This upgrade's slot in its address's socket count, held from the cap check until the socket is attached (then
+     * attach owns it) or the upgrade ends any other way (refused, failed, or the socket closed meanwhile). */
+    let slot: { ip: string } | null = null;
+    const release = (): void => { if (slot !== null) { dropSocket(slot.ip); slot = null; } };
+    socket.once("close", release);
+    const reject = (refusal: Refusal, extra: Record<string, unknown> = {}): void => { release(); rejectUpgrade(socket, refused("/v1/connect", refusal, extra)); };
     void (async () => {
       if (new URL(req.url ?? "/", "http://relay.invalid").pathname !== "/v1/connect") return reject(BAD_REQUEST);
       if (breakerOpen()) return reject(SHED);
       const ip = clientKey(req);
       if ((socketsByIp.get(ip) ?? 0) >= maxSocketsPerIp) return reject({ status: 429, code: "rate_limited", retryAfterSec: 30 });
+      // Taken in the same turn as the check: upgrades from one address in flight together can't all pass it during the
+      // awaits below.
+      socketsByIp.set(ip, (socketsByIp.get(ip) ?? 0) + 1);
+      slot = { ip };
       const clientLimited = clientLimit.take(ip, nowMs());
       if (clientLimited !== null) return reject(clientLimited);
       const parsed = bearerToken(req.headers["authorization"]);
@@ -381,13 +390,20 @@ export async function startReferenceRelay(opts: ReferenceRelayOptions = {}): Pro
       if (room === undefined) return reject(MACHINE_UNKNOWN, tag);
       const decided = await room.protocol.connect(parsed);
       if ("refusal" in decided) return reject(decided.refusal, tag);
-      // `ws` completes an upgrade without verifyClient synchronously, so the slot is taken in this same turn.
-      wss.handleUpgrade(req, socket, head, ws => attach(room, ws, ip, decided.accept));
-    })().catch(() => rejectUpgrade(socket, BAD_REQUEST));
+      if (slot === null || socket.destroyed) return release(); // the client went away during the await
+      // `ws` completes an upgrade without verifyClient synchronously, so the room's slot is taken in this same turn; a
+      // handshake `ws` refuses destroys the socket, which releases the address's slot.
+      wss.handleUpgrade(req, socket, head, ws => { slot = null; attach(room, ws, ip, decided.accept); });
+    })().catch(() => { release(); rejectUpgrade(socket, BAD_REQUEST); });
   });
 
+  const dropSocket = (ip: string): void => {
+    const left = (socketsByIp.get(ip) ?? 1) - 1;
+    if (left <= 0) socketsByIp.delete(ip); else socketsByIp.set(ip, left);
+  };
+
+  /** A socket admitted for `ip`: its address's slot (reserved at the cap check) is now this socket's, until it closes. */
   const attach = (room: MemoryRoom, ws: WebSocket, ip: string, accept: (ws: WebSocket) => void): void => {
-    socketsByIp.set(ip, (socketsByIp.get(ip) ?? 0) + 1);
     accept(ws);
     arm(room, ws);
     ws.on("message", (raw, isBinary) => {
@@ -395,8 +411,7 @@ export async function startReferenceRelay(opts: ReferenceRelayOptions = {}): Pro
       if (att !== undefined) room.protocol.message(ws, att, isBinary ? rawBytes(raw) : rawBytes(raw).toString("utf8"));
     });
     ws.on("close", () => {
-      const left = (socketsByIp.get(ip) ?? 1) - 1;
-      if (left <= 0) socketsByIp.delete(ip); else socketsByIp.set(ip, left);
+      dropSocket(ip);
       disarm(room, ws);
       const att = room.sockets.get(ws);
       if (att !== undefined) room.protocol.closed(ws, att);

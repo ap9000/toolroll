@@ -1,13 +1,17 @@
 /** Reference-relay-only behaviour (knobs the hosted relay doesn't have) and the contract's numbers, held to the frozen
  * fixtures. The shared contract itself is relay/conformance/suite.ts. */
 import { readFileSync } from "node:fs";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
+import WebSocket from "ws";
 import {
   admin,
   admit,
   bounded,
+  closeOf,
+  connect,
   connectDaemon,
   connectOk,
+  daemonWsToken,
   deviceToken,
   newPhone,
   openPhone,
@@ -26,6 +30,7 @@ import {
   signRegistrationPop,
   signRelayToken,
 } from "./relay-auth.js";
+import { RelayRoom } from "./relay-core.js";
 import { RELAY_LIMITS, RelayClose, startReferenceRelay, type ReferenceRelayOptions, type RunningReferenceRelay } from "./relay-server.js";
 
 const wire = JSON.parse(readFileSync(new URL("../../test/fixtures/companion-wire.json", import.meta.url), "utf8"));
@@ -267,6 +272,64 @@ describe("reference relay only", () => {
     await openPhone(target, m, daemon, phone);
     expect(await refusedWith(target, deviceToken(target, m, newPhone()))).toMatchObject({ status: 429, code: "rate_limited" });
     daemon.ws.close();
+  });
+
+  test("the per-address socket cap holds for upgrades in flight together: the slot is taken with the check, before the room decides", async () => {
+    const { target } = await start({ maxSocketsPerIp: 3 });
+    const m = await register(target);
+    const daemon = await connectDaemon(target, m); // one of the address's three
+    const phones = [newPhone(), newPhone(), newPhone()];
+    await admit(target, m, phones);
+    let open!: () => void;
+    const gate = new Promise<void>(resolve => { open = resolve; });
+    const decide = RelayRoom.prototype.connect;
+    let held = 0;
+    const spy = vi.spyOn(RelayRoom.prototype, "connect").mockImplementation(async function (this: RelayRoom<unknown>, parsed) {
+      held += 1;
+      await gate;
+      return decide.call(this, parsed);
+    });
+    try {
+      const attempts = phones.map(phone => connect(target, deviceToken(target, m, phone)));
+      await bounded((async () => { while (held < 2) await new Promise(resolve => setTimeout(resolve, 10)); })(), "two upgrades held in the room's decision");
+      await new Promise(resolve => setTimeout(resolve, 150)); // room for a third to get past the cap, were it unguarded
+      open();
+      const results = await bounded(Promise.all(attempts), "the three upgrades");
+      expect(held).toBe(2);
+      expect(results.filter(one => one.ws !== undefined)).toHaveLength(2);
+      expect(results.flatMap(one => one.refused === undefined ? [] : [{ status: one.refused.status, code: one.refused.code }])).toEqual([{ status: 429, code: "rate_limited" }]);
+      for (const one of results) one.ws?.terminate();
+    } finally {
+      spy.mockRestore();
+      daemon.ws.close();
+    }
+  });
+
+  test("a socket cap slot is given back when the upgrade is refused or its client leaves during the decision", async () => {
+    const { target } = await start({ maxSocketsPerIp: 1 });
+    const m = await register(target);
+    // Refused by the room (an unknown device): the address's one slot is free again for the daemon.
+    expect(await refusedWith(target, deviceToken(target, m, newPhone()))).toMatchObject({ status: 503, code: "daemon_unavailable" });
+    const daemon = await connectDaemon(target, m);
+    daemon.ws.close();
+    await closeOf(daemon.ws);
+    // A client that leaves while the room decides gives its slot back too.
+    let open!: () => void;
+    const gate = new Promise<void>(resolve => { open = resolve; });
+    const decide = RelayRoom.prototype.connect;
+    const spy = vi.spyOn(RelayRoom.prototype, "connect").mockImplementation(async function (this: RelayRoom<unknown>, parsed) { await gate; return decide.call(this, parsed); });
+    try {
+      const leaving = new WebSocket(target.wsUrl, { headers: { authorization: `Bearer ${daemonWsToken(target, m)}` } });
+      leaving.on("error", () => {});
+      await new Promise(resolve => setTimeout(resolve, 100));
+      leaving.terminate();
+      await new Promise(resolve => setTimeout(resolve, 100));
+      open();
+    } finally {
+      spy.mockRestore();
+    }
+    const again = await connectDaemon(target, m);
+    again.ws.close();
   });
 
   test("sweep: tombstones expire after 30 days, rooms without a daemon for 90 days are deleted", async () => {

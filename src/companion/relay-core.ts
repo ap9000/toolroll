@@ -385,7 +385,8 @@ export interface RoomHost<S> {
   /** The next connId (never reused while the room exists). */
   takeConnId(): number;
   deleteRoom(): void | Promise<void>;
-  /** Called after an accepted admission call or a tombstone write (the host's own bookkeeping). */
+  /** Called after an accepted admission call (synchronously: its result is not awaited) or a tombstone write (the
+   * host's own bookkeeping). */
   touched?(kind: "admitted" | "tombstoned"): void | Promise<void>;
   sockets(role: "daemon" | "phone"): Iterable<[S, SocketState]>;
   isOpen(ws: S): boolean;
@@ -496,7 +497,7 @@ export class RelayRoom<S> {
     if ("code" in claims) return { refusal: claims };
     const replay = this.jti(parsed, claims.jti, claims.exp);
     if (replay !== null) return { refusal: replay };
-    await this.host.touched?.("admitted");
+    this.host.touched?.("admitted"); // synchronous by contract: nothing awaits between the jti and the act
 
     if (!target.devices) {
       // DELETE /v1/machines/:id: the Mac turned phone access off or retires its keys.
