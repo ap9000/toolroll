@@ -16,6 +16,7 @@ import { acquire, finalize } from "./claim.js";
 import { register } from "./runner.js";
 import { addApprover, approve, propose } from "./scope.js";
 import { nativePage } from "../test/native-page.js";
+import { workspaceOf } from "../test/serve-kit.js";
 
 const T0 = new Date("2026-09-12T10:00:00.000Z");
 
@@ -101,7 +102,8 @@ describe("the exact-run control on the console (v52)", () => {
     expect(fragment).toContain('id="task-control"');
     expect(fragment).not.toContain("<textarea");
     expect(fragment.startsWith('<section id="task-chat-live"')).toBe(true);
-    expect(chatHtml).toContain('data-poll="1"');
+    // While the attempt runs, the chat follows the task's room (focus.live): its control stays current.
+    expect(workspaceOf(chatHtml).focus?.live).toEqual({ room: "task:payouts" });
 
     // The post: durable, provenance recorded, redirect back to the control.
     const csrf = csrfOf(taskHtml);

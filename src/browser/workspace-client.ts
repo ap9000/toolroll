@@ -163,7 +163,8 @@ export function isWorkspace(value: unknown): value is BrowserWorkspace {
   if (!Array.isArray(value.crew) || !value.crew.every(item => record(item) && [item.id, item.title, item.state, item.label, item.tone, item.href].every(part => typeof part === "string")
     && (item.project === null || typeof item.project === "string") && (item.resultHref === null || typeof item.resultHref === "string")
     && (item.action === null || (record(item.action) && typeof item.action.label === "string" && typeof item.action.href === "string")))) return false;
-  if (!(value.focus === null || (record(value.focus) && typeof value.focus.id === "string" && typeof value.focus.title === "string" && typeof value.focus.source === "string"))) return false;
+  if (!(value.focus === null || (record(value.focus) && typeof value.focus.id === "string" && typeof value.focus.title === "string"
+    && (value.focus.live === null || (record(value.focus.live) && typeof value.focus.live.room === "string"))))) return false;
   if (!(value.result === null || (record(value.result) && typeof value.result.runId === "number" && record(value.result.panel)))) return false;
   if (!(value.receipt === null || (record(value.receipt) && typeof value.receipt.request === "string" && typeof value.receipt.received === "boolean"))) return false;
   const chat = value.conversation;

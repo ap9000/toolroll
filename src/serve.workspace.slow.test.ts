@@ -582,65 +582,6 @@ describe("workspace package 1: one navigation shell, Work views, and one truthfu
     await agree('t-status-check', 'needs-approval', 'Review plan', 'Approve');
   });
 
-  test("pilot 2: a pending status refresh preserves focused controls, open details and dirty inputs; the composer keeps its draft and selection", async () => {
-    seedTask('t-refresh-status', 'Refresh safely', alpha);
-    sealScopeFixture(store, 't-refresh-status', approverToken, 'Keep the draft');
-    const cookie = await login();
-    await openProject(cookie, alpha);
-    const html = await page(cookie, '/chat?task=t-refresh-status');
-    const fragment = await page(cookie, '/chat/task-status?task=t-refresh-status');
-    const window = new Window();
-    try {
-      window.document.body.innerHTML = html;
-      const source = [...window.document.querySelectorAll('script[nonce]:not([type])')].map(one => one.textContent ?? "").find(text => text.includes('var taskLive=')) ?? "";
-      const start = source.indexOf('var taskLive=');
-      const end = source.indexOf('var box=', start);
-      expect(start).toBeGreaterThan(0);
-      expect(end).toBeGreaterThan(start);
-      const cycles: (() => void)[] = [];
-      window.setTimeout = ((callback: () => void) => { cycles.push(callback); return 1; }) as typeof window.setTimeout;
-      let requests = 0;
-      let deliver!: (response: Response) => void;
-      window.fetch = (() => { requests++; return new Promise<Response>(resolve => { deliver = resolve; }); }) as typeof window.fetch;
-      const region = window.document.querySelector('#task-chat-live')!;
-      const composer = window.document.createElement('textarea');
-      window.document.body.append(composer);
-      composer.value = 'An unsent chat draft';
-      window.eval(source.slice(start, end));
-      cycles.shift()!();
-      expect(requests).toBe(1);
-      const control = region.querySelector<HTMLAnchorElement>('[data-primary-action]')!;
-      control.focus();
-      deliver(new Response(fragment));
-      await new Promise<void>(resolve => setImmediate(resolve));
-      expect(window.document.querySelector('#task-chat-live')).toBe(region);
-      expect(window.document.activeElement).toBe(control);
-      control.blur();
-      const details = region.querySelector('details')!;
-      details.open = true;
-      cycles.shift()!();
-      expect(requests).toBe(1);
-      details.open = false;
-      const note = window.document.createElement('input');
-      region.append(note); note.value = 'Unsubmitted decision note';
-      cycles.shift()!();
-      expect(requests).toBe(1);
-      expect(note.value).toBe('Unsubmitted decision note');
-      note.value = '';
-      composer.focus(); composer.setSelectionRange(3, 8);
-      cycles.shift()!();
-      expect(requests).toBe(2);
-      deliver(new Response(fragment));
-      await new Promise<void>(resolve => setImmediate(resolve));
-      expect(window.document.querySelector('#task-chat-live')).not.toBe(region);
-      expect(window.document.activeElement).toBe(composer);
-      expect(composer.value).toBe('An unsent chat draft');
-      expect([composer.selectionStart, composer.selectionEnd]).toEqual([3, 8]);
-      // A status refresh only GETs its fragment. No submit or model send.
-      expect(source.slice(start, end)).not.toContain('requestSubmit');
-    } finally { await window.happyDOM.close(); }
-  });
-
   test("a held task shows its reason on Work, chat, and task details; viewing keeps the hold and only Remove hold releases it", async () => {
     const ref = seedTask("t-held", "Document the columns", alpha);
     sealScopeFixture(store, "t-held", approverToken, "document");

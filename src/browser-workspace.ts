@@ -1628,8 +1628,9 @@ export type BrowserFocusTask = {
   id: string;
   executionId: string;
   title: string;
-  source: string;
-  polling: boolean;
+  /** The task's live room while its status can still move under the reader (live-task.tsx): the page reads itself
+   * again on its change; null once nothing more is coming (done, cancelled, or an approval form open). */
+  live: { room: string } | null;
   approvalDigest: string;
   planState: string;
   journey: JourneyStep[] | null;

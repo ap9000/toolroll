@@ -565,8 +565,6 @@ export function FocusTaskCard({ focus, className }: { focus: BrowserFocusTask; c
     aria-live="polite"
     data-task={focus.id}
     data-execution={focus.executionId}
-    data-source={focus.source}
-    data-poll={focus.polling ? "1" : "0"}
     data-approval={focus.approvalDigest}
     data-plan={focus.planState}
   >

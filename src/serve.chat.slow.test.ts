@@ -1242,7 +1242,8 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     expect(html.match(/<button type="submit" data-primary-action="">Approve<\/button>/g)).toHaveLength(1);
     expect(html).toContain('action="/t/a/approve"');
     expect(html).toContain('name="return" value="/chat?task=a"');
-    expect(html).toContain('data-poll="0"');
+    // Under its open approval form the status doesn't follow the task's room (focus.live; the form keeps its terms).
+    expect(workspaceOf(html).focus?.live).toBeNull();
     const csrf = csrfFrom(html);
     const safeFragment = await (await fetch(url("/chat/task-status?task=a"), { headers: { cookie } })).text();
     expect(safeFragment).toContain('data-primary-action="">Review plan</a>');
@@ -1256,11 +1257,11 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     expect(approved.headers.get("location")).toBe("/chat?task=a");
     expect(approvalOf(store.getScope("a"))).toMatchObject({ approved: true, by: "alex" });
     html = await (await fetch(url("/chat?task=a"), { headers: { cookie } })).text();
-    expect(html).toContain('data-poll="1"');
+    // Approved, the status follows the task's room again: the page reads itself on its change (live-task.tsx).
+    expect(workspaceOf(html).focus?.live).toEqual({ room: "task:a" });
     expect(html).not.toContain('action="/t/a/approve"');
     const fragment = await (await fetch(url("/chat/task-status?task=a"), { headers: { cookie } })).text();
     expect(fragment).toContain('id="task-chat-live"');
-    expect(fragment).toContain('data-poll="1"');
 
     const minted = await post(cookie, "/chat/mate/mint", { csrf, "ceiling-usd": "5", token: approverToken, return: "/chat?task=a" });
     expect(minted.status).toBe(303);
