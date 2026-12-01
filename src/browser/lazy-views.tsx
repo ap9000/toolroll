@@ -141,7 +141,9 @@ export function Toaster() {
   const [Host, setHost] = useState<ComponentType | null>(null);
   useEffect(() => {
     let live = true;
-    const host = import("./ui/sonner.js");
+    // Asked for in a task of its own, after the commit that hydrates the page (whose effects say it is drawn): never
+    // on a first visit's critical path, rather than racing the page's rendered event to get there.
+    const host = new Promise(resolve => setTimeout(resolve, 0)).then(() => import("./ui/sonner.js"));
     void host.then(module => { if (live) setHost(() => module.Toaster); }, () => undefined);
     const show = (event: Event) => {
       const asked = (event as CustomEvent<ToastAsk>).detail;
