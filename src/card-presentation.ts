@@ -188,16 +188,16 @@ export type PairedBeforeAfter<T extends BeforeAfterCandidate = BeforeAfterCandid
 export function plainPermissionSummary(profile: ExecutionProfile | null | undefined): string {
   if (profile === null || profile === undefined) return "Can run commands in this project copy";
   if (profile.provider === "claude") {
-    if (profile.permissionArgv === "bypassPermissions") return "Can run commands without asking first";
+    if (profile.permissionArgv === "bypassPermissions") return "Full access: runs any command without asking";
     if (profile.permissionArgv === "auto") return "Can run commands in this project copy";
     return "Edits files only";
   }
   if (profile.provider === "gemini") {
-    return profile.approvalArgv === "yolo" ? "Can run commands without asking first" : "Edits files only";
+    return profile.approvalArgv === "yolo" ? "Full access: every tool runs without asking" : "Edits files only";
   }
   if ("sandboxMode" in profile) {
     return profile.sandboxMode === "danger-full-access"
-      ? "Can run commands without asking first"
+      ? "Full access: runs any command without asking, with its sandbox off"
       : "Can run commands in this project copy";
   }
   return "Can run commands in this project copy";

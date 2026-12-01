@@ -124,7 +124,7 @@ describe("card presentation PLAIN_WORDS & leak guard", () => {
       card.face.scopeNotice,
       card.face.primaryActionLabel,
     ]);
-    expect(card.face.scopeNotice).toBe("Can run commands without asking first");
+    expect(card.face.scopeNotice).toBe("Full access: runs any command without asking");
     expect(card.face.primaryActionLabel).toBe("Approve & build");
     expect(card.details.map(row => row.label)).toEqual(
       expect.arrayContaining(["Permissions", "Time limit", "Fixes", "Why this model", "Writes", "Plan version"]),
