@@ -57,10 +57,19 @@ struct WorkHomeView: View {
                         .font(.system(size: 12))
                         .foregroundStyle(ToolrollPalette.muted)
                     Spacer()
-                    Button("Start Toolroll") {
+                    Button {
                         Task { await store.startLocalEngine(silent: false) }
+                    } label: {
+                        Text("Start Toolroll")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(ToolrollPalette.onSignal)
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 5)
+                            .background(
+                                Capsule().fill(ToolrollPalette.signal)
+                            )
                     }
-                    .buttonStyle(TonalPillButtonStyle())
+                    .buttonStyle(.plain)
                     .disabled(store.busyLabel != nil)
                 }
                 .padding(.horizontal, 16)
