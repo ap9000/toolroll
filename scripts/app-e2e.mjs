@@ -2965,9 +2965,10 @@ const fresh = {};
 /** Every fresh install started, so each one is stopped whichever journeys pass, fail or time out. */
 const installs = [];
 async function freshInstall(name, { claude, crewModels = false, laptop = false }) {
-  // A laptop install's console socket lives under its home folder: a short root keeps it under the socket path limit
-  // (macOS's own temp folder is too deep), so `toolroll open` finds the console as it would on a real laptop.
-  const root = realpathSync(laptop ? makeTempRoot("tr-es-", { keep: flag("--keep"), parent: "/tmp" }) : makeTempRoot(`toolroll-onboarding-${name}-`, { keep: flag("--keep") }));
+  // An install's console socket lives under its home folder: a short root keeps it under the socket path limit (macOS's
+  // own temp folder is too deep), so `toolroll open` finds the console as it would on a real laptop, and `up` has
+  // nothing to say about the folder's depth.
+  const root = realpathSync(makeTempRoot(laptop ? "tr-es-" : `tr-ob-${name}-`, { keep: flag("--keep"), parent: "/tmp" }));
   const home = join(root, "home"), shop = join(root, "shop"), bin = join(root, "bin"), opened = join(root, "opened.html"), log = join(root, "terminal.log");
   for (const one of [home, shop, bin]) mkdirSync(one);
   // A stranger's computer (isolated-env.mjs): its home, temp and bin here, an allowlisted PATH (this bin, then approved
@@ -3130,7 +3131,13 @@ await journey("onboarding", SCRIPTED, "A fresh install with Claude Code signed i
   const greeting = said.slice(said.findIndex(one => one.startsWith("Toolroll is on ")), said.findIndex(one => one.startsWith("Toolroll is on ")) + 4);
   if (greeting.length !== 4 || greeting[0] !== `Toolroll is on ${install.base}/` || greeting[1] !== "Opening it in your browser now, already signed in." || greeting[2] !== `If it doesn't open, go to that address and sign in as ${account}.`
     || !greeting[3].startsWith("Your password: run `cat -- '/") || !greeting[3].endsWith("/up-login.txt'`")) throw new Error(`the greeting: ${said.join(" | ")}`);
-  if (said.length > 5) throw new Error(`more than the greeting was printed: ${said.join(" | ")}`);
+  // After the greeting, a first start says which coding agents it found (first-run-detect.ts formatFirstRunAgentsTable,
+  // b1c44d6a): an "Agents:" line and one indented line for each agent it checked. Claude Code is signed in here.
+  const agentsAt = said.findIndex(one => one.startsWith("Agents: "));
+  const rows = agentsAt === -1 ? [] : said.slice(agentsAt + 1);
+  const table = agentsAt === -1 ? [] : [said[agentsAt], ...rows.slice(0, rows.findIndex(one => !one.startsWith("  ")) === -1 ? rows.length : rows.findIndex(one => !one.startsWith("  ")))];
+  if (agentsAt !== -1 && !table.some(one => /✓ Claude Code \(ready/.test(one))) throw new Error(`the agents it found: ${table.join(" | ")}`);
+  if (said.length - table.length > 5) throw new Error(`more than the greeting was printed: ${said.join(" | ")}`);
   if (install.terminal().includes(password) || install.terminal().includes("/login/once/")) throw new Error("the terminal shows the password or the sign-in link");
   await terminalShot(said.join("\n"), "1-terminal");
   // 2. The browser opens signed in, on Chat.
@@ -3361,11 +3368,13 @@ await journey("onboarding", SCRIPTED, "With no agent signed in, Chat shows the e
     await waitFor(on.locator("[data-first-run-recheck]"), "the note that it checks again on its own");
     await bothSizes(on, "5-no-agent");
     // The person runs the command in a terminal; nobody touches the page. It asks again on its own and the lead turns on.
+    // It updates itself either way: a reload (its recheck), or the workspace drawing the new page in place (a live change).
     let loads = 0;
     on.on("load", () => { loads += 1; });
+    await on.evaluate(() => { window.__redraws = 0; window.addEventListener("standing-orders:workspace-rendered", () => { window.__redraws += 1; }); });
     install.signIn();
     await waitFor(on.locator("[data-lead-line]"), "the lead to turn on by itself", { timeoutMs: 60_000, seen: async () => (await on.locator("main").innerText()).slice(0, 400) });
-    if (loads === 0) throw new Error("the page did not update itself");
+    if (loads === 0 && (await on.evaluate(() => window.__redraws ?? 0)) === 0) throw new Error("the page did not update itself");
     if (await on.locator("[data-workspace-composer] textarea").count() !== 1) throw new Error("no composer once the lead is on");
     await bothSizes(on, "6-no-agent-then-on");
   } finally { await context.close(); w.openPages.splice(w.openPages.indexOf(on), 1); }
