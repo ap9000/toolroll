@@ -382,16 +382,29 @@
     {
       "id": "layout",
       "screen": "Work",
-      "reach": "L",
+      "reach": "V",
       "expected": "Toolroll",
       "scenario": "smoke",
       "actions": [
         "layout"
       ],
       "keys": [
-        "L"
+        "V"
       ],
       "state": "saved view changes, or equalize restores defaults"
+    },
+    {
+      "id": "live-fleet",
+      "screen": "Live fleet",
+      "reach": "L; inspect the active agents; Esc closes",
+      "expected": " Live fleet ",
+      "scenario": "smoke",
+      "actions": [
+        "live-fleet"
+      ],
+      "keys": [
+        "L"
+      ]
     },
     {
       "id": "narrower",
