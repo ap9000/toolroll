@@ -28,6 +28,8 @@ export type WorldSetup = {
   approverAt?: Date;
   /** The evidence folder through realpath (default false: the bare mkdtemp path). */
   realEvidence?: boolean;
+  /** Close every open connection (streams included) before the console closes. */
+  closeAll?: boolean;
   /** Seeding that runs after the store and approver exist, before the console boots. */
   seed?: (world: TestWorld) => void | Promise<void>;
   /** The console's options beyond store and evidenceRoot; `false` boots nothing (the suite calls `boot`). */
@@ -113,6 +115,7 @@ export function createTestWorld(setup: WorldSetup = {}): TestWorld {
   });
 
   afterEach(async () => {
+    if (setup.closeAll === true) running?.closeAllConnections();
     if (running !== null) await closeServer(running);
     running = null;
     world.store.close();

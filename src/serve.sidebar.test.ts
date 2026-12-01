@@ -2,26 +2,26 @@
  * projects with their states, a sensitive page carries none, and one summary room per page keeps them current — its
  * `change` carries the snapshot, it is the reader's own (a narrowed account sees its projects only), and being in it
  * never watches an agent. */
-import { listenLocal } from "../test/test-world.js";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { createTestWorld, listenLocal } from "../test/test-world.js";
+import { beforeEach, describe, expect, test } from "vitest";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Server } from "node:http";
 import { attemptKeyOf, ingestStatus, recordAgentTurn, watchingAgent } from "./agent-board.js";
 import type { BrowserProjectState, BrowserWorkspace } from "./browser-workspace.js";
 import { acquire } from "./claim.js";
 import { register } from "./runner.js";
 import { addApprover } from "./scope.js";
 import { createDecisionServer } from "./serve.js";
-import { openStore, type Store } from "./store.js";
+import { type Store } from "./store.js";
 import { presented, T0, workspaceOf } from "../test/serve-kit.js";
 import { advancedOnForEveryone } from "../test/advanced-on.js";
 
-let store: Store, server: Server, base: string, evidenceRoot: string, repoA: string, repoB: string, worktree: string;
+const w = createTestWorld({ phases: false, approver: false, closeAll: true, serve: false });
+const { url } = w;
+let store: Store, base: string, evidenceRoot: string, repoA: string, repoB: string, worktree: string;
 let alexToken: string, robinToken: string;
-const url = (path: string) => `${base}${path}`;
 
 async function login(name: string, token: string): Promise<string> {
   const response = await fetch(url("/login"), { method: "POST", body: new URLSearchParams({ name, token }), redirect: "manual" });
@@ -66,12 +66,11 @@ const snapshotOf = (frame: string): BrowserProjectState[] => {
 };
 
 beforeEach(async () => {
-  store = openStore(":memory:");
+  ({ store, evidenceRoot } = w);
   for (const phase of ["plan", "build", "review"]) store.setPhaseConfig("installation", phase, "claude", "sonnet", "test", T0);
-  evidenceRoot = mkdtempSync(join(tmpdir(), "so-sidebar-ev-"));
-  worktree = mkdtempSync(join(tmpdir(), "so-sidebar-wt-"));
-  repoA = realpathSync(mkdtempSync(join(tmpdir(), "so-sidebar-a-")));
-  repoB = realpathSync(mkdtempSync(join(tmpdir(), "so-sidebar-b-")));
+  worktree = w.dir("so-sidebar-wt-");
+  repoA = w.dir("so-sidebar-a-", true);
+  repoB = w.dir("so-sidebar-b-", true);
   const alex = addApprover(store, "alex", T0);
   if (!alex.ok) throw new Error("bootstrap failed");
   alexToken = alex.token;
@@ -80,15 +79,8 @@ beforeEach(async () => {
   robinToken = robin.token;
   expect(store.setAccountProjects("robin", [repoB], "alex", T0)).toEqual({ ok: true });
   register(store, { name: "builder-1", host: "here", capacity: 4, repos: [repoA, repoB], now: new Date(), newToken: () => "tok-builder-1" });
-  server = createDecisionServer({ store, evidenceRoot, repos: [repoA, repoB], clock: () => new Date() });
-  base = await listenLocal(server);
-});
-
-afterEach(async () => {
-  server.closeAllConnections?.();
-  await new Promise<void>(resolve => server.close(() => resolve()));
-  store.close();
-  for (const dir of [evidenceRoot, worktree, repoA, repoB]) rmSync(dir, { recursive: true, force: true });
+  await w.boot({ repos: [repoA, repoB], clock: () => new Date() });
+  base = w.base;
 });
 
 describe("the sidebar's project states", () => {
@@ -146,7 +138,7 @@ describe("the sidebar's project states", () => {
     execFileSync("git", ["init", "-q", "-b", "main"], { cwd: repoA });
     const alex = await login("alex", alexToken);
     const csrf = (await page("/projects", alex)).csrf;
-    const opened = await fetch(url("/projects/open"), { method: "POST", headers: { cookie: alex, origin: base }, body: new URLSearchParams({ csrf, path: repoA }), redirect: "manual" });
+    const opened = await w.postTo("/projects/open", { cookie: alex, origin: base }, { csrf, path: repoA });
     expect(opened.status).toBe(303);
     // A password page: the picker still names the open project; no states, no remembered-password chip, no usage chip.
     const retention = await page("/settings/retention", alex);
@@ -167,10 +159,10 @@ describe("the sidebar's project states", () => {
     execFileSync("git", ["init", "-q", "-b", "main"], { cwd: repoA });
     const alex = await login("alex", alexToken);
     const csrf = (await page("/projects", alex)).csrf;
-    expect((await fetch(url("/projects/open"), { method: "POST", headers: { cookie: alex, origin: base }, body: new URLSearchParams({ csrf, path: repoA }), redirect: "manual" })).status).toBe(303);
+    expect((await w.postTo("/projects/open", { cookie: alex, origin: base }, { csrf, path: repoA })).status).toBe(303);
     expect((await page("/settings/retention", alex)).openProject).toBe(repoA);
     // Project A leaves the console while this session still holds it.
-    const removed = await fetch(url("/projects/remove"), { method: "POST", headers: { cookie: alex, origin: base }, body: new URLSearchParams({ csrf, repo: repoA }), redirect: "manual" });
+    const removed = await w.postTo("/projects/remove", { cookie: alex, origin: base }, { csrf, repo: repoA });
     expect(removed.status).toBe(303);
     for (const path of ["/settings/retention", "/agents"]) {
       const raw = await (await fetch(url(path), { headers: { cookie: alex } })).text();

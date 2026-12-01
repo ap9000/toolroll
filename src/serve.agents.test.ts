@@ -1,11 +1,10 @@
 /** The Agents board through the server: /peek opens it, an agent's question shows on it and in Needs you, Reply
  * reaches the running agent through the steering mailbox and closes that question, and an open agent's room holds
  * its viewer's pings while it is open. */
-import { listenLocal } from "../test/test-world.js";
+import { createTestWorld, listenLocal } from "../test/test-world.js";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { advancedOnForEveryone } from "../test/advanced-on.js";
-import { mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Server } from "node:http";
 import { attemptKeyOf, ingestStatus, openAgentQuestions, recordAgentTurn, watchedPing, watchingAgent } from "./agent-board.js";
@@ -17,12 +16,13 @@ import { register } from "./runner.js";
 import { addApprover } from "./scope.js";
 import { createDecisionServer } from "./serve.js";
 import { openSteerMailbox, pulseSteerMailbox } from "./steer-mailbox.js";
-import { openStore, typedNotesFor, type Store } from "./store.js";
+import { typedNotesFor, type Store } from "./store.js";
 import { presented, T0, workspaceOf } from "../test/serve-kit.js";
 
-let store: Store, server: Server, base: string, evidenceRoot: string, repoA: string, repoB: string, worktree: string;
+const w = createTestWorld({ phases: false, approver: false, closeAll: true, serve: false });
+const { url } = w;
+let store: Store, base: string, evidenceRoot: string, repoA: string, repoB: string, worktree: string;
 let alexToken: string, robinToken: string;
-const url = (path: string) => `${base}${path}`;
 
 async function login(name: string, token: string): Promise<string> {
   const response = await fetch(url("/login"), { method: "POST", body: new URLSearchParams({ name, token }), redirect: "manual" });
@@ -50,12 +50,11 @@ const ask = (run: number, key: string, question: string) =>
   ingestStatus(store, run, attemptKeyOf(store, run)!, { lines: [{ status: "needs-decision", key, question }], nextOffset: offset += 100 }, new Date());
 
 beforeEach(async () => {
-  store = openStore(":memory:");
+  ({ store, evidenceRoot } = w);
   for (const phase of ["plan", "build", "review"]) store.setPhaseConfig("installation", phase, "claude", "sonnet", "test", T0);
-  evidenceRoot = mkdtempSync(join(tmpdir(), "so-agents-ev-"));
-  worktree = mkdtempSync(join(tmpdir(), "so-agents-wt-"));
-  repoA = realpathSync(mkdtempSync(join(tmpdir(), "so-agents-a-")));
-  repoB = realpathSync(mkdtempSync(join(tmpdir(), "so-agents-b-")));
+  worktree = w.dir("so-agents-wt-");
+  repoA = w.dir("so-agents-a-", true);
+  repoB = w.dir("so-agents-b-", true);
   const alex = addApprover(store, "alex", T0);
   if (!alex.ok) throw new Error("bootstrap failed");
   alexToken = alex.token;
@@ -65,15 +64,8 @@ beforeEach(async () => {
   expect(store.setAccountProjects("robin", [repoB], "alex", T0)).toEqual({ ok: true });
   register(store, { name: "builder-1", host: "here", capacity: 4, repos: [repoA, repoB], now: new Date(), newToken: () => "tok-builder-1" });
   advancedOnForEveryone(store, T0);
-  server = createDecisionServer({ store, evidenceRoot, repos: [repoA, repoB], clock: () => new Date() });
-  base = await listenLocal(server);
-});
-
-afterEach(async () => {
-  server.closeAllConnections?.();
-  await new Promise<void>(resolve => server.close(() => resolve()));
-  store.close();
-  for (const dir of [evidenceRoot, worktree, repoA, repoB]) rmSync(dir, { recursive: true, force: true });
+  await w.boot({ repos: [repoA, repoB], clock: () => new Date() });
+  base = w.base;
 });
 
 describe("the Agents board", () => {
