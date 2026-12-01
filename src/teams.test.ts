@@ -126,7 +126,7 @@ describe("Teams shared chat", () => {
     const id = store.draftLeadProposal({ thread: resolved.thread.id, turn: opened.id, kind: "action", payload, ceilingDigest: resolved.who.ceilingDigest }, now);
     store.finalizeLeadTurn(opened.id, started.generation, { state: "answered", settledMicrousd: 0, tokensIn: 1, tokensOut: 1 }, now);
     const event = chatHash(`card${++ids}`);
-    state.enqueue({ id: event, installation: credentials.installation, binding: binding.id, kind: "message", channel: DM_ALEX, member: ALEX, ts: "x", thread: "x", payload: "{}", created: now.toISOString() });
+    state.enqueue({ id: event, installation: credentials.installation, binding: binding.id, kind: "message", channel: DM_ALEX, member: ALEX, ts: "x", thread: "x", payload: {}, created: now.toISOString() });
     state.plan(event, [{ text: "", proposal: id }], now);
     return id;
   }
@@ -420,7 +420,7 @@ describe("Teams shared chat", () => {
     expect(pairAs("alex", ALEX, DM_ALEX)).not.toBeNull();
     const binding = state.bindingFor(credentials.installation, ALEX)!;
     const event = chatHash(`long${++ids}`);
-    state.enqueue({ id: event, installation: credentials.installation, binding: binding.id, kind: "notice", channel: DM_ALEX, member: ALEX, ts: "x", thread: "x", payload: "{}", created: now.toISOString() });
+    state.enqueue({ id: event, installation: credentials.installation, binding: binding.id, kind: "notice", channel: DM_ALEX, member: ALEX, ts: "x", thread: "x", payload: {}, created: now.toISOString() });
     const text = Array.from({ length: 160 }, (_, i) => `Line ${i}: the refund for order ${i} matches its receipt.`).join("\n");
     expect(text.length).toBeGreaterThan(PLATFORM_LIMITS.teams);
     state.plan(event, [{ text, link: { label: "Open", path: "/flows/1?card=2" } }], now);
