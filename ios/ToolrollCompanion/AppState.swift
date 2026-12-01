@@ -146,6 +146,10 @@ final class CompanionAppState {
             if !unlockOnOpen, lockState != .open { lockState = .open }
         }
     }
+    /// Needs you: Newest first or Oldest first, kept on this device.
+    var needsOrder: NeedsOrder {
+        didSet { UserDefaults.standard.set(needsOrder.rawValue, forKey: Self.needsOrderKey) }
+    }
     /// "Unlock lasts": minutes asked of the Mac (it clamps); nil = the Mac's window.
     var unlockMinutes: Int? {
         didSet { UserDefaults.standard.set(unlockMinutes ?? 0, forKey: Self.unlockMinutesKey) }
@@ -245,6 +249,7 @@ final class CompanionAppState {
     private static let alwaysAskKey = "approvals.alwaysAsk.v1"
     private static let unlockOnOpenKey = "approvals.unlockOnOpen.v1"
     private static let unlockMinutesKey = "approvals.unlockMinutes.v1"
+    private static let needsOrderKey = "work.needsOrder.v1"
 
     init() {
         let flag = localNetwork
@@ -261,6 +266,7 @@ final class CompanionAppState {
         unlockOnOpen = UserDefaults.standard.object(forKey: Self.unlockOnOpenKey) as? Bool ?? true
         let minutes = UserDefaults.standard.integer(forKey: Self.unlockMinutesKey)
         unlockMinutes = minutes > 0 ? minutes : nil
+        needsOrder = UserDefaults.standard.string(forKey: Self.needsOrderKey).flatMap(NeedsOrder.init(rawValue:)) ?? .newest
         let args = ProcessInfo.processInfo.arguments
         #if DEBUG
         if let i = args.firstIndex(of: "--screen"), i + 1 < args.count {

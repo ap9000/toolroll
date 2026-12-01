@@ -487,8 +487,18 @@ private struct IPadSidebar: View {
                 if appState.isOffline, let saved = appState.lastUpdated {
                     SectionLabel("Saved · \(saved.formatted(date: .omitted, time: .shortened))").padding(.horizontal, 4).padding(.top, 4)
                 }
-                ForEach(shown) { row in taskRow(row, diff: appState.diff(row.id).value) }
-                ForEach(value.otherNeeds) { need in NeedOnlyRow(need: need) }
+                if filter == .needsYou {
+                    if shown.count + value.otherNeeds.count > 1 { NeedsOrderMenu(order: Binding(get: { appState.needsOrder }, set: { appState.needsOrder = $0 })).padding(.horizontal, 4) }
+                    ForEach(NeedsEntry.sorted(tasks: shown, asks: value.otherNeeds, order: appState.needsOrder)) { entry in
+                        switch entry {
+                        case .task(let row): taskRow(row, diff: appState.diff(row.id).value)
+                        case .ask(let need): NeedOnlyRow(need: need)
+                        }
+                    }
+                } else {
+                    ForEach(shown) { row in taskRow(row, diff: appState.diff(row.id).value) }
+                    ForEach(value.otherNeeds) { need in NeedOnlyRow(need: need) }
+                }
                 if !running.isEmpty {
                     SectionLabel("Running").padding(.horizontal, 4).padding(.top, 10)
                     ForEach(running) { row in taskRow(row, diff: nil) }
