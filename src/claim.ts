@@ -35,7 +35,6 @@ import { RUN_REASON_WORDS } from "./needs-you.js";
 import { authenticate, drainOf } from "./runner.js";
 import { pauseForAuth } from "./provider-auth.js";
 import {
-  DEFAULT_MAX_OPEN_DECISIONS,
   missingCapability,
   scopeApprovedForDispatch,
   taskReadinessBlocker,
@@ -380,13 +379,13 @@ function latest(db: Store["handle"], taskRef: number): Record<string, unknown> |
  */
 export type NotReady = {
   ok: false;
-  reason: "not-ready" | "capability" | "attention-budget" | "capacity" | "quota" | "provider-unavailable" | "release-check";
+  reason: "not-ready" | "capability" | "capacity" | "quota" | "provider-unavailable" | "release-check";
   message: string;
 };
 
 /** DESIGN §8 gate 6: above this many open decisions, stop dispatching the parkers.
  * `missingCapability` remains re-exported for callers of the old claim seam. */
-export { DEFAULT_MAX_OPEN_DECISIONS, missingCapability } from "./dispatch.js";
+export { missingCapability } from "./dispatch.js";
 
 /**
  * Take the task, if it is free *and still worth taking*.
@@ -422,7 +421,6 @@ export function acquireIfReady(
   runner: string,
   options: AcquireOptions & {
     repo?: string;
-    maxOpenDecisions?: number;
     /** The provider this dispatch resolved to — the quota key. */
     provider?: string;
     /** The model this dispatch would run — the quota scope. */
@@ -524,31 +522,6 @@ export function acquireIfReady(
         reason: "provider-unavailable" as const,
         message: `${readiness.provider} is reported unavailable on ${runner} (${readiness.reason}; observed ${readiness.observedAt}) — nothing substitutes for a routed provider`,
       };
-    }
-    // The attention budget (§8, gate 6), proved where every other readiness
-    // fact is proved. A phone with thirty open questions answers none of
-    // them; above the budget, tasks with a *measured* habit of parking step
-    // aside so the night keeps building what builds. First-time parkers pass
-    // — a rate nobody measured is not a rate.
-    const budget = options.maxOpenDecisions ?? DEFAULT_MAX_OPEN_DECISIONS;
-    if (store.countUnanswered() >= budget) {
-      // A planner exists to generate questions; above the budget it is
-      // refused outright — no zero-rate first-timer pass (finding 2).
-      if (role === "planner") {
-        return {
-          ok: false as const,
-          reason: "attention-budget" as const,
-          message: `${store.countUnanswered()} decisions already wait — a planner would only add more; answer some first`,
-        };
-      }
-      const rate = store.refForId(taskRef)?.parkRate ?? 0;
-      if (rate > 0) {
-        return {
-          ok: false as const,
-          reason: "attention-budget" as const,
-          message: `${store.countUnanswered()} decisions already wait and this task parks ${Math.round(rate * 100)}% of its attempts — answer some before it may add more`,
-        };
-      }
     }
     // PLANE-ENFORCED QUIET (release-quiet.ts), in the same write transaction as the take: while a release check runs on
     // this plane, no new build or research claim starts beside it; the check's own task is never held.

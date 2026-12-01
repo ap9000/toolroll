@@ -16,9 +16,12 @@ Columns: file:line — what it decides — class — kept / removed.
   - After: the page shows the same per-band counts ("Right when 80–90% sure: 9 of 12") without the canned line.
   - Where the intent went: the lead's `get_flow_insights` result rule (`src/lead-tools.ts`). It tells the lead to read the bands and suggest a higher or lower sureAt, to say how many cards back the call, and not to suggest one from a handful. The lead already receives `sureAt` and every band's `right`/`of`.
 
+- `src/claim.ts:533` (was), `src/dispatch.ts:518` (was) — the attention budget: with 5 or more open decisions (`DEFAULT_MAX_OPEN_DECISIONS`, or `--max-open-decisions`), planners, and tasks that had parked before, couldn't claim — CANDIDATE — **removed by Alex's ruling against the reference harness** (Infinitary has no cap on cards; "we can have as many decisions as we need to push the work forward").
+  - Before: the claim was refused with `attention-budget`, and the task page said "Decision queue is full".
+  - After: open decisions and park rate never block a claim. Decisions themselves are unchanged. The flag is still accepted, so installed services keep parsing, but it does nothing and daemon install no longer forwards it.
+
 ## Kept — CANDIDATE, but not confident enough to remove
 
-- `src/claim.ts:533` — attention budget: above 5 open decisions (`DEFAULT_MAX_OPEN_DECISIONS`, dispatch.ts:30), planners and tasks that have parked before may not claim — CANDIDATE — kept. Claiming is host-side with no agent in the loop to ask; it protects a person's attention; it is configurable (`maxOpenDecisions`); dispatch.ts mirrors it in its diagnosis.
 - `src/planner-source.ts:61` — more than 5 earlier answers refuses planning ("file a follow-up with consolidated decisions") — CANDIDATE — kept. The planner could consolidate them itself, but the bound is part of the sealed planner-source format (`decodePlannerSource` checks it), so loosening it is a format change.
 - `src/builder.ts:425` — `DEFAULT_MAX_TURNS = 40` on profile-less builds (a sealed profile's own bound wins) — CANDIDATE — kept. It is a spend rail on a road a person drives by hand, not a call an agent can make about itself.
 - `src/builder.ts:4325` — the commit subject is the goal's first sentence, cut at 68 characters on a word boundary — CANDIDATE — kept. The machine commits, never the agent; the 68-character subject is a git convention.

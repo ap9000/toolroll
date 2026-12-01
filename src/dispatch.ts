@@ -27,8 +27,6 @@ import { BUILT_IN, PLANNER_INCIDENT_KINDS, refArchived, parseCapabilityKey, type
 import { shortWhen, viewerZone } from "./when.js";
 import { quietHolds, RELEASE_CHECK_WAIT_DETAIL, runningReleaseCheck } from "./release-quiet.js";
 
-export const DEFAULT_MAX_OPEN_DECISIONS = 5;
-
 export type TaskReadinessBlocker =
   | { code: "unknown-task"; message: string }
   | { code: "state"; state: TaskState; message: string }
@@ -514,10 +512,6 @@ export function diagnoseTaskDispatch(store: Store, taskId: string, now: Date, re
   const agentless = agentlessFirstRun(store, ref, role === "planner", alive.map(one => one.name));
   if (agentless !== null) return answer("signed-out", "waiting", NO_AGENT_TITLE, agentless.words, { role });
 
-  const openDecisions = store.countUnanswered();
-  if (openDecisions >= DEFAULT_MAX_OPEN_DECISIONS && (role === "planner" || ref.parkRate > 0)) {
-    return answer("waiting-decision", "waiting", "Decision queue is full", `${openDecisions} decisions already wait; answer some before this task may add another.`, { action: "answer-decision", role });
-  }
   if (role === "planner") {
     // The filed request's own gate (contract handoff, task 1): a request
     // the planner could not be given whole is refused before spend, and
