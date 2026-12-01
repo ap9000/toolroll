@@ -5,9 +5,13 @@
  * the --so-* tokens they named. Tokens only; phones are 760px and narrower. */
 .mono { font-family: var(--font-mono); font-size: .8125rem; font-variant-numeric: tabular-nums; letter-spacing: -.01em; }
 .badge { display: inline-flex; align-items: center; justify-content: center; border: 1px solid var(--so-line); border-radius: .375rem; padding: .0625rem .4rem; font-size: 0.6875rem; font-weight: 500; line-height: 1.45; background: color-mix(in srgb, var(--so-paper) 58%, transparent); color: var(--so-muted); vertical-align: middle; font-family: var(--font-sans); font-variant-numeric: tabular-nums; white-space: nowrap; }
-.badge-done, .badge-built { background: color-mix(in srgb, var(--so-raised) 58%, var(--so-paper)); color: var(--so-ink); border-color: var(--so-line); }
+.badge-done, .badge-answered, .badge-verified, .badge-built { background: color-mix(in srgb, var(--so-raised) 58%, var(--so-paper)); color: var(--so-ink); border-color: var(--so-line); }
 .badge-failed { background: color-mix(in srgb, var(--so-raised) 58%, var(--so-paper)); color: color-mix(in srgb, var(--so-danger) 68%, var(--so-ink)); border-color: var(--so-line); }
+.badge-overdue { background: color-mix(in srgb, var(--so-raised) 58%, var(--so-paper)); color: var(--so-ink); border-color: var(--so-line); }
+.badge-open, .badge-parked { color: var(--so-ink); }
 .count { min-width: 1.25rem; padding-inline: .35rem; border-radius: var(--so-radius-full); }
+.count.badge-open { background: var(--so-attention-soft); color: var(--so-attention); border-color: color-mix(in srgb, var(--so-attention) 24%, var(--so-line)); }
+.badge-cut { background: var(--so-raised); }
 .approve-form button[type=submit], .approve-form .sticky-actions button[type=submit] { background: var(--so-attention); color: var(--so-on-attention); border-color: var(--so-attention); font-weight: 600; }
 @media (hover: hover) and (pointer: fine) {
   .approve-form button[type=submit]:hover, .approve-form .sticky-actions button[type=submit]:hover { background: color-mix(in srgb, var(--so-attention) 85%, var(--so-ink)); border-color: color-mix(in srgb, var(--so-attention) 85%, var(--so-ink)); }
@@ -29,6 +33,10 @@
 .demo-steps li.done::before { background: var(--so-success); border-color: var(--so-success); }
 .demo-chat .badge.demo-ready { background: var(--so-info-soft); color: var(--so-info); }
 .demo-chat .badge.demo-complete { background: var(--so-success-soft); color: var(--so-success); }
+.demo-diff-add { background: var(--so-success-soft); color: var(--so-success); }
+.demo-diff-del { background: var(--so-danger-soft); color: var(--so-danger); }
+.demo-diff-hunk, .demo-diff-meta { color: var(--so-muted); }
+.demo-diff-file { font-weight: 600; }
 .task-control[data-task-control="paused"] .eyebrow { color: var(--so-danger); }
 .approve-form { margin: .75rem 0; }
 .approve-form .recap { margin: .125rem 0 .5rem; }
@@ -55,6 +63,11 @@
 .proposal-head strong, .proposal-head small { display: block; }
 .proposal-head strong { font-size: .75rem; }
 .proposal-head small { margin-top: .05rem; color: var(--so-muted); font-size: .625rem; }
+.proposal-icon { display: grid; place-items: center; width: 2rem; height: 2rem; border-radius: .6rem; color: var(--so-info); background: var(--so-info-soft); }
+.proposal-icon svg { width: 1rem; height: 1rem; }
+.proposal-cancel .proposal-icon { color: var(--so-danger); background: var(--so-danger-soft); }
+.proposal-answer .proposal-icon { color: var(--so-neutral-ink); background: var(--so-neutral-soft); }
+.proposal-repair .proposal-icon { color: var(--so-neutral-ink); background: var(--so-neutral-soft); }
 .proposal-body { padding: .85rem; }
 .proposal-body h3 { margin: 0; color: var(--so-ink); font-size: .9rem; letter-spacing: -.015em; }
 .proposal-actions { padding: 0 .85rem .85rem; }
@@ -70,6 +83,7 @@
 .proposal.refused { border-color: color-mix(in srgb, var(--so-danger) 45%, var(--so-line)); }
 .proposal .done { color: var(--so-success); }
 .proposal .refused { color: var(--so-danger); }
+.proposal-filed { display: flex; align-items: center; flex-wrap: wrap; gap: .6rem; margin: .5rem 0 0; }
 @media (max-width: 760px) {
   .result-request .diff-comment-form button, .result-request .revision-from-comments button { width: 100%; }
   .result-request .revision-from-comments { display: grid; }
@@ -95,7 +109,16 @@ button.quiet { background: transparent; color: var(--so-muted); border-color: va
 }
 }
 .put-away-group legend .count { font-family: var(--so-mono, ui-monospace, monospace); font-size: 11px; font-weight: 500; color: var(--so-muted); }
+.tc-c0 { color: var(--so-ink); stroke: var(--so-ink); }
+.tc-c1 { color: var(--so-info); stroke: var(--so-info); }
+.tc-c2 { color: var(--so-success); stroke: var(--so-success); }
+.tc-c3 { color: var(--so-muted); stroke: var(--so-muted); }
+.tc-c4 { color: var(--so-danger); stroke: var(--so-danger); }
+.tc-c5 { color: var(--so-input-line); stroke: var(--so-input-line); }
 .result-panel .result-feedback-actions > .quiet { background: transparent; border-color: transparent; box-shadow: none; }
 .result-panel .revision-from-comments { border: 0; background: transparent; box-shadow: none; padding: .5rem 0; }
 .proposal-actions .button-link, .proposal-actions button { min-height: 44px; white-space: nowrap; }
-.resume-target, .chat-stop-confirm { overflow-wrap: anywhere; }
+.resume-target, .proposal-task_action, .chat-stop-confirm { overflow-wrap: anywhere; }
+.lead-brief-state--needs-decision, .lead-brief-state--ready-to-check { background: var(--so-attention-soft); color: var(--so-attention); }
+.lead-brief-state--working, .lead-brief-state--checking { background: var(--so-info-soft); color: var(--so-info); }
+.lead-brief-state--complete { background: var(--so-success-soft); color: var(--so-success); }
