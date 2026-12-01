@@ -260,7 +260,10 @@ fn focus_task(app: &mut App, task_id: &str) -> Vec<Effect> {
         app.narrow_list = false;
         app.chat_open = false;
     } else if !task_id.is_empty() {
-        app.say(Tone::Said, format!("Task {task_id} isn't listed right now."));
+        app.say(
+            Tone::Said,
+            format!("Task {task_id} isn't listed right now."),
+        );
     }
     fx
 }
@@ -318,7 +321,7 @@ fn state_mark(state: &str) -> (&'static str, Style) {
 
 /// Render the Live Fleet Overview modal lines (`Role`, `Project`, `Task`, `Now`, `Helpers`, `Files`, `Elapsed`).
 pub fn lines(app: &App, area: Rect) -> Vec<Line<'static>> {
-    let w = (area.width as usize).saturating_sub(8).min(120).max(24);
+    let w = (area.width as usize).saturating_sub(8).clamp(24, 120);
     let max_rows = (area.height as usize).saturating_sub(9).clamp(3, 16);
     let mut out = vec![];
 
@@ -364,15 +367,11 @@ pub fn lines(app: &App, area: Rect) -> Vec<Line<'static>> {
         out.push(Line::raw(""));
         out.push(Line::from(Span::styled(msg, dim())));
     } else {
-        let top = app.fleet.selected.saturating_sub(max_rows.saturating_sub(1));
-        for (i, tile) in app
+        let top = app
             .fleet
-            .tiles
-            .iter()
-            .enumerate()
-            .skip(top)
-            .take(max_rows)
-        {
+            .selected
+            .saturating_sub(max_rows.saturating_sub(1));
+        for (i, tile) in app.fleet.tiles.iter().enumerate().skip(top).take(max_rows) {
             let here = i == app.fleet.selected;
             let (mark, mark_style) = state_mark(&tile.state);
             let role = pad_cell(&format_role(&tile.role), role_w);
@@ -400,9 +399,8 @@ pub fn lines(app: &App, area: Rect) -> Vec<Line<'static>> {
 
             if here {
                 let row_style = selected();
-                let line_str = format!(
-                    "{mark} {role} {proj} {task} {now_col} {helpers} {files} {elapsed}"
-                );
+                let line_str =
+                    format!("{mark} {role} {proj} {task} {now_col} {helpers} {files} {elapsed}");
                 let pad = w.saturating_sub(width(&line_str));
                 out.push(Line::from(Span::styled(
                     format!("{line_str}{}", " ".repeat(pad)),
