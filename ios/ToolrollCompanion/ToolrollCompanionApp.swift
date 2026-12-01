@@ -3,6 +3,7 @@ import ToolrollCompanionCore
 
 @main
 struct ToolrollCompanionApp: App {
+    @UIApplicationDelegateAdaptor(ToolrollAppDelegate.self) private var appDelegate
     @Environment(\.scenePhase) private var scenePhase
     @State private var appState = CompanionAppState()
     @State private var appearance = ToolrollAppearance.shared

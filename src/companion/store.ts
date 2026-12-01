@@ -213,8 +213,11 @@ export function activatePendingDevice(store: StoreView & { transact<T>(work: () 
 export function revokePairedDeviceRecord(db: CompanionDb, deviceId: string, now: Date, reason: RetiredReason = "removed"): boolean {
   const res = db.prepare("UPDATE companion_paired_device SET revoked_at = ?, revoked_reason = ? WHERE device_id = ? AND revoked_at IS NULL")
     .run(now.toISOString(), reason, deviceId);
-  // A retired phone can't send again: its receipts (the lasting ones included) go with its pairing.
-  if (Number(res.changes) > 0) db.prepare("DELETE FROM device_idempotency WHERE device_id = ?").run(deviceId);
+  // A retired phone can't send again: its receipts (the lasting ones included) and push tokens go with its pairing.
+  if (Number(res.changes) > 0) {
+    db.prepare("DELETE FROM device_idempotency WHERE device_id = ?").run(deviceId);
+    db.prepare("DELETE FROM companion_push_token WHERE device_id = ?").run(deviceId);
+  }
   return Number(res.changes) > 0;
 }
 
@@ -230,8 +233,9 @@ export function sweepCompanionRecords(db: CompanionDb, now: Date): { tombstones:
   const pending = db.prepare("SELECT device_id FROM companion_paired_device WHERE activated_at IS NULL AND revoked_at IS NULL AND created_at <= ?")
     .all(pendingCutoff).map(row => String(row["device_id"]));
   for (const deviceId of pending) deletePendingDevice(db, deviceId);
-  // Receipts of phones that no longer stand (retired by any road, or whose row is gone) go too.
+  // Receipts and push tokens of phones that no longer stand (retired by any road, or whose row is gone) go too.
   db.prepare("DELETE FROM device_idempotency WHERE device_id NOT IN (SELECT device_id FROM companion_paired_device WHERE revoked_at IS NULL)").run();
+  db.prepare("DELETE FROM companion_push_token WHERE device_id NOT IN (SELECT device_id FROM companion_paired_device WHERE revoked_at IS NULL)").run();
   return { tombstones, pending };
 }
 
@@ -308,6 +312,8 @@ const COMPANION_RESTORE_TABLES = [
   "companion_chat_origin",
   // ADR 0006, Slice 2: unfinished iPhone uploads (restore-retirement.ts retires their unsent attachments first).
   "companion_upload",
+  // v194: APNs alert and Live Activity push tokens (wiped on restore with paired devices).
+  "companion_push_token",
 ] as const;
 
 export function retireCompanionOnRestore(db: CompanionDb): number {

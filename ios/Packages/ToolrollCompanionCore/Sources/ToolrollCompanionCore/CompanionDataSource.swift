@@ -78,6 +78,9 @@ public protocol CompanionDataSource: Sendable {
     /// `task.ship` (merge the result's pull request) for the run the challenge bound.
     func shipTask(runId: Int, anyway: Bool, challenge: String, idempotencyKey: String, assertion: WebAuthnAssertion) async throws -> TaskShipResponse
 
+    // MARK: APNs alert & Live Activity push registration (`push.register.v1`)
+    func registerPushToken(_ request: PushRegisterRequest) async throws -> PushRegisterResponse
+
     // MARK: Start work and send back (work.v1, CompanionWork.swift)
     /// `task.projects`: where this account may file.
     func workProjects() async throws -> WorkProjects
@@ -220,6 +223,10 @@ public extension CompanionDataSource {
 
     func shipTask(runId: Int, anyway: Bool, challenge: String, idempotencyKey: String, assertion: WebAuthnAssertion) async throws -> TaskShipResponse {
         throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Merge this on your Mac.")
+    }
+
+    func registerPushToken(_ request: PushRegisterRequest) async throws -> PushRegisterResponse {
+        throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Push notifications need a newer Toolroll on your Mac.")
     }
 }
 
@@ -623,6 +630,10 @@ public struct LiveCompanionSource: CompanionDataSource {
 
     public func approvalsUnlock(minutes: Int, challenge: String, assertion: WebAuthnAssertion) async throws -> ApprovalsUnlockResponse {
         try await client.call(Self.unlockMethod, params: Self.unlockParams(minutes: minutes, challenge: challenge, assertion: assertion))
+    }
+
+    public func registerPushToken(_ request: PushRegisterRequest) async throws -> PushRegisterResponse {
+        try await client.call(PushFeature.registerFlag, params: request)
     }
 
     private struct ChatThreadParams: Encodable, Sendable {

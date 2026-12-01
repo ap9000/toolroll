@@ -2,15 +2,15 @@ import { createHash } from "node:crypto";
 import type { Database } from "./store.js";
 
 /**
- * Schema v193: the baseline database shape for a new installation — every live
- * table, index, and trigger (371 user tables) plus deterministic singleton seed
- * rows. Databases at v190..v193 upgrade in place; older databases (< v190) are
+ * Schema v194: the baseline database shape for a new installation — every live
+ * table, index, and trigger (372 user tables) plus deterministic singleton seed
+ * rows. Databases at v190..v194 upgrade in place; older databases (< v190) are
  * refused before any DDL (update through v0.9.133 first).
  */
-export const BASELINE_SCHEMA_VERSION = 193;
+export const BASELINE_SCHEMA_VERSION = 194;
 
 /** The sha256 of `schemaShape` over a database BASELINE_SCHEMA creates. */
-export const BASELINE_SHAPE_SHA256 = "5d717c234e19a05a228781304906de595dea45039856c1b09c4aefcd5ad861e2";
+export const BASELINE_SHAPE_SHA256 = "cab72771ae29e3e81f3ed95cbabba6aa9e179537e0b47e6afa832f0804000665";
 
 /** Every schema object, as SQLite keeps it (type, name, table and text), in one deterministic order, hashed. */
 export function schemaShape(db: Database): string {
@@ -4954,6 +4954,16 @@ CREATE TABLE phone_approval_policy (
   updated_by TEXT NOT NULL,
   updated_via TEXT NOT NULL CHECK (updated_via IN ('pairing', 'phone', 'mac'))
 );
+CREATE TABLE companion_push_token (
+  device_id TEXT NOT NULL,
+  token_hex TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('alert', 'liveactivity')),
+  activity_id TEXT NOT NULL DEFAULT '',
+  sandbox INTEGER NOT NULL DEFAULT 0 CHECK (sandbox IN (0, 1)),
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (device_id, kind, activity_id)
+);
+CREATE INDEX idx_companion_push_token_hex ON companion_push_token (token_hex);
 INSERT INTO queue_state (id, revision) VALUES (1, 0);
 INSERT INTO permission_default (id, mode, updated_at, updated_by) VALUES (1, 'auto', NULL, NULL);
 INSERT INTO quality_default (id, mode, updated_at, updated_by) VALUES (1, 'default', NULL, NULL);

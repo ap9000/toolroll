@@ -18,7 +18,8 @@ import { readStamps, stampDigest, stampRefusal, type CheckStamp, type StampReadi
 import { LEAD_FAILURE_DETAILS, LEAD_ROUTES, type LeadFailureDetail, type LeadRoute } from "./lead-latency-schema.js";
 import { V190_DROPPED_INDEXES, V190_INDEXES, V190_STEPS } from "./query-index-schema.js";
 import { V177_SCHEMA, V177_OBJECTS, WORKSPACE_ID_PATTERN, RECOVERY_GENERATION_PATTERN, type WorkspaceIdentity } from "./workspace-identity-schema.js";
-import { adoptChatAttachments, adoptPhoneVia, chatAttachmentShapeProblem, companionChatShapeProblem, companionPasskeyShapeProblem, companionShapeProblem, phoneViaShapeProblem, V191_STEPS, V192_STEPS } from "./companion/schema.js";
+import { adoptChatAttachments, adoptCompanionPushTokens, adoptPhoneVia, chatAttachmentShapeProblem, companionChatShapeProblem, companionPasskeyShapeProblem, companionPushTokensShapeProblem, companionShapeProblem, phoneViaShapeProblem, V191_STEPS, V192_STEPS, V194_STEPS } from "./companion/schema.js";
+import { triggerApnsWithdrawalsForStore } from "./companion/push.js";
 import { adoptPhoneApprovals, phoneApprovalsShapeProblem, V193_STEPS } from "./phone-approvals-schema.js";
 import { endThreadAuthorityFor } from "./agent-thread/custody.js";
 import { relayCancel } from "./agent-thread/guards.js";
@@ -277,11 +278,11 @@ export type CheckProgress = CheckProgressSnapshot & { run: number; updatedAt: st
 const REGISTERED_AT_FILING = "again, as it was filed";
 /** A ledger entry with its seal (v103); null until the next pass seals it. */
 export type SealedLedgerEntry = LedgerEntry & { seal: { prev: string; hash: string } | null };
-export const SCHEMA_VERSION = 193;
+export const SCHEMA_VERSION = 194;
 export const MIN_COMPAT_SCHEMA_VERSION = 190;
-export const UPDATE_SAFE_MIGRATIONS: readonly number[] = Object.freeze([191, 192, 193]);
-export { V190_STEPS, V191_STEPS, V192_STEPS, V193_STEPS };
-export type MigrationStep = "epoch" | (typeof V191_STEPS)[number] | (typeof V192_STEPS)[number] | (typeof V193_STEPS)[number];
+export const UPDATE_SAFE_MIGRATIONS: readonly number[] = Object.freeze([191, 192, 193, 194]);
+export { V190_STEPS, V191_STEPS, V192_STEPS, V193_STEPS, V194_STEPS };
+export type MigrationStep = "epoch" | (typeof V191_STEPS)[number] | (typeof V192_STEPS)[number] | (typeof V193_STEPS)[number] | (typeof V194_STEPS)[number];
 
 /** The tables learning-loops architecture pins (test/attacks/learning-loops-architecture.test.ts) and project delete clears. */
 export const V149_TABLES = Object.freeze(["check_result", "check_fact", "local_observation", "ci_flaky_observation", "ci_pairing_rejected", "learning_watch",
@@ -1586,12 +1587,12 @@ function initializeStore(db: Database, file: string, options: OpenOptions = {}):
   const proposalDdl = dbOne(db, "SELECT sql FROM sqlite_master WHERE type='table' AND name='lead_proposal'")?.["sql"];
   if (typeof proposalDdl !== "string" || canonicalDdl(proposalDdl) !== canonicalDdl(LEAD_PROPOSAL_DDL("lead_proposal"))) throw new Error(`${file}: shared action history has an unknown shape; refusing to recreate it`);
   if (read === SCHEMA_VERSION) {
-    const missing = companionShapeProblem(db) ?? companionPasskeyShapeProblem(db) ?? companionChatShapeProblem(db) ?? queryIndexShapeProblem(db) ?? chatAttachmentShapeProblem(db) ?? phoneViaShapeProblem(db) ?? phoneApprovalsShapeProblem(db);
+    const missing = companionShapeProblem(db) ?? companionPasskeyShapeProblem(db) ?? companionChatShapeProblem(db) ?? queryIndexShapeProblem(db) ?? chatAttachmentShapeProblem(db) ?? phoneViaShapeProblem(db) ?? phoneApprovalsShapeProblem(db) ?? companionPushTokensShapeProblem(db);
     if (missing !== null) throw new Error(`${file}: refusing to open — ${missing}, though the schema says v${SCHEMA_VERSION}`);
     db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
     return new Store(db);
   }
-  // Existing v190..v192 (or interrupted -190..-192): verify v187..v190 shapes, then stamp -preflight and run v191..v193.
+  // Existing v190..v193 (or interrupted -190..-193): verify v187..v190 shapes, then stamp -preflight and run v191..v194.
   const preProblem = companionShapeProblem(db) ?? companionPasskeyShapeProblem(db) ?? companionChatShapeProblem(db) ?? queryIndexShapeProblem(db);
   if (preProblem !== null) throw new Error(`${file}: refusing to open — ${preProblem}, though the schema says v${read}`);
   if (read > 0) {
@@ -1621,6 +1622,7 @@ function initializeStore(db: Database, file: string, options: OpenOptions = {}):
   runStep("chat-attachments", adoptChatAttachments, chatAttachmentShapeProblem);
   runStep("phone-via", adoptPhoneVia, phoneViaShapeProblem, true);
   runStep("phone-approvals", adoptPhoneApprovals, phoneApprovalsShapeProblem);
+  runStep("companion-push-tokens", adoptCompanionPushTokens, companionPushTokensShapeProblem);
   reclaimDatabase(db, "migration");
   const expectedMarker = read < 0 ? read : -read;
   if (Number(dbRun(db, "UPDATE schema_version SET version = ? WHERE version = ?", SCHEMA_VERSION, expectedMarker).changes) !== 1) {
@@ -8160,7 +8162,9 @@ export class Store {
   /** Close every open episode under a prefix — the fault is provably gone. */
   resolveEpisodes(prefix: string, now: Date): number {
     const head = `${prefix}:`;
+    const ids = this.mapAll(`SELECT id FROM notification WHERE resolved_at IS NULL AND substr(dedupe_key, 1, ?) = ?`, row => Number(row["id"]), head.length, head);
     const { changes } = this.runSql(`UPDATE notification SET resolved_at = ? WHERE resolved_at IS NULL AND substr(dedupe_key, 1, ?) = ?`, now.toISOString(), head.length, head);
+    if (ids.length > 0) triggerApnsWithdrawalsForStore(this, ids, now);
     return Number(changes);
   }
 
@@ -8201,7 +8205,11 @@ export class Store {
    * decision or incident never recurs under the same key, so the row stays,
    * receipts and all.
    */
-  resolveEpisode(dedupeKey: string, now: Date): void { this.runSql("UPDATE notification SET resolved_at = ? WHERE dedupe_key = ? AND resolved_at IS NULL", now.toISOString(), dedupeKey); }
+  resolveEpisode(dedupeKey: string, now: Date): void {
+    const ids = this.mapAll("SELECT id FROM notification WHERE dedupe_key = ? AND resolved_at IS NULL", row => Number(row["id"]), dedupeKey);
+    this.runSql("UPDATE notification SET resolved_at = ? WHERE dedupe_key = ? AND resolved_at IS NULL", now.toISOString(), dedupeKey);
+    if (ids.length > 0) triggerApnsWithdrawalsForStore(this, ids, now);
+  }
 
   // ---- runs ---------------------------------------------------------------
 

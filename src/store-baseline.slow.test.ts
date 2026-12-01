@@ -98,12 +98,12 @@ function snapshot(file: string) {
   }
 }
 
-describe("schema v193 baseline & v190..v193 live compatibility", () => {
-  test("BASELINE_SCHEMA executes cleanly to v193 digest without unused eval tables", () => {
-    expect(BASELINE_SCHEMA_VERSION).toBe(193);
-    expect(SCHEMA_VERSION).toBe(193);
+describe("schema v194 baseline & v190..v194 live compatibility", () => {
+  test("BASELINE_SCHEMA executes cleanly to v194 digest without unused eval tables", () => {
+    expect(BASELINE_SCHEMA_VERSION).toBe(194);
+    expect(SCHEMA_VERSION).toBe(194);
     expect(MIN_COMPAT_SCHEMA_VERSION).toBe(190);
-    expect([...UPDATE_SAFE_MIGRATIONS]).toEqual([191, 192, 193]);
+    expect([...UPDATE_SAFE_MIGRATIONS]).toEqual([191, 192, 193, 194]);
 
     const db = new DatabaseSync(":memory:");
     try {
@@ -116,20 +116,20 @@ describe("schema v193 baseline & v190..v193 live compatibility", () => {
       );
       expect(tables).not.toContain("eval_baseline_pin");
       expect(tables).not.toContain("eval_debt");
-      expect(tables.filter(name => !name.startsWith("memory_search_"))).toHaveLength(371);
+      expect(tables.filter(name => !name.startsWith("memory_search_"))).toHaveLength(372);
     } finally {
       db.close();
     }
   });
 
-  test("fresh open initializes at v193 directly with zero migrations and idempotent reopen", () => {
+  test("fresh open initializes at v194 directly with zero migrations and idempotent reopen", () => {
     const dir = scratch();
     const file = join(dir, "fresh.db");
     const steps: string[] = [];
     const s = openStore(file, { migrationStep: step => steps.push(step) });
     try {
       expect(steps).toEqual([]);
-      expect(readSchemaVersion(s.handle)).toEqual({ ok: true, version: 193 });
+      expect(readSchemaVersion(s.handle)).toEqual({ ok: true, version: 194 });
       expect(schemaShape(s.handle)).toBe(BASELINE_SHAPE_SHA256);
       const id = s.handle.prepare("SELECT singleton, workspace_id, recovery_generation FROM workspace_identity").get();
       expect(id).toMatchObject({ singleton: 1 });
@@ -145,7 +145,7 @@ describe("schema v193 baseline & v190..v193 live compatibility", () => {
     expect(snapshot(file)).toEqual(before);
   });
 
-  test("baselineFile at v193 opens idempotently with zero migrations", () => {
+  test("baselineFile at v194 opens idempotently with zero migrations", () => {
     const dir = scratch();
     const file = baselineFile(join(dir, "seeded.db"));
     const steps: string[] = [];
@@ -154,8 +154,8 @@ describe("schema v193 baseline & v190..v193 live compatibility", () => {
     expect(steps).toEqual([]);
   });
 
-  test.each([190, 191, 192, -190, -191, -192])(
-    "v%s database with populated history and leftover legacy tables upgrades to v193 preserving all rows",
+  test.each([190, 191, 192, 193, -190, -191, -192, -193])(
+    "v%s database with populated history and leftover legacy tables upgrades to v194 preserving all rows",
     version => {
       const dir = scratch();
       const file = join(dir, `compat-${version}.db`);
@@ -164,11 +164,11 @@ describe("schema v193 baseline & v190..v193 live compatibility", () => {
       const raw = new DatabaseSync(file);
       try {
         if (Math.abs(version) === 190) {
-          raw.exec("DROP TABLE IF EXISTS chat_attachment; DROP TABLE IF EXISTS companion_upload; DROP TABLE IF EXISTS phone_approval_policy;");
-        } else if (Math.abs(version) === 191) {
-          raw.exec("DROP TABLE IF EXISTS phone_approval_policy;");
+          raw.exec("DROP TABLE IF EXISTS chat_attachment; DROP TABLE IF EXISTS companion_upload; DROP TABLE IF EXISTS phone_approval_policy; DROP TABLE IF EXISTS companion_push_token;");
+        } else if (Math.abs(version) === 191 || Math.abs(version) === 192) {
+          raw.exec("DROP TABLE IF EXISTS phone_approval_policy; DROP TABLE IF EXISTS companion_push_token;");
         } else {
-          raw.exec("DROP TABLE IF EXISTS phone_approval_policy;");
+          raw.exec("DROP TABLE IF EXISTS companion_push_token;");
         }
         // Harmless leftover tables from older builds (v190..v193 DBs already on disk) must not block upgrade/open.
         raw.exec(`
@@ -186,8 +186,8 @@ describe("schema v193 baseline & v190..v193 live compatibility", () => {
       const steps: string[] = [];
       const upgraded = openStore(file, { migrationStep: step => steps.push(step) });
       try {
-        expect(steps).toEqual(["epoch", "chat-attachments", "phone-via", "phone-approvals"]);
-        expect(readSchemaVersion(upgraded.handle)).toEqual({ ok: true, version: 193 });
+        expect(steps).toEqual(["epoch", "chat-attachments", "phone-via", "phone-approvals", "companion-push-tokens"]);
+        expect(readSchemaVersion(upgraded.handle)).toEqual({ ok: true, version: 194 });
         expect(upgraded.handle.prepare("PRAGMA integrity_check").get()).toEqual({ integrity_check: "ok" });
         expect(upgraded.handle.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
       } finally {
@@ -195,7 +195,7 @@ describe("schema v193 baseline & v190..v193 live compatibility", () => {
       }
 
       const after = snapshot(file);
-      expect(after.version?.["version"]).toBe(193);
+      expect(after.version?.["version"]).toBe(194);
       expect(after.rows).toEqual(before.rows);
       expect(statSync(file).ino).toBe(inode.ino);
       expect(statSync(file).dev).toBe(inode.dev);

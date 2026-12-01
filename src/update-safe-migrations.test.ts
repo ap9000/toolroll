@@ -58,13 +58,15 @@ describe("update-safe migrations", () => {
     // v191 adds chat_attachment and companion_upload tables additively.
     // v192 widens decision/run_stop via CHECK constraints to admit 'phone' while keeping every row.
     // v193 adds phone_approval_policy and widens approval_request decision choices additively.
+    // v194 adds companion_push_token for paired iPhone APNs alert and Live Activity push tokens.
     expect(MIN_COMPAT_SCHEMA_VERSION).toBe(190);
-    expect(SCHEMA_VERSION).toBe(193);
-    expect([...UPDATE_SAFE_MIGRATIONS]).toEqual([191, 192, 193]);
+    expect(SCHEMA_VERSION).toBe(194);
+    expect([...UPDATE_SAFE_MIGRATIONS]).toEqual([191, 192, 193, 194]);
   });
 
   test("a settled database reaches this build through update-safe migrations alone, or is refused", () => {
     expect(updateSafeSchema(SCHEMA_VERSION)).toBe(true);
+    expect(updateSafeSchema(193)).toBe(true);
     expect(updateSafeSchema(192)).toBe(true);
     expect(updateSafeSchema(191)).toBe(true);
     expect(updateSafeSchema(190)).toBe(true);
@@ -83,9 +85,9 @@ describe("update-safe migrations", () => {
     const file = join(dir, "orders.db");
     seedPopulated(file, dir);
 
-    // Roll back v191..v193 tables and stamp schema_version = 190.
+    // Roll back v191..v194 tables and stamp schema_version = 190.
     const raw = new DatabaseSync(file);
-    raw.exec("DROP TABLE IF EXISTS chat_attachment; DROP TABLE IF EXISTS companion_upload; DROP TABLE IF EXISTS phone_approval_policy;");
+    raw.exec("DROP TABLE IF EXISTS chat_attachment; DROP TABLE IF EXISTS companion_upload; DROP TABLE IF EXISTS phone_approval_policy; DROP TABLE IF EXISTS companion_push_token;");
     raw.exec("UPDATE schema_version SET version = 190");
     raw.close();
 

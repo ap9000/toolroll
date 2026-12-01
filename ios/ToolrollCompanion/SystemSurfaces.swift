@@ -219,6 +219,9 @@ final class LiveActivityController {
     private func end(_ activity: Activity<ToolrollWorkAttributes>) {
         let id = activity.id
         tokenTasks.removeValue(forKey: id)?.cancel()
+        if LiveActivityPush.isEnabled {
+            Task.detached { await LiveActivityPush.registrar.unregister(activityId: id) }
+        }
         Task.detached { await Self.activity(id)?.end(nil, dismissalPolicy: .immediate) }
     }
 
@@ -252,28 +255,20 @@ final class LiveActivityController {
     }
 }
 
-/// Remote Live Activity updates, off until the APNs key exists (`TOOLROLL_LIVE_ACTIVITY_PUSH = YES` and the Push
-/// Notifications capability). The registrar is where the token goes to the Mac over the paired, end-to-end encrypted
-/// session; for now it only keeps the latest token in memory. No server push is sent from anywhere yet.
+/// Remote Live Activity updates (`TOOLROLL_LIVE_ACTIVITY_PUSH = YES` and the Push Notifications capability).
+/// The registrar forwards ActivityKit push tokens to the paired Mac over the Noise E2EE session (`push.register.v1`)
+/// while keeping tokens out of logs, disk, and the App Group.
 enum LiveActivityPush {
     static var isEnabled: Bool {
         (Bundle.main.object(forInfoDictionaryKey: "ToolrollLiveActivityPush") as? String)?.uppercased() == "YES"
     }
 
-    static let registrar: any LiveActivityPushRegistrar = PendingPushRegistrar()
+    static let registrar: any LiveActivityPushRegistrar = CompanionLiveActivityPushRegistrar()
 }
 
 protocol LiveActivityPushRegistrar: Sendable {
     func register(activityToken: Data, activityId: String) async
-}
-
-/// Keeps the token until a push forwarder exists. Never logged, never written to disk or the App Group.
-actor PendingPushRegistrar: LiveActivityPushRegistrar {
-    private var tokens: [String: Data] = [:]
-
-    func register(activityToken: Data, activityId: String) async {
-        tokens[activityId] = activityToken
-    }
+    func unregister(activityId: String) async
 }
 
 /// Settings → "Widgets and Live Activity".

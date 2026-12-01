@@ -203,6 +203,8 @@ import { createCompanionChat } from './companion/chat.js';
 import { chatAttachmentsRootFor } from './companion/attachments.js';
 import { createCompanionWork } from './companion/work.js';
 import { createCompanionBrowser } from './companion/browser.js';
+import { createCompanionPush } from './companion/push.js';
+import { markLocalActivity } from './presence-hold.js';
 import { createPeopleHandlers } from './server/people-tokens.js';
 import type { RouteDeclaration } from './server/route-table.js';
 import type { ServerRuntime } from './server/runtime.js';
@@ -2436,6 +2438,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     onMutated: () => liveBus.publish({ revision: `phone:${Date.now()}` }) });
   const companionBrowser = createCompanionBrowser({ runtime: handlerRuntime,
     onMutated: () => liveBus.publish({ revision: `phone:${Date.now()}` }) });
+  const companionPush = createCompanionPush({ store });
   phoneWorkByServer.set(server, companionWork);
   const phoneAccess = createPhoneAccess({
     store,
@@ -2444,6 +2447,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     chat: companionChat,
     work: companionWork,
     browser: companionBrowser,
+    push: companionPush,
     log: line => console.error(line),
     // Where a phone's Handoff opens this console on the Mac: its public address when it has one, else its own loopback.
     consoleUrl: () => publicOrigin !== null ? publicOrigin.origin : servedPort() === null ? null : `http://127.0.0.1:${servedPort()}`,
@@ -2503,6 +2507,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
       const refusal = route.roleRefusal!;
       return Promise.resolve("message" in refusal ? refuse(response, who, 403, refusal.message, refusal.back) : respond(response, refusal.status, refusal.type, refusal.body));
     }
+    if (who.via === "cookie") markLocalActivity();
     return registry.console(route, ctx);
   }
   async function dispatchEdge(route: RouteDeclaration, ctx: Omit<import('./server/handler-context.js').EdgeContext, 'route'>): Promise<void> {

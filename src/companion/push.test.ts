@@ -1,0 +1,340 @@
+import { generateKeyPairSync } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, test } from "vitest";
+import { openStore, type Store } from "../store.js";
+import { addApprover } from "../scope.js";
+import { pushPass } from "../push.js";
+import {
+  APNS_PRODUCTION_AUTHORITY,
+  APNS_SANDBOX_AUTHORITY,
+  DEFAULT_APNS_BUNDLE_ID,
+  DEFAULT_APNS_KEY_ID,
+  DEFAULT_APNS_TEAM_ID,
+  type ApnsRequest,
+  type ApnsResponse,
+} from "../apns-push.js";
+import type { PresenceSnapshot } from "../presence-hold.js";
+import { CompanionDaemonEngine, PUSH_REGISTER_FEATURE } from "./daemon.js";
+import { retireCompanionOnRestore } from "./store.js";
+import {
+  ApnsPushCoordinator,
+  createCompanionPush,
+  listActivePushTokens,
+  setStoreApnsCoordinator,
+} from "./push.js";
+import { EngineWire, PairingPhone, PhoneSession, type PairedPhone } from "../../test/companion-phone.js";
+
+const dirs: string[] = [];
+const stores: Store[] = [];
+const engines: CompanionDaemonEngine[] = [];
+
+afterEach(() => {
+  while (engines.length > 0) engines.pop()!.handleRelayDisconnected();
+  while (stores.length > 0) stores.pop()!.close();
+  while (dirs.length > 0) rmSync(dirs.pop()!, { recursive: true, force: true });
+});
+
+const BINDING = "owner:s";
+const ALERT_TOKEN = "a".repeat(64);
+const LA_TOKEN = "b".repeat(128);
+
+function makePem(): string {
+  const { privateKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+  return privateKey.export({ type: "pkcs8", format: "pem" }).toString();
+}
+
+function setupHarness(nowRef: { value: number }) {
+  const dir = mkdtempSync(join(tmpdir(), "toolroll-companion-push-"));
+  dirs.push(dir);
+  const store = openStore(join(dir, "toolroll.db"));
+  stores.push(store);
+  const added = addApprover(store, "owner", new Date(nowRef.value));
+  if (!added.ok) throw new Error("approver");
+  const push = createCompanionPush({ store, nowMs: () => nowRef.value });
+  const engine = new CompanionDaemonEngine({
+    store,
+    nowMs: () => nowRef.value,
+    paths: () => [{ kind: "direct", url: "ws://192.168.1.20:4199/v1/direct" }],
+    handlers: {
+      deviceHello: p => ({ deviceId: p.deviceId }),
+      workRows: () => ({ rows: [] }),
+      taskSteps: () => ({ steps: [] }),
+      taskDiff: () => ({ files: [] }),
+      taskApprovalRead: () => ({ terms: [] }),
+      runWindowRead: () => ({}),
+    },
+    push,
+  });
+  engines.push(engine);
+
+  const pair = async (): Promise<PairedPhone> => {
+    const started = engine.startPairing("owner", BINDING, store.accountOf("owner")!.generation);
+    if (!started.ok) throw new Error(started.error);
+    const phone = await PairingPhone.scan(started.qr, EngineWire.open(engine, "pair", started.qr.pairSessionId));
+    await phone.ready();
+    await engine.confirmPairing(started.qr.pairSessionId, BINDING);
+    const outcome = await phone.answer(1);
+    if (outcome === null || !outcome.ok) throw new Error("no outcome");
+    const paired = phone.paired(outcome.result);
+    await phone.done(paired.deviceId);
+    await phone.answer(3);
+    return paired;
+  };
+
+  return { dir, store, engine, pair };
+}
+
+describe("companion push.register.v1 RPC & token lifecycle", () => {
+  test("advertises push.register.v1, stores/updates/unregisters alert and liveactivity tokens, never echoes raw token, wipes on revoke/restore", async () => {
+    const nowRef = { value: Date.parse("2026-12-01T12:00:00Z") };
+    const { store, engine, pair } = setupHarness(nowRef);
+    const phone = await pair();
+    const session = await PhoneSession.connect(phone, EngineWire.open(engine, "device", phone.deviceId));
+
+    const hello = await session.call("device.hello");
+    expect(hello).toMatchObject({ ok: true, result: { features: [PUSH_REGISTER_FEATURE] } });
+
+    // Register alert token (sandbox: true)
+    const regAlert = await session.call("push.register.v1", {
+      kind: "alert",
+      tokenHex: ALERT_TOKEN.toUpperCase(),
+      sandbox: true,
+    });
+    expect(regAlert).toEqual({
+      ok: true,
+      result: { ok: true, registered: true, kind: "alert", activityId: null, sandbox: true },
+    });
+    // Ensure raw token is never echoed back
+    expect(JSON.stringify(regAlert)).not.toContain(ALERT_TOKEN);
+
+    // Register liveactivity token
+    const regLa = await session.call("push.register.v1", {
+      kind: "liveactivity",
+      tokenHex: LA_TOKEN,
+      activityId: "act-1",
+      sandbox: false,
+    });
+    expect(regLa).toEqual({
+      ok: true,
+      result: { ok: true, registered: true, kind: "liveactivity", activityId: "act-1", sandbox: false },
+    });
+
+    const active = listActivePushTokens(store);
+    expect(active).toHaveLength(2);
+    expect(active.find(t => t.kind === "alert")).toMatchObject({
+      deviceId: phone.deviceId,
+      tokenHex: ALERT_TOKEN,
+      sandbox: true,
+    });
+    expect(active.find(t => t.kind === "liveactivity")).toMatchObject({
+      deviceId: phone.deviceId,
+      tokenHex: LA_TOKEN,
+      activityId: "act-1",
+      sandbox: false,
+    });
+
+    // Reject malformed token
+    const bad = await session.call("push.register.v1", { kind: "alert", tokenHex: "not-hex" });
+    expect(bad).toMatchObject({ ok: false, code: "invalid_params" });
+
+    // Reject liveactivity without activityId
+    const missingAct = await session.call("push.register.v1", { kind: "liveactivity", tokenHex: LA_TOKEN });
+    expect(missingAct).toMatchObject({ ok: false, code: "invalid_params" });
+
+    // Unregister liveactivity token
+    const unreg = await session.call("push.register.v1", {
+      action: "unregister",
+      kind: "liveactivity",
+      activityId: "act-1",
+    });
+    expect(unreg).toEqual({
+      ok: true,
+      result: { ok: true, registered: false, removed: 1, kind: "liveactivity", activityId: "act-1" },
+    });
+    expect(listActivePushTokens(store, { kind: "liveactivity" })).toHaveLength(0);
+
+    // Revoking device deletes its push tokens
+    engine.revokeDevice(phone.deviceId, "removed");
+    expect(store.handle.prepare("SELECT * FROM companion_push_token").all()).toEqual([]);
+
+    // Restore wipes push tokens (ADR 0001)
+    const phone2 = await pair();
+    const s2 = await PhoneSession.connect(phone2, EngineWire.open(engine, "device", phone2.deviceId));
+    await s2.call("device.hello");
+    await s2.call("push.register.v1", { kind: "alert", tokenHex: ALERT_TOKEN });
+    expect(store.handle.prepare("SELECT * FROM companion_push_token").all()).toHaveLength(1);
+    retireCompanionOnRestore(store.handle);
+    expect(store.handle.prepare("SELECT * FROM companion_push_token").all()).toEqual([]);
+  });
+});
+
+describe("PresenceHold -> APNs Alert -> Silent Withdrawal -> Live Activity -> Auto-Prune", () => {
+  test("away from Mac delivers APNs alert immediately; resolving notification sends silent withdrawal", async () => {
+    const nowRef = { value: Date.parse("2026-12-01T12:00:00Z") };
+    const { dir, store, engine, pair } = setupHarness(nowRef);
+    const phone = await pair();
+    const session = await PhoneSession.connect(phone, EngineWire.open(engine, "device", phone.deviceId));
+    await session.call("device.hello");
+    await session.call("push.register.v1", { kind: "alert", tokenHex: ALERT_TOKEN, sandbox: false });
+
+    const requests: ApnsRequest[] = [];
+    const coordinator = new ApnsPushCoordinator({
+      store,
+      config: {
+        keyId: DEFAULT_APNS_KEY_ID,
+        teamId: DEFAULT_APNS_TEAM_ID,
+        bundleId: DEFAULT_APNS_BUNDLE_ID,
+        privateKeyPem: makePem(),
+      },
+      clock: () => nowRef.value,
+      probe: () => ({ screenLocked: true, idleMs: 600_000 }),
+      transport: async req => {
+        requests.push(req);
+        return { status: 200, apnsId: `id-${requests.length}`, reason: null };
+      },
+    });
+    setStoreApnsCoordinator(store, coordinator);
+
+    // Enqueue a decision notification after pairing
+    nowRef.value += 1_000;
+    store.enqueueNotification(
+      { dedupeKey: "dec:1", kind: "decision", subject: "Approve deploy", body: "Deploy v2?", pushClass: "decision", link: "/d/1" },
+      new Date(nowRef.value),
+    );
+    const notif = store.listNotifications("pending")[0]!;
+
+    const report = await pushPass(store, { configDir: dir, clock: () => new Date(nowRef.value), apns: coordinator });
+    expect(report.apns).toMatchObject({ sent: 1, held: 0, withdrawn: 0 });
+    expect(requests).toHaveLength(1);
+    expect(requests[0]!.authority).toBe(APNS_PRODUCTION_AUTHORITY);
+    expect(requests[0]!.headers["apns-push-type"]).toBe("alert");
+    expect(requests[0]!.headers["apns-collapse-id"]).toBe(String(notif.id));
+
+    // User answers on Mac/Web -> resolveEpisode triggers immediate silent withdrawal!
+    nowRef.value += 2_000;
+    store.resolveEpisode("dec:1", new Date(nowRef.value));
+    // Flush microtasks for immediate async withdrawal
+    await new Promise(resolve => setImmediate(resolve));
+
+    expect(requests).toHaveLength(2);
+    expect(requests[1]!.headers["apns-push-type"]).toBe("background");
+    expect(requests[1]!.headers["apns-priority"]).toBe("5");
+    expect(requests[1]!.headers["apns-collapse-id"]).toBe(String(notif.id));
+    expect(JSON.parse(requests[1]!.body)).toMatchObject({
+      aps: { "content-available": 1 },
+      withdrawId: String(notif.id),
+    });
+  });
+
+  test("at Mac holds alert; answering before flush produces zero buzz; locking Mac flushes held alert", async () => {
+    const nowRef = { value: Date.parse("2026-12-01T12:00:00Z") };
+    const { dir, store, engine, pair } = setupHarness(nowRef);
+    const phone = await pair();
+    const session = await PhoneSession.connect(phone, EngineWire.open(engine, "device", phone.deviceId));
+    await session.call("device.hello");
+    await session.call("push.register.v1", { kind: "alert", tokenHex: ALERT_TOKEN, sandbox: true });
+
+    let presence: PresenceSnapshot = { screenLocked: false, idleMs: 10_000 };
+    const requests: ApnsRequest[] = [];
+    const coordinator = new ApnsPushCoordinator({
+      store,
+      config: {
+        keyId: DEFAULT_APNS_KEY_ID,
+        teamId: DEFAULT_APNS_TEAM_ID,
+        bundleId: DEFAULT_APNS_BUNDLE_ID,
+        privateKeyPem: makePem(),
+      },
+      clock: () => nowRef.value,
+      probe: () => presence,
+      transport: async req => {
+        requests.push(req);
+        return { status: 200, apnsId: `id-${requests.length}`, reason: null };
+      },
+    });
+    setStoreApnsCoordinator(store, coordinator);
+
+    nowRef.value += 1_000;
+    store.enqueueNotification(
+      { dedupeKey: "dec:held-cancel", kind: "decision", subject: "Q1", body: "B1", pushClass: "decision" },
+      new Date(nowRef.value),
+    );
+    store.enqueueNotification(
+      { dedupeKey: "dec:held-flush", kind: "decision", subject: "Q2", body: "B2", pushClass: "decision" },
+      new Date(nowRef.value),
+    );
+
+    const r1 = await pushPass(store, { configDir: dir, clock: () => new Date(nowRef.value), apns: coordinator });
+    expect(r1.apns).toMatchObject({ sent: 0, held: 2 });
+    expect(requests).toHaveLength(0);
+
+    // Answer Q1 on Mac while held -> zero buzz!
+    nowRef.value += 5_000;
+    store.resolveEpisode("dec:held-cancel", new Date(nowRef.value));
+    await new Promise(resolve => setImmediate(resolve));
+    expect(requests).toHaveLength(0);
+
+    // User locks Mac and walks away -> Q2 flushes immediately!
+    nowRef.value += 5_000;
+    presence = { screenLocked: true, idleMs: 20_000 };
+    const r2 = await pushPass(store, { configDir: dir, clock: () => new Date(nowRef.value), apns: coordinator });
+    expect(r2.apns).toMatchObject({ flushed: 1, sent: 0 });
+    expect(requests).toHaveLength(1);
+    expect(requests[0]!.authority).toBe(APNS_SANDBOX_AUTHORITY);
+  });
+
+  test("Live Activity push & 410 Unregistered auto-prunes token from SQLite", async () => {
+    const nowRef = { value: Date.parse("2026-12-01T12:00:00Z") };
+    const { store, engine, pair } = setupHarness(nowRef);
+    const phone = await pair();
+    const session = await PhoneSession.connect(phone, EngineWire.open(engine, "device", phone.deviceId));
+    await session.call("device.hello");
+    await session.call("push.register.v1", {
+      kind: "liveactivity",
+      tokenHex: LA_TOKEN,
+      activityId: "act-42",
+      sandbox: false,
+    });
+
+    let nextResponse: ApnsResponse = { status: 200, apnsId: "la-1", reason: null };
+    const requests: ApnsRequest[] = [];
+    const coordinator = new ApnsPushCoordinator({
+      store,
+      config: {
+        keyId: DEFAULT_APNS_KEY_ID,
+        teamId: DEFAULT_APNS_TEAM_ID,
+        bundleId: DEFAULT_APNS_BUNDLE_ID,
+        privateKeyPem: makePem(),
+      },
+      clock: () => nowRef.value,
+      transport: async req => {
+        requests.push(req);
+        return nextResponse;
+      },
+    });
+
+    const content = {
+      needsCount: 0,
+      runningCount: 2,
+      runningMore: false,
+      topTaskId: "task-9",
+      topTitle: null,
+      topStatus: "Running",
+      topNeedsYou: false,
+      updatedAt: new Date(nowRef.value),
+      workspaceLabel: "Your Mac",
+    };
+
+    const okRes = await coordinator.pushLiveActivityUpdate(content);
+    expect(okRes).toMatchObject({ sent: 1, pruned: 0, failed: 0 });
+    expect(requests[0]!.headers["apns-push-type"]).toBe("liveactivity");
+    expect(requests[0]!.headers["apns-topic"]).toBe(`${DEFAULT_APNS_BUNDLE_ID}.push-type.liveactivity`);
+
+    // Now APNs returns 410 Unregistered -> token auto-pruned from SQLite!
+    nextResponse = { status: 410, apnsId: null, reason: "Unregistered" };
+    const deadRes = await coordinator.pushLiveActivityUpdate(content, { event: "end" });
+    expect(deadRes).toMatchObject({ sent: 0, pruned: 1, failed: 0 });
+    expect(listActivePushTokens(store, { kind: "liveactivity" })).toEqual([]);
+  });
+});

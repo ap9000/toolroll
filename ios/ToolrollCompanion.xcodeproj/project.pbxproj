@@ -45,6 +45,7 @@
 		AA5Y00020000000000000001 /* SystemIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB5Y00020000000000000001 /* SystemIntents.swift */; };
 		AA5Y00030000000000000001 /* SystemSurfaces.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB5Y00030000000000000001 /* SystemSurfaces.swift */; };
 		AA5Y00040000000000000001 /* SystemRoutes.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB5Y00040000000000000001 /* SystemRoutes.swift */; };
+		AA5Y000C0000000000000001 /* PushNotifications.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB5Y000C0000000000000001 /* PushNotifications.swift */; };
 		AA5Y00050000000000000001 /* ToolrollSystemShared.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB5Y00010000000000000001 /* ToolrollSystemShared.swift */; };
 		AA5Y00060000000000000001 /* ToolrollWidgets.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB5Y00050000000000000001 /* ToolrollWidgets.swift */; };
 		AA5Y00070000000000000001 /* WidgetViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB5Y00060000000000000001 /* WidgetViews.swift */; };
@@ -131,6 +132,7 @@
 		BB5Y00020000000000000001 /* SystemIntents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SystemIntents.swift; sourceTree = "<group>"; };
 		BB5Y00030000000000000001 /* SystemSurfaces.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SystemSurfaces.swift; sourceTree = "<group>"; };
 		BB5Y00040000000000000001 /* SystemRoutes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SystemRoutes.swift; sourceTree = "<group>"; };
+		BB5Y000C0000000000000001 /* PushNotifications.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PushNotifications.swift; sourceTree = "<group>"; };
 		BB5Y00050000000000000001 /* ToolrollWidgets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ToolrollWidgets.swift; sourceTree = "<group>"; };
 		BB5Y00060000000000000001 /* WidgetViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WidgetViews.swift; sourceTree = "<group>"; };
 		BB5Y00070000000000000001 /* WorkLiveActivity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkLiveActivity.swift; sourceTree = "<group>"; };
@@ -228,6 +230,7 @@
 				BB5Y00020000000000000001 /* SystemIntents.swift */,
 				BB5Y00030000000000000001 /* SystemSurfaces.swift */,
 				BB5Y00040000000000000001 /* SystemRoutes.swift */,
+				BB5Y000C0000000000000001 /* PushNotifications.swift */,
 			);
 			path = ToolrollCompanion;
 			sourceTree = "<group>";
@@ -444,6 +447,7 @@
 				AA5Y00020000000000000001 /* SystemIntents.swift in Sources */,
 				AA5Y00030000000000000001 /* SystemSurfaces.swift in Sources */,
 				AA5Y00040000000000000001 /* SystemRoutes.swift in Sources */,
+				AA5Y000C0000000000000001 /* PushNotifications.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -493,13 +497,13 @@
 				CLANG_ENABLE_MODULES = YES;
 				CLANG_ENABLE_OBJC_ARC = YES;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 2;
 				DEVELOPMENT_TEAM = R2LSGQ532L;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				MARKETING_VERSION = 0.1.0;
 				TOOLROLL_APP_GROUP = group.dev.toolroll.ios;
-				TOOLROLL_LIVE_ACTIVITY_PUSH = NO;
+				TOOLROLL_LIVE_ACTIVITY_PUSH = YES;
 				ONLY_ACTIVE_ARCH = YES;
 				SDKROOT = iphoneos;
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
@@ -515,13 +519,13 @@
 				CLANG_ENABLE_MODULES = YES;
 				CLANG_ENABLE_OBJC_ARC = YES;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 2;
 				DEVELOPMENT_TEAM = R2LSGQ532L;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				MARKETING_VERSION = 0.1.0;
 				TOOLROLL_APP_GROUP = group.dev.toolroll.ios;
-				TOOLROLL_LIVE_ACTIVITY_PUSH = NO;
+				TOOLROLL_LIVE_ACTIVITY_PUSH = YES;
 				SDKROOT = iphoneos;
 				SWIFT_COMPILATION_MODE = wholemodule;
 				SWIFT_VERSION = 6.0;

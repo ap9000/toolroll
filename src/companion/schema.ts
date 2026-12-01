@@ -24,8 +24,8 @@ export const COMPANION_RETIRED_REASONS = ["removed", "password_changed", "access
 /** v187's tables, as a current file holds them. */
 const V187_TABLES = Object.freeze(["companion_access", "companion_host_keys", "companion_paired_device"] as const);
 
-/** Tables builds before v187 made and v187 removes (no code reads them). */
-const V187_DROPPED_TABLES = Object.freeze(["companion_push_token", "companion_idempotency"] as const);
+/** Tables builds before v187 made and v187 removes (no code reads them). Note: companion_push_token returns in v194. */
+const V187_DROPPED_TABLES = Object.freeze(["companion_idempotency"] as const);
 
 /** A column as PRAGMA table_info reports it: name, declared type, NOT NULL, primary-key position. */
 type Column = readonly [name: string, type: string, notNull: 0 | 1, pk: number];
@@ -376,5 +376,60 @@ export function phoneViaShapeProblem(db: Database): string | null {
     if (found === undefined || found["sql"] === null) return `the ${name} index or trigger is missing`;
     if (canonicalObject(String(found["sql"])) !== expected) return `the ${name} index or trigger has an unknown shape`;
   }
+  return null;
+}
+
+/**
+ * v194: APNs push token registration for paired iOS companion devices (alert tokens and ActivityKit Live Activity tokens).
+ * Tokens are sensitive device routing credentials and must NEVER be logged; they are wiped on device revocation,
+ * periodic sweep, and workspace restore (ADR 0001).
+ */
+const V194_SCHEMA = `
+CREATE TABLE IF NOT EXISTS companion_push_token (
+  device_id TEXT NOT NULL,
+  token_hex TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('alert', 'liveactivity')),
+  activity_id TEXT NOT NULL DEFAULT '',
+  sandbox INTEGER NOT NULL DEFAULT 0 CHECK (sandbox IN (0, 1)),
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (device_id, kind, activity_id)
+);
+CREATE INDEX IF NOT EXISTS idx_companion_push_token_hex ON companion_push_token (token_hex);
+`;
+
+export const V194_STEPS = Object.freeze(["companion-push-tokens"] as const);
+export const V194_TABLES = Object.freeze(["companion_push_token"] as const);
+
+const COMPANION_PUSH_TOKEN_V194: Column[] = [
+  ["device_id", "TEXT", 1, 1],
+  ["token_hex", "TEXT", 1, 0],
+  ["kind", "TEXT", 1, 2],
+  ["activity_id", "TEXT", 1, 3],
+  ["sandbox", "INTEGER", 1, 0],
+  ["updated_at", "TEXT", 1, 0],
+];
+
+const COMPANION_PUSH_TOKEN_V194_SHAPE = shapeOf(COMPANION_PUSH_TOKEN_V194);
+
+/** v194's step: creates companion_push_token and its token lookup index. Idempotent on resume. */
+export function adoptCompanionPushTokens(db: Database): void {
+  if (tableExists(db, "companion_push_token") && shapeOf(columnsOf(db, "companion_push_token")) !== COMPANION_PUSH_TOKEN_V194_SHAPE) {
+    throw new Error("the companion push token table companion_push_token has an unknown shape; refusing to adopt it");
+  }
+  db.exec(V194_SCHEMA);
+}
+
+/** Whether companion_push_token and its index match v194's exact shape. Null when valid; else a plain-English problem. */
+export function companionPushTokensShapeProblem(db: Database): string | null {
+  if (!tableExists(db, "companion_push_token")) return "the companion push token table companion_push_token is missing";
+  if (shapeOf(columnsOf(db, "companion_push_token")) !== COMPANION_PUSH_TOKEN_V194_SHAPE) {
+    return "the companion push token table companion_push_token has an unknown shape";
+  }
+  const declared = String(db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'companion_push_token'").get()?.["sql"] ?? "");
+  if (!declared.includes("CHECK (kind IN ('alert', 'liveactivity'))") || !declared.includes("CHECK (sandbox IN (0, 1))")) {
+    return "the companion push token table companion_push_token has lost its checks";
+  }
+  const idx = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'idx_companion_push_token_hex'").get();
+  if (idx === undefined || idx["sql"] === null) return "the idx_companion_push_token_hex index is missing";
   return null;
 }

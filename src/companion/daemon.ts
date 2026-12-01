@@ -25,6 +25,7 @@ import { DEFAULT_PHONE_APPROVAL_WINDOW } from "../phone-approvals-schema.js";
 import { pathsAllowed, type CompanionPath } from "./paths.js";
 import type { CompanionCanvasHandlers } from "./canvas.js";
 import type { CompanionBrowserHandlers } from "./browser.js";
+import type { CompanionPushHandlers } from "./push.js";
 import {
   buildPairingPrologue,
   buildSessionPrologue,
@@ -204,6 +205,10 @@ export const PAIRED_DEVICE_CANVAS_ROUTES = new Set<string>([
 export const WORK_FEATURE = "work.v1";
 const WORK_V2_FEATURE = "work.v2";
 export const BROWSER_FEATURE = "browser.v1";
+export const PUSH_REGISTER_FEATURE = "push.register.v1";
+export const PAIRED_DEVICE_PUSH_ROUTES = new Set<string>([
+  "push.register.v1",
+]);
 const PAIRED_DEVICE_BROWSER_ROUTES = new Set<string>([
   "browser.profiles",
   "browser.open",
@@ -464,6 +469,8 @@ export interface CompanionDaemonOptions {
   work?: CompanionWorkHandlers;
   /** Shared browser control & remote takeover (ADR 0007): PAIRED_DEVICE_BROWSER_ROUTES answer only when given. */
   browser?: CompanionBrowserHandlers;
+  /** APNs alert & Live Activity push token registration (`push.register.v1`). */
+  push?: CompanionPushHandlers;
   /** The single relay link of a one-relay setup (tests, the reference relay). Links are otherwise passed per call. */
   sendToRelay?: (envelope: Buffer) => void;
   /** A pairing was confirmed and its PENDING row saved: every connected hosted relay must admit the phone before it is
@@ -499,6 +506,7 @@ export class CompanionDaemonEngine {
   private readonly chat: CompanionChatHandlers | null;
   private readonly work: CompanionWorkHandlers | null;
   private readonly browser: CompanionBrowserHandlers | null;
+  private readonly push: CompanionPushHandlers | null;
   private readonly defaultLink: PeerLink | null;
   private readonly onDeviceRegistered: ((deviceId: string, deviceRelayPubB64: string) => Promise<void> | void) | undefined;
   private readonly onDeviceRevoked: ((deviceId: string) => Promise<void> | void) | undefined;
@@ -527,6 +535,7 @@ export class CompanionDaemonEngine {
     this.chat = opts.chat ?? null;
     this.work = opts.work ?? null;
     this.browser = opts.browser ?? null;
+    this.push = opts.push ?? null;
     this.defaultLink = opts.sendToRelay === undefined ? null : relayEnvelopeLink("relay", opts.sendToRelay);
     this.onDeviceRegistered = opts.onDeviceRegistered;
     this.onDeviceRevoked = opts.onDeviceRevoked;
@@ -1363,7 +1372,8 @@ export class CompanionDaemonEngine {
     const isCanvas = this.handlers.canvas !== undefined && PAIRED_DEVICE_CANVAS_ROUTES.has(method);
     const isWork = this.work !== null && PAIRED_DEVICE_WORK_ROUTES.has(method);
     const isBrowser = this.browser !== null && PAIRED_DEVICE_BROWSER_ROUTES.has(method);
-    if (!isGate1 && !isGate2 && !isChat && !isCanvas && !isWork && !isBrowser) {
+    const isPush = this.push !== null && PAIRED_DEVICE_PUSH_ROUTES.has(method);
+    if (!isGate1 && !isGate2 && !isChat && !isCanvas && !isWork && !isBrowser && !isPush) {
       this.sendRpcError(peer, frame.streamId, "route_not_allowed", `Method '${method}' is not on the paired-device allowlist`);
       return;
     }
@@ -1463,7 +1473,8 @@ export class CompanionDaemonEngine {
           const call = calls[method]
             ?? (r.canvas !== undefined && PAIRED_DEVICE_CANVAS_ROUTES.has(method) ? () => r.canvas!.call(p, method, params)
               : this.work !== null && PAIRED_DEVICE_WORK_ROUTES.has(method) ? () => this.work!.call(p, method, params)
-                : this.browser !== null && PAIRED_DEVICE_BROWSER_ROUTES.has(method) ? () => this.browser!.call(p, method, params) : null);
+                : this.browser !== null && PAIRED_DEVICE_BROWSER_ROUTES.has(method) ? () => this.browser!.call(p, method, params)
+                  : this.push !== null && method === "push.register.v1" ? () => this.push!.register(p, params) : null);
           if (call === null) {
             this.sendRpcError(peer, streamId, "route_not_allowed", "Not allowed");
             return;
@@ -1495,6 +1506,7 @@ export class CompanionDaemonEngine {
     if (this.work !== null && !features.includes(WORK_FEATURE)) features.push(WORK_FEATURE);
     if (this.work !== null && !features.includes(WORK_V2_FEATURE)) features.push(WORK_V2_FEATURE);
     if (this.browser !== null && !features.includes(BROWSER_FEATURE)) features.push(BROWSER_FEATURE);
+    if (this.push !== null && !features.includes(PUSH_REGISTER_FEATURE)) features.push(PUSH_REGISTER_FEATURE);
     // Always listed (possibly empty) so a phone can tell a current Mac from an older one that sends none.
     return { features };
   }

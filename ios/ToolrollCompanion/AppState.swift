@@ -311,6 +311,7 @@ final class CompanionAppState {
         }
         pathMonitor.start(queue: DispatchQueue(label: "dev.toolroll.companion.network-path"))
         leadChat.attach(self)
+        CompanionPushCoordinator.shared.attach(self)
     }
 
     var isDemoMode: Bool { connection == .demo }
@@ -770,6 +771,10 @@ final class CompanionAppState {
         macFeatures = hello.features ?? []
         connection = .connected
         Task { await self.refreshPasskeyStatus() }
+        if macFeatures?.contains(PushFeature.registerFlag) == true {
+            CompanionPushCoordinator.shared.requestAuthorizationAndRegister()
+            Task { await self.syncPushTokens() }
+        }
     }
 
     /// Refused or damaged: no retries, nothing of this pairing's data stays on screen or on disk. The other Macs keep
@@ -1201,6 +1206,26 @@ final class CompanionAppState {
         guard isCurrent(ticket, session) else { return }
         if let status = try? await session.source.passkeyStatus(), started == epoch, demo == isDemoMode, isCurrent(ticket, session) {
             passkeyStatus = status
+        }
+    }
+
+    // MARK: APNs Alert & Live Activity Push Registration (`push.register.v1`)
+
+    /// Sends a single alert or Live Activity token registration/unregistration over the active paired E2EE session.
+    func sendPushRegistration(_ request: PushRegisterRequest) async {
+        guard !isDemoMode, !isDebugFrozen, connection == .connected else { return }
+        guard macFeatures?.contains(PushFeature.registerFlag) == true else { return }
+        guard let ticket = sessions.ticket(), let session = sessions.current(ticket) else { return }
+        _ = try? await session.source.registerPushToken(request)
+    }
+
+    /// Flushes all in-memory APNs alert and Live Activity tokens to the currently connected Mac.
+    func syncPushTokens() async {
+        guard !isDemoMode, !isDebugFrozen, connection == .connected else { return }
+        guard macFeatures?.contains(PushFeature.registerFlag) == true else { return }
+        let requests = CompanionPushCoordinator.shared.pendingRegistrations()
+        for request in requests {
+            await sendPushRegistration(request)
         }
     }
 

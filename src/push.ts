@@ -24,6 +24,11 @@ import type { Notification, Store } from "./store.js";
 import { isCheckProgressLine } from "./check-progress.js";
 import { RELEASE_PUSH_WORDS, releasePushOf, releaseReadyObsolete } from "./release-approval.js";
 import { privateValue } from "./outbound-privacy.js";
+import {
+  getOrCreateStoreApnsCoordinator,
+  type ApnsPassReport,
+  type ApnsPushCoordinator,
+} from "./companion/push.js";
 
 const VAPID_FILE = "vapid-keys.json";
 /** RFC 8291 §4: rs 4096 leaves room for the record's delimiter and tag. */
@@ -317,6 +322,7 @@ export type PushPassReport = {
   rejected: number;
   retired: number;
   credentialProblem: boolean;
+  apns?: ApnsPassReport;
 };
 
 function backoffFor(attempts: number, retryAfter: string | null, now: Date): Date {
@@ -341,6 +347,7 @@ export async function pushPass(
     clock?: () => Date;
     owner?: string;
     contact?: string;
+    apns?: ApnsPushCoordinator | null;
   },
 ): Promise<PushPassReport> {
   const clock = options.clock ?? (() => new Date());
@@ -451,6 +458,33 @@ export async function pushPass(
   }
   // A working credential closes the episode (finding 27).
   if (sawAccepted) store.resolveEpisodes(`push-credentials:${keys.fingerprint}`, clock());
+
+  // Companion iOS APNs push + Presence Hold + Silent Withdrawal pass (additive).
+  if (options.apns !== null) {
+    const hasTokens =
+      options.apns !== undefined ||
+      store.handle.prepare("SELECT 1 AS hit FROM companion_push_token LIMIT 1").get() !== undefined;
+    if (hasTokens) {
+      const coordinator =
+        options.apns ??
+        getOrCreateStoreApnsCoordinator(store, {
+          configDir: options.configDir,
+          clock: () => clock().getTime(),
+          formatLine: (notification, release) =>
+            privacySafeLine(
+              release !== null
+                ? { body: PUSH_WORDS.release.body, url: safePushLink("release", release.link) }
+                : pushLineOf(notification),
+              release !== null ? "release" : notification.pushClass ?? "attention",
+            ),
+        });
+      if (coordinator !== null) {
+        const apnsReport = await coordinator.pass(clock());
+        report.apns = apnsReport;
+      }
+    }
+  }
+
   return report;
 }
 
