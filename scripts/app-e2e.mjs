@@ -2932,6 +2932,7 @@ await journey("pages", SCRIPTED, "A running release check: a release stopped at 
     return { run: running.id };
   } finally {
     cli(["task", "archive", id, ...auth], { ok: [0, 1, 2, 3] });
+    // oxlint-disable-next-line no-unsafe-finally -- what the journey found is its verdict, after the task is archived
     if (problems.length > 0) throw new Error(problems.join("; "));
   }
 });
