@@ -2,6 +2,7 @@
  * Unit + Noise E2EE wire tests for Shared Browser Control, Remote Takeover, and Host-Side 1Password Broker (ADR 0007).
  */
 import { chmodSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test, vi } from "vitest";
@@ -549,12 +550,13 @@ describe("remote takeover lock", () => {
 });
 
 /** A stand-in browser that records its pid, arguments and environment (per profile) and answers CDP on fds 3 (in)
- * and 4 (out); `stubborn` ignores SIGTERM. */
+ * and 4 (out). `stubborn` ignores SIGTERM and holds a connection to `<dir>/w.sock` open for its life, so its exit is an
+ * event the test can wait on. */
 function fakeChrome(dir: string, stubborn = false): string {
   const bin = join(dir, stubborn ? "stubborn-chrome" : "fake-chrome");
   writeFileSync(bin, `#!${process.execPath}
 const fs = require("node:fs");
-${stubborn ? 'process.on("SIGTERM", () => {}); setInterval(() => {}, 1000);' : ""}
+${stubborn ? `process.on("SIGTERM", () => {}); require("node:net").connect(${JSON.stringify(join(dir, "w.sock"))}).write(String(process.pid));` : ""}
 const profile = process.argv.find(a => a.startsWith("--user-data-dir=")).split("/").pop();
 fs.writeFileSync(${JSON.stringify(dir)} + "/launch-" + profile + ".json", JSON.stringify({ pid: process.pid, args: process.argv.slice(2), env: Object.keys(process.env) }));
 const out = fs.createWriteStream(null, { fd: 4 });
@@ -575,11 +577,24 @@ fs.createReadStream(null, { fd: 3 }).on("data", chunk => {
   return bin;
 }
 const launchOf = (dir: string, profile: string) => JSON.parse(readFileSync(join(dir, `launch-${profile}.json`), "utf8")) as { pid: number; args: string[]; env: string[] };
-const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
-/** Waits for something outside this process (a browser exiting) up to a deadline. */
-async function until(check: () => boolean, ms = 5_000): Promise<boolean> {
-  for (const end = Date.now() + ms; Date.now() < end; await new Promise(r => setTimeout(r, 25))) if (check()) return true;
-  return check();
+/** Each stubborn stand-in's exit, by pid: its connection to `<dir>/w.sock` closing. */
+async function exits(dir: string): Promise<{ exited: (pid: number) => Promise<void>; close: () => void }> {
+  const waits = new Map<number, Promise<void>>();
+  const sockets: Socket[] = [];
+  const pending = new Map<number, () => void>();
+  const server = createServer(socket => {
+    sockets.push(socket);
+    socket.once("data", chunk => {
+      const pid = Number(chunk.toString());
+      waits.get(pid) ?? waits.set(pid, new Promise(r => pending.set(pid, r)));
+      socket.once("close", () => pending.get(pid)?.());
+    });
+  });
+  await new Promise<void>(r => server.listen(join(dir, "w.sock"), r));
+  return {
+    exited: pid => waits.get(pid) ?? (waits.set(pid, new Promise(r => pending.set(pid, r))), waits.get(pid)!),
+    close: () => { for (const one of sockets) one.destroy(); server.close(); },
+  };
 }
 
 describe("Chrome launch", () => {
@@ -609,19 +624,25 @@ describe("Chrome launch", () => {
   test("a browser that ignores SIGTERM is killed by its own pid after the grace; one that dies takes its session with it", async () => {
     const dir = mkdtempSync(join(tmpdir(), "toolroll-browser-kill-"));
     dirs.push(dir);
-    const manager = new BrowserControlManager({ home: () => dir, browserPath: () => fakeChrome(dir, true), killGraceMs: 200 });
+    const watch = await exits(dir);
+    let updated = () => {};
+    const manager = new BrowserControlManager({ home: () => dir, browserPath: () => fakeChrome(dir, true), killGraceMs: 200, onUpdated: () => updated() });
     const work = await manager.openSession({ profile: "work" });
     await manager.openSession({ profile: "personal" });
     const workPid = launchOf(dir, "work").pid, personalPid = launchOf(dir, "personal").pid;
     strays.push(workPid, personalPid);
+    const closedAt = Date.now();
     expect(manager.closeSession(work.id)).toBe(true);
-    expect(alive(workPid)).toBe(true); // SIGTERM ignored
-    expect(await until(() => !alive(workPid))).toBe(true);
+    await watch.exited(workPid); // a test timeout here means SIGTERM alone was left to stop it
+    expect(Date.now() - closedAt).toBeGreaterThanOrEqual(150); // it outlived SIGTERM: the deadline's SIGKILL ended it
     // The other browser dies on its own: its session is unregistered.
-    process.kill(personalPid, "SIGKILL");
-    expect(await until(() => manager.listProfiles().every(p => p.activeSession === null))).toBe(true);
+    await new Promise<void>(resolve => {
+      updated = () => { if (manager.listProfiles().every(p => p.activeSession === null)) resolve(); };
+      process.kill(personalPid, "SIGKILL");
+    });
     await expect(manager.snapshot("br-personal")).rejects.toMatchObject({ code: "not_found" });
     manager.closeAll();
+    watch.close();
   });
 
   test("a mock transport's failure unregisters its session too", async () => {
