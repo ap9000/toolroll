@@ -18,6 +18,7 @@ import { createDecisionServer } from "../serve.js";
 import { openStore, type Store } from "../store.js";
 import { sealScopeFixture, T0 } from "../../test/serve-kit.js";
 import { WorkspaceApp } from "./app.js";
+import { lazyPartsReady } from "./lazy-views.js";
 
 class Events extends EventTarget {
   static all: Events[] = [];
@@ -93,6 +94,9 @@ test("a pending status refresh preserves focused controls, open details and dirt
     const answer = await exchange(method, target.pathname + target.search, headers);
     return new Response(answer.status === 304 ? null : answer.text, { status: answer.status, headers: { etag: String(answer.headers["etag"] ?? "") } });
   }));
+  // As the app's start does: the page's split parts (here the chat part, which draws the focused task) first, then the
+  // render; mounted before them, the whole app waits on that part and draws nothing.
+  await lazyPartsReady(initial);
   const host = document.createElement("div"); document.body.append(host); root = createRoot(host);
   await act(async () => root!.render(createElement(WorkspaceApp, { initial })));
   // The focused task's room is followed while its status can still move (the page's own data says so).
