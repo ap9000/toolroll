@@ -1044,6 +1044,176 @@ export function attachConsoleImages(store: Store, files: AttachmentFiles, input:
 /** The sha256s of a message's images, in order (part of a queued console message's identity). */
 export const imageHashes = (images: readonly LeadImageAttachment[]): string[] => images.map(one => sha256Of(Buffer.from(one.dataBase64, "base64")));
 
+// ---- unified HTTP / console attachments (POST /chat/attachments, POST /chat, POST /engine/chat/send) ----------------
+
+const CONSOLE_IMAGE_MIMES: ReadonlySet<string> = new Set(["image/jpeg", "image/png", "image/webp", "image/gif"]);
+const CONSOLE_TEXT_MIMES: ReadonlySet<string> = new Set([
+  "text/plain", "text/markdown", "application/json", "text/csv", "text/yaml", "application/yaml",
+  "text/javascript", "application/javascript", "text/typescript", "text/x-typescript", "application/typescript",
+  "text/x-python", "text/x-rust", "text/x-swift", "text/x-go", "text/x-sh", "text/x-c", "text/x-java",
+  "text/css", "text/xml", "application/xml",
+]);
+
+function consoleImageMagicOk(mime: string, bytes: Buffer): boolean {
+  if (bytes.length < 12) return false;
+  if (mime === "image/png") return bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47 && bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a;
+  if (mime === "image/jpeg") return bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+  if (mime === "image/gif") return bytes.subarray(0, 6).toString("ascii") === "GIF89a" || bytes.subarray(0, 6).toString("ascii") === "GIF87a";
+  if (mime === "image/webp") return bytes.subarray(0, 4).toString("ascii") === "RIFF" && bytes.subarray(8, 12).toString("ascii") === "WEBP";
+  return false;
+}
+
+function consoleImageDimensionsProblem(mime: string, bytes: Buffer): string | null {
+  if (mime === "image/png") {
+    if (bytes.length < 24 || bytes.subarray(12, 16).toString("latin1") !== "IHDR") return "That isn't a readable image.";
+    return sideProblem(bytes.readUInt32BE(16), bytes.readUInt32BE(20));
+  }
+  if (mime === "image/jpeg") {
+    let at = 2;
+    while (at + 4 <= bytes.length) {
+      if (bytes[at] !== 0xff) return "That isn't a readable photo.";
+      const marker = bytes[at + 1]!;
+      if (marker === 0xff) { at += 1; continue; }
+      if (marker === 0xd9 || marker === 0xda) break;
+      if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) { at += 2; continue; }
+      const length = bytes.readUInt16BE(at + 2);
+      if (length < 2 || at + 2 + length > bytes.length) return "That isn't a readable photo.";
+      if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
+        if (length < 7) return "That isn't a readable photo.";
+        return sideProblem(bytes.readUInt16BE(at + 7), bytes.readUInt16BE(at + 5));
+      }
+      at += 2 + length;
+    }
+    return "That isn't a readable photo.";
+  }
+  return null;
+}
+
+/** Validate and store one uploaded Lead chat attachment (`POST /chat/attachments`) as a `ready` console attachment
+ * belonging to `input.account`. Expires in 24 hours if unsent. */
+export function saveConsoleAttachment(
+  store: Store,
+  files: AttachmentFiles,
+  input: { account: string; filename: string; mime: string; dataBase64: string },
+  now: Date,
+): { id: string; kind: "image" | "file"; filename: string; mime: string; bytes: number; sha256: string } {
+  const mime = input.mime.trim().toLowerCase().split(";")[0]!.trim();
+  const isImage = CONSOLE_IMAGE_MIMES.has(mime);
+  const isPdf = mime === "application/pdf";
+  const isText = CONSOLE_TEXT_MIMES.has(mime);
+  if (!isImage && !isPdf && !isText) {
+    throw new AttachmentError("unsupported_type", "That kind of file can't be attached. Attach an image, a PDF, or a text, Markdown, JSON or code file.");
+  }
+  const cleanB64 = input.dataBase64.replace(/\s+/g, "");
+  if (cleanB64.length === 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(cleanB64)) {
+    throw new AttachmentError("invalid_params", "dataBase64 must be non-empty base64");
+  }
+  const cap = sizeLimit(mime);
+  if (cleanB64.length > Math.ceil(cap / 3) * 4 + 4) {
+    const mib = Math.round(cap / (1024 * 1024));
+    throw new AttachmentError("too_large", `That file is over ${mib} MB. Attach a smaller one.`);
+  }
+  const bytes = Buffer.from(cleanB64, "base64");
+  if (bytes.length === 0) throw new AttachmentError("invalid_params", "Empty attachment.");
+  if (bytes.length > cap) {
+    const mib = Math.round(cap / (1024 * 1024));
+    throw new AttachmentError("too_large", `That file is over ${mib} MB. Attach a smaller one.`);
+  }
+  if (isImage) {
+    if (!consoleImageMagicOk(mime, bytes)) {
+      throw new AttachmentError("unsupported_type", "That file's contents don't match its image type.");
+    }
+    const dimProblem = consoleImageDimensionsProblem(mime, bytes);
+    if (dimProblem !== null) throw new AttachmentError("unreadable_file", dimProblem);
+  } else if (isPdf) {
+    const problem = pdfProblem(bytes);
+    if (problem !== null) throw new AttachmentError(problem === SECRET_WORDS ? "secret_in_file" : "unreadable_file", problem);
+  } else {
+    const problem = textProblem(bytes);
+    if (problem !== null) throw new AttachmentError(problem === SECRET_WORDS ? "secret_in_file" : "unreadable_file", problem);
+  }
+  const kind: "image" | "file" = isImage ? "image" : "file";
+  const fallback = isImage ? "image" : isPdf ? "document.pdf" : "file.txt";
+  const filename = sanitizeAttachmentName(input.filename, fallback);
+  const sha = sha256Of(bytes);
+  return store.transact(() => {
+    if (accountBytesUsed(store, input.account) + bytes.length > ATTACHMENT_LIMITS.accountBytes) {
+      throw new AttachmentError("quota_exceeded", "Your attachments use all the space Toolroll keeps for them. Older ones are cleared as their conversations end.");
+    }
+    files.putBlob(sha, bytes);
+    const id = randomBytes(16).toString("hex");
+    store.handle.prepare(`INSERT INTO chat_attachment (id, account, origin, device_id, kind, source, page, mime, bytes, sha256, filename, state, created_at, expires_at)
+        VALUES (?, ?, 'console', NULL, ?, NULL, NULL, ?, ?, ?, ?, 'ready', ?, ?)`)
+      .run(id, input.account, kind, mime, bytes.length, sha, filename, now.toISOString(), new Date(now.getTime() + UPLOAD_TTL_MS).toISOString());
+    return { id, kind, filename, mime, bytes: bytes.length, sha256: sha };
+  });
+}
+
+/** Parse optional `attachmentIds` / `attachments` (comma-separated or JSON array of 32-hex ids). */
+export function parseAttachmentIdsField(raw: string | null | undefined): { ok: true; ids: string[] } | { ok: false; message: string } {
+  if (raw === null || raw === undefined) return { ok: true, ids: [] };
+  const trimmed = raw.trim();
+  if (trimmed === "") return { ok: true, ids: [] };
+  let items: unknown[];
+  if (trimmed.startsWith("[")) {
+    let parsed: unknown;
+    try { parsed = JSON.parse(trimmed); } catch { return { ok: false, message: "attachmentIds must be a JSON array or comma-separated list of attachment ids." }; }
+    if (!Array.isArray(parsed)) return { ok: false, message: "attachmentIds must be a JSON array or comma-separated list of attachment ids." };
+    items = parsed;
+  } else {
+    items = trimmed.split(",").map(part => part.trim()).filter(Boolean);
+  }
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of items) {
+    if (!isAttachmentId(item)) return { ok: false, message: "Each attachment id must be 32 lowercase hex characters." };
+    if (!seen.has(item)) { seen.add(item); out.push(item); }
+  }
+  if (out.length > ATTACHMENT_LIMITS.imagesPerMessage + ATTACHMENT_LIMITS.filesPerMessage) {
+    return { ok: false, message: `A message takes at most ${ATTACHMENT_LIMITS.imagesPerMessage} images and ${ATTACHMENT_LIMITS.filesPerMessage} files.` };
+  }
+  return { ok: true, ids: out };
+}
+
+/** Validate `ready` console attachments owned by `account` before sending (or queueing) a Lead turn. */
+export function readyConsoleAttachments(store: Pick<Store, "handle">, account: string, ids: readonly string[], now: Date): AttachmentRow[] {
+  if (ids.length === 0) return [];
+  const rows = ids.map(id => attachmentRow(store, id));
+  const nowMs = now.getTime();
+  for (const row of rows) {
+    if (row === null || row.origin !== "console" || row.account !== account) {
+      throw new AttachmentError("attachment_not_found", "An attachment isn't available any more. Attach it again.");
+    }
+    if (row.state !== "ready" || (row.expiresAt !== null && Date.parse(row.expiresAt) <= nowMs)) {
+      throw new AttachmentError("attachment_not_found", "An attachment expired or was already sent. Attach it again.");
+    }
+  }
+  const kept = rows as AttachmentRow[];
+  const images = kept.filter(one => one.kind === "image");
+  const filesHere = kept.filter(one => one.kind === "file");
+  if (images.length > ATTACHMENT_LIMITS.imagesPerMessage) {
+    throw new AttachmentError("too_many_attachments", `A message takes up to ${ATTACHMENT_LIMITS.imagesPerMessage} images.`);
+  }
+  if (filesHere.length > ATTACHMENT_LIMITS.filesPerMessage) {
+    throw new AttachmentError("too_many_attachments", `A message takes up to ${ATTACHMENT_LIMITS.filesPerMessage} files.`);
+  }
+  return kept;
+}
+
+/** Inside a send/admission transaction: bind ready console attachments to `message` & `thread` atomically. */
+export function attachConsoleReady(store: Store, account: string, ids: readonly string[], message: number, thread: number, now: Date): void {
+  if (ids.length === 0) return;
+  const stamp = now.toISOString();
+  for (const id of ids) {
+    const changed = store.handle.prepare(`UPDATE chat_attachment SET state = 'attached', message = ?, thread = ?, expires_at = NULL
+        WHERE id = ? AND state = 'ready' AND origin = 'console' AND account = ? AND (expires_at IS NULL OR expires_at > ?)`)
+      .run(message, thread, id, account, stamp);
+    if (Number(changed.changes) !== 1) {
+      throw new AttachmentError("attachment_not_found", "An attachment expired or was already sent. Attach it again.");
+    }
+  }
+}
+
 // ---- into the turn -------------------------------------------------------------------------------------------------
 
 /** One attached file as the lead is told about it, in DATA: `file` names it for get_attachment (`<message>.<n>`, no
@@ -1077,14 +1247,15 @@ export function textPiece(text: string, offset: number, length: number = ATTACHM
   return { text: text.slice(start, end), offset: start, nextOffset: end < text.length ? end : null, total: text.length };
 }
 
-/** What a message's attachments give its turn: the images (photos first, then PDF pages, at most 4 in all — the lead's
- * limit) and its files as DATA entries (never the operator's words): each text file's and each PDF's text, the first
- * 32 KB (get_attachment reads on), and for each PDF how many of its pages are shown, rendered on the iPhone. Every file
- * is read verified; one that can't be is said to be unavailable. */
-export function turnAttachments(store: Pick<Store, "handle">, files: AttachmentFiles | null, message: number): { images: LeadImageAttachment[]; entries: AttachmentDataEntry[] } {
-  const rows = (attachmentsOfMessages(store, [message]).get(message) ?? []).filter(one => one.state === "attached");
+/** Build Lead images and DATA entries from an ordered list of attachment rows (shared by queued and idle turns). */
+export function turnAttachmentsForRows(
+  files: AttachmentFiles | null,
+  rows: readonly AttachmentRow[],
+  message?: number,
+): { images: LeadImageAttachment[]; entries: AttachmentDataEntry[] } {
   if (rows.length === 0) return { images: [], entries: [] };
-  const handles = new Map(filesOfMessage(store, message).map(one => [one.row.id, one.handle] as const));
+  const handlePrefix = message === undefined ? "pending" : String(message);
+  const handles = new Map(rows.filter(one => one.kind !== "page").map((row, index) => [row.id, `${handlePrefix}.${index + 1}`] as const));
   const images: LeadImageAttachment[] = [];
   const entries: AttachmentDataEntry[] = [];
   const pagesShown = new Map<string, number>();
@@ -1109,6 +1280,15 @@ export function turnAttachments(store: Pick<Store, "handle">, files: AttachmentF
       shown: piece.nextOffset === null ? "all" : `characters 0 to ${piece.nextOffset} of ${piece.total}; read on with get_attachment`, text: piece.text, nextOffset: piece.nextOffset });
   }
   return { images, entries };
+}
+
+/** What a message's attachments give its turn: the images (photos first, then PDF pages, at most 4 in all — the lead's
+ * limit) and its files as DATA entries (never the operator's words): each text file's and each PDF's text, the first
+ * 32 KB (get_attachment reads on), and for each PDF how many of its pages are shown, rendered on the iPhone. Every file
+ * is read verified; one that can't be is said to be unavailable. */
+export function turnAttachments(store: Pick<Store, "handle">, files: AttachmentFiles | null, message: number): { images: LeadImageAttachment[]; entries: AttachmentDataEntry[] } {
+  const rows = (attachmentsOfMessages(store, [message]).get(message) ?? []).filter(one => one.state === "attached");
+  return turnAttachmentsForRows(files, rows, message);
 }
 
 /** The DATA section for a message's files, every person-written string (names and contents) passed through `redact`
@@ -1164,7 +1344,7 @@ export function sweepChatAttachments(store: Store, files: AttachmentFiles, now: 
   const gone = store.transact(() => {
     const drop = db.prepare("SELECT upload_id, device_id, state, expires_at FROM companion_upload").all()
       .filter(row => String(row["expires_at"]) <= stamp || !deviceStands(String(row["device_id"])));
-    const devices = new Set(db.prepare("SELECT DISTINCT device_id FROM chat_attachment WHERE state = 'ready'").all().map(row => String(row["device_id"])));
+    const devices = new Set(db.prepare("SELECT DISTINCT device_id FROM chat_attachment WHERE state = 'ready' AND device_id IS NOT NULL").all().map(row => String(row["device_id"])));
     let retired = Number(db.prepare("UPDATE chat_attachment SET state = 'retired', expires_at = NULL WHERE state = 'ready' AND expires_at <= ?").run(stamp).changes);
     for (const device of devices) if (!deviceStands(device)) retired += Number(db.prepare("UPDATE chat_attachment SET state = 'retired', expires_at = NULL WHERE state = 'ready' AND device_id = ?").run(device).changes);
     retired += Number(db.prepare(`UPDATE chat_attachment SET state = 'retired', message = NULL, expires_at = NULL WHERE state = 'attached' AND message IN

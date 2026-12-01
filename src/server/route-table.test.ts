@@ -24,7 +24,7 @@ const LIMITED_ACCESS = {
   'people.page': 'unscoped', 'tasks': 'collection', 'tasks.new': 'collection', 'welcome': 'collection',
   'task.page': 'resource', 'task.evidence': 'resource',
   // The engine API (solo-workbench plan A0): each read admitted as the page it mirrors (Work, the task page, the Live grid).
-  'work.rows': 'collection', 'task.steps': 'resource', 'task.approval': 'resource', 'task.diff': 'resource', 'task.result': 'resource', 'agents.live.run': 'unscoped', 'agents.live.thread': 'unscoped', 'agents.live.thread.diff': 'unscoped', 'agents.live.threads': 'unscoped', 'agents.live.thread.answer': 'unscoped', 'agents.live.thread.start': 'unscoped', 'agents.live.thread.turn': 'unscoped', 'agents.live.thread.stop': 'unscoped', 'agents.live.thread.end': 'unscoped', 'agents.live.thread.ship': 'unscoped', 'agents.live.thread.ship-cancel': 'unscoped', 'agents.live.thread.ship-send-back': 'unscoped', 'agents.live.thread.save': 'unscoped', 'engine.hello': 'unscoped', 'engine.agents': 'unscoped', 'engine.agents-check': 'unscoped', 'engine.models': 'unscoped', 'engine.chat': 'conversation',
+  'work.rows': 'collection', 'task.steps': 'resource', 'task.approval': 'resource', 'task.diff': 'resource', 'task.result': 'resource', 'agents.live.run': 'unscoped', 'agents.live.run.diff': 'unscoped', 'agents.live.thread': 'unscoped', 'agents.live.thread.diff': 'unscoped', 'agents.live.threads': 'unscoped', 'agents.live.thread.answer': 'unscoped', 'agents.live.thread.start': 'unscoped', 'agents.live.thread.turn': 'unscoped', 'agents.live.thread.stop': 'unscoped', 'agents.live.thread.end': 'unscoped', 'agents.live.thread.ship': 'unscoped', 'agents.live.thread.ship-cancel': 'unscoped', 'agents.live.thread.ship-send-back': 'unscoped', 'agents.live.thread.save': 'unscoped', 'engine.hello': 'unscoped', 'engine.agents': 'unscoped', 'engine.agents-check': 'unscoped', 'engine.models': 'unscoped', 'engine.chat': 'conversation',
   // One-tap release approval: the sheet and the push's locator are each one task's own page, admitted by its project.
   'task.release': 'resource', 'release.locate': 'resource',
   'ledger.export': 'unscoped', 'runs': 'collection', 'menu': 'collection',
@@ -38,7 +38,7 @@ const LIMITED_ACCESS = {
   'recipes': 'collection', 'recipes.run': 'collection', 'recipes.start': 'collection',
   'recipes.new': 'collection', 'recipes.edit': 'collection', 'recipes.from-task': 'collection',
   'recipes.preview': 'collection', 'recipes.export': 'collection', 'routines': 'collection',
-  'chat.page': 'conversation', 'routine.page': 'resource', 'chat.action': 'proposal',
+  'chat.page': 'conversation', 'chat.attachments': 'unscoped', 'routine.page': 'resource', 'chat.action': 'proposal',
   'settings.skills': 'unscoped', 'settings.flows': 'collection', 'settings.knowledge': 'unscoped',
   'settings.learning': 'unscoped', 'settings.telegram': 'self', 'settings.page': 'unscoped',
   'settings.group-general': 'unscoped', 'settings.group-agents': 'unscoped', 'settings.group-alerts': 'unscoped', 'settings.group-projects': 'unscoped', 'settings.group-access': 'unscoped', 'settings.group-system': 'unscoped', 'settings.group-advanced': 'unscoped', 'settings.group-computers': 'unscoped',

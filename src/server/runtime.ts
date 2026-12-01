@@ -119,7 +119,7 @@ export interface ServerRuntime {
   teamChatProvider: TeamChatProviderResolver;
   pullRequestTargetOf: (runId: number) => string | null;
   chatEnablement: () => ChatEnablement;
-  startLeadConversation: (who: Who & { via: "cookie"; }, principal: VerifiedApprover, enabled: Extract<ChatEnablement, { ok: true; }>, ceilingUsd: number, follow: boolean, now: Date, scope?: LeadThreadScope, request?: string) => number;
+  startLeadConversation: (who: Who, principal: VerifiedApprover, enabled: Extract<ChatEnablement, { ok: true; }>, ceilingUsd: number, follow: boolean, now: Date, scope?: LeadThreadScope, request?: string) => number;
   projectFamilyPeek: (repo: string, now: Date) => ProjectPeek;
   needsYouBadge: (project: string | null) => { count: number; saturated: boolean; };
   liveRefreshSeconds: () => number;
@@ -164,7 +164,7 @@ export interface ServerRuntime {
   revisionDestination: (child: string, back: string) => string;
   deletedRepos: Set<string>;
   lookupSession: (candidate: string, touch?: boolean) => Session | null;
-  authorizeMutation: (request: IncomingMessage, who: Who, body: FormView<FormFieldOf<"mutationGuard">>) => { status: number; message: string; reconnect?: import("./mutation-key.js").Reconnect } | null;
+  authorizeMutation: (request: IncomingMessage, who: Who, body: FormView<FormFieldOf<"mutationGuard">>, options?: { allowJson?: boolean }) => { status: number; message: string; reconnect?: import("./mutation-key.js").Reconnect } | null;
   leadSaid: Map<string, { turn: number | null; message: string; }>;
   armTaskResume: (response: ServerResponse, who: Who, taskId: string, named: string, returnTo: "chat" | "task", now: Date) => void;
   chatFetcher: { (input: RequestInfo | URL, init?: RequestInit): Promise<Response>; (input: string | URL | Request, init?: RequestInit): Promise<Response>; };

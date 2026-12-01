@@ -39,7 +39,7 @@ import { packageVersion } from "../monitoring.js";
 import { readChildWindow, type ChildWindow } from "../live-children-read.js";
 import { readMainWindow, type MainWindow } from "../live-main-read.js";
 import { runLiveCommands, typedNotesFor, type Run } from "../store.js";
-import { agentsReadOf, resultDiffContextOf, resultDiffFileOf, resultDiffOf, stepCardsOf, taskResultOf, threadDiffFileOf, threadDiffOf, type ThreadChanges } from "../engine-reads.js";
+import { agentsReadOf, resultDiffContextOf, resultDiffFileOf, resultDiffOf, runDiffContextOf, runDiffFileOf, runDiffOf, stepCardsOf, taskResultOf, threadDiffFileOf, threadDiffOf, type ThreadChanges } from "../engine-reads.js";
 import { liveWindowOf, resultRunOf } from "../engine-service.js";
 import { leadChatOf } from "../engine-chat.js";
 import { remoteAllows } from "../operate-remote.js";
@@ -170,6 +170,56 @@ export function createEngineHandlers(runtime: ServerRuntime) {
       window: liveWindowOf(read.window),
     };
     return sendChecked(response, 200, "liveSessionWindow", body);
+  }
+
+  /** GET /agents/live/run/<id>/diff[?file=<n>[&from=<line>&count=<n>]]: a run's live worktree diff while active, or its
+   * sealed post-run diff once finished (cookie sessions or admitted terminal-remote bearer tokens; re-proved before and after). */
+  async function liveRunDiff(ctx: HandlerContext): Promise<void> {
+    const { url, who, request, response } = ctx;
+    const isRemote = who.via === "bearer" && who.principal !== undefined && isRemoteTerminalRequest(request);
+    if (who.via !== "cookie" && !isRemote) return refusal(response, 403, "session");
+    const params = url.searchParams, fileParam = params.get("file"), fromParam = params.get("from"), countParam = params.get("count");
+    if ([...params.keys()].some(key => key !== "file" && key !== "from" && key !== "count")
+      || ["file", "from", "count"].some(key => params.getAll(key).length > 1)
+      || (fileParam !== null && !/^(0|[1-9][0-9]{0,5})$/.test(fileParam))
+      || (fromParam === null) !== (countParam === null) || (fromParam !== null && fileParam === null)
+      || (fromParam !== null && !/^[1-9][0-9]{0,6}$/.test(fromParam))
+      || (countParam !== null && (!/^[1-9][0-9]{0,2}$/.test(countParam) || Number(countParam) > DIFF_CONTEXT_MAX))) {
+      return refusal(response, 400, "request");
+    }
+    const runId = Number(url.pathname.slice("/agents/live/run/".length, -"/diff".length));
+    const allowed = (): { run: Run; repo: string } | null => {
+      if (who.via === "cookie") {
+        if (rereadBrowser(runtime, request, who) === null) return null;
+        const run = store.getRun(runId);
+        const repo = run === null ? null : runtime.taskRepoOf(run.taskRef);
+        return run !== null && repo !== null && runtime.runVisible(run) && store.accountCanAccess(who.name, repo) ? { run, repo } : null;
+      }
+      if (who.via === "bearer" && who.principal !== undefined && isRemoteTerminalRequest(request)) {
+        if (!admitRemoteTerminalRequest(request, store, who.principal, clock).ok) return null;
+        const run = store.getRun(runId);
+        const repo = run === null ? null : runtime.taskRepoOf(run.taskRef);
+        return run !== null && repo !== null && runtime.runVisible(run) && remoteAllows(store, who.principal, repo) ? { run, repo } : null;
+      }
+      return null;
+    };
+    const admitted = allowed();
+    if (admitted === null) return remoteStands(ctx) ? refusal(response, 404, "run") : undefined;
+    const local = runtime.options.localRunner !== undefined && admitted.run.runner === runtime.options.localRunner;
+    const opts = { local, repo: admitted.repo, nowMs: clock().getTime() };
+    if (fileParam === null) {
+      const payload = runDiffOf(store, evidenceRoot, admitted.run, opts);
+      if (allowed() === null) return remoteStands(ctx) ? refusal(response, 404, "run") : undefined;
+      return sendChecked(response, 200, "resultDiff", payload);
+    }
+    if (fromParam !== null && countParam !== null) {
+      const context = runDiffContextOf(store, evidenceRoot, admitted.run, Number(fileParam), Number(fromParam), Number(countParam), opts);
+      if (allowed() === null) return remoteStands(ctx) ? refusal(response, 404, "run") : undefined;
+      return context === null ? refusal(response, 404, "file") : sendChecked(response, 200, "resultDiffContext", context);
+    }
+    const one = runDiffFileOf(store, evidenceRoot, admitted.run, Number(fileParam), opts);
+    if (allowed() === null) return remoteStands(ctx) ? refusal(response, 404, "run") : undefined;
+    return one === null ? refusal(response, 404, "file") : sendChecked(response, 200, "resultDiffFile", one);
   }
 
   /** This console's Flexible threads (flexible-session.ts): opened the first time interactive agent threads are on, or
@@ -874,7 +924,7 @@ export function createEngineHandlers(runtime: ServerRuntime) {
       try { if (host !== null) await closeFlexibleSessions(store, host); } finally { await made?.close(); }
     },
     registrations: [
-      ...handlersOf("pages", { "engine.hello": hello, "engine.agents": agents, "engine.agents-check": agentsCheck, "engine.chat": leadChat, "agents.live.run": liveRun, "agents.live.thread": liveThread, "agents.live.thread.diff": liveThreadDiff, "agents.live.threads": liveThreads,
+      ...handlersOf("pages", { "engine.hello": hello, "engine.agents": agents, "engine.agents-check": agentsCheck, "engine.chat": leadChat, "agents.live.run": liveRun, "agents.live.run.diff": liveRunDiff, "agents.live.thread": liveThread, "agents.live.thread.diff": liveThreadDiff, "agents.live.threads": liveThreads,
         "agents.live.thread.answer": threadAnswer, "agents.live.thread.start": threadStart, "agents.live.thread.turn": threadTurn, "agents.live.thread.stop": threadClose("stop"), "agents.live.thread.end": threadClose("end"), "agents.live.thread.ship": threadShip, "agents.live.thread.ship-cancel": threadShipCancel, "agents.live.thread.ship-send-back": threadShipSendBack, "agents.live.thread.save": threadSave }),
       ...handlersOf("tasks", { "task.steps": taskSteps, "task.approval": taskApproval, "task.diff": taskDiff, "task.result": taskResult }),
       ...handlersOf("people", {}, { "edge.login-link-json": redeemLink }),

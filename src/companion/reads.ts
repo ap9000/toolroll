@@ -15,14 +15,16 @@
 
 import { IncomingMessage, ServerResponse } from "node:http";
 import { Socket } from "node:net";
+import { agentsLiveOf } from "../agents-live.js";
 import type { WorkRows } from "../contracts/engine-api.js";
 import { checkEngineResponse, ENGINE_API_VERSION } from "../contracts/engine-api.js";
 import { isProtectedWork, protectedChanges } from "../approval-policy.js";
-import { resultDiffContextOf, resultDiffFileOf, resultDiffOf, stepCardsOf } from "../engine-reads.js";
-import { deviceActors, EngineError, liveWindowOf, refuse, resultRunOf, stringOf, TASK_ID } from "../engine-service.js";
+import { resultDiffContextOf, resultDiffFileOf, resultDiffOf, runDiffContextOf, runDiffFileOf, runDiffOf, stepCardsOf } from "../engine-reads.js";
+import { deviceActors, EngineError, liveWindowOf, onlyKeys, refuse, resultRunOf, stringOf, TASK_ID } from "../engine-service.js";
 import { DIFF_CONTEXT_MAX } from "../contracts/engine-api.js";
 import { revisionSourceOf } from "../result-review.js";
 import { boundedContext, phoneDiffPart } from "./diff-parts.js";
+import { readChildWindow } from "../live-children-read.js";
 import { readMainWindow } from "../live-main-read.js";
 import { steerCapabilityOf } from "../steer-capabilities.js";
 import { runLiveCommands, type Store, type TaskFamily } from "../store.js";
@@ -60,6 +62,19 @@ const MAX_CURSOR = 4_096;
 const WORK_ROUTE = ROUTES.find(route => route.id === "work.rows");
 
 const stringParam = (params: Record<string, unknown>, key: string): string | null => stringOf(params, key, false);
+const runIdParam = (params: Record<string, unknown>, key = "run"): string | null => {
+  const value = params[key];
+  if (value === undefined || value === null) return null;
+  if (typeof value === "number" && Number.isSafeInteger(value) && value >= 1 && value <= 999_999_999_999_999) return String(value);
+  if (typeof value === "string") return value;
+  refuse("invalid_params", `${key} must be a run id`);
+};
+const liveFileParam = (params: Record<string, unknown>): "main" | "sub" => {
+  const value = params["file"];
+  if (value === undefined || value === null) return "main";
+  if (value === "main" || value === "sub") return value;
+  refuse("invalid_params", "file must be main or sub");
+};
 
 export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHandlers {
   const { runtime } = deps;
@@ -123,10 +138,11 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
     return run;
   }
 
-  function runWindowOf(runParam: string | null, cursor: string | null) {
+  function runWindowOf(runParam: string | null, file: "main" | "sub", cursor: string | null) {
     const run = runInView(runParam);
     const local = runtime.options.localRunner !== undefined && run.runner === runtime.options.localRunner;
-    const window = local ? readMainWindow(runtime.evidenceRoot, run.id, cursor, { key: cursorKeyBuf, commands: runLiveCommands(store, run.id) }) : null;
+    const read = { key: cursorKeyBuf, commands: runLiveCommands(store, run.id) };
+    const window = local ? (file === "sub" ? readChildWindow(runtime.evidenceRoot, run.id, cursor, read) : readMainWindow(runtime.evidenceRoot, run.id, cursor, read)) : null;
     // Re-proved after the read (a narrowed account or a run gone from view gets nothing it read).
     runInView(runParam);
     return { run, window };
@@ -263,16 +279,95 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
       return { version: ENGINE_API_VERSION, task: family.current.id, key: null, digest: null, nonce: null, terms: [], problem: "Approve on your Mac." };
     }),
 
+    agentsLive: (principal, params) => asDevice(principal, () => {
+      onlyKeys(params, []);
+      const canSee = (run: { taskRef: number; repo: string | null }) =>
+        run.repo !== null && runtime.visible(run.repo) && store.accountCanAccess(principal.accountName, run.repo);
+      const tiles = agentsLiveOf(store, runtime.clock(), {
+        canSee,
+        localRunner: runtime.options.localRunner,
+        evidenceRoot: runtime.evidenceRoot,
+      });
+      const shown = tiles.filter(tile => {
+        const run = store.getRun(tile.runId);
+        const repo = run === null ? null : runtime.taskRepoOf(run.taskRef);
+        return run !== null && repo !== null && runtime.runVisible(run) && runtime.visible(repo) && store.accountCanAccess(principal.accountName, repo);
+      });
+      return {
+        version: ENGINE_API_VERSION,
+        tiles: shown.map(tile => ({
+          runId: tile.runId,
+          taskId: tile.taskId,
+          role: tile.role,
+          state: tile.state,
+          why: tile.why,
+          quietSince: tile.quietSince,
+          agent: tile.agent,
+          provider: tile.agent,
+          model: tile.model,
+          project: tile.project,
+          title: tile.title,
+          startedAt: tile.startedAt,
+          endedAt: tile.endedAt,
+          local: tile.local,
+          parentRun: tile.parentRun,
+          now: tile.now ?? null,
+          ...(tile.subagentCount !== undefined ? { subagentCount: tile.subagentCount } : {}),
+          ...(tile.changedFiles !== undefined ? { changedFiles: tile.changedFiles } : {}),
+        })),
+      };
+    }),
+
+    runDiff: (principal, params) => asDevice(principal, () => {
+      onlyKeys(params, ["run", "file", "part", "from", "count"]);
+      const runParam = runIdParam(params, "run");
+      const fileRaw = params["file"];
+      const intParam = (key: string, min: number, max: number): number | null => {
+        const value = params[key];
+        if (value === undefined) return null;
+        if (typeof value !== "number" || !Number.isInteger(value) || value < min || value > max) refuse("invalid_params", `${key} must be a whole number from ${min} to ${max}`);
+        return value;
+      };
+      if (fileRaw !== undefined && (typeof fileRaw !== "number" || !Number.isInteger(fileRaw) || fileRaw < 0 || fileRaw > 999_999)) {
+        refuse("invalid_params", "file must be a file index");
+      }
+      const part = intParam("part", 0, 9_999);
+      const from = intParam("from", 1, 1_000_000), count = intParam("count", 1, DIFF_CONTEXT_MAX);
+      if ((part !== null || from !== null || count !== null) && fileRaw === undefined) refuse("invalid_params", "part, from and count need file");
+      if ((from === null) !== (count === null) || (part !== null && from !== null)) refuse("invalid_params", "Ask for a part, or for lines from and count.");
+      const run = runInView(runParam);
+      const repo = runtime.taskRepoOf(run.taskRef);
+      const local = runtime.options.localRunner !== undefined && run.runner === runtime.options.localRunner;
+      const opts = { local, repo, nowMs: runtime.clock().getTime() };
+      if (fileRaw === undefined) {
+        const list = runDiffOf(store, runtime.evidenceRoot, run, opts);
+        runInView(runParam);
+        return { ...checkEngineResponse("resultDiff", list), live: list.live };
+      }
+      if (from !== null && count !== null) {
+        const context = runDiffContextOf(store, runtime.evidenceRoot, run, fileRaw as number, from, count, opts);
+        runInView(runParam);
+        if (context === null) refuse("not_found", "No such file.");
+        const problem = context.problem === null ? null : context.problem.replace(/\s*Press w to see it in the browser\.$/, " Open it on your Mac to see the rest.");
+        return { ...boundedContext(checkEngineResponse("resultDiffContext", { ...context, problem })), live: context.live };
+      }
+      const one = runDiffFileOf(store, runtime.evidenceRoot, run, fileRaw as number, opts);
+      runInView(runParam);
+      if (one === null) refuse("not_found", "No such file.");
+      return { ...phoneDiffPart(checkEngineResponse("resultDiffFile", one), part), live: one.live };
+    }),
+
     runWindowRead: (principal, params) => asDevice(principal, () => {
       const cursor = stringParam(params, "cursor");
       if (cursor !== null && cursor.length > MAX_CURSOR) refuse("invalid_cursor", "Start again.");
-      const { run, window } = runWindowOf(stringParam(params, "run"), cursor);
+      const file = liveFileParam(params);
+      const { run, window } = runWindowOf(runIdParam(params, "run"), file, cursor);
       return checkEngineResponse("liveSessionWindow", {
         version: ENGINE_API_VERSION,
         session: { kind: "run", id: run.id, task: null },
         room: `run:${run.id}`,
         live: run.finishedAt === null,
-        file: "main",
+        file,
         window: liveWindowOf(window),
       });
     }),
@@ -281,9 +376,11 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
       // Admitted once now; every tick re-proves the device, the account and the run before anything is emitted.
       let cursor: string | null;
       let runParam: string | null;
+      let file: "main" | "sub";
       try {
-        runParam = stringParam(params, "run");
+        runParam = runIdParam(params, "run");
         cursor = stringParam(params, "cursor");
+        file = liveFileParam(params);
         if (!stands(principal)) return { ok: false, code: "standing_revoked", message: "This iPhone is no longer paired." };
         inContext(principal, () => runInView(runParam));
       } catch (error) {
@@ -299,7 +396,7 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
           // Lost standing or sight of the run: the watch ends as refused, and nothing it queued is sent.
           if (!stands(principal)) { stop(); end?.("denied"); return; }
           const read = inContext(principal, () => {
-            try { return runWindowOf(runParam, cursor); } catch { return null; }
+            try { return runWindowOf(runParam, file, cursor); } catch { return null; }
           });
           if (read === null) { stop(); end?.("denied"); return; }
           const window = read.window;

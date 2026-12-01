@@ -8,6 +8,8 @@
  * task's facts, never the whole Work projection or the task page); the diff reads the sealed patch and parses only the
  * file asked for, so the 2 MB result document is never built for a terminal.
  */
+import { closeSync, constants as fsConstants, fstatSync, openSync, readSync, realpathSync } from "node:fs";
+import { dirname, join, sep } from "node:path";
 import { agentSaidOf, planProblemsOf, type Run, type Store, type TaskFamily } from "./store.js";
 import { codexOfflineDependencySuggestion, failedAttemptSentence, latestFinishedAttempt, stopSuggestionOf } from "./needs-you.js";
 import { pendingAgentChangeOf, planSourceOf, retryPinsOf } from "./local-owner-acts.js";
@@ -799,4 +801,317 @@ export function threadDiffFileOf(thread: string, turn: number, changes: ThreadCh
       meta: one.meta.map(cleanLiveText), hunks: one.hunks.map(hunk => ({ ...hunk, header: cleanLiveText(hunk.header) })),
       lineCount: patchLineCount(one.hunks) },
     linesTruncated: parsed.linesTruncated };
+}
+
+// ---- live worktree diff for an active run (GET /agents/live/run/<id>/diff & Companion run.diff) --------------------
+
+/** Cached per run so polling/SSE never hammers git on an active worktree. */
+const LIVE_DIFF_CACHE_MS = 3_000;
+const LIVE_DIFF_CACHE_MAX = 64;
+const LIVE_DIFF_PATCH_CAP = 512 * 1024;
+const LIVE_DIFF_STATUS_CAP = 256 * 1024;
+const LIVE_DIFF_UNTRACKED_MAX_FILES = 50;
+const LIVE_DIFF_UNTRACKED_FILE_CAP = 64 * 1024;
+const LIVE_DIFF_TIMEOUT_MS = 4_000;
+
+type LiveDiffSnapshot = {
+  at: number;
+  worktree: string;
+  patch: string;
+  truncated: boolean;
+  filesTruncated: boolean;
+  problem: string | null;
+};
+
+const liveWorktreeDiffCache = new Map<number, LiveDiffSnapshot>();
+
+const isInternalLivePath = (rel: string): boolean => {
+  const first = rel.split("/")[0] ?? "";
+  return first === ".git" || first.startsWith(".toolroll-") || first.startsWith(".standing-orders-");
+};
+
+const isSafeRelPath = (rel: string): boolean =>
+  rel !== "" && !rel.startsWith("/") && !rel.includes("\0") && !/[\u0000-\u001f\u007f]/.test(rel)
+    && !rel.split("/").some(part => part === ".." || part === "." || part === "");
+
+/** Redact every line flagged by `scanPatchForSecrets` on top of `shownPatch`'s key-block & keyShaped filter. */
+function redactLivePatch(rawPatch: string): string {
+  const cleaned = shownPatch(rawPatch);
+  const hits = scanPatchForSecrets(cleaned);
+  if (hits.length === 0) return cleaned;
+  const byLine = new Map(hits.map(hit => [hit.line - 1, hit.name] as const));
+  return cleaned.split("\n").map((line, index) => {
+    const name = byLine.get(index);
+    if (name === undefined) return line;
+    const prefix = line.startsWith("+") || line.startsWith("-") || line.startsWith(" ") ? line[0]! : "";
+    return `${prefix}[redacted: ${name} detected on this line]`;
+  }).join("\n");
+}
+
+/** Synthesize a bounded unified diff for one untracked regular text file (skipping symlinks and binary files). */
+function untrackedFilePatch(worktreeReal: string, rel: string, remainingBytes: number): { patch: string; truncated: boolean } | null {
+  if (!isSafeRelPath(rel) || isInternalLivePath(rel)) return null;
+  const full = join(worktreeReal, rel);
+  let parentReal: string;
+  try { parentReal = realpathSync(dirname(full)); } catch { return null; }
+  if (parentReal !== worktreeReal && !parentReal.startsWith(`${worktreeReal}${sep}`)) return null;
+  let fd: number;
+  try { fd = openSync(full, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK); } catch { return null; }
+  try {
+    const stats = fstatSync(fd);
+    if (!stats.isFile()) return null;
+    const cap = Math.min(LIVE_DIFF_UNTRACKED_FILE_CAP, Math.max(0, remainingBytes));
+    if (cap <= 0) return null;
+    const toRead = Math.min(stats.size, cap + 1);
+    const buf = Buffer.alloc(toRead);
+    let got = 0;
+    while (got < toRead) {
+      const n = readSync(fd, buf, got, toRead - got, got);
+      if (n <= 0) break;
+      got += n;
+    }
+    const slice = buf.subarray(0, got);
+    if (slice.includes(0)) return null; // binary file skipped
+    const truncated = stats.size > cap || got > cap;
+    const bounded = truncated ? slice.subarray(0, cap) : slice;
+    let text: string;
+    try { text = new TextDecoder("utf-8", { fatal: true }).decode(bounded); } catch { return null; }
+    const normalized = text.replace(/\r\n/g, "\n");
+    const lines = normalized === "" ? [] : normalized.endsWith("\n") ? normalized.slice(0, -1).split("\n") : normalized.split("\n");
+    if (lines.length === 0) {
+      return { patch: `diff --git a/${rel} b/${rel}\nnew file mode 100644\n--- /dev/null\n+++ b/${rel}`, truncated };
+    }
+    return {
+      patch: [
+        `diff --git a/${rel} b/${rel}`,
+        "new file mode 100644",
+        "--- /dev/null",
+        `+++ b/${rel}`,
+        `@@ -0,0 +1,${lines.length} @@`,
+        ...lines.map(line => `+${line}`),
+      ].join("\n"),
+      truncated,
+    };
+  } catch {
+    return null;
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** Parse `git status --porcelain=v1 -z` to extract untracked file paths (`?? <path>`). */
+function untrackedPathsFromStatus(stdout: string): string[] {
+  const out: string[] = [];
+  const entries = stdout.split("\0");
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i]!;
+    if (entry.length < 4) continue;
+    const xy = entry.slice(0, 2);
+    const path = entry.slice(3);
+    if (xy === "??") {
+      if (isSafeRelPath(path) && !isInternalLivePath(path)) out.push(path);
+    } else if (xy[0] === "R" || xy[0] === "C" || xy[1] === "R" || xy[1] === "C") {
+      i += 1; // skip the original path in porcelain -z rename/copy entries
+    }
+  }
+  return out;
+}
+
+function liveWorktreeSnapshotOf(run: Run, repo: string, nowMs: number): LiveDiffSnapshot {
+  const worktree = run.worktree!;
+  const cached = liveWorktreeDiffCache.get(run.id);
+  if (cached !== undefined && cached.worktree === worktree && nowMs - cached.at < LIVE_DIFF_CACHE_MS) {
+    return cached;
+  }
+  const storeCache = (snapshot: LiveDiffSnapshot): LiveDiffSnapshot => {
+    if (liveWorktreeDiffCache.size >= LIVE_DIFF_CACHE_MAX) {
+      liveWorktreeDiffCache.delete(liveWorktreeDiffCache.keys().next().value!);
+    }
+    liveWorktreeDiffCache.set(run.id, snapshot);
+    return snapshot;
+  };
+  let worktreeReal: string;
+  try { worktreeReal = realpathSync(worktree); } catch {
+    return storeCache({ at: nowMs, worktree, patch: "", truncated: false, filesTruncated: false, problem: "The run's worktree isn't available yet." });
+  }
+  const deadline = Date.now() + LIVE_DIFF_TIMEOUT_MS + 1_000;
+  try {
+    const status = viewedGitSync(worktreeReal, ["status", "--porcelain=v1", "-z", "--untracked-files=all"], {
+      timeoutMs: LIVE_DIFF_TIMEOUT_MS, deadline, maxBuffer: LIVE_DIFF_STATUS_CAP, binding: { repo },
+    });
+    if (status.status !== 0) {
+      return storeCache({ at: nowMs, worktree, patch: "", truncated: false, filesTruncated: false, problem: "Couldn't read the run's live worktree status." });
+    }
+    const baseRef = validSha(run.baseRevision) ?? "HEAD";
+    let diffRes = viewedGitSync(worktreeReal, ["diff", "--no-color", "--unified=3", baseRef], {
+      timeoutMs: LIVE_DIFF_TIMEOUT_MS, deadline, maxBuffer: LIVE_DIFF_PATCH_CAP + 65_536, binding: { repo },
+    });
+    if (diffRes.status !== 0 && baseRef !== "HEAD") {
+      diffRes = viewedGitSync(worktreeReal, ["diff", "--no-color", "--unified=3", "HEAD"], {
+        timeoutMs: LIVE_DIFF_TIMEOUT_MS, deadline, maxBuffer: LIVE_DIFF_PATCH_CAP + 65_536, binding: { repo },
+      });
+    }
+    let truncated = false;
+    let trackedPatch = "";
+    if (diffRes.status === 0) {
+      trackedPatch = diffRes.stdout;
+      if (Buffer.byteLength(trackedPatch, "utf8") > LIVE_DIFF_PATCH_CAP) {
+        truncated = true;
+        trackedPatch = Buffer.from(trackedPatch, "utf8").subarray(0, LIVE_DIFF_PATCH_CAP).toString("utf8");
+        const lastNl = trackedPatch.lastIndexOf("\n");
+        if (lastNl > 0) trackedPatch = trackedPatch.slice(0, lastNl);
+      }
+    } else if (diffRes.stdout.length > 0) {
+      truncated = true;
+      trackedPatch = diffRes.stdout.slice(0, LIVE_DIFF_PATCH_CAP);
+    } else {
+      return storeCache({ at: nowMs, worktree, patch: "", truncated: false, filesTruncated: false, problem: "Couldn't read the run's live diff." });
+    }
+    const untracked = untrackedPathsFromStatus(status.stdout);
+    let filesTruncated = untracked.length > LIVE_DIFF_UNTRACKED_MAX_FILES;
+    const parts: string[] = trackedPatch.trim() === "" ? [] : [trackedPatch.replace(/\n$/, "")];
+    let usedBytes = Buffer.byteLength(trackedPatch, "utf8");
+    for (const rel of untracked.slice(0, LIVE_DIFF_UNTRACKED_MAX_FILES)) {
+      const remaining = LIVE_DIFF_PATCH_CAP - usedBytes;
+      if (remaining < 256) { truncated = true; filesTruncated = true; break; }
+      const added = untrackedFilePatch(worktreeReal, rel, remaining);
+      if (added === null) continue;
+      if (added.truncated) truncated = true;
+      parts.push(added.patch);
+      usedBytes += Buffer.byteLength(added.patch, "utf8") + 1;
+    }
+    const combined = parts.join("\n");
+    const redacted = combined === "" ? "" : redactLivePatch(combined);
+    return storeCache({ at: nowMs, worktree, patch: redacted, truncated, filesTruncated, problem: null });
+  } catch {
+    return storeCache({ at: nowMs, worktree, patch: "", truncated: false, filesTruncated: false, problem: "Couldn't read the run's live changes right now." });
+  }
+}
+
+export type LiveRunDiffOptions = { local: boolean; repo: string | null; nowMs?: number };
+export type LiveRunDiff = ResultDiff & { live: boolean };
+export type LiveRunDiffFile = ResultDiffFile & { live: boolean };
+export type LiveRunDiffContext = ResultDiffContext & { live: boolean };
+
+/** A run's changed files: sealed post-run diff when finished (`live: false`), or bounded secret-redacted live worktree
+ * diff while active (`live: true`). */
+export function runDiffOf(store: Store, evidenceRoot: string, run: Run, options: LiveRunDiffOptions): LiveRunDiff {
+  const taskId = store.externalIdFor(run.taskRef) ?? `run-${run.id}`;
+  if (run.finishedAt !== null) {
+    return { ...resultDiffOf(store, evidenceRoot, taskId, run), live: false };
+  }
+  if (!options.local) {
+    return { version: ENGINE_API_VERSION, live: true, task: taskId, run: run.id, totals: null, files: [], patchTruncated: false,
+      problem: "This run is on another computer; its live changes can't be read here." };
+  }
+  if (run.worktree === null || options.repo === null) {
+    return { version: ENGINE_API_VERSION, live: true, task: taskId, run: run.id,
+      totals: { files: 0, additions: 0, deletions: 0, binary: 0, filesTruncated: false }, files: [], patchTruncated: false, problem: null };
+  }
+  const snap = liveWorktreeSnapshotOf(run, options.repo, options.nowMs ?? Date.now());
+  if (snap.problem !== null) {
+    return { version: ENGINE_API_VERSION, live: true, task: taskId, run: run.id, totals: null, files: [], patchTruncated: false, problem: snap.problem };
+  }
+  const files = patchFiles(snap.patch).map((text, index) => changedFile(text, index, shownName));
+  const additions = files.reduce((sum, one) => sum + one.additions, 0);
+  const deletions = files.reduce((sum, one) => sum + one.deletions, 0);
+  const binary = files.filter(one => one.binary).length;
+  return {
+    version: ENGINE_API_VERSION,
+    live: true,
+    task: taskId,
+    run: run.id,
+    totals: { files: files.length, additions, deletions, binary, filesTruncated: snap.filesTruncated },
+    files,
+    patchTruncated: snap.truncated,
+    problem: null,
+  };
+}
+
+/** One file's hunks of a run's diff (sealed when finished, live worktree when active); null when absent. */
+export function runDiffFileOf(store: Store, evidenceRoot: string, run: Run, file: number, options: LiveRunDiffOptions): LiveRunDiffFile | null {
+  const taskId = store.externalIdFor(run.taskRef) ?? `run-${run.id}`;
+  if (run.finishedAt !== null) {
+    const sealed = resultDiffFileOf(store, evidenceRoot, taskId, run, file);
+    return sealed === null ? null : { ...sealed, live: false };
+  }
+  if (!options.local || run.worktree === null || options.repo === null) return null;
+  const snap = liveWorktreeSnapshotOf(run, options.repo, options.nowMs ?? Date.now());
+  if (snap.problem !== null) return null;
+  const parsed = patchFileOf(snap.patch, file);
+  if (parsed === null) return null;
+  const one = parsed.one;
+  return {
+    version: ENGINE_API_VERSION,
+    live: true,
+    task: taskId,
+    run: run.id,
+    file: {
+      file,
+      path: shownName(one.path),
+      oldPath: one.oldPath === null ? null : shownName(one.oldPath),
+      meta: one.meta.map(cleanLiveText),
+      hunks: one.hunks.map(hunk => ({ ...hunk, header: cleanLiveText(hunk.header) })),
+      lineCount: patchLineCount(one.hunks),
+    },
+    linesTruncated: parsed.linesTruncated,
+  };
+}
+
+/** Lines `from..from+count-1` around a hunk of one file in a run's diff (sealed or live worktree); null when absent. */
+export function runDiffContextOf(store: Store, evidenceRoot: string, run: Run, file: number, from: number, count: number, options: LiveRunDiffOptions): LiveRunDiffContext | null {
+  const taskId = store.externalIdFor(run.taskRef) ?? `run-${run.id}`;
+  if (run.finishedAt !== null) {
+    const sealed = resultDiffContextOf(store, evidenceRoot, taskId, run, file, from, count, options.repo);
+    return sealed === null ? null : { ...sealed, live: false };
+  }
+  if (!options.local || run.worktree === null || options.repo === null) return null;
+  const snap = liveWorktreeSnapshotOf(run, options.repo, options.nowMs ?? Date.now());
+  if (snap.problem !== null) return null;
+  const parsed = patchFileOf(snap.patch, file);
+  if (parsed === null) return null;
+  const { text, one } = parsed;
+  const answer = (lines: ResultDiffContext["lines"], lineCount: number | null, problem: string | null): LiveRunDiffContext =>
+    ({ version: ENGINE_API_VERSION, live: true, task: taskId, run: run.id, file, from, lines, lineCount, problem });
+  const unread = "The rest of this file can't be read here.";
+  if (!Number.isSafeInteger(from) || from < 1 || !Number.isSafeInteger(count) || count < 1 || count > DIFF_CONTEXT_MAX) return answer([], null, unread);
+  if (/^deleted file mode /m.test(text) || /^\+\+\+ \/dev\/null$/m.test(text)) return answer([], 0, "This file was removed by the change.");
+  if (!isSafeRelPath(one.path) || isInternalLivePath(one.path)) return answer([], null, unread);
+  let worktreeReal: string, parentReal: string;
+  try {
+    worktreeReal = realpathSync(run.worktree);
+    parentReal = realpathSync(dirname(join(worktreeReal, one.path)));
+  } catch { return answer([], null, unread); }
+  if (parentReal !== worktreeReal && !parentReal.startsWith(`${worktreeReal}${sep}`)) return answer([], null, unread);
+  let bytes: Buffer;
+  let fd: number;
+  try { fd = openSync(join(worktreeReal, one.path), fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK); } catch { return answer([], null, unread); }
+  try {
+    const stats = fstatSync(fd);
+    if (!stats.isFile()) return answer([], null, "This file isn't text.");
+    if (stats.size > CONTEXT_FILE_BYTES) return answer([], null, "This file is too large to show here.");
+    bytes = Buffer.alloc(stats.size);
+    let at = 0;
+    while (at < stats.size) {
+      const n = readSync(fd, bytes, at, stats.size - at, at);
+      if (n <= 0) return answer([], null, unread);
+      at += n;
+    }
+  } catch { return answer([], null, unread); } finally { closeSync(fd); }
+  let content: string;
+  try {
+    if (bytes.includes(0)) throw new Error("binary");
+    content = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch { return answer([], null, "This file isn't text."); }
+  if (keyMaterialIn(content)) return answer([], null, "This file holds what looks like a private key or secret, so its hidden lines aren't shown here.");
+  const all = content.split("\n");
+  if (all.at(-1) === "") all.pop();
+  const lineCount = all.length;
+  const whole = all.slice(from - 1, from - 1 + count).map(line => line.replace(/\r$/, ""));
+  const hits = new Map(scanPatchForSecrets(["diff --git a/f b/f", `@@ -0,0 +1,${whole.length} @@`, ...whole.map(line => `+${line}`)].join("\n")).map(hit => [hit.line - 3, hit.name] as const));
+  const lines = whole.map((line, index) => {
+    const name = hits.get(index);
+    return { newLine: from + index, text: name === undefined ? cleanLiveText(line.slice(0, CONTEXT_LINE_CHARS)) : `[redacted: ${name} detected on this line]` };
+  });
+  return answer(lines, lineCount, null);
 }

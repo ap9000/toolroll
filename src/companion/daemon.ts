@@ -132,6 +132,8 @@ const PAIRED_DEVICE_GATE1_ROUTES = new Set<string>([
   "task.steps",
   "task.diff",
   "task.approval.read",
+  "agents.live",
+  "run.diff",
   "run.window.read",
   "run.watch.subscribe",
   "device.self.revoke",
@@ -222,6 +224,8 @@ export const PAIRED_DEVICE_WORK_ROUTES = new Set<string>([
   "task.plan",
   "task.steer",
   "task.stop",
+  "task.pause",
+  "task.resume",
 ]);
 
 export interface CompanionReadHandlers {
@@ -233,6 +237,10 @@ export interface CompanionReadHandlers {
   taskDiff: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => Promise<unknown> | unknown;
   /** Pure read helper (`mintNonce: false`) — NEVER calls GET /t/<task>/approval. */
   taskApprovalRead: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => Promise<unknown> | unknown;
+  /** Running/recent fleet tiles (`agents.live`), with PeekSummary metadata. */
+  agentsLive?: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => unknown;
+  /** Live worktree diff while running, or sealed post-run diff once finished (`run.diff`). */
+  runDiff?: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => unknown;
   runWindowRead: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => Promise<unknown> | unknown;
   /** What the account may see right now, as an opaque fingerprint (its standing, credential generation, projects and
    * the console's ceiling). Taken before a read; anything queued for the phone is sent only while it still matches. */
@@ -1430,10 +1438,23 @@ export class CompanionDaemonEngine {
           const calls: Record<string, () => unknown> = {
             "work.rows": () => r.workRows(p, params), "task.steps": () => r.taskSteps(p, params), "task.diff": () => r.taskDiff(p, params),
             "task.approval.read": () => r.taskApprovalRead(p, params), "run.window.read": () => r.runWindowRead(p, params),
+            "agents.live": () => r.agentsLive !== undefined ? r.agentsLive(p, params) : Promise.reject(Object.assign(new Error("Fleet live view is not configured."), { code: "unsupported" })),
+            "run.diff": () => r.runDiff !== undefined ? r.runDiff(p, params) : Promise.reject(Object.assign(new Error("Run diff is not configured."), { code: "unsupported" })),
             "passkey.status": () => a.passkeyStatus(p), "passkey.lock": () => a.passkeyLock(p), "passkey.unlock": () => a.passkeyUnlock(p, params),
             "passkey.register.begin": () => a.passkeyRegisterBegin(p, params), "passkey.register.finish": () => a.passkeyRegisterFinish(p, params),
             "approval.challenge": () => a.approvalChallenge(p, params), "task.approve": () => a.taskApprove(p, params), "task.accept": () => a.taskAccept(p, params),
-            "task.land": () => a.taskLand(p, params), "task.ship": () => a.taskShip(p, params), "task.resume": () => a.taskResume(p, params), "passkey.policy": () => a.passkeyPolicy(p, params),
+            "task.land": () => a.taskLand(p, params), "task.ship": () => a.taskShip(p, params),
+            "task.resume": () => {
+              const isPauseResume = this.work !== null
+                && typeof params["run"] === "number"
+                && params["runId"] === undefined
+                && params["challenge"] === undefined
+                && params["assertion"] === undefined
+                && params["useFreshSession"] === undefined;
+              if (isPauseResume || this.actions === null) return this.work!.call(p, "task.resume", params);
+              return a.taskResume(p, params);
+            },
+            "passkey.policy": () => a.passkeyPolicy(p, params),
             "chat.read": () => c.chatRead(p, params), "chat.send": () => c.chatSend(p, params), "chat.card.confirm": () => c.chatCardConfirm(p, params),
             "chat.card.dismiss": () => c.chatCardDismiss(p, params), "chat.upload.begin": () => c.attachments!.uploadBegin(p, params),
             "chat.upload.part": () => c.attachments!.uploadPart(p, params), "chat.upload.finish": () => c.attachments!.uploadFinish(p, params),

@@ -1,0 +1,333 @@
+/**
+ * Track P3a: Companion RPC Parity — `agents.live`, `run.diff`, `run.window.read` / `run.watch.subscribe` with
+ * `file: "sub"`, and `task.pause` / `task.resume` (live-pause vs Gate 2 stopped-run preservation).
+ */
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import type { Server } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { attemptKeyOf } from "../agent-board.js";
+import { acquire } from "../claim.js";
+import { storeEvidence } from "../evidence.js";
+import { liveDir, openLiveLog } from "../live.js";
+import { register } from "../runner.js";
+import { addApprover } from "../scope.js";
+import { createDecisionServer, phoneReadsOf } from "../serve.js";
+import { openStore, type Store } from "../store.js";
+import { CompanionDaemonEngine, type CompanionReadHandlers, type PairedDevicePrincipal } from "./daemon.js";
+import { activatePendingDevice, loadOrCreateCompanionHostKeys, savePendingDevice } from "./store.js";
+import { createCompanionWork } from "./work.js";
+import { EngineWire, PairingPhone, PhoneSession } from "../../test/companion-phone.js";
+
+const T0 = new Date("2026-11-29T10:00:00.000Z");
+const KEY = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+const GIT_ENV = {
+  ...process.env,
+  GIT_CONFIG_GLOBAL: "/dev/null",
+  GIT_CONFIG_NOSYSTEM: "1",
+  GIT_TERMINAL_PROMPT: "0",
+  GIT_AUTHOR_NAME: "Test",
+  GIT_AUTHOR_EMAIL: "test@example.com",
+  GIT_COMMITTER_NAME: "Test",
+  GIT_COMMITTER_EMAIL: "test@example.com",
+};
+
+function git(cwd: string, ...args: string[]): string {
+  return execFileSync("git", args, { cwd, env: GIT_ENV, encoding: "utf8" }).trim();
+}
+
+let dir: string;
+let store: Store;
+let server: Server;
+let evidenceRoot: string;
+let repoA: string;
+let repoB: string;
+let worktreeA: string;
+let reads: CompanionReadHandlers;
+let beaPrincipal: PairedDevicePrincipal;
+let visibleRun: number;
+let hiddenRun: number;
+let sealedRun: number;
+let clockAt = T0.getTime();
+const clock = () => new Date(clockAt);
+
+function startRun(id: string, repo: string, worktree: string): number {
+  store.createTask({ id, title: `Task ${id}` }, T0);
+  const ref = store.refFor("built-in", id, "ours").id;
+  store.placeTask(ref, repo);
+  const took = acquire(store, ref, "mac-runner", { now: clock(), token: "tok-mac", ttlMs: 3_600_000 });
+  if (!took.ok) throw new Error(took.reason);
+  return store.startRun({
+    taskRef: ref,
+    leaseId: took.claim.leaseId,
+    runner: "mac-runner",
+    branch: `b-${id}`,
+    worktree,
+    now: clock(),
+    route: { routeDigest: "legacy", phase: "build", provider: "claude", model: "sonnet", chosen: "legacy" },
+  });
+}
+
+beforeEach(() => {
+  clockAt = T0.getTime();
+  dir = realpathSync(mkdtempSync(join(tmpdir(), "so-p3a-comp-")));
+  evidenceRoot = join(dir, "evidence");
+  repoA = join(dir, "repo-a");
+  repoB = join(dir, "repo-b");
+  worktreeA = join(dir, "wt-a");
+  mkdirSync(evidenceRoot, { mode: 0o700 });
+  mkdirSync(liveDir(evidenceRoot), { mode: 0o700 });
+  for (const d of [repoA, repoB]) {
+    mkdirSync(d);
+    git(d, "init", "-q", "-b", "main");
+  }
+  mkdirSync(join(repoA, "src"));
+  writeFileSync(join(repoA, "src/item.ts"), "export const x = 1;\n");
+  git(repoA, "add", "src/item.ts");
+  git(repoA, "commit", "-qm", "init");
+  git(repoA, "worktree", "add", "-q", "-b", "b-t-vis", worktreeA);
+  writeFileSync(join(worktreeA, "src/item.ts"), "export const x = 2;\n");
+
+  store = openStore(join(dir, "state.db"));
+  const alex = addApprover(store, "alex", T0);
+  if (!alex.ok) throw new Error("alex");
+  const bea = addApprover(store, "bea", T0, { name: "alex", token: alex.token });
+  if (!bea.ok) throw new Error("bea");
+  expect(store.setAccountProjects("bea", [repoA], "alex", T0)).toEqual({ ok: true });
+  loadOrCreateCompanionHostKeys(store.handle, T0);
+  register(store, { name: "mac-runner", host: "mac", capacity: 6, repos: [repoA, repoB], now: T0, newToken: () => "tok-mac" });
+
+  server = createDecisionServer({
+    store,
+    evidenceRoot,
+    repos: [repoA, repoB],
+    localRunner: "mac-runner",
+    clock,
+  });
+  reads = phoneReadsOf(server)!;
+
+  visibleRun = startRun("t-vis", repoA, worktreeA);
+  const visRef = store.lookupRef("t-vis")!.id;
+  store.handle.prepare(
+    "INSERT INTO agent_now (task_ref, run, attempt_key, state, state_at, transcript_at, said_note, diff_files) VALUES (?, ?, ?, 'busy', ?, ?, ?, ?)",
+  ).run(visRef, visibleRun, attemptKeyOf(store, visibleRun)!, T0.toISOString(), T0.toISOString(), "Writing parity tests", 1);
+  const log = openLiveLog(evidenceRoot, visibleRun, { base: worktreeA, commands: false })!;
+  log.observe({
+    type: "assistant",
+    parent_tool_use_id: null,
+    message: { content: [{ type: "text", text: "Main stream note" }, { type: "tool_use", id: "child-1", name: "Task", input: { description: "Helper task" } }] },
+  });
+  log.observe({
+    type: "assistant",
+    parent_tool_use_id: "child-1",
+    message: { content: [{ type: "text", text: "Subagent stream note" }] },
+  });
+  log.close();
+
+  hiddenRun = startRun("t-hid", repoB, repoB);
+  sealedRun = startRun("t-sealed", repoA, repoA);
+  store.finishRun(sealedRun, { outcome: "built", committed: true, now: T0 });
+  const patch = "diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ a/a.ts\n@@ -1 +1 @@\n-old\n+new\n";
+  storeEvidence(store, evidenceRoot, sealedRun, "terminal-diff", "diff.patch", Buffer.from(patch), "git diff (exit 0)", T0, { captureStatus: "ok" });
+
+  const identity = store.workspaceIdentity();
+  savePendingDevice(store.handle, {
+    deviceId: "dev_bea",
+    accountName: "bea",
+    deviceName: "Bea's iPhone",
+    phoneStaticPub: Buffer.alloc(32, 1),
+    deviceRelayPub: Buffer.alloc(32, 2),
+    devicePsk: Buffer.alloc(32, 3),
+    recoveryGeneration: identity.recoveryGeneration,
+    accountGeneration: store.accountOf("bea")!.generation,
+    createdAt: T0.toISOString(),
+  });
+  expect(activatePendingDevice(store, "dev_bea", T0)).toBe("activated");
+  beaPrincipal = {
+    kind: "paired-device",
+    deviceId: "dev_bea",
+    accountName: "bea",
+    workspaceId: identity.id,
+    recoveryGeneration: identity.recoveryGeneration,
+    requestFromThisComputer: false,
+  };
+});
+
+afterEach(async () => {
+  vi.useRealTimers();
+  await new Promise<void>(resolve => server.close(() => resolve()));
+  store.close();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+describe("Companion Gate 1 reads: agents.live, run.diff, run.window.read & run.watch.subscribe (file: sub)", () => {
+  test("agents.live returns scoped fleet tiles with now, subagentCount, changedFiles, provider, model", async () => {
+    const res = await reads.agentsLive!(beaPrincipal, {}) as {
+      version: number;
+      tiles: { runId: number; taskId: string | null; now: string | null; subagentCount: number; changedFiles: number; provider: string; model: string | null }[];
+    };
+    expect(res.version).toBe(1);
+    const vis = res.tiles.find(t => t.runId === visibleRun);
+    expect(vis).toMatchObject({
+      runId: visibleRun,
+      taskId: "t-vis",
+      now: "Writing parity tests",
+      subagentCount: 1,
+      changedFiles: 1,
+      provider: "claude",
+      model: "sonnet",
+    });
+    expect(res.tiles.some(t => t.runId === hiddenRun)).toBe(false);
+  });
+
+  test("run.diff returns live worktree diff, file hunks, sealed fallback, and denies hidden runs", async () => {
+    const live = await reads.runDiff!(beaPrincipal, { run: visibleRun }) as { live: boolean; run: number; files: { path: string }[] };
+    expect(live).toMatchObject({ live: true, run: visibleRun });
+    expect(live.files.map(f => f.path)).toEqual(["src/item.ts"]);
+
+    const hunk = await reads.runDiff!(beaPrincipal, { run: visibleRun, file: 0 }) as { live: boolean; part: number; file: { path: string } };
+    expect(hunk).toMatchObject({ live: true, part: 0, file: { path: "src/item.ts" } });
+
+    const sealed = await reads.runDiff!(beaPrincipal, { run: sealedRun }) as { live: boolean; run: number; files: { path: string }[] };
+    expect(sealed).toMatchObject({ live: false, run: sealedRun });
+    expect(sealed.files.map(f => f.path)).toEqual(["a.ts"]);
+
+    await expect(reads.runDiff!(beaPrincipal, { run: hiddenRun })).rejects.toMatchObject({ code: "not_found" });
+  });
+
+  test("run.window.read and run.watch.subscribe support file: 'sub' while keeping 'main' default", async () => {
+    const mainWin = await reads.runWindowRead(beaPrincipal, { run: visibleRun }) as { window: { records: unknown[] } };
+    expect(JSON.stringify(mainWin.window.records)).toContain("Main stream note");
+    expect(JSON.stringify(mainWin.window.records)).not.toContain("Subagent stream note");
+
+    const subWin = await reads.runWindowRead(beaPrincipal, { run: visibleRun, file: "sub" }) as { window: { records: unknown[] } };
+    expect(JSON.stringify(subWin.window.records)).toContain("Subagent stream note");
+    expect(JSON.stringify(subWin.window.records)).not.toContain("Main stream note");
+
+    const watched: string[] = [];
+    const sub = reads.runWatchSubscribe!(
+      beaPrincipal,
+      { run: visibleRun, file: "sub" },
+      record => watched.push(record.toString("utf8")),
+      () => {},
+    );
+    expect(sub.ok).toBe(true);
+    await new Promise(resolve => setTimeout(resolve, 20));
+    if (sub.ok) sub.unsubscribe();
+    expect(watched.join("\n")).toContain("Subagent stream note");
+    expect(watched.join("\n")).not.toContain("Main stream note");
+  });
+});
+
+describe("Companion task.pause & task.resume + daemon dispatch", () => {
+  test("task.pause pauses a live Claude build and task.resume resumes it without touching Gate 2 stopped-run resume", async () => {
+    // Mark t-vis running and visibleRun as a live Claude build accepting steering + pause input
+    store.setTaskState("t-vis", "running", T0);
+    store.setRunPhase(visibleRun, "agent-running", T0);
+    store.markSteerFolderOpened(visibleRun, T0);
+    store.markLiveInputOpened(visibleRun, T0);
+    const work = createCompanionWork({
+      runtime: {
+        store,
+        clock,
+        evidenceRoot,
+        managedRepos: () => [repoA, repoB],
+        visible: path => path === repoA || path === repoB,
+        familyOf: task => store.taskFamilyOf(task, [repoA, repoB], false),
+        runVisible: run => run.id === visibleRun || run.id === sealedRun,
+      },
+      nowMs: () => clockAt,
+    });
+
+    const paused = await work.call(beaPrincipal, "task.pause", {
+      task: "t-vis",
+      run: visibleRun,
+      note: "Check edge case first",
+      idempotencyKey: KEY(1),
+    }) as { task: string; run: number; paused: boolean; resumed: boolean; pause: number; replayed: boolean };
+    expect(paused).toMatchObject({ task: "t-vis", run: visibleRun, paused: true, resumed: false, replayed: false });
+    expect(store.pauseStateOf(visibleRun)).toBe("pausing");
+
+    // Replay returns cached receipt cleanly
+    expect(await work.call(beaPrincipal, "task.pause", {
+      task: "t-vis",
+      run: visibleRun,
+      note: "Check edge case first",
+      idempotencyKey: KEY(1),
+    })).toMatchObject({ task: "t-vis", run: visibleRun, paused: true, resumed: false, replayed: true });
+
+    // Runner sends interrupt and confirms paused -> task.resume queues a resume
+    store.markPauseSent(paused.pause, new Date(clockAt + 500));
+    store.markRunPaused(visibleRun, new Date(clockAt + 1_000));
+    expect(store.pauseStateOf(visibleRun)).toBe("paused");
+
+    const resumed = await work.call(beaPrincipal, "task.resume", {
+      task: "t-vis",
+      run: visibleRun,
+      idempotencyKey: KEY(2),
+    }) as { task: string; run: number; resumed: boolean; replayed: boolean };
+    expect(resumed).toMatchObject({ task: "t-vis", run: visibleRun, resumed: true, replayed: false });
+    expect(store.unsentResumes(visibleRun).length).toBe(1);
+
+    // Daemon dispatch: live-pause task.resume goes to work.call; Gate 2 task.resume goes to actions.taskResume
+    const gate2Calls: unknown[] = [];
+    const workCalls: string[] = [];
+    const engine = new CompanionDaemonEngine({
+      store,
+      paths: () => [{ kind: "direct", url: "ws://192.168.1.20:4199/v1/direct" }],
+      handlers: reads,
+      work: {
+        call: async (p, route, params) => {
+          workCalls.push(route);
+          return work.call(p, route, params);
+        },
+      },
+      actions: {
+        passkeyChallenge: () => ({ challenge: "c" }),
+        taskApprove: () => ({ ok: true }),
+        taskRevise: () => ({ ok: true }),
+        taskCancel: () => ({ ok: true }),
+        taskResume: (_p: unknown, params: unknown) => { gate2Calls.push(params); return { ok: true, gate: 2 }; },
+      } as never,
+    });
+    try {
+      const started = engine.startPairing("alex", "alex:s", store.accountOf("alex")!.generation);
+      if (!started.ok) throw new Error(started.error);
+      const phone = await PairingPhone.scan(started.qr, EngineWire.open(engine, "pair", started.qr.pairSessionId));
+      await phone.ready();
+      await engine.confirmPairing(started.qr.pairSessionId, "alex:s");
+      const out = await phone.answer(1);
+      if (!out || !out.ok) throw new Error("pair failed");
+      const paired = phone.paired(out.result);
+      await phone.done(paired.deviceId);
+      await phone.answer(3);
+
+      const session = await PhoneSession.connect(paired, EngineWire.open(engine, "device", paired.deviceId));
+      expect(await session.call("device.hello")).toMatchObject({ ok: true });
+      expect(await session.call("agents.live", {})).toMatchObject({ ok: true, result: { version: 1 } });
+      expect(await session.call("run.diff", { run: visibleRun })).toMatchObject({ ok: true, result: { live: true, run: visibleRun } });
+
+      // Live pause via daemon
+      store.markRunPaused(visibleRun, new Date(clockAt + 2_000));
+      const liveResume = await session.call("task.resume", { task: "t-vis", run: visibleRun, idempotencyKey: KEY(3) });
+      expect(liveResume).toMatchObject({ ok: true, result: { task: "t-vis", run: visibleRun, resumed: true } });
+      expect(workCalls).toContain("task.resume");
+      expect(gate2Calls).toHaveLength(0);
+
+      // Gate 2 stopped-run resume via daemon (runId + challenge) still routes to actions.taskResume
+      const gate2Resume = await session.call("task.resume", {
+        task: "t-sealed",
+        runId: String(sealedRun),
+        challenge: "chal-1",
+        useFreshSession: true,
+        idempotencyKey: KEY(4),
+      });
+      expect(gate2Resume).toMatchObject({ ok: true, result: { ok: true, gate: 2 } });
+      expect(gate2Calls).toHaveLength(1);
+    } finally {
+      engine.handleRelayDisconnected();
+    }
+  });
+});
