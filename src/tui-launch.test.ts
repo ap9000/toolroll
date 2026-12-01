@@ -418,16 +418,28 @@ setTimeout(() => process.exit(${code}), 2000);
   });
 
   test("past the ready deadline the hand-off is expired for good: a late ready line sends nothing, and a binary that ignores SIGTERM is killed", async () => {
-    // Ignores SIGTERM, says ready late (after the deadline, before the kill), and would wait forever.
+    // Ignores SIGTERM and says ready only once that has come (after the deadline, before the kill); would wait forever.
+    // The launcher's two timers are the test's: the deadline passes once the stand-in says its handler is in (a slow
+    // start must never let the SIGTERM land first), and the kill once its late ready line has reached the launcher.
     const stubborn = join(dir, "stubborn.mjs");
-    writeFileSync(stubborn, `#!${process.execPath}\nimport { writeSync } from "node:fs";\nprocess.on("SIGTERM", () => {});\nsetTimeout(() => writeSync(4, ${JSON.stringify(READY)}), 450);\nsetInterval(() => {}, 1000);\n`);
+    writeFileSync(stubborn, `#!${process.execPath}\nimport { writeSync } from "node:fs";\nprocess.on("SIGTERM", () => writeSync(4, ${JSON.stringify(READY)}));\nwriteSync(1, "armed\\n");\nsetInterval(() => {}, 1000);\n`);
     chmodSync(stubborn, 0o755);
     const { seen, started: watch } = watchLink();
     let child: import("node:child_process").ChildProcess | null = null;
+    let lateReady = false;
     const at = Date.now();
-    const end = await runTuiBinary({ binary: stubborn, link: LINK, session: session(false), project: null, stdio: ["ignore", "ignore", "ignore"],
-      started: one => { child = one; watch(one); }, readyMs: 250, killAfterMs: 500 });
-    expect(end).toBe("classic");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const end = await runTuiBinary({ binary: stubborn, link: LINK, session: session(false), project: null, stdio: ["ignore", "pipe", "ignore"],
+        started: one => {
+          child = one; watch(one);
+          one.stdout?.once("data", () => vi.advanceTimersByTime(250));
+          // After the launcher's own reader has had the line (it listens after this one).
+          (one.stdio[4] as import("node:stream").Readable).on("data", chunk => { if (String(chunk).includes('"ready"')) { lateReady = true; setImmediate(() => vi.advanceTimersByTime(500)); } });
+        }, readyMs: 250, killAfterMs: 500 });
+      expect(end).toBe("classic");
+    } finally { vi.useRealTimers(); }
+    expect(lateReady).toBe(true);
     expect(seen.written).toBe(false);
     expect((child as import("node:child_process").ChildProcess | null)?.signalCode).toBe("SIGKILL");
     expect(Date.now() - at).toBeLessThan(5_000);
