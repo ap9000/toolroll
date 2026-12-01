@@ -15,28 +15,27 @@
  * Everything this page asks of the companion engine goes through phone-engine-api.ts (the frozen §7 interfaces).
  */
 
-import { loosens, phoneApprovalPolicyOf, phoneApprovalWords, setPhoneApprovalPolicy } from "../companion/passkey-gate.js";
-import { isPhoneApprovalWindow, PHONE_APPROVAL_WINDOWS } from "../phone-approvals-schema.js";
-import { getPairedDevice } from "../companion/store.js";
 import { createHash } from "node:crypto";
 import type { ServerResponse } from "node:http";
-import { CONSOLE_FORMS, checkResponse, readForm } from "../contracts/console-api.js";
+import type { PhoneViewData } from "../browser/views/settings-types.js";
 import type { PhoneAccess } from "../companion/access.js";
+import { loosens, phoneApprovalPolicyOf, phoneApprovalWords, setPhoneApprovalPolicy } from "../companion/passkey-gate.js";
+import { getPairedDevice } from "../companion/store.js";
+import { CONSOLE_FORMS, checkResponse, readForm } from "../contracts/console-api.js";
+import { isPhoneApprovalWindow, PHONE_APPROVAL_WINDOWS } from "../phone-approvals-schema.js";
 import { encodeQr } from "../qr.js";
-import { html, joinHtml, postForm, type Html } from "../html.js";
 import { authenticateAccount } from "../scope.js";
-import { settingsSubPage } from "../settings-groups-ui.js";
-import { kitSectionForm } from "../settings-kit.js";
-import { refuse, relativeAge, screen } from "./chrome.js";
+import { relativeAge } from "./chrome-helpers.js";
 import type { HandlerContext } from "./handler-context.js";
 import { handlersOf } from "./handler-registry.js";
 import { redirect, respond } from "./http.js";
-import { acts, btn, codeLine, infoLine, note, notice, settingsRecord, settingsSection } from "./kit.js";
+import { oneTimePhonePairScreen, settingsViewScreen } from "./one-time-secret.js";
 import {
   cancelPairing, confirmPairing, isPasskeyEnrollmentOpen, listPasskeys, listPhones, openPasskeyEnrollment, pairingView, parsePasskeyWindowMinutes, passkeyWindowMinutes, pathStates, removePhone, renamePhone, revokePasskey, savePasskeyWindow, endPasskeyWindows, startPairing,
   openPasskeySetupForPairedPhone, closePasskeySetup,
-  type AccountPasskeyRow, type DirectPathState, type HostedPathState, type PairingView, type PasskeyWindowMinutes, type PhoneRow, type PhoneService, type RetiredReason,
+  type AccountPasskeyRow, type HostedPathState, type PairingView, type PasskeyWindowMinutes, type PhoneService, type RetiredReason,
 } from "./phone-engine-api.js";
+import { refuse } from "./refuse.js";
 import type { ServerRuntime } from "./runtime.js";
 import { browserCaller, type Who } from "./session.js";
 
@@ -57,23 +56,18 @@ function bindingOf(who: CookieWho): string {
   return `${who.name}:${who.session.generation}:${createHash("sha256").update(who.session.csrf).digest("base64url").slice(0, 22)}`;
 }
 
-/** The QR as an inline SVG drawn through the escaping templates (path data is digits and h/v/M/z only). */
-function qrFigure(text: string, label: string): Html {
+/** The QR as inline SVG dim + path data (digits and h/v/M/z only). */
+function qrSvgData(text: string): { dim: number; path: string } {
   const code = encodeQr(text, "M");
   const border = 4, dim = code.size + border * 2;
   let path = "";
   for (let y = 0; y < code.size; y++) for (let x = 0; x < code.size; x++) if (code.dark(x, y)) path += `M${x + border},${y + border}h1v1h-1z`;
-  return html`<figure class="k-phone-qr"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${dim} ${dim}" shape-rendering="crispEdges" role="img" aria-label="${label}"><rect width="${dim}" height="${dim}" fill="#fff"/><path d="${path}" fill="#000"/></svg></figure>`;
+  return { dim, path };
 }
 
 /** A confirm code read aloud one character at a time, its two halves apart: "HFX-2B0" → "H F X, 2 B 0". */
 export function spokenCode(code: string): string {
   return code.split("-").map(half => half.split("").join(" ")).join(", ");
-}
-
-/** The line above the code: the phone's own name when it sent one worth saying (every iPhone is "iPhone" by default). */
-function codeLead(deviceName: string | null): string {
-  return deviceName !== null && deviceName.trim() !== "" && deviceName !== "iPhone" ? `“${deviceName}” should be showing this code:` : "Your iPhone should be showing this code:";
 }
 
 /** "Nov 27, 14:02": two phones paired the same day can still be told apart. */
@@ -149,138 +143,27 @@ export function createPhoneSettingsHandlers(runtime: Pick<ServerRuntime, "store"
    * the engine holds the pairing itself. Entries the engine no longer knows are pruned when read (L10). */
   const openPairings = new Map<string, { id: string; service: PhoneService; passkeyWindow?: string }>();
 
-  const show = (response: ServerResponse, status: number, body: Html, options: { sensitive?: boolean; script?: boolean } = {}) =>
-    runtime.sendScreen(response, status, screen("Phone", body, {
-      chrome: runtime.chromeFor(null, "settings"),
-      ...(options.sensitive === true ? { forceSensitive: true } : {}),
-      ...(options.script === true ? { functional: { script: PHONE_PAIRING_SCRIPT, fetches: true } } : {}),
-    }));
-
-  /** The typed password proves this very person and session (Telegram's rule): an approver, at this generation. */
   const passwordHolds = (who: CookieWho, password: string): boolean => {
     const proved = authenticateAccount(store, who.name, password);
     return proved.ok && proved.role === "approver" && proved.generation === who.session.generation;
   };
   const hasPassword = (who: CookieWho): boolean => store.accountOf(who.name)?.passwordSet === true;
   const passwordProblem = (who: CookieWho): string => hasPassword(who) ? "Enter your Toolroll password." : "Set a password to pair a phone.";
-
-  /** Who runs a relay, in words for the hosted copy. */
   const runBy = (host: string): string => host === DEFAULT_RELAY_HOST ? "run by Toolroll" : "the relay this Toolroll is set up to use (TOOLROLL_RELAY_URL)";
 
-  /** The direct path: each address labelled, Tailscale found or not, and what stops a phone that the page can't see. */
-  function directRecord(direct: DirectPathState, hostedWorks: boolean): Html {
-    const title = `On ${thisMac}'s network`;
-    if (direct.state === "off") return html``;
-    if (direct.state === "failed") {
-      const what = direct.port === null ? "Toolroll couldn't start listening for phones" : `Toolroll couldn't open port ${direct.port}`;
-      const error = (direct.error ?? "unknown error").replace(/\.+$/, "");
-      const command = html`<code class="k-mono">TOOLROLL_PHONE_PORT=4300 toolroll</code>`;
-      return settingsRecord({ title, sub: joinHtml([
-        notice(html`Phones can't connect to ${thisMac} directly. ${what}: ${error}.`),
-        direct.port === null ? (hostedWorks ? note("Connecting from anywhere still works.") : "")
-          : note(html`${hostedWorks ? "Connecting from anywhere still works. To connect directly, quit" : "Quit"} the app using that port, or start Toolroll with ${command}.`),
-      ]) });
-    }
-    const label = (kind: "lan" | "tailnet") => kind === "tailnet" ? "Tailscale" : "Wi-Fi / Ethernet";
-    const at = (address: string) => direct.port === null || address.includes(":") ? address : `${address}:${direct.port}`;
-    const list = direct.addresses.length === 0
-      ? note(`${ThisMac} isn't on a network a phone can reach right now. Join Wi-Fi.`)
-      : html`<ul class="k-phone-addrs">${direct.addresses.map(one => html`<li><span class="k-phone-addr-k">${label(one.kind)}</span><code class="k-mono">${at(one.address)}</code></li>`)}</ul>`;
-    return settingsRecord({ title, sub: joinHtml([
-      html`<span>Direct, no relay: on the same Wi-Fi, or anywhere over Tailscale when your phone has it too.</span>`,
-      list,
-      direct.tailscale === "not_found" ? html`<span class="k-phone-line">Tailscale: not found on ${thisMac}. Optional — <a class="k-link" href="https://tailscale.com/download">get Tailscale</a> to connect directly from anywhere.</span>` : "",
-      html`<span class="k-phone-line">${mac ? "If macOS asks whether Toolroll may accept incoming connections, click Allow. " : "If a firewall asks whether Toolroll may accept incoming connections, allow it. "}Phones can't reach ${thisMac} while it's asleep.</span>`,
-    ]) });
-  }
-
-  function hostedRecord(hosted: HostedPathState, configured: boolean): Html {
-    if (hosted.state === "off") return settingsRecord({ title: "Anywhere else", sub: configured ? `Off. Your phone connects only on ${thisMac}'s network.` : `Off (TOOLROLL_RELAY_URL=off). Your phone connects only on ${thisMac}'s network.` });
-    const host = new URL(hosted.relay).host;
-    const now = hosted.state === "connected" ? "Connected." : hosted.state === "unreachable" ? html`Can't reach it right now (${hosted.error}); Toolroll keeps trying.` : "Connecting…";
-    return settingsRecord({ title: "Anywhere else", sub: joinHtml([
-      html`<span>Through ${codeLine(host)}, ${runBy(host)}. End-to-end encrypted: the relay sees when your phone and ${thisMac} connect, never what they send. ${now}</span>`,
-      hosted.superseded === true ? notice("Another Toolroll with this workspace's keys is connected to the relay. Phones connecting from anywhere reach that one; stop it, or turn off connecting from anywhere on one of them.") : "",
-    ]) });
-  }
-
-  /** The pairing panel: every view drawn, the current one shown; the page script switches between them. */
-  function pairingPanel(view: PairingView, qr: PageOptions["qr"] | undefined, setsUpApprovals: boolean): Html {
-    const id = view.pairSessionId;
-    const left = Math.max(0, view.expiresAtMs - runtime.clock().getTime());
-    const shown = view.status === "awaiting_confirm" ? "code" : view.status === "confirming" ? "confirming" : view.status === "finishing" ? "finishing" : qr !== undefined ? "scan" : "waiting";
-    const hidden = (name: string) => name === shown ? html`` : html` hidden`;
-    const cancel = (label = "Cancel") => postForm("/settings/phone/cancel", html`<button type="submit" class="k-btn k-btn-outline k-btn-sm"><span class="k-face">${label}</span></button>`, { hidden: { pairing: id } });
-    const expires = html`<p class="k-note" data-phone-expires>This code works once, for 5 minutes.</p>`;
-    // Without JavaScript the waiting views reload on their own (a meta refresh only a browser without scripts reads).
-    const reload = html`<noscript><meta http-equiv="refresh" content="5"></noscript>`;
-    const code = view.confirmCode ?? "";
-    // A one-time value is on this panel (the QR, the code to compare): the page is sensitive however it is drawn.
-    return html`<div id="phone-pairing" class="k-phone-pairing" data-one-time-secret data-pairing="${id}" data-left-ms="${left}" data-shown="${shown}">\
-${qr === undefined ? "" : html`<div data-view="scan"${hidden("scan")}>\
-<ol class="k-phone-steps"><li>Open the Toolroll app on your iPhone and tap <strong>Pair with your Mac</strong>.</li><li>Scan this code. ${ThisMac} then shows a short code to compare.</li></ol>\
-${qrFigure(qr.payload, "Pairing code for the Toolroll iPhone app")}\
-<details class="k-phone-paste"><summary class="k-note">Can't scan? Copy the pairing code and paste it in the app.</summary><textarea readonly rows="5" aria-label="Pairing code">${qr.payload}</textarea></details>\
-${expires}${note("Treat this code like your password: anyone who scans it before you can try to pair.")}\
-<noscript><p class="k-note">After you scan it, <a class="k-link" href="/settings/phone#phone-pair">open Settings → Phone</a> to compare codes.</p></noscript>\
-${acts(cancel())}</div>`}\
-${qr !== undefined ? "" : html`<div data-view="waiting"${hidden("waiting")}>${shown === "waiting" ? reload : ""}\
-<p class="k-phone-wait" role="status">Waiting for your iPhone to scan the code…</p>${expires}\
-${note("The QR code is shown only once. If you closed it before scanning, cancel and pair again.")}${acts(cancel())}</div>`}\
-<div data-view="code"${hidden("code")}>\
-<p class="k-note" data-phone-device>${codeLead(view.deviceName)}</p>\
-<p class="k-phone-code"><span aria-hidden="true" data-phone-code>${code}</span><span class="k-sr" data-phone-code-spoken>${spokenCode(code)}</span></p>\
-${note("Only confirm if your iPhone shows exactly this code. If it doesn't, cancel: someone else may have scanned your QR code.")}${expires}\
-<div class="k-acts">${postForm("/settings/phone/confirm", html`<button type="submit" class="k-btn k-btn-primary k-btn-sm"><span class="k-face">Codes match — pair</span></button>`, { hidden: setsUpApprovals ? { pairing: id, setup: "1" } : { pairing: id } })}${cancel()}</div>\
-${setsUpApprovals ? note("Confirming also lets this iPhone set up its passkey for approvals in the next 5 minutes.") : ""}</div>\
-<div data-view="confirming"${hidden("confirming")}>${shown === "confirming" ? reload : ""}<p class="k-phone-wait" role="status">Saving the pairing…</p></div>\
-<div data-view="finishing"${hidden("finishing")}>${shown === "finishing" ? reload : ""}<p class="k-phone-wait" role="status">Finishing on the iPhone…</p>\
-${note("Keep the Toolroll app open until it says it's paired.")}</div>\
-</div>`;
-  }
-
-  /** A finished pairing's outcome, said once (the owner's own cancel is neutral). */
-  function outcomeLine(view: PairingView): Html {
+  const outcomeInfo = (view: PairingView): { tone: "info" | "notice"; text: string } | null => {
     switch (view.status) {
-      case "paired": return infoLine("Your iPhone is paired. Open the Toolroll app to see your work.");
-      case "cancelled": return infoLine("Pairing cancelled.");
-      case "expired": return notice("That pairing code expired. Pair again.");
-      case "contested": return notice("Another device used this code, so pairing stopped. Pair again and keep the code to yourself.");
-      case "failed": return notice(view.error === null ? "Pairing didn't finish. Pair again." : `Pairing didn't finish: ${view.error} Pair again.`);
-      default: return html``;
+      case "paired": return { tone: "info", text: "Your iPhone is paired. Open the Toolroll app to see your work." };
+      case "cancelled": return { tone: "info", text: "Pairing cancelled." };
+      case "expired": return { tone: "notice", text: "That pairing code expired. Pair again." };
+      case "contested": return { tone: "notice", text: "Another device used this code, so pairing stopped. Pair again and keep the code to yourself." };
+      case "failed": return { tone: "notice", text: view.error === null ? "Pairing didn't finish. Pair again." : `Pairing didn't finish: ${view.error} Pair again.` };
+      default: return null;
     }
-  }
+  };
 
-  function phoneRecord(phone: PhoneRow, now: Date): Html {
-    const seen = phone.lastSeenAt === null ? "never connected" : `last connected ${relativeAge(phone.lastSeenAt, now)}`;
-    if (phone.state === "retired") {
-      return settingsRecord({ title: html`<span class="k-muted">${phone.name}</span>`, sub: `${RETIRED_WORDS[phone.retiredReason ?? "removed"]} · paired ${pairedOn(phone.pairedAt)}`,
-        attrs: { "data-phone": phone.deviceId, "data-phone-state": "retired" } });
-    }
-    const rename = html`<details class="k-phone-rename"><summary class="k-link">Rename</summary>${postForm("/settings/phone/rename", html`\
-<label class="k-phone-rename-f"><span class="k-sr">New name for ${phone.name}</span><input class="k-input" type="text" name="name" value="${phone.name}" maxlength="${PHONE_NAME_MAX}" required autocomplete="off" spellcheck="false"></label>\
-<button type="submit" class="k-btn k-btn-outline k-btn-sm"><span class="k-face">Save name</span></button>`, { hidden: { device: phone.deviceId } })}</details>`;
-    // How often this phone asks for its passkey (its own setting, kept here; v193). Asking less often takes the password.
-    const policy = phoneApprovalPolicyOf(store, phone.deviceId);
-    const approvals = kitSectionForm({
-      proof: "phone-approvals", action: "/settings/phone/approvals", id: `phone-approvals-${phone.deviceId}`, hidden: { device: phone.deviceId }, native: true,
-      save: { label: "Save", variant: "outline" }, confirm: `Change approvals on ${phone.name}`,
-      body: html`<label class="k-field"><span>Approvals on ${phone.name}</span><select name="minutes">${joinHtml(PHONE_APPROVAL_WINDOWS.map(m =>
-        html`<option value="${String(m)}"${policy.minutes === m ? html` selected` : ""}>${phoneApprovalWords(m)}</option>`))}</select></label>`,
-    });
-    return settingsRecord({
-      title: phone.name,
-      sub: phone.state === "finishing" ? `Finishing on the iPhone… · paired ${pairedOn(phone.pairedAt)}`
-        : `Paired ${pairedOn(phone.pairedAt)} · ${seen} · Approvals: ${phoneApprovalWords(policy.minutes).toLowerCase()}`,
-      attrs: { "data-phone": phone.deviceId, "data-phone-state": phone.state },
-      more: joinHtml([rename, approvals, kitSectionForm({ proof: "phone-remove", action: "/settings/phone/remove", id: `phone-remove-${phone.deviceId}`, hidden: { device: phone.deviceId },
-        save: { label: "Remove", variant: "danger" }, confirm: `Remove ${phone.name}`, body: "" })]),
-    });
-  }
-
-  function page(who: CookieWho, options: PageOptions = {}): { body: Html; script: boolean } {
+  function buildPhoneView(who: CookieWho, options: PageOptions = {}): PhoneViewData {
     const access = deps.access, on = access.enabled(), service = access.service(), now = runtime.clock();
-    const problem = options.problem === undefined ? "" : notice(options.problem);
     const operator = store.isInstanceOperator(who.name);
     const passworded = hasPassword(who);
     const hostedChoice = access.hostedChoice();
@@ -289,169 +172,201 @@ ${note("Keep the Toolroll app open until it says it's paired.")}</div>\
     const direct = paths?.direct ?? null, hosted: HostedPathState = paths?.hosted ?? { state: "off", superseded: false };
     const directWorks = direct !== null && direct.state === "listening" && direct.addresses.length > 0;
     const hostedWorks = hosted.state === "connected";
-    // Pair is offered only when a phone could reach this computer now (U7).
     const reachable = on && (directWorks || hostedWorks);
 
-    // 1. The iPhone app: on or off, and how a phone reaches this computer — directly on its network, through the relay.
-    const hostedBox = (checked: boolean): Html => hostedHost === null ? html`` : html`<label class="k-phone-hosted"><input type="checkbox" name="hosted" value="1"${checked ? html` checked` : ""}> <span>Also connect from anywhere through ${codeLine(hostedHost)}, ${runBy(hostedHost)}. It's end-to-end encrypted: the relay sees when your phone and ${thisMac} connect, never what they send, and it can't act for you.</span></label>`;
-    const notOnStore = note(html`The iPhone app isn't on the App Store yet. <a class="k-link" href="${COMPANION_DOCS_URL}">How to install it</a>`);
-    const accessBody = !passworded
-      // No password, nothing to finish: one notice and the way to set one (U1). The server still refuses without it.
-      ? joinHtml([notOnStore, infoLine("Set a password to pair a phone. Pairing and removing phones ask for it, so only you can do them."),
-        acts(btn("Set a password", { variant: "primary", sm: true, href: "/password/set?next=%2Fsettings%2Fphone" }))])
-      : joinHtml([
-        notOnStore,
-        ...access.problems().map(text => notice(text)),
-        on && access.hostedApprovalStale() ? notice(hostedHost === null
+    const hostedApprovalStaleText = on && access.hostedApprovalStale()
+      ? (hostedHost === null
           ? `Connecting from anywhere is off on ${thisMac} now (TOOLROLL_RELAY_URL=off).`
-          : html`This Toolroll's relay setting changed to ${codeLine(hostedHost)}. Phones connect only on ${thisMac}'s network until you approve the new relay below.`) : "",
-        on && direct !== null ? joinHtml([directRecord(direct, hostedWorks), hostedRecord(hosted, hostedHost !== null)]) : "",
-        !operator ? note(on ? "Whoever runs this Toolroll turned phone access on." : "Ask whoever runs this Toolroll to turn on phone access.")
-          : on ? joinHtml([
-            // One ink act per screen (U13): Pair an iPhone is it; the relay switch is an outline.
-            hostedHost === null ? "" : kitSectionForm({ proof: "phone-access", action: "/settings/phone/access", id: "phone-hosted-form", native: true,
-              hidden: { act: access.hostedEnabled() ? "hosted-off" : "hosted-on" },
-              save: access.hostedEnabled() ? { label: "Stop connecting from anywhere", variant: "outline" } : { label: `Connect from anywhere through ${hostedHost}`, variant: "outline" },
-              confirm: access.hostedEnabled() ? "Stop connecting from anywhere" : "Connect from anywhere", body: "" }),
-            kitSectionForm({ proof: "phone-access", action: "/settings/phone/access", id: "phone-access-form", native: true,
-              hidden: { act: "off" }, save: { label: "Turn off phone access", variant: "danger" }, confirm: "Turn off phone access",
-              body: note("Paired phones stay paired but can't connect until you turn it back on.") }),
-          ])
-          : kitSectionForm({ proof: "phone-access", action: "/settings/phone/access", id: "phone-access-form", native: true,
-            hidden: { act: "on" }, save: { label: "Turn on phone access" }, confirm: "Turn on phone access",
-            body: joinHtml([
-              note(`Your phone connects straight to ${thisMac} on the same Wi-Fi (or over Tailscale).`),
-              hostedHost === null ? note(`Connecting from anywhere is off on ${thisMac} (TOOLROLL_RELAY_URL=off).`) : hostedBox(true),
-            ]) }),
-      ]);
-    const accessSection = settingsSection({
-      id: "phone-access", title: "iPhone app", state: on ? " · On" : " · Off",
-      lead: on ? `Your paired iPhone can see what needs you, read plans, steps and changes, watch agents work, and approve with a passkey.`
-        : "Let the Toolroll iPhone app see your work. Nothing is shared until you pair a phone.",
-      body: accessBody,
-    });
+          : `This Toolroll's relay setting changed to ${hostedHost}. Phones connect only on ${thisMac}'s network until you approve the new relay below.`)
+      : null;
 
-    // This person's passkeys (ADR 0005), read before Pair: confirming a pairing also opens passkey setup while none is active.
+    const directSummary: PhoneViewData["directSummary"] = !passworded || !on || direct === null || direct.state === "off"
+      ? null
+      : direct.state === "failed"
+        ? {
+            title: `On ${thisMac}'s network`,
+            failed: {
+              what: direct.port === null ? "Toolroll couldn't start listening for phones" : `Toolroll couldn't open port ${direct.port}`,
+              error: (direct.error ?? "unknown error").replace(/\.+$/, ""),
+              portCommand: direct.port === null ? null : "TOOLROLL_PHONE_PORT=4300 toolroll",
+              hostedWorks,
+            },
+            firewallText: "",
+          }
+        : {
+            title: `On ${thisMac}'s network`,
+            ...(direct.addresses.length === 0
+              ? { noAddressText: `${ThisMac} isn't on a network a phone can reach right now. Join Wi-Fi.` }
+              : {
+                  addresses: direct.addresses.map(one => ({
+                    label: one.kind === "tailnet" ? "Tailscale" : "Wi-Fi / Ethernet",
+                    address: direct.port === null || one.address.includes(":") ? one.address : `${one.address}:${direct.port}`,
+                  })),
+                }),
+            tailscaleNotFound: direct.tailscale === "not_found",
+            firewallText: `${mac ? "If macOS asks whether Toolroll may accept incoming connections, click Allow. " : "If a firewall asks whether Toolroll may accept incoming connections, allow it. "}Phones can't reach ${thisMac} while it's asleep.`,
+          };
+
+    const hostedHostUrl = hosted.state !== "off" ? new URL(hosted.relay).host : "";
+    const hostedSummary: PhoneViewData["hostedSummary"] = !passworded || !on || direct === null
+      ? null
+      : hosted.state === "off"
+        ? {
+            offText: hostedHost !== null
+              ? `Off. Your phone connects only on ${thisMac}'s network.`
+              : `Off (TOOLROLL_RELAY_URL=off). Your phone connects only on ${thisMac}'s network.`,
+            host: "",
+            runBy: "",
+            statusWords: "",
+            superseded: false,
+          }
+        : {
+            offText: null,
+            host: hostedHostUrl,
+            runBy: runBy(hostedHostUrl),
+            statusWords: hosted.state === "connected" ? "Connected." : hosted.state === "unreachable" ? `Can't reach it right now (${hosted.error}); Toolroll keeps trying.` : "Connecting…",
+            superseded: hosted.superseded === true,
+          };
+
     const passkeys = passworded ? listPasskeys(store, who.name) : [];
     const activePasskeys = passkeys.filter(k => k.revokedAt === null);
-    // The last step after pairing (or Set up): setup is open and no passkey yet. Said once — under the pairing's outcome
-    // when it just finished, otherwise in Passkey approvals — and the page script reloads when it changes.
     let lastStepSaid = false;
     const lastStepOpen = (): boolean => passworded && activePasskeys.length === 0 && isPasskeyEnrollmentOpen(service, who.name);
-    const lastStepLine = (): Html => { lastStepSaid = true; return html`<div id="phone-passkey-wait">${infoLine("Last step: on your iPhone, confirm with Face ID or your passcode to turn on approvals.")}</div>`; };
 
-    // 2. Pair: the QR (only on the pair POST's answer), the pairing in progress, or the button.
     const binding = bindingOf(who);
-    let script = false;
-    let pairBody: Html | null = null;
+    let pair: PhoneViewData["pair"] = null;
     if (passworded) {
       const opened = openPairings.get(binding);
       let open: PairingView | null = null, restarted = false;
       if (opened !== undefined) {
         open = opened.service === service && service !== null ? pairingView(service, opened.id, binding) : null;
-        // Not known any more: phone access restarted under it (M10.8), or the engine let a finished one go (L10).
         if (open === null) { restarted = opened.service !== service; openPairings.delete(binding); }
       }
       const live = open !== null && ["awaiting_scan", "awaiting_ready", "awaiting_confirm", "confirming", "finishing"].includes(open.status);
       if (open !== null && live) {
-        script = true;
-        pairBody = pairingPanel(open, options.qr?.pairSessionId === open.pairSessionId ? options.qr : undefined, activePasskeys.length === 0);
+        pair = {
+          live: {
+            pairSessionId: open.pairSessionId,
+            status: open.status,
+            confirmCode: open.confirmCode ?? null,
+            deviceName: open.deviceName ?? null,
+            leftMs: Math.max(0, open.expiresAtMs - now.getTime()),
+            setsUpApprovals: activePasskeys.length === 0,
+          },
+          outcome: null,
+          lastStepWait: false,
+          reachable,
+          whyNotReachable: null,
+        };
       } else {
-        // A finished pairing's outcome is shown once, then forgotten. A problem said above replaces it (M10.3).
         if (open !== null) openPairings.delete(binding);
-        // A pairing that didn't finish closes the passkey setup its confirm opened (that phone can never use it).
         if (open !== null && open.status !== "paired" && opened?.passkeyWindow !== undefined) closePasskeySetup(service, who.name, opened.passkeyWindow);
         const paired = options.problem === undefined && open !== null && open.status === "paired";
-        const last = options.problem !== undefined ? ""
-          : paired && lastStepOpen() ? joinHtml([infoLine("Your iPhone is paired."), lastStepLine()])
-            : open !== null ? outcomeLine(open) : restarted ? notice("Pairing stopped because phone access restarted. Pair again.") : "";
-        const why = !on ? note(operator ? "Turn on phone access first." : "Ask whoever runs this Toolroll to turn on phone access.")
-          : hosted.state === "starting" && !directWorks ? note(`Connecting to ${new URL(hosted.relay).host}… Reload this page in a moment.`)
+        let outcome: { tone: "info" | "notice"; text: string } | null = null;
+        let lastStepWait = false;
+        if (options.problem === undefined) {
+          if (paired && lastStepOpen()) {
+            outcome = { tone: "info", text: "Your iPhone is paired." };
+            lastStepWait = true;
+            lastStepSaid = true;
+          } else if (open !== null) {
+            outcome = outcomeInfo(open);
+          } else if (restarted) {
+            outcome = { tone: "notice", text: "Pairing stopped because phone access restarted. Pair again." };
+          }
+        }
+        const whyNotReachable = reachable
+          ? null
+          : !on ? (operator ? "Turn on phone access first." : "Ask whoever runs this Toolroll to turn on phone access.")
+          : hosted.state === "starting" && !directWorks ? `Connecting to ${new URL(hosted.relay).host}… Reload this page in a moment.`
           : direct !== null && direct.state === "failed" && !hostedWorks
-            ? note(hostedHost !== null && !access.hostedEnabled() ? "Direct connections aren't working (see above). Turn on connecting from anywhere to pair now." : `Direct connections aren't working (see above), so a phone can't reach ${thisMac} yet.`)
-            : note(`A phone has no way to reach ${thisMac} yet. Join Wi-Fi${hostedHost !== null ? ", or connect from anywhere" : ""}.`);
-        pairBody = joinHtml([
-          last,
-          reachable
-            ? kitSectionForm({ proof: "phone-pair", action: "/settings/phone/pair", id: "phone-pair-form", native: true, save: { label: "Pair an iPhone" },
-              confirm: "Pair an iPhone with Toolroll", body: note("You'll get a QR code to scan with the Toolroll app. It works once, for 5 minutes.") })
-            : why,
-        ]);
+            ? (hostedHost !== null && !access.hostedEnabled() ? "Direct connections aren't working (see above). Turn on connecting from anywhere to pair now." : `Direct connections aren't working (see above), so a phone can't reach ${thisMac} yet.`)
+            : `A phone has no way to reach ${thisMac} yet. Join Wi-Fi${hostedHost !== null ? ", or connect from anywhere" : ""}.`;
+        pair = { live: null, outcome, lastStepWait, reachable, whyNotReachable };
       }
     }
-    const pairSection = pairBody === null ? "" : settingsSection({ id: "phone-pair", title: "Pair an iPhone", body: pairBody });
-    if (options.qr !== undefined) {
-      // The QR answer is a focused page: the pairing and nothing else to act on.
-      return { body: settingsSubPage("access", "Phone", joinHtml([problem, pairSection]), { lead: "Pair an iPhone with the Toolroll app." }), script };
-    }
 
-    // 3. This person's own phones (an approver sees and renames or removes only their own) — read from the workspace, so
-    // a lost phone can be seen and removed with phone access off, without turning it back on first.
     const phones = listPhones(store, { accountName: who.name }, now);
-    const current = phones.filter(one => one.state !== "retired"), retired = phones.filter(one => one.state === "retired");
-    const devices = phones.length === 0 && !passworded ? "" : settingsSection({
-      id: "phone-devices", title: "Your phones", state: current.length === 0 ? " · None" : ` · ${current.length}`,
-      body: joinHtml([
-        current.length === 0 ? note("No phones are paired.") : joinHtml(current.map(phone => phoneRecord(phone, now))),
-        retired.length === 0 ? "" : html`<h3 class="k-phone-sub">Removed or signed out in the last 30 days</h3>${joinHtml(retired.map(phone => phoneRecord(phone, now)))}`,
-      ]),
-    });
-
-    // 4. Passkey approvals (ADR 0005): explicit signed-in Mac consent window, approval window cadence, & per-credential revocation.
+    const currentPhones = phones.filter(one => one.state !== "retired");
+    const retiredPhones = phones.filter(one => one.state === "retired");
     const enrollmentOpen = isPasskeyEnrollmentOpen(service, who.name);
     const windowMins = passkeyWindowMinutes(store);
-    const passkeyRecord = (k: AccountPasskeyRow): Html => settingsRecord({
-      title: k.label,
-      sub: k.lastUsedAt === null ? `Registered ${pairedOn(k.createdAt)} · not used yet` : `Registered ${pairedOn(k.createdAt)} · last used ${relativeAge(k.lastUsedAt, now)}`,
-      attrs: { "data-passkey": k.credentialId },
-      more: kitSectionForm({ proof: "phone-passkey-revoke", action: "/settings/phone/passkey/revoke", id: `passkey-revoke-${k.credentialId.slice(0, 12)}`,
-        hidden: { credential: k.credentialId }, save: { label: "Revoke passkey", variant: "danger" }, confirm: `Revoke passkey ${k.label}`, body: "" }),
-    });
-    // The passkey prompt is one setting for the whole workspace: an instance operator's to change (route-table.ts), shown
-    // read-only to every other approver it applies to.
-    const alwaysAsks = note("Shipping, landing, protected work and exceptions always ask. Opening the app and confirming with your passkey unlocks approvals for this window.");
-    const windowForm = kitSectionForm({
-      proof: "phone-passkey-window",
-      action: "/settings/phone/passkey/window",
-      id: "phone-passkey-window-form",
-      native: true,
-      save: { label: "Save", variant: "outline" },
-      confirm: "Change the passkey prompt",
-      body: joinHtml([
-        html`<label class="k-field"><span>Passkey prompt</span><select name="window">${joinHtml(PASSKEY_PROMPTS.map(m => html`<option value="${String(m)}"${windowMins === m ? html` selected` : ""}>${promptLabel(m)}</option>`))}</select></label>`,
-        alwaysAsks,
-      ]),
-    });
-    const passkeySection = !passworded || (current.length === 0 && activePasskeys.length === 0) ? "" : settingsSection({
-      id: "phone-passkeys",
-      title: "Passkey approvals",
-      state: activePasskeys.length === 0 ? " · Not set up" : ` · ${activePasskeys.length} active · ${promptLabel(windowMins)}`,
-      lead: "Approve plans, accept results, land and ship from your paired iPhone. Each one is confirmed with a passkey and checked on this Mac.",
-      body: joinHtml([
-        enrollmentOpen
-          ? activePasskeys.length === 0 ? (lastStepSaid ? "" : lastStepLine())
-            : infoLine("Set up is open for 5 minutes. On your paired iPhone, open Settings → Passkey approvals and tap Add another passkey.")
-          : on && current.length > 0
-            ? kitSectionForm({ proof: "phone-passkey-enable", action: "/settings/phone/passkey/enable", id: "phone-passkey-enable-form", native: true,
-              save: { label: activePasskeys.length === 0 ? "Set up a passkey on iPhone" : "Add another passkey", variant: "outline" },
-              confirm: "Set up a passkey on iPhone",
-              body: note("Gives your paired iPhone 5 minutes to register a passkey for this workspace.") })
-            : "",
-        activePasskeys.length === 0 ? note("No passkeys registered yet.") : joinHtml(activePasskeys.map(passkeyRecord)),
-        operator
-          ? settingsRecord({ title: "Passkey prompt", sub: promptLabel(windowMins), more: windowForm })
-          : settingsRecord({ title: "Passkey prompt", sub: `${promptLabel(windowMins)} · Whoever runs this Toolroll sets this.`, more: alwaysAsks }),
-      ]),
-    });
 
-    // The page script also waits for the last step (it follows a pairing first; the line is drawn once that one ended).
-    if (lastStepSaid) script = true;
-    return { body: settingsSubPage("access", "Phone", joinHtml([problem, accessSection, pairSection, devices, passkeySection]), { lead: "The Toolroll iPhone app: what needs you, in your pocket." }), script };
+    return {
+      thisMac,
+      ThisMac,
+      on,
+      operator,
+      passworded,
+      notOnStoreUrl: COMPANION_DOCS_URL,
+      accessProblems: passworded ? access.problems() : [],
+      hostedApprovalStaleText,
+      directSummary,
+      hostedSummary,
+      hostedHost,
+      hostedEnabled: access.hostedEnabled(),
+      pair,
+      devices: {
+        showSection: phones.length > 0 || passworded,
+        current: currentPhones.map(phone => {
+          const seen = phone.lastSeenAt === null ? "never connected" : `last connected ${relativeAge(phone.lastSeenAt, now)}`;
+          const policy = phoneApprovalPolicyOf(store, phone.deviceId);
+          return {
+            deviceId: phone.deviceId,
+            name: phone.name,
+            sub: phone.state === "finishing"
+              ? `Finishing on the iPhone… · paired ${pairedOn(phone.pairedAt)}`
+              : `Paired ${pairedOn(phone.pairedAt)} · ${seen} · Approvals: ${phoneApprovalWords(policy.minutes).toLowerCase()}`,
+            state: phone.state,
+            minutes: policy.minutes,
+            minuteChoices: PHONE_APPROVAL_WINDOWS.map(m => [String(m), phoneApprovalWords(m)] as const),
+          };
+        }),
+        retired: retiredPhones.map(phone => ({
+          deviceId: phone.deviceId,
+          name: phone.name,
+          sub: `${RETIRED_WORDS[phone.retiredReason ?? "removed"]} · paired ${pairedOn(phone.pairedAt)}`,
+        })),
+      },
+      passkeys: {
+        showSection: passworded && (currentPhones.length > 0 || activePasskeys.length > 0),
+        enrollmentOpen,
+        lastStepSaid,
+        stateText: activePasskeys.length === 0 ? "Not set up" : `${activePasskeys.length} active · ${promptLabel(windowMins)}`,
+        canEnable: !enrollmentOpen && on && currentPhones.length > 0,
+        enableLabel: activePasskeys.length === 0 ? "Set up a passkey on iPhone" : "Add another passkey",
+        active: activePasskeys.map((k: AccountPasskeyRow) => ({
+          credentialId: k.credentialId,
+          label: k.label,
+          sub: k.lastUsedAt === null
+            ? `Registered ${pairedOn(k.createdAt)} · not used yet`
+            : `Registered ${pairedOn(k.createdAt)} · last used ${relativeAge(k.lastUsedAt, now)}`,
+        })),
+        promptText: promptLabel(windowMins),
+        windowMinutes: windowMins,
+        windowChoices: PASSKEY_PROMPTS.map(m => [String(m), promptLabel(m)] as const),
+      },
+    };
   }
 
   const render = (response: ServerResponse, status: number, who: CookieWho, options: PageOptions = {}) => {
-    const built = page(who, options);
-    return show(response, status, built.body, { script: built.script });
+    const data = buildPhoneView(who, options);
+    const followPairing = data.pair?.live !== null || data.pair?.lastStepWait === true
+      || (data.passkeys.enrollmentOpen && data.passkeys.active.length === 0);
+    return runtime.sendScreen(
+      response,
+      status,
+      settingsViewScreen("Phone", {
+        kind: "settings-phone",
+        data,
+        said: null,
+        problem: options.problem ?? null,
+      }, {
+        chrome: runtime.chromeFor(null, "settings"),
+        sensitive: true,
+        ...(followPairing ? { functional: { script: PHONE_PAIRING_SCRIPT, fetches: true } } : {}),
+      }),
+    );
   };
 
   async function phonePage(ctx: HandlerContext): Promise<void> {
@@ -499,8 +414,23 @@ ${note("Keep the Toolroll app open until it says it's paired.")}</div>\
     const started = startPairing(service, who.name, binding, who.session.generation);
     if (!started.ok) return render(ctx.response, 409, who, { problem: started.error });
     openPairings.set(binding, { id: started.qr.pairSessionId, service });
-    const built = page(who, { qr: { payload: JSON.stringify(started.qr), pairSessionId: started.qr.pairSessionId, expiresAtMs: started.expiresAtMs } });
-    return show(ctx.response, 200, built.body, { sensitive: true, script: built.script });
+    const qrPayload = JSON.stringify(started.qr);
+    const activePasskeys = listPasskeys(store, who.name).filter(k => k.revokedAt === null);
+    return runtime.sendScreen(
+      ctx.response,
+      200,
+      oneTimePhonePairScreen({
+        chrome: runtime.chromeFor(null, "settings"),
+        pairSessionId: started.qr.pairSessionId,
+        thisMac,
+        ThisMac,
+        leftMs: Math.max(0, started.expiresAtMs - runtime.clock().getTime()),
+        qrSvg: qrSvgData(qrPayload),
+        qrPayload,
+        setsUpApprovals: activePasskeys.length === 0,
+        script: PHONE_PAIRING_SCRIPT,
+      }),
+    );
   }
 
   const pairingAct = (op: "confirm" | "cancel") => async (ctx: HandlerContext): Promise<void> => {

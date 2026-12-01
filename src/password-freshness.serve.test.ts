@@ -153,14 +153,14 @@ test("the task page's approve form: a remembered password is one click, a lapsed
   const fresh = await pageOf("t-next-fresh");
   expect(fresh).toContain('action="/t/t-next-fresh/approve"');
   expect(fresh).toContain("data-approval-fresh");
-  expect(fresh).not.toContain("Type your password to approve.");
+  expect(fresh).not.toContain("Asks for your password.");
   // The one click approves through the same POST check as the task page.
   expect((await post("/t/t-next-fresh/approve", { nonce: nonceOf(fresh), digest: remembered.digest, token: "", return: "next" })).status).toBe(303);
   expect(store.getScope("t-next-fresh")?.approvedBy).toBe("alex");
   await filed("t-next-stale");
   vi.spyOn(Date, "now").mockReturnValue(Date.now() + 16 * 60_000);
   const lapsed = await pageOf("t-next-stale");
-  expect(lapsed).toContain("Type your password to approve.");
+  expect(lapsed).toContain("Asks for your password.");
   expect(lapsed).not.toContain("data-approval-fresh");
   vi.restoreAllMocks();
   const { setPasswordless } = await import("./passwordless.js");

@@ -634,7 +634,7 @@ describe("through Settings, end to end", () => {
     expect(addToolTo(store, REPO, spec, "custom", "alex", T0, { home: state })).toMatchObject({ ok: true });
     const cookie = (await fetch(`${base}/login`, { method: "POST", body: new URLSearchParams({ name: "alex", token }), redirect: "manual" })).headers.get("set-cookie")!.split(";")[0]!;
     const before = await (await fetch(`${base}/settings/tools?repo=${encodeURIComponent(REPO)}`, { headers: { cookie } })).text();
-    const csrf = /<input type="hidden" name="csrf" value="([^"]+)">/.exec(before)![1]!;
+    const csrf = /name="csrf" value="([^"]+)"/.exec(before)![1]!;
     const saved = await fetch(`${base}/settings/tools/change`, { method: "POST", headers: { cookie, origin: base }, redirect: "manual",
       body: new URLSearchParams({ csrf, repo: REPO, shown: REPO, action: "secret", name: "sentry", secret: "SENTRY_ACCESS_TOKEN", value: CANARY, password: token }) });
     expect(saved.status).toBe(303);

@@ -65,7 +65,8 @@ test("the owner signs with their password; a wrong password and a stale page cha
   const signed = await post(cookie, `/flows/${flow}/unattended`, { csrf, days: "2", budget: "3", runs: "4", password: token, revision, schedules });
   expect(signed).toMatchObject({ status: 200, body: { ok: true, said: "Runs on its own until Aug 13, 22:00 UTC.", view: { unattended: { active: { until: "2026-08-13T22:00:00.000Z" } } } } });
   const html2 = await (await fetch(`${base}/flows/${flow}`, { headers: { cookie } })).text();
-  expect(html2).toContain("Runs on its own until Aug 13, 22:00 UTC");
+  expect(html2).toContain("Runs on its own until Aug 13");
+  expect(html2).toContain("Ends Aug 13, 22:00 UTC");
 
   // No password: lowering authority is one click.
   const off = await post(cookie, `/flows/${flow}/unattended-off`, { csrf });

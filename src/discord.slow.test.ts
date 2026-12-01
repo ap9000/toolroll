@@ -52,7 +52,11 @@ import { verifyApproverStanding } from "./principal.js";
 import { assignmentOf } from "./assignment.js";
 import { TeamLeads } from "./team-leads.js";
 import { ceilingDigestOf } from "./principal.js";
-import { discordSettingsHtml } from "./discord-settings.js";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { FormToken } from "./browser/ui/index.js";
+import { ChatAppPageView } from "./browser/views/settings-pages-view.js";
+import { buildDiscordViewData } from "./server/settings.js";
 import { effectivePrimary, savePrimary } from "./webhooks.js";
 import { createDecisionServer } from "./serve.js";
 import { flowFromSteps } from "./flows.js";
@@ -746,7 +750,13 @@ test("credentials stay private; card text cannot ping people or hide terms in ma
     expect(statSync(join(dir, "discord-connection.json")).mode & 0o777).toBe(
       0o600,
     );
-  const html = htmlString(withFormToken("csrf", () => discordSettingsHtml(store, dir)));
+  const html = renderToStaticMarkup(
+    createElement(
+      FormToken.Provider,
+      { value: "csrf" },
+      createElement(ChatAppPageView, { data: buildDiscordViewData(store, dir, "owner"), said: null, problem: null }),
+    ),
+  );
   expect(html).toContain("&lt;application&gt;");
   expect(html).not.toContain(TOKEN);
   savePrimary(dir, "discord");

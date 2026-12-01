@@ -59,8 +59,10 @@ test("a person sends a finding from the task page, it shows there as text, and t
   const view = (await page("/t/t-1")).view as BrowserTaskView;
   const section = view.sections.find(one => one.id === "findings")!;
   expect(section.open).toBe(true);
-  expect(section.html).toContain("&lt;img src=x&gt;");
-  expect(section.html).not.toContain("<img src=x>");
+  expect(section.content.kind).toBe("findings");
+  if (section.content.kind === "findings") {
+    expect(section.content.items[0]?.line).toContain("<img src=x>");
+  }
   expect((await post("/t/t-1/follow-through", { act: "close", finding: String(finding!.id), note: "fixed elsewhere" })).status).toBe(303);
   expect(findingsOfTask(store, "t-1")[0]?.state).toBe("closed");
 });
@@ -132,5 +134,8 @@ test("a family that spans a project the person can't reach: no follow-through se
 test("the handover note reads on the task page", async () => {
   sendFinding(store, { taskId: "t-1", source: "person", by: "alex", summary: "the cache never clears" }, T0);
   const view = (await page("/t/t-1")).view as BrowserTaskView;
-  expect(view.sections.find(one => one.id === "handover-note")?.html).toContain("Next action: Answer 1 open finding.");
+  expect(view.sections.find(one => one.id === "handover-note")?.content).toMatchObject({
+    kind: "handover-note",
+    text: expect.stringContaining("Next action: Answer 1 open finding."),
+  });
 });

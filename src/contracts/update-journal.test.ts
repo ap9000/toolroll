@@ -1,10 +1,9 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { assertContract, type SampleVerdict } from "../../test/contract-test.js";
 import {
   desktopUpdateJournalSchema, readDesktopRecoveryView, readDesktopUpdateJournal, readRuntimeUpdateJournal, runtimeUpdateJournalSchema,
   stagedStartedAt, supervisorPidsOf, updateRequestIs, updaterStartingOf, type JournalRead,
 } from "./update-journal.js";
-import { codingItemSchema, codingRequestSchema, readCodingCustodyWitness, readCodingItem, readCodingRequest, readCodingRpcId } from "./coding-activity.js";
 
 const verdict = (read: JournalRead<unknown>): SampleVerdict => read.ok ? { ok: true } : { ok: false, lines: read.issues.map(issue => issue.line) };
 const id = "8b0c6a1e-3f7d-4a52-9c1e-2d4f6b8a0c1e";
@@ -118,31 +117,5 @@ describe("the update journal contracts", () => {
     expect(stagedStartedAt({ startedAt: 5 })).toBe("5");
     expect(stagedStartedAt([])).toBe("");
     expect(stagedStartedAt(null)).toBeNull();
-  });
-});
-
-describe("the coding activity contracts", () => {
-  const item = { id: "item-1", type: "userMessage", text: "Run the tests", status: null, clientId: "k".repeat(16) };
-  const request = { id: "t", kind: "questions", method: "item/tool/requestUserInput", title: "The agent needs your answer", detail: "", questions: [{ id: "q", header: "H", question: "Which?", options: [{ label: "A", description: "" }] }] };
-  it("item and request rows are read as saved, without a version, and a mismatch is logged rather than refused", () => {
-    assertContract({ schema: codingItemSchema, read: input => codingItemSchema.safeParse(input).success ? { ok: true } : { ok: false, lines: ["payload: invalid"] }, valid: [{ name: "user message", input: item }, { name: "agent message in progress", input: { id: "a", type: "agentMessage", text: "", status: "inProgress" } }], invalid: [] });
-    assertContract({ schema: codingRequestSchema, read: input => codingRequestSchema.safeParse(input).success ? { ok: true } : { ok: false, lines: ["payload: invalid"] }, valid: [{ name: "questions", input: request }], invalid: [] });
-    const bytes = JSON.stringify(item);
-    expect(JSON.stringify(readCodingItem(bytes))).toBe(bytes);
-    expect(readCodingRequest(JSON.stringify(request))).toEqual(request);
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    try {
-      expect(readCodingItem('{"id":"old","retired":true}')).toEqual({ id: "old", retired: true });
-      expect(warn).toHaveBeenCalledWith(expect.stringContaining("type: required"));
-    } finally { warn.mockRestore(); }
-    expect(() => readCodingItem("{")).toThrow(SyntaxError);
-    expect(readCodingRpcId("7")).toBe(7);
-    expect(readCodingRpcId('"req-1"')).toBe("req-1");
-  });
-  it("a custody witness without the fields recovery checks proves nothing", () => {
-    const witness = { pid: 5, group: true, descendants: [], observationUnknown: false, host: "h", bootId: null };
-    expect(readCodingCustodyWitness(JSON.stringify(witness))).toEqual(witness);
-    expect(readCodingCustodyWitness(JSON.stringify({ ...witness, descendants: null }))).toBeNull();
-    expect(readCodingCustodyWitness("null")).toBeNull();
   });
 });

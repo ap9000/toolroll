@@ -16,7 +16,7 @@ import { register } from "../runner.js";
 import { addApprover, approve, APPROVAL_PROOF, propose } from "../scope.js";
 import { openStore, type LeadProposal, type Store } from "../store.js";
 import { requestTaskStop } from "../task-control.js";
-import type { ChatEnablement, LiveTurn } from "../server/render-chat.js";
+import type { ChatEnablement, LiveTurn } from "../server/chat-projection.js";
 import { subscriptionCredentialKey } from "../converse.js";
 import { createCompanionChat, CompanionChatError } from "./chat.js";
 import type { PairedDevicePrincipal } from "./daemon.js";

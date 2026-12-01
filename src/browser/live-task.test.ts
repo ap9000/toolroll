@@ -5,7 +5,7 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import type { AssignmentCard } from "../assignment-ui.js";
+import type { AssignmentCard } from "../assignment-presentation.js";
 import type { BrowserTaskView, BrowserWorkspace } from "../browser-workspace.js";
 import { useWorkspace } from "./app.js";
 import { useLiveTask } from "./live-task.js";
@@ -33,8 +33,8 @@ const taskView = (extra: Partial<BrowserTaskView> = {}): BrowserTaskView => ({
 });
 const workspace = (view: BrowserTaskView, refreshSeconds?: number): BrowserWorkspace => ({
   version: 1, path: "/t/t-1", title: "Task", user: "alex", csrf: "csrf", sensitive: false, refreshUrl: "/t/t-1", receipt: null,
-  projects: [], crew: [], crewTruncated: false, conversation: null, focus: null, result: null, catchUpHtml: "", controlsHtml: "",
-  notices: [], pageHtml: null, navigation: [], view, ...(refreshSeconds === undefined ? {} : { refreshSeconds }),
+  projects: [], crew: [], crewTruncated: false, conversation: null, focus: null, result: null, catchUp: null, controls: null,
+  notices: [], navigation: [], view, ...(refreshSeconds === undefined ? {} : { refreshSeconds }),
 });
 
 let root: Root | null = null;

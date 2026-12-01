@@ -1,13 +1,24 @@
 import { advancedShownNow } from "../advanced-view.js";
+import { detailShown, type LedgerEntry } from "../action-ledger.js";
+import { ACTIVITY_ACTORS, activityAge, activityLimit, activityMetrics, activityScope } from "../project-activity.js";
 import { admitRemoteTerminalRequest, isRemoteTerminalRequest, sendTerminalConnectionRefusal } from "../terminal-connection.js";
-import { spendLineOf } from "../limits-ui.js";
+import { spendLineOf } from "../settings-data.js";
 import { projectOutcomes } from '../project-outcomes.js';
 import { steerControlsFor } from "../steer-controls.js";
 import { canReveal, cdCommandOf, localCheckoutOf } from "../checkout-proof.js";
 import { instanceHttpAnswer } from "../console-instance.js";
 import { handlersOf } from './handler-registry.js';
-import { html, joinHtml, postForm, type Html, reauth } from "../html.js";
-import * as kit from "./kit.js";
+import { html } from "../html.js";
+import { termsOf } from "../design/kit.js";
+import type {
+  BrowserCodeMapView,
+  BrowserFlakyTestsView,
+  BrowserLedgerView,
+  BrowserProjectBrowseView,
+  BrowserProjectDetailView,
+  BrowserProjectGithubView,
+  BrowserProjectPickView,
+} from "../browser/views/extra-types.js";
 /** pages handlers, moved without changing their route bodies. */
 import { createHmac,randomBytes } from "node:crypto";
 import { type ServerResponse } from "node:http";
@@ -21,15 +32,14 @@ import { pipeline } from "node:stream/promises";
 import { setImmediate as yieldEventLoop } from "node:timers/promises";
 import { parseApiToken,tokenLive } from "../api-tokens.js";
 import { classify } from "../board.js";
-import { retainBrowserAssets, serveBrowserAsset } from '../browser-shell.js';
+import { retainBrowserAssets, serveBrowserAsset, WORKSPACE_STYLE } from '../browser-shell.js';
 import { projectCheckLevel } from '../check-levels.js';
 import { checkResponse,CONSOLE_FORMS,readForm } from "../contracts/console-api.js";
 import { hasForbiddenControls } from "../decision.js";
 import { exportDay,ledgerExportChunks } from "../evidence-pack.js";
 import { run as execRun } from "../exec.js";
 import { computeGaps } from "../gaps.js";
-import { LEDGER_CSV_HEADER,ledgerCsvRows } from "../ledger-csv.js";
-import { ledgerBody } from "../ledger-view.js";
+import { LEDGER_CSV_HEADER, ledgerCsvRows } from "../ledger-csv.js";
 import { agentRowOf, agentsListOf, agentFactsFor, sealedDiffOf } from "../agents-board.js";
 import { computersOf, phasesOf, systemOf } from "./agents-computers.js";
 import { agentsLiveOf } from "../agents-live.js";
@@ -37,11 +47,11 @@ import { readChildWindow } from "../live-children-read.js";
 import { leadFiledLinks } from "./agents-live-filed.js";
 import { readMainWindow } from "../live-main-read.js";
 import { runLiveCommands } from "../store.js";
-import type { BrowserAgentDetail,BrowserAgentsView,BrowserHomeRow,BrowserWorkView } from "../browser-workspace.js";
+import type { BrowserAgentDetail, BrowserAgentsView, BrowserHomeRow, BrowserProjectCloneReview, BrowserProjectRow, BrowserProjectsView, BrowserWorkView } from "../browser-workspace.js";
 import { prometheusMetrics } from "../metrics.js";
 import { readMonitoring } from "../monitoring-settings.js";
 import { targetOf } from "../monitoring.js";
-import { cloneGithubRepo,isLargeRepo,listGithubRepos,parseGithubRepo,previewGithubRepo } from "../onboard.js";
+import { cloneGithubRepo, isLargeRepo, listGithubRepos, parseGithubRepo, previewGithubRepo, type ListOutcome } from "../onboard.js";
 import { admitProject,proveProjectRoot,releaseProject } from "../project-admission.js";
 import { typedPasswordNow } from "../scope.js";
 import {
@@ -68,28 +78,28 @@ import { healthz } from "./remote-hooks.js";
 import { slowRequestLines, SLOW_REQUEST_MS } from "../latency-timeline.js";
 import type { ServerRuntime } from './runtime.js';
 import { leadsStillAdmitted, leadTilesFor } from './agents-live-lead.js';
-import { refuse, regionScript, relativeAge as relativeAgeOf, screen, settingsRows, WORKSPACE_STYLE, workToolRows, type NavRow, type Screen } from "./chrome.js";
+import { approvalFactsNow, settingsRows, workToolRows, type Screen } from "./screen.js";
+import { relativeAge as relativeAgeOf } from "./chrome-helpers.js";
+import { refuse } from "./refuse.js";
 import { redirect,refusedInPlace,respond,safeReturn,SAFETY,taskHref } from "./http.js";
 import { taskLinkOf } from "../task-link.js";
 import { assignmentOf } from "../assignment.js";
 import { assignmentTaskStatusOf } from "../assignment-presentation.js";
-import { githubIdentityOf,homePage } from "./render-pages.js";
 import { retiredRedirect } from "./retired-routes.js";
 import { RUNNER_REGISTER } from "./settings-computers.js";
-import { codeMapStatus, openMap } from "../code-map-read.js";
+import { areaRows, areaView, codeMapStatus, fileView, openMap, searchMap, type MapStatus } from "../code-map-read.js";
 import { requestRefresh } from "../code-map-store.js";
-import { codeMapReport } from "../code-map-report.js";
-import { codeMapPage, codeMapReportBlock } from "./render-code-map.js";
-import { FLAKY_WINDOW_DAYS, flakyList, flakyShow } from "../flaky.js";
-import { flakyPage, flakyRowPage } from "./render-flaky.js";
+import { codeMapReport, NOT_ENOUGH, reportRows } from "../code-map-report.js";
+import type { CodeMap, MapWarning } from "../code-map-shape.js";
+import { githubRepoOf } from "../pull-request-flow.js";
+import { FLAKY_WINDOW_DAYS, fixTaskOf, flakyList, flakyShow, type FlakyList, type FlakyObservation, type FlakyRow } from "../flaky.js";
+import { flakyCoverageWords, flakyStatusWords } from "../flaky-cli.js";
 import { configBase, NAMES } from "../names.js";
-import { browsePage,folderPickerPage,githubReposPage,pickRepoChosen,outsideAddPage,shortPathOf,projectHref,projectPage,projectsPage,unknownProject,type ProblemAt,type ProjectPageTask } from "./render-projects.js";
-import { notFound as kitNotFound } from "./kit.js";
-import { type ProjectPeek } from "./render-pages.js";
+import { capsViewData, shortPathOf, projectHref, unknownProject, peekWords, waitingWords, type AddLocalFacts, type ProblemAt, type ProjectPageTask } from "../settings-data.js";
+import { consentDoorOf, githubIdentityOf, type OnboardCardState, type ProjectPeek } from "../task-projection.js";
 import { type ProjectOutcomes } from "../project-outcomes.js";
 import { CHECK_LEVEL_WORDS } from "../check-levels.js";
-import { capsPage } from "./render-settings.js";
-import { consentDoorOf,decisionAnswerScript,taskBody } from "./render-tasks.js";
+import { oneTimeTokenScreen, settingsViewScreen } from "./one-time-secret.js";
 import { type Who } from "./session.js";
 import { rereadBrowser } from "./live.js";
 import { workNeeds } from "./home.js";
@@ -149,18 +159,14 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
     const root = browseRoots.find(one => canonical === one || canonical.startsWith(`${one}/`)) as string;
     const parent = canonical === root ? null : canonical.slice(0, canonical.lastIndexOf("/")) || root;
     const registered = new Set(store.listProjects().filter(one => visible(one.path)).map(one => one.path));
-    return sendScreen(
-      response,
-      200,
-      browsePage(chromeFor(who.session.project, "projects"), {
-        at: canonical,
-        root,
-        roots: browseRoots,
-        parent,
-        entries,
-        registered,
-      }),
-    );
+    return sendScreen(response, 200, {
+      title: "Choose a folder",
+      body: html``,
+      chrome: chromeFor(who.session.project, "projects"),
+      workspace: {
+        view: projectBrowseViewData({ at: canonical, root, roots: browseRoots, parent, entries, registered }),
+      },
+    });
   }
 
   // The signed-in gh account's repositories, OFFERED instead of typed
@@ -201,19 +207,22 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
         localUnanswered = looked.why === "no-answer";
       }
     }
-    return sendScreen(
-      response,
-      200,
-      githubReposPage(chromeFor(who.via === "cookie" ? who.session.project : null, "projects"), {
-        listed,
-        local: localByIdentity,
-        registered,
-        cloneReady: ceiling.roots.length > 0,
-        openProject: who.via === "cookie" ? who.session.project ?? null : null,
-        localUnanswered,
-        now: clock(),
-      }),
-    );
+    return sendScreen(response, 200, {
+      title: "Add from GitHub",
+      body: html``,
+      chrome: chromeFor(who.via === "cookie" ? who.session.project : null, "projects"),
+      workspace: {
+        view: projectGithubViewData({
+          listed,
+          local: localByIdentity,
+          registered,
+          cloneReady: ceiling.roots.length > 0,
+          openProject: who.via === "cookie" ? who.session.project ?? null : null,
+          localUnanswered,
+          now: clock(),
+        }),
+      },
+    });
   }
 
   // List repositories / Refresh list: ask the GitHub CLI signed in on this machine, then show the page.
@@ -240,12 +249,8 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
     if (who.via === "cookie" && url.search === "" && firstRunStepsNow(now) !== null && !store.hasAnyWork()) return redirect(response, "/chat");
     const built = await workViewOf(ctx);
     if (built === null) return;
-    const { view, needs, listed, chrome } = built;
-    // Work renders with React only (PRODUCT.md); without JavaScript the document is a stub of links: what else waits on
-    // this person (a held release, a flow card, a setup step), then the list's own (render-pages.ts workPage).
-    const asks = needs.groups.flatMap(group => group.rows).filter(row => row.id.includes(":"));
-    const stub = html`<div data-kit-page><h1>Work</h1>${asks.length === 0 ? null : html`<ul class="work-asks">${asks.map(row => html`<li><a href="${row.href}">${row.title}</a></li>`)}</ul>`}${listed.body}<p><a href="/tasks/new">New task</a> · <a href="/chat">Chat</a> · <a href="/settings">Settings</a></p></div>`;
-    return sendScreen(response, 200, screen("Work", stub, { chrome, workspace: { view } }));
+    const { view, chrome } = built;
+    return sendScreen(response, 200, { title: "Work", body: html``, chrome, workspace: { view } });
   }
 
   // Search (UI revamp wave B): the ⌘K menu's "See all results". The places come from the page; the tasks here are the
@@ -269,7 +274,7 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
           age: relativeAgeOf(one.archived?.at ?? one.updatedAt, now), chip: { word: one.archived !== undefined ? "Archived" : waits ? "Needs you" : one.status.label, tone }, archived: one.archived !== undefined };
       });
     const view = { kind: "search" as const, q, tasks, truncated: live.nextCursor !== null || archived.nextCursor !== null };
-    return sendScreen(response, 200, screen("Search", html`<div data-kit-page><h1>Search</h1><form action="/search"><input type="search" name="q" value="${q}" aria-label="Search"></form></div>`, { chrome: chromeFor(null, "none"), workspace: { view } }));
+    return sendScreen(response, 200, { title: "Search", body: html``, chrome: chromeFor(null, "none"), workspace: { view } });
   }
 
   // The board's old name; bookmarks keep working. A GET-only alias, so a
@@ -328,7 +333,12 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
       latest: operator && latest !== null ? latest : null, csrf: operator ? who.session.csrf : null, today: now.toISOString().slice(0, 10) };
     const rows = store.actionLedger({ ...query, ...(before === null ? {} : { before: Number(before) }), limit: 51 });
     if (url.searchParams.get("format") === "json") return respond(response, 200, "application/json; charset=utf-8", JSON.stringify(checkResponse("ledgerPage", { chain: { ok: report.ok, entries: report.entries, through: report.through, head: report.head, problem: report.problem }, entries: rows.slice(0, 50), nextBefore: rows.length > 50 ? rows[49]!.id : null })));
-    return sendScreen(response, 200, screen("Audit log", ledgerBody(rows, projects, url.searchParams, chainView), { chrome: chromeFor(chosen === "" ? null : chosen, "ledger", undefined, chosen === "" ? "all" : "project") }));
+    return sendScreen(response, 200, {
+      title: "Audit log",
+      body: html``,
+      chrome: chromeFor(chosen === "" ? null : chosen, "ledger", undefined, chosen === "" ? "all" : "project"),
+      workspace: { view: ledgerViewData(rows, projects, url.searchParams, chainView) },
+    });
   }
 
   // The activity summary lives on Home now (UI revamp wave B); the old address keeps answering, as a GET alias.
@@ -467,7 +477,7 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
     // The Live grid is drawn in the browser from its own read-only reads (agents-live-view.tsx): no board facts here.
     if (watching) {
       const view: BrowserAgentsView = { kind: "agents", groups: [], selected: null, lanes: null, empty: null, live: true };
-      return sendScreen(response, 200, screen("Agents", html`<h1>Agents</h1><p class="meta">Live needs JavaScript.</p>`, { chrome: chromeFor(project, "runs"), workspace: { view } }));
+      return sendScreen(response, 200, { title: "Agents", body: html``, chrome: chromeFor(project, "runs"), workspace: { view } });
     }
     const groups = agentsListOf(store, now, access, who.name, evidenceRoot);
     // The installation's parts (what /fleet and /system showed) are for a person with access to all of it, as those
@@ -484,17 +494,10 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
         computerSaid: retiredSaid(url.searchParams.get("retired")),
       }),
       terminals: who.via === "cookie" && who.role === "approver" && !store.isDemo() && store.isInstanceOperator(who.name) };
-    const fallback = joinHtml([
-      html`<h1>Agents</h1>`,
-      groups.length === 0 ? html`<p class="meta">${view.empty ?? ""}</p>` : joinHtml(groups.map(group => joinHtml([
-        html`<h2>${group.label}</h2>`,
-        ...group.rows.map(row => html`<p class="row"><a href="${row.href}"><strong>${row.title}</strong></a> <span class="meta">${[row.label, row.line].filter(Boolean).join(" \u00b7 ")}</span></p>`),
-      ], "\n")), "\n"),
-    ], "\n");
     // The list reads itself while something builds, as /system did (forms being edited are kept); an opened agent
     // follows its own room instead.
     const refreshSeconds = selected !== null ? undefined : store.liveClaims(null, now).length > 0 ? 10 : installation ? 60 : undefined;
-    return sendScreen(response, 200, screen("Agents", fallback, { chrome: chromeFor(project, "runs"), workspace: { view }, ...(refreshSeconds === undefined ? {} : { refreshSeconds }) }));
+    return sendScreen(response, 200, { title: "Agents", body: html``, chrome: chromeFor(project, "runs"), workspace: { view }, ...(refreshSeconds === undefined ? {} : { refreshSeconds }) });
   }
 
   // Fleet became the computers on Agents (UI revamp wave B), and those are Settings → Computers now (settings plan F2):
@@ -541,28 +544,33 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
 
   async function menuPage(ctx: HandlerContext): Promise<void> {
     const { response, project } = ctx;
-    // The phone's overflow drawer as an honest page: every destination
-    // the tab bar does not carry, one tap away, no JavaScript — grouped
-    // under the same workflows/admin headings as the rail's accordion,
-    // with settings last, outside both.
     const chrome = chromeFor(project, "menu");
-    const section = (label: string, rows: NavRow[]): Html =>
-      html`<h2 class="menu-group-label">${label}</h2><div class="menu-list">${joinHtml(rows.map(row => html`<a class="menu-row" href="${row.href}"><strong>${row.label}</strong><span class="meta">${row.hint}</span></a>`), "\n")}</div>`;
-    return sendScreen(response, 200, screen("Workspace tools", joinHtml([
-      section("Work tools", workToolRows(chrome.projectScoped, chrome.chat, chrome.code, advancedShownNow())),
-      section("Settings", settingsRows(chrome.projectScoped, chrome.settings, advancedShownNow())),
-    ], "\n"), { chrome }));
+    const adv = advancedShownNow();
+    return sendScreen(response, 200, {
+      title: "Workspace tools",
+      body: html``,
+      chrome,
+      workspace: {
+        view: {
+          kind: "menu",
+          sections: [
+            { label: "Work tools", rows: workToolRows(chrome.projectScoped, chrome.chat, chrome.code, adv).map(r => ({ label: r.label, href: r.href, hint: r.hint })) },
+            { label: "Settings", rows: settingsRows(chrome.projectScoped, chrome.settings, adv).map(r => ({ label: r.label, href: r.href, hint: r.hint })) },
+          ],
+        },
+      },
+    });
   }
 
   async function capsScreen(ctx: HandlerContext): Promise<void> {
     const { response, now, project } = ctx;
-    if (project === null) {
-      return sendScreen(response, 200, capsPage(chromeFor(project, "caps"), null, [], ""));
-    }
+    const data = project === null
+      ? capsViewData(null, [], "")
+      : capsViewData(store.listCapabilities(project), computeGaps(store, project, now), project, now);
     return sendScreen(
       response,
       200,
-      capsPage(chromeFor(project, "caps"), store.listCapabilities(project), computeGaps(store, project, now), project, now),
+      settingsViewScreen("requirements", { kind: "caps", data }, { chrome: chromeFor(project, "caps") }),
     );
   }
 
@@ -689,7 +697,20 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
       // never carries one (it would stop opening in place). Nothing is added by this answer.
       if (password === "") {
         const chrome = chromeFor(who.session.project, "projects");
-        return void sendScreen(response, 200, outsideAddPage(chrome, { name: projectName(root.repo), path: root.repo }));
+        return void sendScreen(response, 200, {
+          title: "Add a project from outside your projects folder",
+          body: html``,
+          chrome,
+          sensitive: true,
+          workspace: {
+            view: {
+              kind: "project-outside-add",
+              name: projectName(root.repo),
+              path: root.repo,
+              shortPath: shortPathOf(root.repo),
+            },
+          },
+        });
       }
       if (!typedPasswordNow(authenticateCredential(who, password))) return say("that password didn't match", 403);
       target = root.repo;
@@ -773,24 +794,21 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
     const capacity = Number(capacityField);
     if (!Number.isInteger(capacity) || capacity < 1 || capacity > 64) return again("Tasks at a time is a whole number from 1 to 64.", "capacity");
     const { token: minted } = registerRunner(store, { name, host: hostname(), capacity, now });
-    // A kit reading page, back to Settings → Computers. The token is text to select: a Copy button would need a script,
-    // and this page carries none.
+    // A one-time secret on screen: no script of any kind rides along.
     const home = "/settings/computers?section=builders";
-    const tokenScreen = screen(
-      "fleet",
-      html`<div data-kit-page>${kit.phoneHeader("Computer registered", { back: home })}${kit.doc(
-        kit.docHeader({ title: `${name} is registered`, back: [home, "Computers"], same: true, meta: html`Takes up to ${capacity} ${capacity === 1 ? "task" : "tasks"} at a time` }),
-        kit.slots({
-          status: html`<h2>Its token, shown once</h2>`,
-          text: "Only a hash is kept, so copy it now.",
-          acts: html`<code class="k-code" data-runner-token>${minted}</code>`,
-          terms: "Keep it beside the computer, in a file only you can read (0600) or a secrets manager. If it's lost, register the name again; its old claims are taken back.",
-        }),
-        kit.acts(kit.btn("Back to Computers", { href: home })),
-      )}</div>`,
-      // A one-time secret on screen: no script of any kind rides along.
-      { chrome: chromeFor(projectOf(who, request) ?? null, "fleet"), forceSensitive: true },
-    );
+    const tokenScreen = oneTimeTokenScreen({
+      chrome: chromeFor(projectOf(who, request) ?? null, "fleet"),
+      group: "computers",
+      title: `${name} is registered`,
+      lead: `Takes up to ${capacity} ${capacity === 1 ? "task" : "tasks"} at a time`,
+      sectionId: "runner-token",
+      sectionTitle: "Its token, shown once",
+      token: minted,
+      tokenAttr: "data-runner-token",
+      note: "Only a hash is kept, so copy it now. Keep it beside the computer, in a file only you can read (0600) or a secrets manager. If it's lost, register the name again; its old claims are taken back.",
+      backHref: home,
+      backLabel: "Back to Computers",
+    });
     return sendScreen(response, 200, tokenScreen);
   }
 
@@ -1002,21 +1020,25 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
     const peeks: Record<string, ProjectPeek | null> = {};
     for (const one of recent) peeks[one.path] = peekOf(one.path, now);
     for (const path of candidates) peeks[path] = peekOf(path, now);
-    return sendScreen(
-      response,
-      status,
-      projectsPage(chromeFor(open, "projects"), {
-        recent, candidates, open, problem, problemAt, onboard: onboardState, peeks, returnTo,
-        browsable: !restricted() && (ceiling.roots.length > 0 || unscopedMode),
-        local: {
-          // The picker and adding from outside the projects folder: an approver's, from a browser (the second also
-          // needs a full session and a password typed now; the handler proves it).
-          pick: who.via === "cookie" && who.role === "approver" && !restricted(),
-          outside: who.via === "cookie" && who.role === "approver" && who.authority === "full" && !store.isDemo() && !restricted() && !unscopedMode,
-          pathValue: typed,
-        },
-      }),
-    );
+    const localFacts = {
+      // The picker and adding from outside the projects folder: an approver's, from a browser (the second also
+      // needs a full session and a password typed now; the handler proves it).
+      pick: who.via === "cookie" && who.role === "approver" && !restricted(),
+      outside: who.via === "cookie" && who.role === "approver" && who.authority === "full" && !store.isDemo() && !restricted() && !unscopedMode,
+      pathValue: typed,
+    };
+    const { view, title, sensitive } = projectsViewData({
+      recent, candidates, open, problem, problemAt, onboard: onboardState, peeks, returnTo,
+      browsable: !restricted() && (ceiling.roots.length > 0 || unscopedMode),
+      local: localFacts,
+    });
+    return sendScreen(response, status, {
+      title,
+      body: html``,
+      chrome: chromeFor(open, "projects"),
+      ...(sensitive ? { sensitive: true } : {}),
+      workspace: { view },
+    });
   }
 
   /** One project's reading page (/projects/<name>). A GET only reads (docs/plans/get-side-effects.md): it never
@@ -1036,7 +1058,12 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
     const open = who.via === "cookie" ? who.session.project : null;
     if (found === null || !(await authorizedProject(liveCeiling(), found.path))) {
       const words = unknownProject(name === "" ? "by that name" : name);
-      await sendScreen(response, 404, screen("Not found", kitNotFound(url.pathname, words), { chrome: chromeFor(open, "projects") }));
+      await sendScreen(response, 404, {
+        title: "Not found",
+        body: html``,
+        chrome: chromeFor(open, "projects"),
+        workspace: { view: { kind: "not-found", path: url.pathname, title: words.title, ...(words.text === undefined ? {} : { text: words.text }) } },
+      });
       return null;
     }
     return { ...found, ambiguous: named.length > 1 };
@@ -1053,11 +1080,28 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
     const key = url.searchParams.get("row");
     if (key !== null) {
       const shown = flakyShow(store, found.path, key, now);
-      if (shown === null) return sendScreen(response, 404, screen("Not found", kitNotFound(url.pathname, { title: "Nothing is recorded for that test in this project." }), { chrome }));
-      return sendScreen(response, 200, flakyRowPage(chrome, { name: found.name, repo: found.path, back: selfHref, row: shown.row, history: shown.history, now }));
+      if (shown === null) {
+        return sendScreen(response, 404, {
+          title: "Not found",
+          body: html``,
+          chrome,
+          workspace: { view: { kind: "not-found", path: url.pathname, title: "Nothing is recorded for that test in this project." } },
+        });
+      }
+      return sendScreen(response, 200, {
+        title: shown.row.name,
+        body: html``,
+        chrome,
+        workspace: { view: flakyRowViewData({ name: found.name, repo: found.path, back: selfHref, row: shown.row, history: shown.history, now }) },
+      });
     }
     const days = Number(url.searchParams.get("days") ?? FLAKY_WINDOW_DAYS);
-    return sendScreen(response, 200, flakyPage(chrome, { name: found.name, repo: found.path, back, selfHref, list: flakyList(store, found.path, now, days), now }));
+    return sendScreen(response, 200, {
+      title: "Flaky tests",
+      body: html``,
+      chrome,
+      workspace: { view: flakyListViewData({ name: found.name, repo: found.path, back, selfHref, list: flakyList(store, found.path, now, days), now }) },
+    });
   }
   async function projectPageHandler(ctx: HandlerContext): Promise<void> {
     const { who, response, now } = ctx;
@@ -1078,16 +1122,23 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
       try { activity = { report: projectOutcomes(store, path, now, { principal: 'operator', repos: [path] }) }; }
       catch { activity = { report: null }; }
     }
-    return sendScreen(response, 200, projectPage(chromeFor(open, "projects"), {
-      name: found.name, path, selfHref: projectHref(found.name, path, found.ambiguous), open: open === path, openedAt: found.openedAt,
-      peek: peekOf(path, now), tasks, moreTasks: Math.max(0, cards.length - tasks.length),
-      checks: cookie ? { href: `/settings/checks?repo=${encodeURIComponent(path)}`, level: CHECK_LEVEL_WORDS[projectCheckLevel(store, path).level] } : null,
-      pullRequests: cookie ? { href: `/settings/pull-requests?repo=${encodeURIComponent(path)}`, on: publishingOf(store, path).on } : null,
-      knowledgeHref: `/settings/knowledge?repo=${encodeURIComponent(path)}`,
-      flakyHref: projectHref(found.name, path, found.ambiguous, "flaky"),
-      settingsHref: restricted() ? null : `/settings/project?repo=${encodeURIComponent(path)}`,
-      activity, now,
-    }));
+    return sendScreen(response, 200, {
+      title: found.name,
+      body: html``,
+      chrome: chromeFor(open, "projects"),
+      workspace: {
+        view: projectDetailViewData({
+          name: found.name, path, selfHref: projectHref(found.name, path, found.ambiguous), open: open === path, openedAt: found.openedAt,
+          peek: peekOf(path, now), tasks, moreTasks: Math.max(0, cards.length - tasks.length),
+          checks: cookie ? { href: `/settings/checks?repo=${encodeURIComponent(path)}`, level: CHECK_LEVEL_WORDS[projectCheckLevel(store, path).level] } : null,
+          pullRequests: cookie ? { href: `/settings/pull-requests?repo=${encodeURIComponent(path)}`, on: publishingOf(store, path).on } : null,
+          knowledgeHref: `/settings/knowledge?repo=${encodeURIComponent(path)}`,
+          flakyHref: projectHref(found.name, path, found.ambiguous, "flaky"),
+          settingsHref: restricted() ? null : `/settings/project?repo=${encodeURIComponent(path)}`,
+          activity, now,
+        }),
+      },
+    });
   }
   /** The named project's code map address, for this account; null when it isn't one they can see. */
   async function mapProject(ctx: HandlerContext, suffix: string): Promise<{ name: string; path: string; base: string; selfHref: string } | null> {
@@ -1104,7 +1155,15 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
     const { url, who, response, now } = ctx;
     const open = who.via === "cookie" ? who.session.project : null;
     const found = await mapProject(ctx, "/map");
-    if (found === null) return sendScreen(response, 404, screen("Not found", kitNotFound(url.pathname, unknownProject("by that name")), { chrome: chromeFor(open, "projects") }));
+    if (found === null) {
+      const words = unknownProject("by that name");
+      return sendScreen(response, 404, {
+        title: "Not found",
+        body: html``,
+        chrome: chromeFor(open, "projects"),
+        workspace: { view: { kind: "not-found", path: url.pathname, title: words.title, ...(words.text === undefined ? {} : { text: words.text }) } },
+      });
+    }
     const asked = url.searchParams.get("v");
     const pinned = asked !== null && /^[1-9][0-9]{0,14}$/.test(asked) ? Number(asked) : undefined;
     const status = codeMapStatus(store, found.path, now, iso => new Date(iso).toISOString().slice(11, 16));
@@ -1113,11 +1172,18 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
     const repoed = opened !== null && !opened.ok && pinned !== undefined ? openMap(store, found.path) : null;
     const map = held ?? (repoed !== null && repoed.ok ? repoed : null);
     const canRefresh = who.via === "cookie" && who.authority !== "local-owner" && store.accountOf(who.name)?.role === "approver" && store.accountCanAccess(who.name, found.path);
-    return sendScreen(response, 200, codeMapPage(chromeFor(open, "projects"), {
-      name: found.name, repo: found.path, base: found.base, selfHref: found.selfHref, status, map: map?.map ?? null, versionId: map?.version.id ?? null, remoteUrl: store.projectRemote(found.path),
-      q: url.searchParams.get("q"), area: url.searchParams.get("area"), file: url.searchParams.get("file"), canRefresh, now, report: codeMapReportBlock(codeMapReport(store, found.path, now)),
-      said: url.searchParams.get("said"), problem: repoed !== null ? "The map changed. Showing the current one." : url.searchParams.get("problem"),
-    }));
+    return sendScreen(response, 200, {
+      title: "Code map",
+      body: html``,
+      chrome: chromeFor(open, "projects"),
+      workspace: {
+        view: codeMapViewData({
+          name: found.name, repo: found.path, base: found.base, selfHref: found.selfHref, status, map: map?.map ?? null, versionId: map?.version.id ?? null, remoteUrl: store.projectRemote(found.path),
+          q: url.searchParams.get("q"), area: url.searchParams.get("area"), file: url.searchParams.get("file"), canRefresh, now, report: codeMapReport(store, found.path, now),
+          said: url.searchParams.get("said"), problem: repoed !== null ? "The map changed. Showing the current one." : url.searchParams.get("problem"),
+        }),
+      },
+    });
   }
   async function codeMapRefreshHandler(ctx: HandlerContext): Promise<void> {
     const { response, who, now } = ctx;
@@ -1151,8 +1217,8 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
   async function workspaceStyle(ctx: EdgeContext): Promise<void> {
     const { request, response, url } = ctx;
     // Only the current build's hash is served; any other hash is no asset.
-    if (url.pathname !== WORKSPACE_STYLE.path) return respond(response, 404, 'text/plain; charset=utf-8', 'No such address.');
-    return WORKSPACE_STYLE.serve(request, response);
+    if (url.pathname === WORKSPACE_STYLE.path) return WORKSPACE_STYLE.serve(request, response);
+    return respond(response, 404, 'text/plain; charset=utf-8', 'No such address.');
   }
 
   async function installAsset(ctx: EdgeContext): Promise<void> {
@@ -1364,12 +1430,27 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
   async function pickerScreen(ctx: HandlerContext): Promise<void> {
     const { url, who, response } = ctx;
     const chrome = chromeFor(who.via === "cookie" ? who.session.project : null, "projects");
-    const back: readonly [string, string] = ["/projects", "Projects"];
     const inside = (one: string, root: string): boolean => one === root || one.startsWith(`${root}/`);
-    const base = { problem: url.searchParams.get("problem"), said: url.searchParams.get("said"), back };
+    const base = { problem: url.searchParams.get("problem"), said: url.searchParams.get("said") };
     const seenHome = await widenFacts(homedir());
     if (!seenHome.ok) {
-      return sendScreen(response, 200, folderPickerPage(chrome, { ...base, at: null, entries: [], shortcuts: [], chosen: null, lookProblem: seenHome.words }));
+      return sendScreen(response, 200, {
+        title: "Choose a repository",
+        body: html``,
+        chrome,
+        workspace: {
+          view: {
+            kind: "project-pick",
+            at: null,
+            entries: [],
+            shortcuts: [],
+            chosen: null,
+            lookProblem: seenHome.words,
+            problem: base.problem === null ? null : pageSentence(base.problem),
+            said: base.said === null ? null : pageSentence(base.said),
+          },
+        },
+      });
     }
     const home = seenHome.home.real;
     const { roots, kept } = pickerReach(home, seenHome.protectedReal);
@@ -1383,7 +1464,23 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
     const at = looked.ok ? looked.value.at : null;
     if (!looked.ok || at === null || !kept(at)) {
       const lookProblem = looked.ok ? "This folder couldn't be read." : looked.why === "no-answer" ? "This folder didn't answer. It may be on a drive that's disconnected, or waiting on macOS. Try again in a moment." : "This folder couldn't be read.";
-      return sendScreen(response, 200, folderPickerPage(chrome, { ...base, at: null, entries: [], shortcuts: [{ label: "Home folder", href: hrefOf(home) }], chosen: null, lookProblem }));
+      return sendScreen(response, 200, {
+        title: "Choose a repository",
+        body: html``,
+        chrome,
+        workspace: {
+          view: {
+            kind: "project-pick",
+            at: null,
+            entries: [],
+            shortcuts: [{ label: "Home folder", href: hrefOf(home) }],
+            chosen: null,
+            lookProblem,
+            problem: base.problem === null ? null : pageSentence(base.problem),
+            said: base.said === null ? null : pageSentence(base.said),
+          },
+        },
+      });
     }
     const registered = new Set(store.listProjects().filter(one => visible(one.path)).map(one => one.path));
     const entries = looked.value.entries.filter(one => kept(one.path))
@@ -1402,7 +1499,7 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
       ...PICKER_PLACES.filter(name => homeNames.has(name) && `${home}/${name}` !== at).map(name => ({ label: `~/${name}`, href: hrefOf(`${home}/${name}`) })),
       ...ceiling.roots.filter(one => one !== at && !PICKER_PLACES.some(name => one === `${home}/${name}`)).map(one => ({ label: shortPathOf(one), href: hrefOf(one) })),
     ];
-    let chosen: Html | null = null;
+    let chosen: BrowserProjectPickView["chosen"] = null;
     if (at !== home) {
       // A repository here (proved, not taken from the address): what adding it takes, or why it can't be added. Every
       // repository is judged by the same folder rules (hidden, Toolroll's own, system), inside a projects folder too.
@@ -1411,12 +1508,30 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
         const name = projectName(at);
         const inCeiling = await authorizedProject(liveCeiling(), at);
         const refused = registered.has(at) && inCeiling ? null : await additionRefusal(at, inCeiling);
-        const refusal = refused === null ? null : refused.words;
+        const refusal = refused === null ? null : pageSentence(refused.words);
         const may = who.via === "cookie" && who.role === "approver" && who.authority === "full" && !store.isDemo() && !restricted();
-        chosen = pickRepoChosen({ name, path: at, refusal, state: registered.has(at) && inCeiling ? "open" : inCeiling ? "inside" : may ? "outside" : "blocked" });
+        const state: NonNullable<BrowserProjectPickView["chosen"]>["state"] = registered.has(at) && inCeiling ? "open" : inCeiling ? "inside" : may ? "outside" : "blocked";
+        chosen = { name, path: at, shortPath: shortPathOf(at), state, refusal };
       }
     }
-    return sendScreen(response, 200, folderPickerPage(chrome, { ...base, at: { shown: shortPathOf(at), crumbs, up }, entries, shortcuts, chosen, lookProblem: null }));
+    return sendScreen(response, 200, {
+      title: "Choose a repository",
+      body: html``,
+      chrome,
+      ...(chosen?.state === "outside" && chosen.refusal === null ? { sensitive: true } : {}),
+      workspace: {
+        view: {
+          kind: "project-pick",
+          at: { shown: shortPathOf(at), crumbs, upHref: up },
+          entries,
+          shortcuts,
+          chosen,
+          lookProblem: null,
+          problem: base.problem === null ? null : pageSentence(base.problem),
+          said: base.said === null ? null : pageSentence(base.said),
+        },
+      },
+    });
   }
 
   /** GET /projects/pick: the picker, choosing a repository to add (an approver's read). */
@@ -1564,3 +1679,540 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
 
 /** The ledger's action for a repository added from outside every projects folder (a password typed now). */
 export const PROJECT_ADDED_OUTSIDE = "project added from outside the projects folder";
+
+const pageSentence = (text: string): string => text === "" ? text : `${text.charAt(0).toUpperCase()}${text.slice(1)}`;
+const pageRefused = (text: string): string => /nothing (changed|was)/i.test(text) ? pageSentence(text) : `${pageSentence(text).replace(/[.\s]+$/, "")}. Nothing changed.`;
+
+function projectBrowseViewData(data: {
+  at: string;
+  root: string;
+  roots: readonly string[];
+  parent: string | null;
+  entries: readonly { name: string; path: string; git: boolean }[];
+  registered: ReadonlySet<string>;
+}): BrowserProjectBrowseView {
+  const browseHref = (p: string): string => `/projects/browse?at=${encodeURIComponent(p)}`;
+  const here = data.at === data.root ? shortPathOf(data.root) : `${shortPathOf(data.root)}${data.at.slice(data.root.length)}`;
+  return {
+    kind: "project-browse",
+    here,
+    root: data.root,
+    rootShort: shortPathOf(data.root),
+    parentHref: data.parent === null ? null : browseHref(data.parent),
+    roots: data.roots.map(one => ({ path: one, name: projectName(one), href: browseHref(one) })),
+    entries: data.entries.map(one => ({
+      name: one.name,
+      path: one.path,
+      git: one.git,
+      registered: data.registered.has(one.path),
+      href: browseHref(one.path),
+    })),
+  };
+}
+
+function projectGithubViewData(data: {
+  listed: ListOutcome | null;
+  local: ReadonlyMap<string, string>;
+  registered: ReadonlySet<string>;
+  cloneReady: boolean;
+  openProject: string | null;
+  localUnanswered: boolean;
+  now: Date;
+}): BrowserProjectGithubView {
+  const listed = data.listed;
+  if (listed === null) {
+    return { kind: "project-github", state: "unlisted", localUnanswered: data.localUnanswered, cloneReady: data.cloneReady, repos: [] };
+  }
+  if (!listed.ok) {
+    const state = listed.reason === "gh-missing" ? "gh-missing" : listed.reason === "gh-auth" ? "gh-auth" : "error";
+    return {
+      kind: "project-github",
+      state,
+      ...(state === "error" ? { errorMessage: `${pageSentence(listed.message)}.` } : {}),
+      localUnanswered: data.localUnanswered,
+      cloneReady: data.cloneReady,
+      repos: [],
+    };
+  }
+  return {
+    kind: "project-github",
+    state: "list",
+    localUnanswered: data.localUnanswered,
+    cloneReady: data.cloneReady,
+    repos: listed.repos.map(repo => {
+      const localPath = data.local.get(repo.nameWithOwner.toLowerCase()) ?? null;
+      const localName = localPath === null ? null : projectName(localPath);
+      const isOpen = localPath !== null && data.openProject === localPath;
+      const isRegistered = localPath !== null && data.registered.has(localPath);
+      return {
+        nameWithOwner: repo.nameWithOwner,
+        description: repo.description,
+        isPrivate: repo.isPrivate,
+        updatedAge: /^\d{4}-\d{2}-\d{2}T/.test(repo.updatedAt) ? relativeAgeOf(repo.updatedAt, data.now) : null,
+        localPath,
+        localShort: localPath === null ? null : shortPathOf(localPath),
+        localName,
+        isOpen,
+        isRegistered,
+        selfHref: localPath !== null && localName !== null ? projectHref(localName, localPath, false) : null,
+      };
+    }),
+  };
+}
+
+function ledgerViewData(
+  rows: LedgerEntry[],
+  projects: readonly string[],
+  params: URLSearchParams,
+  chain: {
+    ok: boolean;
+    entries: number;
+    through: number | null;
+    head: string;
+    unsealed: number;
+    problem: { id: number | null; what: string } | null;
+    checkedAt: string | null;
+    latest: { through: number; hash: string; at: string } | null;
+    csrf: string | null;
+    today: string;
+  },
+): BrowserLedgerView {
+  const more = rows.length > 50;
+  const shown = rows.slice(0, 50);
+  const kept = new URLSearchParams();
+  for (const key of ["project", "actor", "source", "outcome", "task"]) {
+    const value = params.get(key);
+    if (value) kept.set(key, value);
+  }
+  const next = new URLSearchParams(kept);
+  if (shown.length > 0) next.set("before", String(shown.at(-1)!.id));
+  const csv = new URLSearchParams(kept);
+  csv.set("format", "csv");
+  const exportStart = new Date(Date.parse(`${chain.today}T00:00:00Z`) - 29 * 86_400_000).toISOString().slice(0, 10);
+  return {
+    kind: "ledger",
+    projects: projects.map(path => ({ path, name: projectName(path) })),
+    filters: {
+      project: params.get("project") ?? "",
+      actor: params.get("actor") ?? "",
+      source: params.get("source") ?? "",
+      outcome: params.get("outcome") ?? "",
+      task: params.get("task") ?? "",
+      before: params.get("before"),
+    },
+    csvHref: `/ledger?${csv.toString()}`,
+    newestHref: params.has("before") ? `/ledger?${kept.toString()}` : null,
+    nextHref: more ? `/ledger?${next.toString()}` : null,
+    chain: {
+      ok: chain.ok,
+      entries: chain.entries,
+      through: chain.through,
+      head: chain.head,
+      problemWhat: chain.problem?.what ?? null,
+      checkedAt: chain.checkedAt,
+      latest: chain.latest,
+      canCheckpoint: chain.csrf !== null,
+      exportStart,
+      exportEnd: chain.today,
+    },
+    rows: shown.map(row => {
+      const byActor = new URLSearchParams(kept);
+      byActor.set("actor", row.actor);
+      return {
+        id: row.id,
+        at: row.at,
+        actor: row.actor,
+        actorHref: `/ledger?${byActor.toString()}`,
+        action: row.action,
+        detail: row.detail === null ? null : detailShown(row.detail),
+        place: row.repo === null ? "Instance" : projectName(row.repo),
+        subject: row.runId !== null
+          ? { label: `Run #${row.runId}`, href: `/r/${row.runId}`, mono: false }
+          : row.taskId !== null
+            ? { label: row.taskId, href: `/t/${encodeURIComponent(row.taskId)}`, mono: true }
+            : null,
+        outcome: row.outcome,
+        source: row.source,
+      };
+    }),
+  };
+}
+
+function projectsViewData(data: {
+  recent: readonly { path: string; name: string; lastOpenedAt: string }[];
+  candidates: readonly string[];
+  open: string | null;
+  problem: string | null;
+  problemAt: ProblemAt;
+  browsable: boolean;
+  onboard: OnboardCardState | null;
+  peeks: Readonly<Record<string, ProjectPeek | null>>;
+  returnTo: string;
+  local: Omit<AddLocalFacts, "pathProblem">;
+}): { title: string; sensitive: boolean; view: BrowserProjectsView } {
+  const choosing = data.returnTo.startsWith("/tasks/new");
+  const names = new Map<string, number>();
+  for (const name of [...data.recent.map(one => one.name), ...data.candidates.map(projectName)]) names.set(name, (names.get(name) ?? 0) + 1);
+  const rowOf = (path: string, name: string, openedAt: string | null): BrowserProjectRow => {
+    const peek = data.peeks[path] ?? null;
+    return {
+      name, path, shortPath: shortPathOf(path), href: projectHref(name, path, (names.get(name) ?? 0) > 1),
+      open: data.open !== null && data.open === path, openedAt,
+      status: peek === null ? null : peek.waiting > 0 ? "needs" : peek.running > 0 ? "running" : null,
+      waiting: peek?.waiting ?? 0,
+      summary: peekWords(peek),
+    };
+  };
+  const recent = data.recent.map(one => rowOf(one.path, one.name, one.lastOpenedAt));
+  const available = data.candidates.map(path => rowOf(path, projectName(path), null));
+  const linkProblem = data.problemAt === "link" ? data.problem : null;
+  const hasReview = data.onboard !== null && data.onboard.enabled && data.onboard.record !== null;
+  const reviewHasProblem = hasReview && data.problemAt === "clone";
+  const said = data.problemAt === "said" && data.problem !== null ? pageSentence(data.problem) : null;
+  const pathProblem = data.problemAt === "path" ? data.problem : null;
+  const topProblem = data.problem === null || said !== null || linkProblem !== null || pathProblem !== null || reviewHasProblem
+    ? null
+    : data.problemAt === "clone" ? pageSentence(data.problem) : pageRefused(data.problem);
+
+  let review: BrowserProjectCloneReview | null = null;
+  if (data.onboard !== null && data.onboard.enabled && data.onboard.record !== null) {
+    const [nonce, record] = data.onboard.record;
+    const localOwner = data.onboard.localOwner === true;
+    const factsNow = localOwner ? { ...approvalFactsNow(), passwordless: true } : approvalFactsNow();
+    const sizeLabel = record.diskUsageKib === null ? "Unknown" : `${Math.max(1, Math.round(record.diskUsageKib / 1024))} MiB`;
+    const reviewProblem = data.problemAt === "clone" ? data.problem : null;
+    review = {
+      nonce,
+      nameWithOwner: record.nameWithOwner,
+      shortTarget: shortPathOf(record.target),
+      diskUsageKib: record.diskUsageKib,
+      sizeLabel,
+      large: record.large,
+      localOwner,
+      terms: `${localOwner ? "No password needed on this computer." : termsOf("step-up", factsNow)} The review expires in 10 minutes.`,
+      problem: reviewProblem === null ? null : pageRefused(reviewProblem),
+    };
+  }
+
+  return {
+    title: choosing ? "New task" : "Projects",
+    sensitive: review !== null && !review.localOwner,
+    view: {
+      kind: "projects",
+      choosing,
+      problem: topProblem,
+      said,
+      returnTo: data.returnTo,
+      recent,
+      available,
+      add: {
+        github: data.onboard === null ? null : !data.onboard.enabled
+          ? { enabled: false, why: pageSentence(data.onboard.why) }
+          : {
+              enabled: true,
+              roots: data.onboard.roots.map((one, index) => ({ value: String(index), label: shortPathOf(one) })),
+              linkProblem: linkProblem === null ? null : pageRefused(linkProblem),
+            },
+        local: {
+          outside: data.local.outside,
+          pick: data.local.pick,
+          browsable: data.browsable,
+          pathProblem: pathProblem === null ? null : pageRefused(pathProblem),
+          pathValue: data.local.pathValue,
+        },
+        review,
+        openOnLoad: linkProblem !== null || pathProblem !== null,
+      },
+    },
+  };
+}
+
+const FLAKY_KIND_WORDS: Readonly<Record<FlakyObservation["kind"], string>> = {
+  regate: "Checks run again on the same commit",
+  "same-tree": "Two checks of the same code",
+  "in-check-retry": "Passed on a retry inside one check",
+  github: "GitHub re-run",
+};
+
+function flakyListViewData(data: { name: string; repo: string; back: string; selfHref: string; list: FlakyList; now: Date }): BrowserFlakyTestsView {
+  const { list } = data;
+  const rowHref = (key: string): string => `${data.selfHref}${data.selfHref.includes("?") ? "&" : "?"}row=${encodeURIComponent(key)}`;
+  return {
+    kind: "flaky-tests",
+    name: data.name,
+    repo: data.repo,
+    backHref: data.back,
+    selfHref: data.selfHref,
+    mode: {
+      kind: "list",
+      days: list.days,
+      complete: list.complete,
+      coverageWords: flakyCoverageWords(list),
+      notPaired: list.notPaired,
+      rows: list.rows.map(one => {
+        const task = fixTaskOf(one);
+        return {
+          key: one.key,
+          name: one.name,
+          href: rowHref(one.key),
+          status: flakyStatusWords(one),
+          desc: `${one.observations} in ${list.days} days · ${one.conditions.join(", ") || "conditions not recorded"} · ${one.hardFailures} hard failure${one.hardFailures === 1 ? "" : "s"} · ${one.sources.join(", ") || "no source recorded"}`,
+          age: relativeAgeOf(one.lastSeen, data.now),
+          fixTitle: task.title,
+          fixGoal: task.goal,
+        };
+      }),
+    },
+  };
+}
+
+function flakyRowViewData(data: { name: string; repo: string; back: string; row: FlakyRow; history: readonly FlakyObservation[]; now: Date }): BrowserFlakyTestsView {
+  const one = data.row;
+  const task = fixTaskOf(one);
+  return {
+    kind: "flaky-tests",
+    name: data.name,
+    repo: data.repo,
+    backHref: data.back,
+    selfHref: data.back,
+    mode: {
+      kind: "row",
+      name: one.name,
+      status: flakyStatusWords(one),
+      fixTitle: task.title,
+      fixGoal: task.goal,
+      facts: [
+        ["Seen", `${one.observations} time${one.observations === 1 ? "" : "s"}, last ${relativeAgeOf(one.lastSeen, data.now)}`],
+        ["Hard failures", String(one.hardFailures)],
+        ["Conditions", one.conditions.join(", ") || "not recorded"],
+        ["Recorded by", one.sources.join(", ") || "not recorded"],
+        ["Test file last changed", one.fileChanged === null ? "not recorded" : relativeAgeOf(one.fileChanged, data.now)],
+      ],
+      history: data.history.map(entry => ({
+        kindWords: FLAKY_KIND_WORDS[entry.kind],
+        desc: `${entry.failed} failed · ${entry.passed} passed · ${entry.commit ?? "commit not recorded"} · ${entry.conditions}`,
+        age: relativeAgeOf(entry.at, data.now),
+      })),
+    },
+  };
+}
+
+function projectDetailViewData(data: {
+  name: string;
+  path: string;
+  selfHref: string;
+  open: boolean;
+  openedAt: string | null;
+  peek: ProjectPeek | null;
+  tasks: readonly ProjectPageTask[];
+  moreTasks: number;
+  checks: { href: string; level: string } | null;
+  pullRequests: { href: string; on: boolean } | null;
+  knowledgeHref: string;
+  flakyHref: string;
+  settingsHref: string | null;
+  activity: { report: ProjectOutcomes | null } | null;
+  now: Date;
+}): BrowserProjectDetailView {
+  const adv = advancedShownNow();
+  const suffix = data.selfHref.includes("?") ? data.selfHref.slice(data.selfHref.indexOf("?")) : "";
+  return {
+    kind: "project-detail",
+    name: data.name,
+    path: data.path,
+    shortPath: shortPathOf(data.path),
+    selfHref: data.selfHref,
+    open: data.open,
+    openedWords: data.open ? "Open now" : data.openedAt === null ? "Not opened here yet" : `Opened ${relativeAgeOf(data.openedAt, data.now)}`,
+    peek: data.peek,
+    tasks: data.tasks.map(t => ({
+      href: t.href,
+      title: t.title,
+      reason: t.reason,
+      needs: t.needs,
+      age: t.since === null ? null : relativeAgeOf(t.since, data.now),
+    })),
+    moreTasks: data.moreTasks,
+    setup: {
+      checks: data.checks,
+      pullRequests: data.pullRequests,
+      knowledgeHref: data.knowledgeHref,
+      codeMapHref: adv ? `/projects/${encodeURIComponent(data.name)}/map${suffix}` : null,
+      flakyHref: adv ? data.flakyHref : null,
+      settingsHref: data.settingsHref,
+    },
+    activity: data.activity === null ? null : data.activity.report === null ? { unavailable: true } : (() => {
+      const report = data.activity.report;
+      return {
+        unavailable: false,
+        scope: activityScope(report),
+        limitNote: report.truncated ? activityLimit(report) : null,
+        metrics: activityMetrics(report).map(m => ({
+          label: m.label,
+          value: m.value,
+          detail: m.detail,
+          rows: m.rows.map(one => ({
+            href: one.href,
+            title: one.title,
+            desc: `${one.actor === null ? one.state === "ready" ? "Ready" : "History unavailable" : ACTIVITY_ACTORS[one.actor]} · ${one.kind} · Recorded checks: ${one.checks}`,
+            elapsed: one.state === "completed" ? activityAge(one.elapsedMs) : null,
+          })),
+        })),
+      };
+    })(),
+  };
+}
+
+const CODE_MAP_WARNING_WORDS: Readonly<Record<MapWarning, string>> = {
+  "symbols-truncated": "Some files have more exported names than the map keeps.",
+  "edges-truncated": "This repository has more imports than the map keeps.",
+  "read-limit": "Past the read limit, the remaining code files are listed by path only.",
+  "areas-folded": "The smallest areas are folded into “other areas”.",
+  "tsconfig-extends": "Settings inherited through tsconfig “extends” aren't read, so some imports aren't connected.",
+  "tsconfig-unreadable": "tsconfig.json couldn't be read; relative imports still work.",
+};
+const CODE_MAP_LIMITS_WORDS = { system: "Limits enforced by the system.", checked: "Limits checked by Toolroll every 250 ms." } as const;
+
+function codeMapViewData(data: {
+  name: string;
+  repo: string;
+  base: string;
+  selfHref: string;
+  status: MapStatus;
+  map: CodeMap | null;
+  versionId: number | null;
+  remoteUrl: string | null;
+  q: string | null;
+  area: string | null;
+  file: string | null;
+  canRefresh: boolean;
+  said: string | null;
+  problem: string | null;
+  now: Date;
+  report: ReturnType<typeof codeMapReport>;
+}): BrowserCodeMapView {
+  const { status, map } = data;
+  const age = status.version === null ? "" : ` · ${relativeAgeOf(status.version.builtAt, data.now)}`;
+  const meta = map === null ? status.words : `main at ${map.commit.slice(0, 7)}${age}`;
+  const statusWarn: BrowserCodeMapView["statusWarn"] =
+    status.state === "couldnt-check" || status.state === "too-large" || status.state === "remote-changed"
+      ? { tone: "notice", text: status.words }
+      : status.state === "stale" ? { tone: "info", text: status.words } : null;
+
+  let emptyState: BrowserCodeMapView["emptyState"] = null;
+  let provenance: BrowserCodeMapView["provenance"] = null;
+  let subview: BrowserCodeMapView["subview"] = null;
+
+  if (map === null) {
+    emptyState = status.state === "making" ? { title: "Making the first map.", text: "It appears here when it's ready." }
+      : status.state === "off" ? { title: "The code map is off.", text: "Turn it on in this project's settings." }
+      : status.state === "not-available" ? { title: "No code map.", text: status.words }
+      : status.state === "no-main" ? { title: "No main yet.", text: status.words }
+      : { title: "No code map.", text: status.words };
+  } else {
+    const parsedReport = (() => {
+      try { return JSON.parse(status.version?.report ?? "{}") as { enforced?: "system" | "checked"; proxy?: string | null }; }
+      catch { return {}; }
+    })();
+    const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+    const c = map.counts;
+    provenance = {
+      label: map.label,
+      remote: data.remoteUrl ?? "None",
+      filesSummary: `${c.files} (${c.read} read, ${c.pathOnly} by path only, ${c.tooLarge} too large to read)`,
+      unreadable: c.parseErrors > 0 ? plural(c.parseErrors, "file") : null,
+      withheld: c.withheld > 0 ? `${plural(c.withheld, "name")} Toolroll won't show` : null,
+      notFollowed: c.links + c.submodules > 0 ? `${plural(c.links, "link")}, ${plural(c.submodules, "submodule")}` : null,
+      leftOut: map.vendored.length === 0 ? null : map.vendored.map(one => `${one.path} (${plural(one.files, "file")})`).join(", "),
+      warnings: map.warnings.map(code => CODE_MAP_WARNING_WORDS[code]),
+      proxy: parsedReport.proxy ? `Read through your proxy at ${parsedReport.proxy}.` : null,
+      enforced: parsedReport.enforced ? CODE_MAP_LIMITS_WORDS[parsedReport.enforced] : null,
+    };
+
+    if (data.q !== null && data.q.trim() !== "") {
+      subview = { kind: "search", query: data.q, hits: searchMap(map, data.q, 200) };
+    } else if (data.file !== null) {
+      const fv = fileView(map, data.file);
+      if (fv === null) subview = { kind: "file-missing" };
+      else {
+        const github = data.remoteUrl === null ? null : githubRepoOf(data.remoteUrl);
+        subview = {
+          kind: "file",
+          path: fv.file.path,
+          area: fv.file.area,
+          lang: fv.file.lang,
+          test: fv.file.test,
+          githubUrl: github === null ? null : `https://github.com/${github}/blob/${map.commit}/${fv.file.path.split("/").map(encodeURIComponent).join("/")}`,
+          commitShort: map.commit.slice(0, 7),
+          state: fv.file.state,
+          symbols: fv.file.symbols.map(one => ({ name: one.name, kind: one.kind, line: one.line })),
+          imports: fv.imports.slice(0, 200).map(one => ({ path: one.path, line: one.line })),
+          importedBy: fv.importedBy.slice(0, 200).map(one => ({ path: one.path, line: one.line })),
+        };
+      }
+    } else if (data.area !== null) {
+      const av = areaView(map, data.area);
+      if (av === null) subview = { kind: "area-missing" };
+      else {
+        subview = {
+          kind: "area",
+          id: av.area.id,
+          name: av.area.name,
+          filesCount: av.area.files,
+          testsCount: av.area.tests,
+          entryPoints: [...av.entryPoints],
+          external: [...av.external],
+          uses: av.area.uses.map(u => ({ id: u.id, count: u.count })),
+          usedBy: av.area.usedBy.map(u => ({ id: u.id, count: u.count })),
+          files: av.files.slice(0, 500).map(f => ({
+            path: f.path,
+            lang: f.lang,
+            bytes: f.bytes,
+            test: f.test,
+            symbolsCount: f.symbols.length,
+            symbolsSample: f.symbols.slice(0, 12).map(s => s.name),
+          })),
+          moreFiles: Math.max(0, av.files.length - 500),
+        };
+      }
+    } else {
+      const named = (id: string) => map.areas.find(a => a.id === id)?.name ?? id;
+      const r = data.report;
+      subview = {
+        kind: "overview",
+        areas: areaRows(map).map(a => ({
+          id: a.id,
+          name: a.name,
+          files: a.files,
+          languages: [...a.languages],
+          tests: a.tests,
+          uses: a.uses.slice(0, 6).map(u => ({ id: u.id, name: named(u.id) })),
+          usedBy: a.usedBy.slice(0, 6).map(u => ({ id: u.id, name: named(u.id) })),
+        })),
+        report: r.arms.map.families + r.arms.holdout.families === 0 ? null : {
+          enough: r.enough,
+          rows: reportRows(r).map(row => ({ label: row.label, map: row.map, holdout: row.holdout })),
+        },
+      };
+    }
+  }
+
+  return {
+    kind: "code-map",
+    name: data.name,
+    repo: data.repo,
+    base: data.base,
+    backHref: data.base.replace(/\/map$/, ""),
+    selfHref: data.selfHref,
+    versionId: data.versionId,
+    remoteUrl: data.remoteUrl,
+    meta,
+    canRefresh: data.canRefresh && status.state !== "not-available" && status.state !== "off",
+    said: data.said,
+    problem: data.problem,
+    statusWarn,
+    emptyState,
+    provenance,
+    subview,
+  };
+}

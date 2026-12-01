@@ -4,8 +4,8 @@
  */
 import { useEffect, useRef, type ComponentProps, type ReactNode } from "react";
 import { StickToBottom, useStickToBottomContext } from "use-stick-to-bottom";
-import { Button } from "../components/ui/button.js";
-import { cn } from "./primitives.js";
+import { Button } from "./button.js";
+import { cn } from "./utils.js";
 
 export type ConversationProps = ComponentProps<typeof StickToBottom>;
 export function Conversation({ className, children, ...props }: ConversationProps) {

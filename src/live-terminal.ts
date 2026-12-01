@@ -11,7 +11,7 @@ import { createRequire } from "node:module";
 import { execFileSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { delimiter, isAbsolute, join } from "node:path";
-import { codingEnvironment } from "./coding-provider.js";
+import { codingEnvironment } from "./agent-thread/providers.js";
 import { materializeProjectSkills, type SkillsSnapshot } from "./project-skills.js";
 import { teardownGit, refusal, recordedCommonDir, TEARDOWN_FLAGS, type Git } from "./teardown-git.js";
 import { run, type ExecResult } from "./exec.js";

@@ -282,7 +282,7 @@ test("the console asks for the project's name, then the password, and only an in
     expect(confirm).toContain("1 task and 1 version, with 2 runs and their evidence");
     expect(confirm).toContain('name="password"');
     expect(confirm).toContain('name="step" value="delete"');
-    expect(await (await post({ name: "shop", step: "delete", password: "wrong" })).text()).toContain("That password didn&#39;t match. Nothing was deleted.");
+    expect(await (await post({ name: "shop", step: "delete", password: "wrong" })).text()).toMatch(/That password didn(?:'|&#x27;|&#39;)t match\. Nothing was deleted\./);
     expect(projectHoldings(store, repo).tasks).toBe(1);
     // Someone who isn't an instance operator can't, even with the right password.
     const samCsrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(await (await fetch(`${base}/settings/project?repo=${encodeURIComponent(repo)}`, { headers: { cookie: await signIn("sam", sam.token) } })).text())![1]!;

@@ -22,9 +22,7 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 // The Windows Job Object helper is PowerShell — tsc ignores it, and
 // containment.ts resolves it as a sibling, so dist needs its own copy.
 await copyFile(resolve(root, "src", "job-object-helper.ps1"), resolve(root, "dist", "job-object-helper.ps1"));
-// The console's stylesheet is a plain .css file the server module reads as a sibling.
-await copyFile(resolve(root, "src", "server", "console.css"), resolve(root, "dist", "server", "console.css"));
-// So is Signal's generated token sheet, which the server prepends to it.
+// Signal's generated token sheet and the revamp kit's sheet are served as sibling CSS files.
 await mkdir(resolve(root, "dist", "design"), { recursive: true });
 await copyFile(resolve(root, "src", "design", "tokens.css"), resolve(root, "dist", "design", "tokens.css"));
 // And the revamp kit's sheet, which it appends (src/design/KIT.md).

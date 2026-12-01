@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { BrowserWorkspace } from "../browser-workspace.js";
 import type { LeadLiveTool } from "../lead-progress.js";
 import { replyPieces } from "../reply-shape.js";
-import { KDisclose } from "./kit/index.js";
+import { KDisclose } from "./ui/kit/index.js";
 import { roomName, useLiveRoom } from "./live.js";
 import { Message, MessageContent } from "./ui/conversation.js";
 

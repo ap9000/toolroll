@@ -2,7 +2,7 @@
  * pipeline that notes Claude's readings never loads Codex's transport. */
 import { spawn, type ChildProcess } from "node:child_process";
 import { tmpdir } from "node:os";
-import { codingEnvironment } from "./coding-provider.js";
+import { codingEnvironment } from "./agent-thread/providers.js";
 import { codexLimitsOf, record, type LimitReading } from "./provider-limits.js";
 import { refreshSubscriptions, type SubscriptionReaders } from "./subscription-usage.js";
 import { directChatRunning, onPlanLimitsViewed, planLimitsWanted, type ProcessAlive } from "./plan-limits-demand.js";

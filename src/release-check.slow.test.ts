@@ -501,7 +501,7 @@ describe("release check speed without weakening checks", () => {
     expect(needsUpgrade(["package.json"])).toBe(true);
     for (const path of ["src/chat-migration.ts", "src/contracts/chat-tables.ts", "src/storage.ts", "src/spend.ts", "src/retention.ts", "src/action-ledger.ts", "src/coding-workspace.ts", "src/ledger-chain.ts", "src/policy.ts", "src/toolroll-update.ts", "src/update-primitives.ts", "src/new-module.ts", "scripts/suite-lifecycle.mjs", "scripts/upgrade-path.mjs"])
       expect(needsUpgrade([path]), path).toBe(true);
-    expect(needsUpgrade(["docs/TESTING.md", "src/browser/app.tsx", "src/server/console.css", "src/store.test.ts", "test/fixture.ts", "scripts/app-e2e.mjs"])).toBe(false);
+    expect(needsUpgrade(["docs/TESTING.md", "src/browser/app.tsx", "src/design/kit.css", "src/store.test.ts", "test/fixture.ts", "scripts/app-e2e.mjs"])).toBe(false);
     expect(needsUpgrade([])).toBe(false);
     expect(needsUpgrade(null)).toBe(true);
     expect(needsUpgrade([], true)).toBe(true);

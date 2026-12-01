@@ -6,13 +6,12 @@
  * place; forms keep what is being typed. Every act posts to the handler it always had; the server proves it again. */
 import { Suspense, useContext, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import type { AgentLaneWindow, BrowserAgentDetail, BrowserAgentRow, BrowserAgentsView, BrowserComputer, BrowserComputers } from "../../browser-workspace.js";
+import type { AgentLaneWindow, BrowserAgentDetail, BrowserAgentRow, BrowserAgentsView, BrowserComputer, BrowserComputers, BrowserLivePeek } from "../../browser-workspace.js";
 import { RESOURCE, type ChipTone } from "../../design/kit.js";
-import { GuardedHtml } from "../guarded-html.js";
 import {
   KActs, KButton, KChip, KComposer, KCount, KDisclose, KDoc, KDocHeader, KEmpty, KGroup, KInfoLine,
   KLinkButton, KNote, KNotice, KOverlay, KPageHeader, KPhoneHeader, KRow, KSeg, KSelect, KSlots, KTabs, KWorkConversation, usePasswordAsked,
-} from "../kit/index.js";
+} from "../ui/kit/index.js";
 import { useLiveRoom } from "../live.js";
 import { useNow, WORKSPACE_NUDGE } from "../live-task.js";
 import { FormToken, PostForm } from "../ui/index.js";
@@ -200,32 +199,69 @@ function AgentsList({ view }: { view: BrowserAgentsView }) {
 // ---- one agent -----------------------------------------------------------------------------------------------------
 
 /** The changes so far while it runs: the run page's live look at its checkout, every 10 s while open. */
-function useLiveChanges(url: string | null, open: boolean): string | null {
-  const [fragment, setFragment] = useState<string | null>(null);
+function useLiveChanges(url: string | null, open: boolean): BrowserLivePeek | null {
+  const [peek, setPeek] = useState<BrowserLivePeek | null>(null);
   useEffect(() => {
+    setPeek(null);
     if (url === null || !open) return;
+    const jsonUrl = `${url}${url.includes("?") ? "&" : "?"}format=json`;
     let stopped = false, timer = 0;
     const once = async () => {
+      let keepPolling = true;
       try {
-        const answer = await fetch(url, { cache: "no-store", credentials: "same-origin", redirect: "manual" });
-        if (answer.ok && !stopped) setFragment(await answer.text());
+        const answer = await fetch(jsonUrl, { cache: "no-store", credentials: "same-origin", redirect: "manual" });
+        if (answer.ok && !stopped) {
+          const data = await answer.json() as BrowserLivePeek;
+          setPeek(data);
+          if (data.kind === "note" && data.final) keepPolling = false;
+        }
       } catch { /* the next look */ }
-      if (!stopped) timer = window.setTimeout(() => void once(), 10_000);
+      if (!stopped && keepPolling) timer = window.setTimeout(() => void once(), 10_000);
     };
     void once();
     return () => { stopped = true; window.clearTimeout(timer); };
   }, [url, open]);
-  return fragment;
+  return peek;
+}
+
+function LiveCheckoutDiff({ peek }: { peek: BrowserLivePeek }) {
+  if (peek.kind === "note") {
+    return <p className="meta" {...(peek.final ? { "data-region-stop": "" } : {})}>{peek.message}</p>;
+  }
+  if (peek.oversized) {
+    return <div className="so-native-region">
+      <p className="meta">Best-effort look at {peek.stamp} UTC</p>
+      <p className="row">{peek.counts.changed} changed · {peek.counts.deleted} deleted · {peek.counts.added} new · {peek.counts.unchecked} unverified — too much to render live; the final diff will hold the detail</p>
+    </div>;
+  }
+  return <div className="so-native-region">
+    <p className="meta">Best-effort look at {peek.stamp} UTC — files can change mid-read</p>
+    {peek.empty && <p className="row">nothing has changed against the starting point yet</p>}
+    {peek.changed.map((row, index) => <p key={`c-${index}`} className="row mono">~ {row.href ? <a href={row.href}>{row.path}</a> : row.path} <span className="meta">{row.detail}</span></p>)}
+    {peek.deleted.map((row, index) => <p key={`d-${index}`} className="row mono">− {row.href ? <a href={row.href}>{row.path}</a> : row.path} <span className="meta">{row.detail}</span></p>)}
+    {peek.added.total > 0 && <>
+      <p className="meta">New files · {peek.added.total}</p>
+      {peek.added.rows.map((row, index) => row.collapsed
+        ? <p key={`a-${index}`} className="row mono">+ {row.label} <span className="meta">collapsed names — {plural(row.count, "file", "files")}</span></p>
+        : <p key={`a-${index}`} className="row mono">+ {row.label}</p>)}
+      {peek.added.omitted > 0 && <p className="meta">…and {peek.added.omitted} more ({peek.added.total} new files total)</p>}
+    </>}
+    {peek.unchecked.length > 0 && <>
+      <p className="meta">Not verified this look — absence above does not mean unchanged:</p>
+      {peek.unchecked.map((row, index) => <p key={`u-${index}`} className="row mono">? {row.href ? <a href={row.href}>{row.path}</a> : row.path} <span className="meta">{row.detail}</span></p>)}
+    </>}
+    {peek.partial !== null && <p className="meta">{peek.partial}</p>}
+  </div>;
 }
 
 function ChangesPane({ detail, open }: { detail: BrowserAgentDetail; open: boolean }) {
   // Its own tab: the live look at the checkout is read only while the tab is in front.
-  const fragment = useLiveChanges(detail.peek, open);
+  const peek = useLiveChanges(detail.peek, open);
   return <div data-agent-changes className="agents-changes">
     {detail.live
       ? detail.peek === null ? <KNote>Output from other computers isn't shown yet.</KNote>
-        : fragment === null ? <KNote>Looking at the checkout…</KNote>
-        : <><GuardedHtml html={fragment} className="so-native-region" /><KNote>A live look at its working copy, refreshed every 10 seconds. Not yet a result: the record is sealed when the build ends.</KNote></>
+        : peek === null ? <KNote>Looking at the checkout…</KNote>
+        : <><LiveCheckoutDiff peek={peek} /><KNote>A live look at its working copy, refreshed every 10 seconds. Not yet a result: the record is sealed when the build ends.</KNote></>
       : detail.files.length === 0 ? <KNote>No saved changes.</KNote>
       : <ul className="agents-files">
         {detail.files.map(file => <li key={file.path}><span className="k-mono" title={file.path}>{file.path}</span>

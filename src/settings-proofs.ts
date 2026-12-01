@@ -14,7 +14,7 @@
  *   before the check). Neither Passwordless nor an identity-provider re-check stands in.
  * - `typed-now-operator`: a password typed now by an instance operator (widening check access); not even a re-check.
  */
-import { CONSOLE_FORMS, type ConsoleFormName } from "./contracts/console-api.js";
+import type { ConsoleFormName } from "./contracts/console-api.js";
 
 export type ProofKind = "none" | "step-up" | "credential" | "typed-password" | "typed-now-operator";
 /** Who the route table admits (route-table.ts `role`); `handler` notes a narrower check the handler makes itself. */
@@ -177,9 +177,4 @@ export function proofRow(id: string): ProofRow {
   const row = BY_ID.get(id);
   if (row === undefined) throw new Error(`no proof inventory row ${id}`);
   return row;
-}
-
-/** Whether the field a row names is one its form contract reads (used by the kit's own guard and the tests). */
-export function contractReads(row: ProofRow, field: string): boolean {
-  return CONSOLE_FORMS[row.form].fields.includes(field);
 }

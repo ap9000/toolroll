@@ -9,20 +9,29 @@
  * attributes and ids it always has. */
 import { PostForm } from "../ui/index.js";
 import { AlertTriangle, Check, ChevronDown, ChevronRight } from "lucide-react";
-import { useContext, useState, type MouseEvent, type ReactNode } from "react";
+import { useContext, useState, type ComponentProps, type MouseEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { BrowserCheckItem, BrowserResultPanel, BrowserResultView } from "../../browser-workspace.js";
-import { GuardedHtml } from "../guarded-html.js";
-import {
-  Alert, Badge, Button, Card, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger, Input, cn,
-} from "../components/ui/index.js";
+import { Alert, Badge, Button, Input, cn } from "../ui/index.js";
 import { ACCEPT_NEEDS_REASON, acceptWithChecksOf, requirementsWordsOf, resultActsOf, type ResultActKind, type ResultActs } from "../../result-acts.js";
 import { toneOf } from "./tone.js";
 import { RecheckStoppedForm, HEADLINE_DOT, RebuildForm, StatusDetails, StatusHeadline, statusWhyLines } from "./status-summary.js";
-import { Html, ResultStatusAct, ResultStatusWarnings, RetryForm, threadWhen, whenTitle } from "./task-view.js";
-import { KButton, KInput, KLinkButton } from "../kit/index.js";
+import { ResultStatusAct, ResultStatusWarnings, RetryForm, threadWhen, whenTitle } from "./task-view.js";
+import { KButton, KInput, KLinkButton } from "../ui/kit/index.js";
 import { AgentReport } from "./agent-report.js";
 import { showContextItems } from "../work/result.js";
+import {
+  ChangesView,
+  ChecksView,
+  FamilyHistory,
+  LearningSection,
+  RequestChangesSection,
+  ResultIntentBody,
+  ResultNextControl,
+  SummaryView,
+  WorkspaceResult,
+} from "./result-panel-parts.js";
+export { WorkspaceResult };
 
 type Selected = NonNullable<BrowserResultView["selected"]>;
 
@@ -31,35 +40,46 @@ const DOT: Record<string, string> = {
 };
 
 
+function Card({ className, ...props }: ComponentProps<"section">) {
+  return <section className={cn("bg-card text-card-foreground flex flex-col gap-6 rounded-card border border-border p-6 shadow-xs phone:gap-4 phone:p-4", className)} {...props} />;
+}
+
 /** The one formatter (when-html.ts), in the viewer's zone. */
 const shortWhen = (iso: string): string => threadWhen(iso);
 
 function ResultsMenu({ view }: { view: BrowserResultView }) {
+  const [open, setOpen] = useState(false);
   if (view.results.length === 0) return null;
-  return <DropdownMenu>
-    <DropdownMenuTrigger asChild>
-      <Button variant="outline" size="sm">
-        Results <span className="rounded-full bg-muted px-1.5 text-xs tabular-nums text-muted-foreground">{view.results.length}</span>
-        {view.attention > 0 && <span className="rounded-full bg-attention px-1.5 text-xs tabular-nums text-on-attention" title={`${view.attention} need your attention`}>{view.attention}</span>}
-        <ChevronDown />
-      </Button>
-    </DropdownMenuTrigger>
-    <DropdownMenuContent align="end" className="max-h-[70vh] w-80 overflow-y-auto">
-      {view.attention > 0 && <DropdownMenuLabel className="text-xs text-attention">{view.attention} need{view.attention === 1 ? "s" : ""} your attention</DropdownMenuLabel>}
-      {view.results.map(row => <DropdownMenuItem key={row.href} asChild>
-        <a href={row.href} aria-current={row.current ? "page" : undefined} className={cn("flex items-start gap-2.5", row.current && "bg-accent")}>
-          <span aria-hidden="true" className={cn("mt-1.5 size-2 shrink-0 rounded-full", row.status === null ? "bg-muted-foreground" : DOT[toneOf(row.status.tone)])} />
-          <span className="min-w-0 flex-1">
-            <span className={cn("block truncate", row.needsYou ? "font-semibold" : "font-medium")}>{row.title}</span>
-            <span className="block truncate text-xs text-muted-foreground">
-              {[row.status?.label, ...row.notes, shortWhen(row.at)].filter(Boolean).join(" · ")}
-            </span>
+  return <div className="relative">
+    <Button type="button" variant="outline" size="sm" aria-expanded={open} aria-haspopup="menu" onClick={() => setOpen(v => !v)}>
+      Results <span className="rounded-full bg-muted px-1.5 text-xs tabular-nums text-muted-foreground">{view.results.length}</span>
+      {view.attention > 0 && <span className="rounded-full bg-attention px-1.5 text-xs tabular-nums text-on-attention" title={`${view.attention} need your attention`}>{view.attention}</span>}
+      <ChevronDown />
+    </Button>
+    {open && <div role="menu" className="absolute right-0 z-30 mt-1 max-h-[70vh] w-80 overflow-y-auto rounded-md border border-border bg-card p-1 shadow-md">
+      {view.attention > 0 && <p className="px-2 py-1.5 text-xs font-medium text-attention">{view.attention} need{view.attention === 1 ? "s" : ""} your attention</p>}
+      {view.results.map(row => <a
+        key={row.href}
+        role="menuitem"
+        href={row.href}
+        onClick={() => setOpen(false)}
+        aria-current={row.current ? "page" : undefined}
+        className={cn("flex items-start gap-2.5 rounded-sm px-2 py-1.5 text-sm hover:bg-accent", row.current && "bg-accent")}
+      >
+        <span aria-hidden="true" className={cn("mt-1.5 size-2 shrink-0 rounded-full", row.status === null ? "bg-muted-foreground" : DOT[toneOf(row.status.tone)])} />
+        <span className="min-w-0 flex-1">
+          <span className={cn("block truncate", row.needsYou ? "font-semibold" : "font-medium")}>{row.title}</span>
+          <span className="block truncate text-xs text-muted-foreground">
+            {[row.status?.label, ...row.notes, shortWhen(row.at)].filter(Boolean).join(" · ")}
           </span>
-        </a>
-      </DropdownMenuItem>)}
-      {view.capped !== null && <><DropdownMenuSeparator /><DropdownMenuLabel className="text-xs font-normal text-muted-foreground">Showing the newest {view.capped}; older results open from their task.</DropdownMenuLabel></>}
-    </DropdownMenuContent>
-  </DropdownMenu>;
+        </span>
+      </a>)}
+      {view.capped !== null && <>
+        <hr className="my-1 border-border" />
+        <p className="px-2 py-1.5 text-xs font-normal text-muted-foreground">Showing the newest {view.capped}; older results open from their task.</p>
+      </>}
+    </div>}
+  </div>;
 }
 
 /** A report that doesn't match its changes is a caution, never a quiet success: an ink caution mark whatever the status tone. */
@@ -106,7 +126,7 @@ function StatusCard({ selected, acts, answers, bare = false }: { selected: Selec
     if (mismatch === null && caveats.length === 0) return null;
     return <Card data-result-warnings aria-label="What to know about this result">
       {mismatch?.headline != null && <MismatchHeadline headline={mismatch.headline} />}
-      {mismatch !== null && mismatch.rows.length > 0 && <Alert tone={failed ? "destructive" : "neutral"}><AlertTriangle aria-hidden="true" /><ul aria-label="What doesn't match" className="flex flex-col gap-1.5" data-mismatches={mismatch.rows.length}>
+      {mismatch !== null && mismatch.rows.length > 0 && <Alert tone={failed ? "error" : "info"}><AlertTriangle aria-hidden="true" /><ul aria-label="What doesn't match" className="flex flex-col gap-1.5" data-mismatches={mismatch.rows.length}>
         {mismatch.rows.map((one, index) => <li key={index} data-mismatch className="min-w-0 [overflow-wrap:anywhere]">
           <span>
             {one.text}{one.path !== null && one.absent && <> <code className="font-mono text-xs">{one.path}</code> <span className="text-muted-foreground" data-mismatch-absent>— not in the saved changes</span></>}
@@ -114,7 +134,7 @@ function StatusCard({ selected, acts, answers, bare = false }: { selected: Selec
           </span>
         </li>)}
       </ul></Alert>}
-      {caveats.length > 0 && <Alert tone={failed ? "destructive" : "neutral"}><AlertTriangle aria-hidden="true" /><ul className="flex flex-col gap-1" aria-label="Caveats" data-result-attention={caveats.length}>
+      {caveats.length > 0 && <Alert tone={failed ? "error" : "info"}><AlertTriangle aria-hidden="true" /><ul className="flex flex-col gap-1" aria-label="Caveats" data-result-attention={caveats.length}>
         {caveats.map(one => <li key={one} data-caveat className="min-w-0 [overflow-wrap:anywhere]">{one}</li>)}
       </ul></Alert>}
     </Card>;
@@ -135,7 +155,7 @@ function StatusCard({ selected, acts, answers, bare = false }: { selected: Selec
         {selected.failure.link !== null && <>{selected.failure.evidence !== null && " "}<a href={selected.failure.link.href} data-failure-log className={META_LINK}>{selected.failure.link.label}</a></>}
       </p>}
     </div>
-    {mismatch !== null && mismatch.rows.length > 0 && <Alert tone={failed ? "destructive" : "neutral"}><AlertTriangle aria-hidden="true" /><ul aria-label="What doesn't match" className="flex flex-col gap-1.5" data-mismatches={mismatch.rows.length}>
+    {mismatch !== null && mismatch.rows.length > 0 && <Alert tone={failed ? "error" : "info"}><AlertTriangle aria-hidden="true" /><ul aria-label="What doesn't match" className="flex flex-col gap-1.5" data-mismatches={mismatch.rows.length}>
       {mismatch.rows.map((one, index) => <li key={index} data-mismatch className="min-w-0 [overflow-wrap:anywhere]">
         <span>
           {one.text}{one.path !== null && one.absent && <> <code className="font-mono text-xs">{one.path}</code> <span className="text-muted-foreground" data-mismatch-absent>— not in the saved changes</span></>}
@@ -144,7 +164,7 @@ function StatusCard({ selected, acts, answers, bare = false }: { selected: Selec
       </li>)}
     </ul></Alert>}
     {status !== null && <StatusDetails status={status} />}
-    {caveats.length > 0 && <Alert tone={failed ? "destructive" : "neutral"}><AlertTriangle aria-hidden="true" /><ul className="flex flex-col gap-1" aria-label="Caveats" data-result-attention={caveats.length}>
+    {caveats.length > 0 && <Alert tone={failed ? "error" : "info"}><AlertTriangle aria-hidden="true" /><ul className="flex flex-col gap-1" aria-label="Caveats" data-result-attention={caveats.length}>
       {caveats.map(one => <li key={one} data-caveat className="min-w-0 [overflow-wrap:anywhere]">{one}</li>)}
     </ul></Alert>}
   </Card>;
@@ -346,7 +366,7 @@ function Decision({ selected, csrf, acts: chosen, decision, firstUnanswered, sta
         return need?.confirm == null ? null : <RecheckStoppedForm key={kind} form={need.confirm} csrf={csrf} label={need.label} />;
       case "revise":
       case "draft-repair":
-        return next === null ? null : <Html key={kind} html={next.control} className="so-result-next phone:w-full" />;
+        return next === null ? null : <ResultNextControl key={kind} control={next.control} className="so-result-next phone:w-full" />;
     }
   }
   const lifted = statusSlot !== null && statusAct !== null ? createPortal(statusAct, statusSlot) : null;
@@ -378,24 +398,26 @@ function Decision({ selected, csrf, acts: chosen, decision, firstUnanswered, sta
 
 /** Summary / Changes / Checks. The tab links keep the page script's
  * attributes, so it switches views in place and remembers the choice. */
-function Panel({ panel, children }: { panel: BrowserResultPanel; children?: ReactNode }) {
+function Panel({ panel, runId, children }: { panel: BrowserResultPanel; runId: number; children?: ReactNode }) {
   return <div id="result" {...panel.attributes} className="flex scroll-mt-4 flex-col gap-4">
-    {panel.history !== "" && <Html html={panel.history} />}
+    <FamilyHistory history={panel.history} />
     <div className="so-result-panel">
       <nav role="tablist" aria-label="Result views" className="k-tabs">
         {panel.tabs.map(tab => <a key={tab.key} role="tab" href={tab.href} data-result-tab={tab.key} aria-selected={tab.active ? "true" : "false"} {...(tab.active ? {} : { tabIndex: -1 })}>
           {tab.label}{tab.count !== "" && <span className="k-count">{tab.count}</span>}
         </a>)}
       </nav>
-      {panel.views.map(one => <div key={one.key} role="tabpanel" data-result-view={one.key} hidden={!panel.tabs.some(tab => tab.key === one.key && tab.active)} className="so-result-body">
-        <Html html={one.html} className="so-result-view" />
+      {panel.tabs.map(one => <div key={one.key} role="tabpanel" data-result-view={one.key} hidden={!one.active} className="so-result-body">
+        {one.key === "summary" ? <SummaryView summary={panel.summary} />
+          : one.key === "changes" ? <ChangesView changes={panel.changes} />
+          : <ChecksView checks={panel.checks} runId={runId} />}
       </div>)}
     </div>
     {children}
     {/* With nothing saved yet, the form waits hidden until Request changes
         (or a line note) opens it; the page script opens it in place. */}
     {panel.request !== null && <section id="request-changes" aria-label="Send back" className={cn("result-request so-result-request-box", panel.requestQuiet && "is-quiet")}>
-      <Html html={panel.request} className="so-result-request" />
+      <RequestChangesSection request={panel.request} className="so-result-request" />
     </section>}
   </div>;
 }
@@ -494,14 +516,14 @@ function EfficiencyBody({ one }: { one: Efficiency }) {
 /** Secondary detail, one tap away: the scope, the notes, the recorded reasons, what was shortened,
  * review history, and the raw run record (what /r/<id> used to open on its own). */
 function Details({ selected }: { selected: Selected }) {
-  const learning = selected.panel?.learning ?? "";
+  const learning = selected.panel?.learning ?? null;
   const panel = selected.panel;
   const why = panel?.status == null ? [] : statusWhyLines(panel.status);
   const record = selected.record;
   const rows: { id: string; title: string; hint: ReactNode; count?: number; body: ReactNode }[] = [
     { id: "intent", title: "Approved plan", hint: selected.intent === null ? null
       : <>{selected.intent.approval}{selected.intent.approvedAt != null && <> · <time dateTime={selected.intent.approvedAt} title={whenTitle(selected.intent.approvedAt)}>{threadWhen(selected.intent.approvedAt)}</time></>}</>,
-      body: selected.intent === null ? <p className="text-sm text-muted-foreground">No scope was filed for this task, so there is no approved goal or boundary to review.</p> : <Html html={selected.intent.html} className="so-result-intent" /> },
+      body: selected.intent === null ? <p className="text-sm text-muted-foreground">No scope was filed for this task, so there is no approved goal or boundary to review.</p> : <ResultIntentBody intent={selected.intent} className="so-result-intent" /> },
     ...(selected.notes.length === 0 ? [] : [{ id: "notes", title: "Notes", hint: null, count: selected.notes.length,
       body: <ul className="flex flex-col gap-2 text-sm">{selected.notes.map((one, index) => <li key={index}><span className="text-muted-foreground">{one.author} · {shortWhen(one.at)}</span> {one.note}</li>)}</ul> }]),
     ...(why.length === 0 ? [] : [{ id: "why", title: "Recorded reasons", hint: null, count: why.length,
@@ -525,7 +547,7 @@ function Details({ selected }: { selected: Selected }) {
       </div> }]),
   ];
   return <Card aria-label="Result record" className="gap-0 divide-y divide-border overflow-hidden p-0 phone:p-0">
-    {learning !== "" && <div data-cockpit-section="learning"><Html html={learning} className="so-result-learning" /></div>}
+    {learning !== null && <div data-cockpit-section="learning"><LearningSection learning={learning} className="so-result-learning" /></div>}
     {rows.map(row => <details key={row.id} id={row.id} className="group scroll-mt-4" data-cockpit-section={row.id}>
       <summary className="flex cursor-pointer list-none items-center gap-2 px-5 py-3.5 hover:bg-accent/50 phone:min-h-12 phone:px-4 [&::-webkit-details-marker]:hidden">
         <ChevronRight className="size-4 shrink-0 text-muted-foreground transition-transform group-open:rotate-90" aria-hidden="true" />
@@ -584,7 +606,7 @@ export function SelectedResult({ selected, csrf, inTask }: { selected: Selected;
     {inTask?.current === true && warnings !== null ? createPortal(card, warnings) : card}
     {/* The decision comes after the evidence. The phone's dock sticks only within the person's checks and the
         decision itself, so it can never rise over the status or the Summary facts above them. */}
-    {selected.panel !== null ? <Panel panel={selected.panel}><div className="flex flex-col gap-4">{checks}{decide}</div></Panel> : <div className="flex flex-col gap-4">{checks}{decide}</div>}
+    {selected.panel !== null ? <Panel panel={selected.panel} runId={selected.build ?? 0}><div className="flex flex-col gap-4">{checks}{decide}</div></Panel> : <div className="flex flex-col gap-4">{checks}{decide}</div>}
     <Details selected={selected} />
   </>;
 }

@@ -13,7 +13,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import { cloneCommitIdentity, cloneIsolatedRepo, cloneIsolatedRepoAsync, fetchTrustedSnapshotIntoMainRepo, runHardenedMainGit, runHardenedMainGitAsync, type TrustedCloneBinding } from "../../src/direct-chat-git.js";
+import { cloneCommitIdentity, cloneIsolatedRepo, cloneIsolatedRepoAsync, fetchTrustedSnapshotIntoMainRepo, runHardenedMainGit, runHardenedMainGitAsync, type TrustedCloneBinding } from "../../src/agent-thread/git-workspace.js";
 import { identityEnv } from "../../src/git-identity.js";
 
 let dir: string;

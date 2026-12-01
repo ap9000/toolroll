@@ -3,10 +3,9 @@
  * a drawer (a bottom sheet on a phone) with the server's add forms; a clone review a preview minted sits above the
  * list. Opening a project stays the server's POST (the session's project changes there). */
 import { useEffect, useRef, useState } from "react";
-import type { BrowserProjectRow, BrowserProjectsView } from "../../browser-workspace.js";
-import { GuardedHtml } from "../guarded-html.js";
-import { PostForm } from "../ui/index.js";
-import { KButton, KChip, KCount, KDock, KEmpty, KGroup, KInfoLine, KLinkButton, KNotice, KOverlay, KPageHeader, KRow, KStatus } from "../kit/index.js";
+import type { BrowserProjectCloneReview, BrowserProjectRow, BrowserProjectsView } from "../../browser-workspace.js";
+import { PostForm, ReauthProof } from "../ui/index.js";
+import { KActs, KButton, KChip, KCount, KDock, KEmpty, KFacts, KField, KGroup, KInfoLine, KInput, KLinkButton, KNote, KNotice, KOverlay, KPageHeader, KRow, KSelect, KSlots, KStatus } from "../ui/kit/index.js";
 import { threadWhen } from "./task-view.js";
 
 /** In words people use: today, yesterday, or the date, by the one formatter in the viewer's zone. */
@@ -50,6 +49,65 @@ function Row({ row, returnTo, choosing }: { row: BrowserProjectRow; returnTo: st
       : <KLinkButton sm href="/tasks/new" label="New task" />} />;
 }
 
+function CloneReview({ review }: { review: BrowserProjectCloneReview }) {
+  const [password, setPassword] = useState("");
+  return <div className="k-doc">
+    <KSlots
+      status={<h2>Clone {review.nameWithOwner}</h2>}
+      text={<>Review before anything is downloaded. Clones into <span className="k-mono">{review.shortTarget}</span> and adds it as a project. Large-file (LFS) objects aren’t downloaded.</>}
+      acts={<PostForm action="/projects/onboard-confirm" className="k-approve" data-approval-kind="step-up">
+        <input type="hidden" name="nonce" value={review.nonce} />
+        {review.large && <div className="k-checks"><label><input type="checkbox" name="big-ok" value="1" required />{review.nameWithOwner} is {review.diskUsageKib === null ? "of unknown size" : review.sizeLabel}. Clone it anyway</label></div>}
+        {!review.localOwner && <ReauthProof kind="step-up" field="token"><KField label="Your password">{({ id }) => <KInput id={id} name="token" type="password" autoComplete="current-password" value={password} onChange={e => setPassword(e.target.value)} />}</KField></ReauthProof>}
+        <div className="k-acts"><KButton type="submit" variant="primary" label="Clone and add" /></div>
+      </PostForm>}
+      terms={review.terms}
+      err={review.problem}
+    />
+    <KFacts rows={[
+      ["Repository", <span className="k-mono">github.com/{review.nameWithOwner}</span>],
+      ["Size", review.sizeLabel],
+      ["Into", <span className="k-mono">{review.shortTarget}</span>],
+    ]} />
+  </div>;
+}
+
+function AddWays({ add, returnTo }: { add: BrowserProjectsView["add"]; returnTo: string }) {
+  const { github, local } = add;
+  return <div className="k-sec">
+    {github !== null && <section className="k-sec" aria-labelledby="add-gh">
+      <h3 id="add-gh">From GitHub</h3>
+      {!github.enabled ? <KNote>{github.why}</KNote> : <>
+        <KActs><KLinkButton sm href="/projects/github" label="Choose a GitHub repository" /></KActs>
+        <PostForm action="/projects/onboard-preview" className="k-sec">
+          <KField label="Or paste a GitHub link" hint="You review it before anything is downloaded." error={github.linkProblem}>
+            {({ id, describedBy, invalid }) => <KInput id={id} name="repo" placeholder="owner/name or https://github.com/owner/name" autoComplete="off" spellCheck={false} aria-describedby={describedBy} aria-invalid={invalid || undefined} />}
+          </KField>
+          {github.roots.length > 1 ? <KField label="Clone into">
+            {({ id }) => <KSelect wide id={id} name="root" items={github.roots.map(one => [one.value, one.label])} />}
+          </KField> : <input type="hidden" name="root" value="0" />}
+          <KActs><KButton sm type="submit" label="Review" /></KActs>
+          {github.roots.length === 1 && <KNote>Clones into <span className="k-mono">{github.roots[0]!.label}</span>.</KNote>}
+        </PostForm>
+      </>}
+    </section>}
+    <section className="k-sec" aria-labelledby="add-local">
+      <h3 id="add-local">From this computer</h3>
+      {local.pathProblem !== null && <KNotice>{local.pathProblem}</KNotice>}
+      {local.pick ? <KActs><KLinkButton sm href="/projects/pick" label="Browse…" /></KActs>
+        : local.browsable ? <KActs><KLinkButton sm href="/projects/browse" label="Choose a folder" /></KActs> : null}
+      <PostForm action="/projects/open" className="k-sec">
+        <input type="hidden" name="return" value={returnTo} />
+        <input type="hidden" name="via" value="path" />
+        <KField label="Or enter an exact path" hint={local.outside ? "Add any git repository on this computer — outside your projects folder, Toolroll asks for your password." : "It must be a git repository."}>
+          {({ id, describedBy }) => <KInput id={id} name="path" defaultValue={local.pathValue} placeholder="~/code/your-repo" autoComplete="off" spellCheck={false} autoCapitalize="none" aria-describedby={describedBy} aria-invalid={local.pathProblem !== null || undefined} />}
+        </KField>
+        <KActs><KButton sm type="submit" variant="primary" label="Add and open" /></KActs>
+      </PostForm>
+    </section>
+  </div>;
+}
+
 export function ProjectsView({ view }: { view: BrowserProjectsView; csrf: string }) {
   const [trigger, setTrigger] = useState<HTMLElement | null>(null);
   const [adding, setAdding] = useState(false);
@@ -73,7 +131,7 @@ export function ProjectsView({ view }: { view: BrowserProjectsView; csrf: string
       {view.problem !== null && <KNotice>{view.problem}</KNotice>}
       {view.said !== null && <KInfoLine>{view.said}</KInfoLine>}
     </div>}
-    {view.add.review !== null && <div className="k-doc"><GuardedHtml html={view.add.review} immutable /></div>}
+    {view.add.review !== null && <CloneReview review={view.add.review} />}
     {view.recent.length > 0 && <section aria-label="Projects" data-project-list="">
       <KGroup label="Projects" count={<KCount n={view.recent.length} />} />
       {view.recent.map(row => <Row key={row.path} row={row} returnTo={view.returnTo} choosing={view.choosing} />)}
@@ -85,7 +143,7 @@ export function ProjectsView({ view }: { view: BrowserProjectsView; csrf: string
     {empty && <KEmpty title="No projects yet." text="A project is a git repository your agents work in. Add one from GitHub or from a folder on this computer."
       action={<KButton sm label="Add project" lead="plus" aria-haspopup="dialog" onClick={open} />} />}
     {adding && <KOverlay kind="drawer" title="Add project" trigger={trigger} onClose={() => setAdding(false)}>
-      <GuardedHtml html={view.add.html} immutable />
+      <AddWays add={view.add} returnTo={view.returnTo} />
     </KOverlay>}
     {primary && <KDock><KButton variant="primary" lead="plus" label="Add project" aria-haspopup="dialog" onClick={open} /></KDock>}
   </div>;

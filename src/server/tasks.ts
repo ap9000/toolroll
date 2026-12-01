@@ -1,9 +1,31 @@
 import { advancedShownNow } from "../advanced-view.js";
+import type {
+  BrowserCodeShippingView,
+  BrowserCodeThreadView,
+  BrowserDecisionView,
+  BrowserFastStartView,
+  BrowserImportTaskView,
+  BrowserNewTaskView,
+  BrowserQueueOrderView,
+  BrowserReleaseSheetView,
+  BrowserRunView,
+} from "../browser/views/extra-types.js";
+import { checkAccessWords } from "../check-access.js";
+import { ciWords, releaseApprovalCard, releaseSheetHref, releaseTaskOf, approveReleaseCard, type ReleaseApprovalCard } from "../release-approval.js";
+import type { ApprovalFacts } from "../design/kit.js";
+import type { Decision } from "../store.js";
+import type { RouteStamp } from "../phase-routing.js";
+import type { CodingItem } from "../agent-thread/coding-compat.js";
+import type { StructuredHandoffView, TerminalDiffView } from "../result-evidence-readers.js";
+import type { ProofBundleView } from "../result-projection.js";
+import { releaseAccessWords } from "../release-card.js";
+import { closedQuestionReason, closedQuestionWords, LIMITS, hasForbiddenControls, validateNote } from "../decision.js";
+import { isOverdue } from "./chrome-helpers.js";
 import { titleWithin } from "../task-text.js";
-import { parseFeedbackImage, sameFeedbackImage } from "../result-review.js";
+import { parseFeedbackImage, revisionBatchOf, revisionSourceOf, sameFeedbackImage } from "../result-review.js";
 import { archiveTaskFamily, dropFeedbackImage, markTypedByPerson, PLAN_AGAIN_ACTIONS, planAgain, PLANNER_INCIDENT_KINDS, typedNotesFor, releaseAuthorityOfTask, restoreTaskFamily, revokeRelease, runCheckStamp, runLiveCommands } from "../store.js";
 import { ranWords } from "../check-stamp.js";
-import { applyTidy, approverStandsNow, familyRepoOf, releaseFactsOf, tidyDays, tidyDigest, tidyPreview, TIDY_DEFAULT_DAYS } from "../tidy.js";
+import { applyTidy, approverStandsNow, familyRepoOf, releaseFactsOf, tidyDays, tidyDigest, tidyGroups, tidyPreview, TIDY_DEFAULT_DAYS } from "../tidy.js";
 import { steerCapabilityOf } from "../steer-capabilities.js";
 import { canReveal, localCheckoutOf, revealInFinder } from "../checkout-proof.js";
 
@@ -15,10 +37,9 @@ function returnedFlow(value: string | null): { flow: number; card: number } | nu
 import { originOf } from "../task-source.js";
 import { ACP_AGENTS, isAcpProvider } from "../acp-agents.js";
 import { handlersOf } from './handler-registry.js';
-import { closedQuestionWords, LIMITS } from "../decision.js";
 import { DEPRECATED_PAGE } from "../deprecations.js";
 /** tasks handlers, moved without changing their route bodies. */
-import { html, htmlString, joinHtml, postForm, textHtml, type Html } from "../html.js";
+import { html, htmlString, joinHtml, textHtml, type Html } from "../html.js";
 import { createHash,randomBytes,randomUUID } from "node:crypto";
 import { existsSync,lstatSync,realpathSync } from "node:fs";
 import { type IncomingMessage,type ServerResponse } from "node:http";
@@ -28,16 +49,12 @@ import { acceptAndCompleteAsOperator,assignmentOf,checkAssignmentAsOperator,owed
 import { ACCEPT_NEEDS_REASON } from '../result-acts.js';
 import { attentionCardForUnverifiedDone,classify } from "../board.js";
 import { nightlyNeedsYou } from "../nightly-github.js";
-import { codingHandoffPreview,createCodingHandoff } from '../coding-handoff.js';
-import { codingShippingHtml } from '../coding-shipping-ui.js';
-import { codingWorkspaceHtml,codingWorkspaceScript } from '../coding-ui.js';
-import { CodingActionError } from '../coding-workspace.js';
+import { codingHandoffPreview, createCodingHandoff, CodingActionError, type CodingRequest, type CodingSession, type CodingSnapshot } from '../agent-thread/coding-compat.js';
 import { checkResponse, CONSOLE_FORMS, readForm } from "../contracts/console-api.js";
 import { AGENTS_PICK_AGAIN, LOCAL_TASK_CHANGED, localOwnerChangeAgents, PLAN_AGAIN_FIRST, planAgainAsLocalOwner, planSourceOf, RESOLVE_INCIDENT_FIRST, requestPlanAsLocalOwner, retryAsLocalOwner, retryPinsOf, type AgentPickWhen } from "../local-owner-acts.js";
-import { hasForbiddenControls,validateNote } from "../decision.js";
 import { builderReadyFor,diagnoseTaskDispatch,firstRunBuilderRepo } from "../dispatch.js";
 import { firstTaskSuggestions,withBuilderStep } from "../first-run.js";
-import { fastStartPage, fastTermsRows, importPage, newTaskPage,type TaskComposerPrefill } from "./render-new-task.js";
+import { fastTermsRows } from "../fast-terms.js";
 import { fileGithubItem, readGithubItem } from "../github-import.js";
 import { allowAutoPublish, autoPublishHeld } from "../release-auto.js";
 import { startCheckRepair } from "../check-repair.js";
@@ -46,14 +63,14 @@ import { closeFinding, familyInWebReach, familyRootOf, getFinding, NOT_ON_TASK, 
 import { labelProviderCapture, providerCapture } from "../provider-capture.js";
 import { fastStartBuild, keepGrownChange, prepareFastStart, type PasswordFacts } from "../fast-start.js";
 import { evidencePack } from "../evidence-pack.js";
-import { decisionPage, evidenceRecordPage, evidenceRecordSection, runPage } from "./render-history.js";
-import { readVerifiedArtifact,readVerifiedReport,writeEvidenceFile } from "../evidence.js";
+import { readVerifiedArtifact,readVerifiedReport,scanForSecrets,writeEvidenceFile } from "../evidence.js";
+import type { BrowserLivePeek, BrowserResultView } from "../browser-workspace.js";
 import { computeGaps } from "../gaps.js";
-import { limitsView } from "../limits-ui.js";
+import { limitsView } from "../settings-data.js";
 import { liveWindowLines, liveWindowRecords, readLiveWindow } from "../live.js";
 import { validKeyTail } from "../live-records.js";
 import { runNotes } from "../live-notes.js";
-import { latestFinishedAttempt,retryNoteOf } from '../needs-you.js';
+import { isInternalErrorReason, latestFinishedAttempt, retryNoteOf } from '../needs-you.js';
 import { REMOTE_MESSAGES } from "../operate-remote.js";
 import { proveRunStopped } from "../stop-proof.js";
 import { aggregateNewNames,observeWorktree,parseBaseTreeSnapshot,PEEK_LIMITS } from "../peek.js";
@@ -67,7 +84,7 @@ import {
 import { fileTaskProposal } from "../proposal.js";
 import { isProviderId,PROVIDER_IDS,validateSpec,type ProviderId } from "../provider.js";
 import { completeAndOpenPullRequest,mergeAsPerson } from '../pull-request-flow.js';
-import { isQualityMode,type QualityMode } from "../quality.js";
+import { isQualityMode, qualityModeTitle, type QualityMode } from "../quality.js";
 import { createResultRevision,requestResultChanges,feedbackImageProblem } from "../result-actions.js";
 import { structuredHandoffView,terminalDiffView } from "../result-evidence-readers.js";
 import { fileAddTestsTask,requestFollowUpChecks } from '../result-follow-ups.js';
@@ -93,6 +110,7 @@ import { subagentNames as subagentNamesOf } from "../spend.js";
 import {
 verifiedAuthor,
 type Artifact,
+type CheckProgress,
 type Run,
 type Store,
 type TaskState
@@ -106,24 +124,26 @@ import { WorkIndexCursorError,workIndexPage,type WorkIndexItem,type WorkIndexPag
 import {
 buildProgressOf,
 parseWorkView
-} from "../workspace-ui.js";
+} from "../workspace-projection.js";
 import type { HandlerContext } from './handler-context.js';
 import type { ServerRuntime } from './runtime.js';
 import { requestContext } from "./request-context.js";
-import { boardTickScript,oneLineOf,QUEUE_VIEW,refuse,regionScript,screen,transcriptScript,whenTime,type Screen } from "./chrome.js";
+import { oneLineOf } from "../plain-words.js";
+import { approvalFactsNow,QUEUE_VIEW,sentenceCase,whenTime,type Screen } from "./screen.js";
+import { buildTasksView } from "./work-view-data.js";
+import { refuse } from "./refuse.js";
 import { retiredHandler, retiredRedirect, TASK_VIEW_REDIRECTS } from "./retired-routes.js";
 import { answersInPlace,refusedInPlace,chatReturnWithSaid,matchTaskPath,redirect,respond,reviewHref,safeChatReturn,safeReturn,SAFETY,taskChatHref,taskHref } from "./http.js";
 import { taskLinkOf } from "../task-link.js";
-import { putAwayPage,boardBody,boardWorkers,QUEUE_FRONT,queueBody,queueScript,TASK_STATES,workPage,type PeekAdmission } from "./render-pages.js";
+import { consentDoorOf,QUEUE_FRONT,TASK_STATES,type PeekAdmission,type TaskComposerPrefill } from "../task-projection.js";
 import { runEfficiencyOf } from "../run-efficiency.js";
 import { timingFor } from "../latency-timeline.js";
-import { ACCEPT_ANYWAY_NEEDS_REASON,diffFileAnchor,diffFileBodyHtml,editorFileHref,parseReviewDiff,proofBundleView,rankReviewQueue,RESULT_REFUSALS,REVIEW_QUEUE_CAP,reviewCockpitDetailParts,reviewCockpitPage,reviewPriorityOf,runFactsFragment,runOutcomeBadge,withRefusal,type CompletedWorkRow,type RankedReviewRow,type ReviewCockpitView } from "./render-results.js";
+import { ACCEPT_ANYWAY_NEEDS_REASON,diffFileAnchor,editorFileHref,evidenceWords,parseReviewDiff,phaseWords,proofBundleView,rankReviewQueue,reasonWords,RESULT_REFUSALS,REVIEW_QUEUE_CAP,reviewCockpitDetailData,reviewCockpitViewData,reviewPriorityOf,runAgentWords,runNoun,withRefusal,type CompletedWorkRow,type RankedReviewRow,type ReviewCockpitView,type ReviewDiffFile } from "../result-projection.js";
+import { wasInterrupted } from "../run-ending.js";
 import { approvalSummaryFor } from "../approval-summary.js";
-import { approvalFormDigest,approveRefusalWords,checkProgressHtml,consentDoorOf,nonceHashOf,PermissionsWouldChange,requirementsFromEditor,resumeDigestOf,taskOf } from "./render-tasks.js";
+import { approvalFormDigest,approveRefusalWords,nonceHashOf,PermissionsWouldChange,publicationFactsOf,requirementsFromEditor,resumeDigestOf,taskOf } from "../task-projection.js";
 import { type Who } from "./session.js";
-import { approveReleaseCard, releaseApprovalCard, releaseSheetHref, releaseTaskOf } from "../release-approval.js";
-import { releaseSheetPage } from "./render-release.js";
-import { approvalFactsNow, btn } from "./kit.js";
+import { drawView,viewerOf } from "../workspace-ssr.js";
 import { handoffWords, land, landedLine, landingWords, publishesThroughPullRequests, PULL_REQUESTS_INSTEAD, readLanding } from "../local-landing.js";
 import { localActNow, localOwnerRefusal, withLocalAct } from "../local-owner.js";
 import { localChecksRefusal } from "../local-checks.js";
@@ -158,11 +178,21 @@ export function createTasksHandlers(runtime: ServerRuntime) {
       if (selected && !codingProjectAllowed(selected.repo)) return refuse(response, who, 403, 'That project is outside your access.', '/projects');
       if (!posted && part === 'changes' && selected) return redirect(response, `/code/${selected.id}`);
       if (!posted && part === 'ship' && selected) {
-        return sendScreen(response, 200, screen('Review for shipping', html`<section class="coding-workspace coding-handoff"><h1>Review for shipping</h1><p>${selected.title}</p>${postForm(`/code/${selected.id}/ship/preview`, html`<button type="submit">Review the committed change</button>`)}<p><a href="/code/${selected.id}">Back to coding</a></p></section>`, { chrome: chromeFor(selected.repo, 'code') }));
+        return sendScreen(response, 200, {
+          title: 'Review for shipping',
+          body: html``,
+          chrome: chromeFor(selected.repo, 'code'),
+          workspace: { view: { kind: 'code-shipping', mode: 'confirm', sessionId: selected.id, title: selected.title } },
+        });
       }
       if (part === 'ship' && selected) {
         const preview = codingHandoffPreview(store, { sessionId: selected.id, actor: who.name });
-        return sendScreen(response, 200, screen('Review for shipping', codingShippingHtml(preview), { chrome: chromeFor(selected.repo, 'code') }));
+        return sendScreen(response, 200, {
+          title: 'Review for shipping',
+          body: html``,
+          chrome: chromeFor(selected.repo, 'code'),
+          workspace: { view: codeShippingFormData(preview) },
+        });
       }
       if (part === 'ship' || read !== null) {
         if (!selected || !runtime.coding) throw Error('The coding session is unavailable.');
@@ -176,16 +206,39 @@ export function createTasksHandlers(runtime: ServerRuntime) {
       if (requestedProject !== null && (!visible(requestedProject) || ![...managedRepos(), ...store.listProjects().map(p => p.path)].includes(requestedProject))) return refuse(response, who, 403, 'That project is outside your access.', '/projects');
       const codeProject = selected?.repo ?? requestedProject ?? project;
       const chrome = chromeFor(codeProject, 'code');
-      const content = codingWorkspaceHtml({ owner: who.name, projects: chrome.projects ?? [], sessions: runtime.coding?.list(actor).filter(s => codingProjectAllowed(s.repo)) ?? [], selected: selected && runtime.coding ? runtime.coding.snapshot(selected.id, actor) : null, csrf: who.session.csrf, project: codeProject, available: runtime.coding !== null, ...(runtime.codingProblem ? { error: runtime.codingProblem } : {}) });
-      return sendScreen(response, 200, screen('Code', html`<p class="problem" role="status" data-deprecated="session">${DEPRECATED_PAGE.session}</p>${content}`, { chrome, functional: { script: codingWorkspaceScript(), fetches: true } }));
+      const snapshot = selected && runtime.coding ? runtime.coding.snapshot(selected.id, actor) : null;
+      const sessions = runtime.coding?.list(actor).filter(s => codingProjectAllowed(s.repo)) ?? [];
+      const view = codeThreadViewData({
+        owner: who.name,
+        projects: chrome.projects ?? [],
+        sessions,
+        selected: snapshot,
+        project: codeProject,
+        available: runtime.coding !== null,
+        error: runtime.codingProblem ?? null,
+      });
+      const sensitive = snapshot === null || snapshot.requests.some(r => r.kind !== 'questions');
+      return sendScreen(response, 200, { title: 'Code', body: html``, chrome, ...(sensitive ? { sensitive: true } : {}), workspace: { view } });
     } catch (error) {
       if (!codingActorAllowed(actor)) return read !== null
         ? respond(response, 403, 'application/json', JSON.stringify({ ok: false, error: 'Your access changed. Sign in again.' }))
         : refuse(response, who, 403, 'Your access changed. Sign in again.', '/');
       const message = error instanceof Error ? error.message : 'The coding workspace is unavailable.';
-      if (part === 'ship') return sendScreen(response, 409, screen('Review for shipping', html`<h1>Prepare this result</h1><p>${message}</p><a href="/code/${sessionId}">Back to coding</a>`, { chrome: chromeFor(project, 'code') }));
+      if (part === 'ship') {
+        return sendScreen(response, 409, {
+          title: 'Review for shipping',
+          body: html``,
+          chrome: chromeFor(project, 'code'),
+          workspace: { view: { kind: 'code-notice', heading: 'Prepare this result', message, backLabel: 'Back to coding', backHref: `/code/${sessionId}` } },
+        });
+      }
       if (read !== null) return respond(response, 409, 'application/json', JSON.stringify({ ok: false, error: message }));
-      return sendScreen(response, 404, screen('Coding session unavailable', html`<h1>Session unavailable</h1><p>${message}</p><a href="/code">Open coding workspace</a>`, { chrome: chromeFor(project, 'code') }));
+      return sendScreen(response, 404, {
+        title: 'Coding session unavailable',
+        body: html``,
+        chrome: chromeFor(project, 'code'),
+        workspace: { view: { kind: 'code-notice', heading: 'Session unavailable', message, backLabel: 'Open coding workspace', backHref: '/code' } },
+      });
     }
   };
 
@@ -254,24 +307,31 @@ export function createTasksHandlers(runtime: ServerRuntime) {
         enrich(workIndexPage(store, now, workAccess(), { view, limit: BOARD_COLUMN_LIMIT, project, root: evidenceRoot, ...(state === null ? {} : { state }) }));
       return { needs: column("needs-you"), queued: column("queued"), running: column("running"), finished: column("completed") };
     })();
-    const page = workPage(chromeFor(project, "work", undefined, rollup ? "all" : undefined), {
-      view,
-      lens: project,
-      all: url.searchParams.get("all") === "1",
-      board,
-      ...(url.searchParams.has('project') && project !== null ? { projectFilter: project } : {}),
-      work,
-      previous: url.searchParams.has('cursor'),
-      multiProject: new Set(work.items.map(task => task.repo ?? "")).size > 1,
-      now,
-      state,
-      canPutAway: who.via === "cookie" && who.role === "approver",
-      // v105: subscription windows and monthly budgets, for whoever runs the installation.
-      // Settings → Advanced off: no usage footer (Spend is an advanced page; a budget that holds a task still says so on it).
-      limits: store.isInstanceOperator(who.name) && advancedShownNow()
-        ? limitsView(store.providerLimits(), store.budgets().length === 0 ? [] : store.monthSpendCached(now).budgets, { project: projectName, subagent: id => subagentNamesOf(store.handle).get(id) ?? `Subagent ${id}` }, now)
-        : null,
-    });
+    const chrome = chromeFor(project, "work", undefined, rollup ? "all" : undefined);
+    const page: Screen = {
+      title: "work",
+      chrome,
+      workspace: {
+        view: buildTasksView(chrome, {
+          view,
+          lens: project,
+          all: url.searchParams.get("all") === "1",
+          board,
+          ...(url.searchParams.has('project') && project !== null ? { projectFilter: project } : {}),
+          work,
+          previous: url.searchParams.has('cursor'),
+          multiProject: new Set(work.items.map(task => task.repo ?? "")).size > 1,
+          now,
+          state,
+          canPutAway: who.via === "cookie" && who.role === "approver",
+          // v105: subscription windows and monthly budgets, for whoever runs the installation.
+          // Settings → Advanced off: no usage footer (Spend is an advanced page; a budget that holds a task still says so on it).
+          limits: store.isInstanceOperator(who.name) && advancedShownNow()
+            ? limitsView(store.providerLimits(), store.budgets().length === 0 ? [] : store.monthSpendCached(now).budgets, { project: projectName, subagent: id => subagentNamesOf(store.handle).get(id) ?? `Subagent ${id}` }, now)
+            : null,
+        }),
+      },
+    };
     return { screen: page, work, filtered: state !== null || url.searchParams.has('cursor') };
   }
 
@@ -376,7 +436,20 @@ export function createTasksHandlers(runtime: ServerRuntime) {
     // An exact link to a result this person can't see (or that never existed) reads the same either way.
     if (expectedRun !== null && wantedId !== null && chosen === null) return refuse(response, who, 404, "No such result in your projects.", "/");
     if (expectedRun !== null && (!/^[1-9]\d*$/.test(expectedRun) || selectedRow?.runId !== Number(expectedRun))) {
-      return sendScreen(response, 409, screen("Result changed", html`<h1>Result changed</h1><p>This acceptance link no longer matches the current result. Review the current task before accepting.</p><p class="refusal-back"><a class="button-link" href="/?view=ready">Review results</a></p>`, { chrome: chromeFor(project, "runs") }));
+      return sendScreen(response, 409, {
+        title: "Result changed",
+        body: html``,
+        chrome: chromeFor(project, "runs"),
+        workspace: {
+          view: {
+            kind: "notice-page",
+            heading: "Result changed",
+            body: "This acceptance link no longer matches the current result. Review the current task before accepting.",
+            backLabel: "Review results",
+            backHref: "/?view=ready",
+          },
+        },
+      });
     }
     // One result view (one-workspace plan S1): a result this address shows lives on its task page now, at exactly the
     // run, section and feedback the address named (task-link.ts). The refusals above stay this address's own: a stale
@@ -384,32 +457,31 @@ export function createTasksHandlers(runtime: ServerRuntime) {
     const resultHome = wantedId !== null && chosen !== null ? TASK_VIEW_REDIRECTS.review(url) : null;
     if (resultHome !== null) return redirect(response, resultHome);
     const selected = picked !== null ? picked.selected : selectedRow === null ? null : reviewCockpitViewOf(selectedRow, who, now);
-    // Opening a run's own result page is viewing it: the shell says so with a keyed POST /agents/seen (easy-start N1:
-    // a page load never writes), which leaves this person's unread Done once the run has finished.
-    const reviewPage = reviewCockpitPage(chromeFor(wantedId === null ? project : chosenProject, "runs"), {
-        queue: ranked,
-        queueCap: REVIEW_QUEUE_CAP,
-        selected,
-        beyondQueue: beyond !== null && attemptRow === null,
-        // A deep link to a result this console cannot show — not done,
-        // not admitted, or never existed — says so in one sentence and
-        // shows the top of the queue; the three cases read identically.
-        missing: wantedId !== null && chosen === null ? wantedId : null,
-        csrf,
-        canRetryReview: who.via === "cookie" && who.role === "approver",
-        noted: url.searchParams.get("noted") !== null,
-        refusal: Object.hasOwn(RESULT_REFUSALS, url.searchParams.get("refused") ?? "") ? RESULT_REFUSALS[url.searchParams.get("refused")!]! : null,
-        tab: parseResultTab(url.searchParams.get("tab")),
-        user: who.name,
-        now,
-      });
-    // The result's task conversation, docked beside it (v77); messages
-    // sent here carry the result being viewed.
     const reviewFocus = selected === null ? null : taskChatFocus(selected.taskId, now, who, { mintNonce: false });
     const reviewDocked = reviewFocus === null || selected === null ? null
       : dockedConversation(who, reviewFocus, null, now, reviewHref(selected.taskId), selected.run !== null && reviewFocus.family.versions.some(one => one.refId === store.getRun(selected.run!.id)?.taskRef) ? selected.run.id : null);
-    if (reviewDocked !== null) reviewPage.workspace = { ...reviewPage.workspace, conversation: reviewDocked, pageHtml: reviewPage.body };
-    return sendScreen(response, 200, reviewPage);
+    const reviewView = reviewCockpitViewData({
+      queue: ranked,
+      queueCap: REVIEW_QUEUE_CAP,
+      selected,
+      beyondQueue: beyond !== null && attemptRow === null,
+      missing: wantedId !== null && chosen === null ? wantedId : null,
+      csrf,
+      canRetryReview: who.via === "cookie" && who.role === "approver",
+      noted: url.searchParams.get("noted") !== null,
+      refusal: Object.hasOwn(RESULT_REFUSALS, url.searchParams.get("refused") ?? "") ? RESULT_REFUSALS[url.searchParams.get("refused")!]! : null,
+      tab: parseResultTab(url.searchParams.get("tab")),
+      user: who.name,
+      now,
+    });
+    return sendScreen(response, 200, {
+      title: "Results",
+      chrome: chromeFor(wantedId === null ? project : chosenProject, "runs"),
+      workspace: {
+        view: reviewView,
+        ...(reviewDocked === null ? {} : { conversation: reviewDocked }),
+      },
+    });
   }
 
 
@@ -431,14 +503,37 @@ export function createTasksHandlers(runtime: ServerRuntime) {
     const { url, who, response, project } = ctx;
     const csrf = who.via === "cookie" ? who.session.csrf : "";
     const revision = who.via === "cookie" ? who.session.projectRevision : 0;
-    if (url.searchParams.get("fragment") === "1") return respond(response, 200, "text/html; charset=utf-8", queueRegionFor(project, csrf, revision, clock()));
-    const region = queueRegionFor(project, csrf, revision, clock());
-    return sendScreen(response, 200, screen("order", joinHtml([
-      html`<h1>Order the queue</h1>`,
-      html`<p class="meta board-view"><a href="/?view=board">Board</a> · <strong>order</strong> <span class="meta">— drag to reorder, or onto a builder to keep it for that builder</span></p>`,
-      html`<div id="queue-region">${region}</div>`,
-      html`<p class="meta" id="queue-region-stamp"></p>`,
-    ], "\n"), { chrome: chromeFor(project, "work"), functional: { script: queueScript(), fetches: true } }));
+    const now = clock();
+    const tasks = store.queueScoped(project, now).map(one => ({ ...one, dispatch: diagnoseTaskDispatch(store, one.id, now) }));
+    const owned = new Set(tasks.map(one => one.assignedRunner).filter((one): one is string => one !== null));
+    const building = new Map<string, number>();
+    for (const claim of store.liveClaims(project, now)) building.set(claim.runner, (building.get(claim.runner) ?? 0) + 1);
+    const workers = store.listRunners().filter(one => one.retiredAt === null || owned.has(one.name)).map(one => ({
+      name: one.name,
+      retired: one.retiredAt !== null,
+      note: one.queueNote ?? null,
+      capacity: one.capacity,
+      building: building.get(one.name) ?? 0,
+    }));
+    const view: BrowserQueueOrderView = {
+      kind: "queue-order",
+      projectRevision: revision,
+      queueRevision: store.queueRevision(),
+      workers,
+      tasks: tasks.map(t => ({
+        id: t.id,
+        title: t.title,
+        repo: t.repo,
+        assignedRunner: t.assignedRunner,
+        taken: t.taken,
+        dispatch: t.dispatch === null ? null : { code: t.dispatch.code, headline: t.dispatch.summary, summary: t.dispatch.detail },
+      })),
+      allWorkersBusy: workers.every(w => w.retired || w.building >= w.capacity),
+    };
+    if (url.searchParams.get("fragment") === "1") {
+      return respond(response, 200, "text/html; charset=utf-8", drawView(view, csrf, viewerOf(ctx.request.headers), now.getTime()) ?? html``);
+    }
+    return sendScreen(response, 200, { title: "order", chrome: chromeFor(project, "work"), workspace: { view } });
   }
 
   /** /n/<number>: a push's task link, by the task's stored number, never its title. It opens the task's page only
@@ -501,7 +596,22 @@ export function createTasksHandlers(runtime: ServerRuntime) {
       // changed" the old result page said, with the way to the current one. Anything else is no result of it.
       const ran = store.getRun(named);
       const ours = ran !== null && runVisible(ran) && family.versions.some(one => one.refId === ran.taskRef) && runIsTaskResult(ran);
-      if (ours) return sendScreen(response, 409, screen("Result changed", html`<h1>Result changed</h1><p>This link no longer matches the current result. Review the current result before accepting.</p><p class="refusal-back"><a class="button-link" href="${taskLinkOf({ task: family.root.id, result: true })}">Open the current result</a></p>`, { chrome: chromeFor(family.root.repo, "tasks") }));
+      if (ours) {
+        return sendScreen(response, 409, {
+          title: "Result changed",
+          body: html``,
+          chrome: chromeFor(family.root.repo, "tasks"),
+          workspace: {
+            view: {
+              kind: "notice-page",
+              heading: "Result changed",
+              body: "This link no longer matches the current result. Review the current result before accepting.",
+              backLabel: "Open the current result",
+              backHref: taskLinkOf({ task: family.root.id, result: true }),
+            },
+          },
+        });
+      }
       return refuse(response, who, 404, "No such result for this task.", taskHref(family.root.id));
     }
     const base = `${taskHref(family.root.id)}?${shown !== family.current.id ? `version=${encodeURIComponent(shown)}&` : ""}tab=result`;
@@ -513,27 +623,24 @@ export function createTasksHandlers(runtime: ServerRuntime) {
       // (A result with no run, a task done by hand, is current when it is the version's own.)
       const current = shown === family.current.id && (picked.chosen?.runId ?? null) === latest;
       // An earlier result is its own page, with no task header: its document says its own status (a failed one, Failed).
-      const parts = reviewCockpitDetailParts(picked.selected, csrf, url.searchParams.get("noted") !== null, who.via === "cookie" && who.role === "approver",
+      const detail = reviewCockpitDetailData(picked.selected, csrf, url.searchParams.get("noted") !== null, who.via === "cookie" && who.role === "approver",
         parseResultTab(url.searchParams.get("section")), who.name, { kind: "task", base, alone: !current });
       // What this person's last post from the result was refused for, said on it (the old result page's `refused=`).
       const refusedCode = url.searchParams.get("refused") ?? "";
       const refusal = Object.hasOwn(RESULT_REFUSALS, refusedCode) ? RESULT_REFUSALS[refusedCode]! : null;
-      return { html: refusal === null ? parts.html : html`<p class="problem" data-result-refusal>${refusal}</p>${parts.html}`,
-        selected: refusal === null ? parts.selected : { ...parts.selected, problem: refusal },
-        current };
+      return { selected: refusal === null ? detail : { ...detail, problem: refusal }, current };
     })();
     // The task's Record section (`?tab=record`, which /t/:id/evidence now opens): read only when asked for.
-    const record = url.searchParams.get("tab") === "record" ? (() => {
+    const recordPack = url.searchParams.get("tab") === "record" ? (() => {
       const access = workAccess();
-      const pack = evidencePack(store, family.root.id, access, who.name, ctx.now, evidenceRoot);
-      return pack === null ? null : evidenceRecordSection(pack);
+      return evidencePack(store, family.root.id, access, who.name, ctx.now, evidenceRoot);
     })() : null;
     // The attempts the picker offers: exactly the runs this page would show for their version (the same rule as above).
     const admissible = new Set(family.versions.flatMap(one => {
       const ref = store.lookupRef(one.id);
       return ref === null ? [] : store.runsFor(ref.id).filter(run => resultRunAdmissible(one.id, run, readProject)).map(run => run.id);
     }));
-    return taskScreen(response, who, shown, null, 200, undefined, undefined, url.searchParams.get("edit") === "plan", { tab, result, admissible, record });
+    return taskScreen(response, who, shown, null, 200, undefined, undefined, url.searchParams.get("edit") === "plan", { tab, result, admissible, recordPack });
   }
 
   // v103: a task's evidence pack, as a printable page or JSON (the whole family, sealed ledger entries included).
@@ -556,13 +663,71 @@ export function createTasksHandlers(runtime: ServerRuntime) {
         "cache-control": "no-store", "x-content-type-options": "nosniff" });
       return void response.end(JSON.stringify(checkResponse("evidencePack", pack), null, 2));
     }
-    return sendScreen(response, 200, evidenceRecordPage(chromeFor(family.root.repo, "tasks"), pack));
+    return sendScreen(response, 200, {
+      title: `Full record · ${pack.task.title}`,
+      body: html``,
+      chrome: chromeFor(family.root.repo, "tasks"),
+      workspace: { view: { kind: "evidence", pack } },
+    });
   }
 
   /** Build history lives on Agents now ("Finished in the last …"), and each task keeps its own attempts: the old address
    * keeps answering, as a GET alias. */
   async function showRuns(ctx: HandlerContext): Promise<void> {
     return redirectGet(ctx.response, "/agents");
+  }
+
+  function checkProgressFragment(progress: CheckProgress | null, id = "check-progress"): Html {
+    if (progress === null) return html`<p id="${id}" class="check-progress mono" data-check-progress hidden></p>`;
+    const state = !progress.final ? "live" : Object.values(progress.suites).some(one => one.state === "failed") ? "failed"
+      : Object.values(progress.suites).every(one => one.state === "passed") ? "passed" : "unknown";
+    return html`<p id="${id}" class="check-progress mono" data-check-progress data-final="${state}" role="status" aria-live="polite">${progress.line}</p>`;
+  }
+
+  function diffFileBodyHtml(one: ReviewDiffFile, commentable: boolean, fileAnchor: string | undefined): Html {
+    const annotateIcon = html`<svg class="k-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H8l-5 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M8 10h8"/></svg>`;
+    const hunks = one.hunks.map(hunk => {
+      const first = hunk.lines.find(line => line.newLine !== null && line.kind !== "meta")?.newLine ?? null;
+      return html`<section class="diff-hunk"${fileAnchor === undefined || first === null ? "" : html` id="${fileAnchor}-L${first}"`}><div class="diff-hunk-head">${hunk.header}</div><div class="diff-lines">${hunk.lines.map(line => {
+        const lineNumber = line.newLine ?? line.oldLine;
+        const side = line.newLine === null && line.oldLine !== null ? "old" : "new";
+        const annotate = !commentable || lineNumber === null || line.kind === "meta"
+          ? html`<span class="diff-annotate-space"></span>`
+          : html`<button type="button" class="diff-annotate pick-line" data-path="${one.path}" data-line="${lineNumber}" data-side="${side}" aria-label="Annotate ${one.path}, ${side} line ${lineNumber}" title="Annotate this line">${annotateIcon}</button>`;
+        const marker = line.kind === "addition" ? "+" : line.kind === "deletion" ? "−" : line.kind === "context" ? " " : "·";
+        const named = lineNumber === null || line.kind === "meta" ? "" : html` data-diff-file="${one.path}" data-diff-line="${lineNumber}"`;
+        return html`<div class="diff-line diff-${line.kind}"${named}>${annotate}<span class="diff-gutter">${line.oldLine ?? ""}</span><span class="diff-gutter">${line.newLine ?? ""}</span><code><b aria-hidden="true">${marker}</b>${line.text}</code></div>`;
+      })}</div></section>`;
+    });
+    return html`${one.oldPath !== null && one.oldPath !== "/dev/null" && one.oldPath !== one.path ? html`<p class="diff-rename meta">from ${one.oldPath}</p>` : ""}${hunks}`;
+  }
+
+  function runFactsFragment(run: Run, live: boolean, route: RouteStamp | null = null): Html {
+    if (run.outcome !== null) {
+      return html`<p class="k-note" data-region-stop>It finished. <a class="k-link" href="/r/${run.id}">Reload for the final record</a></p>`;
+    }
+    if (!live) {
+      return html`<p class="k-note" data-region-stop>It stopped without finishing. <a class="k-link" href="/r/${run.id}">Reload for the record</a></p>`;
+    }
+    const mono = (value: string): Html => html`<span class="k-mono">${value}</span>`;
+    const rows: [string, Html | string | null][] = [
+      ["Outcome", html`<span class="k-chip k-chip-info">running</span>`],
+      ["Step", run.phase !== null ? phaseWords(run.phase) : null],
+      ["Reason", run.reason === null ? null : isInternalErrorReason(run.reason) ? "stopped with an internal error (below)" : reasonWords(run.reason)],
+      ["Agent", runAgentWords(route) ?? `${run.provider}${run.model === null ? "" : ` · ${run.model}`}`],
+      ["Quality", qualityModeTitle(run.qualityMode ?? "default")],
+      ["Computer", run.runner === null ? null : mono(run.runner)],
+      ["Branch", run.branch === null ? null : mono(run.branch)],
+      ["Started", run.startedAt === null ? null : whenTime(run.startedAt)],
+      ["Agent started", run.providerStartedAt === null ? null : whenTime(run.providerStartedAt)],
+      ["Elapsed", run.startedAt === null ? null : html`<time class="k-num" data-elapsed-since="${run.startedAt}"></time>`],
+      ["Starting point", run.baseRevision === null ? null : mono(run.baseRevision.slice(0, 12))],
+      ["Commit", run.headRevision === null ? null : mono(run.headRevision.slice(0, 12))],
+      ["Tokens", run.tokensIn === null && run.tokensOut === null ? null : html`<span class="k-num">${(run.tokensIn ?? 0).toLocaleString()} in · ${(run.tokensOut ?? 0).toLocaleString()} out</span>`],
+      ["Spend", run.providerStartedAt === null && run.tokensIn === null && run.tokensOut === null && run.costUsd === null ? null : runCostWords(run, true)],
+    ];
+    const shown = rows.filter((row): row is [string, Html | string] => row[1] !== null && row[1] !== "");
+    return html`<dl class="k-facts">${shown.map(([label, value]) => html`<div><dt>${label}</dt><dd>${value}</dd></div>`)}</dl>`;
   }
 
   async function showRun(ctx: HandlerContext): Promise<void> {
@@ -577,10 +742,10 @@ export function createTasksHandlers(runtime: ServerRuntime) {
     const running = runIsLive(found);
     if (url.searchParams.get("fragment") === "check") {
       response.setHeader("cache-control", "no-store");
-      return respond(response, 200, "text/html; charset=utf-8", checkProgressHtml(store.checkProgress(found.id)));
+      return respond(response, 200, "text/html; charset=utf-8", checkProgressFragment(store.checkProgress(found.id)));
     }
     if (url.searchParams.get("fragment") === "diff-file") {
-      // One changed file's lines, read when the person opens it on the result (render-results.ts reviewDiffHtml `lazy`):
+      // One changed file's lines, read when the person opens it on the result:
       // from this run's own sealed patch (verified as the result reads it), the same rows the result draws, and the
       // same pins (a browser session, a diff that verifies). The path picks a file of that patch, never anything else.
       response.setHeader("cache-control", "no-store");
@@ -590,6 +755,15 @@ export function createTasksHandlers(runtime: ServerRuntime) {
       const file = patchOk ? parseReviewDiff(patch.text).files.find(one => one.path === path && one.hunks.length > 0) : undefined;
       if (file === undefined) return respond(response, 404, "text/plain; charset=utf-8", "no such file in this result");
       const facts = requestContext.getStore();
+      if (url.searchParams.get("format") === "json") {
+        return respond(response, 200, "application/json; charset=utf-8", JSON.stringify({
+          path: file.path,
+          oldPath: file.oldPath,
+          hunks: file.hunks,
+          anchor: diffFileAnchor(file.path),
+          commentable: who.via === "cookie" && patchOk && patch.text.trim() !== "",
+        }), facts === undefined ? undefined : { accept: facts.acceptEncoding, csrf: facts.csrf });
+      }
       return respond(response, 200, "text/html; charset=utf-8", diffFileBodyHtml(file, who.via === "cookie" && patchOk && patch.text.trim() !== "", diffFileAnchor(file.path)),
         facts === undefined ? undefined : { accept: facts.acceptEncoding, csrf: facts.csrf });
     }
@@ -597,16 +771,23 @@ export function createTasksHandlers(runtime: ServerRuntime) {
       // The facts region alone — same auth and ceiling as the page; a
       // finished or no-longer-live run says so rather than growing forms
       // (finding 5; round-4 finding 15).
-      return respond(response, 200, "text/html; charset=utf-8", runFactsFragment(found, taskId, running, store.runRoute(found.id)));
+      return respond(response, 200, "text/html; charset=utf-8", runFactsFragment(found, running, store.runRoute(found.id)));
     }
     if (url.searchParams.get("fragment") === "peek") {
       // The live peek: cookie sessions only (v2 §3), never stored, never
       // cached by anything downstream.
       if (who.via !== "cookie") return respond(response, 403, "text/plain; charset=utf-8", "the live peek is a browser session's view");
+      const editorMode = options.editorLinks !== undefined && found.runner === options.localRunner && who.session.editorLinks === true;
+      if (url.searchParams.get("format") === "json") {
+        const peeked = await peekJsonFragment(found.id, who.session.csrf, editorMode);
+        response.setHeader("cache-control", "no-store");
+        if (peeked.retryAfter !== undefined) response.setHeader("retry-after", String(peeked.retryAfter));
+        return respond(response, peeked.status, "application/json", JSON.stringify(peeked.data));
+      }
       const peeked = await peekFragment(
         found.id,
         who.session.csrf,
-        options.editorLinks !== undefined && found.runner === options.localRunner && who.session.editorLinks === true,
+        editorMode,
       );
       response.setHeader("cache-control", "no-store");
       if (peeked.retryAfter !== undefined) response.setHeader("retry-after", String(peeked.retryAfter));
@@ -698,64 +879,51 @@ export function createTasksHandlers(runtime: ServerRuntime) {
     // would otherwise be refetched forever (finding 15). The nonce is
     // sendScreen's business now.
     const artifacts = store.artifactsFor(found.id);
-    return sendScreen(
-      response,
-      200,
-      runPage(
-        chromeFor(project, "runs", runListPane(project, found.id)),
-        found,
-        taskId,
-        artifacts,
-        terminalDiffView(artifacts, evidenceRoot),
-        store.notesForRun(found.id),
-        who.via === "cookie" ? who.session.csrf : "",
-        store.liveDiffComments(found.id).filter(isRevisionFeedback),
-        (() => {
-          const publication = store.publicationForRun(found.id);
-          return publication !== null && publication.prNumber !== null && store.hasOpenCiEpisode(publication.githubRepo, publication.prNumber)
-            ? { pr: publication.prNumber }
-            : null;
-        })(),
-        !running
-          ? undefined
-          : regionScript("run-facts", "facts") +
-            (options.localRunner === undefined ? "" : regionScript("run-peek", "peek")) +
-            (options.localRunner === undefined ? "" : transcriptScript()),
-        options.localRunner !== undefined,
-        running,
-        // Editor links (arc 6): three statements align or nothing renders —
-        // the deployment capability, THIS machine's runner owning the run,
-        // and the session's own device-side yes.
-        options.editorLinks !== undefined &&
-        options.localRunner !== undefined &&
-        found.runner === options.localRunner &&
-        who.via === "cookie" &&
-        who.session.editorLinks === true &&
-        // A reviewer run (v29) never had a checkout — no files to open.
-        found.worktree !== null &&
-        // Idle cleanup removes the folder and a later run makes it again: no link to a folder that isn't there.
-        existsSync(found.worktree)
-          ? { worktree: found.worktree }
-          : null,
-        options.editorLinks !== undefined &&
-        options.localRunner !== undefined &&
-        found.runner === options.localRunner &&
-        who.via === "cookie"
-          ? { on: who.session.editorLinks === true }
-          : null,
-        url.searchParams.get("noted") !== null,
-        structuredHandoffView(artifacts, evidenceRoot),
-        proofBundleView(store, found, artifacts, evidenceRoot),
-        store.runRoute(found.id),
-        store.publicationForRun(found.id),
-        reviewFactsFor(found.id),
-        // The shared result presentation (package 3) for a finished result.
-        !running && (found.outcome === "built" || found.outcome === "no-change")
-          ? { detail: resultDetailOf(found, who, now), tab: parseResultTab(url.searchParams.get("tab")), user: who.name, requestToken: randomBytes(16).toString("hex") }
-          : null,
-        store.getScope(taskId)?.digest ?? null,
-      ),
-    );
+    const editor = options.editorLinks !== undefined && options.localRunner !== undefined && found.runner === options.localRunner
+      && who.via === "cookie" && who.session.editorLinks === true && found.worktree !== null && existsSync(found.worktree)
+      ? { worktree: found.worktree } : null;
+    const editorToggle = options.editorLinks !== undefined && options.localRunner !== undefined && found.runner === options.localRunner
+      && who.via === "cookie" ? { on: who.session.editorLinks === true } : null;
+    const publication = store.publicationForRun(found.id);
+    const ciRepair = publication !== null && publication.prNumber !== null && store.hasOpenCiEpisode(publication.githubRepo, publication.prNumber)
+      ? { pr: publication.prNumber } : null;
+    const result = !running && (found.outcome === "built" || found.outcome === "no-change")
+      ? { detail: resultDetailOf(found, who, now), tab: parseResultTab(url.searchParams.get("tab")), user: who.name, requestToken: randomBytes(16).toString("hex") }
+      : null;
+    const csrf = who.via === "cookie" ? who.session.csrf : "";
+    const noted = url.searchParams.get("noted") !== null;
+    const taskRow = store.getTask(taskId);
+    const refRow = store.lookupRef(taskId);
+    const selectedResult = result === null || taskRow === null || refRow === null ? null : (() => {
+      const cRow = resultRowOf(taskRow, refRow.repo, familyOf(taskId)?.problem ?? null, found);
+      const rView = reviewCockpitViewOf({ ...cRow, ciFailing: ciRepair !== null, priority: reviewPriorityOf({ ...cRow, ciFailing: ciRepair !== null }) }, who, now);
+      return reviewCockpitDetailData(rView, csrf, noted, who.via === "cookie" && who.role === "approver", result.tab, result.user, { kind: "task", base: `/r/${found.id}`, alone: false });
+    })();
+    const view = runViewData({
+      run: found,
+      taskId,
+      artifacts,
+      terminal: terminalDiffView(artifacts, evidenceRoot),
+      notes: store.notesForRun(found.id),
+      csrf,
+      comments: store.liveDiffComments(found.id).filter(isRevisionFeedback),
+      ciRepair,
+      peekable: options.localRunner !== undefined,
+      running,
+      editor,
+      editorToggle,
+      noted,
+      structuredHandoff: structuredHandoffView(artifacts, evidenceRoot),
+      proofBundle: proofBundleView(store, found, artifacts, evidenceRoot),
+      route: store.runRoute(found.id),
+      selectedResult,
+      sourceDigest: store.getScope(taskId)?.digest ?? null,
+    });
+    return sendScreen(response, 200, {
+      title: `${sentenceCase(runNoun(found))} #${found.id}`,
+      chrome: chromeFor(project, "runs"),
+      workspace: { view },
+    });
   }
 
   async function showRunEvidence(ctx: HandlerContext): Promise<void> {
@@ -853,7 +1021,15 @@ export function createTasksHandlers(runtime: ServerRuntime) {
       if (!codingActorAllowed(actor)) return fail(403, 'Your access changed. Sign in again.', error instanceof CodingActionError ? error.delivery : 'rejected', error instanceof CodingActionError ? error.sessionId : undefined);
       const message = error instanceof Error ? error.message : 'The coding action could not finish. Your draft is preserved.';
       if (verb === 'ship' && !wantsJson) {
-        try { const preview = codingHandoffPreview(store, { sessionId: sessionId!, actor: who.name }); return sendScreen(response, 409, screen('Review for shipping', codingShippingHtml(preview, body.sent, message), { chrome: chromeFor(preview.repo, 'code') })); } catch {}
+        try {
+          const preview = codingHandoffPreview(store, { sessionId: sessionId!, actor: who.name });
+          return sendScreen(response, 409, {
+            title: 'Review for shipping',
+            body: html``,
+            chrome: chromeFor(preview.repo, 'code'),
+            workspace: { view: codeShippingFormData(preview, body.sent, message) },
+          });
+        } catch {}
       }
       return fail(409, message, error instanceof CodingActionError ? error.delivery : 'rejected', error instanceof CodingActionError ? error.sessionId : undefined);
     }
@@ -939,7 +1115,23 @@ export function createTasksHandlers(runtime: ServerRuntime) {
       if (body.get("from-read") !== "1") {
         const read = await readGithubItem(store, { url: fromLink, repo });
         if (!read.ok) return newTaskScreen(ctx, 400, read.message, draft);
-        return sendScreen(response, 200, importPage(chromeFor(project ?? null, "tasks"), { repo, url: read.item.url, title: read.item.title, body: read.item.body, kind: read.item.kind, number: read.item.number, head: read.item.head }));
+        const itemName = read.item.kind === "pull" ? `Pull request #${read.item.number}` : `Issue #${read.item.number}`;
+        return sendScreen(response, 200, {
+          title: itemName,
+          body: html``,
+          chrome: chromeFor(project ?? null, "tasks"),
+          workspace: {
+            view: {
+              kind: "import-task",
+              name: itemName,
+              repo,
+              url: read.item.url,
+              title: read.item.title,
+              body: read.item.body,
+              head: read.item.head,
+            },
+          },
+        });
       }
       const filed = await fileGithubItem(store, { url: fromLink, repo, actor: who.name, shownHead: body.get("from-head") ?? null }, now);
       if (!filed.ok) return newTaskScreen(ctx, filed.reason === "head-moved" ? 409 : 400, filed.message, draft);
@@ -958,7 +1150,23 @@ export function createTasksHandlers(runtime: ServerRuntime) {
         planFirst: body.get("plan-first") === "1" }, now);
       // The terminal workbench's New task asks for the same offer as data (http.ts refusedInPlace's terminal act).
       if (fast.eligible && requestContext.getStore()?.terminalAct === true) return answerTermsInPlace(response, { preview: fast.preview, digest: fast.digest, terms: fastTermsRows(store, fast.scope, repo) });
-      if (fast.eligible) return sendScreen(response, 200, fastStartPage(chromeFor(project ?? null, "tasks"), { title: typed.trim(), repo, preview: fast.preview, digest: fast.digest, terms: fastTermsRows(store, fast.scope, repo) }));
+      if (fast.eligible) {
+        return sendScreen(response, 200, {
+          title: "Build this?",
+          body: html``,
+          chrome: chromeFor(project ?? null, "tasks"),
+          workspace: {
+            view: {
+              kind: "fast-start",
+              title: typed.trim(),
+              repo,
+              preview: fast.preview,
+              digest: fast.digest,
+              terms: fastTermsRows(store, fast.scope, repo).map(([k, v]) => [k, v]),
+            },
+          },
+        });
+      }
     }
     let chainProblem: string | null = null;
     const made = store.transact(() => {
@@ -1624,18 +1832,6 @@ export function createTasksHandlers(runtime: ServerRuntime) {
     return redirect(response, back);
   }
 
-
-  /** The compact recent-runs list for the master pane. */
-  function runListPane(project: string | null, currentId: number | null): Html {
-    const rows = store.listRunsBefore(null, 50, project);
-    const live = liveRunIds(rows);
-    const items = joinHtml(rows
-      .map(
-        run =>
-          html`<a class="item${run.id === currentId ? " current" : ""}" href="/r/${run.id}"><span class="t">#${run.id} \u00b7 ${run.taskId}</span><span class="m">${runOutcomeBadge(run, live.has(run.id))}<span class="mono">${whenTime(run.startedAt)}</span></span></a>`,
-      ), "\n");
-    return html`<h2>Builds</h2>\n${rows.length === 0 ? html`<p class="meta">None yet</p>` : items}`;
-  }
 
   async function peekFragment(runId: number, sessionKey: string, editorMode = false): Promise<{ status: number; body: Html; retryAfter?: number }> {
     // The cache and the in-flight coalescer hold the fragment's bytes (runtime's types); they are markup this made.
@@ -2746,34 +2942,6 @@ export function createTasksHandlers(runtime: ServerRuntime) {
     }
   }
 
-  /** The queue as a region: dispatch order per column, drag handles and
-   * all — the /queue page's body, and the board's "order" view (the one
-   * place dragging exists, because reordering and reserving are scheduling,
-   * never authority). */
-  function queueRegionFor(project: string | null, csrf: string, revision: number, now: Date): Html {
-    const tasks = store.queueScoped(project, now).map(one => ({
-      ...one,
-      dispatch: diagnoseTaskDispatch(store, one.id, now),
-    }));
-    const owned = new Set(tasks.map(one => one.assignedRunner).filter((one): one is string => one !== null));
-    const building = new Map<string, number>();
-    for (const claim of store.liveClaims(project, now)) {
-      building.set(claim.runner, (building.get(claim.runner) ?? 0) + 1);
-    }
-    const workers = store
-      .listRunners()
-      .filter(one => one.retiredAt === null || owned.has(one.name))
-      .map(one => ({
-        name: one.name,
-        retired: one.retiredAt !== null,
-        note: one.queueNote ?? null,
-        capacity: one.capacity,
-        building: building.get(one.name) ?? 0,
-      }));
-    return queueBody(tasks, workers, revision, store.queueRevision());
-  }
-
-
   /** An OBSERVED CI failure on a completed row's PR — the open episode the
    * watcher recorded for exactly that repository and number; never a guess
    * from quiet. One indexed publication read per row that has a PR. */
@@ -3075,7 +3243,8 @@ export function createTasksHandlers(runtime: ServerRuntime) {
     const taskId = taskOf(store, decision);
     const ref = taskId === "?" ? null : store.lookupRef(taskId);
     const place = { title: ref === null ? null : store.getTask(taskId)?.title ?? null, repo: ref?.repo ?? null, run: run === null ? null : { id: run.id, role: run.role } };
-    return sendScreen(response, code, decisionPage(chromeFor(project, "none"), decision, taskId, store.evidenceFor(decision.id), now, place, back, refusal, draft));
+    const view = decisionViewData(decision, taskId, store.evidenceFor(decision.id), now, place, back, refusal, draft);
+    return sendScreen(response, code, { title: place.title ?? `Question · ${taskId}`, body: html``, chrome: chromeFor(project, "none"), workspace: { view } });
   }
 
   const registrations = handlersOf("tasks", {
@@ -3189,7 +3358,8 @@ export function createTasksHandlers(runtime: ServerRuntime) {
     const startsOn = draft?.values?.get("repo") ?? project ?? chrome.projects?.[0]?.path ?? null;
     const found = startsOn === null ? null : runtime.firstTasks.get(startsOn)?.found ?? null;
     const ideas = found ?? (runtime.firstRunStepsNow(ctx.now) !== null && !store.hasAnyWork() ? firstTaskSuggestions({ issues: [], todos: [] }) : []);
-    return sendScreen(response, status, newTaskPage(chrome, project, revision, problem, chainable, store.permissionDefault().mode, store.qualityDefault().mode, chrome.projects ?? [], draft, text, ideas, ctx.url.searchParams.get("from")?.slice(0, 300) ?? null, soloNow(store)));
+    const view = newTaskViewData(project, revision, problem, chainable, store.permissionDefault().mode, store.qualityDefault().mode, chrome.projects ?? [], draft, text, ideas, ctx.url.searchParams.get("from")?.slice(0, 300) ?? null, soloNow(store));
+    return sendScreen(response, status, { title: "New task", body: html``, chrome, workspace: { view } });
   }
   /** What the password rule reads for this request (approval-password.ts), the same facts the approve forms read. */
   function fastPasswordFacts(who: Who): PasswordFacts {
@@ -3323,9 +3493,24 @@ export function createTasksHandlers(runtime: ServerRuntime) {
       // The terminal's Land (everyday-9 A4): the same lines and key as the page, for its own confirm; its Enter posts the key.
       if (answersInPlace(ctx.request)) return respond(response, 200, "application/json; charset=utf-8", JSON.stringify({ outcome: "land-terms", key: plan.key, lines: landingWords(plan) }));
       const title = undo ? "Undo landing" : `Land on ${plan.branch}`;
-      return sendScreen(response, 200, screen(title, html`<h1>${title}</h1>${landingWords(plan).map(line => html`<p>${line}</p>`)}${postForm(`${taskHref(act.taskId)}/land`,
-        html`${btn(undo ? "Undo it" : "Land it", { variant: "primary", type: "submit" })} ${btn("Cancel", { variant: "ghost", href: taskHref(shown) })}`,
-        { hidden: { key: plan.key, ...(into === "" ? {} : { into }), ...(undo ? { undo: "1" } : {}) } })}`, { chrome: chromeFor(ref.repo, "tasks") }));
+      return sendScreen(response, 200, {
+        title,
+        body: html``,
+        chrome: chromeFor(ref.repo, "tasks"),
+        workspace: {
+          view: {
+            kind: "task-land",
+            title,
+            action: `${taskHref(act.taskId)}/land`,
+            cancelHref: taskHref(shown),
+            lines: landingWords(plan),
+            submitLabel: undo ? "Undo it" : "Land it",
+            key: plan.key,
+            into,
+            undo,
+          },
+        },
+      });
     }
     const done = await land(store, act.taskId, { key, ...(into === "" ? {} : { into }), ...(undo ? { undo: true } : {}) }, principal !== null ? { kind: "person", who: principal } : { kind: "local" }, access, now, { root: evidenceRoot });
     if (!done.ok) return taskScreen(response, who, shown, done.message, done.reason === "authority" ? 403 : 409);
@@ -3351,7 +3536,61 @@ export function createTasksHandlers(runtime: ServerRuntime) {
     return redirect(response, `${taskHref(store.taskFamilyOf(act.taskId, null, true)?.current.id ?? act.taskId)}#land`);
   }
 
-  return { registrations, workListFor, showOrder, runListPane, peekFragment, taskMutation, queueRegionFor, ciFailingFor, completedRowFor, attemptRowFor, resultRowOf, reviewCockpitViewOf, decisionEvidence, runEvidence, sendArtifact, peekGuards, liveRunIds };
+  /** Kept at the end of createTasksHandlers so existing function indices stay pinned. */
+  async function peekJsonFragment(runId: number, sessionKey: string, editorMode = false): Promise<{ status: number; data: BrowserLivePeek; retryAfter?: number }> {
+    const guarded = peekGuards(runId);
+    if (!guarded.ok) return { status: 200, data: { kind: "note", message: guarded.message, final: guarded.final === true } };
+    const { worktree, epoch, entries } = guarded.admit;
+    if ((peekBySession.get(sessionKey) ?? 0) >= PEEK_SESSION_INFLIGHT) {
+      return { status: 429, data: { kind: "note", message: "too many live views from this session", final: false }, retryAfter: 10 };
+    }
+    peekBySession.set(sessionKey, (peekBySession.get(sessionKey) ?? 0) + 1);
+    try {
+      const seen = await observeWorktree(worktree, entries.entries, PEEK_LIMITS);
+      const after = peekGuards(runId);
+      if (!after.ok || after.admit.epoch !== epoch) {
+        return { status: 200, data: { kind: "note", message: "the checkout changed hands mid-look — nothing is shown", final: false } };
+      }
+      if (!seen.ok) return { status: 200, data: { kind: "note", message: seen.reason, final: false } };
+      const stamp = clock().toISOString().slice(11, 19);
+      const sanitize = (path: string): string => {
+        const normalized = path.replace(/[\u0000-\u001f\u007f]/g, "");
+        return scanForSecrets(normalized).length > 0 ? "[redacted: a credential-shaped name]" : normalized;
+      };
+      const rowOf = (row: { path: string; detail: string }) => {
+        const shown = sanitize(row.path);
+        const href = editorMode && shown === row.path ? editorFileHref(worktree, row.path) : null;
+        return { path: shown, detail: row.detail, href };
+      };
+      const changed = seen.rows.filter(one => one.kind === "changed").map(rowOf);
+      const deleted = seen.rows.filter(one => one.kind === "deleted").map(rowOf);
+      const unchecked = seen.rows.filter(one => one.kind === "unchecked").map(rowOf);
+      const addedFiles = aggregateNewNames(seen.newPaths);
+      const data: BrowserLivePeek = {
+        kind: "snapshot",
+        stamp,
+        oversized: changed.length + deleted.length + addedFiles.rows.length + unchecked.length > 500,
+        empty: changed.length === 0 && deleted.length === 0 && addedFiles.total === 0,
+        changed,
+        deleted,
+        added: {
+          total: addedFiles.total,
+          rows: addedFiles.rows.map(row => ({ label: sanitize(row.label), collapsed: row.collapsed, count: row.count })),
+          omitted: Math.max(0, addedFiles.total - addedFiles.renderedFiles),
+        },
+        unchecked,
+        partial: seen.partial,
+        counts: { changed: changed.length, deleted: deleted.length, added: addedFiles.total, unchecked: unchecked.length },
+      };
+      return { status: 200, data };
+    } finally {
+      const left = (peekBySession.get(sessionKey) ?? 1) - 1;
+      if (left <= 0) peekBySession.delete(sessionKey);
+      else peekBySession.set(sessionKey, left);
+    }
+  }
+
+  return { registrations, workListFor, showOrder, peekFragment, taskMutation, ciFailingFor, completedRowFor, attemptRowFor, resultRowOf, decisionEvidence, runEvidence, sendArtifact, peekGuards, liveRunIds };
 }
 
 /** Put away and Restore one task, and Put away old tasks (docs/plans/task-tidy.md): the preview reads only (GET-quiet);
@@ -3366,8 +3605,32 @@ export function createTidyHandlers(runtime: ServerRuntime) {
     if (days === null) return refuse(response, who, 400, "Choose a number of days from 1 to 365.", "/tasks/archive");
     const releases = releaseFactsOf(store);
     const items = tidyPreview(store, now, { releases, days, access: workAccess() });
-    return sendScreen(response, 200, putAwayPage(chromeFor(project, "work"), { items, days, digest: tidyDigest(items, days), now,
-      problem: url.searchParams.get("problem"), releasesSkipped: releases.problem }));
+    return sendScreen(response, 200, {
+      title: "Archive old tasks",
+      body: html``,
+      chrome: chromeFor(project, "work"),
+      ...(items.length > 0 ? { sensitive: true } : {}),
+      workspace: {
+        view: {
+          kind: "archive-tasks",
+          days,
+          digest: tidyDigest(items, days),
+          problem: url.searchParams.get("problem"),
+          releasesSkipped: releases.problem,
+          groups: tidyGroups(items, days).map(g => ({
+            rule: g.rule,
+            label: g.label,
+            items: g.items.map(item => ({
+              taskId: item.taskId,
+              title: item.title,
+              reason: item.reason,
+              repoName: item.repo === null ? null : projectName(item.repo),
+              versionsCount: item.members.length,
+            })),
+          })),
+        },
+      },
+    });
   }
 
   async function applyPutAway(ctx: HandlerContext): Promise<void> {
@@ -3479,7 +3742,16 @@ export function createReleaseSheetHandlers(runtime: ServerRuntime) {
       const gate = store.approvalGate(taskId, who.name, "person");
       return freshlyApprovable(store, taskId, card.scope, gate.verdict === "seal" && !gate.protectedWork);
     })();
-    return sendScreen(response, status, releaseSheetPage(chromeFor(project ?? ref.repo, "work"), { card, nonce, facts: approvalFactsNow({ remembered }), local, problem, held: who.role === "approver" ? autoPublishHeld(store, taskId) : null }));
+    const held = who.role === "approver" ? autoPublishHeld(store, taskId) : null;
+    const view = releaseSheetViewData({ card, nonce, facts: approvalFactsNow({ remembered }), local, problem, held });
+    const sensitive = (open && local === null && !remembered) || held !== null;
+    return sendScreen(response, status, {
+      title: `Release ${card.seal.identity.packageVersion}`,
+      body: html``,
+      chrome: chromeFor(project ?? ref.repo, "work"),
+      ...(sensitive ? { sensitive: true } : {}),
+      workspace: { view },
+    });
   }
 
   async function showSheet(ctx: HandlerContext): Promise<void> {
@@ -3709,4 +3981,377 @@ function sessionYesNow(store: Store, child: string, by: string, now: Date): bool
     if (error === NOT_SEALED) return false;
     throw error;
   }
+}
+
+const CODE_STATUS_LABELS: Readonly<Record<CodingSession["status"], string>> = {
+  starting: "Starting Codex",
+  ready: "Ready",
+  working: "Working",
+  "needs-input": "Needs your answer",
+  stopping: "Stopping",
+  interrupted: "Stopped",
+  failed: "Stopped with an error",
+  uncertain: "Delivery not confirmed",
+  closed: "Session closed",
+};
+
+function codeStateLabel(session: CodingSession, requests: CodingRequest[] = []): string {
+  if (session.status === "needs-input") {
+    return requests.some(r => r.kind !== "questions") ? "Permission needed" : "Needs your answer";
+  }
+  return CODE_STATUS_LABELS[session.status];
+}
+
+function codeShippingFormData(
+  preview: ReturnType<typeof codingHandoffPreview>,
+  values?: URLSearchParams,
+  error?: string,
+): BrowserCodeShippingView {
+  return {
+    kind: "code-shipping",
+    mode: "form",
+    sessionId: preview.sessionId,
+    title: preview.title,
+    base: preview.base,
+    candidate: preview.candidate,
+    changedPaths: [...preview.changedPaths],
+    goal: values?.get("goal") ?? preview.title,
+    acceptance: values?.get("acceptance") ?? "",
+    visual: values?.get("visual") === "yes",
+    error: error ?? null,
+  };
+}
+
+function codeThreadViewData(input: {
+  owner: string;
+  projects: { path: string; name: string }[];
+  sessions: CodingSession[];
+  selected: CodingSnapshot | null;
+  project: string | null;
+  available: boolean;
+  error: string | null;
+}): BrowserCodeThreadView {
+  const nameOfRepo = (repo: string) => input.projects.find(p => p.path === repo)?.name ?? repo.split("/").filter(Boolean).at(-1) ?? repo;
+  return {
+    kind: "code-thread",
+    owner: input.owner,
+    available: input.available,
+    error: input.error,
+    project: input.project,
+    projects: input.projects,
+    sessions: input.sessions.map(s => ({
+      id: s.id,
+      title: s.title,
+      repo: s.repo,
+      projectName: nameOfRepo(s.repo),
+      status: s.status,
+      statusLabel: codeStateLabel(s),
+    })),
+    selected: input.selected === null ? null : {
+      id: input.selected.session.id,
+      title: input.selected.session.title,
+      repo: input.selected.session.repo,
+      projectName: nameOfRepo(input.selected.session.repo),
+      model: input.selected.session.model ?? null,
+      branch: input.selected.session.branch,
+      worktree: input.selected.session.worktree,
+      nativeThreadId: input.selected.session.nativeThreadId ?? null,
+      initialPrompt: input.selected.session.initialRequest?.prompt ?? null,
+      status: input.selected.session.status,
+      statusLabel: codeStateLabel(input.selected.session, input.selected.requests),
+      revision: input.selected.revision,
+      turnId: input.selected.session.turnId ?? null,
+      deliveryReviewRequired: Boolean(input.selected.session.deliveryReviewRequired),
+      items: input.selected.items
+        .filter((item: CodingItem) => item.type !== "reasoning")
+        .map((item: CodingItem) => ({ id: item.id, type: item.type, ...(item.status == null ? {} : { status: item.status }), text: item.text })),
+      requests: input.selected.requests.map(r => ({
+        id: r.id,
+        kind: r.kind,
+        title: r.title ?? "",
+        detail: r.detail ?? "",
+        questions: r.questions.map(q => ({
+          id: q.id,
+          question: q.question,
+          options: q.options.map(o => ({ label: o.label, description: o.description ?? "" })),
+        })),
+      })),
+    },
+    deprecatedNotice: DEPRECATED_PAGE.session,
+    requestId: randomUUID(),
+  };
+}
+
+function runViewData(input: {
+  run: Run;
+  taskId: string;
+  artifacts: Artifact[];
+  terminal: TerminalDiffView | null;
+  notes: { id: number; author: string; note: string; createdAt: string }[];
+  csrf: string;
+  comments: { id: number; createdAt: string; author: string; path: string | null; line: number | null; note: string }[];
+  ciRepair: { pr: number } | null;
+  peekable: boolean;
+  running: boolean;
+  editor: { worktree: string } | null;
+  editorToggle: { on: boolean } | null;
+  noted: boolean;
+  structuredHandoff: StructuredHandoffView | null;
+  proofBundle: ProofBundleView | null;
+  route: RouteStamp | null;
+  selectedResult: NonNullable<BrowserResultView["selected"]> | null;
+  sourceDigest: string | null;
+}): BrowserRunView {
+  const { run, taskId, running } = input;
+  const outcomeWord = running ? "Running"
+    : run.role === "planner" && run.reason === "plan-drafted" ? "Planned"
+    : wasInterrupted(run) ? "Interrupted"
+    : sentenceCase(run.outcome ?? "never finished");
+  const ranDuration = (() => {
+    if (run.startedAt === null || run.finishedAt === null) return null;
+    const ms = Date.parse(run.finishedAt) - Date.parse(run.startedAt);
+    if (!Number.isFinite(ms) || ms < 0) return null;
+    return ms < 60_000 ? `${Math.max(1, Math.round(ms / 1000))} s` : ms < 3_600_000 ? `${Math.round(ms / 60_000)} min` : `${Math.floor(ms / 3_600_000)} h ${Math.round((ms % 3_600_000) / 60_000)} min`;
+  })();
+  const facts: BrowserRunView["facts"] = [];
+  const pushFact = (label: string, value: string | null, mono = false) => {
+    if (value !== null && value !== "") facts.push({ label, value, ...(mono ? { mono: true } : {}) });
+  };
+  pushFact("Outcome", outcomeWord);
+  pushFact("Step", running && run.phase !== null ? phaseWords(run.phase) : null);
+  pushFact("Reason", run.reason === null ? null : isInternalErrorReason(run.reason) ? "stopped with an internal error (below)" : reasonWords(run.reason));
+  pushFact("Agent", runAgentWords(input.route) ?? `${run.provider}${run.model === null ? "" : ` · ${run.model}`}`);
+  pushFact("Quality", qualityModeTitle(run.qualityMode ?? "default"));
+  pushFact("Computer", run.runner, true);
+  pushFact("Branch", run.branch, true);
+  pushFact("Started", run.startedAt);
+  pushFact("Agent started", run.providerStartedAt);
+  pushFact("Finished", run.finishedAt);
+  if (!running) pushFact("Ran", ranDuration);
+  pushFact("Starting point", run.baseRevision === null ? null : run.baseRevision.slice(0, 12), true);
+  pushFact("Commit", run.headRevision === null ? null : run.headRevision.slice(0, 12), true);
+  pushFact("Tokens", run.tokensIn === null && run.tokensOut === null ? null : `${(run.tokensIn ?? 0).toLocaleString()} in · ${(run.tokensOut ?? 0).toLocaleString()} out`);
+  pushFact("Spend", run.providerStartedAt === null && run.tokensIn === null && run.tokensOut === null && run.costUsd === null ? null : runCostWords(run, running));
+
+  const handoffConclusion = input.structuredHandoff?.conclusion ?? run.handoff;
+  const handoff: BrowserRunView["handoff"] = handoffConclusion === null ? null : {
+    conclusion: handoffConclusion,
+    changes: input.structuredHandoff === null ? [] : [...input.structuredHandoff.changes],
+    verification: input.structuredHandoff === null ? [] : [...input.structuredHandoff.verification],
+    followUps: input.structuredHandoff === null ? [] : [...input.structuredHandoff.followUps],
+  };
+
+  const td = input.terminal;
+  const hasPatch = td !== null && td.patch !== null && !("problem" in td.patch);
+  const terminalDiff: BrowserRunView["terminalDiff"] = td === null ? null : {
+    files: td.stat !== null && !("problem" in td.stat)
+      ? td.stat.files.map(f => ({
+          path: f.path,
+          added: f.additions,
+          removed: f.deletions,
+          editorHref: input.editor === null ? null : editorFileHref(input.editor.worktree, f.path),
+        }))
+      : [],
+    patchText: td.patch !== null && "text" in td.patch ? td.patch.text : null,
+    truncated: td.patch !== null && "truncated" in td.patch ? td.patch.truncated : false,
+    problem: td.patch !== null && "problem" in td.patch ? td.patch.problem
+      : td.stat !== null && "problem" in td.stat ? td.stat.problem : null,
+    downloadHref: `/r/${run.id}/evidence/${td.patch !== null && "artifactId" in td.patch ? td.patch.artifactId : 0}`,
+  };
+
+  const pb = input.proofBundle;
+  const proofBundle: BrowserRunView["proofBundle"] = pb === null ? null : {
+    summary: pb.verdict ?? "Recorded checks",
+    checks: pb.proof === null ? [] : pb.proof.checks.map(c => ({ label: c.command, value: `exit ${c.exitCode} · ${c.summary}` })),
+  };
+
+  return {
+    kind: "run",
+    runId: run.id,
+    title: `${sentenceCase(runNoun(run))} #${run.id}`,
+    taskId,
+    taskHref: taskHref(taskId),
+    startedAt: run.startedAt,
+    running,
+    peekable: input.peekable,
+    provider: run.provider,
+    facts,
+    handoff,
+    terminalDiff,
+    proofBundle,
+    comments: input.comments.map(c => ({
+      id: c.id,
+      createdAt: c.createdAt,
+      author: c.author,
+      path: c.path,
+      line: c.line,
+      editorHref: c.path !== null && input.editor !== null ? editorFileHref(input.editor.worktree, c.path, c.line) : null,
+      note: c.note,
+    })),
+    canComment: input.csrf !== "" && hasPatch,
+    noted: input.noted,
+    revisionSeal: input.csrf !== "" && input.comments.length > 0 ? {
+      batch: revisionBatchOf(input.comments),
+      source: revisionSourceOf(input.sourceDigest),
+      request: randomBytes(16).toString("hex"),
+    } : null,
+    editorToggle: input.editorToggle,
+    ciRepairPr: input.ciRepair?.pr ?? null,
+    selectedResult: input.selectedResult,
+    artifacts: input.artifacts.map(a => ({
+      id: a.id,
+      kindWords: evidenceWords(a.kind),
+      bytesStored: a.bytesStored,
+      bytesOriginal: a.bytesOriginal,
+      truncated: a.truncated,
+    })),
+    notes: input.notes.map(n => ({ id: n.id, createdAt: n.createdAt, author: n.author, note: n.note })),
+    canNote: input.csrf !== "",
+    reasonDetail: isInternalErrorReason(run.reason) ? run.reason : null,
+  };
+}
+
+function decisionViewData(
+  decision: Decision,
+  taskId: string,
+  artifacts: Artifact[],
+  now: Date,
+  place: { title: string | null; repo: string | null; run: Pick<Run, "id" | "role"> | null },
+  returnTo: string | null,
+  refusal: string | null,
+  draft: { choice: string | null; note: string | null } | null,
+): BrowserDecisionView {
+  return {
+    kind: "decision",
+    id: decision.id,
+    taskId,
+    taskTitle: place.title ?? taskId,
+    projectName: place.repo === null ? null : projectName(place.repo),
+    runWords: place.run === null ? null : `${runNoun(place.run)} #${place.run.id}`,
+    runId: place.run?.id ?? null,
+    createdAt: decision.createdAt,
+    deadline: decision.deadline,
+    state: decision.state,
+    supersededReason: decision.supersededReason === null ? null : closedQuestionReason(decision.supersededReason),
+    question: decision.question,
+    recap: decision.recap,
+    answeredBy: decision.answeredBy,
+    answeredAt: decision.answeredAt,
+    note: decision.note,
+    choice: decision.choice,
+    recommendation: decision.recommendation,
+    options: decision.options.map(o => ({ id: o.id, label: o.label, consequence: o.consequence, reversible: o.reversible })),
+    overdue: isOverdue(decision, now),
+    returnTo,
+    refusal,
+    draft,
+    artifacts: artifacts.map(a => ({ id: a.id, kindWords: evidenceWords(a.kind), bytesStored: a.bytesStored, truncated: a.truncated })),
+  };
+}
+
+function newTaskViewData(
+  project: string | null,
+  projectRevision: number | undefined,
+  problem: string | null,
+  candidates: { id: string; title: string }[],
+  permissionDefault: UnattendedPermissionMode,
+  qualityDefault: QualityMode,
+  projects: { path: string; name: string }[],
+  prefill: TaskComposerPrefill | null,
+  draft: string | null,
+  suggestions: ReadonlyArray<{ label: string; draft: string }>,
+  fromLink: string | null,
+  solo: boolean,
+): BrowserNewTaskView {
+  const all = project !== null && !projects.some(one => one.path === project) ? [{ path: project, name: projectName(project) }, ...projects] : [...projects];
+  const counts = new Map<string, number>();
+  for (const one of all) counts.set(one.name, (counts.get(one.name) ?? 0) + 1);
+  const items = all.map(one => {
+    if ((counts.get(one.name) ?? 0) < 2) return { value: one.path, label: one.name };
+    const parent = one.path.split(/[\\/]/).filter(Boolean).slice(-2, -1)[0] ?? one.path;
+    return { value: one.path, label: `${one.name} (${parent})` };
+  });
+  const values = prefill?.values;
+  const typedProject = items.length === 0;
+  const chosenProject = values?.get("repo") ?? project ?? items[0]?.value ?? "";
+  const planOn = values === undefined ? !solo : values.get("plan-first") === "1";
+  const quality = values?.get("quality-mode") ?? qualityDefault;
+  const after = values?.get("after") ?? "";
+  const permissionMode = values?.get("permission-mode") === "bypassPermissions" ? "bypassPermissions" : values?.get("permission-mode") === "auto" ? "auto" : permissionDefault;
+  const text = prefill?.title ?? draft ?? "";
+  const optionsUsed = fromLink !== null || (prefill !== null && (values === undefined || ["from", "goal", "acceptance", "not", "touches", "id", "after"].some(name => (values.get(name) ?? "") !== "") || values.get("scout") === "1"));
+  const revRaw = projectRevision === undefined && values?.get("projectRevision") == null ? null : Number(projectRevision ?? values?.get("projectRevision") ?? 0);
+  return {
+    kind: "new-task",
+    projects: items,
+    chosenProject,
+    typedProject,
+    projectRevision: revRaw !== null && Number.isFinite(revRaw) ? revRaw : null,
+    problem,
+    fromTemplate: prefill !== null && values === undefined,
+    solo,
+    planOn,
+    text,
+    fromLink: values?.get("from") ?? fromLink ?? "",
+    quality,
+    after,
+    candidates,
+    goal: prefill?.goal ?? "",
+    acceptance: prefill?.acceptance ?? "",
+    not: prefill?.not ?? "",
+    touches: prefill?.touches ?? "",
+    scout: values?.get("scout") === "1",
+    taskId: values?.get("id") ?? "",
+    permissionMode,
+    optionsUsed,
+    suggestions: suggestions.map(one => ({ label: one.label, draft: one.draft, href: `/tasks/new?text=${encodeURIComponent(one.draft)}` })),
+  };
+}
+
+function releaseSheetViewData(data: {
+  card: ReleaseApprovalCard;
+  nonce: string;
+  facts: ApprovalFacts;
+  local: { message: string; action: string; href: string } | null;
+  problem: string | null;
+  held: string | null;
+}): BrowserReleaseSheetView {
+  const { card } = data;
+  const id = card.seal.identity;
+  const carries = card.seal.kind === "terms" && card.seal.terms.policy.carry;
+  const checkKind = card.seal.kind === "check" && card.seal.purpose.check === "deploy"
+    ? "Deploy check (~4 min)"
+    : checkAccessWords(id.access);
+  const ch = card.card.changes;
+  return {
+    kind: "release-sheet",
+    taskId: card.taskId,
+    packageVersion: id.packageVersion,
+    projectName: projectName(id.repo),
+    pr: id.pr,
+    approvedSha: id.approvedSha,
+    branch: id.branch,
+    checkKind,
+    accessWarning: releaseAccessWords(id.access),
+    carries,
+    ciWords: ciWords(card.ci, id.approvedSha),
+    stopped: card.stopped === null ? null : { step: card.stopped.step },
+    approved: card.approved === null ? null : { by: card.approved.by },
+    refusal: card.refusal,
+    local: data.local,
+    nonce: data.nonce,
+    digest: card.digest,
+    passwordless: data.facts.passwordless === true,
+    remembered: data.facts.remembered === true,
+    rememberedUntil: data.facts.rememberedUntil ?? null,
+    problem: data.problem,
+    held: data.held,
+    changes: {
+      commits: ch.commits === null ? null : ch.commits.map(c => ({ sha: c.sha, subject: c.subject })),
+      baseline: ch.baseline,
+      baselineUnreadable: ch.baselineUnreadable === true,
+      ...(ch.why === undefined ? {} : { why: ch.why }),
+    },
+    terms: card.terms.map(t => ({ key: t.key, label: t.label, value: t.value })),
+  };
 }

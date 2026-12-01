@@ -57,10 +57,10 @@ const save = async (cookie: string, fields: Record<string, string>) => {
 test("the section says the level and shows each wider level's warning before anyone chooses it", async () => {
   const html = await page(await signIn("alex"));
   expect(html, html.slice(-3000)).toContain(`id="check-access"`);
-  expect(html).toContain('<h3 id="check-access-h">Check access<span class="k-ssec-state"> · Sandboxed</span></h3>');
-  expect(html).toMatch(/<input type="radio" name="level" value="sign-ins"><span><b>Sandboxed, with model and GitHub sign-ins<\/b>/);
+  expect(html).toContain('id="check-access-h">Check access<span class="k-ssec-state"> · Sandboxed</span>');
+  expect(html).toMatch(/<input type="radio" name="level" value="sign-ins"[^>]*\/><span><b>Sandboxed, with model and GitHub sign-ins<\/b>/);
   expect(html).toContain('data-check-access-warning="sign-ins"');
-  expect(html).toMatch(/data-check-access-warning="unsandboxed">This project(?:'|&#39;)s checks get your full access/);
+  expect(html).toMatch(/data-check-access-warning="unsandboxed">This project(?:'|&#x27;|&#39;)s checks get your full access/);
   expect(html).toContain("Flow script steps always run sandboxed. Tasks already approved keep their level.");
 });
 
@@ -98,10 +98,10 @@ test("widening takes a password typed now on both roads: an identity-provider re
 });
 
 test("on a machine that can't sandbox checks at all, the section says so before anyone chooses", async () => {
-  const { projectSettingsHtml } = await import("./project-delete-ui.js");
-  expect(typeof projectSettingsHtml).toBe("function");
+  const { ProjectSettingsPageView } = await import("./browser/views/settings-pages-view.js");
+  expect(typeof ProjectSettingsPageView).toBe("function");
   // The words the section shows when no OS sandbox exists (rendered in the page; the flag comes from serve.ts).
-  const ui = (await import("node:fs")).readFileSync("src/project-delete-ui.ts", "utf8");
+  const ui = (await import("node:fs")).readFileSync("src/browser/views/settings-pages-view.tsx", "utf8");
   expect(ui).toContain("This machine can't sandbox checks, so they run without a sandbox whatever is chosen here.");
   expect((await import("node:fs")).readFileSync("src/serve.ts", "utf8")).toMatch(/unconfinedHere: !\(options\.fenceAvailable\?\.\(\) \?\? fenceHere\) && store\.unfencedAgentsAllowed\(\)/);
   // Asked once as the console starts, never by a page (docs/plans/get-side-effects.md).
@@ -115,7 +115,7 @@ test("on every platform an instance operator saves sign-ins with a password type
     expect((await save(alex, { level: "sign-ins", password: tokens["alex"]! })).said).toMatch(/Saved/);
     expect(store.projectCheckAccess(repo)).toBe("sign-ins");
     const html = await page(alex);
-    expect(html).toContain('<h3 id="check-access-h">Check access<span class="k-ssec-state"> · Sandboxed, with model and GitHub sign-ins</span></h3>');
+    expect(html).toContain('id="check-access-h">Check access<span class="k-ssec-state"> · Sandboxed, with model and GitHub sign-ins</span>');
     expect(html).toContain("data-sign-in-hosts");
     store.setProjectCheckAccess(repo, "sandboxed", "alex", NOW, { may: "narrow" });
   }
@@ -126,8 +126,8 @@ test("with no OS sandbox here and unconfined running allowed, the page says Not 
   store.setUnfencedAgentsAllowed(true, "alex", NOW);
   await serveAs("linux", () => false);
   const html = await page(await signIn("alex"));
-  expect(html).toContain('<h3 id="check-access-h">Check access<span class="k-ssec-state"> · Not sandboxed</span></h3>');
-  expect(html).toContain('<p class="k-note" data-saved-level>Saved as Sandboxed, with model and GitHub sign-ins.</p>');
+  expect(html).toContain('id="check-access-h">Check access<span class="k-ssec-state"> · Not sandboxed</span>');
+  expect(html).toContain('<p class="k-note" data-saved-level="">Saved as Sandboxed, with model and GitHub sign-ins.</p>');
   expect(html).toContain("data-unconfined-here");
   expect(html).not.toContain("data-sign-ins-unavailable");
   expect(html).not.toMatch(/checks run sandboxed/);

@@ -11,7 +11,10 @@ import { savedRows } from '../test/context-fixture.js';
 import { learningIdentity, learningSha, legacyIdentityOf } from './project-learning.js';
 import { runOperate } from './operate.js';
 import { withActor } from './actor.js';
-import { knowledgeHtml } from './knowledge-ui.js';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { FormToken } from './browser/ui/index.js';
+import { KnowledgePageView } from './browser/views/settings-pages-view.js';
 import { createDecisionServer } from './serve.js';
 import { storeEvidence } from './evidence.js';
 import { nativePage } from "../test/native-page.js";
@@ -112,8 +115,9 @@ describe('project knowledge',()=>{
     for(let i=0;i<5;i++)change('save',{title:`Mobile ${i}`,content:'Mobile guidance. '.repeat(680)});
     const run=start();expect(Buffer.byteLength(knowledgeContext(store,run))).toBeLessThan(26000);expect(readKnowledgeSnapshot(store,run)!.references.length).toBeLessThanOrEqual(3);
     store.handle.exec("UPDATE project_knowledge SET payload='{}'");expect(()=>knowledgeContext(store,start())).toThrow(/verified/);
-    expect(knowledgeHtml({...viewFixture(),knowledge:{instructions:'<script>alert(1)</script>',references:[]}},'csrf',false)).not.toContain('<script>');
-    function viewFixture(){return {repo,identity:'id',revision:0,history:[],knowledge:{instructions:'',references:[]},stale:null};}
+    const rendered = renderToStaticMarkup(createElement(FormToken.Provider, { value: 'csrf' }, createElement(KnowledgePageView, { state: { kind: 'settings-knowledge', mode: 'main', projects: [{ repo, name: 'repo' }], view: { repo, repoName: 'repo', identity: 'id', revision: 0, instructions: '<script>alert(1)</script>', versionsCount: 0, indexStatus: 'Not indexed', indexDetail: null, query: '', searchResult: null, decisions: [], stale: null }, said: null, problem: null } })));
+    expect(rendered).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
+    expect(rendered).not.toContain('<script>');
   });
   /** Knowledge saved under another project identity, as it was stored before a change. */
   function seedStale(identity:string,instructions:string){
@@ -169,7 +173,7 @@ describe('project knowledge',()=>{
     try{
       const login=await fetch(url+'/login',{method:'POST',body:new URLSearchParams({name:'alex',token:password}),redirect:'manual'});const cookie=login.headers.get('set-cookie')!.split(';')[0]!;
       const page=nativePage(await (await fetch(url+'/settings/knowledge',{headers:{cookie}})).text());
-      expect(page.match(/<p class="k-notice info" role="status">This project&#39;s saved knowledge is from before a change; review and apply it\.<\/p>/g)).toHaveLength(1);expect(page).toContain('Apply saved knowledge');expect(page).not.toContain('Add instructions');
+      expect(page.match(/This project(?:'|&#x27;|&#39;)s saved knowledge is from before a change; review and apply it\./g)).toHaveLength(1);expect(page).toContain('Apply saved knowledge');expect(page).not.toContain('Add instructions');
       const csrf=/name="csrf" value="([^"]+)"/.exec(page)![1]!;
       const post=(data:Record<string,string>)=>fetch(url+'/settings/knowledge/change',{method:'POST',headers:{cookie},body:new URLSearchParams(data),redirect:'manual'});
       const data={csrf,repo,identity:view().identity,revision:'1',action:'apply'};

@@ -8,9 +8,12 @@ import { openStore, type Store } from "./store.js";
 import { addApprover, canonicalChainJson, LIVE_CHAIN_VERSION, liveChainFromJson, propose, type Scope } from "./scope.js";
 import { runOperate } from "./operate.js";
 import { approvalSummaryFor, approvalSummaryOf, boundFieldsOf, describeScope, limitChanges, revisionWords, summaryContextOf, summaryFields, summaryLines, summaryText, type SummaryContext } from "./approval-summary.js";
-import { approvalFormDigest, approvalSheetParts, revisionLineageWords, type ApprovalSheetInput } from "./server/render-tasks.js";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { approvalFormDigest, revisionLineageWords } from "./task-projection.js";
+import { approvalSheetPartsData, type ApprovalSheetInput } from "./server/task-view-data.js";
+import { PlanSheet } from "./browser/ui/plan-sheet.js";
 import { planCardText } from "./chat-decide.js";
-import { htmlString } from "./html.js";
 import { stepCardsOf } from "./engine-reads.js";
 import { stepCardsSchema } from "./contracts/engine-api.js";
 
@@ -456,18 +459,19 @@ describe("one vocabulary on every surface", () => {
       const input: ApprovalSheetInput = { surface: "task", action: "/t/x/approve", csrf: "c", nonce: "n", digest: one.scope.digest, returnTo: null, scope: one.scope, summary,
         planDocument: null, planContract: null, revision: null, revisionSourceHref: "", repairChain: null, route: null, coordinator: null, deliverable: "branch",
         editHref: "#scope", notNowHref: "/", sticky: false, earlier: { active: 1, running: 1 }, edit: null };
-      const parts = approvalSheetParts(input);
+      const parts = approvalSheetPartsData(input);
+      const sheetHtml = renderToStaticMarkup(createElement(PlanSheet, { sheet: parts.sheetData }));
       const surfaces = {
         cli: describeScope(one.scope, undefined, null, context).join("\n"),
         text: summaryText(summary),
-        sheet: htmlString(parts.sheet), rows: htmlString(parts.rows), details: htmlString(parts.details),
+        sheet: sheetHtml, rows: JSON.stringify(parts.sheetData.mayDo.decisions), details: JSON.stringify(parts.sheetData.mayDo.usual),
         chatApp: planCardText(store, one.scope.taskId, one.scope),
         lineage: revisionLineageWords({ sourceTask: "plain", sourceRun: 9, ancestors: ["plain"], root: "plain", terms: null, sourceHadScope: true,
           repair: { rootTask: "plain", attemptsUsed: 1, cap: null, remaining: null, thisAttempt: 1, via: null } }).join("\n"),
       };
       for (const [name, words] of Object.entries(surfaces)) expect(words, `${one.name} · ${name}`).not.toMatch(BANNED);
       // The usual settings are a disclosure on the web, and named on the text surfaces.
-      expect(htmlString(parts.sheet)).toContain("data-terms-usual");
+      expect(sheetHtml).toContain("data-terms-usual");
       expect(surfaces.cli).toContain("Your usual project settings:");
     }
   });

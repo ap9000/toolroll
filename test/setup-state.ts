@@ -1,4 +1,51 @@
 import { afterAll, vi } from "vitest";
+
+if (typeof window !== "undefined") {
+  let missing = false;
+  try {
+    missing = (globalThis as { localStorage?: unknown }).localStorage === undefined;
+  } catch {
+    missing = true;
+  }
+  if (missing) {
+    const store = new Map<string, string>();
+    const proto = Object.create(null);
+    Object.defineProperties(proto, {
+      length: { get() { return store.size; }, enumerable: false },
+      clear: { value() { store.clear(); }, enumerable: false },
+      getItem: { value(key: string) { return store.has(key) ? store.get(key)! : null; }, enumerable: false },
+      key: { value(index: number) { return [...store.keys()][index] ?? null; }, enumerable: false },
+      removeItem: { value(key: string) { store.delete(key); }, enumerable: false },
+      setItem: { value(key: string, value: string) { store.set(String(key), String(value)); }, enumerable: false },
+    });
+    const target = Object.create(proto) as Storage;
+    const storage = new Proxy(target, {
+      ownKeys() { return [...store.keys()]; },
+      getOwnPropertyDescriptor(_t, prop) {
+        if (typeof prop === "string" && store.has(prop)) {
+          return { enumerable: true, configurable: true, value: store.get(prop) };
+        }
+        return Reflect.getOwnPropertyDescriptor(target, prop);
+      },
+      get(_t, prop, receiver) {
+        if (typeof prop === "string" && !(prop in target) && store.has(prop)) return store.get(prop);
+        return Reflect.get(target, prop, receiver);
+      },
+      set(_t, prop, value) {
+        if (typeof prop === "string") store.set(prop, String(value));
+        return true;
+      },
+      deleteProperty(_t, prop) {
+        if (typeof prop === "string") store.delete(prop);
+        return true;
+      },
+    });
+    Object.defineProperty(globalThis, "localStorage", { value: storage, configurable: true, writable: true });
+    if ((window as { localStorage?: unknown }).localStorage === undefined) {
+      Object.defineProperty(window, "localStorage", { value: storage, configurable: true, writable: true });
+    }
+  }
+}
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { delimiter, isAbsolute, join } from "node:path";

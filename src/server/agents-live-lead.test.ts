@@ -7,7 +7,7 @@ import type { VerifiedApprover } from "../principal.js";
 import { addApprover } from "../scope.js";
 import { openStore, type LeadThreadScope, type Store, type TaskFamily } from "../store.js";
 import { LEAD_LINES, leadLines, leadsStillAdmitted, leadTilesFor } from "./agents-live-lead.js";
-import type { LiveTurn } from "./render-chat.js";
+import type { LiveTurn } from "./chat-projection.js";
 import type { Session, Who } from "./session.js";
 
 const T0 = new Date("2026-10-27T12:00:00.000Z");

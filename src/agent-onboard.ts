@@ -21,8 +21,7 @@ import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, resolve, sep } from "node:path";
 import { CLAUDE_CODE_GUIDES, CLAUDE_CODE_MANAGED_MARK, MANAGED_MARK, OPERATOR_SKILL_MARK, claudeCodeGuideContent, claudeCodeSkillContent } from "./skills.js";
-import type { ProviderConnection } from "./provider-connection.js";
-import { connectionWords } from "./control-ui.js";
+import { connectionWords, type ProviderConnection } from "./provider-connection.js";
 import { envelopeJson } from "./envelope.js";
 import type { StarterView, SwitchedOn } from "./flow-starters.js";
 

@@ -37,7 +37,7 @@ import { LEAD_MESSAGE_MAX_CHARS } from "../lead.js";
 import type { LeadQueueContext, LeadQueueRow, PersonalQueue } from "../lead-queue.js";
 import { verifyApproverStanding, type VerifiedApprover } from "../principal.js";
 import { chatSnapshot } from "../server/live.js";
-import { decisionsFor, type LiveTurn } from "../server/render-chat.js";
+import { decisionsFor, type LiveTurn } from "../server/chat-projection.js";
 import { requestContext } from "../server/request-context.js";
 import type { ServerRuntime } from "../server/runtime.js";
 import type { DemoLead } from "../demo.js";

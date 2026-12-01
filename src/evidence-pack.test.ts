@@ -142,8 +142,8 @@ test("the task page's Record section and the printable page show the same facts,
   const html = await page(alex, `/t/${id}/evidence?print=1`);
   expect(html).toContain(`data-evidence-pack="${id}"`);
   expect(html).toContain('data-evidence-chain="ok"');
-  expect(html).toContain("<dt>Approval rules</dt><dd>Requester can&#39;t approve<details");
-  expect(html).toContain("alex: no rules → requester can&#39;t approve");
+  expect(html).toMatch(/Approval rules<\/dt><dd[^>]*>Requester can(?:'|&#x27;|&#39;)t approve<details/);
+  expect(html).toMatch(/alex: no rules → requester can(?:'|&#x27;|&#39;)t approve/);
   expect(html).toMatch(/Approved<\/dt><dd>sam · /);
   expect(html).toContain("infra/keys/current.pem");
   expect(html).toContain("$0.4200");

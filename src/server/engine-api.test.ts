@@ -21,7 +21,7 @@ import { presented, T0 } from "../../test/serve-kit.js";
 import { openLocalWorld, LOCAL_WORLD_SETUP_MS, type LocalWorld } from "../../test/local-owner-world.js";
 import * as reads from "../engine-reads.js";
 import * as fast from "../fast-start.js";
-import * as newTask from "./render-new-task.js";
+import * as newTask from "../fast-terms.js";
 import * as mainRead from "../live-main-read.js";
 import { agentsReadSchema, engineContractDigest, helloSchema, linkRedemptionSchema, liveSessionWindowSchema, resultDiffContextSchema, resultDiffFileSchema, resultDiffSchema, stepCardsSchema, workRowsSchema } from "../contracts/engine-api.js";
 import { diagnoseTaskDispatch } from "../dispatch.js";
@@ -36,8 +36,8 @@ vi.mock("../fast-start.js", async importOriginal => {
   const real = await importOriginal<typeof import("../fast-start.js")>();
   return { ...real, prepareFastStart: vi.fn(real.prepareFastStart) };
 });
-vi.mock("./render-new-task.js", async importOriginal => {
-  const real = await importOriginal<typeof import("./render-new-task.js")>();
+vi.mock("../fast-terms.js", async importOriginal => {
+  const real = await importOriginal<typeof import("../fast-terms.js")>();
   return { ...real, fastTermsRows: vi.fn(real.fastTermsRows) };
 });
 vi.mock("../live-main-read.js", async importOriginal => {
@@ -430,7 +430,7 @@ describe("every answer is its contract's shape", () => {
     const page = String((await fetch(`${base}/t/t-pwait`, { headers: { cookie: cookies["operator"]! } }).then(response => response.text())));
     expect(page).toContain("data-plan-backoff");
     expect(page).toContain("Last plan attempt failed · The agent stopped with an error.");
-    expect(page).toMatch(/<summary>What the agent said<\/summary><pre class="mono">claude: \[path\] refused<\/pre>/);
+    expect(page).toMatch(/<summary>What the agent said<\/summary><pre class="k-mono" data-plan-agent-said="">claude: \[path\] refused<\/pre>/);
     expect(page).not.toContain("/Users/me/shop");
   });
 

@@ -34,9 +34,11 @@ import {
 } from "./check-levels.js";
 import { followUpChecksOf, fullCheckGate, requestFollowUpChecks, runFollowUpCheck, withFollowUps } from "./result-follow-ups.js";
 import type { BrowserWorkspace } from "./browser-workspace.js";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { mixedCheckScreenshot } from "../test/status-evidence-fixture.js";
-import { checkSettingsHtml } from "./check-levels-ui.js";
-import { htmlString } from "./html.js";
+import { SettingsAreaPageView } from "./browser/views/settings-pages-view.js";
+import { buildChecksSections } from "./server/settings.js";
 import { openLocalWorld } from "../test/local-owner-world.js";
 
 const NOW = new Date("2026-10-01T12:00:00.000Z");
@@ -452,9 +454,19 @@ describe("Settings → Projects → Checks", () => {
 });
 
 describe("Settings → Projects → Checks with no full check: the exact command line, and what it needs first", () => {
-  const plain = (markup: string): string => markup.replace(/<[^>]+>/g, " ").replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, "&").replace(/\s+/g, " ");
-  const view = (repo: string, needsPassword?: boolean) => htmlString(checkSettingsHtml({ repo, name: "shop", csrf: "c", canChange: false, level: "full", full: null, quick: null, suggestion: null,
-    said: null, problem: null, ...(needsPassword === undefined ? {} : { needsPassword }) }));
+  const plain = (markup: string): string => markup.replace(/<[^>]+>/g, " ").replace(/&quot;/g, '"').replace(/&#39;|&#x27;/g, "'").replace(/&amp;/g, "&").replace(/\s+/g, " ");
+  const view = (repo: string, needsPassword?: boolean) => renderToStaticMarkup(createElement(SettingsAreaPageView, {
+    view: {
+      kind: "settings-area",
+      group: "projects",
+      title: "Checks",
+      said: null,
+      problem: null,
+      jump: [],
+      askedSection: null,
+      sections: buildChecksSections(repo, false, "full", null, null, null, false, false, false, needsPassword ?? false),
+    },
+  }));
 
   test("the line names this project's own path, quoted for the shell when it must be; a password-free owner is told to set a password first", () => {
     expect(plain(view("/Users/sam/shop"))).toContain(`toolroll verify set --repo /Users/sam/shop --command "npm test"`);

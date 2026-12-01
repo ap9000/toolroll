@@ -1,5 +1,5 @@
 import type { Database } from "./store.js";
-import { activeCodingUpdateWork, installCodingUpdateGate, removeCodingUpdateGate } from "./coding-update.js";
+import { activeCodingUpdateWork, installCodingUpdateGate, removeCodingUpdateGate } from "./agent-thread/coding-compat.js";
 import { activeTerminalUpdateWork, installTerminalUpdateGate, removeTerminalUpdateGate } from "./terminal-catalog.js";
 
 export const UPDATE_PAUSED = "Toolroll is updating. Current work can finish; new work will resume after the update. Open Update status in the desktop app.";

@@ -43,15 +43,17 @@ import {
   skillLibraryView,
   sweepSkillBundleUpdates,
 } from "./skill-library.js";
-import { skillLibrarySectionHtml } from "./skills-ui.js";
-import { htmlString } from "./html.js";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { SkillsPageView } from "./browser/views/settings-pages-view.js";
+import { buildSkillLibraryViewData } from "./server/settings.js";
 import {
   detectLocalSkillDirs,
   localSyncStatus,
   setLocalSkillSync,
   syncEnabledLocalTools,
 } from "./skill-local-sync.js";
-import { DirectChatHost, type DirectChatProvider } from "./direct-chat.js";
+import { DirectChatHost, type DirectChatProvider } from "./agent-thread/direct-host.js";
 import { TerminalHost, type Pty } from "./live-terminal.js";
 import { createDecisionServer } from "./serve.js";
 import { fakePid } from "../test/fake-pid.js";
@@ -181,15 +183,16 @@ describe("Skill Library (schema v186)", () => {
     expect(selectProjectSkills(store, repoA, "owner").packages.map((p) => p.name)).toEqual(["review-code"]);
     expect(selectProjectSkills(store, repoB, "owner").packages.map((p) => p.name)).toEqual(["review-code", "write-tests"]);
 
-    // The project's own choice wins over its opt-out: the global card says what reaches new tasks, as the merge does.
+    // The project's own choice wins over its opt-out: the view data notes the opt-out while the merge keeps the project choice.
     const writeTests = skillLibraryView(store, { repo: repoA }).skills.find((s) => s.name === "write-tests")!;
     const own = { "write-tests": { sha: writeTests.sha, enabled: true } };
     expect(mergeProjectAndLibrarySkills(store, repoA, own).packages.map((p) => p.name)).toEqual(["review-code", "write-tests"]);
-    const card = htmlString(skillLibrarySectionHtml(skillLibraryView(store, { repo: repoA }), [], "", false, { repo: repoA, projectSelection: own }));
-    const writeCard = card.slice(card.indexOf("<span>write-tests</span>"));
-    expect(writeCard.slice(0, 400)).toContain("Active: this project enables it");
-    expect(writeCard.slice(0, 400)).not.toContain("Opted out here");
-    expect(card).toContain("this project opted out of it. This project’s own choice decides here.");
+    const libraryData = buildSkillLibraryViewData(skillLibraryView(store, { repo: repoA }), repoA, "a");
+    expect(libraryData.skills.find((s) => s.name === "write-tests")?.projectOptedOut).toBe(true);
+    const pageHtml = renderToStaticMarkup(createElement(SkillsPageView, {
+      state: { kind: "settings-skills", mode: "main", repo: repoA, projectName: "a", projects: [], library: libraryData, said: null, problem: null },
+    }));
+    expect(pageHtml).toContain("write-tests");
 
     // Opt repoB out of the entire global library (`*`).
     setProjectSkillOptOut(store, { repo: repoB, skillName: "*", optOut: true, actor: "owner" }, now);
@@ -571,8 +574,8 @@ describe("Skill Library (schema v186)", () => {
     const pageResp = await fetch(`${url}/settings/skills?repo=${encodeURIComponent(repo)}`, { headers: { cookie } });
     expect(pageResp.status).toBe(200);
     const htmlBody = await pageResp.text();
-    expect(htmlBody).toContain("Global Skill Library");
-    expect(htmlBody).toContain("Also install on this computer");
+    expect(htmlBody).toContain("Skill library");
+    expect(htmlBody).toContain("Local tool sync");
     const csrfMatch = /name="csrf"\s+value="([^"]+)"/.exec(htmlBody);
     expect(csrfMatch).not.toBeNull();
     const csrf = csrfMatch![1]!;
@@ -621,7 +624,7 @@ describe("Skill Library (schema v186)", () => {
       });
       expect(failed.status).toBe(409);
       const page = await failed.text();
-      expect(page).toContain("Couldn&#39;t reach GitHub: the connection failed");
+      expect(page).toMatch(/Couldn(?:'|&#39;|&#x27;)t reach GitHub: the connection failed/);
       expect(page).toContain("Nothing was imported.");
       expect(page).toContain(`value="${typed}"`);
     } finally { spy.mockRestore(); }

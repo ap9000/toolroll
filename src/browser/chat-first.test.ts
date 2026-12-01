@@ -18,14 +18,16 @@ const home: BrowserHome = {
 } as unknown as BrowserHome;
 
 const message = (id: number, role: "operator" | "assistant", text: string, extra: Partial<BrowserMessage> = {}): BrowserMessage =>
-  ({ id, role, text, html: `<p>${text}</p>`, cardsHtml: "", activity: null, createdAt: "2026-10-05T09:00:00.000Z", ...extra });
+  ({ id, role, text, blocks: [{ kind: "paragraph", lines: [[{ kind: "text", text }]] }], cards: [], activity: null, createdAt: "2026-10-05T09:00:00.000Z", ...extra });
 
 const workspace = (over: Partial<BrowserWorkspace> = {}): BrowserWorkspace => ({
   version: 1, path: "/chat", title: "chat", user: "alex", csrf: "csrf", sensitive: false,
   refreshUrl: "/chat", receipt: null, projects: [], crewTruncated: false,
   crew: [{ id: "t-1", title: "Fix the login button", state: "running", label: "Building", tone: "working", href: "/t/t-1", resultHref: null, project: null, action: null, updatedAt: "2026-10-05T10:00:00.000Z", detail: null }],
   conversation: { sessionId: 7, user: "alex", version: "v1", messages: [], pendingTurnId: null, requestId: "a".repeat(32), maxChars: 2000, taskId: null, resultRunId: null },
-  focus: null, result: null, catchUpHtml: "<p data-brief>brief</p>", controlsHtml: "", notices: [], pageHtml: null,
+  focus: null, result: null,
+  catchUp: { brief: { groups: [{ title: "Working", entries: [{ rootId: "t-1", title: "Fix login", state: "working", chipWords: null, detail: "Building", nextAction: null }] }], seeAll: false }, coordinatorProposals: [], latchedTurns: [] },
+  controls: null, notices: [],
   navigation: [{ label: "Chat", href: "/chat", active: true }],
   home,
   ...over,
@@ -63,7 +65,7 @@ test("the Chat page is the conversation alone: Home lives at /, nothing sits bes
 });
 
 test("a replaced thread stays readable above the divider; its cards have no buttons and only the new thread continues", async () => {
-  const card = { id: 4, kind: "task", label: "File a task", state: "expired" as const, body: "<p>Fix login</p>", said: null, links: [], primary: null, dismissable: false, note: null };
+  const card = { id: 4, kind: "task", label: "File a task", state: "expired" as const, body: [{ kind: "p" as const, parts: ["Fix login"] }], said: null, links: [], primary: null, dismissable: false, note: null };
   await mount(workspace({ conversation: {
     sessionId: 7, user: "alex", version: "v1", messages: [message(9, "operator", "What can you reach now?")], pendingTurnId: null, requestId: "a".repeat(32), maxChars: 2000, taskId: null, resultRunId: null,
     previous: { messages: [message(1, "operator", "Remember the payments route"), message(2, "assistant", "Through payments.", { cards: [card] })] },

@@ -87,10 +87,10 @@ test("Work's segments are the Tasks list's own counts, scoped the same way, and 
   expect((await fetch(url("/"), { headers: { cookie }, redirect: "manual" })).status).toBe(200);
   // Without JavaScript, Work is a list of links to its tasks (React renders the page itself).
   const html = await (await fetch(url("/"), { headers: { cookie } })).text();
-  expect(html).toContain('<a class="work-title" href="/t/ship-webhooks">Harden webhook delivery</a>');
-  const stub = /<div data-kit-page><h1>Work<\/h1>[\s\S]*?<p><a href="\/tasks\/new">/.exec(renderedHtmlOf(html))?.[0] ?? "";
+  expect(html).toContain('<a class="k-row-t" href="/t/ship-webhooks">Harden webhook delivery</a>');
+  const stub = /<div class="so-home so-work"[\s\S]*?href="\/tasks\/new"/.exec(renderedHtmlOf(html))?.[0] ?? "";
   expect(stub).toContain("ship-webhooks");
-  expect(stub).not.toMatch(/<form|<button|<input/);
+  expect(stub).not.toMatch(/<form|<input/);
 });
 
 test("each of Work's views is the list its segment opens (Queued included), and Needs you groups every ask, on the demo's work", async () => {

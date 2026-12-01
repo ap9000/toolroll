@@ -17,7 +17,7 @@ import { verifyApproverStanding } from "../principal.js";
 import { LEAD_TOOL_RESULT_CAP_BYTES, subscriptionCredentialKey } from "../converse.js";
 import { executeLeadTool, toolResultBytes } from "../lead-tools.js";
 import { retireRestoredAuthority } from "../restore-retirement.js";
-import type { ChatEnablement, LiveTurn } from "../server/render-chat.js";
+import type { ChatEnablement, LiveTurn } from "../server/chat-projection.js";
 import { createCompanionChat, CompanionChatError } from "./chat.js";
 import { ATTACHMENT_LIMITS, AttachmentFiles, jpegProblem, pdfProblem, pngProblem, sanitizeAttachmentName, sweepChatAttachments, UPLOAD_PART_BYTES } from "./attachments.js";
 import { activatePendingDevice, loadOrCreateCompanionHostKeys, revokePairedDeviceRecord, savePendingDevice } from "./store.js";

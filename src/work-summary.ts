@@ -16,7 +16,7 @@ import { isAlive } from "./runner.js";
 import { refArchived, stopFactOf, type Store } from "./store.js";
 import { taskControlOf } from "./task-control.js";
 import { buildReviewOf } from "./review-switch.js";
-import { reviewFactsOf, workStatusOf, type DisplayStatus, type WorkFacts, type WorkStatus } from "./workspace-ui.js";
+import { reviewFactsOf, workStatusOf, type DisplayStatus, type WorkFacts, type WorkStatus } from "./workspace-projection.js";
 
 export type WorkPrincipal = "operator" | "coordinator";
 export type WorkTarget = { taskId: string; runId: number | null; decisionId: number | null };

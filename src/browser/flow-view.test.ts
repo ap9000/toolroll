@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { BrowserFlowView } from "../browser-workspace.js";
 import { flowFromSteps } from "../flows.js";
 import { FlowView } from "./views/flow-view.js";
-import { installKitBehavior } from "./kit/index.js";
+import { installKitBehavior } from "./ui/kit/index.js";
 
 const definition = flowFromSteps([{ id: "build", title: "Build", kind: "task", instructions: "Fix checkout rounding" }, { id: "review", title: "Review", kind: "approval" }], null);
 const view = (waiting: string, live: string): BrowserFlowView => ({

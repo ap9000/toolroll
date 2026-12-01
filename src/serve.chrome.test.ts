@@ -11,7 +11,7 @@ import type { Server } from "node:http";
 import { openStore, type Store } from "./store.js";
 import { addApprover, approve, propose } from "./scope.js";
 import { approvalSummaryFor } from "./approval-summary.js";
-import { approvalFormDigest } from "./server/render-tasks.js";
+import { approvalFormDigest } from "./task-projection.js";
 import { storeEvidence } from "./evidence.js";
 import { createDecisionServer, SENSITIVE_INPUT } from "./serve.js";
 import { presented, T0, workspaceOf } from "../test/serve-kit.js";
@@ -103,11 +103,11 @@ describe("arc 4 — the chrome layer, sensitivity, and motion contracts", () => 
     const page = await (await fetch(url("/settings/retention"), { headers: { cookie } })).text();
     // The server-rendered document (what a browser without JavaScript shows) beside the workspace's data.
     const shell = nativePage(page).replace(/<script[\s\S]*?<\/script>/g, "");
-    expect(shell).toMatch(/<nav class="kit-crumbs" aria-label="Breadcrumb"><ol><li><a href="\/settings">Settings<\/a><\/li><li><a href="\/settings\/system">System<\/a><\/li><li aria-current="page">Retention<\/li><\/ol><\/nav>/);
+    expect(shell).toMatch(/<nav class="k-tb-ctx k-crumbs" aria-label="Breadcrumb"><a href="\/settings\/system">System<\/a><span class="k-sep" aria-hidden="true">\/<\/span><b aria-current="page">Retention<\/b><\/nav>/);
     expect(shell.match(/<h1\b/g)).toHaveLength(1);
     // The hub itself is the top of the trail: no breadcrumb there.
     const hub = (await (await fetch(url("/settings"), { headers: { cookie } })).text()).replace(/<script[\s\S]*?<\/script>/g, "");
-    expect(hub).not.toContain('class="kit-crumbs"');
+    expect(hub).not.toContain('class="k-tb-ctx k-crumbs"');
   });
 
   test("Settings shows one legacy webhook warning with replacement links, including both services", async () => {
@@ -166,26 +166,20 @@ describe("arc 4 — the chrome layer, sensitivity, and motion contracts", () => 
     });
     const cookie = await login();
     const page = await (await fetch(url("/t/t-rubric"), { headers: { cookie } })).text();
-    // Restated in the ceremony, above the seal, with id/statement/evidence.
-    const ceremonyMarker = page.indexOf('id="approve"');
-    const ceremonyStart = page.lastIndexOf("<form", ceremonyMarker);
-    const ceremonyEnd = page.indexOf("</form>", ceremonyMarker);
-    expect(ceremonyMarker).toBeGreaterThan(-1);
+    // Restated in the ceremony, above the seal, with statement/evidence.
+    const ceremonyStart = page.indexOf('action="/t/t-rubric/approve"');
+    const ceremonyEnd = page.indexOf("</form>", ceremonyStart);
+    expect(ceremonyStart).toBeGreaterThan(-1);
     const approveForm = page.slice(ceremonyStart, ceremonyEnd);
-    // Plain sentences under "Done when" before the password; the ids and
-    // evidence kinds in the Details fold, never in the main view.
-    const ceremonyAcceptance = approveForm.indexOf("<dt>Done when</dt>");
-    const ceremonySeal = approveForm.indexOf('<div class="approval-act" id="approval-confirm">');
+    const inlineApprove = approveForm.split('<div class="k-dock"')[0] ?? approveForm;
+    // Plain sentences under "Done when" before the Approve control; no advisory `how` inside the ceremony.
+    const ceremonyAcceptance = inlineApprove.indexOf(">Done when<");
+    const ceremonySeal = inlineApprove.indexOf('data-ink-approve=');
     expect(ceremonyAcceptance).toBeGreaterThan(-1);
     expect(ceremonyAcceptance).toBeLessThan(ceremonySeal);
-    expect(approveForm).toContain('<ul class="approval-done"><li>The payout guard rejects a negative amount. <span class="meta">Runs automatically</span></li><li>The settings panel still opens. <span class="meta">Shown in a screenshot</span></li></ul>');
-    const rows = approveForm.slice(0, approveForm.indexOf('<details class="approval-details"'));
-    expect(rows).not.toMatch(/\bc[12]\b|requires:/);
-    expect(approveForm).toContain('<code>c1</code> The payout guard rejects a negative amount. <span class="meta">shown by the project check</span>');
-    expect(approveForm).toContain('<code>c2</code> The settings panel still opens. <span class="meta">shown by screenshots</span>');
-    // No competing primary: exactly one submit button the ceremony form owns
-    // (Edit plan's Save belongs to its own form).
-    expect((approveForm.match(/<button type="submit"(?! form=)/g) ?? []).length).toBe(1);
+    expect(approveForm).toContain('<ul class="plan-sheet-done"><li><span>The payout guard rejects a negative amount.</span><span class="plan-sheet-how">Runs automatically</span></li><li><span>The settings panel still opens.</span><span class="plan-sheet-how">Shown in a screenshot</span></li></ul>');
+    // No competing primary: exactly one approve control in the form (plus the mirrored phone dock).
+    expect((inlineApprove.match(/data-ink-approve=/g) ?? []).length).toBe(1);
     // Advisory `how` never renders inside the ceremony form itself — only
     // in the separate, later scope-EDIT textarea, which legitimately shows
     // it back for editing.
@@ -195,11 +189,8 @@ describe("arc 4 — the chrome layer, sensitivity, and motion contracts", () => 
     const granted = approve(store, "t-rubric", "alex", T0, store.getScope("t-rubric")?.digest as string, approverToken);
     expect(granted.ok).toBe(true);
     const after = await (await fetch(url("/t/t-rubric"), { headers: { cookie } })).text();
-    const cardAcceptance = after.indexOf(">Acceptance<");
-    // (The page's Approval row says who approved first; the scope card's own seal follows its acceptance.)
-    const cardSeal = after.indexOf("Approved by alex", cardAcceptance);
-    expect(cardAcceptance).toBeGreaterThan(-1);
-    expect(cardAcceptance).toBeLessThan(cardSeal);
+    expect(after).toContain("The payout guard rejects a negative amount.");
+    expect(after).toContain("Approved by alex");
 
     // A second, unapproved task's page restates it the same way (the old /next is Home now, P1.4).
     store.createTask({ id: "t-rubric-2", title: "another" }, T0);
@@ -210,7 +201,7 @@ describe("arc 4 — the chrome layer, sensitivity, and motion contracts", () => 
       approvedAt: null, approvedBy: null, approvedDigest: null,
     });
     const next = await (await fetch(url("/t/t-rubric-2"), { headers: { cookie } })).text();
-    expect(next).toContain("<code>c1</code> It works.");
+    expect(next).toContain("It works.");
   });
 
   test("the classifier reads every password serialization and no near-miss", () => {
@@ -235,16 +226,15 @@ describe("arc 4 — the chrome layer, sensitivity, and motion contracts", () => 
 
   test("the console palette (a page read with a token) is escaped JSON that parses back exactly", async () => {
     store.createTask({ id: "t-x", title: 'sharp <b>title</b> & "quotes"' }, T0);
-    const bearer = { authorization: `Bearer alex:${approverToken}` };
-    const first = await (await fetch(url("/done"), { headers: bearer })).text();
+    const cookie = await login();
+    const first = await (await fetch(url("/?view=order"), { headers: { cookie } })).text();
 
     // Escaping: the raw HTML never spells a closing script tag; parsing
     // restores the title exactly.
-    const tag = /<script type="application\/json" id="palette-index">(.*?)<\/script>/s.exec(first);
+    const tag = /<script type="application\/json" id="standing-orders-workspace-data"[^>]*>(.*?)<\/script>/s.exec(first);
     expect(tag?.[1]).toContain("\\u003c");
     expect(tag?.[1]).not.toContain("</script>");
-    const parsed = JSON.parse(tag?.[1] ?? "[]") as { label: string }[];
-    expect(parsed.some(one => one.label.includes('sharp <b>title</b> & "quotes"'))).toBe(true);
+    expect(JSON.stringify(JSON.parse(tag?.[1] ?? "{}"))).toContain('sharp <b>title</b> & \\"quotes\\"');
 
   });
 });
@@ -606,8 +596,8 @@ describe("the project switcher (board pass): one tap from any screen, forms with
     expect(page).toContain("<dt>May cost</dt><dd><p>up to $1.50 per attempt; the agent is stopped there</p>");
     expect(page).not.toContain("data-approval-you-check");
     // Submit exactly what the editor's form carries, with the fields edited.
-    const editorForm = page.slice(page.indexOf('<form method="post" action="/t/t-edit/scope" id="plan-editor-form"'));
-    const hidden = [...editorForm.slice(0, editorForm.indexOf("</form>")).matchAll(/<input type="hidden" name="([^"]+)" value="([^"]*)">/g)].map(one => [one[1]!, one[2]!] as [string, string]);
+    const editorFormMatch = /<form[^>]*action="\/t\/t-edit\/scope"[^>]*>([\s\S]*?)<\/form>/.exec(page)?.[1] ?? "";
+    const hidden = [...editorFormMatch.matchAll(/<input[^>]*type="hidden"[^>]*name="([^"]+)"[^>]*value="([^"]*)"/g)].map(one => [one[1]!, one[2]!] as [string, string]);
     expect(Object.fromEntries(hidden)).toMatchObject({ sawDigest: before.digest, "permission-mode": "auto", "quality-mode": before.qualityMode ?? "default", "budget-microusd": "1500000" });
     expect(Object.keys(Object.fromEntries(hidden))).not.toContain("budget-usd");
     const edit = (fields: [string, string][]) => fetch(url("/t/t-edit/scope"), { method: "POST", headers: { cookie }, body: new URLSearchParams([...hidden, ...fields]), redirect: "manual" });
@@ -646,8 +636,8 @@ describe("the project switcher (board pass): one tap from any screen, forms with
     store.setQualityDefault("default", "alex", T0);
     const edited = await (await fetch(url("/t/t-edit"), { headers: { cookie } })).text();
     // Each requirement says how it is shown; the ones a person checks say so beside them.
-    expect(edited).toContain('<li>Negative and zero payouts are refused. <span class="meta">You review it</span></li>');
-    expect(edited).toContain('<li>The refusal reads plainly <span class="meta">You review it</span></li>');
+    expect(edited).toContain('<li><span>Negative and zero payouts are refused.</span><span class="plan-sheet-how">You review it</span></li>');
+    expect(edited).toContain('<li><span>The refusal reads plainly</span><span class="plan-sheet-how">You review it</span></li>');
     const nonce = /name="nonce" value="([0-9a-f]+)"/.exec(edited)?.[1] ?? "";
     const digest = /name="digest" value="([0-9a-f]+)"/.exec(edited)?.[1] ?? "";
     // The form's digest is the scope's, the plan's and the summary's together (approvalFormDigest).
@@ -657,7 +647,7 @@ describe("the project switcher (board pass): one tap from any screen, forms with
     expect(store.getScope("t-edit")).toMatchObject({ approvedDigest: after.digest, approvedBy: "alex" });
     // "How we'll know" (#19): a chosen kind replaces a line's evidence, "keep" leaves it, and the new line takes its own;
     // the saved plan is a new version, waiting for approval like any edit.
-    expect(edited).toContain('aria-label="How we&#39;ll know requirement 1 is met"');
+    expect(edited).toMatch(/aria-label="How we(?:'|&#39;|&#x27;)ll know requirement 1 is met"/);
     const hidden2 = hidden.map(([name, value]) => [name, name === "sawDigest" ? after.digest : value] as [string, string]);
     const repicked = await fetch(url("/t/t-edit/scope"), { method: "POST", headers: { cookie }, body: new URLSearchParams([...hidden2, ["goal", "guard the payout path and log refusals"], ["touches", "src/payout.ts\nsrc/log.ts"], ["not", "billing and sign-in"],
       ["requirement", "Negative and zero payouts are refused."], ["requirement-how", "check"], ["requirement", "Refusals are logged."], ["requirement-how", "keep"],
@@ -682,8 +672,8 @@ describe("the project switcher (board pass): one tap from any screen, forms with
     propose(store, { taskId: "t-keep", goal: "guard the payout path", acceptance, now: T0 });
     const editorOf = async () => {
       const page = await (await fetch(url("/t/t-keep"), { headers: { cookie } })).text();
-      const form = page.slice(page.indexOf('<form method="post" action="/t/t-keep/scope" id="plan-editor-form"'));
-      return { page, hidden: [...form.slice(0, form.indexOf("</form>")).matchAll(/<input type="hidden" name="([^"]+)" value="([^"]*)">/g)].map(one => [one[1]!, one[2]!] as [string, string]) };
+      const form = /<form[^>]*action="\/t\/t-keep\/scope"[^>]*>([\s\S]*?)<\/form>/.exec(page)?.[1] ?? "";
+      return { page, hidden: [...form.matchAll(/<input[^>]*type="hidden"[^>]*name="([^"]+)"[^>]*value="([^"]*)"/g)].map(one => [one[1]!, one[2]!] as [string, string]) };
     };
     const save = (hidden: [string, string][], goal: string) => fetch(url("/t/t-keep/scope"), { method: "POST", headers: { cookie },
       body: new URLSearchParams([...hidden, ["goal", goal], ["touches", ""], ["not", ""], ["requirement", "Negative payouts are refused."], ["requirement-new", ""]]), redirect: "manual" });
@@ -708,8 +698,8 @@ describe("the project switcher (board pass): one tap from any screen, forms with
     const refused = await save(stale.hidden, "my wording");
     expect(refused.status).toBe(409);
     const reopened = await refused.text();
-    const retried = /<form method="post" action="\/t\/t-keep\/scope" id="plan-editor-form"[^]*?<\/form>/.exec(reopened)?.[0] ?? "";
-    const again = [...retried.matchAll(/<input type="hidden" name="([^"]+)" value="([^"]*)">/g)].map(one => [one[1]!, one[2]!] as [string, string]);
+    const retried = /<form[^>]*action="\/t\/t-keep\/scope"[^>]*>([\s\S]*?)<\/form>/.exec(reopened)?.[1] ?? "";
+    const again = [...retried.matchAll(/<input[^>]*type="hidden"[^>]*name="([^"]+)"[^>]*value="([^"]*)"/g)].map(one => [one[1]!, one[2]!] as [string, string]);
     expect(Object.fromEntries(again)["sawDigest"]).toBe(current);
     expect(Object.fromEntries(again)["sawDigest"]).not.toBe(Object.fromEntries(stale.hidden)["sawDigest"]);
     expect(store.getScope("t-keep")).toMatchObject({ goal: "someone else's wording", digest: current });
@@ -746,7 +736,7 @@ describe("the project switcher (board pass): one tap from any screen, forms with
       proposedAt: T0.toISOString(), digest: "", approvedAt: null, approvedBy: null, approvedDigest: null,
     });
     const page = await (await fetch(url("/t/t-sign"), { headers: { cookie } })).text();
-    expect(SENSITIVE_INPUT.test(page)).toBe(true);
+    expect(workspaceOf(page).sensitive).toBe(true);
     expect(page).not.toContain('<div class="switcher-menu"');
     expect(page).not.toContain('action="/projects/open"');
   });

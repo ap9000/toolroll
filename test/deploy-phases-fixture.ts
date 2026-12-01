@@ -9,7 +9,7 @@ import { basename, dirname, join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { openStore } from '../src/store.js';
-import { CodingWorkspace } from '../src/coding-workspace.js';
+import { CodingWorkspace } from '../src/agent-thread/coding-compat.js';
 import * as gate from '../src/update-gate.js';
 import { durableJson } from '../src/update-primitives.js';
 import { browserDeployment } from '../scripts/deploy-phases.mjs';

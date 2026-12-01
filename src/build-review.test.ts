@@ -5,8 +5,11 @@
  * every failure reaches the person.
  */
 import { runWords } from "./needs-you.js";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import { htmlString } from "./html.js";
+import { SettingsAreaPageView } from "./browser/views/settings-pages-view.js";
+import { buildChecksSections } from "./server/settings.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -23,7 +26,6 @@ import { register } from "./runner.js";
 import { runOperate } from "./operate.js";
 import { presetTerms, modeTermsJson, modeDigestOf, modeWords } from "./modes.js";
 import { createDecisionServer } from "./serve.js";
-import { checkSettingsHtml } from "./check-levels-ui.js";
 import { recordRunCheckLevel } from "./check-levels.js";
 import type { Runner } from "./builder.js";
 import { fakePid } from "../test/fake-pid.js";
@@ -149,7 +151,7 @@ describe("the review switch (c5)", () => {
       const login = await fetch(`${base}/login`, { method: "POST", body: new URLSearchParams({ name: "alex", token }), redirect: "manual" });
       const cookie = login.headers.getSetCookie().map(one => one.split(";")[0]!).find(one => one.startsWith("standing-orders_session="))!;
       const page = await (await fetch(`${base}/settings/checks?repo=${encodeURIComponent(REPO)}`, { headers: { cookie } })).text();
-      expect(page).toContain('data-review-switch="off"');
+      expect(page).toMatch(/id="automatic-review"[\s\S]*Automatic review<[^>]*> · Off/);
       const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(page)![1]!;
       const post = (password: string) => fetch(`${base}/settings/checks`, { method: "POST", headers: { cookie, origin: base }, body: new URLSearchParams({ csrf, repo: REPO, act: "review", on: "1", password }), redirect: "manual" });
       expect((await post("wrong")).status).toBe(303);
@@ -158,15 +160,26 @@ describe("the review switch (c5)", () => {
       expect(store.reviewSwitch(REPO, now())).toMatchObject({ on: true, source: "project", changedBy: "alex" });
       expect(switchLog()).toEqual([{ actor: "alex", repo: REPO, detail: "off (default) → on" }]);
       const after = await (await fetch(`${base}/settings/checks?repo=${encodeURIComponent(REPO)}&said=x`, { headers: { cookie } })).text();
-      expect(after).toContain('data-review-switch="on"');
+      expect(after).toMatch(/id="automatic-review"[\s\S]*Automatic review<[^>]*> · On/);
     } finally {
       await new Promise<void>(resolve => server.close(() => resolve()));
     }
   });
 
   test("a person who cannot change it sees the state without a control", () => {
-    const html = htmlString(checkSettingsHtml({ repo: REPO, name: "review", csrf: "", canChange: false, level: "full", full: null, quick: null, suggestion: null, said: null, problem: null, review: { on: true, source: "hands-off" } }));
-    expect(html).toContain("On while hands-off lasts");
+    const html = renderToStaticMarkup(createElement(SettingsAreaPageView, {
+      view: {
+        kind: "settings-area",
+        group: "projects",
+        title: "Checks",
+        said: null,
+        problem: null,
+        jump: [],
+        askedSection: null,
+        sections: buildChecksSections(REPO, false, "full", null, null, null, true, false, false, false),
+      },
+    }));
+    expect(html).toMatch(/id="automatic-review"[\s\S]*Automatic review<[^>]*> · On/);
     expect(html).not.toContain('name="act" value="review"');
   });
 });

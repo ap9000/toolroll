@@ -8,8 +8,8 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import type { ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { BrowserProjectState, BrowserTasksView, BrowserWorkspace, BrowserWorkView } from "../browser-workspace.js";
-import { KButton, KChip, KCount, KDockNeeds, KIcon, KNote } from "./kit/index.js";
-import { openMenu, openOverlay } from "./kit/behavior.js";
+import { KButton, KChip, KCount, KDockNeeds, KIcon, KNote } from "./ui/kit/index.js";
+import { openMenu, openOverlay } from "./ui/kit/behavior.js";
 import type { KitIcon } from "../design/kit.js";
 import { PostForm } from "./ui/index.js";
 import { chimeOn, setChime } from "./chime.js";

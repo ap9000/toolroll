@@ -349,11 +349,25 @@ describe("where freshness may be honoured", () => {
   });
 
   test("an SSO 'fresh' flag authorises nothing: it is read only to draw the step-up field's words", () => {
-    expect(hits["sso.fresh"]).toEqual({ "src/mcp-oauth.ts": 1, "src/serve.ts": 1, "src/server/render-people.ts": 1 });
-    // serve.ts: the flow view's step-up words (its browser form shows "Confirmed with …" or the link), nothing else.
-    expect(files.find(one => one.path === "src/serve.ts")!.text.split("\n").filter(line => /ssoFacts\.fresh/.test(line)).every(line => /stepUp: \{ label: ssoFacts\.label, fresh: ssoFacts\.fresh/.test(line))).toBe(true);
+    expect(hits["sso.fresh"]).toEqual({
+      "src/mcp-oauth.ts": 1,
+      "src/serve.ts": 1,
+      "src/server/chat.ts": 1,
+      "src/server/one-time-secret.ts": 1,
+    });
+    // serve.ts: the step-up words passed to BrowserWorkspace (its browser form shows "Confirmed with …" or the link), nothing else.
+    expect(files.find(one => one.path === "src/serve.ts")!.text.split("\n").filter(line => /ssoFacts\.fresh/.test(line)).every(line => /label: ssoFacts\.label, fresh: ssoFacts\.fresh/.test(line))).toBe(true);
     expect(files.find(one => one.path === "src/mcp-oauth.ts")!.text.split("\n").filter(line => /sso\??\.fresh/.test(line)).every(line => /const step = /.test(line))).toBe(true);
-    expect(files.find(one => one.path === "src/server/render-people.ts")!.text.split("\n").filter(line => /sso\??\.fresh/.test(line)).every(line => /\$\{sso\.fresh/.test(line))).toBe(true);
+    // chat.ts: taskStatus passes BrowserStepUp strictly for FocusTaskCard display, never auth.
+    expect(files.find(one => one.path === "src/server/chat.ts")!.text.split("\n").filter(line => /ssoFacts\.fresh/.test(line)).every(line => /fresh: ssoFacts\.fresh,/.test(line))).toBe(true);
+    // one-time-secret.ts: renderStepUpField reads ctx.sso.fresh strictly for Confirmed/Confirm UI markup, never auth.
+    const oneTimeText = files.find(one => one.path === "src/server/one-time-secret.ts")!.text;
+    expect(oneTimeText.split("\n").filter(line => /sso\.fresh/.test(line)).every(line => /ctx\.sso\.fresh/.test(line))).toBe(true);
+    expect(oneTimeText).not.toMatch(/authenticate|proveAccount|ssoNow|verifyCredential/);
+    // Browser UI step-up field reads stepUp.fresh strictly for UI display / confirm link, never auth.
+    const stepUpText = files.find(one => one.path === "src/browser/ui/step-up.tsx")!.text;
+    expect(stepUpText).toContain("stepUp.fresh");
+    expect(stepUpText).not.toMatch(/authenticate|proveAccount|ssoNow|verifyCredential/);
   });
 
   test("the session's freshness facts are read and written only where the plan says, and never persisted", () => {
@@ -390,7 +404,7 @@ describe("where freshness may be honoured", () => {
     // Passwordless: credential acts moved to authenticateCredential / credentialApprover / proveCredential (pinned below).
     // evals: starting an eval campaign spends money, and abandoning a stuck one ends it with its spending unknown, so a
     // person proves each inside its own transaction.
-    expect(hits["authenticateApprover()"]).toEqual({ "src/chat-actions.ts": 1, "src/control-setup.ts": 1, "src/evals.ts": 2, "src/flexible-ship.ts": 1, "src/flows-cli.ts": 1, "src/nightly-check.ts": 1,
+    expect(hits["authenticateApprover()"]).toEqual({ "src/agent-thread/ship.ts": 1, "src/chat-actions.ts": 1, "src/control-setup.ts": 1, "src/evals.ts": 2, "src/flows-cli.ts": 1, "src/nightly-check.ts": 1,
       // nightly-github: turning GitHub's nightly on, a lane alias and a lane's retirement, each a person proved now.
       "src/nightly-github.ts": 1,
       // config show|clear flexible-sign-in: your own sign-in's status, and its removal, each a person proved now.
@@ -478,7 +492,7 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/server/settings.ts#createSettingsHandlers@1>telegramPairAct@82><anonymous>@1": 1,
     // Settings → Phone (settings-phone.ts): one typed-password check for its three acts.
     "src/server/settings-phone.ts#<module>": 2,
-    "src/server/settings-phone.ts#createPhoneSettingsHandlers@7>passwordHolds@2": 1,
+    "src/server/settings-phone.ts#createPhoneSettingsHandlers@6>passwordHolds@1": 1,
     "src/tokens-cli.ts#<module>": 2,
     "src/tokens-cli.ts#runTokensCommand@1": 1,
     // `toolroll map`: a sign-in limits a read to that person's projects; no window is honoured there.
@@ -487,8 +501,8 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
   "authenticateApprover": {
     // Flexible Ship (F4): the one press takes the same step-up as an ordinary approval, never a machine's credential
     // (reviewed new site; refused while interactive agent threads are off). approve() proves the person again inside the seal.
-    "src/flexible-ship.ts#<module>": 2,
-    "src/flexible-ship.ts#shipProofNow@7": 1,
+    "src/agent-thread/ship.ts#<module>": 2,
+    "src/agent-thread/ship.ts#shipProofNow@12": 1,
     "src/chat-actions.ts#<module>": 2,
     "src/chat-actions.ts#executeSharedAction@177": 1,
     "src/control-setup.ts#<module>": 2,
@@ -645,8 +659,8 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/server/settings.ts#createSettingsHandlers@1>teamsAct@83><anonymous>@1": 1,
     "src/server/settings.ts#createSettingsHandlers@1>updatesAct@55><anonymous>@1": 1,
     "src/server/tasks.ts#createTasksHandlers@2": 2,
-    "src/server/tasks.ts#createTasksHandlers@2>codeAct@22><anonymous>@1": 1,
-    "src/server/tasks.ts#createTasksHandlers@2>taskMutation@40": 3,
+    "src/server/tasks.ts#createTasksHandlers@2>codeAct@25><anonymous>@1": 1,
+    "src/server/tasks.ts#createTasksHandlers@2>taskMutation@42": 3,
     // Put away old tasks (task-tidy.md): the bulk put-away's step-up, and the runtime it reads it from.
     "src/server/tasks.ts#createTidyHandlers@3": 2,
     "src/server/tasks.ts#createTidyHandlers@3>applyPutAway@2": 1,
@@ -757,8 +771,14 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/browser/team-chat.tsx#TeamChat@7>accept:useCallback(_,_)@7": 1,
     "src/browser/team-chat.tsx#TeamChat@7>send@13": 1,
     "src/browser/team-chat.tsx#restore@2": 1,
+    // Reviewed UI-only stepUp.fresh read for workspace forms (mirrors flow-view.tsx StepUp / stepUpReady).
+    "src/browser/ui/step-up.tsx#ReauthProof@4": 1,
+    "src/browser/ui/step-up.tsx#StepUpField@3": 1,
+    "src/browser/ui/step-up.tsx#stepUpReady@2": 1,
     "src/browser/views/flow-view.tsx#StepUp@45": 1,
     "src/browser/views/flow-view.tsx#stepUpReady@46": 1,
+    // Runtime client schema check on BrowserWorkspace.stepUp.fresh.
+    "src/browser/workspace-client.ts#isWorkspace@17": 1,
     "src/budget-alerts.ts#budgetAlertPass@1": 2,
     "src/chat-decide.ts#decideOfferUnchecked@18": 5,
     "src/chat-decide.ts#staleWhy@41": 6,
@@ -768,15 +788,20 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/checkout-cleanup.ts#slimKeptCheckouts@19>wanted@3": 2,
     "src/discord-chat.ts#deliverDiscordPart@8": 3,
     "src/evidence-pack.ts#ledgerExportChunks@4": 1,
-    "src/flexible-session.ts#continueFlexibleThread@32": 1,
-    "src/flexible-session.ts#continueFlexibleThread@32>locked:withFlexibleThreadLock(input.thread,_)@1": 1,
-    "src/flexible-session.ts#sendBackFlexibleThread@41": 3,
+    "src/agent-thread/session.ts#continueFlexibleThread@60": 1,
+    "src/agent-thread/session.ts#continueFlexibleThread@60>withFlexibleThreadLock(input.thread,_)@1": 1,
+    "src/agent-thread/session.ts#sendBackFlexibleThread@68": 3,
     "src/flow-engine.ts#workStage@10>filed:store.transact(_)@3": 12,
     "src/flow-pull-request.ts#pullRequestStep@2": 2,
     "src/flow-send.ts#chooseStep@15": 3,
     "src/flow-send.ts#keep@12": 5,
     "src/flow-send.ts#sendStep@14": 3,
     // The re-read card (`fresh`), never a password: its tasks are recorded for the step it admits (task-tidy.md).
+    "src/browser/views/settings-form.tsx#SettingsSectionForm@20>needsPasswordPrompt@9": 1,
+    // `view.fresh` on ModelsPageView is the list of newly discovered models ("New models"), unrelated to password freshness.
+    "src/browser/views/settings-pages-view.tsx#ModelsPageView@6": 2,
+    // Reviewed UI-only stepUp.fresh / remembered-display attribute in ApprovalBox (mirrors StepUp/StepUpField; server re-verifies).
+    "src/browser/views/task-view.tsx#ApprovalBox@20": 5,
     "src/flow-steps.ts#claimStep@2>store.transact(_)@1": 7,
     "src/flow-triggers.ts#checkTrigger@53": 3,
     "src/flow-unattended.ts#nodeModuleGraphOf@26": 3,
@@ -787,8 +812,6 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/mcp-oauth.ts#createOAuthHttp@9>consentHtml@14": 1,
     "src/model-catalog.ts#recordCatalog@8>store.transact(_)@1": 2,
     "src/models-cli.ts#runModelsCommand@1": 3,
-    "src/models-ui.ts#<module>": 1,
-    "src/models-ui.ts#modelsHtml@9": 4,
     "src/oidc.ts#providerKeys@8": 2,
     "src/operate.ts#daemonCommand@55": 2,
     "src/orphan-sweep.ts#sweepOrphans@7": 5,
@@ -813,16 +836,21 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/serve.ts#buildDecisionServer@2>handle@105": 4,
     "src/serve.ts#buildDecisionServer@2>sendScreen@131": 2,
     "src/serve.ts#buildDecisionServer@2>sendScreen@131>workspace@6": 1,
-    "src/server/chat.ts#createChatHandlers@1>sharedActionReview@5>freshSince@2": 2,
+    "src/server/chat.ts#createChatHandlers@1>sharedActionReview@5>freshSince@1": 2,
+    // Reviewed UI-only ssoFacts.fresh read in taskStatus for drawFocusTask display.
+    "src/server/chat.ts#createChatHandlers@1>taskStatus@10": 2,
+    // Reviewed UI-only ctx.sso.fresh read in oneTimeChangeDocScreen for Confirmed/Confirm UI markup.
+    "src/server/one-time-secret.ts#<module>": 1,
+    "src/server/one-time-secret.ts#renderStepUpField@9": 1,
     "src/server/remote.ts#createRemoteHandlers@1>oauthHttp:createOAuthHttp(_).session@10": 1,
-    "src/server/render-people.ts#ssoStepUps@3": 1,
-    "src/server/render-people.ts#ssoStepUps@3>swap@2": 1,
     "src/server/request-context.ts#<module>": 1,
     "src/server/runtime.ts#<module>": 2,
     "src/server/settings.ts#createSettingsHandlers@1>modelsView@101": 1,
-    "src/server/task-views.ts#createTaskViews@1>taskViewData@14><anonymous>@18": 2,
+    "src/server/task-views.ts#createTaskViews@1>taskViewData@12><anonymous>@18": 2,
     "src/server/tasks.ts#createReleaseSheetHandlers@6>sheetScreen@2>remembered@1": 2,
-    "src/server/tasks.ts#createTasksHandlers@2>peekFragment@39>work@2": 11,
+    "src/server/tasks.ts#createTasksHandlers@2>peekFragment@41>work@2": 11,
+    // ModelsView type definition (`fresh: SeenModel[]`) moved from models-ui.ts to settings-data.ts.
+    "src/settings-data.ts#<module>": 1,
     "src/shared-deps.ts#pruneUnusedShared@29": 7,
     "src/shared-deps.ts#pruneUnusedShared@29>finish@2": 2,
     "src/slack-chat.ts#deliverSlackPart@12": 3,
@@ -849,9 +877,9 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/device-pair.ts#createDevicePairHandlers@7>confirm@6": 1,
     // B of a sign-in save proved by a one-use re-check: that same request's session still live as this person; A binds the
     // save's capability to that very request's facts.
-    "src/flexible-sign-in.ts#<module>": 2,
-    "src/flexible-sign-in.ts#activateFlexibleSignIn@13>store.transact(_)@1": 1,
-    "src/flexible-sign-in.ts#stageFlexibleSignIn@11>store.transact(_)@1": 1,
+    "src/agent-thread/sign-in.ts#<module>": 2,
+    "src/agent-thread/sign-in.ts#activateSignIn@14>store.transact(_)@1": 1,
+    "src/agent-thread/sign-in.ts#stageSignIn@12>store.transact(_)@1": 1,
     "src/scope.ts#<module>": 1,
     "src/scope.ts#freshnessFor@36": 1,
     "src/scope.ts#proveAccountNow@38": 1,
@@ -882,14 +910,14 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/scope.ts#freshnessFor@36": 1,
     "src/scope.ts#proveAccountNow@38": 1,
     "src/server/chat.ts#<module>": 2,
-    "src/server/chat.ts#createChatHandlers@1>sharedActionReview@5>freshSince@2>fresh:withFreshness(approve-standard,_)@1": 1,
+    "src/server/chat.ts#createChatHandlers@1>sharedActionReview@5>freshSince@1>fresh:withFreshness(approve-standard,_)@1": 1,
     "src/server/task-views.ts#<module>": 2,
-    "src/server/task-views.ts#createTaskViews@1>taskViewData@14><anonymous>@18>fresh:withFreshness(approve-standard,_)@1": 1,
+    "src/server/task-views.ts#createTaskViews@1>taskViewData@12><anonymous>@18>fresh:withFreshness(approve-standard,_)@1": 1,
     "src/server/tasks.ts#<module>": 2,
     "src/server/tasks.ts#createReleaseSheetHandlers@6>sheetScreen@2>remembered@1>fresh:withFreshness(approve-standard,_)@1": 1,
     // Build's password rule (fast-start.ts) reads what the approve forms read.
-    "src/server/tasks.ts#createTasksHandlers@2>fastPasswordFacts@61>freshAt:withFreshness(approve-standard,_)@1": 1,
-    "src/server/tasks.ts#createTasksHandlers@2>taskMutation@40>withFreshness(approve-standard,_)@14": 1,
+    "src/server/tasks.ts#createTasksHandlers@2>fastPasswordFacts@62>freshAt:withFreshness(approve-standard,_)@1": 1,
+    "src/server/tasks.ts#createTasksHandlers@2>taskMutation@42>withFreshness(approve-standard,_)@14": 1,
     // Everyday 9 A6, Codex round 1 finding 3 (reviewed): Send back and build tries the Approve button's empty-field proofs.
     "src/server/send-back-build.ts#<module>": 2,
     "src/server/send-back-build.ts#sessionYesPossible@1>withFreshness(approve-standard,_)@1": 1,
@@ -899,7 +927,7 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/companion/actions.ts#createCompanionActions@5>taskShip@25>perform(principal,params,task.ship,_,_)@1": 1,
     "src/pull-request-flow.ts#mergeAsPerson@22": 1,
     "src/server/tasks.ts#<module>": 2,
-    "src/server/tasks.ts#createTasksHandlers@2>taskMerge@28": 1,
+    "src/server/tasks.ts#createTasksHandlers@2>taskMerge@31": 1,
     "src/task-outcome-cli.ts#<module>": 2,
     "src/task-outcome-cli.ts#runTaskMergeCommand@2": 1,
   },
@@ -942,10 +970,10 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/server/tasks.ts#<module>": 2,
     "src/server/tasks.ts#createReleaseSheetHandlers@6>approveFromSheet@5": 1,
     // Build is the fast path's approval door (fast-start.ts): the same refund as the task page's.
-    "src/server/tasks.ts#createTasksHandlers@2>buildNow@62": 1,
-    "src/server/tasks.ts#createTasksHandlers@2>taskMutation@40": 1,
+    "src/server/tasks.ts#createTasksHandlers@2>buildNow@63": 1,
+    "src/server/tasks.ts#createTasksHandlers@2>taskMutation@42": 1,
     // Everyday 9 A6, Codex round 1 finding 3 (reviewed): Send back and build tries the Approve button's empty-field proofs.
-    "src/server/tasks.ts#createTasksHandlers@2>runComment@32": 1,
+    "src/server/tasks.ts#createTasksHandlers@2>runComment@35": 1,
     "src/server/tasks.ts#sessionYesNow@19>store.savepoint(_)@1": 1,
   },
   "ssoNow": {
@@ -970,7 +998,7 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/server/remote.ts#<module>": 2,
     "src/server/remote.ts#createRemoteHandlers@1>oauthHttp:createOAuthHttp(_).session@10>sso.fresh:freshFacts.run(runtime.freshFactsOf(request,who),_)@1": 1,
     "src/server/tasks.ts#<module>": 2,
-    "src/server/tasks.ts#createTasksHandlers@2>taskMutation@40": 1,
+    "src/server/tasks.ts#createTasksHandlers@2>taskMutation@42": 1,
     // Everyday 9 A6, Codex round 1 finding 3 (reviewed): Send back and build tries the Approve button's empty-field proofs.
     "src/server/send-back-build.ts#<module>": 2,
     "src/server/send-back-build.ts#sessionYesPossible@1": 1,
@@ -1020,16 +1048,16 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/scope.ts#withFreshness@34": 1,
     "src/server/chat.ts#<module>": 2,
     "src/server/chat.ts#createChatHandlers@1>chatSend@24>opened:spendingOnlyOnSuccess(_,_)@9": 1,
-    "src/server/chat.ts#createChatHandlers@1>sharedActionReview@5>freshSince@2": 1,
+    "src/server/chat.ts#createChatHandlers@1>sharedActionReview@5>freshSince@1": 1,
     "src/server/task-views.ts#<module>": 2,
-    "src/server/task-views.ts#createTaskViews@1>taskViewData@14><anonymous>@18": 1,
+    "src/server/task-views.ts#createTaskViews@1>taskViewData@12><anonymous>@18": 1,
     "src/server/tasks.ts#<module>": 2,
     "src/server/tasks.ts#createReleaseSheetHandlers@6>approveFromSheet@5>answer:spendingOnlyOnSuccess(_,_)@1": 1,
     "src/server/tasks.ts#createReleaseSheetHandlers@6>sheetScreen@2>remembered@1": 1,
-    "src/server/tasks.ts#createTasksHandlers@2>buildNow@62>built:spendingOnlyOnSuccess(_,_)@1": 1,
-    "src/server/tasks.ts#createTasksHandlers@2>fastPasswordFacts@61": 1,
-    "src/server/tasks.ts#createTasksHandlers@2>taskMutation@40": 1,
-    "src/server/tasks.ts#createTasksHandlers@2>taskMutation@40>approved:spendingOnlyOnSuccess(_,_)@16": 1,
+    "src/server/tasks.ts#createTasksHandlers@2>buildNow@63>built:spendingOnlyOnSuccess(_,_)@1": 1,
+    "src/server/tasks.ts#createTasksHandlers@2>fastPasswordFacts@62": 1,
+    "src/server/tasks.ts#createTasksHandlers@2>taskMutation@42": 1,
+    "src/server/tasks.ts#createTasksHandlers@2>taskMutation@42>approved:spendingOnlyOnSuccess(_,_)@16": 1,
     // Lead sweeps (docs/plans/lead-fan-out.md): reviewed new sites — one approval per child, as the ordinary approval.
     "src/chat-actions.ts#fileSweep@185": 1,
     // Everyday 9 A6, Codex round 1 finding 3 (reviewed): Send back and build tries the Approve button's empty-field proofs.
@@ -1082,7 +1110,7 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/server/settings.ts#createSettingsHandlers@1>toolsChange@68": 1,
     "src/server/settings.ts#createSettingsHandlers@1>toolsConnect@67": 1,
     "src/server/tasks.ts#createTasksHandlers@2": 2,
-    "src/server/tasks.ts#createTasksHandlers@2>codeAct@22><anonymous>@1": 1,
+    "src/server/tasks.ts#createTasksHandlers@2>codeAct@25><anonymous>@1": 1,
     // Solo or team (Codex round 2): saving a provider key, the Telegram bot token, the mail account or a Google account.
     "src/server/settings.ts#createSettingsHandlers@1>providerKeyAct@91><anonymous>@1": 1,
     "src/server/settings.ts#createSettingsHandlers@1>telegramTokenSave@92": 1,
@@ -1119,9 +1147,9 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/chat-actions.ts#<module>": 2,
     "src/chat-actions.ts#executeSharedAction@177": 1,
     // Your own Claude sign-in for threads (flexible-sign-in.ts): a credential proof in transaction A, and again in B.
-    "src/flexible-sign-in.ts#<module>": 2,
-    "src/flexible-sign-in.ts#activateFlexibleSignIn@13>store.transact(_)@1": 1,
-    "src/flexible-sign-in.ts#stageFlexibleSignIn@11>store.transact(_)@1": 1,
+    "src/agent-thread/sign-in.ts#<module>": 2,
+    "src/agent-thread/sign-in.ts#activateSignIn@14>store.transact(_)@1": 1,
+    "src/agent-thread/sign-in.ts#stageSignIn@12>store.transact(_)@1": 1,
     "src/scope.ts#addApprover@31>store.transact(_)@1": 1,
     "src/scope.ts#proveCredential@41": 1,
     // Passwordless review round 1: reviewed new sites.
@@ -1134,8 +1162,8 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
   passwordlessSessionFor: {
     "src/scope.ts#passwordlessSessionFor@39": 1,
     "src/server/tasks.ts#<module>": 2,
-    "src/server/tasks.ts#createTasksHandlers@2>fastPasswordFacts@61": 1,
-    "src/server/tasks.ts#createTasksHandlers@2>taskMutation@40": 1,
+    "src/server/tasks.ts#createTasksHandlers@2>fastPasswordFacts@62": 1,
+    "src/server/tasks.ts#createTasksHandlers@2>taskMutation@42": 1,
     // Everyday 9 A6 (reviewed new site): whether Send back and build may try the ordinary empty-field approval.
     "src/server/send-back-build.ts#<module>": 2,
     "src/server/send-back-build.ts#sessionYesPossible@1": 1,
@@ -1145,9 +1173,9 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
   sessionYesPossible: {
     "src/server/send-back-build.ts#sessionYesPossible@1": 1,
     "src/server/task-views.ts#<module>": 2,
-    "src/server/task-views.ts#createTaskViews@1>resultDetailOf@31": 1,
+    "src/server/task-views.ts#createTaskViews@1>resultDetailOf@29": 1,
     "src/server/tasks.ts#<module>": 2,
-    "src/server/tasks.ts#createTasksHandlers@2>runComment@32": 1,
+    "src/server/tasks.ts#createTasksHandlers@2>runComment@35": 1,
   },
 };
 describe("the tripwire", () => {

@@ -19,7 +19,7 @@
  * selected tab, and the reading position in this tab's sessionStorage,
  * keyed by the server-named account, the task, and the run. */
 
-import { resultStatusOf, type ResultFacts, type PublicationFacts, type DisplayStatus } from "./workspace-ui.js";
+import { resultStatusOf, type ResultFacts, type PublicationFacts, type DisplayStatus } from "./workspace-projection.js";
 
 /** Optional context for feedback. The sealed diff remains the revision authority. */
 export type FeedbackImage = { run: number; artifact: number; sha256: string };

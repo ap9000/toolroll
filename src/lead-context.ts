@@ -8,6 +8,7 @@
  * projects by name with their active decisions, then the rest. Over 8 KB, the
  * least important goes first: the rest, then people, then decisions. */
 import { html, type Html } from './html.js';
+import type { BrowserCatchUpBrief } from './browser-workspace.js';
 import { PLATFORM_LIMITS, TEXT_LIMITS } from './text-limits.js';
 import type { Store } from './store.js';
 import { LEAD_CONTEXT_COUNTS, leadContextSchema, type LeadChannel, type LeadContextBundle } from './contracts/lead-context.js';
@@ -192,6 +193,45 @@ export function leadContext(store: Store, repos: readonly string[], now: Date, o
 }
 
 const STATE_WORDS: Record<string, string> = { 'needs-decision': 'Needs you', 'ready-to-check': 'Ready', working: 'Working', checking: 'Checking', complete: 'Complete', cancelled: 'Cancelled' };
+/** Structured catch-up brief matching `leadBriefHtml`. */
+export function leadBriefData(brief: AssignmentCatchUp): NonNullable<BrowserCatchUpBrief["brief"]> {
+  const groups = [
+    { title: 'Needs you', states: ['needs-decision', 'ready-to-check'] },
+    { title: 'Working', states: ['working', 'checking'] },
+    { title: 'Finished', states: ['complete', 'cancelled'] },
+  ];
+  let remaining = 3;
+  const outGroups: NonNullable<BrowserCatchUpBrief["brief"]>["groups"] = [];
+  for (const group of groups) {
+    const entries = brief.assignments.filter(one => group.states.includes(one.state)).slice(0, remaining);
+    remaining -= entries.length;
+    if (entries.length === 0) continue;
+    const quiet = group.title === 'Finished';
+    outGroups.push({
+      title: group.title,
+      entries: entries.map(one => {
+        const words = one.state === 'cancelled' && /^Replaced by \S+/.test(one.detail ?? '')
+          ? one.detail!.replace(/\.$/, '')
+          : STATE_WORDS[one.state] ?? one.state;
+        return {
+          rootId: one.rootId,
+          title: one.title,
+          state: one.state,
+          chipWords: words === group.title ? null : words,
+          detail: quiet ? null : publicChatText(one.detail || one.outcome || '', 160),
+          nextAction: one.state === 'needs-decision' && one.nextAction !== null && one.nextHref
+            ? { label: one.nextAction.label, href: one.nextHref }
+            : null,
+        };
+      }),
+    });
+  }
+  return {
+    groups: outGroups,
+    seeAll: brief.assignments.length > 3 || brief.omissions.candidateScanLimited || brief.omissions.assignments > 0,
+  };
+}
+
 /** The same saved brief is useful before chat spending is authorized. */
 export function leadBriefHtml(brief: AssignmentCatchUp): Html {
   const groups = [

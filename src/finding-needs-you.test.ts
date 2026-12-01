@@ -11,7 +11,7 @@ import { addApprover } from "./scope.js";
 import { openStore, type Store } from "./store.js";
 import { assignmentStageOf } from "./task-status.js";
 import { workIndexPage } from "./work-index.js";
-import { workStatusOf, type WorkFacts } from "./workspace-ui.js";
+import { workStatusOf, type WorkFacts } from "./workspace-projection.js";
 
 const now = new Date("2026-11-07T09:00:00Z");
 const REPO = "/projects/shop";

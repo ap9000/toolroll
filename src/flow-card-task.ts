@@ -7,7 +7,7 @@ import { scrubIntegrationText } from "./integrations.js";
 import type { Store } from "./store.js";
 import { assignmentStatusFacts, taskStatusOf, type TaskStatus } from "./task-status.js";
 import { taskWorkSummaryOf } from "./work-summary.js";
-import { buildProgressOf } from "./workspace-ui.js";
+import { buildProgressOf } from "./workspace-projection.js";
 
 /** Redact before shortening: a cut-off credential must never slip through a scanner.
  * Structured arguments, commands and credential assignments aren't card copy. */

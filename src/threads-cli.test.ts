@@ -10,18 +10,18 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openStore, type Store } from "./store.js";
-import { flexibleAvailable, setFlexibleSetting } from "./flexible-available.js";
+import { flexibleAvailable, setFlexibleSetting } from "./agent-thread/guards.js";
 import { declareNewInstallSolo } from "./install-mode.js";
 import { hashPassword } from "./scope.js";
 import { runOperate, shipOutcomeWord, threadStateWord } from "./operate.js";
 import { shipOutcome, threadWord } from "./browser/views/agents-live-view.js";
-import { flexibleSignInStatus } from "./flexible-sign-in.js";
+import { flexibleSignInStatus } from "./agent-thread/sign-in.js";
 import { standInSignIn } from "../test/flexible-sign-in-kit.js";
 
 // The model service: a dead loopback address (a live check that ran would fail; none should run here).
-vi.mock("./flexible-relay-upstreams.js", async importOriginal => {
-  const real = await importOriginal<typeof import("./flexible-relay-upstreams.js")>();
-  return { FLEXIBLE_RELAY_UPSTREAMS: { claude: { ...real.FLEXIBLE_RELAY_UPSTREAMS.claude, origin: "http://127.0.0.1:9" } } };
+vi.mock("./agent-thread/guards.js", async importOriginal => {
+  const real = await importOriginal<typeof import("./agent-thread/guards.js")>();
+  return { ...real, FLEXIBLE_RELAY_UPSTREAMS: { claude: { ...real.FLEXIBLE_RELAY_UPSTREAMS.claude, origin: "http://127.0.0.1:9" } } };
 });
 
 const NOW = new Date();
@@ -150,7 +150,7 @@ describe("a thread's state reads the same in the command line and the browser (a
     expect([shipOutcome("refused"), shipOutcomeWord("refused")]).toEqual([null, ""]);
   });
   test("words the command line and the browser show name no terminal keys", async () => {
-    const words = await import("./flexible-session.js");
+    const words = await import("./agent-thread/session.js");
     for (const one of [words.FLEXIBLE_THREAD_ENDED, words.FLEXIBLE_SHIP_WORKING]) expect(one).not.toMatch(/\bpress\b|\bwith [a-zA-Z]\b/i);
   });
 });

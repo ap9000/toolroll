@@ -8,6 +8,11 @@
  * in its ledger line.
  */
 import { afterEach, describe, expect, test } from "vitest";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { SettingsView } from "../../src/browser/views/settings-view.js";
+import { LocalStepUpContext, Passwordless, StepUpContext } from "../../src/browser/ui/step-up.js";
+import type { BrowserWorkspace } from "../../src/browser-workspace.js";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
@@ -353,8 +358,21 @@ describe("step-up forms for an owner with no password", () => {
     for (const path of ["/settings/models", "/settings/models?format=workspace"]) {
       const page = await world.send(path, "GET", { cookie });
       expect(page.status, path).toBe(200);
-      const body = path.includes("format=workspace") ? String((JSON.parse(page.body) as { pageHtml?: string }).pageHtml ?? "") : page.body;
-      expect(body, path).not.toMatch(/autocomplete="current-password"/);
+      const body = path.includes("format=workspace")
+        ? ((): string => {
+            const ws = JSON.parse(page.body) as BrowserWorkspace;
+            return renderToStaticMarkup(
+              createElement(LocalStepUpContext.Provider, { value: ws.localStepUp },
+                createElement(Passwordless.Provider, { value: ws.passwordless === true },
+                  createElement(StepUpContext.Provider, { value: ws.stepUp },
+                    createElement(SettingsView, { view: ws.view as Parameters<typeof SettingsView>[0]["view"] }),
+                  ),
+                ),
+              ),
+            );
+          })()
+        : page.body;
+      expect(body, path).not.toMatch(/autocomplete="current-password"/i);
       expect(body, path).toContain("Set a password to do this.");
       expect(body, path).toContain('href="/password/set?next=%2Fsettings%2Fmodels"');
     }
@@ -363,7 +381,7 @@ describe("step-up forms for an owner with no password", () => {
     const set = await setPassword(cookie, { csrf, password: PASSWORD, again: PASSWORD });
     const full = cookieOf({ status: set.status, headers: set.headers, body: set.body });
     const page = await world.send("/settings/models", "GET", { cookie: full });
-    expect(page.body).toMatch(/autocomplete="current-password"/);
+    expect(page.body).toMatch(/autocomplete="current-password"/i);
     expect(page.body).not.toContain("data-local-step-up");
   });
 });

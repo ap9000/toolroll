@@ -6,8 +6,8 @@
  */
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type { BrowserWorkspace } from "../browser-workspace.js";
-import { KButton, KChip, KIcon, KInput } from "./kit/index.js";
-import { isPhone } from "./kit/behavior.js";
+import { KButton, KChip, KIcon, KInput } from "./ui/kit/index.js";
+import { isPhone } from "./ui/kit/behavior.js";
 import type { ChipTone } from "../design/kit.js";
 import { OPEN_SEARCH_EVENT, ShellOverlay } from "./shell.js";
 

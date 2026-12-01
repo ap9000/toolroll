@@ -100,7 +100,7 @@ describe("the page", () => {
     const lease = takeLease(store, OTHER, "w", now)!;
     recordFailure(store, lease, "couldn't read main: its host name couldn't be resolved", "failed", now);
     releaseLease(store, lease);
-    expect((await get("/projects/other/map")).body).toContain("Couldn&#39;t check main");
+    expect((await get("/projects/other/map")).body).toMatch(/Couldn(?:'|&#x27;|&#39;)t check main/);
   });
   test("a project the account can't see is not found", async () => {
     expect((await get("/projects/shop/map", "lim")).status).toBe(404);

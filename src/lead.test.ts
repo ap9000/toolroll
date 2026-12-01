@@ -9,10 +9,10 @@ import { settleWithCache } from "./converse.js";
 import { retentionPlan, sweepRetention } from "./retention.js";
 import { searchMemory } from "./project-memory.js";
 import { LEAD_QUEUE_EXPIRY_MS, LEAD_QUEUE_MAX_MESSAGES, PersonalQueue, type LeadQueueContext } from "./lead-queue.js";
-import { chatAckPage } from "./server/render-chat.js";
-import { htmlString } from "./html.js";
-import { withFormToken } from "./server/request-context.js";
-import { chatMoney } from "./server/chrome.js";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { ActionReviewView } from "./browser/views/pages-extra-view.js";
+import { chatMoney } from "./server/chrome-helpers.js";
 import { leadFailureText } from "./lead.js";
 import { activitySummary, runLeadTurn, historyFor, LEAD_ABORT_GRACE_MS, LEAD_CHANNEL_COPY, LEAD_FAILURE_COPY, LEAD_REFUSAL_COPY } from "./lead.js";
 import { NOTHING_ATTACHED, deliverableClaim } from "./reply-shape.js";
@@ -951,8 +951,23 @@ describe("the lead's turn", () => {
       const stepRow = store.handle.prepare("SELECT id FROM chat_turn WHERE mate_turn = ? AND unknown_spend = 1").get(outcome.turn) as { id: number };
       expect(store.leadTurnOfStep(stepRow.id)?.id).toBe(reply.id);
       // The page's body (its frame is drawn around it when it is served).
-      const page = htmlString(withFormToken("csrf", () => chatAckPage(undefined as never, store.getChatTurn(stepRow.id)!, "n", store.leadTurnOfStep(stepRow.id)).body));
-      expect(page).toContain(`This lead reply's worst case, ${chatMoney(reply.settledMicrousd!)}, has already been counted`);
+      const step = store.getChatTurn(stepRow.id)!;
+      const leadTurn = store.leadTurnOfStep(stepRow.id);
+      const replyCharge = leadTurn === null ? null : leadTurn.settledMicrousd ?? leadTurn.reservedMicrousd;
+      const page = renderToStaticMarkup(createElement(ActionReviewView, {
+        view: {
+          kind: "action-review",
+          mode: "chat-ack",
+          turnId: step.id,
+          provider: step.provider,
+          model: step.model,
+          failureReason: step.failureReason ?? "failed",
+          replyChargeWords: replyCharge === null ? null : chatMoney(replyCharge),
+          reservedWords: chatMoney(step.reservedMicrousd),
+          nonce: "n",
+        },
+      }));
+      expect(page).toContain(`This lead reply&#x27;s worst case, ${chatMoney(reply.settledMicrousd!)}, has already been counted`);
       expect(page).not.toContain("charges the reserved worst case, $0.00");
       // Once the cost is confirmed, the turn no longer keeps chat paused: a replay says what happened, not "confirm".
       expect(store.acknowledgeChatTurn(stepRow.id, "alex", clock())).toBe(true);

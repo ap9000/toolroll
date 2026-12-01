@@ -10,19 +10,18 @@
 import { resolvePhaseAgent } from "../agentconfig.js";
 import { CONSOLE_FORMS, readForm } from "../contracts/console-api.js";
 import { builderReadyFor, firstRunBuilderRepo } from "../dispatch.js";
-import { firstTaskSuggestions, SAMPLE_FIRST_TASKS, SAMPLE_PROJECT_NAME, welcomeModel, withBuilderStep, type WelcomeAgent, type WelcomeAgentId, type WelcomeModel, type WelcomeOtherAgent } from "../first-run.js";
-import { html, joinHtml, postForm, type Html } from "../html.js";
+import { firstTaskSuggestions, SAMPLE_FIRST_TASKS, SAMPLE_PROJECT_NAME, welcomeModel, withBuilderStep, type WelcomeAgentId } from "../first-run.js";
+import { html } from "../html.js";
 import { START_BUILDER_HREF } from "../needs-you.js";
 import { addSampleProject } from "../sample-project.js";
 import { firstTaskRouted } from "../welcome-facts.js";
 import { resolveCeiling } from "../project.js";
 import { readProjectRegistryNow, type ProjectRegistry } from "../repos.js";
-import { type Chrome, refuse, screen, type Screen } from "./chrome.js";
+import { refuse } from "./refuse.js";
 import type { HandlerContext } from "./handler-context.js";
 import { handlersOf } from "./handler-registry.js";
 import { redirect } from "./http.js";
 import { rereadBrowser } from "./live.js";
-import { btn, chip, codeLine, dock, note, notice, pageHeader, settingsRecord } from "./kit.js";
 import type { ServerRuntime } from "./runtime.js";
 import type { Who } from "./session.js";
 import { NO_AGENT_YET } from "../agent-detect.js";
@@ -39,105 +38,7 @@ export const SAMPLE_PROBLEMS = {
 export type SampleProblem = keyof typeof SAMPLE_PROBLEMS;
 const isSampleProblem = (value: string | null): value is SampleProblem => value !== null && Object.hasOwn(SAMPLE_PROBLEMS, value);
 
-const plural = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
-const AGENT_WORDS: Record<WelcomeAgent["state"], string> = { "signed-in": "Signed in", "signed-out": "Not signed in", "not-installed": "Not installed", checking: "Checking…" };
 const PROJECTS_SHOWN = 3;
-const ADD_FOLDER = "/projects?return=%2Fwelcome";
-
-/** One step: its number and name, Done once it is, then its body. */
-/** `filed`: done, but waiting on an earlier step (a first task filed before any agent is signed in): it reads Filed. */
-function step(key: string, index: number, title: string, done: boolean, body: Html, filed = false): Html {
-  return html`<section class="k-sec welcome-step" id="welcome-${key}" data-step="${key}" data-done="${done ? "1" : "0"}" aria-labelledby="welcome-${key}-h">\
-<div class="k-secthead"><h3 id="welcome-${key}-h">${index}. ${title}</h3>${filed ? chip("Filed", "", { dot: false }) : done ? chip("Done", "done") : ""}</div>${body}</section>`;
-}
-
-/** "Use this one": Settings → Lead's own turn-on, for exactly this agent, back here. */
-const useForm = (agent: WelcomeAgentId, button: Html): Html => postForm("/settings/lead/on", button, { hidden: { agent, return: "/welcome" } });
-
-function agentRow(agent: WelcomeAgent, leads: boolean): Html {
-  const sub = agent.command === null ? AGENT_WORDS[agent.state]
-    : html`${AGENT_WORDS[agent.state]}. To sign in, run this on the computer running Toolroll:${codeLine(agent.command)}`;
-  const action = agent.inUse ? chip("In use", "", { dot: false })
-    : agent.canUse ? useForm(agent.id, btn("Use this one", { sm: true, type: "submit", ...(leads ? { variant: "primary" as const, docked: true } : {}) }))
-    : "";
-  return settingsRecord({ title: agent.name, sub, action, attrs: { "data-agent": agent.id, "data-state": agent.state } });
-}
-
-const OTHER_WORDS: Record<WelcomeOtherAgent["state"], string> = { "signed-in": "Signed in", "signed-out": "Not signed in", unknown: "Installed", "not-installed": "Not installed" };
-/** A sentence whose `quoted` commands read as code. */
-const withCode = (text: string): Html => joinHtml(text.split("`").map((part, index) => index % 2 === 1 ? html`<code class="k-mono">${part}</code>` : html`${part}`));
-/** Another agent found on this computer (Gemini CLI, OpenRouter, an ACP agent): its state, then its sign-in command or
- * what it still needs before it takes tasks. Nothing to click: those are commands or Settings → Models. */
-function otherRow(agent: WelcomeOtherAgent): Html {
-  const sub = agent.state !== "signed-in" && agent.signIn !== null
-    ? html`${OTHER_WORDS[agent.state]}. To sign in, run this on the computer running Toolroll:${codeLine(agent.signIn)}`
-    : agent.next !== null ? html`${OTHER_WORDS[agent.state]}. ${withCode(agent.next)}` : OTHER_WORDS[agent.state];
-  return settingsRecord({ title: agent.name, sub, action: "", attrs: { "data-agent": agent.id, "data-state": agent.state } });
-}
-
-/** The page body for one model, and the screen's one primary (for the phone dock). `problem`: why the sample project
- * wasn't added, from the address. `canAdd`: this person may add projects here. */
-export function welcomeBody(model: WelcomeModel, options: { problem?: SampleProblem | null; canAdd: boolean; inventory?: AgentInventory }): { body: Html; primary: Html | null } {
-  let primary: Html | null = null;
-  // Which agents this computer has is the installation's: an instance operator's session sees each one; another
-  // person's sees only who the first task goes to; a token sees neither (agentInventoryOf), and nothing on its page
-  // depends on a sign-in: the agent step never reads Done, the count of steps left and the leading step ignore it.
-  const inventory = options.inventory ?? "full";
-  const blind = inventory === "none";
-  const agentDone = blind ? false : model.agent.done;
-  const lead = !blind || model.next !== "agent" ? model.next : !model.project.done ? "project" : !model.task.done ? "task" : null;
-  const left = blind ? [false, model.project.done, model.task.done].filter(done => !done).length : model.left;
-
-  const agentLead = lead === "agent" && inventory === "full" ? model.agent.agents.find(one => one.canUse) ?? null : null;
-  if (agentLead !== null) primary = useForm(agentLead.id, btn(`Use ${agentLead.name}`, { variant: "primary", type: "submit" }));
-  const firstTaskNote = model.agent.firstTask !== null ? note(`Your first task goes to ${model.agent.firstTask}.`) : "";
-  const agentNote = inventory === "none" ? ""
-    : inventory === "summary" ? model.agent.firstTask !== null ? firstTaskNote : note(model.agent.checking ? "Checking for a signed-in agent on this computer…" : NO_AGENT_YET)
-    : model.agent.checking ? note("Checking for a signed-in agent on this computer…")
-    : !model.agent.done ? note("Sign in to one of these, then come back to this page.")
-      : model.agent.buildsWith !== null ? note(html`Tasks are built with ${model.agent.buildsWith}. <a class="k-link" href="/settings/models">Change</a>`)
-        : firstTaskNote;
-  const rows = inventory !== "full" ? "" : html`<div class="welcome-rows">${model.agent.agents.map(one => agentRow(one, agentLead?.id === one.id))}${model.agent.others.map(otherRow)}</div>`;
-  const agent = step("agent", 1, "Agent", agentDone, html`<p class="k-note">The AI coding agent that plans and builds your tasks.</p>${rows}${agentNote}`);
-
-  const projects = model.project.projects;
-  const listed = projects.slice(0, PROJECTS_SHOWN).map(one => settingsRecord({ title: one.name, sub: html`<span class="k-mono">${one.path}</span>`, attrs: { "data-project": "" } }));
-  const more = projects.length > PROJECTS_SHOWN ? note(html`And ${plural(projects.length - PROJECTS_SHOWN, "more project", "more projects")} in <a class="k-link" href="/projects">Projects</a>.`) : "";
-  const working = lead === "project" && model.project.notTakingWork;
-  const folderLeads = lead === "project" && !working;
-  const folderLabel = projects.length === 0 ? "Add a folder" : "Add another folder";
-  if (folderLeads) primary = btn(folderLabel, { variant: "primary", href: ADD_FOLDER });
-  if (working) primary = btn("Start taking work", { variant: "primary", href: START_BUILDER_HREF });
-  const adds = joinHtml([
-    model.project.notTakingWork ? btn("Start taking work", { sm: true, href: START_BUILDER_HREF, ...(working ? { variant: "primary" as const, docked: true } : {}) }) : "",
-    btn(folderLabel, { sm: true, href: ADD_FOLDER, ...(folderLeads ? { variant: "primary" as const, docked: true } : {}) }),
-    options.canAdd ? btn("From GitHub", { sm: true, href: "/projects/github" }) : "",
-    options.canAdd && model.project.sample !== null ? postForm("/welcome/sample", btn("Try a sample project", { sm: true, type: "submit" }), { attrs: { class: "welcome-form" } }) : "",
-  ]);
-  const projectLine = projects.length === 0 ? "A git repository on this computer for agents to work in."
-    : model.project.notTakingWork ? `${plural(projects.length, "project added", "projects added")}. Tasks can't start yet: this computer isn't taking work for them.`
-      : plural(projects.length, "project added.", "projects added.");
-  const sampleWhere = projects.length === 0 && options.canAdd && model.project.sample !== null
-    ? note(html`The sample is a tiny repository, made at <span class="k-mono">${model.project.sample}</span>.`) : "";
-  const project = step("project", 2, "Project", model.project.done, html`<p class="k-note">${projectLine}</p>\
-${listed.length === 0 ? "" : html`<div class="welcome-rows">${listed}</div>`}${more}${options.problem ? notice(SAMPLE_PROBLEMS[options.problem]) : ""}\
-<div class="k-acts welcome-acts">${adds}</div>${sampleWhere}`);
-
-  const taskLeads = lead === "task";
-  if (taskLeads) primary = btn("Write a task", { variant: "primary", href: "/tasks/new" });
-  // Filed before any agent is signed in: it waits for step 1, so the step reads Filed, never Done.
-  const waitsForAgent = !blind && model.task.done && !model.agent.done && !model.agent.checking;
-  const taskBody = model.task.done ? waitsForAgent ? html`<p class="k-note">It starts by itself once an agent is signed in (step 1).</p>`
-    : html`<p class="k-note">Filed. Its plan waits for your approval in <a class="k-link" href="/">Work</a>.</p>`
-    : !model.task.open ? html`<p class="k-note">Add a project first.</p>`
-      : html`<p class="k-note">Describe a change in a sentence or two. Nothing starts until you approve its plan.</p>\
-${model.task.starters.length === 0 ? "" : html`<div class="k-ideas" aria-label="Ideas to start from" data-starters>${model.task.starters.map(one => html`<a class="k-btn k-btn-outline k-idea" href="${one.href}">${one.label}</a>`)}</div>`}\
-<div class="k-acts">${btn("Write a task", { sm: true, href: "/tasks/new", ...(taskLeads ? { variant: "primary" as const, docked: true } : {}) })}</div>`;
-  const task = step("task", 3, "First task", model.task.done, taskBody, waitsForAgent);
-
-  const hello = html`<div class="k-hello"><h2>Get to your first result.</h2><p>${left === 0 ? "Setup is done." : `${plural(left, "step", "steps")} left.`}</p></div>`;
-  return { body: html`${hello}${agent}${project}${task}`, primary };
-}
 
 /** How much of this computer's agent inventory a caller sees: each agent (an instance operator's own session), only
  * who the first task goes to (another person's session), or nothing (a token, or anything that isn't a person's
@@ -148,12 +49,54 @@ export function agentInventoryOf(who: Who, store: Pick<Store, "isInstanceOperato
   return store.isInstanceOperator(who.name) ? "full" : "summary";
 }
 
-export function welcomePage(chrome: Chrome, model: WelcomeModel, options: { problem?: SampleProblem | null; canAdd: boolean; inventory?: AgentInventory }): Screen {
-  const { body, primary } = welcomeBody(model, options);
-  return screen("Welcome", html`${pageHeader("Welcome")}<div class="k-doc welcome" data-welcome>${body}</div>${dock(primary)}`, { chrome });
-}
-
 const AGENT_OF: Readonly<Record<string, WelcomeAgentId>> = { "claude-subscription": "claude", "codex-subscription": "codex" };
+
+export function welcomeViewData(
+  model: ReturnType<typeof welcomeModel>,
+  options: {
+    inventory: AgentInventory;
+    canAdd: boolean;
+    problem?: SampleProblem | null;
+    startBuilderHref?: string;
+  },
+) {
+  const { inventory, canAdd, problem = null, startBuilderHref = START_BUILDER_HREF } = options;
+  const blind = inventory === "none";
+  const lead = !blind || model.next !== "agent" ? model.next : !model.project.done ? "project" : !model.task.done ? "task" : null;
+  const left = blind ? [false, model.project.done, model.task.done].filter(done => !done).length : model.left;
+  return {
+    kind: "welcome" as const,
+    left,
+    lead,
+    inventory,
+    canAdd,
+    startBuilderHref,
+    agent: {
+      done: blind ? false : model.agent.done,
+      checking: model.agent.checking,
+      buildsWith: model.agent.buildsWith,
+      firstTask: model.agent.firstTask,
+      noAgentYet: NO_AGENT_YET,
+      agents: model.agent.agents.map(one => ({ id: one.id, name: one.name, state: one.state, command: one.command, inUse: one.inUse, canUse: one.canUse })),
+      others: model.agent.others.map(one => ({ id: one.id, name: one.name, state: one.state, signIn: one.signIn, next: one.next })),
+    },
+    project: {
+      done: model.project.done,
+      notTakingWork: model.project.notTakingWork,
+      totalCount: model.project.projects.length,
+      listed: model.project.projects.slice(0, PROJECTS_SHOWN).map(one => ({ name: one.name, path: one.path })),
+      moreCount: Math.max(0, model.project.projects.length - PROJECTS_SHOWN),
+      samplePath: model.project.sample,
+      problemWords: problem === null ? null : SAMPLE_PROBLEMS[problem],
+    },
+    task: {
+      done: model.task.done,
+      open: model.task.open,
+      waitsForAgent: !blind && model.task.done && !model.agent.done && !model.agent.checking,
+      starters: model.task.starters.map(one => ({ label: one.label, href: one.href })),
+    },
+  };
+}
 
 export function createWelcomeHandlers(runtime: ServerRuntime) {
   const { store, sendScreen, chromeFor, firstRunStepsNow, managedRepos, visible, liveCeiling, identities, deletedRepos, options, sessions } = runtime;
@@ -187,7 +130,21 @@ export function createWelcomeHandlers(runtime: ServerRuntime) {
       starters, platform: options.platform ?? process.platform,
     });
     const asked = url.searchParams.get("sample");
-    return sendScreen(response, 200, welcomePage(chrome, model, { problem: isSampleProblem(asked) ? asked : null, canAdd: approver && !store.isDemo(), inventory: agentInventoryOf(who, store) }));
+    const problem = isSampleProblem(asked) ? asked : null;
+    const inventory = agentInventoryOf(who, store);
+    return sendScreen(response, 200, {
+      title: "Welcome",
+      body: html``,
+      chrome,
+      workspace: {
+        view: welcomeViewData(model, {
+          inventory,
+          canAdd: approver && !store.isDemo(),
+          problem,
+          startBuilderHref: START_BUILDER_HREF,
+        }),
+      },
+    });
   }
 
   /** Try a sample project: made in the project folder (or found again when it is ours), then added the way Projects

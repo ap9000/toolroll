@@ -179,7 +179,7 @@ describe("the browser's Plan again, as the local owner", () => {
     // Retry with nothing to bind to hears the way on, never "This task changed".
     const retried = await world.post(`/t/${pins.id}/requeue`, cookie, { csrf });
     expect(retried.status).toBe(409);
-    expect(retried.body).toContain("The plan didn&#39;t pass its checks. Use Plan again first.");
+    expect(retried.body).toMatch(/The plan didn(?:'|&#x27;|&#39;)t pass its checks\. Use Plan again first\./);
     // Resolve on a planning incident stays a password act (no LOCAL_POSTS row): Plan again is the local road.
     expect((await world.post(`/i/${pins.incident}/resolve`, cookie, { csrf })).status).not.toBe(303);
     const before = state(pins.id);

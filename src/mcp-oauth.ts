@@ -1,4 +1,5 @@
 import { adapterPolicy } from "./server/route-policy.js";
+import { bareInlineDocument } from "./server/bare-document.js";
 /**
  * MCP sign-in: OAuth 2.1 for /mcp, as the MCP authorization spec describes, so an engineer's MCP client connects
  * without a pasted token. This console is both the authorization server and the protected resource.
@@ -456,7 +457,7 @@ export function createOAuthHttp(options: OAuthHttpOptions): (request: IncomingMe
 }
 
 /** The sign-in's pages stand alone: no stylesheet, script or font loads here, so the palette rides inline. */
-const STYLE = styleElement([
+const INLINE_CSS = [
   `:root{color-scheme:light dark;--ground:#efefef;--paper:#fff;--ink:#171717;--muted:#666;--line:#e6e6e6;--soft:#f2f2f2;--accent:#171717;--on-accent:#fff;--problem:#b42318}`,
   `@media (prefers-color-scheme:dark){:root{--ground:#0b0b0b;--paper:#161616;--ink:#ededed;--muted:#a1a1a1;--line:#262626;--soft:#1f1f1f;--accent:#ededed;--on-accent:#0b0b0b;--problem:#ff8a80}}`,
   `*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;padding:24px 16px;background:var(--ground);color:var(--ink);font:15px/1.55 ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif}`,
@@ -473,7 +474,7 @@ const STYLE = styleElement([
   `.problem{border:1px solid var(--problem);color:var(--problem);border-radius:8px;padding:10px 12px;margin-bottom:14px}a{color:inherit;text-underline-offset:3px}`,
   `details{border-top:1px solid var(--line)}summary{cursor:pointer;color:var(--muted);font-size:13px;min-height:44px;padding:12px 0}code{font:12.5px/1.5 ui-monospace,"SF Mono",Menlo,monospace;background:var(--soft);border-radius:5px;padding:1px 5px;overflow-wrap:anywhere}`,
   `@media (max-width:480px){main{padding:20px}.field input{font-size:16px}.actions button{flex:1 1 auto}}`,
-].join(""));
+].join("");
+const STYLE = styleElement(INLINE_CSS);
 
-const shell = (title: string, body: Html): Html =>
-  html`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><title>${title}</title>${STYLE}</head><body><main>${body}</main></body></html>`;
+const shell = (title: string, body: Html): Html => bareInlineDocument({ title, style: INLINE_CSS, body });

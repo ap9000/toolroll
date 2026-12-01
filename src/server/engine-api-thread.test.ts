@@ -14,20 +14,19 @@ import type { Server } from "node:http";
 import { mintApiToken } from "../api-tokens.js";
 import { addApprover } from "../scope.js";
 import { createDecisionServer } from "../serve.js";
-import { flexibleDigestOf, flexibleTermsJson, type FlexibleTerms } from "../flexible.js";
-import { admitFlexibleTurn, beginFlexibleTurn } from "../flexible-turns.js";
-import { attachFlexibleAgent, startFlexibleThreadSession, type FlexibleSessions } from "../flexible-session.js";
+import { admitFlexibleTurn, beginFlexibleTurn, flexibleDigestOf, flexibleTermsJson, setFlexibleSetting, type FlexibleTerms } from "../agent-thread/guards.js";
+import { attachFlexibleAgent, startFlexibleThreadSession, type FlexibleSessions } from "../agent-thread/session.js";
 import { liveSessionWindowSchema, liveThreadsSchema, resultDiffSchema } from "../contracts/engine-api.js";
 import { threadWorld, type ThreadWorld } from "../../test/flexible-thread-world.js";
 import { fakePid } from "../../test/fake-pid.js";
 import { standInSignIn } from "../../test/flexible-sign-in-kit.js";
 
-vi.mock("../flexible-available.js", async original => ({ ...await original<typeof import("../flexible-available.js")>(), flexibleAvailable: () => true }));
+vi.mock("../agent-thread/guards.js", async original => ({ ...await original<typeof import("../agent-thread/guards.js")>(), flexibleAvailable: () => true }));
 // The console's own host, kept where the test can attach a scripted agent to it (the real opener, called as the console
 // calls it); and hooks run in the middle of a read and between a decision and its send (a session ending right there).
 const held = vi.hoisted(() => ({ sessions: null as unknown, duringRead: null as (() => void) | null, afterDecide: null as (() => void) | null }));
-vi.mock("../flexible-session.js", async importOriginal => {
-  const real = await importOriginal<typeof import("../flexible-session.js")>();
+vi.mock("../agent-thread/session.js", async importOriginal => {
+  const real = await importOriginal<typeof import("../agent-thread/session.js")>();
   return { ...real, openFlexibleSessions: (...args: Parameters<typeof real.openFlexibleSessions>) => {
     const opened = real.openFlexibleSessions(...args);
     if (opened.ok) held.sessions = opened.sessions;
@@ -38,8 +37,8 @@ vi.mock("../flexible-session.js", async importOriginal => {
     return read;
   } };
 });
-vi.mock("../flexible-answers.js", async importOriginal => {
-  const real = await importOriginal<typeof import("../flexible-answers.js")>();
+vi.mock("../agent-thread/answers.js", async importOriginal => {
+  const real = await importOriginal<typeof import("../agent-thread/answers.js")>();
   return { ...real, decideFlexibleAnswer: (...args: Parameters<typeof real.decideFlexibleAnswer>) => {
     const decided = real.decideFlexibleAnswer(...args);
     held.afterDecide?.();
@@ -112,6 +111,7 @@ beforeAll(async () => {
   const terms: FlexibleTerms = { version: 1, repo: world.project, signer: "alex", signerGeneration: generation("alex"), starters: "approvers-with-access", passwordFreeUpTo: "full", max: "full", default: "full",
     network: "confined", caps: { liveThreads: 3, turnsPerDayProject: 300, turnsPerDayPerson: 150, measuredMicrousdPerDay: null } };
   const digest = flexibleDigestOf(terms);
+  setFlexibleSetting(store, true, "alex", NOW);
   store.handle.prepare(`INSERT INTO flexible_terms (repo, terms_json, digest, signed_terms_json, signed_digest, signed_by, signed_at, proof, changed_by, changed_at)
     VALUES (?, ?, ?, ?, ?, 'alex', ?, 'password-now', 'alex', ?)`).run(world.project, flexibleTermsJson(terms), digest, flexibleTermsJson(terms), digest, NOW.toISOString(), NOW.toISOString());
   mkdirSync(join(world.state, "threads", T1), { recursive: true });

@@ -136,7 +136,7 @@ describe("turning it on and off", () => {
       expect(response.status).toBe(200);
       const html = await response.text();
       expect(html).toContain("Limits: plans that ask for full access open in Toolroll · attempts up to $5.00.");
-      return new URLSearchParams([...html.matchAll(/<input type="hidden" name="([^"]+)" value="([^"]*)">/g)].map(one => [one[1]!, one[2]!]));
+      return new URLSearchParams([...html.matchAll(/<input(?=[^>]*type="hidden")(?=[^>]*name="([^"]+)")(?=[^>]*value="([^"]*)")[^>]*>/g)].map(one => [one[1]!, one[2]!]));
     };
     // Without the password, nothing changes.
     const bare = await confirm({ scope: alpha, "cap-usd": "5" });

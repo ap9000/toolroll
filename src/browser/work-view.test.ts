@@ -221,7 +221,7 @@ test("the one Needs-you count moves when work does: the summary snapshot carries
   const { Rail, NeedsDock, publishNeeds } = await import("./shell.js");
   const href = "/?view=needs-you";
   const workspace = { version: 1, path: "/search", title: "Search", user: "alex", csrf: "c", sensitive: false, refreshUrl: "/search", receipt: null, projects: [], crew: [], crewTruncated: false,
-    conversation: null, focus: null, result: null, catchUpHtml: "", controlsHtml: "", notices: [], pageHtml: "", navigation: [{ label: "Work", href: "/", active: false, count: 3 }],
+    conversation: null, focus: null, result: null, catchUp: null, controls: null, notices: [], navigation: [{ label: "Work", href: "/", active: false, count: 3 }],
     needsYou: { count: 3, saturated: false, scope: null, label: "3 need you across all your projects", href } } as unknown as import("../browser-workspace.js").BrowserWorkspace;
   const rows = Array.from({ length: 4 }, (_, n) => ({ id: `t${n}`, title: `Task ${n}`, href: `/t/t${n}`, project: null, age: "1h ago" }));
   const asked: string[] = [];
@@ -255,7 +255,7 @@ test("a project's Needs-you figures follow the snapshot: the badge scoped to it 
   const { Rail, publishNeeds } = await import("./shell.js");
   const shop = "/r/shop", ops = "/r/ops";
   const workspace = { version: 1, path: "/t/a", title: "A", user: "alex", csrf: "c", sensitive: false, refreshUrl: "/t/a", receipt: null, crew: [], crewTruncated: false,
-    projects: [{ path: shop, name: "shop" }, { path: ops, name: "ops" }], conversation: null, focus: null, result: null, catchUpHtml: "", controlsHtml: "", notices: [], pageHtml: "",
+    projects: [{ path: shop, name: "shop" }, { path: ops, name: "ops" }], conversation: null, focus: null, result: null, catchUp: null, controls: null, notices: [],
     navigation: [{ label: "Work", href: "/", active: false, count: 1 }], needsYouByProject: [{ path: shop, count: 1 }, { path: ops, count: 0 }],
     needsYou: { count: 1, saturated: false, scope: shop, label: "1 needs you in shop", href: `/?project=${encodeURIComponent(shop)}&view=needs-you` } } as unknown as import("../browser-workspace.js").BrowserWorkspace;
   const row = (path: string, needsYou?: number) => ({ path, name: path.slice(3), href: `/?project=${encodeURIComponent(path)}`, state: "working", counts: { "needs-you": 0, failed: 0, stuck: 0, paused: 0, working: 1, waiting: 0, done: 0, idle: 0 },

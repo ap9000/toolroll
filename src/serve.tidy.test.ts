@@ -69,7 +69,7 @@ describe("Put away old tasks on the console", () => {
     expect(response.status).toBe(200);
     const html = await response.text();
     expect(html).toContain("Old routine runs");
-    for (const d of [28, 29, 30]) expect(html).toContain(`value="site-oct-${d}" checked`);
+    for (const d of [28, 29, 30]) expect(html).toMatch(new RegExp(`<input[^>]*value="site-oct-${d}"[^>]*checked|<input[^>]*checked=""[^>]*value="site-oct-${d}"`));
     expect(html).not.toContain('value="site-oct-31"');
     expect(html).toContain("A newer run, “Is the site current? — Oct 31”, replaces it.");
     const digest = digestOf(html);

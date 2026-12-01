@@ -28,7 +28,7 @@ import { rowVisible } from "../project.js";
 import type { LeadThreadScope } from "../store.js";
 import type { LeadLiveTool } from "../lead-progress.js";
 import { createLiveSender, LIVE_STATUS, type LiveView } from "../live-reply.js";
-import type { LiveTurn } from "./render-chat.js";
+import type { LiveTurn } from "./chat-projection.js";
 import { TEAM_PASSWORD_REVERIFY_MS } from "../team-http.js";
 import type { TeamActor, TeamResponse } from "../team-contract.js";
 import type { WorkspaceRevision } from "../workspace-revision.js";

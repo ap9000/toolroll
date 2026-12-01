@@ -12,16 +12,19 @@
  *
  * Nothing here proves an act: every form posts to its existing route, which proves it again.
  */
+import type {
+  SettingsBlockItem,
+  SettingsFormSpec,
+  SettingsSectionBlock,
+} from "../browser/views/settings-types.js";
+import type { SettingsGroup } from "../settings-data.js";
 import { ADVANCED_PAGES } from "../advanced-view.js";
 import { accentNote, ACCENT_PRESETS } from "../accent-colors.js";
 import type { Authority } from "../local-owner.js";
 import { installModeLine, justMeAllowed, TEAM_FACT_WORDS, type InstallModeRead, type TeamFact } from "../install-mode.js";
-import { html, joinHtml, postForm, type Html } from "../html.js";
-import { kitSectionForm, secretInput } from "../settings-kit.js";
-import { signInCheckWords, statusCheck, type SignInStatus } from "../flexible-sign-in.js";
+import { signInCheckWords, statusCheck, type SignInStatus } from "../agent-thread/sign-in.js";
 import { evaluateRoutePolicy, holdsRole, type RoutePrincipal } from "./route-policy.js";
 import type { LimitedAccess, ProjectResolver } from "./route-table.js";
-import { btn, codeLine, codeWords, disclose, doc, docHeader, formRow, infoLine, input, notice, phoneHeader, select, settingsLink, settingsSection } from "./kit.js";
 import { changeDocumentOf, changeHref, sectionHref, SETTINGS_SECTIONS, type SectionDeclaration, type SectionGate, type SettingsArea } from "./settings-section-table.js";
 
 // ---- who is asking -------------------------------------------------------------------------------------------------
@@ -139,11 +142,6 @@ export function sessionProjectCheck(posted: readonly string[], session: string |
   return { ok: true, project: rendered };
 }
 
-/** The recovery a refused session-bound act offers: open the project the form was drawn for, then come back. */
-export function openProjectAgain(rendered: string, name: string, back: string): Html {
-  return postForm("/projects/select", btn(`Open ${name}`, { sm: true, type: "submit", variant: "primary" }), { hidden: { path: rendered, return: back } });
-}
-
 // ---- what a section is given ----------------------------------------------------------------------------------------
 
 /** A person's own view preferences, as their request carries them (presentation only). */
@@ -170,14 +168,31 @@ export type SectionView<S, D> = {
   readonly attrs: Readonly<Record<string, string | null>>;
 };
 
+export type ChangeDocData = {
+  group?: SettingsGroup | "general" | "computers";
+  title: string;
+  lead?: string;
+  sectionId: string;
+  sectionTitle?: string;
+  backHref: string;
+  problem?: string | null;
+  paragraphs?: readonly string[];
+  notes?: readonly string[];
+  bullets?: readonly string[];
+  facts?: ReadonlyArray<{ label: string; value: string; mono?: boolean }>;
+  secretReveal?: { label: string; value: string; note: string } | null;
+  form?: SettingsFormSpec | null;
+  cancelHref?: string | null;
+  cancelLabel?: string;
+};
+
 export type SectionImpl<S = unknown, D = unknown> = {
   /** The section's summary facts, or null when it has nothing to show this person. */
   readonly loadSummary: (ctx: SectionContext) => S | null;
   /** Its detail, read only on `?section=<id>&open=1`. */
   readonly loadDetail?: (ctx: SectionContext) => D;
-  readonly render: (view: SectionView<S, D>) => Html;
-  /** Its change document's body (the form), for a section with one; `summary` null: nothing to change now. */
-  readonly renderChange?: (view: Omit<SectionView<S | null, D>, "summary"> & { summary: S | null; problem: string | null; document: string }) => { title: string; body: Html };
+  readonly renderBlock: (view: SectionView<S, D>) => SettingsSectionBlock;
+  readonly renderChangeData?: (view: Omit<SectionView<S | null, D>, "summary"> & { summary: S | null; problem: string | null; document: string }) => ChangeDocData;
   /** What a person without the act capability hears on the change document. */
   readonly refusal?: string;
 };
@@ -194,11 +209,19 @@ export function askedSection(url: URL): { section: string | null; open: boolean 
 export type SectionBase = { person: SectionPerson; project: string | null; now: Date; prefs: SectionPrefs };
 type Base = SectionBase;
 
-/** An area's admitted sections, in table order: each one's summary, and the asked one's detail when it opens. */
-export function renderArea(area: SettingsArea, impls: SectionImpls, base: Base, asked: { section: string | null; open: boolean }, declarations: readonly SectionDeclaration[] = SETTINGS_SECTIONS): { sections: Html[]; jump: Html; shown: string[] } {
-  const sections: Html[] = [];
+export type ChangeDataAnswer = { ok: true; title: string; doc: ChangeDocData } | { ok: false; status: 403 | 404; message: string };
+
+/** Declarative SettingsSectionBlock[] for React+SSR area views. */
+export function renderAreaData(
+  area: SettingsArea,
+  impls: SectionImpls,
+  base: Base,
+  asked: { section: string | null; open: boolean },
+  declarations: readonly SectionDeclaration[] = SETTINGS_SECTIONS,
+): { sections: SettingsSectionBlock[]; jump: Array<{ id: string; title: string }>; shown: string[] } {
+  const sections: SettingsSectionBlock[] = [];
+  const jump: Array<{ id: string; title: string }> = [];
   const shown: string[] = [];
-  let jump: Html = html``;
   for (const declaration of declarations.filter(one => one.area === area)) {
     const impl = impls[declaration.id] as SectionImpl<unknown, unknown> | undefined;
     if (impl === undefined) throw new Error(`settings section ${declaration.id} has no implementation`);
@@ -209,26 +232,24 @@ export function renderArea(area: SettingsArea, impls: SectionImpls, base: Base, 
     if (summary === null) continue;
     const isAsked = asked.section === declaration.id;
     const detail = isAsked && asked.open && declaration.opens && impl.loadDetail !== undefined ? impl.loadDetail(ctx) : null;
-    sections.push(impl.render({ declaration, ctx, summary, detail, asked: isAsked, attrs: { "data-section": declaration.id, tabindex: isAsked ? "-1" : null } }));
+    sections.push(impl.renderBlock({ declaration, ctx, summary, detail, asked: isAsked, attrs: { "data-section": declaration.id, tabindex: isAsked ? "-1" : null } }));
+    jump.push({ id: declaration.id, title: declaration.title });
     shown.push(declaration.id);
-    // Without scripts the page still says where the asked section is, once, at the top.
-    if (isAsked) jump = html`<p class="k-note k-jump"><a href="#${declaration.id}">Jump to ${declaration.title}</a></p>`;
   }
   return { sections, jump, shown };
 }
 
-export type ChangeAnswer = { ok: true; title: string; body: Html } | { ok: false; status: 403 | 404; message: string };
-/** One section's change document: admitted as the section is, and only for a person with its act capability. */
-export function changeDocument(id: string, impls: SectionImpls, base: Base, problem: string | null): ChangeAnswer {
+/** Declarative ChangeDocData for static React SSR change documents. */
+export function changeDocumentData(id: string, impls: SectionImpls, base: Base, problem: string | null): ChangeDataAnswer {
   const change = changeDocumentOf(id);
   const declaration = change?.section;
   const impl = declaration === undefined ? undefined : impls[declaration.id] as SectionImpl<unknown, unknown> | undefined;
-  if (change === undefined || declaration === undefined || impl?.renderChange === undefined) return { ok: false, status: 404, message: "There's no page at this address." };
+  if (change === undefined || declaration === undefined || impl?.renderChangeData === undefined) return { ok: false, status: 404, message: "There's no page at this address." };
   const admitted = admitSection(declaration, base.person, base.project);
   if (!admitted.ok || admitted.can[change.act] !== true) return { ok: false, status: 403, message: impl.refusal ?? "You can't change this here." };
   const ctx: SectionContext = { ...base, scopes: admitted.scopes, can: admitted.can };
-  const drawn = impl.renderChange({ declaration, ctx, summary: impl.loadSummary(ctx), detail: null, asked: true, attrs: {}, problem, document: change.id });
-  return { ok: true, ...drawn };
+  const docData = impl.renderChangeData({ declaration, ctx, summary: impl.loadSummary(ctx), detail: null, asked: true, attrs: {}, problem, document: change.id });
+  return { ok: true, title: docData.title, doc: docData };
 }
 
 // ---- General (/settings/general) ------------------------------------------------------------------------------------
@@ -267,29 +288,91 @@ const back = "/settings/general";
 function appearanceSection(): SectionImpl<SectionPrefs> {
   return {
     loadSummary: ctx => ctx.prefs,
-    render: ({ summary: prefs, attrs }) => {
-      const themeButton = (value: string, label: string) =>
-        html`<button type="submit" name="theme" value="${value}" aria-pressed="${String(prefs.theme === value)}">${label}</button>`;
+    renderBlock: ({ summary: prefs }) => {
       const custom = ACCENT_CHOICES.some(one => one.hex === prefs.accent) ? null : prefs.accent;
       const accentNoteWords = accentNote(prefs.accent);
-      return settingsSection({
-        id: "appearance", title: "Appearance", state: " · saved for this browser", attrs,
-        body: joinHtml([
-          formRow("Theme", "Light, dark, or whatever this device uses.", postForm("/settings/appearance", html`<div class="k-seg" role="group" aria-label="Theme">${themeButton("system", "Match device")}${themeButton("light", "Light")}${themeButton("dark", "Dark")}</div>`, { returnTo: back })),
-          kitSectionForm({ proof: "appearance", action: "/settings/appearance", id: "accent", gate: true, hidden: { return: back },
-            body: joinHtml([
-              formRow("Accent", "Buttons, focus and what needs you.",
-                select({ name: "accent", label: "Accent", current: prefs.accent, items: [...ACCENT_CHOICES.map(one => [one.hex, one.id === "ink" ? "Ink (default)" : one.name] as const), ...(custom === null ? [] : [[custom, `Your own colour (${custom})`] as const])] })),
-              accentNoteWords === null ? "" : html`<p class="k-note">${accentNoteWords}</p>`,
-            ]) }),
-          disclose("Use your own colour", joinHtml([
-            kitSectionForm({ proof: "appearance", action: "/settings/appearance", id: "accent-picker", gate: true, hidden: { return: back },
-              body: formRow("Colour picker", "Pick any swatch for buttons, focus and what needs you.", html`<input type="color" name="accent" value="${prefs.accent}" aria-label="Pick a colour" style="width:40px;height:36px;padding:2px;border:1px solid var(--so-input-line);border-radius:8px;background:var(--so-paper);cursor:pointer">`) }),
-            kitSectionForm({ proof: "appearance", action: "/settings/appearance", id: "accent-own", gate: true, hidden: { return: back },
-              body: formRow("Hex code", "Six hex digits, like #3b82f6.", input({ id: "accent-hex", name: "accent", value: custom ?? "", attrs: { placeholder: "#3b82f6", spellcheck: "false", autocomplete: "off", "aria-label": "Your own colour", pattern: "#?[0-9a-fA-F]{6}", required: true } })) }),
-          ]), custom !== null),
-        ]),
-      });
+      return {
+        id: "appearance",
+        title: "Appearance",
+        state: " · saved for this browser",
+        items: [
+          {
+            type: "form",
+            form: {
+              action: "/settings/appearance",
+              hidden: { return: back },
+              fields: [
+                {
+                  kind: "radios",
+                  name: "theme",
+                  legend: "Theme",
+                  hint: "Light, dark, or whatever this device uses.",
+                  current: prefs.theme,
+                  items: [
+                    { value: "system", label: "Match device" },
+                    { value: "light", label: "Light" },
+                    { value: "dark", label: "Dark" },
+                  ],
+                },
+              ],
+              save: { label: "Save theme", variant: "outline", sm: true },
+            },
+          },
+          {
+            type: "form",
+            form: {
+              id: "accent",
+              proof: "appearance",
+              action: "/settings/appearance",
+              gate: true,
+              hidden: { return: back },
+              fields: [
+                {
+                  kind: "select",
+                  name: "accent",
+                  label: "Accent",
+                  hint: "Buttons, focus and what needs you.",
+                  current: prefs.accent,
+                  items: [
+                    ...ACCENT_CHOICES.map(one => [one.hex, one.id === "ink" ? "Ink (default)" : one.name] as const),
+                    ...(custom === null ? [] : [[custom, `Your own colour (${custom})`] as const]),
+                  ],
+                },
+                ...(accentNoteWords === null ? [] : [{ kind: "note" as const, text: accentNoteWords }]),
+              ],
+            },
+          },
+          {
+            type: "disclose",
+            label: "Use your own colour",
+            open: custom !== null,
+            items: [
+              {
+                type: "form",
+                form: {
+                  id: "accent-own",
+                  proof: "appearance",
+                  action: "/settings/appearance",
+                  gate: true,
+                  hidden: { return: back },
+                  fields: [
+                    {
+                      kind: "input",
+                      id: "accent-hex",
+                      name: "accent",
+                      label: "Hex code",
+                      hint: "Six hex digits, like #3b82f6.",
+                      value: custom ?? "",
+                      placeholder: "#3b82f6",
+                      required: true,
+                    },
+                  ],
+                },
+              },
+            ],
+          },
+        ],
+      };
     },
   };
 }
@@ -297,10 +380,28 @@ function appearanceSection(): SectionImpl<SectionPrefs> {
 function thisBrowserSection(): SectionImpl<{ forget: boolean }> {
   return {
     loadSummary: ctx => ({ forget: ctx.can["forget"] === true }),
-    render: ({ summary, attrs }) => settingsSection({
-      id: "this-browser", title: "This browser", attrs,
-      body: formRow("Remembered password", "After you type your password, standard approvals skip it on this computer for 15 minutes. Forget ends that now.",
-        summary.forget ? postForm("/session/forget-password", btn("Forget now", { sm: true, type: "submit" }), { returnTo: back }) : html``, "inline"),
+    renderBlock: ({ summary }) => ({
+      id: "this-browser",
+      title: "This browser",
+      items: [
+        {
+          type: "note",
+          text: "Remembered password: after you type your password, standard approvals skip it on this computer for 15 minutes.",
+        },
+        ...(summary.forget
+          ? [
+              {
+                type: "form" as const,
+                form: {
+                  action: "/session/forget-password",
+                  hidden: { return: back },
+                  save: { label: "Forget now", sm: true },
+                  fields: [],
+                },
+              },
+            ]
+          : []),
+      ],
     }),
   };
 }
@@ -309,19 +410,27 @@ function yourPasswordSection(deps: GeneralDeps): SectionImpl<{ passwordless: boo
   return {
     // Passwordless's state is installation data: read only for a person whose scope includes it.
     loadSummary: ctx => ({ passwordless: ctx.scopes.has("passwordless") ? deps.passwordless() : null }),
-    render: ({ summary, attrs }) => settingsSection({
-      id: "your-password", title: "Your password", attrs,
-      body: joinHtml([
-        // Only where a first password was really saved, at its real path; else how to reset a forgotten one.
-        ...(() => {
-          const saved = deps.savedLogin?.() ?? null;
-          return saved === null
-            ? [formRow("Forgot it?", "On the computer running Toolroll, run this to choose a new one:", html``, "wide"), codeLine("toolroll password reset")]
-            : [formRow("Where it is", "Your first password is saved on the computer running Toolroll. Toolroll never shows it in a browser. To read it, run this there:", html``, "wide"), codeLine(`cat ${saved}`)];
-        })(),
-        summary.passwordless === null ? "" : formRow("Passwordless", "Sign in once; most approvals then need no password. Settings → Passwordless lists what still asks.", btn(`${summary.passwordless ? "On" : "Off"} · Change`, { sm: true, href: "/settings/passwordless" }), "inline"),
-      ]),
-    }),
+    renderBlock: ({ summary }) => {
+      const saved = deps.savedLogin?.() ?? null;
+      const items: SettingsBlockItem[] = [
+        saved === null
+          ? { type: "note", text: "Forgot it? On the computer running Toolroll, run", code: "toolroll password reset" }
+          : { type: "note", text: "Your first password is saved on the computer running Toolroll. To read it, run", code: `cat ${saved}` },
+      ];
+      if (summary.passwordless !== null) {
+        items.push({
+          type: "actions",
+          actions: [
+            {
+              label: `Passwordless: ${summary.passwordless ? "On" : "Off"} · Change`,
+              href: "/settings/passwordless",
+              sm: true,
+            },
+          ],
+        });
+      }
+      return { id: "your-password", title: "Your password", items };
+    },
   };
 }
 
@@ -334,13 +443,17 @@ function versionSection(deps: GeneralDeps): SectionImpl<{ version: string; first
       const drift = ctx.scopes.has("updates-version") ? deps.runtimeDrift?.() ?? null : null;
       return version === null ? null : { version, firstResult: deps.firstResult(ctx.now), updates: ctx.can["updates"] === true, drift };
     },
-    render: ({ summary, attrs }) => settingsSection({
-      id: "version", title: "Version", attrs,
-      body: joinHtml([
-        formRow("Toolroll", summary.firstResult ?? "Installed on this computer.", html`<span class="k-mono">${summary.version}</span>`, "inline"),
-        summary.drift === null ? "" : html`<div data-runtime-drift>${infoLine(codeWords(summary.drift))}</div>`,
-        summary.updates ? formRow("Updates", null, btn("Open updates", { sm: true, variant: "ghost", href: "/settings/updates" }), "inline") : "",
-      ]),
+    renderBlock: ({ summary }) => ({
+      id: "version",
+      title: "Version",
+      items: [
+        { type: "facts", rows: [{ label: "Toolroll", value: summary.version, mono: true }] },
+        ...(summary.firstResult ? [{ type: "note" as const, text: summary.firstResult }] : []),
+        ...(summary.drift ? [{ type: "info" as const, text: summary.drift }] : []),
+        ...(summary.updates
+          ? [{ type: "actions" as const, actions: [{ label: "Open updates", href: "/settings/updates", variant: "ghost" as const, sm: true }] }]
+          : []),
+      ],
     }),
   };
 }
@@ -352,22 +465,43 @@ function advancedSection(): SectionImpl<AdvancedSummary, readonly { title: strin
     loadSummary: ctx => ({ on: ctx.prefs.advanced, canSwitch: ctx.can["switch"] === true }),
     // Operator-only pages are listed only to an operator (their data scope).
     loadDetail: ctx => ADVANCED_PAGES.filter(one => one.operator !== true || ctx.scopes.has("operator-pages")),
-    render: ({ declaration, summary, detail, attrs }) => {
-      const change = summary.canSwitch
-        ? postForm("/settings/advanced", btn(summary.on ? "Turn off" : "Turn on", { sm: true, type: "submit" }), { hidden: { advanced: summary.on ? "off" : "on" } })
-        : html``;
-      // Every advanced page opens from here whatever the switch says: listed on request (?section=advanced&open=1).
-      const pages = detail === null
-        ? html`<div class="k-acts">${btn("See advanced pages", { sm: true, variant: "ghost", href: `${sectionHref(declaration, { open: true })}#advanced` })}</div>`
-        : html`<div class="k-slinks" aria-label="Advanced pages">${detail.map(one => settingsLink({ href: one.href, title: one.title, status: one.words }))}</div>`;
-      // `show-advanced`: the old page's switch keeps its id, for links and bookmarks.
-      return settingsSection({
-        id: "advanced", title: "Show advanced features", state: summary.on ? " · on" : " · off", attrs,
-        right: html`<span id="show-advanced">${change}</span>`,
-        lead: "Flows, other computers, spend limits, operating modes and the rest, in your menus. They keep working either way.",
-        body: pages,
-      });
-    },
+    renderBlock: ({ declaration, summary, detail }) => ({
+      id: "advanced",
+      title: "Show advanced features",
+      state: summary.on ? " · on" : " · off",
+      lead: "Flows, other computers, spend limits, operating modes and the rest, in your menus. They keep working either way.",
+      items: [
+        ...(summary.canSwitch
+          ? [
+              {
+                type: "form" as const,
+                form: {
+                  action: "/settings/advanced",
+                  hidden: { advanced: summary.on ? "off" : "on" },
+                  save: { label: summary.on ? "Turn off" : "Turn on", sm: true },
+                  fields: [],
+                },
+              },
+            ]
+          : []),
+        detail === null
+          ? {
+              type: "actions",
+              actions: [
+                {
+                  label: "See advanced pages",
+                  href: `${sectionHref(declaration, { open: true })}#advanced`,
+                  variant: "ghost",
+                  sm: true,
+                },
+              ],
+            }
+          : {
+              type: "links",
+              links: detail.map(one => ({ label: one.title, href: one.href, sub: one.words })),
+            },
+      ],
+    }),
   };
 }
 
@@ -382,26 +516,55 @@ function localModeSection(deps: GeneralDeps): SectionImpl<LocalSummary> {
       if (owner) return ctx.person.passwordSet ? null : { owner, turnOff: false };
       return ctx.can["turn-off"] === true ? { owner, turnOff: true } : null;
     },
-    render: ({ declaration, summary, attrs }) => summary.owner
-      ? settingsSection({ id: "local-mode", title: "Let agents work on their own", attrs,
-        lead: "Agents can work on their own, merge and release only after you set a password.",
-        body: html`<div class="k-acts">${btn("Set a password", { sm: true, href: "/password/set?next=%2Fsettings%2Fgeneral" })}</div>` })
-      : settingsSection({ id: "local-mode", title: "Local mode", state: " · on", attrs,
-        lead: "A browser on this computer can file tasks, approve plans and add projects without your password.",
-        right: btn("Turn off local mode", { sm: true, href: changeHref(declaration.changes[0]!) }), body: html`` }),
+    renderBlock: ({ declaration, summary }) => summary.owner
+      ? {
+          id: "local-mode",
+          title: "Let agents work on their own",
+          lead: "Agents can work on their own, merge and release only after you set a password.",
+          items: [{ type: "actions", actions: [{ label: "Set a password", href: "/password/set?next=%2Fsettings%2Fgeneral", sm: true }] }],
+        }
+      : {
+          id: "local-mode",
+          title: "Local mode",
+          state: " · on",
+          lead: "A browser on this computer can file tasks, approve plans and add projects without your password.",
+          items: [{ type: "actions", actions: [{ label: "Turn off local mode", href: changeHref(declaration.changes[0]!), sm: true }] }],
+        },
     refusal: "An instance operator signed in with a password turns off local mode.",
-    renderChange: ({ declaration, summary, problem }) => {
+    renderChangeData: ({ declaration, summary, problem }) => {
       const home = sectionHref(declaration);
       const title = "Turn off local mode";
-      const words = summary === null || !summary.turnOff
-        ? html`${infoLine("Local mode is off. This computer's browser signs in with a password.")}<div class="k-acts">${btn("Back to General", { href: home })}</div>`
-        : joinHtml([
-          html`<p>Local mode lets a browser on this computer file tasks, approve plans and add projects without a password. Turned off, every browser signs in with a password, and the local owner's sessions and links stop working. You can't turn it back on here.</p>`,
-          problem === null ? "" : notice(problem),
-          kitSectionForm({ proof: "local-mode-off", action: "/settings/local-mode/off", id: "local-mode-form", native: true, save: { label: "Turn off" }, confirm: title, body: html`` }),
-          html`<div class="k-acts">${btn("Cancel", { variant: "ghost", href: home })}</div>`,
-        ]);
-      return { title, body: html`<div data-kit-page>${phoneHeader(title, { back: home })}${doc(docHeader({ title, back: [home, "General"], same: true }), words)}</div>` };
+      if (summary === null || !summary.turnOff) {
+        return {
+          group: "general",
+          title,
+          sectionId: "local-mode-off",
+          backHref: home,
+          paragraphs: ["Local mode is off. This computer's browser signs in with a password."],
+          cancelHref: home,
+          cancelLabel: "Back to General",
+        };
+      }
+      return {
+        group: "general",
+        title,
+        sectionId: "local-mode-off",
+        backHref: home,
+        problem,
+        paragraphs: [
+          "Local mode lets a browser on this computer file tasks, approve plans and add projects without a password. Turned off, every browser signs in with a password, and the local owner's sessions and links stop working. You can't turn it back on here.",
+        ],
+        form: {
+          id: "local-mode-form",
+          proof: "local-mode-off",
+          action: "/settings/local-mode/off",
+          native: true,
+          save: { label: "Turn off" },
+          confirm: title,
+          fields: [],
+        },
+        cancelHref: home,
+      };
     },
   };
 }
@@ -416,27 +579,48 @@ function installModeSection(deps: GeneralDeps): SectionImpl<InstallModeSummary> 
       const canSwitch = ctx.can["just-me"] === true;
       return { mode: read.mode, facts: read.facts, canSwitch, offered: canSwitch && justMeAllowed(read) };
     },
-    render: ({ declaration, summary, attrs }) => {
+    renderBlock: ({ declaration, summary }) => {
       const line = installModeLine(summary.mode);
-      return settingsSection({ id: "install-mode", title: line.label, attrs, lead: line.words,
-        ...(summary.offered ? { right: btn("It's just me", { sm: true, href: changeHref(declaration.changes[0]!) }) } : {}), body: html`` });
+      return {
+        id: "install-mode",
+        title: line.label,
+        lead: line.words,
+        items: summary.offered
+          ? [{ type: "actions", actions: [{ label: "It's just me", href: changeHref(declaration.changes[0]!), sm: true }] }]
+          : [],
+      };
     },
     refusal: "An instance operator signed in with a password says it's just them.",
-    renderChange: ({ declaration, summary, problem }) => {
+    renderChangeData: ({ declaration, summary, problem }) => {
       const home = sectionHref(declaration);
       const title = "It's just me";
       const blocked = summary === null ? [] : summary.facts.filter(fact => fact !== "existing-install" && !fact.endsWith("-added"));
-      const words = summary === null || summary.mode === "solo"
-        ? html`${infoLine("This install is solo.")}<div class="k-acts">${btn("Back to General", { href: home })}</div>`
-        : !summary.offered
-          ? html`${blocked.map(fact => notice(TEAM_FACT_WORDS[fact]))}<div class="k-acts">${btn("Back to General", { href: home })}</div>`
-          : joinHtml([
-            html`<p>Approvals and Accept then need only you signed in. Signing in, tokens and connecting things still ask for your password. If anyone joins, this install switches back to Team.</p>`,
-            problem === null ? "" : notice(problem),
-            kitSectionForm({ proof: "install-solo", action: "/settings/install-mode/solo", id: "just-me-form", native: true, save: { label: title }, confirm: title, body: html`` }),
-            html`<div class="k-acts">${btn("Cancel", { variant: "ghost", href: home })}</div>`,
-          ]);
-      return { title, body: html`<div data-kit-page>${phoneHeader(title, { back: home })}${doc(docHeader({ title, back: [home, "General"], same: true }), words)}</div>` };
+      if (summary === null || summary.mode === "solo") {
+        return { group: "general", title, sectionId: "install-mode", backHref: home, paragraphs: ["This install is solo."], cancelHref: home, cancelLabel: "Back to General" };
+      }
+      if (!summary.offered) {
+        return { group: "general", title, sectionId: "install-mode", backHref: home, problem: blocked.map(fact => TEAM_FACT_WORDS[fact]).join(" "), cancelHref: home, cancelLabel: "Back to General" };
+      }
+      return {
+        group: "general",
+        title,
+        sectionId: "install-mode",
+        backHref: home,
+        problem,
+        paragraphs: [
+          "Approvals and Accept then need only you signed in. Signing in, tokens and connecting things still ask for your password. If anyone joins, this install switches back to Team.",
+        ],
+        form: {
+          id: "just-me-form",
+          proof: "install-solo",
+          action: "/settings/install-mode/solo",
+          native: true,
+          save: { label: title },
+          confirm: title,
+          fields: [],
+        },
+        cancelHref: home,
+      };
     },
   };
 }
@@ -454,29 +638,54 @@ function taskSizingSection(deps: GeneralDeps): SectionImpl<TaskSizingSummary> {
       const read = deps.taskSizing();
       return { on: read.on && !read.byEnv, byEnv: read.byEnv, canSwitch: ctx.can["switch"] === true, sizer: read.sizer, available: read.available, moved: read.chosen && !read.on };
     },
-    render: ({ summary, attrs }) => settingsSection({ id: "task-sizing", title: `Size tasks with a quick model call (${SIZER_NAME[summary.on && summary.sizer !== null ? summary.sizer : summary.available]})`, state: summary.on ? " · on" : " · off", attrs,
-      lead: summary.byEnv ? "Off: TOOLROLL_NO_TASK_CLASSIFIER is set on this computer, so no model call happens before you approve; uncertain tasks get a plan first."
-        : summary.on ? `On: before you approve, a quick call to ${SIZER_SHORT[summary.sizer!]} sizes each new task, and the plan names it.`
-        : summary.moved && summary.sizer !== null ? `Off: you turned it on for ${SIZER_SHORT[summary.sizer]}, but ${SIZER_SHORT[summary.available]} is the one available now, so nothing is sent. Turn it on again to choose it. Uncertain tasks get a plan first.`
-        : TASK_SIZING_OFF_WORDS,
-      ...(summary.canSwitch && !summary.byEnv ? { right: btn(summary.on ? "Turn off" : "Turn on", { sm: true, href: "/settings/change/task-sizing" }) } : {}), body: html`` }),
+    renderBlock: ({ summary }) => ({
+      id: "task-sizing",
+      title: `Size tasks with a quick model call (${SIZER_NAME[summary.on && summary.sizer !== null ? summary.sizer : summary.available]})`,
+      state: summary.on ? " · on" : " · off",
+      lead: summary.byEnv
+        ? "Off: TOOLROLL_NO_TASK_CLASSIFIER is set on this computer, so no model call happens before you approve; uncertain tasks get a plan first."
+        : summary.on
+          ? `On: before you approve, a quick call to ${SIZER_SHORT[summary.sizer!]} sizes each new task, and the plan names it.`
+          : summary.moved && summary.sizer !== null
+            ? `Off: you turned it on for ${SIZER_SHORT[summary.sizer]}, but ${SIZER_SHORT[summary.available]} is the one available now, so nothing is sent. Turn it on again to choose it. Uncertain tasks get a plan first.`
+            : TASK_SIZING_OFF_WORDS,
+      items: summary.canSwitch && !summary.byEnv
+        ? [{ type: "actions", actions: [{ label: summary.on ? "Turn off" : "Turn on", href: "/settings/change/task-sizing", sm: true }] }]
+        : [],
+    }),
     refusal: "An instance operator changes how tasks are sized.",
-    renderChange: ({ declaration, summary, problem }) => {
+    renderChangeData: ({ declaration, summary, problem }) => {
       const home = sectionHref(declaration);
       const on = summary?.on === true;
       const choice = summary === null ? "claude" : on && summary.sizer !== null ? summary.sizer : summary.available;
       const title = `Size tasks with a quick model call (${SIZER_NAME[choice]})`;
-      const words = summary === null || summary.byEnv
-        ? html`${infoLine("TOOLROLL_NO_TASK_CLASSIFIER is set on this computer, so task sizing stays off.")}<div class="k-acts">${btn("Back to General", { href: home })}</div>`
-        : joinHtml([
-          html`<p>${on ? `Turn it off. ${TASK_SIZING_OFF_WORDS}` : choice === "jev"
-            ? "Turn it on. Before you approve, each new task's words go to Jev through your OpenRouter key (your credit) to size it: small ones build at once on a fast model, risky ones plan first, and the plan names the model that sized it. Only Jev is asked; if the key goes, sizing turns itself off."
-            : "Turn it on. Before you approve, a quick call to Claude Haiku on your own plan sizes each new task: small ones build at once on a fast model, risky ones plan first, and the plan names the model that sized it. Only Claude is asked; if an OpenRouter key is saved later, sizing turns itself off until you choose again."}</p>`,
-          problem === null ? "" : notice(problem),
-          kitSectionForm({ proof: "task-sizing", action: "/settings/task-sizing", id: "task-sizing-form", native: true, save: { label: on ? "Turn off" : "Turn on" }, confirm: on ? "Turn off task sizing" : "Turn on task sizing", hidden: { enabled: on ? "off" : "on", sizer: choice }, body: html`` }),
-          html`<div class="k-acts">${btn("Cancel", { variant: "ghost", href: home })}</div>`,
-        ]);
-      return { title, body: html`<div data-kit-page>${phoneHeader(title, { back: home })}${doc(docHeader({ title, back: [home, "General"], same: true }), words)}</div>` };
+      if (summary === null || summary.byEnv) {
+        return { group: "general", title, sectionId: "task-sizing", backHref: home, paragraphs: ["TOOLROLL_NO_TASK_CLASSIFIER is set on this computer, so task sizing stays off."], cancelHref: home, cancelLabel: "Back to General" };
+      }
+      const desc = on
+        ? `Turn it off. ${TASK_SIZING_OFF_WORDS}`
+        : choice === "jev"
+          ? "Turn it on. Before you approve, each new task's words go to Jev through your OpenRouter key (your credit) to size it: small ones build at once on a fast model, risky ones plan first, and the plan names the model that sized it. Only Jev is asked; if the key goes, sizing turns itself off."
+          : "Turn it on. Before you approve, a quick call to Claude Haiku on your own plan sizes each new task: small ones build at once on a fast model, risky ones plan first, and the plan names the model that sized it. Only Claude is asked; if an OpenRouter key is saved later, sizing turns itself off until you choose again.";
+      return {
+        group: "general",
+        title,
+        sectionId: "task-sizing",
+        backHref: home,
+        problem,
+        paragraphs: [desc],
+        form: {
+          id: "task-sizing-form",
+          proof: "task-sizing",
+          action: "/settings/task-sizing",
+          native: true,
+          save: { label: on ? "Turn off" : "Turn on" },
+          confirm: on ? "Turn off task sizing" : "Turn on task sizing",
+          hidden: { enabled: on ? "off" : "on", sizer: choice },
+          fields: [],
+        },
+        cancelHref: home,
+      };
     },
   };
 }
@@ -489,33 +698,48 @@ type FlexibleSummary = { on: boolean; canSwitch: boolean };
 function flexibleSection(deps: GeneralDeps): SectionImpl<FlexibleSummary> {
   return {
     loadSummary: ctx => ({ on: deps.flexible().on, canSwitch: ctx.can["switch"] === true }),
-    render: ({ summary, attrs }) => settingsSection({ id: "flexible", title: "Interactive agent threads (beta)", state: summary.on ? " · on" : " · off", attrs,
+    renderBlock: ({ summary }) => ({
+      id: "flexible",
+      title: "Interactive agent threads (beta)",
+      state: summary.on ? " · on" : " · off",
       lead: `${summary.on ? "On" : "Off"}. ${FLEXIBLE_SETTING_WORDS}`,
-      ...(summary.canSwitch ? { right: btn(summary.on ? "Turn off" : "Turn on", { sm: true, href: "/settings/change/flexible" }) } : {}), body: html`` }),
+      items: summary.canSwitch
+        ? [{ type: "actions", actions: [{ label: summary.on ? "Turn off" : "Turn on", href: "/settings/change/flexible", sm: true }] }]
+        : [],
+    }),
     refusal: "An instance operator turns interactive agent threads on or off.",
-    renderChange: ({ declaration, summary, problem }) => {
+    renderChangeData: ({ declaration, summary, problem }) => {
       const home = sectionHref(declaration);
       const on = summary?.on === true;
       const title = "Interactive agent threads (beta)";
-      // Turning them on is a credential act: with no password on this computer yet, say how to get one instead.
-      if (!on && deps.passwordFree()) return { title, body: html`<div data-kit-page>${phoneHeader(title, { back: home })}${doc(docHeader({ title, back: [home, "General"], same: true }), passwordFirst(home))}</div>` };
-      const words = joinHtml([
-        html`<p>${on ? "Turn them off. No new thread or turn starts, and any thread running now is stopped." : `Turn them on. Press T in the workbench to work with Claude Code in a thread. ${FLEXIBLE_SETTING_WORDS} Each project still needs its own Flexible terms, and each thread shows its terms before it starts.`}</p>`,
-        problem === null ? "" : notice(problem),
-        kitSectionForm({ proof: on ? "flexible-switch" : "flexible-switch-on", action: "/settings/flexible", id: "flexible-form", native: true, save: { label: on ? "Turn off" : "Turn on" }, confirm: on ? "Turn off interactive agent threads" : "Turn on interactive agent threads", hidden: { enabled: on ? "off" : "on" }, body: html`` }),
-        html`<div class="k-acts">${btn("Cancel", { variant: "ghost", href: home })}</div>`,
-      ]);
-      return { title, body: html`<div data-kit-page>${phoneHeader(title, { back: home })}${doc(docHeader({ title, back: [home, "General"], same: true }), words)}</div>` };
+      if (!on && deps.passwordFree()) {
+        return { group: "general", title, sectionId: "flexible", backHref: home, notes: ["This needs a Toolroll password, and you haven't set one. Run toolroll password set in a terminal, then sign in here with it."], cancelHref: home, cancelLabel: "Back" };
+      }
+      return {
+        group: "general",
+        title,
+        sectionId: "flexible",
+        backHref: home,
+        problem,
+        paragraphs: [
+          on
+            ? "Turn them off. No new thread or turn starts, and any thread running now is stopped."
+            : `Turn them on. Press T in the workbench to work with Claude Code in a thread. ${FLEXIBLE_SETTING_WORDS} Each project still needs its own Flexible terms, and each thread shows its terms before it starts.`,
+        ],
+        form: {
+          id: "flexible-form",
+          proof: on ? "flexible-switch" : "flexible-switch-on",
+          action: "/settings/flexible",
+          native: true,
+          save: { label: on ? "Turn off" : "Turn on" },
+          confirm: on ? "Turn off interactive agent threads" : "Turn on interactive agent threads",
+          hidden: { enabled: on ? "off" : "on" },
+          fields: [],
+        },
+        cancelHref: home,
+      };
     },
   };
-}
-
-/** What a credential act's change document says on a laptop whose owner never set a password (no form: none can pass). */
-function passwordFirst(home: string): Html {
-  return joinHtml([
-    html`<p>This needs a Toolroll password, and you haven't set one. Run <code class="k-mono">toolroll password set</code> in a terminal, then sign in here with it.</p>`,
-    html`<div class="k-acts">${btn("Back", { variant: "ghost", href: home })}</div>`,
-  ]);
 }
 
 type SignInSummary = { status: SignInStatus; threadsOn: boolean; canSave: boolean; canCheck: boolean; canRemove: boolean; passwordFree: boolean };
@@ -527,48 +751,86 @@ function flexibleSignInSection(deps: GeneralDeps): SectionImpl<SignInSummary> {
   return {
     loadSummary: ctx => ({ status: deps.flexibleSignIn(ctx.person.name), threadsOn: deps.flexible().on, canSave: ctx.can["save"] === true, canCheck: ctx.can["check"] === true,
       canRemove: ctx.can["remove"] === true, passwordFree: deps.passwordFree() }),
-    render: ({ summary, attrs }) => {
+    renderBlock: ({ summary }) => {
       const status = summary.status;
-      const lead = status.state === "none" ? "None. Threads use your own Claude sign-in: run claude setup-token in a terminal, then add the token here. It powers only threads you start."
-        : status.state === "refused" ? `Claude didn't accept it. Run claude setup-token again and replace it.`
-        : `Saved ${status.savedAt.slice(0, 10)}. ${signInCheckWords(statusCheck(status))} It powers only threads you start; a password reset ends it.`;
-      const acts = status.state === "none" ? "" : html`<div class="k-acts">${summary.canCheck ? btn("Check again", { sm: true, variant: "ghost", href: "/settings/change/flexible-sign-in-check" }) : ""}${summary.canRemove ? btn("Remove", { sm: true, variant: "ghost", href: "/settings/change/flexible-sign-in-clear" }) : ""}</div>`;
-      return settingsSection({ id: "flexible-sign-in", title, state: status.state === "none" ? " · none" : status.state === "refused" ? " · not accepted" : " · saved", attrs, lead,
-        ...(summary.canSave ? { right: btn(status.state === "none" ? "Add" : "Replace", { sm: true, href: "/settings/change/flexible-sign-in" }) } : {}),
-        body: joinHtml([summary.threadsOn ? "" : infoLine("Interactive agent threads are off. An instance operator turns them on above."), acts]) });
+      const lead = status.state === "none"
+        ? "None. Threads use your own Claude sign-in: run claude setup-token in a terminal, then add the token here. It powers only threads you start."
+        : status.state === "refused"
+          ? "Claude didn't accept it. Run claude setup-token again and replace it."
+          : `Saved ${status.savedAt.slice(0, 10)}. ${signInCheckWords(statusCheck(status))} It powers only threads you start; a password reset ends it.`;
+      const actions: Array<{ label: string; href: string; variant?: "primary" | "outline" | "ghost"; sm?: boolean }> = [];
+      if (summary.canSave) actions.push({ label: status.state === "none" ? "Add" : "Replace", href: "/settings/change/flexible-sign-in", sm: true });
+      if (status.state !== "none" && summary.canCheck) actions.push({ label: "Check again", href: "/settings/change/flexible-sign-in-check", variant: "ghost", sm: true });
+      if (status.state !== "none" && summary.canRemove) actions.push({ label: "Remove", href: "/settings/change/flexible-sign-in-clear", variant: "ghost", sm: true });
+      return {
+        id: "flexible-sign-in",
+        title,
+        state: status.state === "none" ? " · none" : status.state === "refused" ? " · not accepted" : " · saved",
+        lead,
+        items: [
+          ...(summary.threadsOn ? [] : [{ type: "info" as const, text: "Interactive agent threads are off. An instance operator turns them on above." }]),
+          ...(actions.length > 0 ? [{ type: "actions" as const, actions }] : []),
+        ],
+      };
     },
     refusal: "Only you change your own Claude sign-in for threads.",
-    renderChange: ({ declaration, summary, problem, document }) => {
-      const home = `${sectionHref(declaration)}`;
-      const page = (heading: string, words: Html) => ({ title: heading, body: html`<div data-kit-page>${phoneHeader(heading, { back: home })}${doc(docHeader({ title: heading, back: [home, "General"], same: true }), words)}</div>` });
+    renderChangeData: ({ declaration, summary, problem, document }) => {
+      const home = sectionHref(declaration);
       const status = summary?.status ?? { state: "none" as const };
       if (document === "flexible-sign-in-clear") {
-        if (status.state === "none") return page("Remove your Claude sign-in", html`<p>You have no Claude sign-in for threads saved.</p>`);
-        return page("Remove your Claude sign-in", joinHtml([
-          html`<p>Your threads can't reach Claude until you add one again. The token still works at Claude until you revoke it in your Claude account.</p>`,
-          problem === null ? "" : notice(problem),
-          kitSectionForm({ proof: "flexible-sign-in-clear", action: "/settings/flexible-sign-in-clear", id: "flexible-sign-in-clear-form", native: true, save: { label: "Remove", variant: "danger" }, confirm: "Remove your Claude sign-in for threads", body: html`` }),
-          html`<div class="k-acts">${btn("Cancel", { variant: "ghost", href: home })}</div>`,
-        ]));
+        if (status.state === "none") {
+          return { group: "general", title: "Remove your Claude sign-in", sectionId: "flexible-sign-in-clear", backHref: home, paragraphs: ["You have no Claude sign-in for threads saved."] };
+        }
+        return {
+          group: "general",
+          title: "Remove your Claude sign-in",
+          sectionId: "flexible-sign-in-clear",
+          backHref: home,
+          problem,
+          paragraphs: ["Your threads can't reach Claude until you add one again. The token still works at Claude until you revoke it in your Claude account."],
+          form: { id: "flexible-sign-in-clear-form", proof: "flexible-sign-in-clear", action: "/settings/flexible-sign-in-clear", native: true, save: { label: "Remove", variant: "danger" }, confirm: "Remove your Claude sign-in for threads", fields: [] },
+          cancelHref: home,
+        };
       }
       if (document === "flexible-sign-in-check") {
-        if (status.state === "none") return page("Check your Claude sign-in", html`<p>You have no Claude sign-in for threads saved.</p>`);
-        return page("Check your Claude sign-in", joinHtml([
-          html`<p>Toolroll asks Claude to count the tokens of one word with your sign-in. It's only a check: it changes nothing, and it never clears a sign-in Claude didn't accept.</p>`,
-          problem === null ? "" : notice(problem),
-          kitSectionForm({ proof: "flexible-sign-in-check", action: "/settings/flexible-sign-in-check", id: "flexible-sign-in-check-form", native: true, save: { label: "Check again" }, confirm: "Check your Claude sign-in for threads", body: html`` }),
-          html`<div class="k-acts">${btn("Cancel", { variant: "ghost", href: home })}</div>`,
-        ]));
+        if (status.state === "none") {
+          return { group: "general", title: "Check your Claude sign-in", sectionId: "flexible-sign-in-check", backHref: home, paragraphs: ["You have no Claude sign-in for threads saved."] };
+        }
+        return {
+          group: "general",
+          title: "Check your Claude sign-in",
+          sectionId: "flexible-sign-in-check",
+          backHref: home,
+          problem,
+          paragraphs: ["Toolroll asks Claude to count the tokens of one word with your sign-in. It's only a check: it changes nothing, and it never clears a sign-in Claude didn't accept."],
+          form: { id: "flexible-sign-in-check-form", proof: "flexible-sign-in-check", action: "/settings/flexible-sign-in-check", native: true, save: { label: "Check again" }, confirm: "Check your Claude sign-in for threads", fields: [] },
+          cancelHref: home,
+        };
       }
       const heading = status.state === "none" ? "Add your Claude sign-in" : "Replace your Claude sign-in";
-      if (summary?.passwordFree === true) return page(heading, passwordFirst(home));
-      return page(heading, joinHtml([
-        html`<p>Threads you start run on your own Claude plan, through this sign-in. Toolroll keeps it for you alone and never shows it again.</p>`,
-        problem === null ? "" : notice(problem),
-        kitSectionForm({ proof: "flexible-sign-in", action: "/settings/flexible-sign-in", id: "flexible-sign-in-form", native: true, save: { label: "Save" }, confirm: heading,
-          body: secretInput({ id: "flexible-sign-in-token", name: "token", label: "Your Claude sign-in", required: true, hint: "In a terminal, run claude setup-token, finish signing in, and paste the token it prints." }) }),
-        html`<div class="k-acts">${btn("Cancel", { variant: "ghost", href: home })}</div>`,
-      ]));
+      if (summary?.passwordFree === true) {
+        return { group: "general", title: heading, sectionId: "flexible-sign-in", backHref: home, notes: ["This needs a Toolroll password, and you haven't set one. Run toolroll password set in a terminal, then sign in here with it."], cancelHref: home, cancelLabel: "Back" };
+      }
+      return {
+        group: "general",
+        title: heading,
+        sectionId: "flexible-sign-in",
+        backHref: home,
+        problem,
+        paragraphs: ["Threads you start run on your own Claude plan, through this sign-in. Toolroll keeps it for you alone and never shows it again."],
+        form: {
+          id: "flexible-sign-in-form",
+          proof: "flexible-sign-in",
+          action: "/settings/flexible-sign-in",
+          native: true,
+          save: { label: "Save" },
+          confirm: heading,
+          fields: [
+            { kind: "secret", id: "flexible-sign-in-token", name: "token", label: "Your Claude sign-in", required: true, hint: "In a terminal, run claude setup-token, finish signing in, and paste the token it prints." },
+          ],
+        },
+        cancelHref: home,
+      };
     },
   };
 }
@@ -587,16 +849,4 @@ export function generalSections(deps: GeneralDeps): SectionImpls {
     advanced: advancedSection(),
     "local-mode": localModeSection(deps),
   } as unknown as SectionImpls;
-}
-
-/** The General area page's body (the frame is the caller's). */
-export function generalBody(impls: SectionImpls, base: Base, asked: { section: string | null; open: boolean }, said: { said: string | null; problem: string | null }): { body: Html; shown: string[] } {
-  return areaBody("general", impls, base, asked, said);
-}
-/** An area page's body: what the last act said (once), where the asked section is, then each admitted section. */
-export function areaBody(name: SettingsArea, impls: SectionImpls, base: Base, asked: { section: string | null; open: boolean }, said: { said: string | null; problem: string | null }): { body: Html; shown: string[] } {
-  const area = renderArea(name, impls, base, asked);
-  const sentence = (text: string) => `${text.charAt(0).toUpperCase()}${text.slice(1)}`;
-  const answered = said.problem ? notice(sentence(said.problem)) : said.said ? infoLine(sentence(said.said)) : html``;
-  return { body: joinHtml([answered, area.jump, ...area.sections]), shown: area.shown };
 }

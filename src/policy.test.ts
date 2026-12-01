@@ -5,8 +5,9 @@
  * build() before a run starts, race lanes, chats,
  * subagents and flow steps.
  */
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import { htmlString } from "./html.js";
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -25,7 +26,8 @@ import { toolLaunchFor, validateToolSpec } from "./project-tools.js";
 import { runFlowSteps, type StepIo } from "./flow-steps.js";
 import { flowFromSteps } from "./flows.js";
 import { setAuthMode } from "./keys.js";
-import { policyHtml } from "./policy-ui.js";
+import { buildPolicySections } from "./server/settings.js";
+import { SettingsAreaPageView } from "./browser/views/settings-pages-view.js";
 import { termsArgs } from "../test/approval-terms.js";
 
 const T0 = new Date("2026-09-28T09:00:00.000Z");
@@ -323,8 +325,19 @@ describe("the page and the command line", () => {
       expect((await post([...wanted, ["ceiling", "escalated"], ["password", sam.token]], samCookie)).status).toBe(403);
       expect(store.orgPolicy().ceiling).toBe("standard");
       // Read-only, it says what's in force and who sets it, with no form.
-      const readOnly = htmlString(policyHtml({ policy: store.orgPolicy(), history: store.policyHistory(), canChange: false, toolNames: [] }, {}));
+      const readOnly = renderToStaticMarkup(createElement(SettingsAreaPageView, {
+        view: {
+          kind: "settings-area",
+          group: "policy",
+          title: "Policy",
+          said: null,
+          problem: null,
+          jump: [],
+          sections: buildPolicySections(store.orgPolicy(), store.policyHistory(), false, []),
+        },
+      }));
       expect(readOnly).not.toContain("<form");
+      expect(readOnly).toContain("An instance operator sets the policy.");
     } finally {
       await new Promise<void>(resolve => server.close(() => resolve()));
     }

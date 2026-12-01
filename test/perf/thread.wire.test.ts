@@ -19,14 +19,13 @@ import { threadWorld, type ThreadWorld } from "../flexible-thread-world.js";
 import { fakePid } from "../fake-pid.js";
 import { addApprover } from "../../src/scope.js";
 import { createDecisionServer, type DecisionServer } from "../../src/serve.js";
-import { flexibleDigestOf, flexibleTermsJson, type FlexibleTerms } from "../../src/flexible.js";
-import { admitFlexibleTurn, beginFlexibleTurn } from "../../src/flexible-turns.js";
-import { attachFlexibleAgent, startFlexibleThreadSession, type FlexibleSessions } from "../../src/flexible-session.js";
+import { admitFlexibleTurn, beginFlexibleTurn, flexibleDigestOf, flexibleTermsJson, setFlexibleSetting, type FlexibleTerms } from "../../src/agent-thread/guards.js";
+import { attachFlexibleAgent, startFlexibleThreadSession, type FlexibleSessions } from "../../src/agent-thread/session.js";
 
-vi.mock("../../src/flexible-available.js", async original => ({ ...await original<typeof import("../../src/flexible-available.js")>(), flexibleAvailable: () => true }));
+vi.mock("../../src/agent-thread/guards.js", async original => ({ ...await original<typeof import("../../src/agent-thread/guards.js")>(), flexibleAvailable: () => true }));
 const held = vi.hoisted(() => ({ sessions: null as unknown }));
-vi.mock("../../src/flexible-session.js", async importOriginal => {
-  const real = await importOriginal<typeof import("../../src/flexible-session.js")>();
+vi.mock("../../src/agent-thread/session.js", async importOriginal => {
+  const real = await importOriginal<typeof import("../../src/agent-thread/session.js")>();
   return { ...real, openFlexibleSessions: (...args: Parameters<typeof real.openFlexibleSessions>) => {
     const opened = real.openFlexibleSessions(...args);
     if (opened.ok) held.sessions = opened.sessions;
@@ -65,6 +64,7 @@ beforeAll(async () => {
   const terms: FlexibleTerms = { version: 1, repo: world.project, signer: "pat", signerGeneration: store.accountOf("pat")!.generation, starters: "approvers-with-access", passwordFreeUpTo: "full",
     max: "full", default: "full", network: "confined", caps: { liveThreads: 3, turnsPerDayProject: 300, turnsPerDayPerson: 150, measuredMicrousdPerDay: null } };
   const digest = flexibleDigestOf(terms), at = new Date().toISOString();
+  setFlexibleSetting(store, true, "pat", new Date(at));
   store.handle.prepare(`INSERT INTO flexible_terms (repo, terms_json, digest, signed_terms_json, signed_digest, signed_by, signed_at, proof, changed_by, changed_at)
     VALUES (?, ?, ?, ?, ?, 'pat', ?, 'password-now', 'pat', ?)`).run(world.project, flexibleTermsJson(terms), digest, flexibleTermsJson(terms), digest, at, at);
   mkdirSync(join(world.state, "threads", T1), { recursive: true });

@@ -977,7 +977,7 @@ describe("bare-scope scripts", () => {
     ["a diff that couldn't be read", null, true],
     ["docs", ["docs/plans/x.md", "CHANGELOG.md"], false],
     ["tests", ["src/store.test.ts", "test/helper.ts"], false],
-    ["the browser's code and styles", ["src/browser/page.tsx", "src/server/console.css"], false],
+    ["the browser's code and styles", ["src/browser/page.tsx", "src/design/kit.css"], false],
     ["a journey script", ["scripts/app-e2e.mjs"], false],
     ["docs beside the store", ["docs/a.md", "src/store.ts"], true],
   ] as [string, string[] | null, boolean][])("%s", (_what, changed, runs) => {

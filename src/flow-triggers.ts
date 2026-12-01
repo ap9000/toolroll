@@ -1,5 +1,6 @@
 import { adapterPolicy } from "./server/route-policy.js";
-import { html, htmlString, postForm, styleElement, type Html } from "./html.js";
+import { bareInlineDocument } from "./server/bare-document.js";
+import { html, htmlString, postForm, type Html } from "./html.js";
 /**
  * Flow triggers (v82): what starts cards in a flow without someone adding
  * them by hand.
@@ -1495,8 +1496,7 @@ p{color:var(--muted)}.trap{position:absolute;left:-10000px;width:1px;height:1px;
 
 /** The public page: the button's name and its questions, nothing about the flow, the project or anyone in it. */
 function formHtml(label: string, body: Html): string {
-  return htmlString(html`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex">
-<title>${label}</title>${styleElement(FORM_CSS)}</head><body><main><h1>${label}</h1><div class="card">${body}</div></main></body></html>`);
+  return htmlString(bareInlineDocument({ title: label, style: FORM_CSS, body, noindex: true }));
 }
 
 /** The page's bytes (the public route writes them itself, with its own headers). */
@@ -1510,7 +1510,7 @@ export function flowFormPage(store: Store, token: string, now: Date): FormAnswer
   if (!adapterPolicy({ caller: "anonymous", capability: "none" }, undefined, source => source === "flow" && store.getFlow(trigger.flow) !== null).ok) return { status: 403, html: "" };
   const fields = config.questions.map((question, index) => html`<label>${question}${index === 0 ? html`<input name="a${index}" required maxlength="200" autocomplete="off">` : html`<textarea name="a${index}" maxlength="3000"></textarea>`}</label>`);
   // Signed out by nature: no session, so no CSRF; the trap, the shown time and the hourly limit guard it. It posts back to its own address.
-  return { status: 200, html: formHtml(config.label, postForm("", html`${fields}<div class="trap" aria-hidden="true"><label>Leave this empty<input name="website" tabindex="-1" autocomplete="off"></label></div><input type="hidden" name="t" value="${now.getTime()}"><button>Send</button>`, { signedOut: true })) };
+  return { status: 200, html: formHtml(config.label, html`<h1>${config.label}</h1>${postForm("", html`${fields}<div class="trap" aria-hidden="true"><label>Leave this empty<input name="website" tabindex="-1" autocomplete="off"></label></div><input type="hidden" name="t" value="${now.getTime()}"><button>Send</button>`, { signedOut: true })}`) };
 }
 
 /** POST a shared form: at most one card per submission, keys refused, a limit per hour, and quiet about what a bot did wrong. */

@@ -104,7 +104,7 @@ test("a compressed page reflecting a guess carries only fresh masks of the token
       expect(page.text).not.toContain(raw);
       expect(page.text).toMatch(/"csrf":"m[0-9a-f]{128}"/);
     }
-    const [first, second] = [tokensIn((await get("/settings", coding)).text), tokensIn((await get("/settings", coding)).text)];
+    const [first, second] = [tokensIn((await get("/settings/general", coding)).text), tokensIn((await get("/settings/general", coding)).text)];
     expect(first.length).toBeGreaterThan(1);
     expect(new Set([...first, ...second]).size).toBe(first.length + second.length);
     expect((await post(first[0]!)).status).toBe(303);

@@ -5,8 +5,7 @@
  * both; the overview's old anchors from the one table both read. The app's listeners end when the page is replaced.
  */
 import { afterEach, describe, expect, test } from "vitest";
-import { modelsScript } from "../../models-ui.js";
-import { HUB_ANCHOR_SCRIPT, HUB_ANCHORS } from "../../settings-groups-ui.js";
+import { HUB_ANCHORS } from "../../settings-anchors.js";
 import { hubAnchorTarget, modelFilterWork } from "./settings.js";
 
 const PAGE = `<div class="models"><form class="role"><input data-model-filter hidden>` +
@@ -23,7 +22,6 @@ let stop: (() => void) | null = null;
 afterEach(() => { stop?.(); stop = null; document.body.innerHTML = ""; });
 
 describe.each([
-  ["the page script string", () => { new Function(modelsScript())(); return () => undefined; }],
   ["the app", () => { const page = new AbortController(); modelFilterWork(page.signal); return () => page.abort(); }],
 ] as const)("the models page's search box: %s", (_, start) => {
   test("shows the box and narrows each list to the matches, keeping the chosen model", () => {
@@ -53,8 +51,7 @@ test("the app's box stops with its page, and a redrawn page gets its box again",
   expect(shown()).toEqual(["sonnet", "gpt-5"]);
 });
 
-test("an old overview anchor leads where the page script sends it, from the same table", () => {
-  expect(HUB_ANCHOR_SCRIPT).toContain(JSON.stringify(HUB_ANCHORS));
+test("an old overview anchor leads where the shared table sends it", () => {
   for (const [anchor, page] of Object.entries(HUB_ANCHORS)) expect(hubAnchorTarget(`#${anchor}`)).toBe(page);
   for (const hash of ["", "#", "#models", "#constructor", "#__proto__", "#%E0%A4%A"]) expect(hubAnchorTarget(hash), hash).toBeNull();
 });

@@ -13,7 +13,7 @@ import { join } from "node:path";
 import { openStore, type Store } from "../store.js";
 import { flowFromSteps } from "../flows.js";
 import { addFlowTriggerTo, saveSigningSecret } from "../flow-triggers.js";
-import { flowView } from "../flows-ui.js";
+import { flowView } from "../flow-view-data.js";
 import { FlowView } from "./views/flow-view.js";
 
 const T0 = new Date("2026-10-19T12:00:00.000Z");

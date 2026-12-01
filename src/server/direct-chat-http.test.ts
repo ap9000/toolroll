@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
 import { createDemoSandbox } from "../demo.js";
-import type { CustodyIO, ProcessWitness, ProcRow } from "../flexible-custody.js";
+import type { CustodyIO, ProcessWitness, ProcRow } from "../agent-thread/custody.js";
 import { declareNewInstallSolo } from "../install-mode.js";
 import { addApprover } from "../scope.js";
 import { createDecisionServer } from "../serve.js";
@@ -311,7 +311,7 @@ describe("Direct Chat HTTP + SSE routes", () => {
       task_id, scope_digest, pr_url, merge_token, merge_reserved_at, detail, created_at, state_at) VALUES (?, ?, 1, ?, 'keep-branch', ?, ?, 'toolroll/chat-1', '{}', 'alex', 1, NULL, 'solo-session', 'kept',
       NULL, NULL, NULL, NULL, NULL, NULL, ?, ?)`).run("d".repeat(32), started.threadId, repo, "a".repeat(40), sha, T0.toISOString(), T0.toISOString());
     const saved = await world.send(`/direct-chats/${started.threadId}`, "GET", { cookie: world.cookie });
-    expect(saved.body).toContain(`To bring it in: <code class="k-mono" data-direct-chat-merge>git -C &#39;${repo}&#39; merge --ff-only ${sha}</code>`);
+    expect(saved.body).toMatch(new RegExp(`To bring it in: <code class="k-mono" data-direct-chat-merge(?:="")?>git -C (?:'|&#x27;|&#39;)${repo.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?:'|&#x27;|&#39;) merge --ff-only ${sha}</code>`));
     expect(addApprover(world.store, "jordan", T0, { name: "alex", token: world.token }).ok).toBe(true);
     expect((await world.send("/direct-chats", "GET", { cookie: world.cookie })).status).toBe(403);
   });

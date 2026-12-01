@@ -90,7 +90,7 @@ describe("the sheet and its one approval", () => {
     expect(sheet.status).toBe(200);
     expect(sheet.body).toContain("Ready for your approval");
     expect(sheet.body).toContain("Approve release");
-    expect(sheet.body).toContain("hasn&#39;t been read yet");
+    expect(sheet.body).toMatch(/hasn(?:&#39;|&#x27;)t been read yet/);
     expect(sheet.body).toContain("full access to this computer");
     expect(sheet.body).toContain(f.approved);
     expect(sheet.body).not.toContain("<script>alert(1)</script>");

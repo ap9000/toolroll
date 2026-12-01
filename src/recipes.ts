@@ -6,9 +6,9 @@ import { createHash, randomBytes } from "node:crypto";
 import type { Store } from "./store.js";
 import { TEMPLATES } from "./templates.js";
 import { hasDisguisedText, hasForbiddenControls } from "./decision.js";
-import { parseAcceptanceCriteria } from "./scope.js";
+import { parseAcceptanceCriteria, ACCEPTANCE_LIMITS, type AcceptanceCriterion } from "./scope.js";
 import { validateTaskText, fileTaskProposal } from "./proposal.js";
-import { createScheduledFlow, describeSchedule, firstFireAt, parseSchedule, standingTermsProblems } from "./flow-schedule.js";
+import { composerSchedule, createScheduledFlow, describeSchedule, firstFireAt, parseSchedule, standingTermsProblems } from "./flow-schedule.js";
 import { applyModeToNewFiling } from "./plan-auto.js";
 import { canonicalProject } from "./project.js";
 import type { ContractIssue } from "./contracts/contract.js";
@@ -57,6 +57,47 @@ const recipeProject = (repo: string): string => {
   try { return canonicalProject(repo) ?? resolve(repo); }
   catch (error) { if (error instanceof FolderUnavailable) throw new RecipeError("This project's folder didn't answer. Try again in a moment.", 503); throw error; }
 };
+
+export function recipeFromForm(body: URLSearchParams): RecipeDocument {
+  for (const name of ["name", "description", "goal", "not", "touches", "planning", "deliverable", "cadence", "repeat", "time", "timezone", "weekday", "interval", "interval-unit", "ceiling", "source", "sourceRevision", "projectRevision", "repo", "preview", "purpose", "sourceFormat"]) {
+    if (body.getAll(name).length > 1) throw new RecipeError(`Choose one ${name} value.`);
+  }
+  if (!["once", "repeat"].includes(body.get("cadence") ?? "")) throw new RecipeError("Choose run once or repeat.");
+  const schedule = body.get("cadence") === "once" ? { ok: true as const, schedule: null } : composerSchedule(body);
+  if (!schedule.ok) throw new RecipeError(schedule.message);
+  if (body.get("cadence") === "repeat" && schedule.schedule === null) throw new RecipeError("Choose a repeating schedule.");
+  const acceptance: AcceptanceCriterion[] = [];
+  for (let i = 0; i < ACCEPTANCE_LIMITS.criteria; i++) {
+    for (const key of ["statement", "how", "id"]) if (body.getAll(`criterion-${i}-${key}`).length > 1) throw new RecipeError("A success check has duplicated fields.");
+    const statement = (body.get(`criterion-${i}-statement`) ?? "").trim();
+    const how = (body.get(`criterion-${i}-how`) ?? "").trim();
+    if (!statement && !how) continue;
+    acceptance.push({ id: body.get(`criterion-${i}-id`) || `c${i + 1}`, statement, how: how || null, evidence: body.getAll(`criterion-${i}-evidence`) as AcceptanceCriterion["evidence"] });
+  }
+  for (const key of body.keys()) if (/^criterion-/.test(key) && (!/^criterion-(?:[0-9]|1[01])-(?:statement|how|id|evidence)$/.test(key))) throw new RecipeError("A recipe supports at most 12 success checks.");
+  const inputs: RecipeInput[] = [];
+  for (let i = 0; i < RECIPE_INPUT_LIMIT; i++) {
+    for (const key of ["key", "label", "default"]) if (body.getAll(`input-${i}-${key}`).length > 1) throw new RecipeError("A question has duplicated fields.");
+    const key = (body.get(`input-${i}-key`) ?? "").trim(), label = (body.get(`input-${i}-label`) ?? "").trim(), defaultValue = (body.get(`input-${i}-default`) ?? "").trim();
+    if (key || label || defaultValue) inputs.push({ key, label, defaultValue: defaultValue || null });
+  }
+  for (const key of body.keys()) if (key.startsWith("input-") && !/^input-[0-7]-(?:key|label|default)$/.test(key)) throw new RecipeError("A recipe supports at most 8 questions.");
+  const sourceFormat = body.get("sourceFormat") ?? "1";
+  if (!["1", "2"].includes(sourceFormat)) throw new RecipeError("Choose a supported source recipe format.");
+  if (sourceFormat === "2" && inputs.length === 0 && [body.get("name"), body.get("description"), body.get("goal"), body.get("not"), ...acceptance.map(one => one.statement)].some(text => /\{\{|\}\}/.test(text ?? ""))) throw new RecipeError("Remove the input placeholders before saving a fixed recipe, or keep a question for each one.");
+  const ceiling = (body.get("ceiling") ?? "").trim();
+  return parseRecipe({ format: "standing-orders-recipe", version: inputs.length ? 2 : 1, ...(inputs.length ? { inputs } : {}), name: body.get("name") ?? "", description: body.get("description") ?? "", goal: body.get("goal") ?? "", outOfScope: body.get("not") || null,
+    touches: (body.get("touches") ?? "").split(/[\n,]/).map(one => one.trim()).filter(Boolean), acceptance, planning: body.get("planning") ?? "auto", deliverable: body.get("deliverable") ?? "branch", schedule: schedule.schedule, costCeilingUsd: ceiling === "" ? null : Number(ceiling) });
+}
+
+export function recipeAnswersFromForm(body: URLSearchParams): Map<string, string> {
+  const answers = new Map<string, string>();
+  for (const key of body.keys()) if (key.startsWith("answer-")) {
+    if (body.getAll(key).length !== 1) throw new RecipeError("A question has more than one answer.");
+    answers.set(key.slice(7), body.get(key)!);
+  }
+  return answers;
+}
 
 /** What a refusal at each top-level field tells the person, after the path-named line. */
 const FIELD_ADVICE: Record<string, string> = {

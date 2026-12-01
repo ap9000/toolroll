@@ -20,9 +20,9 @@ import { V190_DROPPED_INDEXES, V190_INDEXES, V190_STEPS } from "./query-index-sc
 import { V177_SCHEMA, V177_OBJECTS, WORKSPACE_ID_PATTERN, RECOVERY_GENERATION_PATTERN, type WorkspaceIdentity } from "./workspace-identity-schema.js";
 import { adoptChatAttachments, adoptPhoneVia, chatAttachmentShapeProblem, companionChatShapeProblem, companionPasskeyShapeProblem, companionShapeProblem, phoneViaShapeProblem, V191_STEPS, V192_STEPS } from "./companion/schema.js";
 import { adoptPhoneApprovals, phoneApprovalsShapeProblem, V193_STEPS } from "./phone-approvals-schema.js";
-import { endThreadAuthorityFor } from "./flexible-authority-end.js";
-import { relayCancel } from "./flexible-relay-cancel.js";
-import { endLapsedFlexible } from "./flexible.js";
+import { endThreadAuthorityFor } from "./agent-thread/custody.js";
+import { relayCancel } from "./agent-thread/guards.js";
+import { endLapsedFlexible } from "./agent-thread/guards.js";
 import { refArchived, taskArchived, taskCancelled } from "./task-archive.js";
 export { refArchived, taskArchived } from "./task-archive.js";
 import { CHAT_PROVIDERS, CHAT_TABLES } from "./contracts/chat-tables.js";

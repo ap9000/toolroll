@@ -17,7 +17,7 @@ import { sealVerificationReceipt } from "./verification-evidence.js";
 import { createDecisionServer } from "./serve.js";
 import { resultHoldUpSentence } from "./needs-you.js";
 import type { BrowserWorkspace } from "./browser-workspace.js";
-import { MISMATCH_HEADLINE } from "./workspace-ui.js";
+import { MISMATCH_HEADLINE } from "./workspace-projection.js";
 
 const NOW = new Date("2026-10-02T12:00:00.000Z");
 const ago = (minutes: number) => new Date(NOW.getTime() - minutes * 60_000);
@@ -163,13 +163,11 @@ describe("one source for requirements, checks and times (c2)", () => {
   test("a refuted report's requirements read Unverified on the card and in the Checks tab alike", async () => {
     const result = await resultOf("order-export-refuted");
     expect(result.panel!.status!.details.find(one => one.key === "requirements")).toMatchObject({ text: "Unverified" });
-    const checks = result.panel!.views.find(one => one.key === "checks")!.html;
-    const words = [...checks.matchAll(/data-matrix-state="[^"]+">([^<]+)</g)].map(match => match[1]);
-    expect(words).toEqual(["Unverified", "Unverified"]);
+    expect(result.panel!.checks.matrix.map(one => one.label)).toEqual(["Unverified", "Unverified"]);
     // A verified one agrees the other way: 2 of 2 met on the card, Met ×2 in the tab.
     const met = await resultOf("search-typo-tolerance");
     expect(met.panel!.status!.details.find(one => one.key === "requirements")).toMatchObject({ text: "2 of 2 met" });
-    expect([...met.panel!.views.find(one => one.key === "checks")!.html.matchAll(/data-matrix-state="[^"]+">([^<]+)</g)].map(match => match[1])).toEqual(["Met", "Met"]);
+    expect(met.panel!.checks.matrix.map(one => one.label)).toEqual(["Met", "Met"]);
   });
 
 });

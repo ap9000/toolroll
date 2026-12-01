@@ -37,8 +37,8 @@ vi.mock("./lead-queue-runtime.js", async real => {
 import { spawn, type ChildProcess } from "node:child_process";
 import { startConsole } from "./operate.js";
 import { openStore, type Store } from "./store.js";
-import { DirectChatHost } from "./direct-chat.js";
-import { defaultCustodyIO } from "./flexible-launch.js";
+import { DirectChatHost } from "./agent-thread/direct-host.js";
+import { defaultCustodyIO } from "./agent-thread/custody.js";
 import { inRehearsal } from "./rehearsal.js";
 
 const outbound: string[] = [];

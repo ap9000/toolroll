@@ -12,8 +12,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, symlinkSync
 import { dirname, join, relative } from "node:path";
 import { describe, expect, test, vi } from "vitest";
 import { codexFenceArgv, codexFenceConfig, ExactFileChanged, fenceFor, runFolders, sandboxedSpawn, taskBoundary, trustedWorktreeBinding, writeAllowlist, type LaunchFence } from "../../src/agent-fence.js";
-import { codingSkillsManifest } from "../../src/coding-context.js";
-import { codingSessionPermissions } from "../../src/coding-provider.js";
+import { codingSessionPermissions, codingSkillsManifest } from "../../src/agent-thread/fence.js";
 import { materializeProjectSkills, type SkillsManifest } from "../../src/project-skills.js";
 import * as storage from "../../src/protected-storage.js";
 import { checkSkillsManifest, skillsGrant } from "../../src/skills-manifest.js";

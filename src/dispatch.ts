@@ -16,7 +16,7 @@ import { plannerSourceProblemOf } from "./planner-source.js";
 import { authPauseOf, authWaitOf, messageCommand, providerName, signInReason, type AuthPause } from "./provider-auth.js";
 import { signInCommandFor } from "./first-run.js";
 import { LOGIN_PROBE, PATH_PROBE } from "./phase-routing.js";
-import { REVIEW_TOKENS, resultStatusOf, reviewFactsOf } from "./workspace-ui.js";
+import { REVIEW_TOKENS, resultStatusOf, reviewFactsOf } from "./workspace-projection.js";
 import { replacedWords } from "./task-status.js";
 import { failedAttemptSentence, latestFinishedAttempt } from "./needs-you.js";
 import { buildReviewOf } from "./review-switch.js";
@@ -24,7 +24,7 @@ import { vanishedStopOf, vanishedStopSentence } from "./vanished-retry.js";
 import { routeChangeOf } from "./route-change.js";
 import { wasInterrupted } from "./run-ending.js";
 import { BUILT_IN, PLANNER_INCIDENT_KINDS, refArchived, parseCapabilityKey, type ChatSnapshot, type ReviewRequestOrigin, type ReviewRetryState, type Store, type TaskState } from "./store.js";
-import { shortWhen, viewerZone } from "./when-html.js";
+import { shortWhen, viewerZone } from "./when.js";
 import { quietHolds, RELEASE_CHECK_WAIT_DETAIL, runningReleaseCheck } from "./release-quiet.js";
 
 export const DEFAULT_MAX_OPEN_DECISIONS = 5;

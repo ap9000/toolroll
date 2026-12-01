@@ -1,4 +1,4 @@
-import { fullWhen, shortWhen } from "../../when-html.js";
+import { fullWhen, shortWhen } from "../../when.js";
 import { renderNow, renderZone } from "../render-env.js";
 
 /** "16:39" today, "Yesterday 16:39", else "Sep 28", in the viewer's zone: the one formatter every time on every

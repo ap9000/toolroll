@@ -4,7 +4,7 @@
  * page back, and a pre-rendered panel opened over another is the one thing not inert.
  */
 import { beforeAll, beforeEach, expect, test } from "vitest";
-import { closeAll, installKitBehavior } from "./kit/behavior.js";
+import { closeAll, installKitBehavior } from "./ui/kit/behavior.js";
 
 const $ = (id: string) => document.getElementById(id)!;
 const anyInert = () => Array.from(document.querySelectorAll<HTMLElement>("*")).filter(element => element.inert).map(element => element.id || element.className);

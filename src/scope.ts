@@ -1,11 +1,9 @@
 // The rubric's vocabulary loads before anything that reaches the plan contract (see contracts/acceptance-terms.ts).
 export { ACCEPTANCE_LIMITS, EVIDENCE_KINDS, type EvidenceKind } from "./contracts/acceptance-terms.js";
-import { flexibleCandidateChangeRefusal } from "./flexible-merge-guard.js";
+import { directChatShipSealAllowed, flexibleCandidateChangeRefusal, laptopShipSealAllowed } from "./agent-thread/guards.js";
 import { cardShowsScope, cardTermsDigest } from "./chat-terms.js";
 import { mintSecret } from "./secret-mint.js";
 import { sessionStandsIn } from "./install-mode.js";
-import { laptopShipSealAllowed } from "./flexible-laptop.js";
-import { directChatShipSealAllowed } from "./direct-chat-laptop.js";
 import { agentOnlyChange } from "./agent-change-check.js";
 import { passwordlessOn } from "./passwordless.js";
 import { routeChangeProblem } from "./route-change-check.js";

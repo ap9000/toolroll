@@ -106,8 +106,8 @@ describe("the exact-run control on the console (v52)", () => {
     const control = controlOf(taskHtml);
     expect(control).toContain('data-task-control="stop"');
     expect(control).toContain(`data-control-run="${runId}"`);
-    expect(control).toContain(`<input type="hidden" name="run" value="${runId}">`);
-    const chatHtml = await page(cookie, "/chat?task=payouts");
+    expect(control).toMatch(new RegExp(`<input type="hidden" name="run" value="${runId}"/?>`));
+    const chatHtml = await (await fetch(url("/chat?task=payouts"), { headers: { cookie } })).text();
     expect(controlOf(chatHtml)).toContain(`data-control-run="${runId}"`);
     expect(controlOf(chatHtml)).toContain('data-task-control="stop"');
     expect(chatHtml).toContain('<section id="task-chat-live"');
@@ -148,9 +148,9 @@ describe("the exact-run control on the console (v52)", () => {
     finalize(store, leaseId, { kind: "interrupted", runId, taskId: "payouts", stopRun: runId, now: new Date() });
     const paused = controlOf(await page(cookie, "/t/payouts"));
     expect(paused).toContain('data-task-control="paused"');
-    expect(paused).toContain(`<input type="hidden" name="run" value="${runId}">`);
+    expect(paused).toMatch(new RegExp(`<input type="hidden" name="run" value="${runId}"/?>`));
     expect(paused).toContain("preserved");
-    expect(controlOf(await page(cookie, "/chat?task=payouts"))).toContain('data-task-control="paused"');
+    expect(controlOf(await (await fetch(url("/chat?task=payouts"), { headers: { cookie } })).text())).toContain('data-task-control="paused"');
   });
 
   test("chat proposals stop once and resume once, on a person's own signed-in click, never a bearer's", async () => {
@@ -262,7 +262,7 @@ describe("the exact-run control on the console (v52)", () => {
     const ceremony = nativePage(await armed.text());
     // One card, one button (docs/plans/plain-toolroll.md P1.3), over the same post and nonce.
     expect(ceremony).toContain(`Resume build #${runId}?`);
-    expect(ceremony).toContain('<label>Your password<input type="password" name="token" autocomplete="current-password"></label>');
+    expect(ceremony).toMatch(/<label>Your password<input(?=[^>]*type="password")(?=[^>]*name="token")(?=[^>]*autocomplete="current-password")[^>]*><\/label>/i);
     expect(ceremony).toContain("Resuming approves nothing new.");
     expect(ceremony.match(/<button type="submit">/g)).toHaveLength(1);
     const nonce = /name="nonce" value="([A-Za-z0-9_-]+)"/.exec(ceremony)?.[1];
@@ -399,7 +399,7 @@ describe("the exact-run control on the console (v52)", () => {
     const html = await page(alex, "/t/payouts");
     const control = controlOf(html);
     expect(control).toContain("Paused. It can wait until");
-    expect(control).toContain('datetime="2026-10-11T14:45:00.000Z"');
+    expect(control).toMatch(/datetime="2026-10-11T14:45:00\.000Z"/i);
     expect(control).toContain("(20 min) before it ends.");
     expect(control).toContain('data-task-control="resume"');
     expect(control).not.toContain('data-task-control="pause"');

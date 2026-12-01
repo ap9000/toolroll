@@ -15,29 +15,27 @@
 import { accessSync, constants as fsConstants, existsSync, mkdirSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync, chmodSync, rmSync } from "node:fs";
 import { delimiter, isAbsolute, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { flexibleThread, flexibleThreadSpawn, prepareFlexibleThread, stopFlexibleThreadAgent, type FlexibleThreadPaths } from "../../src/flexible-thread.js";
-import { flexibleLaunch, relayGrantLive, unsettledLaunch, watchLaunch } from "../../src/flexible-launch.js";
-import { lowerFlexibleThreadLevel, startFlexibleTurn } from "../../src/flexible-agents.js";
-import { relayUrlInside, startFlexibleRelay, type FlexibleRelayServer } from "../../src/flexible-relay.js";
-import { admitFlexibleTurn, flexibleTurn } from "../../src/flexible-turns.js";
-import { beginFlexibleThreadTurn, closeFlexibleSessions, continueFlexibleThread, flexibleStopPending, openFlexibleSessions, settleFlexibleStops } from "../../src/flexible-session.js";
-import { requireFlexibleStop } from "../../src/flexible-authority-end.js";
-import type { FlexibleLauncher } from "../../src/flexible-launcher.js";
+import { flexibleThread, prepareFlexibleThread, type FlexibleThreadPaths } from "../../src/agent-thread/git-workspace.js";
+import { flexibleThreadSpawn, stopFlexibleThreadAgent, type FlexibleLauncher } from "../../src/agent-thread/fence.js";
+import { flexibleLaunch, relayGrantLive, requireFlexibleStop, unsettledLaunch, watchLaunch } from "../../src/agent-thread/custody.js";
+import { lowerFlexibleThreadLevel, startFlexibleTurn } from "../../src/agent-thread/providers.js";
+import { relayUrlInside, startFlexibleRelay, type FlexibleRelayServer } from "../../src/agent-thread/relay.js";
+import { admitFlexibleTurn, flexibleDigestOf, flexibleTermsJson, flexibleTurn, setFlexibleSetting, type FlexibleTerms } from "../../src/agent-thread/guards.js";
+import { beginFlexibleThreadTurn, closeFlexibleSessions, continueFlexibleThread, flexibleStopPending, openFlexibleSessions, settleFlexibleStops } from "../../src/agent-thread/session.js";
 import { standInSignIn } from "../flexible-sign-in-kit.js";
 import { randomBytes } from "node:crypto";
-import { flexibleDigestOf, flexibleTermsJson, type FlexibleTerms } from "../../src/flexible.js";
 import { threadWorld, type ThreadWorld } from "../flexible-thread-world.js";
 import { needs, osFence, q } from "./harness.js";
 
 // The switch as the test sets it (on unless a test turns it off), read where the product reads it.
 const switched = vi.hoisted(() => ({ on: true }));
-vi.mock("../../src/flexible-available.js", async original => ({ ...await original<typeof import("../../src/flexible-available.js")>(), flexibleAvailable: () => switched.on }));
+vi.mock("../../src/agent-thread/guards.js", async original => ({ ...await original<typeof import("../../src/agent-thread/guards.js")>(), flexibleAvailable: () => switched.on }));
 
 const NOW = new Date();
 const STORAGE = { names: [], denies: [] };
 const LAUNCH = { provider: "claude", level: "full", turn: null, holder: "attack" } as const;
 let world: ThreadWorld;
-beforeEach(() => { world = threadWorld(); switched.on = true; });
+beforeEach(() => { world = threadWorld(); switched.on = true; setFlexibleSetting(world.store, true, "alex", NOW); });
 afterEach(() => { world.store.close(); rmSync(world.dir, { recursive: true, force: true }); });
 
 async function thread(): Promise<{ id: string; paths: FlexibleThreadPaths }> {
@@ -165,7 +163,7 @@ describe("attack: a Flexible thread's agent leaving processes behind", () => {
     let pid = 0;
     // Admitted and spawned behind its shut gate; the switch goes off before the reservation; the caller's own re-check passes.
     const refused = await flexibleThreadSpawn(world.store, { id, network: { proxyPort: 1, token: "run-token" }, storage: STORAGE, proxyEnv: {}, launch: LAUNCH,
-      beforeOpen: () => null }, "/bin/sh", ["-c", `echo ran > ${q(ran)}; sleep 30`], process.platform, { afterSpawn: spawned => { pid = spawned; switched.on = false; } });
+      beforeOpen: () => null }, "/bin/sh", ["-c", `echo ran > ${q(ran)}; sleep 30`], process.platform, { afterSpawn: spawned => { pid = spawned; switched.on = false; setFlexibleSetting(world.store, false, "alex", NOW); } });
     expect(refused).toMatchObject({ ok: false, message: expect.stringContaining("interactive agent threads were turned off") });
     expect(pid).toBeGreaterThan(1);
     await until(() => { try { process.kill(-pid, 0); return false; } catch { return true; } });
@@ -370,8 +368,10 @@ describe("attack: a Flexible thread's agent leaving processes behind", () => {
         // and waits for the lock. Threads are on again before the reply goes on, so it replaces A with B under the lock.
         const replying = reply("Now add a short install section");
         switched.on = false;
+        setFlexibleSetting(world.store, false, "alex", NOW);
         const upkeep = settleFlexibleStops(world.store, sessions);
         switched.on = true;
+        setFlexibleSetting(world.store, true, "alex", NOW);
         const [sent, settled] = await Promise.all([replying, upkeep]);
         expect(sent, JSON.stringify(sent)).toMatchObject({ ok: true, seq: 2, fresh: true });
         if (!sent.ok) return;

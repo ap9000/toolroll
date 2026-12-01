@@ -244,7 +244,7 @@ describe("project access and the action ledger", () => {
       const html = await response.text();
       expect(html).toContain("unresolved questions still wait");
       expect(html).not.toContain("review-retry-auto");
-      return new URLSearchParams([...html.matchAll(/<input type="hidden" name="([^"]+)" value="([^"]*)">/g)].map(one => [one[1]!, one[2]!]));
+      return new URLSearchParams([...html.matchAll(/<input(?=[^>]*type="hidden")(?=[^>]*name="([^"]+)")(?=[^>]*value="([^"]*)")[^>]*>/g)].map(one => [one[1]!, one[2]!]));
     };
     const wrongProject = await confirm(); wrongProject.set("token", ownerToken);
     await send("/projects/select", { path: beta });

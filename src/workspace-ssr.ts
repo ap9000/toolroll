@@ -14,14 +14,18 @@ import { existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { BrowserWorkspace } from './browser-workspace.js';
-import { reactMarkup, type Html } from './html.js';
+import type { BrowserFocusTask, BrowserStepUp, BrowserWorkspace } from './browser-workspace.js';
+import { html, reactMarkup, type Html } from './html.js';
 
 /** What the page's two renders read beyond the workspace (src/browser/render-env.ts RenderEnv). */
 export type RenderEnv = { now: number; zone: string; locale: string; width: number };
 /** The viewer, as the request tells it: what the render may know of the browser it draws for. */
 export type Viewer = { zone: string; locale: string; width: number };
-type Renderer = { renderWorkspace(workspace: BrowserWorkspace, env: RenderEnv): string };
+type Renderer = {
+  renderWorkspace(workspace: BrowserWorkspace, env: RenderEnv): string;
+  renderViewMarkup?: (view: NonNullable<BrowserWorkspace['view']>, csrf: string, env: RenderEnv, options?: { passwordless?: boolean; stepUp?: BrowserStepUp; localStepUp?: string }) => string;
+  renderFocusTaskMarkup?: (focus: BrowserFocusTask, csrf: string, env: RenderEnv, options?: { passwordless?: boolean; stepUp?: BrowserStepUp; localStepUp?: string }) => string;
+};
 
 /** undefined: not looked for yet; null: missing or failed to load (pages go without a server render, as before). */
 let renderer: Renderer | null | undefined;
@@ -104,5 +108,43 @@ export function drawWorkspace(workspace: BrowserWorkspace, viewer: Viewer, now: 
     // likewise); a running console sends the page without a server render, as before.
     if (STRICT) throw error;
     return null;
+  }
+}
+
+/** Draw a standalone typed view into static HTML for non-workspace callers (e.g. Bearer HTML reads). */
+export function drawView(
+  view: NonNullable<BrowserWorkspace['view']>,
+  csrf: string,
+  viewer: Viewer,
+  now: number = Date.now(),
+  options?: { passwordless?: boolean; stepUp?: BrowserStepUp; localStepUp?: string },
+): Html | null {
+  const draw = loadRenderer();
+  if (draw === null || typeof draw.renderViewMarkup !== 'function') return null;
+  const env = { now, zone: viewer.zone, locale: viewer.locale, width: viewer.width };
+  try {
+    return reactMarkup(draw.renderViewMarkup(view, csrf, env, options));
+  } catch (error) {
+    if (STRICT) throw error;
+    return null;
+  }
+}
+
+/** Draw a focused-task live region (`#task-chat-live`) via React SSR for `/chat/task-status`. */
+export function drawFocusTask(
+  focus: BrowserFocusTask,
+  csrf: string,
+  viewer: Viewer,
+  now: number = Date.now(),
+  options?: { passwordless?: boolean; stepUp?: BrowserStepUp; localStepUp?: string },
+): Html | null {
+  const draw = loadRenderer();
+  if (draw === null || typeof draw.renderFocusTaskMarkup !== 'function') return null;
+  const env = { now, zone: viewer.zone, locale: viewer.locale, width: viewer.width };
+  try {
+    return reactMarkup(draw.renderFocusTaskMarkup(focus, csrf, env, options));
+  } catch (error) {
+    if (STRICT) throw error;
+    return html``;
   }
 }

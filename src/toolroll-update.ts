@@ -36,7 +36,7 @@ import { clearWords, durableJson, LINGERING_LIMIT_MS, lingeringRun, lingeringWor
 import { activeUpdateWork, freezeUpdateGate, installUpdateGate, removeUpdateGate, updateAdmissionPaused, updateGateOwned } from "./update-gate.js";
 import { processMayBeAlive } from "./process-liveness.js";
 import { removeTerminalUpdateGate } from "./terminal-catalog.js";
-import { assertCodingUpdateStopped, backupCodingCatalog, codingCatalogExists, releaseStaleCodingOwner, removeCodingUpdateGate } from "./coding-update.js";
+import { assertCodingUpdateStopped, backupCodingCatalog, codingCatalogExists, releaseStaleCodingOwner, removeCodingUpdateGate } from "./agent-thread/coding-compat.js";
 import { installLaunchdService, launchdPlist, stopLaunchdService, writeFileDurably, type SupervisorRunner } from "./daemon.js";
 import { LAPTOP_LABEL_DARWIN, LAPTOP_LABEL_LINUX, unitFlag } from "./laptop-service.js";
 import { processGone, readRunnerProcessRecord, realProcessProbe, recordStandsFor, RUNNER_PROCESS_DIR, type ProcessProbe, type RunnerProcess } from "./runner-process.js";
@@ -1461,4 +1461,10 @@ async function liveConsoleAt(databaseFile: string, version: string): Promise<boo
   try { return (await proveLiveConsole(databaseFile, { handle } as unknown as Parameters<typeof proveLiveConsole>[1], version)).ok; }
   catch { return false; }
   finally { handle.close(); }
+}
+
+export function newerThan(a: string, b: string): boolean {
+  const [x, y] = [a, b].map(v => v.split(".").map(Number));
+  for (let i = 0; i < 3; i++) if ((x![i] ?? 0) !== (y![i] ?? 0)) return (x![i] ?? 0) > (y![i] ?? 0);
+  return false;
 }

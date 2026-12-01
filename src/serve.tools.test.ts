@@ -64,8 +64,8 @@ const login = async () => {
 const page = async (cookie: string, query = "") => (await fetch(`${base}/settings/tools${query}`, { headers: { cookie } })).text();
 /** The hidden fields of the first form posting to `action` on the page. */
 const formOf = (html: string, action: string) => {
-  const form = new RegExp(`<form method="post" action="${action}"[^>]*>[\\s\\S]*?</form>`).exec(html)?.[0] ?? "";
-  return Object.fromEntries([...form.matchAll(/<input type="hidden" name="([^"]+)" value="([^"]*)">/g)].map(m => [m[1]!, m[2]!.replace(/&#39;/g, "'").replace(/&quot;/g, '"').replace(/&amp;/g, "&")]));
+  const form = new RegExp(`<form[^>]*action="${action}"[^>]*>[\\s\\S]*?</form>`).exec(html)?.[0] ?? "";
+  return Object.fromEntries([...form.matchAll(/<input[^>]*type="hidden"[^>]*name="([^"]+)"[^>]*value="([^"]*)"/g)].map(m => [m[1]!, m[2]!.replace(/&#x27;|&#39;/g, "'").replace(/&quot;/g, '"').replace(/&amp;/g, "&")]));
 };
 const post = (cookie: string, path: string, fields: Record<string, string>) =>
   fetch(`${base}${path}`, { method: "POST", headers: { cookie, origin: base }, body: new URLSearchParams(fields), redirect: "manual" });
@@ -73,7 +73,7 @@ const post = (cookie: string, path: string, fields: Record<string, string>) =>
 const declined = async (started: Response) => {
   const [, name = "", state = ""] = /^([^=;]+)=([^;]+); Path=\/settings\/tools\/connected/.exec(started.headers.get("set-cookie") ?? "") ?? [];
   const back = await (await fetch(`${base}/settings/tools/connected?state=${state}&error=access_denied`, { headers: { cookie: `${name}=${state}` } })).text();
-  return decodeURIComponent(/url=([^"]+)"/.exec(back)?.[1]?.replace(/&amp;/g, "&").replace(/&#39;/g, "'") ?? "");
+  return decodeURIComponent(/url=([^"]+)"/.exec(back)?.[1]?.replace(/&amp;/g, "&").replace(/&#x27;|&#39;/g, "'") ?? "");
 };
 
 test("choosing a project opens it at once, and every form there names and posts that project", async () => {
@@ -175,7 +175,7 @@ test("PostHog connected with write access says why research can't use it, and Re
   setToolSecrets(BENTO, "posthog", { OAUTH_ACCESS_TOKEN: "ph-secret", OAUTH_GRANTED_SCOPE: "insight:read insight:write user:read" }, home);
   const cookie = await login();
   const html = await page(cookie, `?repo=${encodeURIComponent(BENTO)}`);
-  expect(html).toContain('<p class="k-notice info">PostHog is connected with write access, so research runs can&#39;t use it.</p>');
+  expect(html).toContain('<p class="k-notice info">PostHog is connected with write access, so research runs can&#x27;t use it.</p>');
   expect(html).not.toContain("ph-secret");
   const card = html.slice(html.indexOf('id="tool-posthog"'));
   const fields = formOf(card, "/settings/tools/connect");
@@ -209,11 +209,20 @@ test("Settings → Project's Build access never shows a tool's secret", async ()
 });
 
 test("Build access says plainly when a project's tools can't be read", async () => {
-  const { projectSettingsHtml } = await import("./project-delete-ui.js");
-  const { htmlString } = await import("./html.js");
-  const view = { repo: BENTO, name: "bentoportfolio", holdings: { tasks: 0, versions: 0, runs: 0, chats: 0, flows: 0, cards: 0, subagents: 0 }, running: [], canDelete: false };
-  const failed = htmlString(projectSettingsHtml({ ...view, access: { problem: "Couldn't read this project's tools right now." } } as never, {}));
-  expect(failed).toMatch(/<p class="k-notice" role="alert">[\s\S]*?<span>Couldn&#39;t read this project&#39;s tools right now.<\/span><\/p>/);
+  const { createElement } = await import("react");
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const { FormToken } = await import("./browser/ui/index.js");
+  const { ProjectSettingsPageView } = await import("./browser/views/settings-pages-view.js");
+  const view = { repo: BENTO, name: "bentoportfolio", holdings: { tasks: 0, versions: 0, runs: 0, evidence: 0, checkouts: 0, chats: 0, flows: 0, cards: 0, subagents: 0, budgets: 0, settings: 0 }, running: [], canDelete: false };
+  const failed = renderToStaticMarkup(createElement(FormToken.Provider, { value: "t0k" }, createElement(ProjectSettingsPageView, {
+    view: { ...view, access: { problem: "Couldn't read this project's tools right now." } } as never,
+    projects: [],
+    networkRequest: null,
+    canRemove: false,
+    said: null,
+    problem: null,
+  })));
+  expect(failed).toMatch(/<p class="k-notice" role="alert">[\s\S]*?<span>Couldn&#x27;t read this project&#x27;s tools right now.<\/span><\/p>/);
   expect(failed).toContain(">Manage tools</span></a>");
 });
 

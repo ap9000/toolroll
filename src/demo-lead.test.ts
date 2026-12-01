@@ -101,9 +101,10 @@ describe("the scripted demo lead", () => {
 
     const id = lastId(planned);
     expect((await post(cookie, `/chat/demo/${id}/approve`, { csrf: csrfIn(planned) })).status).toBe(303);
-    const live = await (await fetch(`${base}/chat/demo/live`, { headers: { cookie } })).json() as { working: boolean; html: string };
+    const live = await (await fetch(`${base}/chat/demo/live`, { headers: { cookie } })).json() as { working: boolean; exchanges: Array<{ state: string; stage: string }> };
     expect(live.working).toBe(true);
-    expect(live.html).toContain("Planning");
+    expect(live.exchanges.at(-1)?.stage).toBe("planning");
+    expect(await page(cookie)).toContain("Planning…");
     const taskId = lead.exchanges().at(-1)!.taskId!;
     expect(store.getTask(taskId)?.state).toBe("queued");
 
@@ -130,7 +131,7 @@ describe("the scripted demo lead", () => {
     expect((await post(cookie, `/chat/demo/${id}/complete`, { csrf: csrfIn(ready) })).status).toBe(303);
     const completed = await page(cookie);
     expect(completed).toContain(">Complete</span>");
-    expect(completed).toContain("That's the whole loop");
+    expect(completed).toMatch(/That(?:'|&#x27;|&#39;)s the whole loop/);
     expect(store.handle.prepare("SELECT 1 FROM action_ledger WHERE task_id = ? AND actor = 'operator:demo'").get(taskId)).toBeDefined();
 
     // Never a model, never outside, never a process, never spend.

@@ -8,7 +8,7 @@ import { inFolderScope, type FolderGate } from "./folder-gate.js";
 import { firstTasksOffThread, recoverLearningOffThread } from "./learning-look.js";
 import { loadOrCreateVapidKeys } from "./push.js";
 import { checkoutPlan } from "./checkout-cleanup.js";
-import { latestReleaseFor } from "./server/render-settings.js";
+import { latestReleaseFor, usageChipOf, type ProjectSettingsView, type ToolsView } from "./settings-data.js";
 import { LastChecks } from "./server/last-checks.js";
 import { readProviderKey } from "./keys.js";
 import { closeExpiredUnattendedGrants } from "./flow-unattended.js";
@@ -18,13 +18,12 @@ import { taskMovedSince } from "./chat-ask.js";
 import { linuxFenceAvailable, macosFenceAvailable } from "./agent-fence.js";
 import { signInsUnavailableWords } from "./check-access.js";
 import { LIVE_VIEW_CONSENT, liveCommandsShown, liveViewConsentDigest } from "./live-detail.js";
-import { html, htmlString, jsonScript, textHtml, type Html } from "./html.js";
+import { html, htmlString, textHtml, type Html } from "./html.js";
 import type { RunActivity } from "./activity-line.js";
 import { browserAssetsAvailable,browserWorkspaceDocument } from './browser-shell.js';
-import { drawWorkspace, viewerOf } from './workspace-ssr.js';
+import { drawView, drawWorkspace, viewerOf } from './workspace-ssr.js';
 import { presenceSeedOf } from './multiplayer-presence.js';
 import { accessKey, countsKey, indexKey, projectSummaryOf, RevisionCache, summaryKey } from './console-chrome.js';
-import { usageChipOf } from './limits-ui.js';
 /** How often the background checks look at what is due (docs/plans/get-side-effects.md), and how often this
  * computer's agent sign-ins are asked again. */
 const BACKGROUND_CHECKS_MS = 30_000;
@@ -35,12 +34,13 @@ type LocalAgent = typeof LOCAL_AGENTS[number];
 const SIGNED_IN_STATES: ReadonlySet<string> = new Set(["connected", "key-works", "key-present"]);
 /** How long a sign-in seen here outlasts checks that couldn't conclude (heldSignIn). */
 const SIGNED_IN_HOLD_MS = 10 * 60_000;
-import { boundProjectSummary,browserCrewFromIndex,browserCrewOf,browserNavigationOf,browserProjectsOf,needsYouLabelOf,type BrowserChatLink,type BrowserPhoneCard,type BrowserProjectState,type BrowserUpdates,type BrowserWorkspace } from './browser-workspace.js';
+import { boundProjectSummary,browserCrewFromIndex,browserCrewOf,browserNavigationOf,browserProjectsOf,needsYouLabelOf,type BrowserChatLink,type BrowserPhoneCard,type BrowserProjectState,type BrowserStepUp,type BrowserUpdates,type BrowserWorkspace } from './browser-workspace.js';
+import { SETTINGS_GROUPS } from "./design/kit.js";
 import { PAGE_WORK_HEADER,PAGE_WORK_VERSION } from './page-work-contract.js';
 import { sharedActionPayload } from './chat-actions.js';
-import { prepareCodingContext } from './coding-context.js';
-import { CodingWorkspace } from './coding-workspace.js';
-import { codingSessionPermissions } from './coding-provider.js';
+import { CodingWorkspace, prepareCodingContext } from './agent-thread/coding-compat.js';
+import { codingSessionPermissions, codingSkillsManifest } from './agent-thread/fence.js';
+import { createCodexCodingProvider } from './agent-thread/providers.js';
 import { CONSOLE_FORMS,readForm,type FormFieldOf,type FormView } from "./contracts/console-api.js";
 import type { DemoLead } from "./demo.js";
 import { createFlowRooms,flowFingerprint } from "./flow-live.js";
@@ -72,14 +72,12 @@ import type { TeamResponse } from './team-contract.js';
 import { createTeamRuntime } from './team-runtime.js';
 import { createPersonalQueueRuntime } from './lead-queue-runtime.js';
 import type { LeadQueueRow } from './lead-queue.js';
-import { type ToolsView } from "./tools-ui.js";
 import { WORK_INDEX_MAX_LIMIT, workCountsByProject, workIndexPage, type WorkIndexOptions, type WorkIndexPage } from "./work-index.js";
 import { askedPages, prefetchedPage, providePages, withWorkReads } from "./work-reads.js";
 import { WorkSnapshots, type SnapshotJob, type SnapshotPage } from "./work-snapshots.js";
 import { createEngineHandlers } from "./server/engine-api.js";
 import { enterRehearsal } from "./rehearsal.js";
 import type { WorkSummaryAccess } from "./work-summary.js";
-import { WORKSPACE_MOTION_SCRIPT } from "./workspace-motion.js";
 import { prepareWorkspaceRevision,WorkspaceValidatorCache } from "./workspace-revision.js";
 /**
  * The web console (§7, grown per the console review): the whole built-in
@@ -157,7 +155,6 @@ import { openRouterModelsCache } from "./openrouter-models.js";
 import { REMOTE_MESSAGES,type Principal } from "./operate-remote.js";
 import { verifyApproverStanding,type VerifiedApprover } from "./principal.js";
 import { PROJECT_CONCURRENCY_DEFAULT,projectConcurrency } from "./project-concurrency.js";
-import { type ProjectSettingsView } from "./project-delete-ui.js";
 import { projectHoldings,projectRunning } from "./project-delete.js";
 import {
 canonicalProject,
@@ -193,7 +190,6 @@ import { createLiveHandlers } from './server/live.js';
 import { createTerminalHandlers, terminalHostFor } from './server/terminals.js';
 import { createDirectChatHandlers } from './server/direct-chat.js';
 import { declareSoloOnUpgrade, sessionStandsIn } from './install-mode.js';
-import { keepTypedFields, openProjectFor, settingsCrumbs } from './settings-kit.js';
 import { createSweepHandlers } from './server/sweeps.js';
 import { sweepSkillBundleUpdates } from './skill-library.js';
 import { createFlowsHandlers } from './server/flows.js';
@@ -217,16 +213,19 @@ import { inPlaceRoute, prefetchRoute } from "./server/in-place.js";
 import { advancedShownFor } from "./advanced.js";
 import { LOCAL_OWNER_ELSEWHERE,asLocalOwner,localModeOn,localOwnerRefusal,localOwnerStandsNow,type LocalPrincipal } from "./local-owner.js";
 import { defaultAgentOf,fillDefaultRouting,fillRoutingOnSignIn } from "./model-choices.js";
-import { authoredSensitive,chromeScript,DEMO_BANNER,DEMO_BANNER_SHORT,focusDocument,KBD_HELP,pinnedTheme,QUEUE_VIEW,refuse,screen,SENSITIVE_INPUT,shell,sidebarScript,type Chrome,type Screen } from "./server/chrome.js";
+import { QUEUE_VIEW,screen,type Chrome,type Crumb,type Screen } from "./server/screen.js";
+import { bareDocument,focusDocument,pinnedTheme } from "./server/bare-document.js";
+import { DEMO_BANNER,DEMO_BANNER_SHORT } from "./server/chrome-helpers.js";
+import { refuse } from "./server/refuse.js";
+import { authoredSensitive,ONE_TIME_SECRET,SENSITIVE_INPUT } from "./server/sensitivity.js";
 import { BODY_CAP,form,loginHref,passwordSetNext,refusalNext,matchTaskPath,page,projectChatHref,redactedPath,redirect,respond,safeReturn,SHUTDOWN_WAIT_MS,taskChatHref,type ServeOptions } from "./server/http.js";
 import { type Compression } from "./server/compress.js";
 import { validatorMatches, weakValidator } from "./server/validators.js";
-import { decisionsFor,LEAD_BY_DEFAULT_FACT,leadBrowserMessages,leadChatVersion,NOT_STARTED_SESSION,TASK_COMPOSER_MODES,teamProposalCardParts,type ChatEnablement,type LiveTurn,type ReplacedThread,type TaskChatFocus } from "./server/render-chat.js";
-import { type ProjectPeek } from "./server/render-pages.js";
-import { localOwnerStepUps,serverErrorPage,ssoStepUps,wrongHostPage } from "./server/render-people.js";
+import { decisionsFor,LEAD_BY_DEFAULT_FACT,leadBrowserMessages,leadChatVersion,NOT_STARTED_SESSION,TASK_COMPOSER_MODES,teamProposalCardData,type ChatEnablement,type LiveTurn,type ReplacedThread,type TaskChatFocus } from "./server/chat-projection.js";
+import { type ProjectPeek } from "./task-projection.js";
+import { serverErrorPage,wrongHostPage } from "./server/bare-auth-pages.js";
 import { NO_PROJECT,NO_TOUCH_FRAGMENTS,NONCE_CAP,NONCE_TTL_MS,PersistentSessions,SESSION_ABSOLUTE_MS,SESSION_IDLE_MS,sessionWithinLifetime,SIGN_IN_LINK_MS,SIGN_IN_LINK_PATH,type ApprovalNonce,type DecisionServer,type SignInLink,type SsoIntent,type Who } from "./server/session.js";
 import { createTasksHandlers } from './server/tasks.js';
-import { KIT_BEHAVIOR_MARKUP, KIT_STANDALONE_SCRIPT } from './server/kit-standalone.js';
 import { createWelcomeHandlers } from './server/welcome.js';
 import { createBrowserKeys, KEY_FILL_SCRIPT, pagePathOf } from './server/mutation-key.js';
 import { DEFAULT_GUARD_POLICY,passwordGuardOf,provenPasswordAccount,SourceBudget,withPasswordSource } from "./sign-in-guard.js";
@@ -247,7 +246,7 @@ import { loadConsoleUrl } from "./webhooks.js";
 import {
 reviewFactsOf,
 type ReviewFacts
-} from "./workspace-ui.js";
+} from "./workspace-projection.js";
 import { WorktreePool } from "./worktree.js";
 export function createDecisionServer(options: ServeOptions): DecisionServer {
   // A rehearsal (release-from-main.md, part C) is entered before anything is made: the handlers below read it, and no
@@ -308,7 +307,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   if (coding === null && options.localRunner !== undefined && !store.isDemo()) {
     const database = store.handle.prepare('PRAGMA database_list').all().find(row => row['name'] === 'main')?.['file'];
     if (typeof database === 'string' && database !== '') {
-      try { coding = new CodingWorkspace({ database: `${database}.coding.sqlite`, worktreeRoot: join(dirname(database), 'coding-worktrees'), permissions: codingSessionPermissions(store, join(dirname(database), 'coding-worktrees'), evidenceRoot ?? null), admissionPaused: () => updateAdmissionPaused(store.raw()), authorize: (actor, repo) => codingActorAllowed(actor) && codingProjectAllowed(repo), context: input => prepareCodingContext(store, { ...input, root: join(dirname(database), 'coding-context') }) }); }
+      try { coding = new CodingWorkspace({ database: `${database}.coding.sqlite`, worktreeRoot: join(dirname(database), 'coding-worktrees'), permissions: codingSessionPermissions(store, join(dirname(database), 'coding-worktrees'), evidenceRoot ?? null), provider: createCodexCodingProvider, skillsManifest: codingSkillsManifest, admissionPaused: () => updateAdmissionPaused(store.raw()), authorize: (actor, repo) => codingActorAllowed(actor) && codingProjectAllowed(repo), context: input => prepareCodingContext(store, { ...input, root: join(dirname(database), 'coding-context') }) }); }
       catch (error) { codingProblem = error instanceof Error ? error.message : 'The coding workspace could not open.'; }
     }
   }
@@ -696,7 +695,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
       const proposal = store.getLeadProposal(summary.id);
       if (!proposal || proposal.thread !== snapshot.selected!.threadId) return summary;
       const decision = proposal.kind === 'answer' && typeof proposal.payload['decision'] === 'number' ? store.getDecision(proposal.payload['decision']) : null;
-      return { ...summary, card: teamProposalCardParts(store, actor, proposal, snapshot, csrf, decision, clock(), teamChatProvider).card };
+      return { ...summary, card: teamProposalCardData(store, actor, proposal, snapshot, decision, clock(), teamChatProvider) };
     }) } };
   };
   // v112: one request budget per server for person API tokens, shared by every route a token signs in at (request-budget.ts).
@@ -1676,111 +1675,70 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     }
   }
 
-  /**
-   * The palette's server-rendered index (attended review, finding 4): a
-   * non-executable JSON block on an already-authorized page — the same
-   * titles the page itself may render, bounded, saturation declared.
-   */
-  function paletteIndexTag(project: string | null): Html {
-    const admitted = project === null ? admissionList() : null;
-    const entries: { label: string; href: string }[] = [
-      { label: "tasks", href: "/" },
-      { label: "needs you", href: "/?view=needs-you" },
-      { label: "home", href: "/" },
-      { label: "board", href: "/?view=board" },
-      { label: "queue", href: QUEUE_VIEW },
-      { label: "every project", href: "/" },
-      { label: "flows", href: "/flows" },
-      { label: "finished", href: "/?view=done" },
-      { label: "ready for review", href: "/?view=ready" },
-      { label: "fleet", href: "/fleet" },
-      { label: "activity", href: "/activity" },
-      { label: "action ledger", href: "/ledger" },
-      { label: "system", href: "/system" },
-      { label: "builds", href: "/runs" },
-      { label: "requirements", href: "/caps" },
-      { label: "projects", href: "/projects" },
-      ...(options.telegramTokenFile !== undefined ? [{ label: "settings", href: "/settings" }] : []),
-    ];
-    const open = store.paletteTasks(project, 201, admitted, visible(null));
-    for (const one of open.slice(0, 200)) {
-      entries.push({ label: `${one.id} — ${one.title}`, href: `/t/${encodeURIComponent(one.id)}` });
+  function openProjectFor(saved: string | null, effective: string | null | undefined, visible: readonly { path: string }[]): string | null {
+    return [saved, effective ?? null].find((path): path is string => path !== null && visible.some(one => one.path === path)) ?? null;
+  }
+
+  function settingsCrumbs(pathname: string, title: string, group?: string): Crumb[] | undefined {
+    const isFrame = pathname === "/settings" || pathname.startsWith("/settings/") || pathname === "/setup" || pathname.startsWith("/setup/")
+      || pathname === "/people" || pathname === "/mode" || pathname === "/control" || pathname === "/spend";
+    if (!isFrame || pathname === "/settings") return undefined;
+    const name = title === "" ? "Settings" : title.charAt(0).toUpperCase() + title.slice(1);
+    const groupSlug = group
+      ?? (pathname === "/settings/retention" || pathname === "/settings/storage" || pathname === "/settings/backups" || pathname === "/settings/data" || pathname === "/settings/monitoring" || pathname === "/settings/updates" || pathname === "/settings/integrations" || pathname === "/settings/support" ? "system"
+      : pathname === "/settings/models" || pathname === "/settings/tools" || pathname === "/settings/agents" || pathname.startsWith("/settings/lead") ? "agents"
+      : pathname.startsWith("/settings/computers") || pathname.startsWith("/settings/runners") ? "computers"
+      : pathname === "/settings/alerts" || pathname.startsWith("/settings/slack") || pathname === "/settings/discord" || pathname === "/settings/teams" || pathname === "/settings/telegram" || pathname.startsWith("/settings/chat-approval") ? "alerts"
+      : pathname === "/settings/approval" || pathname === "/settings/policy" || pathname === "/mode" || pathname === "/settings/release-approval" ? "approval"
+      : pathname === "/settings/projects" || pathname === "/settings/project" || pathname === "/settings/pull-requests" || pathname === "/settings/checks" || pathname === "/settings/skills" || pathname === "/settings/flows" ? "projects"
+      : pathname === "/settings/access" || pathname === "/settings/sessions" || pathname === "/settings/sign-in" || pathname === "/settings/passwordless" || pathname === "/people" ? "access"
+      : pathname === "/spend" ? "spend"
+      : pathname === "/settings/general" ? "general"
+      : undefined);
+    const own = SETTINGS_GROUPS.find(([, slug]) => slug === groupSlug);
+    if (own !== undefined && pathname !== own[2]) {
+      return [{ label: "Settings", href: "/settings" }, { label: own[0], href: own[2] }, { label: name, href: null }];
     }
-    const saturated = open.length > 200;
-    const safeEntries = restricted() ? entries.filter(one => ["/", "/?view=needs-you", "/", "/?view=board", "/flows", "/?view=done", "/?view=ready", "/runs", "/projects", "/ledger"].includes(one.href) || one.href.startsWith("/t/")) : entries;
-    return jsonScript(saturated ? [...safeEntries, { label: "… more in Work", href: "/" }] : safeEntries, { id: "palette-index" });
+    return [{ label: "Settings", href: "/settings" }, { label: name, href: null }];
   }
 
   /**
-   * The palette cache (arc 4, finding 6), and its honest contract: a
-   * render may be up to five seconds stale after OUT-OF-PROCESS changes;
-   * an accepted in-process mutation invalidates immediately (bustBadge),
-   * so "one query per five seconds" holds only between invalidations;
-   * and an OPEN page keeps its navigation-time snapshot until the next
-   * navigation — no refresh mechanism exists or is promised. The key
-   * carries the one configuration bit the entries vary by.
-   */
-  const paletteCache = new Map<string, { at: number; tag: Html }>();
-  function paletteTagCached(project: string | null): Html {
-    const actor = requestContext.getStore()?.actor;
-    const key = `${actor ?? ""}:${actor === undefined ? "" : store.accountOf(actor)?.generation}:${project ?? "(none)"} ${options.telegramTokenFile !== undefined}`;
-    const hit = paletteCache.get(key);
-    if (hit !== undefined && Date.now() - hit.at < 5000) return hit.tag;
-    const tag = paletteIndexTag(project);
-    paletteCache.set(key, { at: Date.now(), tag });
-    return tag;
-  }
-
-  /**
-   * Every chromed HTML response leaves through here (arc 4, findings
-   * 5/18): one place owns the sensitivity call, the nonce, the palette
-   * index, the shortcuts overlay, script composition, and the CSP —
-   * at most one nonce-bearing script per response, connect-src only when
-   * that script fetches. The named exception: /fleet and /settings keep
-   * their FUNCTIONAL scripts beside credential fields (a poller and the
-   * push enrollment — neither reads the fields); the chrome additions
-   * are what sensitivity strips.
+   * Every chromed HTML response leaves through here. One place owns the sensitivity call,
+   * the nonce, script composition, and the CSP — at most one nonce-bearing script per response,
+   * connect-src only when that script fetches.
    */
   function sendScreen(response: ServerResponse, status: number, s: Screen): void {
     requestContext.getStore()?.timeline?.mark("handler done; rendering");
-    // Sensitivity is the page as authored (cockpit §2, R14): its own explicit word, else a password field it was written
-    // with — judged before an identity-provider sign-in replaces that field, so an SSO step-up page stays sensitive.
-    const authored = authoredSensitive(s);
-    // v100: signed in with the identity provider, a step-up's password field is that sign-in instead.
-    const ssoFacts = requestContext.getStore()?.sso;
-    if (ssoFacts !== undefined) {
-      const back = requestContext.getStore()?.returnTo ?? "/";
-      // A typed-only proof (settings-kit.ts) stays a password field: its handler takes nothing else.
-      s = { ...s, body: keepTypedFields(s.body, ssoStepUps, ssoFacts, back), ...(s.workspace?.pageHtml == null ? {} : { workspace: { ...s.workspace, pageHtml: keepTypedFields(s.workspace.pageHtml, ssoStepUps, ssoFacts, back) } }) };
-      if (s.workspace?.view?.kind === "flow") s = { ...s, workspace: { ...s.workspace, view: { ...s.workspace.view, stepUp: { label: ssoFacts.label, fresh: ssoFacts.fresh, confirmHref: `/login/sso?reauth=1&return=${encodeURIComponent(back)}` } } } };
-    }
-    // Easy start: a local owner with no password has none to type: each step-up field says how to set one instead.
-    const localStepUp = requestContext.getStore()?.localStepUp;
-    if (localStepUp !== undefined) {
-      s = { ...s, body: localOwnerStepUps(s.body, localStepUp), ...(s.workspace?.pageHtml == null ? {} : { workspace: { ...s.workspace, pageHtml: localOwnerStepUps(s.workspace.pageHtml, localStepUp) } }) };
-    }
-    // D5: team chat (the central team service) is deprecated; /chat?team=1 still opens this release, but nothing links to it.
-    const sensitive = authored || s.forceSensitive === true;
     const requestFacts = requestContext.getStore();
-    // A page answer goes compressed when the browser takes it, its form token masked in it (compress.ts); never a page
-    // with a password field or a one-time secret, which stay as they were.
+    const ssoFacts = requestFacts?.sso;
+    let browserStepUp: BrowserStepUp | undefined;
+    if (ssoFacts !== undefined) {
+      const back = requestFacts?.returnTo ?? "/";
+      browserStepUp = { label: ssoFacts.label, fresh: ssoFacts.fresh, confirmHref: `/login/sso?reauth=1&return=${encodeURIComponent(back)}` };
+      if (s.workspace?.view?.kind === "flow") s = { ...s, workspace: { ...s.workspace, view: { ...s.workspace.view, stepUp: browserStepUp } } };
+    }
+    const localStepUp = requestFacts?.localStepUp;
+    const viewer = requestFacts?.viewer ?? { zone: "UTC", locale: "en-US", width: 1280 };
+    const bodyNow = s.body ?? html``;
+    const rawView = s.sensitive === undefined && !s.forceSensitive && s.workspace?.view != null && htmlString(bodyNow) === ""
+      ? drawView(s.workspace.view, requestFacts?.csrf ?? "", viewer, clock().getTime(), { passwordless: requestFacts?.passwordless === true })
+      : null;
+    const authored = authoredSensitive(s)
+      || (rawView !== null && (ONE_TIME_SECRET.test(htmlString(rawView)) || SENSITIVE_INPUT.test(htmlString(rawView))));
+    const sensitive = authored || s.forceSensitive === true;
     const compression: Compression | undefined = sensitive || requestFacts === undefined ? undefined : { accept: requestFacts.acceptEncoding, csrf: requestFacts.csrf };
-    // Easy-start C2: while the browser mutation key is required, every page's one nonce'd script also fills the key.
     const keyFill = requestFacts?.keyFill === true ? KEY_FILL_SCRIPT : "";
-    // The settings frame (settings-kit.ts): its breadcrumb, for the shell and the workspace alike.
     if (s.chrome !== undefined && s.chrome.crumbs === undefined) {
-      const crumbs = settingsCrumbs(new URL(requestFacts?.returnTo ?? '/', 'http://standing-orders.local').pathname, s.title, htmlString(s.body));
+      const viewGroup = s.workspace?.view && typeof s.workspace.view === "object" && "group" in s.workspace.view && typeof (s.workspace.view as { group?: unknown }).group === "string"
+        ? (s.workspace.view as { group: string }).group : undefined;
+      const crumbs = settingsCrumbs(new URL(requestFacts?.returnTo ?? '/', 'http://standing-orders.local').pathname, s.title, viewGroup);
       if (crumbs !== undefined) s = { ...s, chrome: { ...s.chrome, crumbs } };
     }
     if (requestFacts?.browser && s.chrome && !s.forceSensitive && (requestFacts.workspaceRead || browserAssetsAvailable())) {
       const path = new URL(requestFacts.returnTo, 'http://standing-orders.local');
       path.searchParams.delete('format');
       path.searchParams.delete('request');
-      const currentPath = path.pathname + path.search;
-      path.searchParams.set('format', 'workspace');
-      // The legacy list pane (every task or build as links) duplicates the
-      // Crew panel and Tasks page; inside the workspace the page stands alone.
-      const pageHtml = htmlString(s.body);
+      const currentPath = path.pathname + path.searchParams.toString().replace(/^(?=.)/, '?');
       const extras = s.workspace ?? {};
       const notices = [...(extras.notices ?? [])];
       if (s.chrome.modeBanner) notices.push(s.chrome.modeBanner.words);
@@ -1790,13 +1748,11 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
       try {
         const project = s.chrome.active === 'chat' ? null : s.chrome.project;
         crew = extras.team?.tasks ? browserCrewFromIndex(extras.team.tasks, extras.team.selected?.id) : requestFacts.workCrew?.project === project ? browserCrewFromIndex(requestFacts.workCrew.page)
-          // The reader's own lead's claims read "<name> is on it" here too.
           : (() => {
             const access = { principal: 'operator' as const, repos: managedRepos(), includeUnplaced: false, viewer: requestFacts.actor ?? null };
             return chromeRead(`crew\u0000${accessKey(access)}\u0000${project ?? ''}`, () => browserCrewOf(store, clock(), access, { evidenceRoot, project }));
           })();
       } catch { notices.push('Crew updates are unavailable. Open Tasks to inspect saved work.'); }
-      // A running row says what its agent did last, and when (the task page's own line).
       try {
         const now = clock(), live = new Map<string, RunActivity>();
         if (crew.crew.length > 0) for (const run of store.liveRuns(now)) {
@@ -1805,13 +1761,8 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
         }
         if (live.size > 0) crew = { ...crew, crew: crew.crew.map(item => { const activity = live.get(item.id); return activity === undefined ? item : { ...item, activity }; }) };
       } catch { /* the rows keep their status; the line returns on the next read */ }
-      // "Wake me only for these": the navigation carries the sidebar's own
-      // Tasks count (chromeFor) and links to the project view it covers, so
-      // it matches that page's Needs you tab on every screen.
       const needsYou = s.chrome.inboxCount;
       const tasksProject = s.chrome.inboxProject === undefined ? s.chrome.project : s.chrome.inboxProject;
-      // The person's own project and task conversations (v77), for the
-      // sidebar's chat list; a thread whose project is out of view is left out.
       let chats: BrowserChatLink[] = [];
       try {
         const actor = requestFacts.actor ?? '';
@@ -1831,42 +1782,30 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
       } catch { chats = []; }
       const conversation = extras.conversation ?? null;
       const request = requestFacts.workspaceRequest;
-      // React owns the conversation and its refresh/draft lifecycle. Native
-      // guarded forms keep their current behavior after React inserts them.
-      // A page with its own view keeps its script; the chat page runs the result script.
-      // The exact page script the document would run: the JSON arm and the document arm read this one value.
       const ownScript = conversation === null || extras.view;
       const pageScript = ownScript ? (s.functional?.script ?? '') : RESULT_REVIEW_SCRIPT;
       const routeInPlace = inPlaceRoute(requestFacts.routeId, path);
-      // The app runs the page's behaviour itself (docs/plans/task-page-in-app.md §2) only when all of these hold: the
-      // app covers the WHOLE script, no password field (a password page keeps its string path), an in-place route, and a
-      // reader that can run it: a document load (its bundle is this server's, served no-store) or a workspace read that
-      // says so. Anything else is the page exactly as before: the string, no work, a document.
+      const hasAppWork = s.functional?.app !== undefined && s.functional.app.length > 0;
       const covered = ownScript ? s.functional?.app : undefined;
-      const work = pageScript !== '' && covered !== undefined && covered.length > 0 && !sensitive && routeInPlace
+      const work = covered !== undefined && covered.length > 0 && !sensitive && routeInPlace
         && (!requestFacts.workspaceRead || requestFacts.appWork === true) ? covered : null;
       const functional = work === null ? pageScript : '';
-      // May replace another page without a document load (live-pages-and-home.md A1.1): an allowlisted route, no password
-      // field, no page script (a page script runs once per document, so its page always loads as one).
-      const inPlace = routeInPlace && !sensitive && functional === '';
+      const inPlace = routeInPlace && !sensitive && functional === '' && !(requestFacts.workspaceRead && hasAppWork && requestFacts.appWork !== true);
       const workspace: BrowserWorkspace = {
         version: 1, path: currentPath, title: s.title, user: requestFacts.actor ?? '', csrf: requestFacts.csrf, sensitive, inPlace,
         ...(work === null ? {} : { work }),
-        // Said on the document that ships it: this document's page script listens for as long as the document lives.
         ...(functional !== '' && !requestFacts.workspaceRead ? { scripted: true } : {}),
-        // The project picker names the open project; the settings frame carries its breadcrumb.
-        // Only a project this person may see now: never the raw saved path (settings-kit.ts openProjectFor).
         openProject: openProjectFor(requestFacts.openProject ?? null, s.chrome.project, s.chrome.projects ?? []),
         ...(s.chrome.crumbs === undefined ? {} : { crumbs: s.chrome.crumbs }),
         ...(requestFacts.passwordless === true ? { passwordless: true } : {}),
+        ...(browserStepUp === undefined ? {} : { stepUp: browserStepUp }),
+        ...(localStepUp === undefined ? {} : { localStepUp }),
         ...(requestFacts.actor ? { leadName: leadNameOf(store, requestFacts.actor) } : {}),
         refreshUrl: path.pathname + path.search,
         receipt: conversation !== null && request && REQUEST_TOKEN.test(request)
           ? { request, received: store.leadRequestReceived(conversation.sessionId, request) } : null,
         projects: browserProjectsOf(s.chrome.projects ?? []), ...crew,
-        // The sidebar's project states: never on a sensitive page (no rail, no summary stream there).
         ...(() => { if (sensitive) return {}; try { return { projectStates: projectSummary() }; } catch { return {}; } })(),
-        // Cockpit B2: the remembered password's chip, only where it could be used (a direct local request).
         ...(() => {
           const facts = freshFacts.getStore();
           if (sensitive || facts == null || !facts.local || !facts.live()) return {};
@@ -1875,32 +1814,25 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
           const left = FRESH_WINDOW_MS - (Date.now() - at);
           return left <= 0 ? {} : { fresh: { minutes: Math.max(1, Math.ceil(left / 60_000)), forget: '/session/forget-password' } };
         })(),
-        // The usage chip: the Limits view's own audience (an operator on a browser session), never a sensitive page.
         ...(() => {
           const actor = requestFacts.actor;
           if (sensitive || !actor || requestFacts.csrf === '' || requestFacts.advanced === false || !store.isInstanceOperator(actor)) return {};
           try { const usage = usageChipOf(store.providerLimits(), clock()); return usage === null ? {} : { usage }; } catch { return {}; }
         })(),
         conversation, ...(extras.team ? { team: extras.team } : {}), focus: extras.focus ?? null, result: extras.result ?? null,
-        catchUpHtml: extras.catchUpHtml === undefined ? '' : htmlString(extras.catchUpHtml), controlsHtml: extras.controlsHtml === undefined ? '' : htmlString(extras.controlsHtml), notices, view: extras.view ?? null,
+        catchUp: extras.catchUp ?? null, controls: extras.controls ?? null, notices, view: extras.view ?? null,
         ...(s.chrome.demo ? { demo: { text: DEMO_BANNER, short: DEMO_BANNER_SHORT } } : {}),
-        pageHtml: extras.pageHtml === undefined ? (conversation === null ? pageHtml : null) : extras.pageHtml === null ? null : htmlString(extras.pageHtml),
         navigation: browserNavigationOf(currentPath, needsYou, s.chrome.inboxLabel),
         ...(requestFacts.advanced === false ? { advanced: false as const } : {}),
-        // The one Needs-you count (tasks only), with the scope it covers: the Tasks list's own count for this project
-        // view (or every project), so the rail, the phone header and Home all read the same number.
         needsYou: { count: needsYou, saturated: s.chrome.inboxSaturated === true, scope: tasksProject ?? null,
           label: s.chrome.inboxLabel ?? `${needsYou} ${needsYou === 1 ? 'needs' : 'need'} you`,
-          // Work's Needs you view: with no project named it is every project, so a session's open project never narrows it.
           href: tasksProject === null ? '/?view=needs-you' : `/?project=${encodeURIComponent(tasksProject)}&view=needs-you` },
         chats,
-        // Who else works here, for a page that shows it, in its first render (multiplayer-presence.ts presenceSeedOf).
         ...(() => {
           const kind = extras.view?.kind;
           if (sensitive || !requestFacts.actor || (kind !== 'work' && kind !== 'task')) return {};
           try { const seed = presenceSeedOf(store, requestFacts.actor, extras.view?.kind === 'task' ? extras.view.id : null); return seed === null ? {} : { presence: seed }; } catch { return {}; }
         })(),
-        // The same count per project (the rail's project rows), read from the same work index totals.
         ...(() => { if (sensitive) return {}; try { return { needsYouByProject: projectCounts(clock()).map(one => ({ path: one.repo, count: one.totals['needs-you'] })) }; } catch { return {}; } })(),
         ...(s.refreshSeconds === undefined ? {} : { refreshSeconds: Math.max(5, Math.floor(s.refreshSeconds)) }),
         ...(s.chrome.signIn === undefined ? {} : { signIn: s.chrome.signIn }),
@@ -1908,7 +1840,6 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
         ...(extras.firstRun === undefined ? {} : { firstRun: extras.firstRun }),
         ...(extras.phone === undefined ? {} : { phone: extras.phone }),
         ...(extras.home == null ? {} : { home: extras.home }),
-        // Easy-start C2: this tab's key is from an earlier start (or it has none): one way to reconnect.
         ...(requestFacts.reconnect == null ? {} : { reconnect: requestFacts.reconnect }),
       };
       if (requestFacts.workspaceRead) {
@@ -1918,9 +1849,6 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
           response.setHeader('ETag', validator.etag);
         }
         const body = JSON.stringify(workspace);
-        // Every other page's re-read after a live `change` (chat keeps its own validator, and its receipt, task and
-        // result reads none): when what it renders now is exactly what the page holds, it hears 304 and keeps its view
-        // (no transfer, no re-render).
         if (status === 200 && validator === undefined && path.pathname !== '/chat') {
           const etag = weakValidator('w' + createHash('sha256').update(body).digest('base64url'));
           response.setHeader('ETag', etag);
@@ -1931,50 +1859,35 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
         return respond(response, status, 'application/json; charset=utf-8', body, compression);
       }
       const nonce = randomBytes(16).toString('base64');
-      const document = shell(s.title, s.body, { chrome: s.chrome, sensitive });
-      // The keys and their list (keymap.ts) work here as on every chromed page; the list sits beside the app React owns.
-      // A sensitive page keeps to its own script.
-      // The workspace's first render, drawn here so the page paints before its script arrives (workspace-ssr.ts).
+      const fallbackBody = htmlString(bodyNow) !== '' || extras.view == null ? bodyNow
+        : (browserStepUp === undefined && localStepUp === undefined && rawView !== null ? rawView
+          : drawView(extras.view, requestFacts.csrf, viewer, clock().getTime(), { passwordless: requestFacts.passwordless === true, ...(browserStepUp === undefined ? {} : { stepUp: browserStepUp }), ...(localStepUp === undefined ? {} : { localStepUp }) }) ?? bodyNow);
+      const document = bareDocument({ title: s.title, body: fallbackBody });
       const drawn = requestFacts.viewer === undefined ? null : drawWorkspace(workspace, requestFacts.viewer);
       return page(response, status, browserWorkspaceDocument(document, workspace, nonce,
-        functional + MOBILE_VIEWPORT_SCRIPT + keyFill + (sensitive ? '' : chromeScript()), sensitive ? html`` : KBD_HELP, drawn), nonce, true, compression);
+        functional + MOBILE_VIEWPORT_SCRIPT + keyFill, html``, drawn), nonce, true, compression);
     }
-    // A one-time secret on screen (a token, an invite link, a pairing code): the
-    // page carries no chrome script, so it leaves the workspace for a
-    // focused page in the same look: the brand, the one card, and the way back.
-    // Only its own page script rides it (the phone pairing's poller, which reads
-    // the pairing's state and never the secret), and, easy-start C2, the key
-    // fill when it has a form that posts (the fill reads nothing on the page).
     if (s.forceSensitive === true) {
-      const fill = keyFill !== "" && /<form\b[^>]*method="post"/i.test(htmlString(s.body)) ? keyFill : "";
+      const fill = keyFill !== "" && /<form\b[^>]*method="post"/i.test(htmlString(bodyNow)) ? keyFill : "";
       const script = (s.functional?.script ?? "") + fill;
-      if (script === "") return page(response, status, focusDocument(s.title, s.body));
+      if (script === "") return page(response, status, focusDocument(s.title, bodyNow));
       const nonce = randomBytes(16).toString("base64");
-      return page(response, status, focusDocument(s.title, s.body, { nonce, script }), nonce, s.functional?.fetches === true);
+      return page(response, status, focusDocument(s.title, bodyNow, { nonce, script }), nonce, s.functional?.fetches === true);
     }
-    const chromeLayer = !sensitive && s.chrome !== undefined;
     const functional = s.functional?.script ?? "";
-    // Sensitive pages strip the palette and keys but keep the sidebar toggle.
-    const sensitiveChrome = sensitive && s.chrome !== undefined ? sidebarScript() : "";
-    // Kit markup the workspace bundle would have wired (a composer, an overlay, a switch, an idea) gets the kit's own small
-    // behaviour here (kit-standalone.ts); never on a sensitive page, which carries no chrome additions.
-    const kitBehavior = chromeLayer && KIT_BEHAVIOR_MARKUP.test(htmlString(s.body)) ? KIT_STANDALONE_SCRIPT : "";
-    const script = functional + (chromeLayer ? chromeScript() + WORKSPACE_MOTION_SCRIPT + kitBehavior : sensitiveChrome) + keyFill;
+    const rawBody = htmlString(bodyNow) === "" && s.workspace?.view != null
+      ? (browserStepUp === undefined && localStepUp === undefined && rawView !== null ? rawView
+        : drawView(s.workspace.view, requestFacts?.csrf ?? "", viewer, clock().getTime(), { passwordless: requestFacts?.passwordless === true, ...(browserStepUp === undefined ? {} : { stepUp: browserStepUp }), ...(localStepUp === undefined ? {} : { localStepUp }) }) ?? bodyNow)
+      : bodyNow;
+    const script = functional + keyFill;
     const nonce = script === "" ? undefined : randomBytes(16).toString("base64");
-    const body = chromeLayer
-      ? html`${s.body}\n${paletteTagCached(s.chrome?.project ?? null)}\n${KBD_HELP}`
-      : s.body;
-    const document = shell(s.title, body, {
-      ...(s.chrome === undefined ? {} : { chrome: s.chrome }),
-      ...(sensitive ? { sensitive: true } : {}),
-      ...(s.chrome !== undefined ? { sidebarToggle: true } : {}),
+    const document = bareDocument({
+      title: s.title,
+      body: rawBody,
       ...(s.refreshSeconds === undefined ? {} : { refreshSeconds: s.refreshSeconds }),
       ...(nonce === undefined ? {} : { live: { nonce, script, fallbackRefresh: s.functional?.fetches === true } }),
     });
-    // Pages that ship the chrome layer keep connect-src (v28 granted it for
-    // the since-removed watched-session beat), beside pages whose own
-    // functional script polls.
-    return page(response, status, document, nonce, s.functional?.fetches === true || chromeLayer || sensitiveChrome !== "", compression);
+    return page(response, status, document, nonce, s.functional?.fetches === true, compression);
   }
   /** The needs-you count every surface wears, read from this request's own
    * Work counts (one read per request, kept only while the workspace revision
@@ -1983,9 +1896,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   function needsYouBadge(project: string | null): { count: number; saturated: boolean } {
     return needsYouCount(project);
   }
-  const bustBadge = (): void => {
-    paletteCache.clear();
-  };
+  const bustBadge = (): void => {};
 
   /** Enrolled projects first (most recently opened), then the repos this server was told to serve that nobody has
    * opened yet — the switcher lists every project it is allowed to show, each exactly once. */
@@ -2042,7 +1953,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   function chromeFor(
     project: string | null,
     active: Chrome["active"],
-    listPane?: Html,
+    _listPane?: unknown,
     scope?: Chrome["scope"],
   ): Chrome {
     if (restricted() && !visible(project)) project = null;
@@ -2111,7 +2022,6 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
       ...(!restricted() && !unscopedMode && managedRepos().length > 0 ? { chat: true } : {}),
       // Live terminals: offered to an installation-wide operator (the routes prove it again).
       ...(actor !== undefined && !store.isDemo() && store.isInstanceOperator(actor) ? { code: true } : {}),
-      ...(listPane === undefined ? {} : { listPane }),
       ...(scope === undefined ? {} : { scope }),
     };
   }
@@ -2802,7 +2712,8 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   return Object.assign(server, { mintSignInLink, mintLocalLink, keyEpoch, closeCoding });
 }
 
-export { PAGE_CSS,pinnedTheme,SENSITIVE_INPUT } from "./server/chrome.js";
+export { pinnedTheme } from "./server/bare-document.js";
+export { SENSITIVE_INPUT } from "./server/sensitivity.js";
 export { redactedPath,SHUTDOWN_WAIT_MS,type ServeOptions } from "./server/http.js";
 
 /** Each console's phone reads (companion/reads.ts), as its phone access runs them: the paired phone's authorization
@@ -2817,11 +2728,10 @@ export function phoneWorkOf(server: object): import('./companion/work.js').Compa
 export function phoneReadsOf(server: object): import('./companion/daemon.js').CompanionReadHandlers | undefined {
   return phoneReadsByServer.get(server);
 }
-export { TASK_COMPOSER_MODES,type TaskComposerMode } from "./server/render-chat.js";
-export { queueScript } from "./server/render-pages.js";
-export { ssoStepUps,wrongHostPage } from "./server/render-people.js";
-export { diffFileAnchor,editorFileHref,needActionOf,orderChangedFiles,plainConclusionOf,rankReviewQueue,reviewFilePriority,reviewPriorityOf,runFactsFragment,withinSignedTouches,type ReviewFileRow,type ReviewPriority,type ReviewQueueFacts } from "./server/render-results.js";
-export { decisionAnswerScript,earlierVersionsWords,revisionLineageWords,type RouteView } from "./server/render-tasks.js";
+export { TASK_COMPOSER_MODES,type TaskComposerMode } from "./server/chat-projection.js";
+export { wrongHostPage } from "./server/bare-auth-pages.js";
+export { diffFileAnchor,editorFileHref,needActionOf,orderChangedFiles,plainConclusionOf,rankReviewQueue,reviewFilePriority,reviewPriorityOf,withinSignedTouches,type ReviewFileRow,type ReviewPriority,type ReviewQueueFacts } from "./result-projection.js";
+export { earlierVersionsWords,revisionLineageWords,type RouteView } from "./task-projection.js";
 export { SIGN_IN_LINK_MS,SIGN_IN_LINK_PATH,type DecisionServer } from "./server/session.js";
 
 /**

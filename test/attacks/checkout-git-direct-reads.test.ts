@@ -58,7 +58,7 @@ test("a plain repository still reads through the views", async () => {
 
 import { chmodSync, unlinkSync } from "node:fs";
 import { trustedWorktreeBinding } from "../../src/agent-fence.js";
-import { branchHead } from "../../src/coding-handoff.js";
+import { branchHead } from "../../src/agent-thread/coding-compat.js";
 import { setLazyFetchSupportedForTest, viewedGitSync } from "../../src/teardown-git.js";
 
 describe.skipIf(process.platform === "win32")("review 2 #6: dispatch's binding and the coding handoff's branch read never hang", () => {

@@ -4,10 +4,7 @@
  */
 import * as DialogPrimitive from "@radix-ui/react-dialog";
 import type { ComponentProps, ReactNode } from "react";
-
-export function cn(...values: Array<string | false | null | undefined>): string {
-  return values.filter(Boolean).join(" ");
-}
+import { cn } from "./utils.js";
 
 export type DisclosureProps = ComponentProps<"details"> & { summary: ReactNode };
 export function Disclosure({ summary, className, children, ...props }: DisclosureProps) {

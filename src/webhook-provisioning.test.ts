@@ -18,7 +18,7 @@ import { addApprover } from "./scope.js";
 import { flowFromSteps } from "./flows.js";
 import { addFlowTriggerTo, changeFlowHookSender, hookReady, readHookSecret, receiveFlowHook, renewFlowHook, saveHookSecret, saveSigningSecret, setFlowHookScope, setUpFlowHook, triggerConfigOf } from "./flow-triggers.js";
 import { exportFlow, importFlow, parseFlowFile, planFlowImport } from "./flow-share.js";
-import { flowView } from "./flows-ui.js";
+import { flowView } from "./flow-view-data.js";
 import { standardKey } from "./webhook-signing.js";
 import { flowHook } from "./server/remote-hooks.js";
 

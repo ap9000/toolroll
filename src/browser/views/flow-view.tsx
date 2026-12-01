@@ -7,19 +7,19 @@
  * it now stands, and every open page hears the moment it changes (v88),
  * with the faces of whoever else has it open. */
 import { SteerControls, SteerNote } from "./steer-composer.js";
-import { GuardedHtml } from "../guarded-html.js";
+import { ChatCardView } from "../ui/chat-card-view.js";
 import { roomName, useLiveRoom } from "../live.js";
 import { NEEDS } from "../../needs-you.js";
 import { Background, BackgroundVariant, BaseEdge, EdgeLabelRenderer, Handle, MarkerType, NodeResizer, Position, ReactFlow, ReactFlowProvider, applyNodeChanges, getSmoothStepPath, useReactFlow, useViewport, type Connection, type Edge, type EdgeProps, type Node, type NodeChange, type NodeProps } from "@xyflow/react";
 import { Bell, BellOff, Bot, CalendarClock, Download, Ellipsis, Hourglass, LineChart, ListChecks, MessageSquareReply, Copy, Flag, GitPullRequest, Hammer, Inbox, Megaphone, MessageSquare, MousePointerClick, Pencil, PenLine, Plus, Search, Send, Signpost, Split, Globe, Mail, Wrench, SquareKanban, UserCheck, Webhook, Workflow, X, Zap } from "lucide-react";
 import { threadWhen } from "./task-view.js";
-import { deadlineWords, shortWhen } from "../../when-html.js";
+import { deadlineWords, shortWhen } from "../../when.js";
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import type { BrowserFlowCard, BrowserFlowSentItem, BrowserFlowStage, BrowserFlowTrigger, BrowserFlowView } from "../../browser-workspace.js";
 import { unattendedBudgetOf, unattendedCoverWords, unattendedEndAfterWords, unattendedLimitWords, unattendedRunsOf, untilDayWords } from "../../flow-unattended-words.js";
 import { Passwordless } from "../ui/post-form.js";
-import { Badge, Button, Input, Label, Textarea, cn } from "../components/ui/index.js";
-import { KActs, KApprove, KButton, KIcon, openOverlay, KChip, KCount, KDisclose, KDock, KEmpty, KField, KGroup, KInput, KLinkButton, KNotice, KOverlay, KPageHeader, KRow, KSeg, KSelect, KSlots, KStatus, useKMenu } from "../kit/index.js";
+import { Badge, Button, Input, Label, Textarea, cn } from "../ui/index.js";
+import { KActs, KApprove, KButton, KIcon, openOverlay, KChip, KCount, KDisclose, KDock, KEmpty, KField, KGroup, KInput, KLinkButton, KNotice, KOverlay, KPageHeader, KRow, KSeg, KSelect, KSlots, KStatus, useKMenu } from "../ui/kit/index.js";
 import { keyed } from "../mutation-key.js";
 import { renderMatches, renderNow, renderNowMs, renderZone, useBrowserState } from "../render-env.js";
 
@@ -400,7 +400,7 @@ function SentBox({ sent }: { sent: NonNullable<BrowserFlowCard["sent"]> }) {
       <p className="text-caption text-muted-foreground font-normal">{sent.title}</p>
       <p className="max-h-60 overflow-auto whitespace-pre-wrap break-words text-[12.5px]">{sent.summary}</p>
       {sent.items !== undefined && <SentItems items={sent.items} />}
-      {sent.cardHtml !== undefined && <GuardedHtml html={sent.cardHtml} immutable />}
+      {sent.card !== undefined && <ChatCardView card={sent.card} />}
       {sent.links.length > 0 && <SentLinks links={sent.links} />}
     </div>
   </details>;
@@ -465,7 +465,7 @@ function CardPanel({ card, view, csrf, apply, onAllowBrowser }: { card: BrowserF
     {card.question != null && <SubagentQuestion question={card.question} csrf={csrf} apply={apply} />}
     {card.choose != null && <ChooseBox choose={card.choose} base={`${view.flow.href}/cards/${card.id}`} csrf={csrf} apply={apply} />}
     {card.sent != null && <SentBox sent={card.sent} />}
-    {card.resultHtml !== undefined && <details className="rounded-md border px-3 py-2"><summary className="cursor-pointer text-body font-medium">What happened</summary><GuardedHtml html={card.resultHtml} immutable /></details>}
+    {card.result !== undefined && <details className="rounded-md border px-3 py-2"><summary className="cursor-pointer text-body font-medium">What happened</summary><ChatCardView card={card.result} /></details>}
     {card.question != null && card.deadline != null && <p className="text-caption text-muted-foreground font-normal">{deadlineWords(card.deadline, renderNow(), renderZone())}</p>}
     <CardPeople card={card} view={view} csrf={csrf} apply={apply} />
     {card.task !== null && <a className="text-body text-primary underline-offset-4 hover:underline font-medium" href={card.task.href}>Open its task</a>}

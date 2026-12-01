@@ -6,10 +6,10 @@ import { PostForm } from "./ui/index.js";
 import { Check, X } from "lucide-react";
 import { useId, useState } from "react";
 import type { BrowserActionCard } from "../browser-workspace.js";
-import { GuardedHtml } from "./guarded-html.js";
-import { Button, cn } from "./components/ui/index.js";
+import { CardBody } from "./ui/chat-card-view.js";
+import { Button, cn } from "./ui/index.js";
 import { toast } from "./toast.js";
-import { KButton, KChip, KIcon, KLinkButton } from "./kit/index.js";
+import { KButton, KChip, KIcon, KLinkButton } from "./ui/kit/index.js";
 import type { ChipTone, KitIcon } from "../design/kit.js";
 import { keyed } from "./mutation-key.js";
 import { usePagePath } from "./render-env.js";
@@ -34,7 +34,7 @@ async function act(card: BrowserActionCard, verb: "confirm" | "dismiss", csrf: s
 function DataCard({ card }: { card: BrowserActionCard }) {
   return <section data-view="chat-card" data-action-card={card.id} data-card-kind="data" className="so-chat-card mt-3 overflow-hidden bg-card text-card-foreground">
     <header className="px-4 pt-3 pb-1 font-semibold">{card.label}</header>
-    <div className="px-4 py-2"><GuardedHtml html={card.body} immutable className="so-card-body" /></div>
+    <div className="px-4 py-2"><CardBody blocks={card.body} className="so-card-body" /></div>
     {card.links.length > 0 && <footer className="flex flex-wrap gap-2 px-4 pb-3.5 pt-1">{card.links.map(link => <KLinkButton key={link.href} variant="ghost" sm href={link.href} label={link.label} />)}</footer>}
   </section>;
 }
@@ -65,7 +65,7 @@ function ActionCard({ card, csrf, onChanged }: { card: BrowserActionCard; csrf: 
       {card.state === "confirmed" && <span className="inline-flex items-center gap-1 text-success"><Check className="size-3.5" aria-hidden="true" />Done</span>}
       {card.state === "refused" && <span className="inline-flex items-center gap-1 text-destructive"><X className="size-3.5" aria-hidden="true" />Not done</span>}
     </header>
-    {card.body !== "" && <div className="px-4 py-2"><GuardedHtml html={card.body} immutable className="so-card-body" /></div>}
+    {card.body.length > 0 && <div className="px-4 py-2"><CardBody blocks={card.body} className="so-card-body" /></div>}
     <footer className="flex flex-col gap-2 px-4 pb-3.5 pt-1">
       {card.said !== null && <p className={cn("text-body", card.state === "refused" ? "text-destructive" : "text-success")}>{sentence(card.said)}</p>}
       {card.links.length > 0 && <div className="flex flex-wrap gap-2">{card.links.map(link => <Button key={link.href} asChild variant="outline" size="sm"><a href={link.href}>{link.label}</a></Button>)}</div>}
@@ -117,7 +117,7 @@ export function cardChip(card: Pick<BrowserActionCard, "state" | "primary" | "di
 function ActionRow({ card, csrf, onChanged }: { card: BrowserActionCard; csrf: string; onChanged: () => void }) {
   if (card.data === true) return <li data-view="chat-card" data-action-card={card.id} data-card-kind="data" className="lc-card lc-data">
     <p className="lc-data-title">{card.label}</p>
-    <GuardedHtml html={card.body} immutable className="lc-card-body" />
+    <CardBody blocks={card.body} className="lc-card-body" />
     {card.links.length > 0 && <div className="lc-card-acts">{card.links.map(link => <KLinkButton key={link.href} variant="ghost" sm href={link.href} label={link.label} />)}</div>}
   </li>;
   const [busy, setBusy] = useState<"confirm" | "dismiss" | null>(null);
@@ -145,7 +145,7 @@ function ActionRow({ card, csrf, onChanged }: { card: BrowserActionCard; csrf: s
   return <li data-view="chat-card" data-action-card={card.id} data-card-kind={card.kind} data-card-state={card.state} className={cn("lc-card", waits && "open")}>
     {!waits && first !== undefined ? <a className="lc-card-row" href={first.href} title={first.label}>{head}</a> : <div className="lc-card-row">{head}</div>}
     {(waits || card.said !== null || said !== null || card.note !== null || more.length > 0) && <div className="lc-card-more">
-      {waits && card.body !== "" && <GuardedHtml html={card.body} immutable className="lc-card-body" />}
+      {waits && card.body.length > 0 && <CardBody blocks={card.body} className="lc-card-body" />}
       {card.said !== null && <p className={cn("lc-card-said", card.state === "refused" && "bad")}>{sentence(card.said)}</p>}
       {said !== null && <p className={cn("lc-card-said", !said.ok && "bad")} role={said.ok ? "status" : "alert"}>{said.ok ? said.words : `${said.words} Nothing changed.`}</p>}
       {card.note !== null && <p className="lc-card-note">{card.note}</p>}

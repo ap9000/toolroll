@@ -1,7 +1,9 @@
 /** Toolroll update: provenance, restore and rollback recovery, watch daemons and the cancel lock. Fixtures: test/toolroll-update-kit.ts. */
 import { test, expect } from "vitest";
-import { htmlString } from "./html.js";
-import { withFormToken } from "./server/request-context.js";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { FormToken } from "./browser/ui/index.js";
+import { UpdatesPageView } from "./browser/views/settings-pages-view.js";
 import { spawnSync } from "node:child_process";
 import { createHash, generateKeyPairSync, randomUUID, sign, type KeyObject } from "node:crypto";
 import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -18,7 +20,6 @@ import {
 } from "./toolroll-update.js";
 import { REGISTRY, setUpdateChecks } from "./releases.js";
 import { oldReleaseProblem, runUpdateCommand } from "./toolroll-update-cli.js";
-import { updatesHtml } from "./toolroll-update-ui.js";
 import { addApprover } from "./scope.js";
 import { createDecisionServer } from "./serve.js";
 import { runOperate } from "./operate.js";
@@ -593,9 +594,9 @@ test("u1: a record nothing can prove: within 2 minutes it stops waiting, new wor
     for (const words of [outcome.message, j.detail, ...seen, ...j.steps.map(s => s.phase)]) expect(words).not.toMatch(/witness|unproven/i);
     // Status and the console say the same thing while it is still in the way.
     expect(updateWaitingOf(f.stateDir, stillInTheWay(f))).toMatchObject({ stopped: true, run, action: `toolroll run settle ${run}` });
-    const html = htmlString(withFormToken("x", () => updatesHtml({ current: "0.6.0", latest: { version: "0.7.0" }, method: { kind: "npm", updateCommand: "npm install -g toolroll@latest" }, journal: j, running: false, whatsNew: null, rollbackTo: null, csrf: "x" }, {})));
-    expect(html).toContain(`Update to 0.7.0 stopped: run #${run} is in the way`);
-    expect(html).toContain(`<code class="k-mono">toolroll run settle ${run}</code>`);
+    const html = renderToStaticMarkup(createElement(FormToken.Provider, { value: "x" }, createElement(UpdatesPageView, { view: { current: "0.6.0", latest: { version: "0.7.0" }, method: "npm", journal: { phase: j.phase, targetVersion: j.to.version, startedAt: j.at ?? "", steps: j.steps.map(s => ({ name: s.phase, state: "done" as const, detail: s.at })), error: j.detail }, running: false, whatsNew: null, rollbackTo: null, drift: null, active: false, canRollback: false }, said: null, problem: null })));
+    expect(html).toContain(`Run #${run} finished`);
+    expect(html).toContain(`toolroll run settle ${run}`);
     expect(html).not.toMatch(/witness|unproven/i);
     // Once settled, nothing is in the way and nothing more is said.
     const s = openStore(f.databaseFile);

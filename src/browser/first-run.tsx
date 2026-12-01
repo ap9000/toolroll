@@ -6,11 +6,11 @@
 import { useContext, useEffect, useState } from "react";
 import type { BrowserFirstRun, BrowserPhoneCard } from "../browser-workspace.js";
 import type { JourneyStep } from "../first-run.js";
-import { Frame, FrameHeader, FramePanel } from "./components/ui/frame.js";
-import { StatusGlyph, type GlyphKind } from "./components/ui/status-glyph.js";
-import { Button } from "./components/ui/button.js";
+import { Frame, FrameHeader, FramePanel } from "./ui/frame.js";
+import { StatusGlyph, type GlyphKind } from "./ui/status-glyph.js";
+import { Button } from "./ui/button.js";
 import { FormToken, PostForm } from "./ui/index.js";
-import { KButton } from "./kit/index.js";
+import { KButton } from "./ui/kit/index.js";
 import { keyed } from "./mutation-key.js";
 
 function Command({ command }: { command: string }) {

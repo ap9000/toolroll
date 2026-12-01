@@ -296,12 +296,13 @@ describe("the first hour", () => {
     const { welcomeLines } = await import("./welcome-facts.js");
     const { firstRunSteps, withBuilderStep, welcomeModel, HOW_IT_WORKS, GENERIC_FIRST_TASKS } = await import("./first-run.js");
     const { HELP_LINES } = await import("./keymap.js");
-    const { demoChatHtml } = await import("./demo-chat.js");
-    const { DEMO_BANNER, DEMO_BANNER_SHORT } = await import("./server/chrome.js");
-    const { htmlString } = await import("./html.js");
-    const { requestContext } = await import("./server/request-context.js");
+    const { createElement } = await import("react");
+    const { renderToStaticMarkup } = await import("react-dom/server");
+    const { DemoChatView } = await import("./browser/views/pages-extra-view.js");
+    const { DEMO_BANNER, DEMO_BANNER_SHORT } = await import("./server/chrome-helpers.js");
+    const { START_COMMAND } = await import("./first-run.js");
     const surfaces: [string, string][] = [["toolroll --help", HELP], ["how it works", HOW_IT_WORKS], ["terminal keys", HELP_LINES.join("\n")], ["demo banner", `${DEMO_BANNER}\n${DEMO_BANNER_SHORT}`],
-      ["demo chat", requestContext.run({ csrf: "c", returnTo: "/chat" }, () => htmlString(demoChatHtml({ exchanges: [], version: 0, problem: null, resultOf: () => null }))).replace(/<[^>]*>/g, " ")]];
+      ["demo chat", renderToStaticMarkup(createElement(DemoChatView, { view: { kind: "demo-chat", exchanges: [], results: {}, version: 0, problem: null, startCommand: START_COMMAND } })).replace(/<[^>]*>/g, " ")]];
     const project = { name: "shop", path: "/work/shop" };
     for (const [agent, projects, ready, hasTask] of [[null, [], false, false], ["not-installed", [], false, false], ["signed-out", [project], false, false],
       ["connected", [project], false, false], ["connected", [project], true, false], ["connected", [project], true, true]] as const) {

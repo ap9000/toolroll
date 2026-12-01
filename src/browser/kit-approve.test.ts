@@ -7,7 +7,7 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { KApprove, pressedByPerson } from "./kit/index.js";
+import { KApprove, pressedByPerson } from "./ui/kit/index.js";
 
 let root: Root;
 let box: HTMLElement;

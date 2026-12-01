@@ -4,7 +4,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSy
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { resolveExecutable } from "./attest.js";
-import { codingEnvironment } from "./coding-provider.js";
+import { codingEnvironment } from "./agent-thread/providers.js";
 import { readCodexLimits } from "./codex-limits.js";
 import { claudeLimitsOf, type LimitReading } from "./provider-limits.js";
 import { billingOf } from "./spend.js";

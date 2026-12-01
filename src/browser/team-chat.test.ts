@@ -58,7 +58,7 @@ test('an enabled chat shows why saved messages are waiting without asking for co
   expect(button('Enable chat')).toBeUndefined();
 });
 
-const card = (id: number, changes: Partial<BrowserActionCard> = {}): BrowserActionCard => ({ id, kind: 'hold', label: 'Pause work', state: 'pending', body: '<h3>Hold the launch</h3><p>Wait for the audit.</p>', said: null, links: [], primary: { kind: 'confirm', label: 'Hold', irreversible: false, native: false }, dismissable: true, note: null, ...changes });
+const card = (id: number, changes: Partial<BrowserActionCard> = {}): BrowserActionCard => ({ id, kind: 'hold', label: 'Pause work', state: 'pending', body: [{ kind: 'heading', parts: ['Hold the launch'] }, { kind: 'p', parts: ['Wait for the audit.'] }], said: null, links: [], primary: { kind: 'confirm', label: 'Hold', irreversible: false, native: false }, dismissable: true, note: null, ...changes });
 const proposal = (id: number, turnId: number, changes: Partial<BrowserActionCard> = {}) => ({ id, turnId, title: 'Launch audit', state: changes.state ?? 'pending', href: `/chat?conversation=room&proposal=${id}`, card: card(id, changes) });
 function proposed() {
   const snapshot = fixture();

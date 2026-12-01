@@ -15,7 +15,11 @@ import { register } from "./runner.js";
 import { run } from "./exec.js";
 import { runOperate } from "./operate.js";
 import { WorktreePool } from "./worktree.js";
-import { storageHtml } from "./storage-ui.js";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { FormToken } from "./browser/ui/index.js";
+import { SettingsAreaPageView } from "./browser/views/settings-pages-view.js";
+import { buildStorageSections } from "./server/settings.js";
 import type { CheckoutPlan } from "./checkout-cleanup.js";
 import { COMPLETION_ACTION } from "./result-completion.js";
 import type { Located } from "./orphan-sweep.js";
@@ -365,19 +369,43 @@ const plan = (more: Partial<CheckoutPlan> = {}): CheckoutPlan => ({ at: new Date
 const part = (kind: SweepPart["kind"], count: number, more: Partial<SweepPart> = {}): SweepPart => ({ kind, count, bytes: 0, failed: 0, items: [], ...more });
 
 test("Settings → Storage renders its sweep state hook, the swept paths, and honest failure text", () => {
-  const view = (last: Parameters<typeof storageHtml>[0]["sweep"]) => htmlString(withFormToken("c".repeat(64), () => storageHtml({ plan: plan(), csrf: "c".repeat(64), ...(last === undefined ? {} : { sweep: last }) }, {})));
+  const view = (last?: { last: SweepRecord | null; off: boolean; schedule?: SweepSchedule }) => renderToStaticMarkup(
+    createElement(
+      FormToken.Provider,
+      { value: "c".repeat(64) },
+      createElement(SettingsAreaPageView, {
+        view: {
+          kind: "settings-area",
+          group: "system",
+          title: "Storage",
+          lead: "Task folders on this computer, and cleaning them up.",
+          back: "/settings/system",
+          said: null,
+          problem: null,
+          jump: [],
+          askedSection: null,
+          sections: buildStorageSections(
+            plan(),
+            last ?? { last: null, off: true },
+            { completed: 0, checkouts: 0, branches: 0, waiting: [] },
+            "now",
+          ),
+        },
+      }),
+    ),
+  );
   const schedule = (state: SweepSchedule["state"], more: Partial<SweepSchedule> = {}): SweepSchedule => ({ state, lastAt: null, nextAt: null, busy: null, ...more });
   const never = view({ last: null, off: false, schedule: schedule("no-service") });
-  expect(never).toContain('<p class="k-note" data-sweep-state="no-service">Automatic sweep: waiting: no Toolroll service running.</p>');
+  expect(never).toContain("Automatic sweep: waiting: no Toolroll service running.");
   const at = "2026-10-04T03:12:00.000Z";
   const normal = view({ last: { at, source: "automatic", actor: "worker", parts: [part("test temp", 104_990, { items: ["/tmp/so-route-cli-1"] }), part("orphans", 1, { items: ["node (4123), 4 days, in /state/worktrees/site/build-1"] }), part("checkouts", 2, { bytes: 600 * 1024 ** 2 })] } });
   expect(normal).toContain("node (4123), 4 days, in /state/worktrees/site/build-1");
   expect(normal).not.toContain('class="k-notice"');
   const failed = view({ last: { at, source: "automatic", actor: "worker", parts: [part("test temp", 3, { failed: 2 }), part("orphans", 0, { problem: "working folders couldn't be read: lsof could not list working folders" })] } });
   expect(failed).toContain('<p class="k-notice" role="alert">');
-  expect(failed).toContain("Removed 3 test temp folders. 2 couldn&#39;t be removed. Couldn&#39;t check processes.");
-  expect(failed).toContain("Leftover processes: working folders couldn&#39;t be read");
-  expect(view(undefined)).not.toContain("data-last-sweep");
+  expect(failed).toMatch(/Removed 3 test temp folders\. 2 couldn(?:'|&#x27;|&#39;)t be removed\. Couldn(?:'|&#x27;|&#39;)t check processes\./);
+  expect(failed).toMatch(/Leftover processes: working folders couldn(?:'|&#x27;|&#39;)t be read/);
+  expect(view(undefined)).toContain("Not swept yet.");
 });
 
 test("the last automatic sweep is never a manual cleanup", () => {

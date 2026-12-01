@@ -9,7 +9,27 @@ import { brotliDecompressSync, gunzipSync } from 'node:zlib';
 import { type BrowserWorkspace } from './browser-workspace.js';
 import { html, jsonScript, replaceMarkup, scriptElement, type Html } from './html.js';
 import { acceptedEncodings, identityAccepted } from './style-asset.js';
+import { styleAsset } from './style-asset.js';
 import { LAZY_PARTS, lazyPartsOf, type LazyPart } from './browser-lazy-parts.js';
+
+const SHELL_DIR = dirname(fileURLToPath(import.meta.url));
+const STANDALONE_CSS =
+  '.so-brand-mark{width:18px;height:22px;display:flex;align-items:center;gap:3px;transform:skewY(-10deg)}' +
+  '.so-brand-mark i{display:block;width:4px;height:15px;background:var(--so-signal);border-radius:1px}' +
+  '.so-brand-mark i:nth-child(2){height:22px}' +
+  '.sso-step-up{display:inline-flex;align-items:center;min-height:36px;font-size:.9rem}' +
+  '.sso-step-up[data-sso-step-up="confirmed"]{color:var(--so-success)}' +
+  '.sso-step-up[data-sso-step-up="confirmed"]::before{content:"✓";margin-right:6px}' +
+  '.focus-page{max-width:40rem;margin:0 auto;padding:2rem 1.25rem 3rem}' +
+  '.focus-page .focus-brand{display:inline-flex;margin:0 0 2.5rem}' +
+  '.focus-page h1{margin:0 0 1rem}';
+
+/** The workspace's own stylesheet: design tokens + revamp kit + standalone brand/step-up/focus styles. */
+export const WORKSPACE_STYLE = styleAsset(
+  readFileSync(join(SHELL_DIR, 'design', 'tokens.css'), 'utf8') +
+  readFileSync(join(SHELL_DIR, 'design', 'kit.css'), 'utf8') +
+  STANDALONE_CSS,
+);
 
 /** The bundles a build makes (scripts/browser-build.mjs): the workspace, and Live mode's own small one. */
 export type BrowserAssetName = 'workspace.js' | 'workspace.css' | 'terminal.js' | 'terminal.css';

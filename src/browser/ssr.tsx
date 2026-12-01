@@ -4,11 +4,14 @@
  * the page before any script has arrived; the browser then hydrates it (app.tsx). Rendered per request from that
  * request's own workspace and env and nothing else: no module state carries one render into the next (ssr.test.ts).
  */
-import { renderToString } from "react-dom/server";
-import type { BrowserWorkspace } from "../browser-workspace.js";
+import { renderToStaticMarkup, renderToString } from "react-dom/server";
+import type { BrowserFocusTask, BrowserStepUp, BrowserWorkspace } from "../browser-workspace.js";
 import { WorkspaceApp } from "./app.js";
 import { provideParts } from "./lazy-views.js";
 import { withRenderEnv, type RenderEnv } from "./render-env.js";
+import { FormToken, LocalStepUpContext, Passwordless, StepUpContext } from "./ui/post-form.js";
+import { FocusTaskCard } from "./ui/task-parts.js";
+import { ViewHost } from "./views/index.js";
 import * as views from "./views/bundle.js";
 import * as flow from "./views/flow-view.js";
 import * as result from "./views/result-view.js";
@@ -25,4 +28,44 @@ export function renderWorkspace(workspace: BrowserWorkspace, env: RenderEnv): st
   // space swapped for content once the page hydrates, so the whole page goes without a server render instead.
   if (markup.includes("<!--$!-->")) throw new Error("renderWorkspace: a part of the page failed to render on the server");
   return markup;
+}
+
+/** Render a standalone view to static HTML for non-workspace callers (e.g. Bearer HTML reads / SSR). */
+export function renderViewMarkup(
+  view: NonNullable<BrowserWorkspace["view"]>,
+  csrf: string,
+  env: RenderEnv,
+  options?: { passwordless?: boolean; stepUp?: BrowserStepUp; localStepUp?: string },
+): string {
+  return withRenderEnv(env, () => renderToStaticMarkup(
+    <FormToken.Provider value={csrf}>
+      <Passwordless.Provider value={options?.passwordless === true}>
+        <StepUpContext.Provider value={options?.stepUp}>
+          <LocalStepUpContext.Provider value={options?.localStepUp}>
+            <ViewHost view={view} csrf={csrf} />
+          </LocalStepUpContext.Provider>
+        </StepUpContext.Provider>
+      </Passwordless.Provider>
+    </FormToken.Provider>,
+  ));
+}
+
+/** Render a standalone focused-task live region (`#task-chat-live`) via React SSR. */
+export function renderFocusTaskMarkup(
+  focus: BrowserFocusTask,
+  csrf: string,
+  env: RenderEnv,
+  options?: { passwordless?: boolean; stepUp?: BrowserStepUp; localStepUp?: string },
+): string {
+  return withRenderEnv(env, () => renderToStaticMarkup(
+    <FormToken.Provider value={csrf}>
+      <Passwordless.Provider value={options?.passwordless === true}>
+        <StepUpContext.Provider value={options?.stepUp}>
+          <LocalStepUpContext.Provider value={options?.localStepUp}>
+            <FocusTaskCard focus={focus} />
+          </LocalStepUpContext.Provider>
+        </StepUpContext.Provider>
+      </Passwordless.Provider>
+    </FormToken.Provider>,
+  ));
 }

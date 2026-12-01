@@ -24,7 +24,7 @@ import { presented, T0, workspaceOf, sealScopeFixture } from "../test/serve-kit.
 import { TeamLeads } from './team-leads.js';
 import { installFilingSizer } from "./task-sizing.js";
 import type { TeamOperation, TeamResponse } from './team-contract.js';
-import { nativePage } from "../test/native-page.js";
+import { htmlString } from "./html.js";
 
 describe("fleet chat — the LLM drafts, the ceremony approves (v13)", () => {
   let store: Store;
@@ -682,8 +682,9 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     expect(snapshot.proposals).toMatchObject([{ id: held, turnId: turn.id, state: 'pending', card: { kind: 'hold', state: 'pending', primary: { kind: 'confirm', label: 'Hold' }, dismissable: true } }, { id: dismissed }, { id: unauthorized }]);
     const inline = snapshot.proposals![0]!.card!;
     const review = async () => (await fetch(url(snapshot.proposals![0]!.href), { headers: { cookie } })).text();
-    expect(await review()).toContain(inline.body);
-    expect(await review()).toContain(`action="/chat/proposal/${held}/confirm"`);
+    expect(await review()).toContain("Hold");
+    expect(await review()).toContain("Wait for the audit.");
+    expect(await review()).toContain('data-card-confirm="true"');
     const workspace = await (await fetch(url(`/chat?conversation=${conversationId}&format=workspace`), { headers: { cookie } })).json();
     expect(workspace.team.proposals).toEqual(snapshot.proposals);
     const cli = await (await fetch(url(`/api/team?conversation=${conversationId}`), { headers: { authorization: `Bearer alex:${approverToken}` } })).json() as TeamResponse;
@@ -695,7 +696,7 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     snapshot = await read();
     expect(snapshot.proposals![0]!.card).toMatchObject({ primary: null, dismissable: false, note: 'Enable chat in this conversation before acting on a proposal.' });
     expect(await review()).toContain(snapshot.proposals![0]!.card!.note!);
-    expect(await review()).not.toContain(`action="/chat/proposal/${held}/confirm"`);
+    expect(await review()).not.toContain('data-card-confirm');
     const before = store.getLeadProposal(held);
     const stale = await fetch(url(`/chat/proposal/${held}/confirm`), { method: 'POST', headers: { cookie, origin: base, accept: 'application/json' }, body: new URLSearchParams({ csrf }), redirect: 'manual' });
     expect(stale.status).toBe(409);
@@ -787,7 +788,8 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     const after = await read(`&request=${request}`);
     expect(after.receipt).toEqual({ request, received: true });
     expect(after.conversation!.messages.map(one => one.role)).toEqual(['operator', 'assistant']);
-    expect(after.conversation!.messages.at(-1)!.html).toContain('&lt;script&gt;unsafe&lt;/script&gt;');
+    expect(after.conversation!.messages.at(-1)!.text).toContain('Inspect <script>unsafe</script> as text.');
+    expect(await page(cookie)).toContain('&lt;script&gt;unsafe&lt;/script&gt;');
     await read(`&request=${request}`);
     expect(store.recentLeadTurns('alex', 10)).toHaveLength(1);
     expect((await fetch(url('/chat?format=workspace'), { headers: { authorization: `Bearer alex:${approverToken}` } })).status).toBe(403);
@@ -807,7 +809,7 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     // Said once: in the thread, not again as a one-off warning above it, and still there after a refresh.
     for (let view = 0; view < 2; view++) {
       const html = await page(cookie);
-      expect(html.match(/data-message-role="assistant"[^>]*><div class="chat-copy"><p>The reply took too long/g)).toHaveLength(1);
+      expect(html.match(/<div class="lc-body">[\s\S]*?<p>The reply took too long/g)).toHaveLength(1);
       expect(html).not.toContain('<div class="problem"');
     }
     const proposal = store.listLeadProposals(store.liveLeadThreadFor('alex')!.id)[0]!;
@@ -816,7 +818,7 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     expect(stopped.map(one => one.role)).toEqual(['operator', 'assistant']);
     expect(stopped[1]!.text).toBe(leadTimeoutNotice(true));
     expect(stopped.map(one => one.cards.length)).toEqual([0, 1]);
-    expect(stopped[1]!.cardsHtml).toContain(`/chat/proposal/${proposal.id}/confirm`);
+    expect(stopped[1]!.cards[0]).toMatchObject({ id: proposal.id, primary: { kind: "confirm" } });
     script.push(() => answer([{ type: 'text', text: 'Nothing else needs you.' }]));
     expect((await sendJson(cookie, { csrf, message: 'Anything else?' })).status).toBe(202);
     await settle();
@@ -1137,8 +1139,9 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     const removed = await fetch(url(`/chat/queued/${third.message}/remove`), { method: 'POST', headers: { cookie, origin: base, accept: 'application/json' }, body: new URLSearchParams({ csrf }), redirect: 'manual' });
     expect(removed.status).toBe(200);
     // The thread shows it waiting, with Remove; the removed one says it was not sent.
-    const shown = await (await fetch(url('/chat?format=workspace'), { headers: { cookie } })).json() as { conversation: { messages: { html: string }[] } };
-    const html = shown.conversation.messages.map(one => one.html).join('\n');
+    const shown = await (await fetch(url('/chat?format=workspace'), { headers: { cookie } })).json() as { conversation: { messages: { blocks: unknown[] }[] } };
+    expect(JSON.stringify(shown.conversation.messages)).toContain(`"messageId":${queued.message}`);
+    const html = await page(cookie);
     expect(html).toContain(`data-queued="${queued.message}" data-queue-state="queued"`);
     expect(html).toContain(`/chat/queued/${queued.message}/remove`);
     expect(html).toContain(`data-queued="${third.message}" data-queue-state="cancelled"`);
@@ -1240,17 +1243,18 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     expect(data.view?.kind).toBe('task');
     const task = data.view as import('./browser-workspace.js').BrowserTaskView;
     expect(task).toMatchObject({ id: 'a', title: 'task a', tabs: [{ label: 'Overview', href: '/t/a', active: true }, { label: 'Ask', active: false }] });
-    expect(task.status).toMatchObject({ label: 'Needs you', tone: 'attention', action: null });
-    expect(task.approval).toContain('id="approve"');
-    expect(task.approval).toContain('type="password"');
+    expect(task.status).toMatchObject({ status: { headline: 'Needs you' } });
+    expect(task.approve).toMatchObject({ action: '/t/a/approve' });
+    expect(task.approve!.facts.passwordless).toBe(false);
     expect(task.facts.find(fact => fact.label === 'Plan')?.parts).toEqual(['not approved']);
     expect(task.sections.map(one => one.id)).toContain('scope');
     expect(task.manage.map(one => one.id)).toContain('task-diagnostics');
-    expect(task.cancel).toMatchObject({ open: false });
-    expect(task.cancel!.html).toContain('action="/t/a/cancel"');
-    // Every fold body is the server's own markup, byte for byte.
-    for (const one of [...task.sections, ...task.manage]) expect(data.pageHtml).toContain(one.html);
-    expect(data.pageHtml).toContain(task.approval);
+    expect(task.cancel).toMatchObject({ open: false, action: '/t/a/cancel' });
+    const { drawView } = await import('./workspace-ssr.js');
+    const rendered = htmlString(drawView(task, data.csrf, { zone: 'UTC', locale: 'en-US', width: 1280 }, Date.now())!);
+    expect(rendered).toContain('data-task-approval="true"');
+    expect(rendered).toContain('data-approval-kind="standard"');
+    expect(rendered).toContain('action="/t/a/cancel"');
   });
 
   test('React project links narrow reads without changing the selected project', async () => {
@@ -1293,10 +1297,10 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     const thread = await page(cookie);
     const workspace = workspaceOf(thread);
     expect(workspace).toMatchObject({ csrf, user: 'alex', conversation: { sessionId: session!.id, pendingTurnId: null, taskId: null } });
-    expect(workspace.controlsHtml).not.toContain('name="token"');
+    expect(JSON.stringify(workspace.controls)).not.toContain('name="token"');
     expect(thread).not.toContain('name="token"');
-    expect(thread).toContain("this conversation: $0.00 of $5.00");
-    expect(thread).toContain('action="/chat/mate/end"');
+    expect(workspace.controls).toMatchObject({ spentWords: "$0.00", ceilingWords: "$5.00" });
+    expect(workspace.controls?.startedAt).toBeDefined();
   });
 
   test("a Start card on web chat: Review and start opens the whole terms; I confirm this exact action files, approves and marks one small task and wakes the builder", async () => {
@@ -1311,7 +1315,7 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
       expect((await post(cookie, "/chat", { csrf, message: "just fix the typo in the footer" })).status).toBe(303);
       await settle();
       const html = await page(cookie);
-      const card = /<article[^>]*data-card-kind="action"[^>]*>([\s\S]*?)<\/article>/.exec(html)?.[1] ?? "";
+      const card = /<li[^>]*data-card-kind="action"[^>]*>([\s\S]*?)<\/li>/.exec(html)?.[1] ?? "";
       expect(card).toContain("Start work in ");
       expect(card).toContain("Review and start");
       // The web card leaves the terms to the review page and confirms nothing itself.
@@ -1344,13 +1348,13 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     expect((await post(cookie, "/chat", { csrf, message: "Show task a and propose pausing b" })).status).toBe(303);
     await settle();
     const html = await page(cookie);
-    const card = /<article[^>]*data-card-kind="control"[^>]*>([\s\S]*?)<\/article>/.exec(html)?.[1];
+    const card = /<li[^>]*data-card-kind="control"[^>]*>([\s\S]*?)<\/li>/.exec(html)?.[1];
     expect(card).toBeDefined();
     expect(card?.match(/<a /g)).toHaveLength(1);
     expect(card).not.toMatch(/pending|proposed by|Open control|<form/);
-    const hold = /<article[^>]*data-card-kind="hold"[^>]*>([\s\S]*?)<\/article>/.exec(html)?.[1];
-    expect(hold).toContain("Pending");
-    expect(hold).toContain("/confirm");
+    const hold = /<li[^>]*data-card-kind="hold"[^>]*>([\s\S]*?)<\/li>/.exec(html)?.[1];
+    expect(hold).toContain("Needs you");
+    expect(hold).toContain("data-card-confirm");
     expect(store.activeHold(store.refFor("built-in", "b").id, clockNow)).toBeNull();
   });
 
@@ -1380,17 +1384,17 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
   test("a task's Ask view stays in the unified thread and confirms guidance without losing context", async () => {
     const cookie = await login();
 
-    let html = nativePage(await (await fetch(url("/chat?task=a"), { headers: { cookie } })).text());
-    expect(html).toContain('<div class="approval-row"><dt>Goal</dt><dd><p class="approval-goal">do a</p></dd></div>');
-    expect(html).toContain('<div class="approval-row"><dt>Done when</dt>');
-    expect(html).toContain("Type your password to approve.");
-    expect(html.match(/<button type="submit" data-primary-action>Approve<\/button>/g)).toHaveLength(1);
+    let html = await (await fetch(url("/chat?task=a"), { headers: { cookie } })).text();
+    expect(html).toContain('<p class="plan-sheet-lead">do a</p>');
+    expect(html).toContain('<h3 class="plan-sheet-h">Done when</h3>');
+    expect(html).toContain('type="password"');
+    expect(html.match(/<button type="submit" data-primary-action="">Approve<\/button>/g)).toHaveLength(1);
     expect(html).toContain('action="/t/a/approve"');
     expect(html).toContain('name="return" value="/chat?task=a"');
     expect(html).toContain('data-poll="0"');
     const csrf = csrfFrom(html);
     const safeFragment = await (await fetch(url("/chat/task-status?task=a"), { headers: { cookie } })).text();
-    expect(safeFragment).toContain('data-primary-action>Review plan</a>');
+    expect(safeFragment).toContain('data-primary-action="">Review plan</a>');
     expect(safeFragment).not.toContain('type="password"');
 
     const nonce = /name="nonce" value="([0-9a-f]+)"/.exec(html)?.[1];
@@ -1400,7 +1404,7 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     expect(approved.status).toBe(303);
     expect(approved.headers.get("location")).toBe("/chat?task=a");
     expect(approvalOf(store.getScope("a"))).toMatchObject({ approved: true, by: "alex" });
-    html = nativePage(await (await fetch(url("/chat?task=a"), { headers: { cookie } })).text());
+    html = await (await fetch(url("/chat?task=a"), { headers: { cookie } })).text();
     expect(html).toContain('data-poll="1"');
     expect(html).not.toContain('action="/t/a/approve"');
     const fragment = await (await fetch(url("/chat/task-status?task=a"), { headers: { cookie } })).text();
@@ -1427,12 +1431,12 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     expect(sent.headers.get("location")).toBe("/chat?task=a#latest");
     await settle();
 
-    html = nativePage(await (await fetch(url("/chat?task=a"), { headers: { cookie } })).text());
+    html = await (await fetch(url("/chat?task=a"), { headers: { cookie } })).text();
     expect(html).toContain('data-card-kind="steer"');
     expect(html).toContain("Guidance for the agent");
     expect(html).toContain("The task’s scope doesn’t change.");
     expect(html).toContain('name="task" value="a"');
-    expect(html).toContain('name="return" value="/chat?task=a"');
+    expect(html).toContain("data-card-confirm");
     expect(html).toContain("I drafted focused guidance for the next attempt.");
     expect(store.listSteerNotes(store.refFor("built-in", "a").id)).toEqual([]);
 
@@ -1447,7 +1451,7 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
   test("chat-steer: the lead reads the current agents, proposes a confirmation-gated agent change, the card says exactly what changes, and confirming goes through the authenticated route edit", async () => {
     store.setPhaseTierConfig("installation", "plan", "strong", "codex", "gpt-5-codex", "test", T0);
     const cookie = await login();
-    let html = nativePage(await (await fetch(url("/chat?task=a"), { headers: { cookie } })).text());
+    let html = await (await fetch(url("/chat?task=a"), { headers: { cookie } })).text();
     const csrf = csrfFrom(html);
     const minted = await post(cookie, "/chat/mate/mint", { csrf, "ceiling-usd": "5", token: approverToken, return: "/chat?task=a" });
     expect(minted.status).toBe(303);
@@ -1468,7 +1472,7 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     expect(store.recentLeadTurns("alex", 1)[0]).toMatchObject({ state: "answered" });
     expect(store.getLeadProposal(1)).toMatchObject({ kind: "agents", state: "pending", payload: expect.objectContaining({ task: "a", phase: "plan", provider: "codex", model: "gpt-5-codex", approval: "approved", before: "claude · sonnet plans, builds, and repairs" }) });
     // The card: the role, the exact agent, the approval consequence.
-    html = nativePage(await (await fetch(url("/chat?task=a"), { headers: { cookie } })).text());
+    html = (await (await fetch(url("/chat?task=a"), { headers: { cookie } })).text()).replace(/<!-- -->/g, "");
     expect(html).toContain('data-card-kind="agents"');
     expect(html).toContain("Agents change");
     expect(html).toContain("planner on <span class=\"mono\">codex · gpt-5-codex</span>");
@@ -1482,7 +1486,7 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     const ref = store.refFor("built-in", "a");
     expect(ref.routeOverrides).toEqual([expect.objectContaining({ phase: "plan", provider: "codex", model: "gpt-5-codex", by: "alex" })]);
     expect(approvalOf(store.getScope("a"))).toMatchObject({ approved: false, reason: "changed" });
-    html = nativePage(await (await fetch(url("/chat?task=a"), { headers: { cookie } })).text());
+    html = await (await fetch(url("/chat?task=a"), { headers: { cookie } })).text();
     expect(html).toContain("the planner is now codex · gpt-5-codex — the earlier approval no longer covers this task; approve it again");
   });
 
@@ -1508,7 +1512,7 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     const csrf = csrfFrom(html);
     expect(html).toContain("Needs your answer");
     expect(html).toContain('The old structure is removed.');
-    expect(html).toContain('Irreversible');
+    expect(html).toContain('Can&#x27;t be undone');
     expect(html).toContain(`action="/d/${decision}/answer"`);
     expect(html).toContain('name="return" value="/chat?task=a"');
     expect(html).toContain(`/d/${decision}?return=%2Fchat%3Ftask%3Da`);
@@ -1582,9 +1586,10 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     // A membership conversation starts on its own; its settings live one tap away.
     html = await (await fetch(url("/chat?settings=1"), { headers: { cookie } })).text();
     expect(html).toContain("membership login · no dollar limit");
-    expect(html).toContain('href="/settings/lead">Chat settings</a>');
+    expect(html).toContain('href="/settings/lead"');
+    expect(html).toContain('Chat settings');
     html = await (await fetch(url("/settings/lead"), { headers: { cookie } })).text();
-    expect(html).toContain("No dollar maximum.");
+    expect(html).toContain("no dollar spend");
     expect(html).not.toContain('name="ceiling-usd"');
     expect(html).not.toMatch(/name="weekly-usd"[^>]*value="[^"]+"/);
 
@@ -1602,7 +1607,7 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
 
     html = await page(cookie);
     expect(html).not.toContain("<script>bad()</script>");
-    expect(html).toContain("membership login · no dollar limit");
+    expect(workspaceOf(html).controls).toMatchObject({ subscription: true });
     expect(html).not.toContain("this session: $0.00 of $0.00");
     expect(html).not.toContain('name="token"');
     const turn = store.recentLeadTurns("alex", 1)[0];
@@ -1669,8 +1674,8 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     expect(html).toContain("proposed 1");
     expect(html).toContain("2 steps");
     expect(html).toContain('data-card-kind="next"');
-    expect(html).toContain('action="/chat/proposal/1/confirm"');
-    expect(html).toContain('action="/chat/proposal/1/dismiss"');
+    expect(html).toContain('data-card-confirm="true"');
+    expect(html).toContain('data-card-dismiss="true"');
     // No csrf: the central gate refuses, nothing moves.
     const forged = await fetch(url("/chat/proposal/1/confirm"), { method: "POST", headers: { cookie, origin: base }, body: new URLSearchParams({}), redirect: "manual" });
     expect(forged.status).toBe(403);
@@ -1681,7 +1686,7 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     expect(store.queuePosition("b")?.position).toBe(1);
     html = await page(cookie);
     expect(html).toContain("b moved to the front of its column");
-    expect(html).not.toContain('action="/chat/proposal/1/confirm"');
+    expect(html).not.toContain('data-card-confirm="true"');
     // A second act on the same card is a no-op with a note.
     await post(cookie, "/chat/proposal/1/confirm", { csrf });
     expect(store.getLeadProposal(1)?.state).toBe("confirmed");
@@ -1701,7 +1706,7 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     // Session spend is the two turns' settled cost, shown on the page.
     const session = store.activeLeadSession("alex");
     expect(session?.spentMicrousd).toBe(4 * (100 * 3 + 20 * 15));
-    expect(html).toContain("this conversation: $0.00 of $50.00");
+    expect(workspaceOf(html).controls).toMatchObject({ spentWords: "$0.00", ceilingWords: "$50.00" });
   });
 
   test("unified chat renders and confirms a rich dependency repair card", async () => {
@@ -1723,7 +1728,7 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     expect(html).toContain('data-card-kind="repair"');
     expect(html).toContain("Task is waiting");
     expect(html).toContain("task b may be ready to run once it no longer waits for task a");
-    expect(html).toContain(">continue without it</button>");
+    expect(html).toContain(">Continue without it</span></button>");
     expect(store.blockers("b")).toEqual(["a"]);
 
     const confirmed = await post(cookie, "/chat/proposal/1/confirm", { csrf });
@@ -1744,9 +1749,11 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     await post(cookie, "/chat", { csrf, message: "tidy up" });
     await settle();
     let html = await page(cookie);
-    expect(html).toContain("Cancelling is armed on the task itself");
-    expect(html).not.toContain('action="/chat/proposal/1/confirm"');
-    expect(html).toContain('action="/chat/proposal/2/confirm"');
+    expect(html).toContain("Cancelling is confirmed on the task itself.");
+    const firstCard = /<li[^>]*data-action-card="1"[^>]*>([\s\S]*?)<\/li>/.exec(html)?.[0] ?? "";
+    const secondCard = /<li[^>]*data-action-card="2"[^>]*>([\s\S]*?)<\/li>/.exec(html)?.[0] ?? "";
+    expect(firstCard).not.toContain('data-card-confirm');
+    expect(secondCard).toContain('data-card-confirm="true"');
     await post(cookie, "/chat/proposal/1/confirm", { csrf });
     expect(store.getLeadProposal(1)?.state).toBe("pending");
     await post(cookie, "/chat/proposal/2/dismiss", { csrf });
@@ -1775,7 +1782,8 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     expect(counts()).toEqual({ sessions: 0, threads: 0 });
     expect(html).not.toContain('action="/chat/mate/mint"');
     expect(html).not.toContain('autocomplete="current-password"');
-    expect(html).toContain('href="/settings/lead">Chat settings</a>');
+    expect(html).toContain('href="/settings/lead"');
+    expect(html).toContain('Chat settings');
     expect(html).toContain('name="request-session" value="0"');
     // The first message starts it: one session, one thread.
     subscriptionAnswers.push({ text: "Hello.", calls: [], tokensIn: 10, tokensOut: 5, reportedCostMicrousd: null });
@@ -1897,10 +1905,11 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     const cookie = await login();
     const counts = () => store.raw().prepare(`SELECT (SELECT COUNT(*) FROM lead_session) AS sessions, (SELECT COUNT(*) FROM lead_thread) AS threads,
       (SELECT COUNT(*) FROM mate_turn) AS turns`).get();
-    const status = await (await fetch(url("/chat/mate/status?task=a&version=old"), { headers: { cookie } })).json() as { session: number | null; task: string; fragments?: { live: string | null } };
+    const status = await (await fetch(url("/chat/mate/status?task=a&version=old"), { headers: { cookie } })).json() as { session: number | null; task: string };
     expect(status.session).toBe(0);
     expect(status.task).toBe("a");
-    expect(status.fragments?.live).toContain("task-chat-live");
+    const liveHtml = await (await fetch(url("/chat/task-status?task=a"), { headers: { cookie } })).text();
+    expect(liveHtml).toContain("task-chat-live");
     // A finished build's result page: its task's conversation docks beside it, not started.
     sealScopeFixture(store, "a", approverToken);
     const ref = store.refFor("built-in", "a").id;
@@ -2021,8 +2030,8 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     expect(store.startLeadTurn(opened.id, clockNow)).toMatchObject({ ok: true });
 
     let html = await page(cookie);
-    expect(html).toContain('action="/chat/mate/stop"');
-    expect(html).toContain(`name="turn" value="${opened.id}"`);
+    expect(workspaceOf(html).conversation?.pendingTurnId).toBe(opened.id);
+    expect(html).toContain('class="k-send k-stop"');
     const stopped = await post(cookie, "/chat/mate/stop", { csrf, turn: String(opened.id) });
     expect(stopped.status).toBe(303);
     expect(stopped.headers.get("location")).toBe("/chat#latest");
@@ -2079,7 +2088,7 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     await settle();
     let html = await page(cookie);
     expect(html).toContain("malformed");
-    expect(html).toContain("Chat is paused.");
+    expect(html).toContain("so chat is paused.");
     html = await page(cookie);
     expect(html).not.toContain("malformed and was discarded");
     const bearer = await fetch(url("/chat/mate/mint"), { method: "POST", headers: { authorization: `Bearer ${approverToken}`, origin: base }, body: new URLSearchParams({ "ceiling-usd": "5", token: approverToken }), redirect: "manual" });
@@ -2095,42 +2104,39 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     // Ten minutes later, with nothing changed, the version is the same:
     // relative ages are not facts, and no token was minted.
     clockNow = new Date(T0.getTime() + 10 * 60_000);
-    expect((await status(cookie, `?version=${version}`))["fragments"]).toBeUndefined();
     expect((await status(cookie, `?version=${version}`))["version"]).toBe(version);
-    // A caller with an older version gets the three fragments.
-    const fragments = (await status(cookie, "?version=stale"))["fragments"] as Record<string, string | null>;
-    expect(fragments["live"]).toBeNull();
-    // A reply changes the version; the fragment carries the keyed message
-    // and card, and the thinking card while a turn is live.
+    // A reply changes the version; the workspace carries the pending turn and message.
     let finish!: (value: Response) => void;
     script.push(() => new Promise<Response>(resolve => { finish = resolve; }) as unknown as Response);
     await post(cookie, "/chat", { csrf, message: "What is queued?" });
     const live = await status(cookie, `?version=${version}`);
     expect(live["pending"]).toBe(true);
     expect(live["version"]).not.toBe(version);
-    expect((live["fragments"] as Record<string, string>)["thread"]).toContain('data-key="pending"');
+    const liveWs = await (await fetch(url("/chat?format=workspace"), { headers: { cookie } })).json() as import("./browser-workspace.js").BrowserWorkspace;
+    expect(liveWs.conversation?.pendingTurnId).not.toBeNull();
     finish(answer([{ type: "text", text: "Two tasks are queued." }])); await settle();
     const answered = await status(cookie, `?version=${String(live["version"])}`);
     expect(answered["pending"]).toBe(false);
     expect(answered["version"]).not.toBe(live["version"]);
-    expect((answered["fragments"] as Record<string, string>)["thread"]).toContain('data-message-role="assistant" data-key="m2" id="latest"');
+    const answeredWs = await (await fetch(url("/chat?format=workspace"), { headers: { cookie } })).json() as import("./browser-workspace.js").BrowserWorkspace;
+    expect(answeredWs.conversation?.messages.at(-1)).toMatchObject({ role: "assistant", text: "Two tasks are queued." });
     // The task lens: its own version, its approval digest, a live fragment
     // WITHOUT a password or a nonce, and no churn across polls.
     const focused = await (await fetch(url("/chat?task=a"), { headers: { cookie } })).text();
     const focusedVersion = /data-chat-version="([a-f0-9]{16})"/.exec(focused)?.[1] ?? "";
     const digest = /name="digest" value="([0-9a-f]+)"/.exec(focused)?.[1];
-    expect(focused).toContain(`data-chat-approval="${digest}"`);
+    expect(focused).toContain(`data-approval="${digest}"`);
     const lens = await status(cookie, `?task=a&version=${focusedVersion}`);
     expect(lens).toMatchObject({ session: 1, task: "a", version: focusedVersion, approval: digest });
-    expect(lens["fragments"]).toBeUndefined();
-    const lensFragments = (await status(cookie, "?task=a&version=stale"))["fragments"] as Record<string, string | null>;
-    expect(lensFragments["live"]).toContain('id="task-chat-live"');
-    expect(lensFragments["live"]).toContain('data-primary-action>Review plan</a>');
-    expect(lensFragments["live"]).not.toContain('type="password"');
-    expect(lensFragments["live"]).not.toContain('name="nonce"');
+    const lensLive = await (await fetch(url("/chat/task-status?task=a"), { headers: { cookie } })).text();
+    expect(lensLive).toContain('id="task-chat-live"');
+    expect(lensLive).toContain('data-primary-action="">Review plan</a>');
+    expect(lensLive).not.toContain('type="password"');
+    expect(lensLive).not.toContain('name="nonce"');
     // The task keeps its own thread (v77): the lead conversation's message
     // is not in it.
-    expect(lensFragments["thread"]).not.toContain('data-key="m1"');
+    const lensWs = await (await fetch(url("/chat?task=a&format=workspace"), { headers: { cookie } })).json() as import("./browser-workspace.js").BrowserWorkspace;
+    expect(lensWs.conversation?.messages).toEqual([]);
     expect(focusedVersion).not.toBe(String(answered["version"]));
     // Another lens answers with ITS task; an unavailable one says so.
     expect(await status(cookie, "?task=b&version=x")).toMatchObject({ task: "b" });
@@ -2186,7 +2192,7 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     let csrf = csrfFrom(html);
     await post(cookie, "/chat/config", { csrf, provider: "codex-subscription", model: "default", "weekly-usd": "100", "daily-turns": "25", token: approverToken });
     expect((await post(cookie, "/chat/mate/mint", { csrf, token: approverToken })).status).toBe(303);
-    html = nativePage(await (await fetch(url("/chat?task=a"), { headers: { cookie } })).text());
+    html = await (await fetch(url("/chat?task=a"), { headers: { cookie } })).text();
     csrf = csrfFrom(html);
     expect(html).toContain('data-chat-task="a"');
     const requestA = /name="request" value="([a-f0-9]{32})"/.exec(html)![1]!;
@@ -2217,9 +2223,9 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     // Each task keeps its own thread (v77): the lead conversation shows
     // neither message, and each lens's page shows only its own.
     const unified = await page(cookie);
-    expect(unified.match(/data-message-role="operator"/g)).toBeNull();
+    expect(unified.match(/class="lc-msg lc-you/g)).toBeNull();
     expect(unified).toContain('data-chat-task=""');
-    for (const lens of ["a", "b"]) expect((await (await fetch(url(`/chat?task=${lens}`), { headers: { cookie } })).text()).match(/data-message-role="operator"/g)).toHaveLength(1);
+    for (const lens of ["a", "b"]) expect((await (await fetch(url(`/chat?task=${lens}`), { headers: { cookie } })).text()).match(/class="lc-msg lc-you/g)).toHaveLength(1);
   });
 
   test("package 2: changed terms during password entry — the stale form is refused by the server, the status names the new digest, and the fresh page's form approves", async () => {
@@ -2300,15 +2306,16 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
       const allBody = await all.json() as Record<string, unknown>;
       expect(allBody).toMatchObject({ task: "", pending: false, received: false, approval: "" });
       expect(typeof allBody["session"]).toBe("number");
-      expect((allBody["fragments"] as Record<string, unknown>)["thread"]).toContain('id="chat-thread"');
+      expect(typeof allBody["version"]).toBe("string");
       // A task lens in EITHER admitted project answers with its live region, still without choosing a project.
       for (const id of ["a", "c"]) {
         const lens = await (await poll(`?task=${id}&version=x`)).json() as Record<string, unknown>;
         expect(lens).toMatchObject({ task: id, pending: false });
-        expect((lens["fragments"] as Record<string, string | null>)["live"]).toContain(`id="task-chat-live" aria-live="polite" data-task="${id}"`);
         const fragment = await fetch(`${twoBase}/chat/task-status?task=${id}`, { headers: { cookie }, redirect: "manual" });
         expect(fragment.status).toBe(200);
-        expect(await fragment.text()).toContain(`data-task="${id}"`);
+        const liveHtml = await fragment.text();
+        expect(liveHtml).toContain('id="task-chat-live"');
+        expect(liveHtml).toContain(`data-task="${id}"`);
         expect((await fetch(`${twoBase}/chat?task=${id}`, { headers: { cookie }, redirect: "manual" })).status).toBe(200);
       }
       // A task outside the ceiling, like an unknown one, is unavailable — never rendered, never a redirect.
@@ -2429,7 +2436,7 @@ describe("scout tasks and the digest card on the console (mate arc §10)", () =>
     const ref = store.refFor("built-in", taskId);
     expect(ref.deliverable).toBe("report");
     let page = await (await fetch(`${base}/t/${taskId}`, { headers: { cookie } })).text();
-    expect(page).toContain("delivers a report, never a branch");
+    expect(page).toContain("research only");
     // Said INSIDE the ceremony: the yes buys a report, not a branch.
     expect(page).toContain("Read-only: it reports back and changes nothing in the repository.");
 
@@ -2492,10 +2499,10 @@ describe("scout tasks and the digest card on the console (mate arc §10)", () =>
     const filed = await fetch(`${base}/tasks/add`, { method: "POST", headers: { cookie, origin: base }, body: new URLSearchParams({ acceptance: "c1: ok | manual-review", csrf, projectRevision: revision, title: "scout me", goal: "find out", repo: "/repo/main", scout: "1" }), redirect: "manual" });
     const taskPath = /^\/t\/[^/?#]+/.exec(filed.headers.get("location") ?? "")?.[0] ?? "";
     expect(taskPath).not.toBe("");
-    const ceremony = new RegExp(`<form method="post" action="${taskPath}/approve"(.*?)</form>`, "s").exec(await (await fetch(`${base}${taskPath}`, { headers: { cookie } })).text())?.[1] ?? "";
-    expect(ceremony).toContain('name="token"');
+    const ceremony = new RegExp(`<form[^>]*action="${taskPath}/approve"[^>]*>(.*?)</form>`, "s").exec(await (await fetch(`${base}${taskPath}`, { headers: { cookie } })).text())?.[1] ?? "";
+    expect(ceremony).toContain("data-ink-approve");
     expect(ceremony).toContain("Read-only: it reports back and changes nothing in the repository.");
-    expect(ceremony.indexOf("Read-only: it reports back")).toBeLessThan(ceremony.indexOf('name="token"'));
+    expect(ceremony.indexOf("Read-only: it reports back")).toBeLessThan(ceremony.indexOf("data-ink-approve"));
   });
 
   test("Settings → Notifications saves each person's own choice: Only when I'm needed, Every step, an evening digest", async () => {
@@ -2575,7 +2582,7 @@ describe("scout tasks and the digest card on the console (mate arc §10)", () =>
     // Settings → Chat apps and alerts: one row per chat app, each saying its state.
     const overview = async () => {
       const page = (await (await fetch(`${at}/settings/alerts`, { headers: { cookie } })).text()).replace(/<script[\s\S]*?<\/script>/g, "");
-      const chat = Object.fromEntries([...page.matchAll(/<a class="k-slink noico" href="\/settings\/(telegram|slack|discord|teams)">[\s\S]*?<span>([^<]+)<\/span>[\s\S]*?<span class="k-sl-h">([^<]+)<\/span>/g)].map(match => [match[2]!, match[3]!]));
+      const chat = Object.fromEntries([...page.matchAll(/<a class="k-slink" href="\/settings\/(telegram|slack|discord|teams)">[\s\S]*?<span class="k-slink-t">([^<]+)(?:<!-- -->)?(?:<span class="k-count">[^<]*<\/span>)?<\/span>[\s\S]*?<span class="k-slink-s">([^<]+)<\/span>/g)].map(match => [match[2]!, match[3]!]));
       return { page, chat };
     };
     try {
@@ -2593,7 +2600,7 @@ describe("scout tasks and the digest card on the console (mate arc §10)", () =>
       store.setTelegramPush("777000", { url: "https://console.example/telegram", problem: "Telegram could not reach that address" }, T0);
       ({ page, chat } = await overview());
       expect(chat.Telegram).toBe("Has a problem");
-      expect(page).toContain('<span class="k-sflag">1 item needs you</span>');
+      expect(page).toContain('<span class="k-count">1</span>');
       const hub = await (await fetch(`${at}/settings`, { headers: { cookie } })).text();
       expect(hub).toContain("Telegram isn’t delivering");
     } finally {
@@ -2601,13 +2608,16 @@ describe("scout tasks and the digest card on the console (mate arc §10)", () =>
     }
   });
 
+  const radioChecked = (source: string, name: string, value: string): boolean =>
+    [...source.matchAll(/<input\b[^>]*>/g)].some(([tag]) => tag.includes(`name="${name}"`) && tag.includes(`value="${value}"`) && /\bchecked(?:="")?(?=[\s/>])/.test(tag));
+
   test("Settings chooses the global permission default and each task can override the sealed profile", async () => {
     store.createTask({ id: "existing-auto", title: "existing automatic task" }, T0);
     propose(store, { taskId: "existing-auto", goal: "keep the current permission profile", now: T0 });
     const cookie = await login();
     let settings = await (await fetch(`${base}/settings/approval`, { headers: { cookie } })).text();
-    expect(settings).toContain('name="permission-mode" value="auto" checked');
-    expect(settings).toContain('name="quality-mode" value="default" checked');
+    expect(radioChecked(settings, "permission-mode", "auto")).toBe(true);
+    expect(radioChecked(settings, "quality-mode", "default")).toBe(true);
     const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(settings)?.[1] ?? "";
 
     // Widening to Full access takes the password (chat-management.md §0a.3): without it nothing changes.
@@ -2629,11 +2639,11 @@ describe("scout tasks and the digest card on the console (mate arc §10)", () =>
     expect(store.permissionDefault()).toMatchObject({ mode: "bypassPermissions", updatedBy: "alex" });
 
     const existingPage = await (await fetch(`${base}/t/existing-auto`, { headers: { cookie } })).text();
-    const existingPermissionField = /<fieldset class="permission-field">[\s\S]*?<\/fieldset>/.exec(existingPage)?.[0] ?? "";
-    expect(existingPermissionField).toContain('name="permission-mode" value="auto" checked');
+    const existingPermissionField = /<div class="permission-toggle"[^>]*aria-label="agent permissions">[\s\S]*?<\/div>/.exec(existingPage)?.[0] ?? "";
+    expect(radioChecked(existingPermissionField, "permission-mode", "auto")).toBe(true);
 
     const fresh = await (await fetch(`${base}/tasks/new`, { headers: { cookie } })).text();
-    expect(fresh).toContain('name="permission-mode" value="bypassPermissions" checked');
+    expect(radioChecked(fresh, "permission-mode", "bypassPermissions")).toBe(true);
     const revision = /name="projectRevision" value="(\d+)"/.exec(fresh)?.[1] ?? "0";
     const filed = await fetch(`${base}/tasks/add`, {
       method: "POST",
@@ -2657,7 +2667,7 @@ describe("scout tasks and the digest card on the console (mate arc §10)", () =>
     expect(full?.profile).toMatchObject({ provider: "claude", permissionArgv: "bypassPermissions" });
 
     let taskPage = await (await fetch(`${base}/t/${encodeURIComponent(taskId)}`, { headers: { cookie } })).text();
-    expect(taskPage).toContain('name="permission-mode" value="bypassPermissions" checked');
+    expect(radioChecked(taskPage, "permission-mode", "bypassPermissions")).toBe(true);
     const sawDigest = /name="sawDigest" value="([0-9a-f]{32})"/.exec(taskPage)?.[1] ?? "";
     const changed = await fetch(`${base}/t/${encodeURIComponent(taskId)}/scope`, {
       method: "POST",
@@ -2678,7 +2688,7 @@ describe("scout tasks and the digest card on the console (mate arc §10)", () =>
     expect(store.refFor("built-in", taskId).permissionMode).toBe("auto");
     expect(automatic?.profile).toMatchObject({ provider: "claude", permissionArgv: "auto" });
     settings = await (await fetch(`${base}/settings/approval`, { headers: { cookie } })).text();
-    expect(settings).toContain('name="permission-mode" value="bypassPermissions" checked');
+    expect(radioChecked(settings, "permission-mode", "bypassPermissions")).toBe(true);
 
     // A Codex task also keeps the profile it already filed if the global
     // starting value changes later; editing unrelated scope text must not
@@ -2694,14 +2704,14 @@ describe("scout tasks and the digest card on the console (mate arc §10)", () =>
     });
     store.setPermissionDefault("auto", "alex", T0);
     const codexPage = await (await fetch(`${base}/t/existing-codex-full`, { headers: { cookie } })).text();
-    const codexPermissionField = /<fieldset class="permission-field">[\s\S]*?<\/fieldset>/.exec(codexPage)?.[0] ?? "";
-    expect(codexPermissionField).toContain('name="permission-mode" value="bypassPermissions" checked');
+    const codexPermissionField = /<div class="permission-toggle"[^>]*aria-label="agent permissions">[\s\S]*?<\/div>/.exec(codexPage)?.[0] ?? "";
+    expect(radioChecked(codexPermissionField, "permission-mode", "bypassPermissions")).toBe(true);
   });
 
   test("Settings chooses the global quality default and a task can sign its own override", async () => {
     const cookie = await login();
     let settings = await (await fetch(`${base}/settings/approval`, { headers: { cookie } })).text();
-    expect(settings).toContain('name="quality-mode" value="default" checked');
+    expect(radioChecked(settings, "quality-mode", "default")).toBe(true);
     const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(settings)?.[1] ?? "";
 
     const global = await fetch(`${base}/settings/quality-default`, {
@@ -2714,7 +2724,7 @@ describe("scout tasks and the digest card on the console (mate arc §10)", () =>
     expect(store.qualityDefault()).toMatchObject({ mode: "strict", updatedBy: "alex" });
 
     const fresh = await (await fetch(`${base}/tasks/new`, { headers: { cookie } })).text();
-    expect(fresh).toContain('<option value="strict" selected>Strict (release)</option>');
+    expect(fresh).toMatch(/<option[^>]*value="strict"[^>]*selected[^>]*>Strict \(release\)<\/option>/);
     const revision = /name="projectRevision" value="(\d+)"/.exec(fresh)?.[1] ?? "0";
     const filed = await fetch(`${base}/tasks/add`, {
       method: "POST",
@@ -2738,6 +2748,6 @@ describe("scout tasks and the digest card on the console (mate arc §10)", () =>
     expect(store.getScope(taskId)?.qualityMode).toBe("default");
 
     const taskPage = await (await fetch(`${base}/t/${encodeURIComponent(taskId)}`, { headers: { cookie } })).text();
-    expect(taskPage).toContain('name="quality-mode" value="default" checked');
+    expect(radioChecked(taskPage, "quality-mode", "default")).toBe(true);
   });
 });

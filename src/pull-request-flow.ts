@@ -18,7 +18,7 @@
 import { fastPublishProblem } from "./fast-start.js";
 import { createHash, randomUUID } from "node:crypto";
 import { run as execRun } from "./exec.js";
-import { flexibleMergeRefusal } from "./flexible-merge-guard.js";
+import { flexibleMergeRefusal } from "./agent-thread/guards.js";
 import { bodyHashOf, publicationBody, publicationGrantOf, type ObservedPullRequest, type PublishExec } from "./publish.js";
 import { failingChecks, summarizeChecks } from "./pulls.js";
 import { assignmentOf, checkAssignmentAsOperator } from "./assignment.js";

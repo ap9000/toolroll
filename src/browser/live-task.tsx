@@ -4,7 +4,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useLiveRoom } from "./live.js";
 import { activityLine, type RunActivity } from "../activity-line.js";
-import { cn } from "./components/ui/index.js";
+import { cn } from "./ui/index.js";
 import { renderNowMs } from "./render-env.js";
 
 /** The event the workspace listens for: read again now. */

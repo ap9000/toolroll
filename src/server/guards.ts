@@ -25,7 +25,7 @@ type Store
 import { currentLocalOwner, localBindingStands, localOwnerStandsNow } from "../local-owner.js";
 import type { RouteDeclaration } from './route-table.js';
 import { requestContext } from "./request-context.js";
-import { refuse } from "./chrome.js";
+import { refuse } from "./refuse.js";
 import { matchTaskPath } from "./http.js";
 import { PersistentSessions,SESSION_COOKIE,sessionWithinLifetime,type Session,type Who } from "./session.js";
 import { requestFromThisComputer } from "../public-access.js";

@@ -54,7 +54,7 @@ export function plannerKeptTerms(store: Store, taskId: string): void {
 }
 
 export function revisionFormOf(html: string): { batch: string; source: string } {
-  const form = /<form method="post" action="\/r\/[0-9]+\/revise"[\s\S]*?<\/form>/.exec(html)?.[0] ?? /<form method="post" action="\/r\/[0-9]+\/comment"[\s\S]*?<\/form>/.exec(html)?.[0] ?? "";
+  const form = /<form[^>]*action="\/r\/[0-9]+\/revise"[\s\S]*?<\/form>/.exec(html)?.[0] ?? /<form[^>]*action="\/r\/[0-9]+\/comment"[\s\S]*?<\/form>/.exec(html)?.[0] ?? "";
   return {
     batch: /name="batch" value="([^"]*)"/.exec(form)?.[1] ?? "",
     source: /name="source" value="([^"]*)"/.exec(form)?.[1] ?? "",

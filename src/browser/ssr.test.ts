@@ -12,8 +12,8 @@ const env = { now: Date.parse("2026-11-29T12:00:00Z"), zone: "UTC", locale: "en-
 const viewer = (user: string, secret: string, over: Partial<BrowserWorkspace> = {}): BrowserWorkspace => ({
   version: 1, path: "/settings/retention", title: "Retention", user, csrf: `csrf-${user}`, sensitive: false, refreshUrl: "/settings/retention",
   receipt: null, projects: [{ name: `${secret}-project`, path: `/r/${secret}`, href: `/?project=${secret}`, knowledgeHref: "/knowledge" }],
-  crew: [], crewTruncated: false, conversation: null, focus: null, result: null, catchUpHtml: "", controlsHtml: "", notices: [`${secret} notice`],
-  pageHtml: `<p class="meta">${secret} page</p>`, navigation: [{ label: "Settings", href: "/settings", active: true }], openProject: `/r/${secret}`,
+  crew: [], crewTruncated: false, conversation: null, focus: null, result: null, catchUp: null, controls: null, notices: [`${secret} notice`],
+  navigation: [{ label: "Settings", href: "/settings", active: true }], openProject: `/r/${secret}`,
   projectStates: [{ path: `/r/${secret}`, name: `${secret}-project`, href: `/?project=${secret}`, state: "needs-you", counts: { ...NO_COUNTS, "needs-you": 2 }, tasks: [], more: 0, asks: [] }],
   presence: { me: user, accounts: [user, `${secret}-mate`], owners: {} },
   ...over,
@@ -62,7 +62,7 @@ test("a render reads only its workspace and env: the clock, zone and width are p
 test("a page too big to draw at once on the request's thread goes without a server render, and the browser draws it", () => {
   const viewerEnv = { zone: "UTC", locale: "en-US", width: 390 };
   expect(drawWorkspace(viewer("alex", "x"), viewerEnv)).not.toBeNull();
-  const huge = viewer("alex", "x", { pageHtml: `<p>${"x".repeat(MAX_DRAWN_WORKSPACE)}</p>` });
+  const huge = viewer("alex", "x", { notices: ["x".repeat(MAX_DRAWN_WORKSPACE)] });
   expect(drawWorkspace(huge, viewerEnv)).toBeNull();
 });
 

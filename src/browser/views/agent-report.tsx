@@ -4,7 +4,7 @@
  * plain text under "The agent says", never a link, never markup, never a check. A list it didn't fill is said as "didn't
  * report", never as "none". "You said" quotes only words a signed-in person typed for this version (store
  * typedNotesFor), each with its author — the viewer's own as "You", anyone else's by name — and when. */
-import { KChip, KDisclose, KNote } from "../kit/index.js";
+import { KChip, KDisclose, KNote } from "../ui/kit/index.js";
 import type { BrowserResultView } from "../../browser-workspace.js";
 import { threadWhen, whenTitle } from "./task-view.js";
 

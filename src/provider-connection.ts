@@ -122,3 +122,10 @@ export function createConnectionChecker(options: { probe?: typeof run; home?: st
 /** How long an answer stands: 30 seconds, or longer for the same conclusive "not here" answer seen again and again. */
 export const answerStandsMs = (state: ProviderConnection["state"], inARow: number): number =>
   state === "signed-out" || state === "not-installed" ? Math.min(ANSWER_MS * 4 ** Math.max(0, inARow - 1), SIGNED_OUT_RECHECK_MS) : ANSWER_MS;
+
+export function connectionWords(connection: ProviderConnection): string {
+  return {
+    connected: "Connected", "signed-out": "Not signed in", "not-installed": "CLI not installed",
+    unverified: "Not verified", "key-present": "API key saved · not verified", "key-works": "API key works", "key-refused": "API key refused", "missing-key": "API key needed",
+  }[connection.state];
+}

@@ -21,10 +21,9 @@ import { PAGE_WORK_VERSION } from "../page-work-contract.js";
 import { addApprover, propose } from "../scope.js";
 import { createDecisionServer } from "../serve.js";
 import { openStore, type Store } from "../store.js";
-import { chromeScript, KBD_HELP } from "../server/chrome.js";
-import { browserWorkspaceDocument } from "../browser-shell.js";
 import { KEY_FILL_SCRIPT } from "../server/mutation-key.js";
-import { html, htmlString } from "../html.js";
+import { drawWorkspace } from "../workspace-ssr.js";
+import { htmlString } from "../html.js";
 import { presented, sealScopeFixture, T0 } from "../../test/serve-kit.js";
 import { acceptWorkspace, useWorkspace, WorkspaceApp } from "./app.js";
 import { follow, forgetPlaces, LEAVE_MS, linkToFollow, mayBeInPlace, pageHeld, replaceAddress, setDocumentLoader } from "./navigate.js";
@@ -369,7 +368,8 @@ test("a native form on a page shown in place posts with the browser's key", asyn
   let target: string | null = null;
   for (const path of ["/settings/models", "/settings/tools", "/settings/general", "/settings/approval", "/settings/checks", "/settings"]) {
     const page = await workspaceAt(path);
-    if (page.inPlace === true && /<form[^>]*method="post"/i.test(page.pageHtml ?? "")) { target = path; break; }
+    const drawn = page.inPlace === true ? drawWorkspace(page, { zone: "UTC", locale: "en-US", width: 1280 }) : null;
+    if (drawn !== null && /<form[^>]*method="post"/i.test(htmlString(drawn.markup))) { target = path; break; }
   }
   expect(target, "an in-place Settings page with a native form").not.toBeNull();
   await act(async () => { await follow(target!, "push"); });
@@ -384,34 +384,13 @@ test("a native form on a page shown in place posts with the browser's key", asyn
   expect(formData.get("toolroll-key")).toBe("c".repeat(64));
 });
 
-test("what chromeScript binds once per document is delegated, beside the app, or never drawn by the workspace", async () => {
-  // Every element chromeScript looks up, and how each survives an in-place change. A new lookup must be classified here.
-  const ABSENT = [".app", ".side-toggle", "[data-waiting]", ".nav-group", "palette-index"]; // the legacy chrome: never in the React workspace
-  const BESIDE = [".kbd-help"]; // placed beside the app's mount (browser-shell.ts), so it outlives every page change
-  const AT_USE = ["time[data-elapsed-since]", "a.row, a.lane-card", "details.switcher[open],details.work-tools[open]", "[data-workspace-shell]", "summary", "[hidden],[inert]", "[role=textbox],[role=dialog]:not(.kbd-help)"]; // read at a key or click
-  const script = chromeScript();
-  const found = new Set([...script.matchAll(/(?:querySelector(?:All)?|getElementById|closest)\("([^"]+)"\)/g)].map(match => match[1]!));
-  for (const selector of found) expect([...ABSENT, ...BESIDE, ...AT_USE], selector).toContain(selector);
-  // The keyboard help sits outside the app's mount.
-  const document_ = htmlString(browserWorkspaceDocument(html`<html><head></head><body><main>x</main></body></html>`, await workspaceAt("/"), "n", "", KBD_HELP));
-  expect(document_.indexOf('class="kbd-help"')).toBeGreaterThan(document_.indexOf("</div>", document_.indexOf('id="standing-orders-workspace"')));
-  // None of the load-time lookups finds anything in the workspace, before or after an in-place change.
-  const absent = () => ABSENT.every(selector => (selector === "palette-index" ? document.getElementById(selector) : document.querySelector(selector)) === null);
-  await open("/");
-  expect(absent()).toBe(true);
-  click(railLink("/projects"));
-  await arrivedAt("/projects");
-  expect(loads).toEqual([]);
-  expect(absent()).toBe(true);
-});
-
 // ---- the message box across pages (A1.3) ---------------------------------------------------------------------------
 
 const conversation = (session: number, taskId: string) => ({ sessionId: session, user: "alex", version: "1", requestId: "a".repeat(32), maxChars: 4000,
   taskId, resultRunId: null, project: null, pendingTurnId: null, messages: [] });
 const page = (path: string, chat: ReturnType<typeof conversation> | null): BrowserWorkspace => ({ version: 1, path, title: path, user: "alex", csrf: "c", sensitive: false,
-  inPlace: true, refreshUrl: path, receipt: null, projects: [], crew: [], crewTruncated: false, conversation: chat, focus: null, result: null, catchUpHtml: "",
-  controlsHtml: "", notices: [], view: null, pageHtml: null, navigation: [] } as unknown as BrowserWorkspace);
+  inPlace: true, refreshUrl: path, receipt: null, projects: [], crew: [], crewTruncated: false, conversation: chat, focus: null, result: null, catchUp: null,
+  controls: null, notices: [], view: null, navigation: [] } as unknown as BrowserWorkspace);
 
 test("the message box keeps its words within one conversation and takes the saved draft for another", async () => {
   setURL(`http://127.0.0.1:${port}/t/one`);
@@ -763,7 +742,7 @@ test("a page shown ahead whose confirming read Back called off is read again on 
 
 test("a page shown ahead of its own read acts on nothing: a result is marked seen only once the page is confirmed, and an opened agent is never read ahead", async () => {
   const tasks = await workspaceAt("/projects");
-  const withResult = { ...tasks, result: { runId: 7, html: "<p>Done.</p>" } };
+  const withResult = { ...tasks, result: { runId: 7, panel: {} } };
   await open("/");
   const seen: string[] = [];
   const confirming = gate();

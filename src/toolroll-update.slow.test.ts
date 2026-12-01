@@ -14,7 +14,6 @@ import {
 } from "./toolroll-update.js";
 import { REGISTRY, setUpdateChecks } from "./releases.js";
 import { runUpdateCommand } from "./toolroll-update-cli.js";
-import { updatesHtml } from "./toolroll-update-ui.js";
 import { addApprover } from "./scope.js";
 import { createDecisionServer } from "./serve.js";
 import { TARBALL, sha512, der, seq, oid, utf8, extension, SIGNING, OTHER_KEY, signingCertificate, provenance, fixture, scriptedLaunchctl, scriptedNpm, failingHealth, SERVICE_PID, RESTARTED_SERVICE_PID } from "../test/toolroll-update-kit.js";
@@ -290,7 +289,7 @@ test("Settings → Updates: three buttons behind the password, --now refused whi
     expect(checkedNow.headers.get("location")).toBe("/settings/updates");
     page = await get();
     expect(page).toContain("Toolroll 0.7.0 is available");
-    expect(page).toContain('type="password" name="password"');
+    expect(page).toMatch(/<input[^>]*type="password"[^>]*name="password"/);
     const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(page)![1]!;
     const post = async (fields: Record<string, string>, path = "/settings/updates") => decodeURIComponent((await fetch(`${base}${path}`, { method: "POST", headers: { cookie, origin: base }, body: new URLSearchParams({ csrf, version: "0.7.0", ...fields }), redirect: "manual" })).headers.get("location") ?? "");
     expect(await post({ when: "now", password: "wrong" })).toContain("problem=Enter your Toolroll password");

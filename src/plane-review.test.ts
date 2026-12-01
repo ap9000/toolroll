@@ -13,7 +13,7 @@ import { addFlowTriggerTo, checkFlowTriggerNow, describeTrigger, runFlowTriggers
 import { flowInsights } from "./flow-insights.js";
 import { recordIntegrationCheck } from "./integrations.js";
 import { longPersonWaits, reviewPlane, runCause } from "./plane-review.js";
-import { flowView } from "./flows-ui.js";
+import { flowView } from "./flow-view-data.js";
 
 const DAY1 = new Date("2026-09-30T07:30:00.000Z");
 const DAY2 = new Date("2026-10-01T07:30:00.000Z");

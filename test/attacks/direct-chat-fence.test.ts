@@ -10,9 +10,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
 import { fakePid } from "../fake-pid.js";
-import { DirectChatHost, type DirectChatThreadRow } from "../../src/direct-chat.js";
-import { directChatFence, type DirectChatTurnFence } from "../../src/direct-chat-fence.js";
-import type { CustodyIO, ProcessWitness, ProcRow } from "../../src/flexible-custody.js";
+import { DirectChatHost, type DirectChatThreadRow } from "../../src/agent-thread/direct-host.js";
+import { directChatFence, type DirectChatTurnFence } from "../../src/agent-thread/fence.js";
+import type { CustodyIO, ProcessWitness, ProcRow } from "../../src/agent-thread/custody.js";
 import { openStore, type Store } from "../../src/store.js";
 import { lines, needs, osFence, underSandbox } from "./harness.js";
 

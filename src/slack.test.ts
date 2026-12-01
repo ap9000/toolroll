@@ -4,9 +4,11 @@ import { sizingOn } from "../test/sizing-on.js";
 import type { ChatCard } from "./contracts/chat-card.js";
 import { notifyPeople } from "./flow-people.js";
 import { SUBAGENT_TEMPLATES } from "./subagents.js";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, afterEach, describe, expect, test, vi } from "vitest";
-import { htmlString } from "./html.js";
-import { withFormToken } from "./server/request-context.js";
+import { ChatAppPageView } from "./browser/views/settings-pages-view.js";
+import { buildSlackViewData } from "./server/settings.js";
 import {
   mkdtempSync,
   mkdirSync,
@@ -768,7 +770,7 @@ describe("Slack shared chat", () => {
       expect(statSync(join(dir, "slack-connection.json")).mode & 0o777).toBe(
         0o600,
       );
-    const html = htmlString(withFormToken("csrf", () => slackSettingsHtml(store, dir)));
+    const html = renderToStaticMarkup(createElement(ChatAppPageView, { data: buildSlackViewData(store, dir, "alex"), said: null, problem: null }));
     expect(html).toContain("&lt;workspace&gt;");
     expect(html).not.toContain(credentials.botToken);
     expect(html).not.toContain(credentials.appToken);

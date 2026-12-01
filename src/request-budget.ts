@@ -13,7 +13,7 @@
  * FLUSH_MS, on eviction, on server close and at once on a refusal, so a restart doesn't hand a client hammering the
  * server a fresh budget. Anything unreadable (a policy or saved usage outside its bounds) refuses: fail closed.
  */
-import type { Database, Store } from "./store.js";
+import type { ApiTokenRow, Database, Store } from "./store.js";
 import type { TokenAccess } from "./api-tokens.js";
 import { sourceKey } from "./source-key.js";
 
@@ -310,4 +310,10 @@ export class SourceAdmission {
     times.push(now);
     return { ok: true };
   }
+}
+
+/** "120 requests a minute · 10,000 a day" for one token's line. */
+export function tokenLimitWords(db: Database, token: ApiTokenRow): string {
+  const limits = effectiveLimits(db, token.id, token.access);
+  return `${limits.perMinute.toLocaleString("en-US")} requests a minute · ${limits.perDay.toLocaleString("en-US")} a day`;
 }

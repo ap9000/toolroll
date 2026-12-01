@@ -11,11 +11,10 @@ import { fileURLToPath } from 'node:url';
 import { HEALTH_WAIT_MS, RUNNER_LIVENESS_MS, recoverFailedDeployment, recoverOnExit, waitUntilHealthy } from '../scripts/deploy-recovery.mjs';
 import { DEFAULT_LIVENESS_MS } from './runner.js';
 import { codingBackupBeforeSwap, processTree, recordedServicePids, restoreDeploymentBackup, stopProved } from '../scripts/deploy-phases.mjs';
-import { releaseStaleCodingOwner } from './coding-update.js';
+import { CodingWorkspace, releaseStaleCodingOwner } from './agent-thread/coding-compat.js';
 import { fakePid } from '../test/fake-pid.js';
 import { deploymentChild } from '../test/deploy-process.js';
 import { openStore } from './store.js';
-import { CodingWorkspace } from './coding-workspace.js';
 import { installUpdateGate, updateGateOwned } from './update-gate.js';
 import { acquireDeploymentLock } from './deploy-lock.js';
 

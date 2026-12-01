@@ -132,7 +132,7 @@ describe("registering a computer", () => {
     // The document shows the drafts back.
     const again = await (await get(back, { cookie: sessions.operator.cookie })).text();
     expect(again).toContain('value="attic"');
-    expect(again).toMatch(/<option value="4" selected>/);
+    expect(again).toMatch(/<option value="4" selected(?:="")?>/);
     expect(again).toContain("Registering a computer takes your password");
   });
   test("its form token is spent once: the post registers and shows the token once; the same post replayed registers nothing", async () => {

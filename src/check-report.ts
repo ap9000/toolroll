@@ -104,7 +104,7 @@ export const MODEL_PATHS: readonly RegExp[] = Object.freeze([
   /^src\/(lead|converse|subscription-chat|chat-[a-z-]+|lead-[a-z-]+|memory-pass)\.ts$/,
   /^src\/(planner|planner-[a-z-]+|plan|builder|build-review|reviewer|scout|scout-[a-z-]+|decision|evidence)\.ts$/,
   /^src\/(subagents|subagent-work|task-sizing|flow-sort|flow-draft)\.ts$/,
-  /^src\/(provider|provider-[a-z-]+|invoke|exec|attest|coding-provider|assignment-adapters|subscription-[a-z-]+)\.ts$/,
+  /^src\/(provider|provider-[a-z-]+|invoke|exec|attest|agent-thread\/providers|assignment-adapters|subscription-[a-z-]+)\.ts$/,
 ]);
 
 /** Whether a changed path can affect an upgrade: the plane's copy of scripts/release-check.mjs needsUpgrade. Its

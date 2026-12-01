@@ -5,7 +5,7 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import type { AssignmentCard } from "../assignment-ui.js";
+import type { AssignmentCard } from "../assignment-presentation.js";
 import type { BrowserTaskView } from "../browser-workspace.js";
 import { TaskView } from "./views/task-view.js";
 import { saveDraft } from "./views/steer-composer.js";

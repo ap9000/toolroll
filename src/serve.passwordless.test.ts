@@ -68,9 +68,9 @@ test("turning it on takes a typed password; with it on, an ordinary step-up need
 test("with it on, ceremony forms show no password field; the sign-in form still does", async () => {
   const cookie = await login();
   const csrf = csrfOf(await page(cookie, "/settings/passwordless"));
-  expect(await page(cookie, "/settings/retention")).toMatch(/type="password" name="password"/);
+  expect(await page(cookie, "/settings/retention")).toMatch(/<input(?=[^>]*type="password")(?=[^>]*name="password")[^>]*>/);
   await post(cookie, "/settings/passwordless", { csrf, action: "on", password });
-  expect(await page(cookie, "/settings/retention")).not.toMatch(/type="password" name="password"/);
+  expect(await page(cookie, "/settings/retention")).not.toMatch(/<input(?=[^>]*type="password")(?=[^>]*name="password")[^>]*>/);
   expect(await (await fetch(`${base}/login`)).text()).toMatch(/type="password"/);
 });
 

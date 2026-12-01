@@ -7,14 +7,15 @@
  * which controls are drawn. Every form posts to its existing route (POST /fleet/runner/register, /fleet/runner/retire,
  * /queue/move, /queue/note), which proves the act again.
  */
+import type {
+  SettingsBlockItem,
+  SettingsSectionBlock,
+} from "../browser/views/settings-types.js";
 import type { BrowserComputer, BrowserComputers } from "../browser-workspace.js";
 import { plural, RESOURCE } from "../design/kit.js";
-import { html, joinHtml, postForm, type Html } from "../html.js";
 import { START_BUILDER_COMMAND } from "../needs-you.js";
-import { kitSectionForm, textField } from "../settings-kit.js";
-import { btn, chip, codeLine, doc, docHeader, facts, infoLine, note, notice, phoneHeader, select, settingsRecord, settingsSection } from "./kit.js";
 import { changeDocumentOf, changeHref, sectionHref } from "./settings-section-table.js";
-import type { SectionContext, SectionImpl, SectionImpls } from "./settings-sections.js";
+import type { SectionImpl, SectionImpls } from "./settings-sections.js";
 
 /** What Computers' sections read, none of it from the request. */
 export type ComputersDeps = {
@@ -42,7 +43,6 @@ export type ComputersSubject = {
 const AREA = "/settings/computers";
 /** What a register nonce is for (mintApprovalNonce's purpose): one register form, one post. */
 export const RUNNER_REGISTER = "runner-register";
-const chipOf = (one: BrowserComputer): Html => one.retired ? chip("Retired") : chip(RESOURCE[one.state].word, RESOURCE[one.state].tone);
 /** Why a computer is in the state it is, in one line (as Agents said it). */
 function lineOf(one: BrowserComputer, now: Date, ago: ComputersDeps["ago"]): string {
   const reserved = one.reserved.length > 0 ? ` · ${one.reserved.length} reserved` : "";
@@ -63,45 +63,94 @@ function startSection(deps: ComputersDeps, subject: ComputersSubject): SectionIm
       return { project: repo === null ? null : deps.projectName(repo), connected: repo === null ? null : deps.connected(repo, ctx.now, task?.runner ?? null),
         whole: !ctx.person.restricted, register: ctx.can["register"] === true };
     },
-    render: ({ declaration, summary, attrs }) => {
-      const where = summary.project === null ? "" : html` to <strong>${summary.project}</strong>`;
-      const state = summary.connected === null ? html`` : summary.connected
-        ? html`<p>A builder is connected${where}. Approved tasks there start on their own.</p>`
-        : html`<p><strong>No builder is connected</strong>${where}. Tasks wait until one is.</p>`;
+    renderBlock: ({ declaration, summary }) => {
+      const where = summary.project === null ? "" : ` to ${summary.project}`;
+      const project = summary.project ?? "";
       const register = changeDocumentOf("register-computer");
-      return settingsSection({
-        id: "start", title: declaration.title, attrs,
-        ...(summary.register && register !== undefined ? { right: btn("Register a computer", { sm: true, href: changeHref(register) }) } : {}),
-        body: joinHtml([
-          state,
-          html`<p>On the computer where ${summary.project ?? "the project"} lives, open the project's folder in a terminal and run:</p>`,
-          html`<p id="builder">${codeLine(START_BUILDER_COMMAND)}</p>`,
-          summary.whole
-            ? note(html`Keep it running. Approved tasks start on their own. The console alone (<code>toolroll serve</code>) doesn't build.`)
-            : note("Starting a builder takes someone who manages this Toolroll. Ask them to run it there; your tasks start on their own once it connects."),
-        ]),
+      const items: SettingsBlockItem[] = [];
+      if (summary.connected !== null) {
+        items.push({
+          type: "paragraph",
+          text: summary.connected
+            ? `A builder is connected${where}. Approved tasks there start on their own.`
+            : `No builder is connected${where}. Tasks wait until one is.`,
+          parts: summary.connected
+            ? [
+                ...(summary.project === null
+                  ? [{ text: "A builder is connected" }]
+                  : [{ text: "A builder is connected to " }, { text: project, bold: true }]),
+                { text: ". Approved tasks there start on their own." },
+              ]
+            : [
+                { text: "No builder is connected", bold: true },
+                ...(summary.project === null ? [] : [{ text: " to " }, { text: project, bold: true }]),
+                { text: ". Tasks wait until one is." },
+              ],
+        });
+      }
+      items.push({
+        type: "note",
+        text: `On the computer where ${summary.project ?? "the project"} lives, open the project's folder in a terminal and run:`,
+        code: START_BUILDER_COMMAND,
       });
+      items.push({
+        type: "note",
+        text: summary.whole
+          ? "Keep it running. Approved tasks start on their own. The console alone (toolroll serve) doesn't build."
+          : "Starting a builder takes someone who manages this Toolroll. Ask them to run it there; your tasks start on their own once it connects.",
+      });
+      if (summary.register && register !== undefined) {
+        items.push({
+          type: "actions",
+          actions: [{ label: "Register a computer", href: changeHref(register), sm: true }],
+        });
+      }
+      return { id: "start", title: declaration.title, items };
     },
     refusal: "An approver with access to the whole installation registers computers, from a browser.",
-    renderChange: ({ ctx, problem }) => {
+    renderChangeData: ({ ctx, problem }) => {
       const title = "Register a computer";
       const back = sectionHref({ id: "start", area: "computers" });
       const drafts = subject.drafts;
       const capacity = /^(1|2|3|4|6|8)$/.test(drafts["capacity"] ?? "") ? drafts["capacity"]! : "1";
-      const form = kitSectionForm({ proof: "runner-register", action: "/fleet/runner/register", id: "register-form", native: true, save: { label: "Register computer" },
-        hidden: { nonce: deps.registerNonce(ctx.person.name) },
-        body: joinHtml([
-          textField({ id: "register-name", name: "name", label: "Computer name", value: drafts["name"] ?? "", hint: "One short line, like the computer's own name.",
-            error: drafts["field"] === "name" ? problem : null, attrs: { maxlength: 60, autocomplete: "off", spellcheck: "false", required: true } }),
-          html`<div class="kit-field"><label for="register-capacity">Tasks at a time</label>${select({ id: "register-capacity", name: "capacity", current: capacity, items: ["1", "2", "3", "4", "6", "8"] })}</div>`,
-        ]) });
-      const body = joinHtml([
-        html`<p>Registering makes a token that lets the computer take work. It is shown once, on the next page; only its hash is kept. Most computers don't need this: <code>${START_BUILDER_COMMAND}</code> registers the computer it runs on.</p>`,
-        problem === null || drafts["field"] === "name" ? "" : notice(problem),
-        form,
-        html`<div class="k-acts">${btn("Cancel", { variant: "ghost", href: back })}</div>`,
-      ]);
-      return { title, body: html`<div data-kit-page>${phoneHeader(title, { back })}${doc(docHeader({ title, back: [back, "Computers"], same: true }), body)}</div>` };
+      return {
+        group: "computers",
+        title,
+        sectionId: "register-computer",
+        backHref: back,
+        problem,
+        paragraphs: [
+          `Registering makes a token that lets the computer take work. It is shown once, on the next page; only its hash is kept. Most computers don't need this: ${START_BUILDER_COMMAND} registers the computer it runs on.`,
+        ],
+        form: {
+          id: "register-form",
+          proof: "runner-register",
+          action: "/fleet/runner/register",
+          native: true,
+          hidden: { nonce: deps.registerNonce(ctx.person.name) },
+          save: { label: "Register computer" },
+          fields: [
+            {
+              kind: "input",
+              id: "register-name",
+              name: "name",
+              label: "Computer name",
+              value: drafts["name"] ?? "",
+              hint: "One short line, like the computer's own name.",
+              required: true,
+            },
+            {
+              kind: "select",
+              id: "register-capacity",
+              name: "capacity",
+              label: "Tasks at a time",
+              current: capacity,
+              items: ["1", "2", "3", "4", "6", "8"].map(v => [v, v] as const),
+            },
+          ],
+        },
+        cancelHref: back,
+      };
     },
   };
 }
@@ -115,71 +164,117 @@ function buildersSection(deps: ComputersDeps, subject: ComputersSubject): Sectio
     loadSummary: ctx => deps.computers(ctx.now, ctx.can["manage"] === true),
     // One computer's details: its reserved work and note (already in the list this person may see).
     loadDetail: ctx => detailOf(deps.computers(ctx.now, ctx.can["manage"] === true), subject.computer),
-    render: ({ declaration, ctx, summary, detail, attrs }) => {
+    renderBlock: ({ declaration, ctx, summary, detail }): SettingsSectionBlock => {
       const retire = changeDocumentOf("retire-computer");
-      const rows = summary.list.map(one => {
-        const opened = detail !== null && "one" in detail && detail.one.name === one.name;
-        return settingsRecord({ attrs: { "data-computer": one.name },
-          title: html`${one.name} ${chipOf(one)}`, sub: `${one.host} · ${lineOf(one, ctx.now, deps.ago)}`,
-          action: opened ? html`` : btn("Details", { sm: true, variant: "ghost", href: `${sectionHref(declaration, { open: true, extra: { computer: one.name } })}#builders` }),
-          more: opened ? detailHtml(one, summary, ctx, deps, retire === undefined ? null : changeHref(retire, null, { computer: one.name })) : undefined });
-      });
-      return settingsSection({
-        id: "builders", title: declaration.title, state: summary.list.length === 0 ? "" : ` · ${summary.list.length}`, attrs,
-        body: joinHtml([
-          // `workers`: Settings → Agents and models' old builders list, kept for its links.
-          html`<div id="workers">${summary.list.length === 0 ? note("No computer is building yet. Approved tasks wait until one is connected (above).") : joinHtml(rows)}</div>`,
-          detail !== null && "missing" in detail ? notice(`There's no computer named ${detail.missing}.`) : "",
-          summary.shared > 0 ? note(html`${plural(summary.shared, "task waits", "tasks wait")} in the shared queue for any free computer. <a class="k-link" href="/?view=order">Reserve one for a computer</a>`) : "",
-        ]),
-      });
+      const items: SettingsBlockItem[] = [
+        {
+          type: "records",
+          emptyText: "No computer is building yet. Approved tasks wait until one is connected (above).",
+          records: summary.list.map(one => ({
+            title: one.name,
+            sub: `${one.host} · ${lineOf(one, ctx.now, deps.ago)}`,
+            badge: one.retired ? "Retired" : RESOURCE[one.state].word,
+            badgeTone: one.retired ? "neutral" : one.state === "offline" ? "bad" : "ok",
+            links: [
+              ...(detail !== null && "one" in detail && detail.one.name === one.name
+                ? (retire && summary.manage && !one.retired
+                    ? [{ label: `Retire ${one.name}`, href: changeHref(retire, null, { computer: one.name }), variant: "danger" as const }]
+                    : [])
+                : [{ label: "Details", href: `${sectionHref(declaration, { open: true, extra: { computer: one.name } })}#builders`, variant: "ghost" as const }]),
+            ],
+          })),
+        },
+      ];
+      if (detail !== null && "one" in detail) {
+        const one = detail.one;
+        items.push({
+          type: "facts",
+          rows: [
+            { label: "Computer", value: one.host },
+            { label: "Takes work from", value: one.projects.length > 0 ? one.projects.join(", ") : "No projects yet" },
+            { label: "Building now", value: one.building.length === 0 && one.hidden === 0 ? "Nothing" : one.building.map(b => b.title).join(", ") },
+            { label: "At a time", value: plural(one.capacity, "task", "tasks") },
+            { label: "Last heard", value: deps.ago(one.heardAt, ctx.now) },
+            { label: "Registered", value: deps.ago(one.registeredAt, ctx.now) },
+            ...(!summary.manage && one.note !== null ? [{ label: "Note", value: one.note }] : []),
+          ],
+        });
+        if (summary.manage && !one.retired) {
+          items.push({
+            type: "form",
+            form: {
+              action: "/queue/note",
+              hidden: { runner: one.name, from: "fleet" },
+              save: { label: "Save note", sm: true },
+              fields: [
+                {
+                  kind: "input",
+                  id: `note-${one.name}`,
+                  name: "note",
+                  label: "Note on its queue",
+                  hint: "What it is working through, for whoever looks next.",
+                  value: one.note ?? "",
+                },
+              ],
+            },
+          });
+        }
+      }
+      if (detail !== null && "missing" in detail) {
+        items.push({ type: "notice", text: `There's no computer named ${detail.missing}.` });
+      }
+      if (summary.shared > 0) {
+        items.push({ type: "note", text: `${plural(summary.shared, "task waits", "tasks wait")} in the shared queue for any free computer.` });
+      }
+      return {
+        id: "builders",
+        title: declaration.title,
+        ...(summary.list.length > 0 ? { state: ` · ${summary.list.length}` } : {}),
+        items,
+      };
     },
     refusal: "An approver with access to the whole installation retires computers, from a browser.",
-    renderChange: ({ ctx, problem }) => {
+    renderChangeData: ({ ctx, problem }) => {
       const back = sectionHref({ id: "builders", area: "computers" });
       const name = subject.computer;
       const one = name === null ? undefined : deps.computers(ctx.now, true).list.find(each => each.name === name);
       const title = one === undefined ? "Retire a computer" : `Retire ${one.name}`;
-      const body = one === undefined || one.retired
-        ? joinHtml([infoLine(one === undefined ? "There's no computer by that name to retire." : `${one.name} is already retired.`), html`<div class="k-acts">${btn("Back to Computers", { href: back })}</div>`])
-        : joinHtml([
-          html`<p>${one.name} stops taking work. Tasks reserved for it wait until you move them. To use it again, register the name again.</p>`,
-          facts([["Computer", one.host], ["Status", lineOf(one, ctx.now, deps.ago)], ["Reserved for it", one.reserved.length === 0 ? "Nothing" : plural(one.reserved.length, "task", "tasks")]]),
-          problem === null ? "" : notice(problem),
-          kitSectionForm({ proof: "runner-retire", action: "/fleet/runner/retire", id: "retire-form", native: true, save: { label: "Retire computer" }, hidden: { name: one.name }, body: html`` }),
-          html`<div class="k-acts">${btn("Cancel", { variant: "ghost", href: `${sectionHref({ id: "builders", area: "computers" }, { open: true, extra: { computer: one.name } })}#builders` })}</div>`,
-        ]);
-      return { title, body: html`<div data-kit-page>${phoneHeader(title, { back })}${doc(docHeader({ title, back: [back, "Computers"], same: true }), body)}</div>` };
+      if (one === undefined || one.retired) {
+        return {
+          group: "computers",
+          title,
+          sectionId: "retire-computer",
+          backHref: back,
+          paragraphs: [one === undefined ? "There's no computer by that name to retire." : `${one.name} is already retired.`],
+          cancelHref: back,
+          cancelLabel: "Back to Computers",
+        };
+      }
+      return {
+        group: "computers",
+        title,
+        sectionId: "retire-computer",
+        backHref: back,
+        problem,
+        paragraphs: [`${one.name} stops taking work. Tasks reserved for it wait until you move them. To use it again, register the name again.`],
+        facts: [
+          { label: "Computer", value: one.host },
+          { label: "Status", value: lineOf(one, ctx.now, deps.ago) },
+          { label: "Reserved for it", value: one.reserved.length === 0 ? "Nothing" : plural(one.reserved.length, "task", "tasks") },
+        ],
+        form: {
+          id: "retire-form",
+          proof: "runner-retire",
+          action: "/fleet/runner/retire",
+          native: true,
+          save: { label: "Retire computer" },
+          hidden: { name: one.name },
+          fields: [],
+        },
+        cancelHref: `${sectionHref({ id: "builders", area: "computers" }, { open: true, extra: { computer: one.name } })}#builders`,
+      };
     },
   };
-}
-
-/** One computer's details, under its row: what it is, what is reserved for it, its note, and Retire. */
-function detailHtml(one: BrowserComputer, computers: BrowserComputers, ctx: SectionContext, deps: ComputersDeps, retireHref: string | null): Html {
-  const others = computers.list.filter(other => other.name !== one.name && !other.retired);
-  const reserved = one.reserved.length === 0 ? note("Nothing reserved. It takes from the shared queue, top first.")
-    : html`<ul class="k-list">${one.reserved.map(task => html`<li data-reserved="${task.id}"><a href="${task.href}">${task.title}</a>${task.project === null ? "" : html` <span class="k-muted">· ${task.project}</span>`}${
-      task.taken ? html` <span class="k-note">Being taken</span>`
-      : computers.manage ? postForm("/queue/move", html`${select({ name: "column", sm: true, label: `Move ${task.title} to`, current: "anyone", items: [["anyone", "Shared queue"], ...others.map(other => [other.name, other.name] as const)] })}${btn("Move", { sm: true, type: "submit" })}`,
-        { hidden: { queueRevision: String(computers.queueRevision), task: task.id, before: "" }, attrs: { class: "k-acts" } }) : ""}</li>`)}</ul>`;
-  return joinHtml([
-    facts([
-      ["Computer", one.host],
-      ["Takes work from", one.projects.length > 0 ? one.projects.join(", ") : "No projects yet"],
-      ["Building now", one.building.length === 0 && one.hidden === 0 ? "Nothing"
-        : joinHtml([...one.building.map(build => html`<a href="${build.href}">${build.title}</a>`), one.hidden > 0 ? plural(one.hidden, "task in a project you can't see", "tasks in projects you can't see") : ""].filter(Boolean), html`<br>`)],
-      ["At a time", computers.manage ? html`${plural(one.capacity, "task", "tasks")} <span class="k-muted">· change it there with <code class="k-mono">toolroll runner capacity ${one.name} &lt;n&gt;</code></span>` : plural(one.capacity, "task", "tasks")],
-      ["Last heard", deps.ago(one.heardAt, ctx.now)],
-      ["Registered", deps.ago(one.registeredAt, ctx.now)],
-      ...(!computers.manage && one.note !== null ? [["Note", one.note] as const] : []),
-    ]),
-    one.state === "offline" && !one.retired ? note(html`To bring it back, open a terminal on ${one.host}, go to the project's folder and run ${codeLine(START_BUILDER_COMMAND)}.`) : "",
-    html`<h4>Reserved for it</h4>`, reserved,
-    computers.manage && !one.retired ? postForm("/queue/note", html`<div class="kit-field"><label for="note-${one.name}">Note on its queue</label>\
-<input class="k-input" id="note-${one.name}" name="note" maxlength="200" value="${one.note ?? ""}">\
-<p class="kit-hint">What it is working through, for whoever looks next.</p></div>${btn("Save note", { sm: true, type: "submit" })}`, { hidden: { runner: one.name, from: "fleet" } }) : "",
-    computers.manage && !one.retired && retireHref !== null ? html`<div class="k-acts">${btn(`Retire ${one.name}`, { sm: true, href: retireHref })}</div>` : "",
-  ]);
 }
 
 /** Computers' sections, by id (settings-section-table.ts says who sees each), made per request: `subject` is that page's own resolved keys. */

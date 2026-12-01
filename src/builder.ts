@@ -1,5 +1,5 @@
 import { legacyNetwork, repositoryEcosystems, type NetworkProfile } from "./egress.js";
-import { flexibleAdoption } from "./flexible-merge-guard.js";
+import { flexibleAdoption } from "./agent-thread/guards.js";
 import { agentSaidTail } from "./agent-said.js";
 import { CHECK_ACCESS_DEFAULT, checkAccessHere, checkNetworkOf, localModeCap, type CheckAccess } from "./check-access.js";
 import { localModeOn } from "./local-owner.js";
@@ -26,7 +26,7 @@ import { coveragePasses, effectiveCheckFacts, type ReleaseCheckFacts } from "./v
 import { learningContext } from "./project-learning.js";
 import { knowledgeContext } from "./project-knowledge.js";
 import { flowGoalCuts } from "./flow-engine.js";
-import { readCodingHandoff, verifyCodingHandoffBase } from "./coding-handoff.js";
+import { readCodingHandoff, verifyCodingHandoffBase } from "./agent-thread/coding-compat.js";
 import { PREPARED_EVIDENCE_FILE, preparedEvidenceGit, preparedScreenshotMatches, readPreparedEvidence, writePreparedEvidence, type PreparedEvidence } from "./prepared-evidence.js";
 /**
  * The first thing here that runs an agent.

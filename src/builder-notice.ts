@@ -15,7 +15,7 @@
  */
 import { projectName } from "./project.js";
 import type { Store } from "./store.js";
-import { shortWhen, viewerZone } from "./when-html.js";
+import { shortWhen, viewerZone } from "./when.js";
 
 export const BUILDER_NOTICE_KIND = "builder-restart";
 /** How long a stopped builder may take to come back before the outbox says it is still restarting. */

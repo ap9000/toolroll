@@ -84,7 +84,7 @@ describe("rename", () => {
     expect((await post("/settings/phone/rename", { cookie: sessions.operator.cookie }, { device: "dev-1", name: "Mine" })).status).toBe(403);
     const unknown = await post("/settings/phone/rename", { cookie: sessions.operator.cookie }, { csrf: sessions.operator.csrf, device: "dev-1", name: "Mine" });
     expect(unknown.status).toBe(404);
-    expect(await unknown.text()).toContain("That phone isn&#39;t paired.");
+    expect(await unknown.text()).toMatch(/That phone isn(?:'|&#x27;|&#39;)t paired\./);
     const limited = await post("/settings/phone/rename", { cookie: sessions.limited.cookie }, { csrf: sessions.limited.csrf, device: "dev-1", name: "Mine" });
     expect(limited.status).toBe(404);
   });

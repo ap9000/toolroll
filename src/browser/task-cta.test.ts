@@ -6,12 +6,12 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import type { AssignmentCard } from "../assignment-ui.js";
+import type { AssignmentCard } from "../assignment-presentation.js";
 import type { BrowserTaskThreadItem, BrowserTaskView } from "../browser-workspace.js";
 import { TaskView } from "./views/task-view.js";
 import { FormToken, Passwordless } from "./ui/post-form.js";
 import { taskRoad } from "../first-run.js";
-import { stepRowsOf } from "../workspace-ui.js";
+import { stepRowsOf } from "../workspace-projection.js";
 
 const cardOf = (headline: "Needs you" | "Building", action: AssignmentCard["action"] = { label: "Open result", href: "/review?result=t-1" }): AssignmentCard => ({
   token: "assignment", tone: headline === "Needs you" ? "attention" : "info", label: headline,
@@ -20,7 +20,7 @@ const cardOf = (headline: "Needs you" | "Building", action: AssignmentCard["acti
 });
 const viewOf = (card: AssignmentCard, extra: Partial<BrowserTaskView> = {}): BrowserTaskView => ({
   kind: "task", id: "t-1", title: "Release check", project: null, scout: false, tabs: [], version: null,
-  status: card, statusHtml: "", approval: "", lead: [], questions: "", facts: [], sections: [], manage: [], cancel: null, thread: [], ...extra,
+  status: card, approval: null, lead: [], facts: [], sections: [], manage: [], cancel: null, thread: [], ...extra,
 });
 
 let root: Root | null = null, host: HTMLElement;
@@ -38,9 +38,22 @@ afterEach(async () => { if (root !== null) await act(async () => root!.unmount()
 const show = (view: BrowserTaskView, key = "page") => act(() => root!.render(createElement(FormToken.Provider, { value: "csrf" }, createElement(TaskView, { key, view, details: false, csrf: "csrf" }))));
 
 type Approve = NonNullable<BrowserTaskView["approve"]>;
+const sheetOf = (lead: string, digest = "d1"): import("../browser-workspace.js").BrowserPlanSheet => ({
+  digest, deliverable: "branch", lead, approachRest: "", coordinator: null, reportNote: false,
+  originNote: null, revisionLead: null, revising: false, unparsedDocument: null, goalShown: null, briefShown: null,
+  revisionCard: null, release: null, steps: [], doneWhen: { criteria: [], extraProof: [] },
+  before: { amendment: null, summaryWarnings: [], revisionNotes: [], revisionChanges: [], warnings: [], riskyRows: [], risks: [], dependencies: [], contractNote: null },
+  mayDo: { decisions: [], whyModel: null, usualSummary: "", usual: [], versionShort: digest.slice(0, 8), recordRun: null },
+});
+const editorOf = (open = false): import("../browser-workspace.js").BrowserPlanEditor => ({
+  action: "/t/t-1/scope", open, problem: null, sawDigest: "d1", goalBrief: null, permissionMode: "ask",
+  qualityMode: "default", budgetMicrousd: "none", goal: "Goal", touches: "", not: "",
+  requirements: [], added: "", addedHow: "manual-review", stepsHref: null,
+});
 const approveOf = (facts: Approve["facts"], digest = "d1", rememberedUntil: string | null = null): Approve => ({
   action: "/t/t-1/approve", fields: { nonce: "n1", digest }, label: "Approve and start", heading: "Plan ready",
-  text: "Approving signs plan version d1 and starts the build.", kind: "standard", facts, rememberedUntil, planHtml: "<p id=\"plan-words\">Goal</p>" });
+  text: "Approving signs plan version d1 and starts the build.", kind: "standard", facts, rememberedUntil,
+  sheet: sheetOf("Goal", digest), editor: null });
 /** The submits a press asked for, and the password each carried (the native form posts; nothing is sent here). */
 let submitted: { action: string; token: string | null }[] = [];
 const pressApprove = () => act(() => [...host.querySelectorAll<HTMLButtonElement>("[data-task-approval] .k-slot-acts button")].find(one => one.textContent === "Approve and start")!.click());
@@ -66,7 +79,7 @@ const inPlaceAnswer = (outcome: string, words: string, status = 200) => new Resp
 /** The task page read as data, as the press's minting read gets it: `approve` (null: none any more). */
 const taskRead = (approve: Partial<Approve> | null) => new Response(JSON.stringify({
   version: 1, path: "/t/t-1", title: "t-1", user: "alex", csrf: "csrf", sensitive: false, refreshUrl: "/t/t-1", crewTruncated: false,
-  catchUpHtml: "", controlsHtml: "", notices: [], pageHtml: null, navigation: [], projects: [], crew: [], focus: null, result: null, receipt: null, conversation: null,
+  catchUp: null, controls: null, notices: [], navigation: [], projects: [], crew: [], focus: null, result: null, receipt: null, conversation: null,
   view: { kind: "task", id: "t-1", approve: approve === null ? null : { ...approveOf({ passwordless: true, remembered: false }, D1), fields: { nonce: FRESH, digest: D1 }, ...approve } },
 }), { status: 200, headers: { "content-type": "application/json" } });
 type Call = { url: string; method: string; headers: Record<string, string>; body: string };
@@ -199,7 +212,7 @@ test("the box keeps the terms it first showed: newer terms ask for a reload, nev
 });
 
 test("while the plan is being edited nothing approves: no Approve, no dock, until Save or Cancel", () => {
-  const approve = { ...approveOf({ passwordless: true, remembered: false }), planHtml: '<details id="plan-editor"><summary>Edit plan</summary><textarea name="touches"></textarea></details>' };
+  const approve = { ...approveOf({ passwordless: true, remembered: false }), editor: editorOf() };
   show(viewOf(cardOf("Needs you", null), { approve }));
   const approves = () => [...document.querySelectorAll("button")].filter(one => one.textContent === "Approve and start");
   expect(approves().length).toBeGreaterThan(0);
@@ -234,11 +247,19 @@ test("the status card has one fold: the notices' lines sit under More with the r
 });
 
 test("a fold inside a thread entry's More opens with it: one tap shows it all", () => {
+  const receipt: import("../browser-workspace.js").BrowserCompletionReceipt = {
+    runId: 5, attributes: {}, heading: "Built", headline: false, statusToken: "built", statusTone: "info", statusLabel: "Ready", statusDetail: "",
+    report: null, screenshots: [], totalScreenshots: 0, unavailableScreenshots: 0, summary: "Done.", fullSummary: null,
+    primaryHref: "/r/5", primaryLabel: "Open result", publicationFailedNote: false, caveats: [],
+    coverage: { lines: ["Confirmed 1 of 1."], secondary: true },
+    publicationState: "none", publicationWords: "", inReview: false, criteriaWords: "1/1", criteriaSub: "approved-plan",
+    diffWords: "1 file", diffSub: "head abcdef0", secondaryLink: { href: "/r/5", label: "Record" }, reviewHref: "/t/t-1?tab=result",
+  };
   const entry: BrowserTaskThreadItem = { key: "result", at: "2026-10-20T15:20:00.000Z", kind: "result", who: "agent", author: "builder", title: "Result ready", text: null,
-    link: null, html: "", more: { summary: "More", html: '<details data-inner><summary>Previous assessment</summary><p>Confirmed 1 of 1.</p></details>' } };
+    link: null, more: { summary: "More", receipt } };
   show(viewOf(cardOf("Building"), { thread: [entry] }));
-  const outer = host.querySelector<HTMLDetailsElement>("[data-thread-entry] details:not([data-inner])")!;
-  const inner = host.querySelector<HTMLDetailsElement>("[data-inner]")!;
+  const outer = host.querySelector<HTMLDetailsElement>("[data-thread-entry] details:not([data-semantic-coverage])")!;
+  const inner = host.querySelector<HTMLDetailsElement>("[data-semantic-coverage]")!;
   expect(inner.open).toBe(false);
   act(() => { outer.open = true; outer.dispatchEvent(new Event("toggle")); });
   expect(inner.open).toBe(true);
@@ -251,10 +272,8 @@ const waiting = (approve: Approve): BrowserTaskView => {
 };
 
 test("in the step rows the approval is the open Approval row: one outline, one chip, the heading, the plan it signs, then the acts", () => {
-  const sheet = '<article data-plan-sheet><p id="plan-words">Goal</p></article>';
-  const editor = '<details id="plan-editor" class="approval-edit"><summary>Request changes</summary></details>';
-  show({ ...waiting({ ...approveOf({ passwordless: true, remembered: false }), planHtml: `${sheet}${editor}`, sheetHtml: sheet, editorHtml: editor, heading: "Plan ready", text: "Approving starts the build." }),
-    cancel: { open: false, html: "<p>Cancel this task?</p>" } });
+  show({ ...waiting({ ...approveOf({ passwordless: true, remembered: false }), editor: editorOf(), heading: "Plan ready", text: "Approving starts the build." }),
+    cancel: { open: false, action: "/t/t-1/cancel", fields: {}, hasCoordinator: false, draft: null } });
   const row = host.querySelector<HTMLElement>('[data-step-row="approve"]')!;
   expect(row.classList.contains("needs")).toBe(true);
   expect(row.getAttribute("aria-current")).toBe("step");
@@ -289,50 +308,49 @@ test("in the step rows the approval is the open Approval row: one outline, one c
 });
 
 test("in the step rows a newer approval disables the yes and the sheet stays the one first shown", () => {
-  show(waiting({ ...approveOf({ passwordless: true, remembered: false }, "d1"), planHtml: '<p id="plan-words">First terms</p>' }));
-  show(waiting({ ...approveOf({ passwordless: true, remembered: false }, "d2"), planHtml: '<p id="plan-words">Newer terms</p>' }));
+  show(waiting({ ...approveOf({ passwordless: true, remembered: false }, "d1"), sheet: sheetOf("First terms", "d1") }));
+  show(waiting({ ...approveOf({ passwordless: true, remembered: false }, "d2"), sheet: sheetOf("Newer terms", "d2") }));
   const body = host.querySelector<HTMLElement>('[data-step-row="approve"] .k-steprow-body')!;
-  expect(body.querySelector("#plan-words")!.textContent).toBe("First terms");
+  expect(body.querySelector("[data-plan-sheet] .plan-sheet-lead")!.textContent).toBe("First terms");
   expect(body.querySelector<HTMLInputElement>('input[name="digest"]')!.value).toBe("d1");
   expect([...body.querySelectorAll("[data-task-approval] button")].map(one => one.textContent)).toEqual(["Reload"]);
 });
 
 test("in the step rows a refused password keeps the terms shown and sends nothing until asked again", () => {
-  show(waiting({ ...approveOf({ passwordless: false, remembered: false }, "d1"), planHtml: '<p id="plan-words">First terms</p>' }));
+  show(waiting({ ...approveOf({ passwordless: false, remembered: false }, "d1"), sheet: sheetOf("First terms", "d1") }));
   pressApprove();
   // The person closes the popover (a wrong password is refused by the server, which answers the same page): the
   // act is released, nothing went, and the terms on the page are the ones shown.
   act(() => document.querySelector<HTMLButtonElement>('.k-pop [aria-label="Close"], .k-pop button[data-k-close]')?.click());
   expect(submitted).toEqual([]);
-  show(waiting({ ...approveOf({ passwordless: false, remembered: false }, "d1"), planHtml: '<p id="plan-words">Re-rendered terms</p>' }));
-  expect(host.querySelector("#plan-words")!.textContent).toBe("First terms");
+  show(waiting({ ...approveOf({ passwordless: false, remembered: false }, "d1"), sheet: sheetOf("Re-rendered terms", "d1") }));
+  expect(host.querySelector("[data-plan-sheet] .plan-sheet-lead")!.textContent).toBe("First terms");
   pressApprove();
   expect(popover()).not.toBeNull();
 });
 
 test("approved in another window: the Plan row takes the approved plan sheet in a live update; the same body is never swapped", () => {
-  const editor = '<details id="plan-editor"><summary>Edit plan</summary></details>';
-  const base = waiting({ ...approveOf({ passwordless: true, remembered: false }), sheetHtml: '<article data-plan-sheet><p id="plan-words">Goal</p></article>', editorHtml: editor });
-  const before: BrowserTaskView = { ...base, plan: { lead: "Add subtract.", by: null, at: null, planning: false, key: "editor", html: editor } };
+  const base = waiting({ ...approveOf({ passwordless: true, remembered: false }), editor: editorOf() });
+  const before: BrowserTaskView = { ...base, plan: { lead: "Add subtract.", by: null, at: null, planning: false, key: "editor", docEditor: { action: "/t/t-1/plan-edit", sawPlan: "1", document: "Step 1" } } };
   show(before);
   const plan = () => host.querySelector<HTMLElement>('[data-step-row="plan"]')!;
   // While the approval waits its card holds the plan and the editor: no Plan row of its own.
   expect(host.querySelector('[data-step-row="plan"]')).toBeNull();
   // A refresh while it still waits changes nothing in the installed body (a person may be typing in the editor).
-  show({ ...before, approve: { ...before.approve!, editorHtml: `<p id="swapped">x</p>${editor}` } });
-  expect(host.querySelector("#swapped")).toBeNull();
+  show({ ...before, approve: { ...before.approve!, editor: { ...editorOf(), goal: "Swapped" } } });
+  expect(host.querySelector<HTMLTextAreaElement>('textarea[name="goal"]')?.value).not.toBe("Swapped");
   // Somebody approves elsewhere: the live update carries the approved view, and the Plan row now holds the sheet.
   const approved = viewOf(cardOf("Building", null), { journey: taskRoad({ stage: "building" }, true, false, {}),
     approved: { by: "sam", at: "2026-11-10T09:00:00.000Z", automatic: false, rule: null, how: "", version: "v" },
-    plan: { lead: "Add subtract.", by: null, at: null, planning: false, key: "sheet:d1", html: `<article data-plan-sheet><p id="plan-words">Goal</p></article>${editor}` } });
+    plan: { lead: "Add subtract.", by: null, at: null, planning: false, key: "sheet:d1", sheet: sheetOf("Goal", "d1"), docEditor: { action: "/t/t-1/plan-edit", sawPlan: "1", document: "Step 1" } } });
   show({ ...approved, steps: stepRowsOf(approved) });
   expect(host.querySelector("[data-task-approval]")).toBeNull();
-  expect(plan().querySelector("[data-plan-sheet] #plan-words")!.textContent).toBe("Goal");
-  expect(plan().querySelectorAll("#plan-editor")).toHaveLength(1);
+  expect(plan().querySelector("[data-plan-sheet] .plan-sheet-lead")!.textContent).toBe("Goal");
+  expect(plan().querySelectorAll("#plan-edit")).toHaveLength(1);
 });
 
 test("a refused approval is said where the form is: above it in the Approval row of a held task, and in the Plan row when nothing can be approved", () => {
-  const problem = { key: "problem", html: '<div class="problem">You filed this task, and this project needs someone else to approve it.</div>' };
+  const problem = { key: "problem" as const, text: "You filed this task, and this project needs someone else to approve it." };
   // A held task: the road stops at Plan, the form is in the Approval row, and the refusal reads above the form.
   const held = viewOf(cardOf("Needs you", null), { approve: approveOf({ passwordless: true, remembered: false }), lead: [problem], journey: taskRoad({ stage: "stopped" }, false, false, {}) });
   show({ ...held, steps: stepRowsOf(held) });
@@ -376,9 +394,29 @@ test("the task's attempts stay in the Build row: while a correction is planned (
 });
 
 test("what a person decides sits in the step that waits, on the page: open questions and a plan change waiting for its yes", () => {
-  const questions = { key: "questions", html: '<div class="card" id="task-questions"><form method="post" action="/t/t-1/answer"><button>Answer</button></form></div>' };
-  const pending = { key: "plan-revisions", html: '<div class="card" id="plan-revisions"><form method="post" action="/t/t-1/accept-revision"><button>Approve changes &amp; continue</button></form></div>' };
-  const history = { key: "plan-revisions", html: '<div class="card" id="plan-revisions"><p>Using plan revision 2</p></div>' };
+  const questions: import("../browser-workspace.js").BrowserTaskLeadBlock = {
+    key: "questions",
+    cards: [{
+      id: 1, taskId: "t-1", question: "Which cache?", recap: "Pick one.", project: null, overdue: false, degraded: false, returnTo: null,
+      options: [{ id: "a", label: "Redis", consequence: "Shared.", reversible: true, recommended: true }],
+    }],
+  };
+  const pending: import("../browser-workspace.js").BrowserTaskLeadBlock = {
+    key: "plan-revisions",
+    ledger: {
+      taskId: "t-1", canAct: true, currentRevision: 1, currentReason: "Initial plan", currentEvidenceLink: null,
+      pending: { id: 2, revision: 2, reason: "Add index", authorityKind: "route-only", changedAuthorityWords: "", evidenceLink: null, document: "Steps", parsed: null, requiresPassword: false },
+      history: [{ revision: 1, status: "accepted", author: "alex", createdAt: "2026-11-10T08:00:00.000Z", reason: "Initial plan" }],
+    },
+  };
+  const history: import("../browser-workspace.js").BrowserTaskLeadBlock = {
+    key: "plan-revisions",
+    ledger: {
+      taskId: "t-1", canAct: true, currentRevision: 2, currentReason: "Added index", currentEvidenceLink: null,
+      pending: null,
+      history: [{ revision: 2, status: "accepted", author: "alex", createdAt: "2026-11-10T09:00:00.000Z", reason: "Added index" }],
+    },
+  };
   const rowOf = (selector: string) => host.querySelector(selector)!.closest("[data-step-row]")?.getAttribute("data-step-row") ?? null;
   // Building: the build asked, so both are in the open Build row.
   const building = viewOf(cardOf("Building", null), { lead: [questions, pending], journey: taskRoad({ stage: "building" }, true, false, {}) });
@@ -397,14 +435,12 @@ test("what a person decides sits in the step that waits, on the page: open quest
   expect(rowOf("#plan-revisions")).toBe("build");
   // A task with no road keeps them on the page all the same: never dropped.
   show(viewOf(cardOf("Needs you", null), { lead: [questions, pending] }), "no-road");
-  expect(host.querySelectorAll("#task-questions form, #plan-revisions form")).toHaveLength(2);
+  expect(host.querySelectorAll("#task-questions form, #plan-revisions form")).toHaveLength(3);
 });
 
 test("an unsaved change in the plan's own text editor takes Approve away, with why, until it is saved or undone", () => {
-  const sheet = '<article data-plan-sheet><p id="plan-words">Goal</p></article>';
-  const planText = '<details id="plan-edit" open><summary>Edit plan</summary><form><textarea name="plan-document">Steps as drafted</textarea></form></details>';
-  const view = waiting({ ...approveOf({ passwordless: true, remembered: false }), sheetHtml: sheet, editorHtml: "", planHtml: sheet });
-  show({ ...view, plan: { lead: "Add subtract.", by: null, at: null, planning: false, key: "editor", html: planText } });
+  const view = waiting({ ...approveOf({ passwordless: true, remembered: false }) });
+  show({ ...view, plan: { lead: "Add subtract.", by: null, at: null, planning: false, key: "editor", docEditor: { action: "/t/t-1/plan-edit", sawPlan: "1", document: "Steps as drafted" } } });
   const buttons = () => [...host.querySelectorAll<HTMLButtonElement>("[data-task-approval] .k-slot-acts button")].map(one => one.textContent);
   expect(buttons()).toContain("Approve and start");
   const text = host.querySelector<HTMLTextAreaElement>('#plan-edit textarea[name="plan-document"]')!;

@@ -11,7 +11,7 @@
  * values never reach another's render.
  */
 import { createContext, useContext, useLayoutEffect, useState, type Dispatch, type SetStateAction } from "react";
-import { viewerZone } from "../when-html.js";
+import { viewerZone } from "../when.js";
 
 /** `width`: the viewport width (CSS px) the render lays out for, as the browser last said (rememberViewport). */
 export type RenderEnv = { now: number; zone: string; locale: string; width: number };

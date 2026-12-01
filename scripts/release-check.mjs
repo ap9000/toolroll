@@ -75,7 +75,7 @@ export const MODEL = [
   /^src\/(lead|converse|subscription-chat|chat-[a-z-]+|lead-[a-z-]+|memory-pass)\.ts$/,
   /^src\/(planner|planner-[a-z-]+|plan|builder|build-review|reviewer|scout|scout-[a-z-]+|decision|evidence)\.ts$/,
   /^src\/(subagents|subagent-work|task-sizing|flow-sort|flow-draft)\.ts$/,
-  /^src\/(provider|provider-[a-z-]+|invoke|exec|attest|coding-provider|assignment-adapters|subscription-[a-z-]+)\.ts$/,
+  /^src\/(provider|provider-[a-z-]+|invoke|exec|attest|agent-thread\/providers|assignment-adapters|subscription-[a-z-]+)\.ts$/,
 ];
 // The upgrade rule lives apart (upgrade-rule.mjs) so the pull request's scope job can load it with nothing installed.
 export { needsUpgrade, upgradeChanges };

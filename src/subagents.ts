@@ -30,6 +30,9 @@ import { overruns, TEXT_LIMITS, type Overrun } from "./text-limits.js";
 
 export const SOUL_CHARS = 12_000;
 
+/** A blank soul file: the sections a subagent reads, to fill in. */
+export const BLANK_SOUL = `---\nname: \nrole: \n---\n\n## Who you are\n\n\n## How you write\n\n\n## What you know\n\n\n## Decide on your own\n- \n\n## Ask first\n- \n\n## Never\n- \n`;
+
 export type Soul = { name: string; role: string; sections: { title: string; body: string }[] };
 
 /** A handle from a name: "Maya" → "maya". */

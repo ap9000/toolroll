@@ -20,7 +20,7 @@
  * @-mention in its conclusion cannot acquire GitHub semantics.
  */
 
-import { flexibleMergeRefusal } from "./flexible-merge-guard.js";
+import { flexibleMergeRefusal } from "./agent-thread/guards.js";
 import { createHash } from "node:crypto";
 import { protectedPublicationHold } from "./result-completion.js";
 import { fastPublishProblem } from "./fast-start.js";

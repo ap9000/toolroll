@@ -5,11 +5,11 @@
  * looked at (pointer over it or focus in it) — changes wait, and the header says so. */
 import * as DialogPrimitive from "@radix-ui/react-dialog";
 import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactElement } from "react";
-import { Badge, cn } from "../components/ui/index.js";
+import { Badge, cn } from "../ui/index.js";
 import { useLiveRoom } from "../live.js";
 import { useNow } from "../live-task.js";
 import { elapsedWords } from "./elapsed-words.js";
-import { applyWindow as applyWorkWindow, emptyConversation, KButton, KWorkRecords, type Conversation, type ConversationNote, type WindowAnswer } from "../kit/index.js";
+import { applyWindow as applyWorkWindow, emptyConversation, KButton, KWorkRecords, type Conversation, type ConversationNote, type WindowAnswer } from "../ui/kit/index.js";
 import { Excerpt } from "./result-view.js";
 import { FormToken } from "../ui/post-form.js";
 import { keyed } from "../mutation-key.js";

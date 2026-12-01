@@ -5,9 +5,9 @@
  * nothing; only that draft's own successful send — the page coming back with its key — clears it).
  */
 import type { BrowserAgentControls } from "../../browser-workspace.js";
-import { Button } from "../components/ui/index.js";
+import { Button } from "../ui/index.js";
 import { PostForm } from "../ui/index.js";
-import { KButton, KComposer } from "../kit/index.js";
+import { KButton, KComposer } from "../ui/kit/index.js";
 import { useBrowserState } from "../render-env.js";
 
 export type SteerDraft = { text: string; key: string; submitted: boolean };

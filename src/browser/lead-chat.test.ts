@@ -10,16 +10,16 @@ import { WorkspaceApp } from "./app.js";
 import { pillWords, questionBefore } from "./lead-chat.js";
 
 const message = (id: number, role: "operator" | "assistant", text: string, extra: Partial<BrowserMessage> = {}): BrowserMessage =>
-  ({ id, role, text, html: `<p>${text}</p>`, cardsHtml: "", activity: null, createdAt: "2026-10-05T09:00:00.000Z", ...extra });
+  ({ id, role, text, blocks: [{ kind: "paragraph", lines: [[{ kind: "text", text }]] }], cards: [], activity: null, createdAt: "2026-10-05T09:00:00.000Z", ...extra });
 const card = (id: number, over: Partial<BrowserActionCard> = {}): BrowserActionCard => ({ id, kind: "task", label: "Choose the retry policy", state: "pending",
-  body: "<h3>Retry policy</h3><p>Exponential backoff.</p>", said: null, links: [], primary: { kind: "confirm", label: "File task", irreversible: false, native: false }, dismissable: true, note: null, ...over });
+  body: [{ kind: "heading", parts: ["Retry policy"] }, { kind: "p", parts: ["Exponential backoff."] }], said: null, links: [], primary: { kind: "confirm", label: "File task", irreversible: false, native: false }, dismissable: true, note: null, ...over });
 
 const conversation = (over: Partial<NonNullable<BrowserWorkspace["conversation"]>> = {}): NonNullable<BrowserWorkspace["conversation"]> =>
   ({ sessionId: 7, user: "alex", version: "v1", messages: [], pendingTurnId: null, requestId: "a".repeat(32), maxChars: 2000, taskId: null, resultRunId: null, ...over });
 const workspace = (over: Partial<BrowserWorkspace> = {}): BrowserWorkspace => ({
   version: 1, path: "/chat", title: "chat", user: "alex", csrf: "csrf", sensitive: false,
   refreshUrl: "/chat", receipt: null, projects: [{ name: "payments-api", path: "/repos/payments-api", href: "/projects/x", knowledgeHref: "/k" }], crewTruncated: false, crew: [],
-  conversation: conversation(), focus: null, result: null, catchUpHtml: "", controlsHtml: "", notices: [], pageHtml: null,
+  conversation: conversation(), focus: null, result: null, catchUp: null, controls: null, notices: [],
   navigation: [{ label: "Chat", href: "/chat", active: true }], leadName: "Ada",
   ...over,
 } as BrowserWorkspace);
@@ -78,7 +78,11 @@ test("a project's thread names its project in the bar and as the composer's chip
 });
 
 test("the composer is one object: the chip says All projects and the lead, and Conversation settings open from the + menu", async () => {
-  await mount(workspace({ controlsHtml: '<details class="lead-follow"><summary>Automatic crew updates</summary><form method="post" action="/chat/mate/follow"><button type="submit">Enable updates</button></form></details>',
+  await mount(workspace({ controls: {
+    returnTo: "/chat", provider: "anthropic", model: "claude-sonnet-4-6", subscription: false,
+    turnsToday: 1, dailyTurns: 50, spentWords: "$0.00", ceilingWords: "$5.00", weeklySpentWords: "$0.00", weeklyCeilingWords: "$25.00",
+    startedAt: "2026-10-05 09:00Z", follow: { enabled: false, detail: "Automatic crew updates are off." }, recentTurns: [],
+  },
     conversation: conversation({ messages: [message(1, "operator", "Hi")] }) }));
   const chip = document.querySelector(".k-composer-chip")!;
   expect(chip.firstElementChild!.textContent).toBe("All projects");
@@ -103,7 +107,7 @@ test("the composer is one object: the chip says All projects and the lead, and C
 });
 
 test("yours on the right with Edit; the lead's with its name, code Copy, Copy and Retry; Retry asks the same question as a new message", async () => {
-  const code = message(2, "assistant", "Run it", { html: '<p>Run it:</p><pre class="chat-code"><code>toolroll tasks --needs</code></pre>' });
+  const code = message(2, "assistant", "Run it", { blocks: [{ kind: "paragraph", lines: [[{ kind: "text", text: "Run it:" }]] }, { kind: "code", lang: "", code: "toolroll tasks --needs" }] });
   await mount(workspace({ conversation: conversation({ messages: [message(1, "operator", "What needs me?"), code] }) }));
   const yours = document.querySelector('[data-message-id="1"]')!;
   expect(yours.classList.contains("lc-you")).toBe(true);

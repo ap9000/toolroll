@@ -29,3 +29,8 @@ export function termsOfLines(raw: readonly string[]): { label: string; words: st
   }
   return lines;
 }
+
+/** The terms as label and words: the lines every approval surface reads (fast-terms.ts), with nothing hidden. */
+export function fastTermsRows(store: Store, scope: Scope, repo: string): ReadonlyArray<readonly [string, string]> {
+  return fastTermsLines(store, scope, repo).map(line => [line.label, line.words] as const);
+}

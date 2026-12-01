@@ -5,7 +5,7 @@
  */
 import { useMemo, useState } from "react";
 import type { BrowserSearchView, BrowserWorkspace } from "../../browser-workspace.js";
-import { KChip, KCount, KEmpty, KIcon, KInput, KLinkButton, KPageHeader, KRow } from "../kit/index.js";
+import { KChip, KCount, KEmpty, KIcon, KInput, KLinkButton, KPageHeader, KRow } from "../ui/kit/index.js";
 import { GROUP_NAMES, searchIndex, type SearchEntry } from "../search.js";
 
 export function SearchView({ view, workspace }: { view: BrowserSearchView; workspace: BrowserWorkspace | null }) {

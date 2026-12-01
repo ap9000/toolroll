@@ -1,12 +1,12 @@
 import { Fragment, startTransition, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
-import { StatusGlyph, type GlyphKind } from "./components/ui/status-glyph.js";
+import { StatusGlyph, type GlyphKind } from "./ui/status-glyph.js";
 import type { FormEvent } from "react";
 import { createRoot, hydrateRoot } from "react-dom/client";
 import type { BrowserCrewItem, BrowserProjectState, BrowserRailTask, BrowserWorkspace } from "../browser-workspace.js";
 import { DISPLAY_STATES, STATE_WORDS, type DisplayState } from "../agent-state-words.js";
 import {
-  Alert, Artifact, ArtifactContent, Disclosure, MessageContent, FormToken, Passwordless, PostForm } from "./ui/index.js";
+  Alert, Artifact, ArtifactContent, Disclosure, FocusTaskCard, LocalStepUpContext, MessageContent, FormToken, Passwordless, PostForm, StepUpContext } from "./ui/index.js";
 import {
   awaitReceipt, carryDraft, editDraft, emptyDraft, isWorkspace, queuedDraft, readWorkspace, receiveDraft, rejectDraft,
   parseWorkspaceText, restoreDraft, sameConversation, saveDraft, sendMessage, submitDraft, WorkspaceAuthError,
@@ -15,21 +15,20 @@ import type { ChatDraft, DraftScope, DraftStorage } from "./workspace-client.js"
 import { LiveReplyBubble, useLiveReply } from "./live-reply.js";
 import { browserCrewFromIndex } from "../browser-crew.js";
 import type { TeamSnapshot } from "../team-contract.js";
-import { GuardedHtml, notifyWorkspaceRendered, regionIsEditing } from "./guarded-html.js";
 import { ActionCards } from "./chat-cards.js";
+import { ReplyBlocks } from "./ui/reply-blocks.js";
 import { LineSteer } from "./line-steer.js";
 import { TaskDetails, ViewHost, type ThreadChat } from "./views/index.js";
 import { threadWhen, whenTitle } from "./views/when.js";
 import { HeadlineBadge, headlineGlyph } from "./views/status-summary.js";
-import { Button as ViewButton, cn } from "./components/ui/index.js";
+import { Button as ViewButton, cn } from "./ui/index.js";
 import { updateNoticeWords } from "../update-notice.js";
-import { shortAge } from "../when-html.js";
+import { shortAge } from "../when.js";
 import { setLiveQuiet, useLiveRoom } from "./live.js";
 import { knownWork, usePageWork } from "./page-work.js";
 import { createChime } from "./chime.js";
 import { ActivityLine, WORKSPACE_NUDGE } from "./live-task.js";
-import { isSettingsFrame } from "../settings-kit-script.js";
-import { closeAll, installKitBehavior } from "./kit/behavior.js";
+import { closeAll, installKitBehavior } from "./ui/kit/behavior.js";
 import { Icon } from "./icons.js";
 import { LeadChat, returnSends } from "./lead-chat.js";
 import { LiveState, NeedsDock, PhoneHeader, publishNeeds, Rail, useNeeds } from "./shell.js";
@@ -41,14 +40,29 @@ import "./search.css";
 import "./lead-chat.css";
 import { keyed, markAgentSeen } from "./mutation-key.js";
 import { documentLeaving, installNavigation, loadDocument, pageHeld, whenStayed } from "./navigate.js";
-import { lazyPartsReady, TeamChat, Toaster } from "./lazy-views.js";
+import { lazyPartsReady, TeamChat, Toaster, WorkspaceResult } from "./lazy-views.js";
 import { installLazyDiffs } from "./lazy-diff.js";
 import { FirstRun } from "./first-run.js";
 import { PresenceSeed } from "./presence.js";
-import { differsFromBrowser, hydrated, ON_SERVER, releaseHydration, PagePath, pathnameOf, pinForHydration, rememberViewport, rememberZone, renderNow, renderNowMs, renderPinned, searchOf, type RenderEnv } from "./render-env.js";
+import { differsFromBrowser, hydrated, ON_SERVER, releaseHydration, PagePath, pathnameOf, pinForHydration, rememberViewport, rememberZone, renderNow, renderNowMs, renderPinned, searchOf, whenHydrated, type RenderEnv } from "./render-env.js";
 
-export { GuardedHtml, regionIsEditing };
 export { REPLACED_THREAD_DIVIDER, replyTook } from "./lead-chat.js";
+
+function isSettingsFrame(pathname: string): boolean {
+  return pathname === "/settings" || pathname.startsWith("/settings/") || pathname === "/setup" || pathname.startsWith("/setup/")
+    || pathname === "/people" || pathname === "/mode" || pathname === "/control" || pathname === "/spend";
+}
+
+let renderNoticeQueued = false;
+function notifyWorkspaceRendered(): void {
+  if (renderPinned()) { whenHydrated(notifyWorkspaceRendered); return; }
+  if (renderNoticeQueued) return;
+  renderNoticeQueued = true;
+  queueMicrotask(() => {
+    renderNoticeQueued = false;
+    window.dispatchEvent(new CustomEvent("standing-orders:workspace-rendered"));
+  });
+}
 
 function browserStorage(): DraftStorage {
   try { return window.sessionStorage; } catch {
@@ -690,11 +704,10 @@ function useTaskThreadChat(controller: ReturnType<typeof useWorkspace>): ThreadC
             <span className="font-medium">{message.role === "operator" ? "You" : workspace.leadName ?? "Toolroll"}</span>
             <time dateTime={message.createdAt} className="ml-auto text-xs tabular-nums text-muted-foreground">{threadWhen(message.createdAt)}</time>
           </p>
-          <MessageContent className={message.role === "operator" ? "so-thread-mine" : "so-thread-theirs"}><GuardedHtml html={message.html} />
+          <MessageContent className={message.role === "operator" ? "so-thread-mine" : "so-thread-theirs"}>
+            <ReplyBlocks blocks={message.blocks} wrapCopy={message.role === "assistant"} />
             {message.activity && <Disclosure summary="Activity"><p className="so-activity-copy">{message.activity}</p></Disclosure>}
-            {message.cards !== undefined && message.cards.length > 0
-              ? <ActionCards cards={message.cards} csrf={workspace.csrf} onChanged={() => { void controller.check(); }} />
-              : message.cardsHtml && <GuardedHtml html={message.cardsHtml} className="so-message-cards" />}
+            {message.cards.length > 0 && <ActionCards cards={message.cards} csrf={workspace.csrf} onChanged={() => { void controller.check(); }} />}
           </MessageContent>
         </div>
       </li> })),
@@ -763,14 +776,25 @@ function useWindowStaysPut(epoch: number) {
 
 /** The views built from the revamp kit; a server page says so with `data-kit-page` on its root, or by drawing the kit's
  * own phone header (`k-ph`: pageHeader, phoneHeader, settingsShell), which the shell's phone header replaces. */
-const KIT_VIEWS = new Set(["tasks", "task", "agents", "work", "search", "projects", "flow"]);
-const KIT_PAGE_MARK = /data-kit-page|class="k-ph"/;
+const KIT_VIEWS = new Set([
+  "tasks", "task", "agents", "work", "search", "projects", "flow",
+  // SettingsBrowserView (all 22 render KSettingsShell)
+  "settings-home", "settings-area", "settings-spend", "settings-mode", "settings-mode-confirm",
+  "settings-control", "settings-models", "settings-tools", "settings-project", "settings-project-picker",
+  "settings-approval", "settings-updates", "settings-knowledge", "settings-learning", "settings-lead",
+  "settings-chat-app", "settings-chat-approval", "settings-skills", "settings-phone", "settings-sessions",
+  "people", "caps",
+  // ExtraBrowserView kinds that draw KPageHeader, KPhoneHeader, KDoc, or KNotFound
+  "flows-list", "flow-import", "new-flow", "gallery-use", "kit", "subagents", "subagent",
+  "ledger", "not-found", "project-detail", "project-browse", "project-github", "project-pick", "project-outside-add",
+  "code-map", "flaky-tests", "new-task", "fast-start", "import-task", "run", "decision", "evidence", "release-sheet", "welcome",
+]);
 export function isKitPage(workspace: BrowserWorkspace): boolean {
   if (workspace.team) return false;
   if (workspace.view != null) return KIT_VIEWS.has(workspace.view.kind);
   // The lead chat draws its own top bar (lead-chat.tsx); a result or task opened beside it keeps the older frame.
   if (workspace.conversation && pathnameOf(workspace.path) === "/chat" && !workspace.focus && !workspace.result) return true;
-  return !workspace.conversation && KIT_PAGE_MARK.test(workspace.pageHtml ?? "");
+  return false;
 }
 
 /** The root has hydrated (render-env.ts pinForHydration lets go of the server's env once every boundary has too); a
@@ -885,7 +909,7 @@ export function WorkspaceApp({ initial }: { initial: BrowserWorkspace }) {
     phone.addEventListener("change", sync);
     return () => { phone.removeEventListener("change", sync); column.removeAttribute("inert"); };
   }, [sheet]);
-  return <FormToken.Provider value={workspace.csrf}><Passwordless.Provider value={workspace.passwordless === true}><PresenceSeed.Provider value={workspace.presence ?? null}><PagePath.Provider value={workspace.path}><Toaster /><AttentionMarks workspace={workspace} /><div className={`so-workspace${hidePanel ? " so-workspace--single" : ""}${kitPage ? " so-workspace--kit" : ""}${settingsFrame ? " so-workspace--settings" : ""}${docked || (taskView !== null && !kitPage) ? " so-workspace--docked" : ""}${taskView !== null && !kitPage ? " so-workspace--details" : ""}`} data-workspace-shell data-workspace-phone-view={phoneView} data-workspace-has-result={workspace.result !== null}>
+  return <FormToken.Provider value={workspace.csrf}><Passwordless.Provider value={workspace.passwordless === true}><StepUpContext.Provider value={workspace.stepUp}><LocalStepUpContext.Provider value={workspace.localStepUp}><PresenceSeed.Provider value={workspace.presence ?? null}><PagePath.Provider value={workspace.path}><Toaster /><AttentionMarks workspace={workspace} /><div className={`so-workspace${hidePanel ? " so-workspace--single" : ""}${kitPage ? " so-workspace--kit" : ""}${settingsFrame ? " so-workspace--settings" : ""}${docked || (taskView !== null && !kitPage) ? " so-workspace--docked" : ""}${taskView !== null && !kitPage ? " so-workspace--details" : ""}`} data-workspace-shell data-workspace-phone-view={phoneView} data-workspace-has-result={workspace.result !== null}>
     <a href="#workspace-main" className="so-skip-link">Skip to content</a>
     <aside className="so-sidebar"><Rail workspace={workspace} states={states} current={current} /></aside>
     <div ref={mainColumn} className={`so-main-column${isChat ? " so-main-column--chat" : ""}`}>
@@ -941,7 +965,7 @@ export function WorkspaceApp({ initial }: { initial: BrowserWorkspace }) {
         </Alert>}
       </div>}
       <main id="workspace-main" className="so-main-content" tabIndex={-1}><Fragment key={epoch}>
-        {workspace.team ? <TeamChat initial={workspace.team} user={workspace.user} csrf={workspace.csrf} onSnapshot={setTeamSnapshot} /> : workspace.conversation && !docked && taskView === null ? <LeadChat controller={controller} /> : <div className="so-page-content" data-workspace-page><DemoNotice demo={demo} />{isChat && workspace.firstRun && <FirstRun firstRun={workspace.firstRun} />}{workspace.view ? <ViewHost view={workspace.view} csrf={workspace.csrf} taskChat={taskChat} taskDetails={false} workspace={workspace} /> : <GuardedHtml html={controller.page.pageHtml ?? ""} immutable />}</div>}
+        {workspace.team ? <TeamChat initial={workspace.team} user={workspace.user} csrf={workspace.csrf} onSnapshot={setTeamSnapshot} /> : workspace.conversation && !docked && taskView === null ? <LeadChat controller={controller} /> : <div className="so-page-content" data-workspace-page><DemoNotice demo={demo} />{isChat && workspace.firstRun && <FirstRun firstRun={workspace.firstRun} />}{workspace.view ? <ViewHost view={workspace.view} csrf={workspace.csrf} taskChat={taskChat} taskDetails={false} workspace={workspace} /> : null}</div>}
       </Fragment></main>
     </div>
     {docked && <aside key={`ask-${epoch}`} className="so-supporting-panel so-ask-panel" data-workspace-detail aria-label="Ask">
@@ -968,9 +992,9 @@ export function WorkspaceApp({ initial }: { initial: BrowserWorkspace }) {
       </div>
       {hasWork ? <div className="so-work-detail-content">
         {workspace.focus && (workspace.result
-          ? <Disclosure summary="Task details" className="so-result-task-details"><GuardedHtml key={workspace.focus.id} html={workspace.focus.html} className="so-task-context" /></Disclosure>
-          : <GuardedHtml key={workspace.focus.id} html={workspace.focus.html} className="so-task-context" />)}
-        {workspace.result && <div ref={resultHost} className="so-result-host"><Artifact data-workspace-result={workspace.result.runId}><ArtifactContent><GuardedHtml key={workspace.result.runId} html={workspace.result.html} immutable /></ArtifactContent></Artifact>
+          ? <Disclosure summary="Task details" className="so-result-task-details"><FocusTaskCard key={workspace.focus.id} focus={workspace.focus} className="so-task-context" /></Disclosure>
+          : <FocusTaskCard key={workspace.focus.id} focus={workspace.focus} className="so-task-context" />)}
+        {workspace.result && <div ref={resultHost} className="so-result-host"><Artifact data-workspace-result={workspace.result.runId}><ArtifactContent><WorkspaceResult key={workspace.result.runId} result={workspace.result} /></ArtifactContent></Artifact>
           {/* A comment on a line of this result's change goes to the lead as the conversation's next message. */}
           {workspace.conversation && <LineSteer key={workspace.result.runId} host={resultHost} run={workspace.result.runId} maxChars={workspace.conversation.maxChars} steer={controller.steer} />}</div>}
       </div> : null}
@@ -979,7 +1003,7 @@ export function WorkspaceApp({ initial }: { initial: BrowserWorkspace }) {
     {/* A conversation's composer already says when the browser is offline. */}
     <LiveState quietOffline={workspace.conversation !== null} />
     <SearchMenu workspace={workspace} />
-  </div></PagePath.Provider></PresenceSeed.Provider></Passwordless.Provider></FormToken.Provider>;
+  </div></PagePath.Provider></PresenceSeed.Provider></LocalStepUpContext.Provider></StepUpContext.Provider></Passwordless.Provider></FormToken.Provider>;
 }
 
 // The cross-fade between pages is a nicety: when the browser skips it (the next

@@ -8,7 +8,7 @@ import { handlersOf } from './handler-registry.js';
 /** tasks handlers, moved without changing their route bodies. */
 import { type IncomingMessage,type ServerResponse } from "node:http";
 import { handleCliHttp,type RunOperateAs } from '../cli-http.js';
-import { CodingWorkspace } from '../coding-workspace.js';
+import { CodingWorkspace } from '../agent-thread/coding-compat.js';
 import { createMcpHttp } from "../mcp-http.js";
 import { createOAuthHttp,resourceMetadataUrl } from "../mcp-oauth.js";
 import { reproveRemote,type Principal } from "../operate-remote.js";

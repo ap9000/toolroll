@@ -3,8 +3,8 @@
  * with sample answers (its zones, triggers and scripts, exactly as previewed), and every template validates and
  * never merges without a person — against a real store and a real console.
  */
-import { htmlString } from "./html.js";
-import { withFormToken } from "./server/request-context.js";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
@@ -15,8 +15,9 @@ import { addApprover } from "./scope.js";
 import { createDecisionServer } from "./serve.js";
 import { flowDefinitionOf } from "./flow-engine.js";
 import { reachableWithout, validateFlowDefinition } from "./flows.js";
-import { galleryHtml, galleryUseHtml } from "./flow-gallery-ui.js";
-import { BLANK, buildFromGallery, galleryAdmitsAnyone, GALLERY, galleryDiagram, LINEAR_KEY, previewGallery, SEND_RESULT, type GalleryAnswers } from "./flow-gallery.js";
+import { NewFlowView, GalleryUseView } from "./browser/views/flows-extra-view.js";
+import { newFlowViewData, galleryUseViewData } from "./server/flows.js";
+import { BLANK, buildFromGallery, galleryAdmitsAnyone, GALLERY, galleryDiagram, galleryToolsOf, LINEAR_KEY, previewGallery, SEND_RESULT, type GalleryAnswers } from "./flow-gallery.js";
 import { codeOutput } from "./flow-code.js";
 import { addToolTo } from "./project-tools.js";
 import { connectedSpec, connectionsOf, ONE_CLICK } from "./mcp-connect.js";
@@ -137,10 +138,15 @@ describe("flow gallery", () => {
     expect(addToolTo(store, repo, connectedSpec("posthog")!, "connected by signing in", "alex", T0, { home: dir })).toMatchObject({ ok: true });
     expect(previewGallery(store, GALLERY.find(one => one.id === "metrics-digest")!, repo, {}, "alex", T0).tools).toEqual([{ id: "posthog", label: "PostHog", state: "connected", zones: ["Read the numbers"] }]);
     // The card: each tool's mark and state for the chosen project; without one, the mark alone.
-    const html = htmlString(galleryHtml({ repo, canUse: true, connections: connectionsOf(store, repo) }));
-    expect(html).toContain('<li data-tool="posthog" data-state="connected"><span class="brand-mark" data-connected="true" aria-hidden="true">');
-    expect(html).toContain('<li data-tool="figma-desktop" data-state="open"><span class="brand-mark" data-connected="false" aria-hidden="true"><svg');
-    const unchosen = htmlString(galleryHtml({ repo: null, canUse: true, connections: connectionsOf(store, repo) }));
+    const emptyRecipes = { error: null, rows: [], project: null, projectName: null, revision: 0, recent: [] };
+    const html = renderToStaticMarkup(createElement(NewFlowView, {
+      view: newFlowViewData({ store, repo, projects: [{ path: repo, name: "shop" }], canUse: true, group: "all", connections: connectionsOf(store, repo), ask: { value: "", error: null }, recipes: emptyRecipes, starters: null, said: null, problem: null }),
+    }));
+    expect(html).toMatch(/<li data-tool="posthog" data-state="connected"[^>]*><span class="brand-mark" data-connected="true" aria-hidden="true">/);
+    expect(html).toMatch(/<li data-tool="figma-desktop" data-state="open"[^>]*><span class="brand-mark" data-connected="false" aria-hidden="true"><svg/);
+    const unchosen = renderToStaticMarkup(createElement(NewFlowView, {
+      view: newFlowViewData({ store, repo: null, projects: [{ path: repo, name: "shop" }], canUse: true, group: "all", connections: connectionsOf(store, repo), ask: { value: "", error: null }, recipes: emptyRecipes, starters: null, said: null, problem: null }),
+    }));
     expect(unchosen).toContain('<li data-tool="posthog" data-state="unknown">');
   });
 
@@ -172,7 +178,7 @@ describe("flow gallery", () => {
       for (const template of [...GALLERY, BLANK]) {
         const page = await get(`/flows/new/${template.id}?repo=${encodeURIComponent(repo)}`);
         expect(page, template.id).toContain("What it will do");
-        expect(page, template.id).toContain(template.never.replace(/'/g, "&#39;"));
+        expect(page, template.id).toContain(template.never.replace(/'/g, "&#x27;"));
         const csrf = /name="csrf" value="([^"]+)"/.exec(page)![1]!;
         const answers = Object.fromEntries(template.asks.map(ask => [ask.key, SAMPLE[ask.key]!]));
         const previewed = await post(`/flows/new/${template.id}`, { csrf, repo, name: "", intent: "preview", ...answers });
@@ -218,10 +224,10 @@ describe("flow gallery", () => {
       expect(store.listFlows([repo])).toHaveLength(count);
       // "Send me the result": off by default on every template's page; ticked, the flow ends with it.
       const research = await get(`/flows/new/research?repo=${encodeURIComponent(repo)}`);
-      expect(research).toContain(`<input type="checkbox" name="send-result" value="yes" data-send-result><span>Send me the result`);
+      expect(research).toContain(`<input type="checkbox" data-send-result="" name="send-result" value="yes"/><span>Send me the result`);
       const ticked = await post("/flows/new/research", { csrf, repo, name: "Answers", intent: "preview", "send-result": "yes" });
       const tickedPage = await ticked.text();
-      expect(tickedPage).toContain('value="yes" checked data-send-result');
+      expect(tickedPage).toMatch(/<input type="checkbox"[^>]*data-send-result=""[^>]*checked=""/);
       expect(tickedPage).toContain(SEND_RESULT.does);
       const made = await post("/flows/new/research", { csrf, repo, name: "Answers", intent: "create", "send-result": "yes", previewed: /name="previewed" value="([^"]*)"/.exec(tickedPage)![1]! });
       expect(made.status).toBe(303);
@@ -231,8 +237,10 @@ describe("flow gallery", () => {
       const fixCi = GALLERY.find(one => one.id === "fix-ci")!;
       let problem = "";
       try { previewGallery(store, fixCi, plain, {}, "alex", T0); } catch (error) { problem = (error as Error).message; }
-      const offGitHub = htmlString(withFormToken("x", () => galleryUseHtml({ template: fixCi, projects: [{ path: plain, name: "notes" }], repo: plain, answers: {}, name: fixCi.name, preview: null, problem, csrf: "x", diagram: galleryDiagram(fixCi) })));
-      expect(offGitHub).toContain("This project isn&#39;t on GitHub, so this can&#39;t watch it.");
+      const offGitHub = renderToStaticMarkup(createElement(GalleryUseView, {
+        view: galleryUseViewData({ template: fixCi, projects: [plain], repo: plain, answers: {}, name: fixCi.name, preview: null, problem, diagram: galleryDiagram(fixCi), tools: galleryToolsOf(fixCi, galleryDiagram(fixCi), null), said: null, canAct: true }),
+      }));
+      expect(offGitHub).toContain("This project isn&#x27;t on GitHub, so this can&#x27;t watch it.");
       expect(offGitHub).not.toContain('value="create"');
     } finally {
       server.closeAllConnections();

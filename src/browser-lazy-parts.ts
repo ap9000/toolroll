@@ -1,24 +1,44 @@
 /** Which split parts a page shows (scripts/browser-build.mjs `lazy`): the server preloads their chunks with the page
- * (browser-shell.ts), and the app waits for them before it draws it (browser/lazy-views.tsx). One list for both.
- * A page without a rebuilt view (Settings, Chat, Spend) carries none of the views' code. */
+ * (browser-shell.ts), and the app waits for them before it draws it (browser/lazy-views.tsx). One list for both. */
 import type { BrowserWorkspace } from "./browser-workspace.js";
 
 export const LAZY_PARTS = ["views", "flow", "result", "agents-live", "team-chat"] as const;
 export type LazyPart = (typeof LAZY_PARTS)[number];
 
 /** The rebuilt views drawn from the views chunk (views/bundle.ts); the Flows canvas and a result are their own. */
-const IN_VIEWS = new Set(["work", "tasks", "task", "projects", "agents", "search"]);
-export function lazyPartsOf(page: Pick<BrowserWorkspace, "view" | "team">): LazyPart[] {
+const IN_VIEWS = new Set([
+  "work", "tasks", "task", "projects", "agents", "search",
+  // SettingsBrowserView (22)
+  "settings-home", "settings-area", "settings-spend", "settings-mode", "settings-mode-confirm",
+  "settings-control", "settings-models", "settings-tools", "settings-project", "settings-project-picker",
+  "settings-approval", "settings-updates", "settings-knowledge", "settings-learning", "settings-lead",
+  "settings-chat-app", "settings-chat-approval", "settings-skills", "settings-phone", "settings-sessions",
+  "people", "caps",
+  // ExtraBrowserView (44)
+  "flows-list", "flow-import", "new-flow", "gallery-use", "kit",
+  "subagents", "subagent", "recipe-run", "recipe-editor", "recipe-preview",
+  "ledger", "menu", "not-found", "notice-page",
+  "project-detail", "project-browse", "project-github", "project-pick", "project-outside-add",
+  "code-map", "flaky-tests", "archive-tasks", "new-task", "fast-start", "import-task",
+  "run", "decision", "evidence", "release-sheet", "task-resume", "queue-order", "task-land", "task-history-problem",
+  "demo-chat", "chat-fallback", "action-review", "sweep", "welcome",
+  "code-thread", "code-shipping", "code-notice",
+  "direct-chats-list", "direct-chat-detail", "direct-chat-ship",
+]);
+export function lazyPartsOf(page: Pick<BrowserWorkspace, "view" | "team"> & { result?: unknown }): LazyPart[] {
   const parts: LazyPart[] = [];
   const view = page.view;
   if (view != null) {
     if (view.kind === "flow") parts.push("flow");
     else if (view.kind === "result") parts.push("result");
     else if (IN_VIEWS.has(view.kind)) parts.push("views");
-    // A task page shows its result (the Result tab, and the Ready box's act).
+    // A task page (or run / history problem with a result tab) shows SelectedResult from the result chunk.
     if (view.kind === "task") parts.push("result");
+    if (view.kind === "run" && view.selectedResult != null) parts.push("result");
+    if (view.kind === "task-history-problem" && view.result != null) parts.push("result");
     if (view.kind === "agents" && view.live === true) parts.push("agents-live");
   }
+  if (page.result != null && !parts.includes("result")) parts.push("result");
   if (page.team) parts.push("team-chat");
   return parts;
 }

@@ -5,7 +5,6 @@
  * runs against both. The cases below it are the app's alone: its lifetime, the region it binds to, sign-in.
  */
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { regionScript } from "../../server/chrome.js";
 import type { LiveListener } from "../live.js";
 import { regionWork, type RegionEntry } from "./region.js";
 
@@ -29,23 +28,6 @@ const stamp = () => document.getElementById("check-progress-stamp")?.textContent
 type Started = { hint(event: string): void; stop(): void; loads: string[] | null; left: () => number | null };
 type Form = { name: string; start(fetcher: ReturnType<typeof desk>["fetcher"]): Started };
 
-const asString: Form = {
-  name: "the page script string",
-  start(fetcher) {
-    vi.stubGlobal("fetch", fetcher);
-    // The string's listeners live as long as the document: keep hold of them, so one case cannot read for the next.
-    const added: [string, EventListenerOrEventListenerObject][] = [];
-    const holder = globalThis as unknown as { addEventListener: typeof window.addEventListener };
-    const add = holder.addEventListener;
-    holder.addEventListener = ((type: string, listener: EventListenerOrEventListenerObject) => { added.push([type, listener]); add.call(window, type, listener); }) as typeof window.addEventListener;
-    try { new Function(regionScript("check-progress", "check", "/r/7"))(); } finally { holder.addEventListener = add; }
-    return {
-      hint: event => { window.dispatchEvent(new CustomEvent("so:live", { detail: { room: "workspace", event } })); },
-      stop: () => { for (const [type, listener] of added) window.removeEventListener(type, listener); delete (window as unknown as { __soLiveRooms?: unknown }).__soLiveRooms; },
-      loads: null, left: () => null,
-    };
-  },
-};
 const asApp: Form = {
   name: "the app",
   start(fetcher) {
@@ -65,7 +47,7 @@ let running: Started | null = null;
 beforeEach(() => { vi.useFakeTimers(); });
 afterEach(() => { running?.stop(); running = null; vi.clearAllTimers(); vi.useRealTimers(); document.body.innerHTML = ""; vi.unstubAllGlobals(); });
 
-describe.each([asString, asApp])("a region kept current on a workspace page: $name", form => {
+describe.each([asApp])("a region kept current on a workspace page: $name", form => {
   const begin = (page = PAGE()) => {
     document.body.innerHTML = page;
     const { calls, fetcher } = desk();

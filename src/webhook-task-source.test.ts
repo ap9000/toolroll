@@ -16,9 +16,10 @@ import { advanceFlows, flowGoalCuts } from "./flow-engine.js";
 import { addFlowTriggerTo, changeFlowHookSender, receiveFlowHook, saveSigningSecret, setUpFlowHook } from "./flow-triggers.js";
 import { decodePlannerSource, encodePlannerSource, plannerSourceBlock, plannerSourceOf } from "./planner-source.js";
 import { outsideReferenceOf, scoutBrief } from "./scout.js";
-import { approvalSheetHtml } from "./server/render-tasks.js";
-import { htmlString } from "./html.js";
-import { withFormToken } from "./server/request-context.js";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { approvalSheetPartsData } from "./server/task-view-data.js";
+import { PlanSheet } from "./browser/ui/plan-sheet.js";
 import { originNote, originOf, readSnapshot, referenceWords } from "./task-source.js";
 import { safeLink } from "./webhook-readers.js";
 
@@ -216,17 +217,18 @@ test("the approval sheet shows the line as escaped context, outside what the app
   const { task } = filedFromSentry("Fix: {{card.title}}");
   const scope = store.getScope(task)!;
   const origin = { flow: null, source: { label: "<script>alert(1)</script>", proved: "signed by Sentry", url: null, host: "acme.sentry.io" } };
-  const sheet = withFormToken("c", () => htmlString(approvalSheetHtml({ surface: "task", action: `/t/${task}/approve`, csrf: "c", nonce: "n", digest: scope.digest, returnTo: null, scope, planDocument: null, planContract: null,
-    revision: null, revisionSourceHref: "", repairChain: null, route: null, coordinator: null, origin, deliverable: "branch", editHref: "#", notNowHref: "#", sticky: false, earlier: { active: 0, running: 0 }, edit: null })));
-  expect(sheet).toContain("data-approval-origin");
+  const sheetParts = approvalSheetPartsData({ scope, planDocument: null, planContract: null,
+    revision: null, revisionSourceHref: "", repairChain: null, coordinator: null, origin, deliverable: "branch", earlier: { active: 0, running: 0 }, edit: null, digest: scope.digest });
+  const sheet = renderToStaticMarkup(createElement(PlanSheet, { sheet: sheetParts.sheetData }));
+  expect(sheet).toContain("data-plan-origin");
   expect(sheet).toContain("&lt;script&gt;alert(1)&lt;/script&gt;");
   expect(sheet).not.toContain("<script>alert(1)");
-  // What is signed is the scope's digest, as before; the line is a paragraph beside it, not a field of it.
-  expect(sheet).toContain(`name="digest" value="${scope.digest}"`);
-  const withoutLine = withFormToken("c", () => htmlString(approvalSheetHtml({ surface: "task", action: `/t/${task}/approve`, csrf: "c", nonce: "n", digest: scope.digest, returnTo: null, scope, planDocument: null, planContract: null,
-    revision: null, revisionSourceHref: "", repairChain: null, route: null, coordinator: null, origin: null, deliverable: "branch", editHref: "#", notNowHref: "#", sticky: false, earlier: { active: 0, running: 0 }, edit: null })));
-  const fields = (html: string) => [...html.matchAll(/<input[^>]*name="([^"]+)"[^>]*>/g)].map(one => one[0]).sort();
-  expect(fields(sheet)).toEqual(fields(withoutLine));
+  // What is signed is the scope's digest, as before; origin is only on the sheet, outside the form's digest.
+  expect(sheetParts.sheetData.digest).toBe(scope.digest);
+  const withoutParts = approvalSheetPartsData({ scope, planDocument: null, planContract: null,
+    revision: null, revisionSourceHref: "", repairChain: null, coordinator: null, origin: null, deliverable: "branch", earlier: { active: 0, running: 0 }, edit: null, digest: scope.digest });
+  expect(withoutParts.sheetData.digest).toBe(sheetParts.sheetData.digest);
+  expect(withoutParts.sheetData.mayDo).toEqual(sheetParts.sheetData.mayDo);
 });
 
 test("the longest reference there can be is recorded for the planner and read back whole", () => {

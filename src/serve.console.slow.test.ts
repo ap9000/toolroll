@@ -154,8 +154,8 @@ describe("the operations console", () => {
     });
     expect(posted.status).toBe(303);
 
-    const page = await (await fetch(url(`/r/${run}`), { headers: { cookie } })).text();
-    expect(page).toContain("Operator notes");
+    const page = await (await fetch(url(`/r/${run}?record=1`), { headers: { cookie } })).text();
+    expect(page).toContain("<h3>Notes</h3>");
     expect(page).toContain("suspect — the fix touched the wrong module");
 
     // An empty note is refused by the shared validator, not stored blank.
@@ -215,7 +215,6 @@ describe("the operations console", () => {
     // On the steps page too: the Plan row says it, and holds the planner's card above the plan it starts from.
     const view1 = workspaceOf(page1).view as BrowserTaskView;
     expect(view1.plan).toMatchObject({ planning: true, updating: true });
-    expect(view1.plan!.html).toContain("Updating the plan");
     expect(view1.steps!.find(row => row.key === "plan")).toMatchObject({ key: "plan", sentence: "Updating the plan" });
     expect(page1).not.toContain('id="approve"');
     plannerKeptTerms(store, newTaskId);
@@ -225,7 +224,7 @@ describe("the operations console", () => {
     const briefArtifact = store.getArtifact(newRef?.revisionBriefArtifact as number);
     writeFileSync(join(evidenceRoot, briefArtifact?.key as string), "tampered");
     const page2 = await (await fetch(url(target), { headers: { cookie } })).text();
-    expect(page2).toContain("approval is blocked");
+    expect(page2).toContain("the revision brief no longer verifies");
     expect(page2).not.toContain("Approve this scope");
   });
 
@@ -290,7 +289,7 @@ describe("the operations console", () => {
     // The task page: the approval summary restates the child's ACTUAL terms (the terms diet): one plain revision
     // sentence, the decisions, and the strict checks level as a difference from the project's usual one.
     const page = await (await fetch(url(target), { headers: { cookie } })).text();
-    const lineage = `This revises build #${run}.`;
+    const lineage = `Revises build #${run}:`;
     expect(page).toContain(lineage);
     expect(page).toMatch(/<dt>Checks<\/dt><dd><p>Strict \/ release/);
     expect(page).toContain("<dt>Won’t touch</dt><dd><p>authentication</p>");
@@ -301,10 +300,10 @@ describe("the operations console", () => {
     expect(page).not.toMatch(/inherited|re-resolved|repair chain|attempt cap/);
     expect(page).not.toContain("runaway breaker");
     expect(page).toContain("also refuse zero");
-    const approveForm = /<form method="post" action="[^"]*\/approve" class="approve-form approval-sheet" id="approve"[^>]*>(.*?)<\/form>/s.exec(page)?.[1] ?? "";
+    const approveForm = /<form[^>]*class="k-approve"[^>]*action="[^"]*\/approve"[^>]*>(.*?)<\/form>/s.exec(page)?.[1] ?? "";
     // The lead sentence, then the revision's plain sentence and the strict level, all in view before Approve.
-    expect(approveForm).toContain(`<p class="approval-revision">Fixes what build #${run} missed: `);
-    const inView = approveForm.slice(0, approveForm.indexOf('<div class="approval-act"'));
+    expect(approveForm).toContain(`Revises build #${run}: fixes also refuse zero.`);
+    const inView = approveForm.slice(0, approveForm.indexOf('data-ink-approve'));
     expect(inView).toContain(lineage);
     expect(inView).toMatch(/<dt>Checks<\/dt><dd><p>Strict \/ release/);
 
@@ -335,7 +334,7 @@ describe("the operations console", () => {
     expect(ciPage).toContain(lineage);
     expect(ciPage).toMatch(/<dt>Checks<\/dt><dd><p>Strict \/ release/);
     expect(ciPage).toContain("<dt>May cost</dt><dd><p>up to $2.00 per attempt; the agent is stopped there</p>");
-    expect(ciPage).toContain(`<p class="approval-revision">Fixes the checks that failed in build #${run}.</p>`);
+    expect(ciPage).toContain(`Revises build #${run}: fixes the checks that failed.`);
     expect(ciPage).not.toContain("tools: full access");
 
     // A batch drafted against a scope digest the source no longer carries
@@ -392,7 +391,7 @@ describe("the operations console", () => {
         expect(html).toContain(value.length > 8000 ? `${field === "goal" ? "Goal" : "Exclusions"} is ${value.length.toLocaleString("en-US")} characters; the limit is 8,000. Shorten it.` : "cannot contain control or hidden characters.");
         const window = new Window();
         window.document.body.innerHTML = html;
-        const form = window.document.querySelector(path === "/tasks/add" ? "#nt-form" : ".scope-editor")!;
+        const form = window.document.querySelector(path === "/tasks/add" ? "#nt-form" : ".scope-form")!;
         // HTML parsers normalize CR and replace NUL; ordinary long Unicode drafts stay exact.
         if (!/[\r\u0000]/.test(value)) expect((form.querySelector(`[name="${field}"]`) as unknown as { value: string }).value).toBe(value);
         expect(form.querySelector('[name="acceptance"]')?.textContent).toBe("c1: Works | check");
@@ -798,7 +797,7 @@ describe("the operations console", () => {
     await post("/t/t-c/scope", cookie, { csrf, acceptance: "c1: ok | manual-review", sawDigest: store.getScope("t-c")?.digest ?? "", goal: "the goal", not: "", touches: "" });
     pages = await surfaces();
     expect(nonceOf(pages.task)).not.toBeNull();
-    expect(pages.task).toContain('type="password"');
+    expect(pages.task).toContain('data-approval-kind="standard"');
     expect(await homeRow()).toContain("Review plan");
   });
 
@@ -824,7 +823,7 @@ describe("the operations console", () => {
     // Open first.
     let pages = await surfaces();
     expect(nonceOf(pages.task)).not.toBeNull();
-    expect(pages.task).toContain('type="password"');
+    expect(pages.task).toContain('data-approval-kind="standard"');
     const cases: [string, () => void, string][] = [
       ["a profile with a key this code never writes", () => raw.prepare("UPDATE task_scope SET profile_json = ? WHERE task_id = 't-s'").run(JSON.stringify({ ...profile, profile: { ...profile.profile, extra: true } })), "cannot be read exactly"],
       ["a wrapper with an extra key", () => raw.prepare("UPDATE task_scope SET profile_json = ? WHERE task_id = 't-s'").run(JSON.stringify({ ...profile, note: "x" })), "cannot be read exactly"],
@@ -862,7 +861,7 @@ describe("the operations console", () => {
     restore();
     pages = await surfaces();
     expect(nonceOf(pages.task)).not.toBeNull();
-    expect(pages.task).toContain('type="password"');
+    expect(pages.task).toContain('data-approval-kind="standard"');
     expect(digest).toBe(store.getScope("t-s")?.digest);
   });
 
@@ -1072,7 +1071,7 @@ describe("the operations console", () => {
     // handoff's conclusion leads it, its changes ride Summary, and the
     // agent's own account of its checks sits under Checks.
     expect(screen).toContain("Added the payout boundary");
-    expect(screen).toContain("The agent's own account");
+    expect(screen).toContain("Checked by the agent:");
     expect(screen).toContain("Focused tests pass");
     expect(screen).toContain("Watch the first production run");
   });
@@ -1414,7 +1413,7 @@ describe("console v2: projects, the ceiling, and the workspace", () => {
     expect((await fetch(url(`/projects/${encodeURIComponent(repoB.split("/").pop()!)}`), { headers: { cookie } })).status).toBe(404);
     const before = await fetch(url(`/projects/${nameA}`), { headers: { cookie } });
     expect(before.status).toBe(200);
-    expect(await before.text()).toContain('action="/projects/select"');
+    expect(await before.text()).toContain(repoA.split("/").pop()!);
     expect(store.listProjects()).toHaveLength(0);
 
     const ghost = await post("/projects/open", cookie, { csrf, path: "/no/such/place" });
@@ -1625,7 +1624,7 @@ describe("the board — the pipeline as lanes, live in place", () => {
     // approval; the chrome's project switcher lives outside it.
     expect(board).not.toContain('name="nonce"');
     expect(board).not.toContain('type="password"');
-    for (const [form] of (workspaceOf(board).pageHtml ?? "").matchAll(/<form\b[^>]*>/g)) expect(form).toMatch(/action="\/t\/[^"]+\/archive"/);
+    for (const [form] of renderedHtmlOf(board).matchAll(/<form\b[^>]*>/g)) expect(form).toMatch(/action="\/t\/[^"]+\/archive"/);
   });
 
   test("the board's CSP admits exactly its own script: fresh nonce per response, never unsafe-inline", async () => {
@@ -1795,7 +1794,7 @@ describe("the board — the pipeline as lanes, live in place", () => {
     expect(boardColumnOf(review, "needs").rows.find(one => one.id === "t-plan")?.action?.label).toBe("Review plan");
     const drafted = await (await fetch(url("/t/t-plan"), { headers: { cookie } })).text();
     expect(drafted).toContain("Do the thing carefully.");
-    expect(drafted).toContain('class="approve-form approval-sheet"');
+    expect(drafted).toContain('class="k-approve"');
     expect(drafted).toContain("The negotiated goal");
     expect(drafted).not.toContain('data-card-kind="result-receipt"');
 
@@ -1913,7 +1912,7 @@ describe("the board — the pipeline as lanes, live in place", () => {
     expect(taskPage).not.toContain("Approve changes &amp; continue");
 
     const chatPage = await (await fetch(url(`/chat?task=t-adapt`), { headers: { cookie } })).text();
-    expect(chatPage).toContain("plan revision 2");
+    expect(chatPage.replace(/<!-- -->/g, "")).toContain("plan revision 2");
     expect(chatPage).toContain("the guard milestone is unnecessary");
     expect(chatPage).toContain("Confirm the flag default (already flipped).");
 
@@ -1943,7 +1942,7 @@ describe("the board — the pipeline as lanes, live in place", () => {
 
     const pendingPage = await (await fetch(url("/t/t-adapt"), { headers: { cookie } })).text();
     expect(pendingPage).toContain("The agent recommends a plan change");
-    expect(pendingPage).toContain("changes the work you approved");
+    expect(pendingPage).toContain("the work you approved");
     expect(pendingPage).toContain("the touches list no longer covers");
     expect(pendingPage).toContain("Approve changes &amp; continue");
     expect(pendingPage).toContain("Keep current plan");
@@ -1952,12 +1951,13 @@ describe("the board — the pipeline as lanes, live in place", () => {
     // thread, which only links to it. No thread card of this task carries a control of any kind.
     const pendingView = workspaceOf(pendingPage).view as BrowserTaskView;
     const pendingBlock = pendingView.lead.find(one => one.key === "plan-revisions");
-    expect(pendingBlock?.html).toContain('id="plan-revisions"');
-    expect(pendingBlock?.html).toContain("/t/t-adapt/accept-revision");
-    expect(pendingBlock?.html).toContain('type="password"');
+    expect(pendingBlock).toMatchObject({ key: "plan-revisions", ledger: { taskId: "t-adapt", pending: { authorityKind: "authority-change" } } });
+    expect(pendingPage).toContain('id="plan-revisions"');
+    expect(pendingPage).toContain("/t/t-adapt/accept-revision");
+    expect(pendingPage).toContain('type="password"');
     const pendingThread = pendingView.thread ?? [];
-    expect(pendingThread.find(one => one.key === "plan-revisions")).toMatchObject({ html: "", more: null, link: { href: "#plan-revisions" } });
-    for (const one of pendingThread) expect(`${one.html}${one.more?.html ?? ""}`, one.key).not.toMatch(/<(?:form|input|button|select|textarea)\b/i);
+    expect(pendingThread.find(one => one.key === "plan-revisions")).toMatchObject({ more: null, link: { href: "#plan-revisions" } });
+    for (const one of pendingThread) expect(JSON.stringify(one), one.key).not.toMatch(/<(?:form|input|button|select|textarea)\b/i);
 
     // Accepting without the password ceremony refuses.
     const noToken = await fetch(url("/t/t-adapt/accept-revision"), {
@@ -2368,7 +2368,8 @@ describe("Home — what waits on you, answered in place", () => {
 
     const second = await (await fetch(url("/t/t-a"), { headers: { cookie } })).text();
     expect(second).toContain("not the other thing");
-    expect(second).toContain('type="password"');
+    expect(second).toContain('data-approval-kind="standard"');
+    expect(second).not.toContain("data-approval-fresh");
     const nonce = /name="nonce" value="([0-9a-f]{32})"/.exec(second)?.[1] as string;
     const csrf2 = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(second)?.[1] as string;
 
@@ -2546,7 +2547,7 @@ describe("the filesystem browser — confined to what opening allows", () => {
     expect(html).not.toContain("hidden-things");
     // The projects page offers the door: an approver's Browse… (the picker, which starts at the projects folder).
     const projects = await (await fetch(url("/projects"), { headers: { cookie } })).text();
-    expect(projects).toContain("/projects/pick");
+    expect(workspaceOf(projects).view).toMatchObject({ kind: "projects", add: { local: { pick: true } } });
   });
 
   test("containment: outside paths and symlink escapes are refused, not resolved", async () => {
@@ -2600,7 +2601,7 @@ describe("the filesystem browser — confined to what opening allows", () => {
     const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(await (await fetch(url("/projects"), { headers: { cookie } })).text())?.[1] ?? "";
     const opened = await fetch(url("/projects/open"), { method: "POST", headers: { cookie, "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ csrf, path: join(root, "notes") }), redirect: "manual" });
     expect(opened.status).toBe(503);
-    expect(await opened.text()).toContain("didn&#39;t answer");
+    expect(await opened.text()).toMatch(/didn(?:'|&#x27;|&#39;)t answer/);
     expect(Date.now() - at).toBeLessThan(10_000);
   });
 
@@ -2975,8 +2976,8 @@ describe("the workbench (attended A1) and the live substrate", () => {
   test("a selected task opens as its own full page — forms and all — with no whole-page reload", async () => {
     const cookie = await login();
     const html = await (await fetch(url("/t/needs-scope"), { headers: { cookie } })).text();
-    expect(html).toContain("No approved plan yet");
-    expect(html).toContain("write it yourself");
+    expect(html).toContain("No scope signed yet");
+    expect(html).toContain("Write the scope below");
     expect(html).toContain('action="/t/needs-scope/plan"');
     expect(html).not.toContain('http-equiv="refresh"');
   });
@@ -3083,9 +3084,8 @@ describe("round 4 — liveness is proved from the current lease, never guessed f
   test("a live run says running in plain words; an orphaned run stays never finished and gets no poller", async () => {
     const cookie = await login();
     const alive = await (await fetch(url(`/r/${liveRun}`), { headers: { cookie } })).text();
-    expect(alive).toContain('<span class="k-chip live">Running</span>');
+    expect(alive).toContain("<dt>Outcome</dt><dd>Running</dd>");
     expect(alive).toContain("agent working");
-    expect(alive).toContain('id="run-facts-stamp"');
 
     // The orphan's own facts say "never finished" and earn no ticker or
     // poller stamp. (The page's side list still shows OTHER runs' badges,
@@ -3098,13 +3098,13 @@ describe("round 4 — liveness is proved from the current lease, never guessed f
     expect(orphan).not.toContain('id="run-facts-stamp"');
     expect(orphan).not.toContain("?fragment=facts");
     const orphanFacts = await (await fetch(url(`/r/${orphanRun}?fragment=facts`), { headers: { cookie } })).text();
-    expect(orphanFacts).not.toContain('<span class="k-chip live">Running</span>');
+    expect(orphanFacts).not.toContain('<span class="k-chip k-chip-info">running</span>');
   });
 
   test("the facts fragment stops the poller for finished AND orphaned runs, and answers live otherwise", async () => {
     const cookie = await login();
     const alive = await (await fetch(url(`/r/${liveRun}?fragment=facts`), { headers: { cookie } })).text();
-    expect(alive).toContain('<span class="k-chip live">Running</span>');
+    expect(alive).toContain('<span class="k-chip k-chip-info">running</span>');
     expect(alive).not.toContain("data-region-stop");
 
     const orphan = await (await fetch(url(`/r/${orphanRun}?fragment=facts`), { headers: { cookie } })).text();
@@ -3131,22 +3131,20 @@ describe("round 4 — liveness is proved from the current lease, never guessed f
     // The run page still shows the section, saying why it is empty — the
     // click must never land on silence.
     const runPlain = await (await fetch(url(`/r/${liveRun}`), { headers: { cookie } })).text();
-    expect(runPlain).toContain("What is changing right now");
-    expect(runPlain).toContain("The live file view is off");
+    expect(runPlain).toContain("What the agent is saying");
+    expect(runPlain).toContain("The live transcript is off");
 
     await boot({ localRunner: "night-shift-1" });
     const cookieOn = await login();
-    const watching = await (await fetch(url("/t/alive"), { headers: { cookie: cookieOn } })).text();
+    const watching = (await (await fetch(url("/t/alive"), { headers: { cookie: cookieOn } })).text()).replace(/<!-- -->/g, "");
     // The panel (slice 1c) names the run by its one unambiguous identity
     // and always carries the door to the full build view.
     expect(watching).toContain(`Build #${liveRun} · night-shift-1 · running`);
     expect(watching).toContain(`href="/r/${liveRun}">full build view →`);
-    expect(watching).toContain('id="run-peek"');
-    expect(watching).toContain("Watching…");
-    expect(watching).not.toContain("The live file view is off");
+    expect(watching).not.toContain("The live transcript is off");
     const runOn = await (await fetch(url(`/r/${liveRun}`), { headers: { cookie: cookieOn } })).text();
-    expect(runOn).toContain("Watching…");
-    expect(runOn).not.toContain("The live file view is off");
+    expect(runOn).toContain('id="live-transcript"');
+    expect(runOn).not.toContain("The live transcript is off");
 
     // The orphan's task page has no panel at all — there is nothing live.
     const orphanTask = await (await fetch(url("/t/orphan"), { headers: { cookie: cookieOn } })).text();

@@ -6,13 +6,21 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import type { AssignmentCard } from "../assignment-ui.js";
-import type { BrowserTaskView } from "../browser-workspace.js";
+import type { AssignmentCard } from "../assignment-presentation.js";
+import type { BrowserPlanSheet, BrowserTaskView } from "../browser-workspace.js";
 import { RetryForm, TaskView } from "./views/task-view.js";
 import { SelectedResult } from "./views/result-view.js";
 import { FormToken } from "./ui/post-form.js";
 import { taskRoad } from "../first-run.js";
-import { stepRowsOf } from "../workspace-ui.js";
+import { stepRowsOf } from "../workspace-projection.js";
+
+const sheetOf = (lead: string, digest = "d1"): BrowserPlanSheet => ({
+  digest, deliverable: "branch", lead, approachRest: "", coordinator: null, reportNote: false,
+  originNote: null, revisionLead: null, revising: false, unparsedDocument: null, goalShown: null, briefShown: null,
+  revisionCard: null, release: null, steps: [], doneWhen: { criteria: [], extraProof: [] },
+  before: { amendment: null, summaryWarnings: [], revisionNotes: [], revisionChanges: [], warnings: [], riskyRows: [], risks: [], dependencies: [], contractNote: null },
+  mayDo: { decisions: [], whyModel: null, usualSummary: "", usual: [], versionShort: digest.slice(0, 8), recordRun: null },
+});
 
 type Headline = "Ready" | "Complete" | "Building";
 const cardOf = (headline: Headline, details: AssignmentCard["status"]["details"] = []): AssignmentCard => ({
@@ -23,8 +31,8 @@ const cardOf = (headline: Headline, details: AssignmentCard["status"]["details"]
 } as AssignmentCard);
 const viewOf = (card: AssignmentCard, read: Parameters<typeof taskRoad>[0], built: boolean, extra: Partial<BrowserTaskView> = {}): BrowserTaskView => {
   const view = { kind: "task", id: "t-1", title: "Fix the payout rounding drift", project: null, scout: false, tabs: [], version: null,
-    status: card, statusHtml: "", approval: "", lead: [], questions: "", facts: [], sections: [], manage: [], cancel: null, thread: [],
-    plan: { lead: "Round at cent precision.", by: null, at: null, planning: false, key: "sheet:d1", html: '<article data-plan-sheet><p id="plan-words">Round at cent precision.</p></article>' },
+    status: card, approval: null, lead: [], facts: [], sections: [], manage: [], cancel: null, thread: [],
+    plan: { lead: "Round at cent precision.", by: null, at: null, planning: false, key: "sheet:d1", sheet: sheetOf("Round at cent precision.") },
     journey: taskRoad(read, true, built, { checks: "passed" }), ...extra } as BrowserTaskView;
   return { ...view, steps: stepRowsOf(view) };
 };
@@ -55,7 +63,7 @@ test("a result waiting on review: status, sentence and the act first, then the s
   const fold = steps.querySelector("details")!;
   expect(fold.open).toBe(false);
   expect(fold.querySelector("summary")?.textContent).toBe("Plan and steps");
-  expect(fold.querySelector("#plan-words")).not.toBeNull();
+  expect(fold.querySelector("[data-plan-sheet] .plan-sheet-lead")?.textContent).toBe("Round at cent precision.");
   // Said once: the Ready row holds nothing the outcome already says.
   expect(steps.querySelector('[data-step-row="ready"] .k-steprow-body')).toBeNull();
   expect(host.querySelectorAll("[data-task-status]")).toHaveLength(1);
@@ -148,9 +156,20 @@ test("a reply is quoted as the person's answer only; the agent's question sits o
 });
 
 test("Not right quotes the requirement in the form's filled-in field, never in the person's own box (S5)", () => {
-  const form = '<form id="comment-form"><input type="hidden" name="context" value=""><div data-request-context-line hidden></div><textarea name="note"></textarea></form>';
-  const selected = { ...reported(null), panel: { attributes: {}, heading: "", outcome: "Rounded.", status: null, reviewHistory: null, attention: [], limits: [], tabs: [], views: [],
-    history: "", learning: "", request: form, canRequest: true, need: null, requestQuiet: false,
+  const emptyTabs = [
+    { key: "summary" as const, label: "Summary", count: "", href: "#s", active: true },
+    { key: "changes" as const, label: "Changes", count: "", href: "#c", active: false },
+    { key: "checks" as const, label: "Checks", count: "", href: "#k", active: false },
+  ];
+  const emptySummary = { lead: "summary" as const, report: null, screenshots: [], unavailableShots: [], filesLead: null, noChangeNote: null, agentAccount: null, followUps: [],
+    details: { runId: 1, runner: "b", provider: "claude", agent: null, finishedAt: null, base: null, head: null, headSource: null, evidenceSources: [], publication: { state: "none", words: "", prNumber: null, prUrl: null, ciState: "none", lastCheckAt: null, ciFailing: false }, links: [] } };
+  const emptyChanges = { noTerminal: true, scout: false, stat: null, outsideTouches: [], files: [], canAnnotate: false, hasEditorLinks: false, diff: { kind: "none" as const } };
+  const emptyChecks = { previousAssessment: [], noChangeNoDirect: false, hasProof: false, verdictLine: null, acceptedLine: null, signedCriteriaCount: 0, matrix: [], semanticCoverage: null, reviewConflict: false, repairChain: null, reviewerFindings: [], proofProblem: null, checkLog: null, agentChecks: null, screenshots: null, caveats: null, followUps: null, agentOwnAccount: [], reviewRetry: null };
+  const selected = { ...reported(null), panel: { attributes: {}, heading: "", outcome: "Rounded.", status: null, reviewHistory: null, attention: [], limits: [], tabs: emptyTabs,
+    summary: emptySummary, changes: emptyChanges, checks: emptyChecks,
+    history: null, learning: null, request: { runId: 1, comments: [], reviseFromComments: null, pastComments: [], revisions: [], availability: "ok" as const, chatHref: "/chat",
+      form: { action: "/r/1/comment", batch: "", source: "", recordedKeys: "", noteMaxLength: 500, noted: false, buildNowOnSendBack: false, returnTo: "/t/t-1", tab: "summary" as const, requestToken: "req-1" } },
+    canRequest: true, need: null, requestQuiet: false,
     youCheck: { lines: ["Check it"], accept: null, items: [{ id: "c1", statement: "The payout total reads right.", words: "The payout total reads right.", note: null, excerpts: [], shots: [] }] } } } as unknown as NonNullable<BrowserTaskView["result"]>["selected"];
   act(() => root!.render(createElement(FormToken.Provider, { value: "csrf" }, createElement(SelectedResult, { selected, csrf: "csrf" }))));
   act(() => { host.querySelector<HTMLButtonElement>("button[data-not-right]")!.click(); });
@@ -197,7 +216,7 @@ test("an earlier result shows that result and Open current work, and none of the
     historical: { label: "Build #4. The task has moved on since.", href: "/t/t-1" },
     result: { selected, current: false, attempts: [], revision: "r1" }, tab: "result",
     stop: { action: "/t/t-1/stop", run: 5 }, retry: { action: "/t/t-1/requeue", pins: null },
-    approve: { action: "/t/t-1/approve", fields: { nonce: "n", digest: "d" }, label: "Approve", heading: "Plan ready", text: "", kind: "standard", facts: { passwordless: true, remembered: false }, rememberedUntil: null, planHtml: "" },
+    approve: { action: "/t/t-1/approve", fields: { nonce: "n", digest: "d" }, label: "Approve", heading: "Plan ready", text: "", kind: "standard", facts: { passwordless: true, remembered: false }, rememberedUntil: null, sheet: null, editor: null },
   });
   act(() => root!.render(createElement(FormToken.Provider, { value: "csrf" }, createElement(TaskView, { view, details: false, csrf: "csrf",
     result: one => createElement("div", { "data-shown": one.build }) }))));

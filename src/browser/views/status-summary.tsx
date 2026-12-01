@@ -3,12 +3,12 @@
  * icon, colour only on the icon. A problem that doesn't undo the outcome is a
  * muted icon and one action on its own row (ink is for Needs you); red belongs to Failed alone. The
  * exact technical reasons sit behind More. */
-import { StatusGlyph, type GlyphKind } from "../components/ui/status-glyph.js";
+import { StatusGlyph, type GlyphKind } from "../ui/status-glyph.js";
 import { PostForm, Reauth } from "../ui/index.js";
 import { AlertTriangle, Check, Circle, CircleDot, X } from "lucide-react";
 import type { ReactNode } from "react";
 import { type DetailMark, type HeadlineTone, type StatusDetail, type TaskStatus } from "../../task-status.js";
-import { Button, Input, cn } from "../components/ui/index.js";
+import { Button, Input, cn } from "../ui/index.js";
 
 export const HEADLINE_DOT: Record<HeadlineTone, string> = {
   neutral: "bg-muted-foreground", live: "bg-info", attention: "bg-attention",

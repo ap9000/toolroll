@@ -137,7 +137,7 @@ describe("the web decision view", () => {
     expect(screen).toContain("Fail open");
     expect(screen).toContain(">Recommended<");
     // The irreversible option says so on its card, and answering it asks for a tick the server checks again.
-    expect(screen).toContain("Can&#39;t be undone");
+    expect(screen).toMatch(/Can(?:'|&#39;|&#x27;)t be undone/);
     expect(screen).toContain('name="confirm" value="yes"');
     expect(screen).toContain(`/d/${decisionId}/evidence/${artifactId}`);
 
@@ -313,8 +313,8 @@ describe("the web decision view", () => {
     expect(store.getDecision(decisionId)?.state).toBe("open");
     // The refusal sits in the question's own box with nothing changed, and the answer being made stays in it.
     const refused = await unconfirmed.text();
-    expect(refused).toContain("“Drop the table” can&#39;t be undone: tick the box to confirm it. Nothing changed.");
-    expect(refused).toMatch(/value="drop" checked/);
+    expect(refused).toMatch(/“Drop the table” can(?:'|&#39;|&#x27;)t be undone: tick the box to confirm it\. Nothing changed\./);
+    expect(refused).toMatch(/<input[^>]*type="radio"[^>]*(?:value="drop"[^>]*checked|checked[^>]*value="drop")/);
     expect(refused).toContain(">gone for good</textarea>");
 
     const confirmed = await fetch(url(`/d/${decisionId}/answer`), {
@@ -1016,7 +1016,8 @@ describe("the onboarding ceremony over real HTTP, and root-mode placement proofs
     // Neither local directory mapped: both rows offer the clone ceremony.
     expect(page).not.toContain("Add and open");
     expect((renderedHtmlOf(page).match(/Clone here/g) ?? []).length).toBe(2);
-    expect((workspaceOf(page).pageHtml!.match(/Clone here/g) ?? []).length).toBe(2);
+    expect(JSON.stringify(workspaceOf(page).view)).toContain("alex/impostor");
+    expect(JSON.stringify(workspaceOf(page).view)).toContain("alex/grammar");
     // The hostile description reached the page dead, not live.
     expect(page).not.toContain("<script>alert(1)</script>");
     expect(page).toContain("&lt;script&gt;");

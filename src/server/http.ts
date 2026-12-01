@@ -4,7 +4,7 @@ import { html, htmlString, isHtml, type Html } from "../html.js";
 import { chatResultHref as sharedResultHref } from "../chat-controls.js";
 import { taskLinkOf } from "../task-link.js";
 import { type CliHttpOptions,type RunOperateAs } from "../cli-http.js";
-import { type CodingWorkspace } from "../coding-workspace.js";
+import { type CodingWorkspace } from "../agent-thread/coding-compat.js";
 import { hasForbiddenControls } from "../decision.js";
 import { type run as execRun } from "../exec.js";
 import { type MailSender } from "../flow-actions.js";
@@ -41,7 +41,7 @@ export type ServeOptions = {
   /** Live terminals (tests stand their own in; null turns them off). Default: one on a machine that runs agents. */
   terminalHost?: TerminalHost | null;
   /** Test seam: override Direct Chat clone/spawn/custody behavior in isolated server tests. */
-  directChatSeams?: Partial<import("../direct-chat.js").DirectChatHostSeams>;
+  directChatSeams?: Partial<import("../agent-thread/direct-host.js").DirectChatHostSeams>;
   /** The environment an agent's own sign-in or install is resolved and started from (the Agents screen; terminals.ts
    * agentStart): default this process's. Tests stand theirs in (a PATH of stand-in binaries). */
   agentCommandEnv?: () => NodeJS.ProcessEnv;

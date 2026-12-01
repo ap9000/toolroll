@@ -15,7 +15,6 @@ import {
 } from "../src/toolroll-update.js";
 import { REGISTRY, setUpdateChecks } from "../src/releases.js";
 import { runUpdateCommand } from "../src/toolroll-update-cli.js";
-import { updatesHtml } from "../src/toolroll-update-ui.js";
 import { addApprover } from "../src/scope.js";
 import { createDecisionServer } from "../src/serve.js";
 import { fakePid } from "./fake-pid.js";

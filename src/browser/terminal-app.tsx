@@ -14,7 +14,7 @@ import "../design/tokens.css";
 import "../design/kit.css";
 import "./terminal.css";
 import { termsOf } from "../design/kit.js";
-import { installKitBehavior, KActs, KApprove, KButton, KChip, KEmpty, KField, KIcon, KLinkButton, KNote, KOverlay, KRadios, KSelect } from "./kit/index.js";
+import { installKitBehavior, KActs, KApprove, KButton, KChip, KEmpty, KField, KIcon, KLinkButton, KNote, KOverlay, KRadios, KSelect } from "./ui/kit/index.js";
 import { keyed, socketProtocols } from "./mutation-key.js";
 
 type Program = "claude" | "codex" | "antigravity" | "shell";

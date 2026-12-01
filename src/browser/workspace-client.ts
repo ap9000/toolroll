@@ -141,9 +141,9 @@ export function isWorkspace(value: unknown): value is BrowserWorkspace {
   if (!record(value) || value.version !== 1 || typeof value.path !== "string" || typeof value.title !== "string"
     || typeof value.user !== "string" || typeof value.csrf !== "string" || typeof value.refreshUrl !== "string"
     || typeof value.sensitive !== "boolean" || typeof value.crewTruncated !== "boolean"
-    || typeof value.catchUpHtml !== "string" || typeof value.controlsHtml !== "string"
-    || !Array.isArray(value.notices) || !value.notices.every(item => typeof item === "string")
-    || !(value.pageHtml === null || typeof value.pageHtml === "string")) return false;
+    || !(value.catchUp === undefined || value.catchUp === null || record(value.catchUp))
+    || !(value.controls === undefined || value.controls === null || record(value.controls))
+    || !Array.isArray(value.notices) || !value.notices.every(item => typeof item === "string")) return false;
   if (!Array.isArray(value.navigation) || !value.navigation.every(item => record(item) && typeof item.label === "string" && typeof item.href === "string" && typeof item.active === "boolean" && (item.count === undefined || typeof item.count === "number"))) return false;
   // A rebuilt page's view model: its kind selects the component; the server
   // shapes the rest, and an unknown kind falls back to the page HTML.
@@ -151,6 +151,8 @@ export function isWorkspace(value: unknown): value is BrowserWorkspace {
   // The page's work, as data: its kinds are checked at the door (page-work.ts knownWork), where an unknown one loads a document.
   if (value.work !== undefined && !(Array.isArray(value.work) && value.work.every(item => record(item) && typeof item.kind === "string"))) return false;
   if (value.scripted !== undefined && typeof value.scripted !== "boolean") return false;
+  if (value.stepUp !== undefined && !(record(value.stepUp) && typeof value.stepUp.label === "string" && typeof value.stepUp.fresh === "boolean" && typeof value.stepUp.confirmHref === "string" && value.stepUp.confirmHref.startsWith("/"))) return false;
+  if (value.localStepUp !== undefined && typeof value.localStepUp !== "string") return false;
   if (value.signIn !== undefined && !(Array.isArray(value.signIn) && value.signIn.every(item => record(item)
     && [item.provider, item.title, item.command, item.detail, item.resumeLabel, item.resumeHref].every(part => typeof part === "string") && String(item.resumeHref).startsWith("/")))) return false;
   if (value.firstRun !== undefined && !isFirstRun(value.firstRun)) return false;
@@ -161,8 +163,8 @@ export function isWorkspace(value: unknown): value is BrowserWorkspace {
   if (!Array.isArray(value.crew) || !value.crew.every(item => record(item) && [item.id, item.title, item.state, item.label, item.tone, item.href].every(part => typeof part === "string")
     && (item.project === null || typeof item.project === "string") && (item.resultHref === null || typeof item.resultHref === "string")
     && (item.action === null || (record(item.action) && typeof item.action.label === "string" && typeof item.action.href === "string")))) return false;
-  if (!(value.focus === null || (record(value.focus) && typeof value.focus.id === "string" && typeof value.focus.title === "string" && typeof value.focus.html === "string"))) return false;
-  if (!(value.result === null || (record(value.result) && typeof value.result.runId === "number" && typeof value.result.html === "string"))) return false;
+  if (!(value.focus === null || (record(value.focus) && typeof value.focus.id === "string" && typeof value.focus.title === "string" && typeof value.focus.source === "string"))) return false;
+  if (!(value.result === null || (record(value.result) && typeof value.result.runId === "number" && record(value.result.panel)))) return false;
   if (!(value.receipt === null || (record(value.receipt) && typeof value.receipt.request === "string" && typeof value.receipt.received === "boolean"))) return false;
   const chat = value.conversation;
   return chat === null || (record(chat) && typeof chat.sessionId === "number" && typeof chat.user === "string"
@@ -178,10 +180,10 @@ export function isWorkspace(value: unknown): value is BrowserWorkspace {
 
 function isMessage(item: unknown): boolean {
   return record(item) && typeof item.id === "number"
-    && (item.role === "operator" || item.role === "assistant") && typeof item.text === "string" && typeof item.html === "string"
-    && typeof item.cardsHtml === "string" && typeof item.createdAt === "string" && (item.activity === null || typeof item.activity === "string")
-    && (item.cards === undefined || (Array.isArray(item.cards) && item.cards.every(card => record(card) && typeof card.id === "number" && typeof card.kind === "string"
-      && typeof card.label === "string" && typeof card.state === "string" && typeof card.body === "string" && Array.isArray(card.links) && typeof card.dismissable === "boolean")));
+    && (item.role === "operator" || item.role === "assistant") && typeof item.text === "string" && Array.isArray(item.blocks)
+    && typeof item.createdAt === "string" && (item.activity === null || typeof item.activity === "string")
+    && Array.isArray(item.cards) && item.cards.every(card => record(card) && typeof card.id === "number" && typeof card.kind === "string"
+      && typeof card.label === "string" && typeof card.state === "string" && Array.isArray(card.body) && Array.isArray(card.links) && typeof card.dismissable === "boolean");
 }
 
 export class WorkspaceAuthError extends Error {}

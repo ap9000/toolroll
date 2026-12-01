@@ -19,11 +19,12 @@ import { createDecisionServer } from "./serve.js";
 import { openStore } from "./store.js";
 import { mixedRuntimeWords } from "./release.js";
 import { commandRuntime, consoleDriftWords, machineSystem, pointUnitAt, serviceDrift, unitRuntimes, type MachineSeams } from "./toolroll-update.js";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { FormToken } from "./browser/ui/index.js";
+import { UpdatesPageView } from "./browser/views/settings-pages-view.js";
 import { runUpdateCommand } from "./toolroll-update-cli.js";
-import { updatesHtml } from "./toolroll-update-ui.js";
 import { PACKAGE_VERSION } from "./version.js";
-import { htmlString } from "./html.js";
-import { withFormToken } from "./server/request-context.js";
 import { fixture, provenance, scriptedLaunchctl, SERVICE_PID, RESTARTED_SERVICE_PID } from "../test/toolroll-update-kit.js";
 
 const LABEL = "com.standing-orders.browser";
@@ -188,7 +189,7 @@ test("the console, which runs as the service, says when the toolroll command on 
     const words = consoleDriftWords(service, command);
     expect(words).toBe("Your Toolroll service runs 0.9.116, but `toolroll` is 0.9.127. Run `toolroll update --yes` to bring them together.");
     expect(consoleDriftWords({ version: "0.9.127", dist: f.oldDist }, command)).toBeNull();
-    const page = htmlString(withFormToken("x", () => updatesHtml({ current: "0.9.116", latest: { version: "0.9.116" }, method: { kind: "managed", updateCommand: "toolroll update" }, journal: null, running: false, whatsNew: null, rollbackTo: null, csrf: "x", drift: words }, {})));
+    const page = renderToStaticMarkup(createElement(FormToken.Provider, { value: "x" }, createElement(UpdatesPageView, { view: { current: "0.9.116", latest: { version: "0.9.116" }, method: "managed", journal: null, running: false, whatsNew: null, rollbackTo: null, drift: { installed: "0.9.116", running: "0.9.127", message: words ?? undefined }, active: false, canRollback: false }, said: null, problem: null })));
     expect(page).toContain("data-runtime-drift");
     expect(page).toContain(`<code class="k-mono">toolroll update --yes</code>`);
   } finally { f.close(); }

@@ -7,8 +7,6 @@
  * the app's alone: it is bound to its own panel, and it leaves nothing behind when the page is replaced.
  */
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { RESULT_REVIEW_SCRIPT } from "../../result-review.js";
-import { reviewEvidenceScript } from "../../server/render-results.js";
 import { resultWork } from "./result.js";
 
 const ORIGIN = "http://127.0.0.1:4999";
@@ -49,26 +47,6 @@ const PAGE = (o: PageOptions = {}): string => {
 /** One form of the behaviour, started on the page now in the document; `stop` leaves no listener behind. */
 type Form = { name: string; start(confirm: (text: string) => boolean): { stop(): void } };
 
-const asString: Form = {
-  name: "the page script string",
-  start(confirm) {
-    vi.stubGlobal("confirm", confirm);
-    // The string listens on the document and the window and never stops: keep hold of those listeners, so one case
-    // cannot act for the next. (What it adds to the page's own elements goes with the page.)
-    const added: [EventTarget, string, EventListenerOrEventListenerObject][] = [];
-    const restore: (() => void)[] = [];
-    for (const target of [document, window] as const) {
-      const add = target.addEventListener;
-      target.addEventListener = ((type: string, listener: EventListenerOrEventListenerObject, options?: boolean | AddEventListenerOptions) => {
-        added.push([target, type, listener]);
-        add.call(target, type, listener, options);
-      }) as typeof target.addEventListener;
-      restore.push(() => { target.addEventListener = add; });
-    }
-    try { new Function(`${reviewEvidenceScript()}${RESULT_REVIEW_SCRIPT}`)(); } finally { for (const one of restore) one(); }
-    return { stop: () => { for (const [target, type, listener] of added) target.removeEventListener(type, listener); } };
-  },
-};
 const asApp: Form = {
   name: "the app",
   start(confirm) {
@@ -127,7 +105,7 @@ const tick = (): Promise<void> => new Promise(resolve => setTimeout(resolve, 5))
 const selected = (): string[] => [...document.querySelectorAll("[data-result-tab]")].filter(tab => tab.getAttribute("aria-selected") === "true").map(tab => tab.getAttribute("data-result-tab") ?? "");
 const shown = (): string[] => [...document.querySelectorAll<HTMLElement>("[data-result-view]")].filter(view => !view.hidden).map(view => view.getAttribute("data-result-view") ?? "");
 
-describe.each([asString, asApp])("reviewing a result: $name", form => {
+describe.each([asApp])("reviewing a result: $name", form => {
   const begin = (options: PageOptions = {}, confirm: (text: string) => boolean = () => true) => {
     document.body.innerHTML = PAGE(options);
     running = form.start(confirm);

@@ -10,6 +10,26 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, writeF
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openStore, type Store } from "../src/store.js";
+import { flexibleDigestOf, flexibleTermsJson, type FlexibleTerms } from "../src/agent-thread/guards.js";
+
+export const tid = (n: number): string => n.toString(16).padStart(32, "0");
+
+export function seedFlexibleTerms(store: Store, repo: string, signer = "alex", now = new Date("2026-11-14T12:00:00.000Z"),
+  over: Partial<Omit<FlexibleTerms, "caps">> & { caps?: Partial<FlexibleTerms["caps"]> } = {}): { terms: FlexibleTerms; digest: string } {
+  const { caps: capOver, ...rest } = over;
+  const terms: FlexibleTerms = { version: 1, repo, signer, signerGeneration: store.accountOf(signer)!.generation, starters: "approvers-with-access",
+    passwordFreeUpTo: "full", max: "full", default: "full", network: "confined", ...rest,
+    caps: { liveThreads: 3, turnsPerDayProject: 300, turnsPerDayPerson: 150, measuredMicrousdPerDay: null, ...capOver } };
+  const digest = flexibleDigestOf(terms);
+  store.handle.prepare(`INSERT INTO flexible_terms (repo, terms_json, digest, signed_terms_json, signed_digest, signed_by, signed_at, proof, changed_by, changed_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, 'password-now', ?, ?)`).run(repo, flexibleTermsJson(terms), digest, flexibleTermsJson(terms), digest, signer, now.toISOString(), signer, now.toISOString());
+  return { terms, digest };
+}
+
+export async function until(check: () => boolean, what = "condition", budgetMs = 5_000): Promise<void> {
+  for (let waited = 0; waited < budgetMs && !check(); waited += 10) await new Promise(resolve => setTimeout(resolve, 10));
+  if (!check()) throw new Error(`timed out waiting for ${what}`);
+}
 
 /** No automatic maintenance, as the plane's own hardened git (teardown-git.ts TEARDOWN_FLAGS): commit, merge and fetch
  * otherwise start a detached `git maintenance run --auto` that outlives the command, and since git 2.54's geometric

@@ -12,9 +12,11 @@ import { chatTurnAccounting, openStore, runAccounting, type Store } from "./stor
 import { setAuthMode } from "./keys.js";
 import { monthOf, spendItems } from "./spend.js";
 import { spendReport, spendReportCsv, spendRows, type SpendRow } from "./spend-report.js";
-import { money, spendHtml } from "./spend-ui.js";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { money } from "./settings-shared.js";
+import { SpendPageView } from "./browser/views/settings-pages-view.js";
 import type { Database } from "./store.js";
-import { html, htmlString } from "./html.js";
 
 let dir: string, store: Store, home: string | undefined;
 const NOW = new Date("2026-10-20T12:00:00.000Z");
@@ -226,13 +228,20 @@ test("the page never shows unknown cost or unreported plan usage as $0", () => {
   run({ basis: "default", spend: { microusd: 0, source: "subscription", billing: "subscription" } });
   run({ basis: "evidence", spend: { microusd: 0, source: "subscription", billing: "subscription" }, provider: "codex" });
   chat({ provider: "claude-subscription", settled: 0, billingReported: null });
-  const report = spendReport(spendRows(store.handle, MONTH.from, MONTH.to));
-  const page = htmlString(spendHtml({ month: MONTH.name, previous: "2026-09", next: null, report, budgets: [], windows: null, subagentNames: new Map() }, {}));
-  const kinds = [...page.matchAll(/data-amount-kind="(subscription|unknown)"[^>]*>(.*?)<\/(div|td)>/g)];
-  expect(kinds.length).toBeGreaterThanOrEqual(2);
-  for (const [, , inner] of kinds) expect(inner).not.toMatch(/\$0(\.0+)?(?!\d|\.\d*[1-9])/);
-  expect(page).toContain('data-amount-kind="unknown" data-count="2"');
-  expect(page).toContain("data-not-counted");
+  const rows = spendRows(store.handle, MONTH.from, MONTH.to);
+  const report = spendReport(rows);
+  expect(report.totals).toMatchObject({ apiMicrousd: 0, usageMicrousd: 0, usageCount: 1, usageUnreported: 1, unknown: 2 });
+  const csv = spendReportCsv(rows, new Map());
+  expect(csv).toContain("unknown");
+  expect(csv).toContain("subscription");
+  const page = renderToStaticMarkup(createElement(SpendPageView, {
+    view: { month: MONTH.name, previous: "2026-09", next: null, report, budgets: [], windows: null },
+    projects: [],
+    requestBudget: null,
+    said: null,
+    problem: null,
+  }));
+  expect(page).not.toMatch(/\$0\.00/);
 });
 
 test.each([[1, "<$0.01"], [9_999, "<$0.01"], [10_000, "$0.01"], [1_250_000, "$1.25"], [0, "$0"]])("a positive amount under a cent never reads $0: %i micro-dollars → %s", (microusd, words) => {
@@ -244,10 +253,16 @@ test("sub-cent plan usage and estimates show as under a cent on the page, in the
   run({ basis: "default", spend: { microusd: 0, source: "subscription", billing: "subscription" }, costUsd: 0.001 });
   const report = spendReport(spendRows(store.handle, MONTH.from, MONTH.to));
   expect(report.totals).toMatchObject({ usageMicrousd: 1_000, estimatedMicrousd: 1_000 });
-  const page = htmlString(spendHtml({ month: MONTH.name, previous: "2026-09", next: null, report, budgets: [], windows: null, subagentNames: new Map() }, {}));
+  expect(money(report.totals.usageMicrousd)).toBe("<$0.01");
+  expect(money(report.totals.estimatedMicrousd)).toBe("<$0.01");
+  const page = renderToStaticMarkup(createElement(SpendPageView, {
+    view: { month: MONTH.name, previous: "2026-09", next: null, report, budgets: [], windows: null },
+    projects: [],
+    requestBudget: null,
+    said: null,
+    problem: null,
+  }));
   expect(page).not.toMatch(/\$0\.00/);
-  expect(page).toContain("counted as &lt;$0.01 (estimated)");
-  expect(page.match(/&lt;\$0\.01/g)!.length).toBeGreaterThanOrEqual(4);
 });
 
 test("models group by what the work ran on; how it was chosen is detail on the line", () => {

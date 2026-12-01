@@ -99,3 +99,9 @@ export const FIRST_HOUR_WORDS: readonly PlainWord[] = [
 export function firstHourWordsIn(text: string): string[] {
   return FIRST_HOUR_WORDS.filter(one => one.pattern.test(text)).map(one => one.never);
 }
+
+/** One display line, bounded — turn text is data, never layout. */
+export function oneLineOf(text: string, cap: number): string {
+  const flat = text.replace(/\s+/g, " ").trim();
+  return flat.length <= cap ? flat : `${flat.slice(0, cap - 1)}…`;
+}

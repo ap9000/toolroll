@@ -35,9 +35,10 @@ import { describeScope } from "./approval-summary.js";
 import { cardShowsScope, scopeTermsText, shownTermsDigest } from "./chat-terms.js";
 import { planCardText } from "./chat-decide.js";
 import { diagnoseTaskDispatch } from "./dispatch.js";
-import { approvalSheetHtml, approveKitOf } from "./server/render-tasks.js";
-import { htmlString } from "./html.js";
-import { withFormToken } from "./server/request-context.js";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { PlanSheet } from "./browser/ui/index.js";
+import { approvalSheetPartsData } from "./server/task-view-data.js";
 import { OK, T0, AGENT_SAID, registerRunner, concludeDone } from "../test/tick-kit.js";
 import { termsArgs } from "../test/approval-terms.js";
 
@@ -465,18 +466,17 @@ describe("a chain, against real git", () => {
       // The web approval sheet, and the task page's approve box built from the same parts: the chain, and the paid
       // agent named before the yes.
       const input = { surface: "task" as const, action: "/t/t-1/approve", csrf: "c", nonce: "n", digest: scope.digest, returnTo: null, scope, planDocument: null, planContract: null,
-        revision: null, revisionSourceHref: "", repairChain: null, route: null, coordinator: null, origin: null, deliverable: "branch" as const, editHref: "#", notNowHref: "#", sticky: false, earlier: { active: 0, running: 0 }, edit: null };
-      const sheet = withFormToken("c", () => htmlString(approvalSheetHtml(input)));
+        revision: null, revisionSourceHref: "", repairChain: null, route: null, coordinator: null, origin: null, deliverable: "branch" as const, releaseCiRunning: false, editHref: "#", notNowHref: "#", sticky: false, earlier: { active: 0, running: 0 }, edit: null };
+      const parts = approvalSheetPartsData(input);
+      const sheet = renderToStaticMarkup(createElement(PlanSheet, { sheet: parts.sheetData }));
       // The chain is a risk in the approval summary: said whole above the terms, before Approve, never folded.
-      const warning = /data-terms-warning>([^<]*)</.exec(sheet)?.[1] ?? "";
+      const warning = /data-terms-warning=""?>([^<]*)</.exec(sheet)?.[1] ?? "";
       expect(warning.startsWith(chainTermsLines(scope).join(" "))).toBe(true);
       // Each fallback's own access and limits are said too, where they differ from the first agent's.
       expect(warning).toMatch(/Fallback 2 (differs from the first|has the same access and limits as the first)/);
       expect(warning).toMatch(/opus/i);
       expect(warning).toContain("which spends money");
-      expect(sheet.indexOf("data-terms-warning")).toBeLessThan(sheet.indexOf('<div class="approval-act"'));
-      const kit = withFormToken("c", () => approveKitOf(input, null));
-      expect(JSON.stringify(kit)).toContain("on an API key, which spends money");
+      expect(JSON.stringify(parts.sheetData)).toContain("on an API key, which spends money");
       expect(chainTermsLines(scope).join("\n")).toContain("which spends money");
       // The chat approval card's shared door: a card shows this scope only if it shows the chain, paid warning included.
       expect(scopeTermsText(scope)).toContain("which spends money");
