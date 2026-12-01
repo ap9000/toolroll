@@ -21,7 +21,7 @@ import { changeKnowledge, knowledgeView } from './project-knowledge.js';
 import { listDecisions, recordDecision, refuseLeadMemoryWrite } from './project-memory.js';
 import { composeLeadRequest, performLeadRequest, isDirectChatProvider, CHAT_KEY_ENV } from './converse.js';
 import { performSubscriptionLeadRequest } from './subscription-chat.js';
-import { SIZING_CLAUDE_MODEL } from './task-sizing.js';
+import { routeWorkerModel } from './model-routing.js';
 import type { ChatProviderId, DirectChatProviderId, SubscriptionChatProviderId } from './store.js';
 import { TEXT_LIMITS } from './text-limits.js';
 import { lastIncludedWords, memoryUseOf } from './memory-use.js';
@@ -180,16 +180,13 @@ function analysisPrompt(surface: MemorySurface, openGaps: { key: string; mistake
   ].join('\n');
 }
 
-/** Route memory-pass classification & contradiction checks to Haiku when policy allows (docs/plans/token-efficiency.md #8). */
+/** Route memory-pass classification & contradiction checks through the 4-bucket `low` tier (respecting policy). */
 function memoryPassModel(store: Store, provider: ChatProviderId, fallback: string): string {
-  if (provider === 'claude-subscription' || provider === 'anthropic-api') {
-    return store.agentPolicyRefusal(provider, SIZING_CLAUDE_MODEL) === null ? SIZING_CLAUDE_MODEL : fallback;
-  }
-  if (provider === 'openrouter-api' && fallback.startsWith('anthropic/')) {
-    const haiku = `anthropic/${SIZING_CLAUDE_MODEL}`;
-    return store.agentPolicyRefusal(provider, haiku) === null ? haiku : fallback;
-  }
-  return fallback;
+  return routeWorkerModel(store, {
+    taskKind: 'memory-extract',
+    provider,
+    fallbackModel: fallback,
+  }).model;
 }
 
 /** The production analyser: one call through the configured chat provider (Haiku when allowed), no tools, no history. */

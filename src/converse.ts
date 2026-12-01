@@ -654,6 +654,8 @@ export function composeLeadRequest(args: {
   model: string;
   key: string;
   system: string;
+  /** Active global + project Standing Directions injected whole right after the static system block (cache-friendly, never truncated). */
+  standingDirections?: string;
   dataDocument: string;
   history: readonly LeadHistoryMessage[];
   tools: readonly LeadToolSchema[];
@@ -711,13 +713,24 @@ export function composeLeadRequest(args: {
         });
       }
     }
+    const standingText = args.standingDirections !== undefined && args.standingDirections.trim() !== ""
+      ? args.standingDirections.trim()
+      : null;
+    const systemPayload = cached
+      ? [
+          { type: "text", text: args.system, ...ephemeral },
+          ...(standingText === null ? [] : [{ type: "text", text: standingText }]),
+        ]
+      : standingText === null
+        ? args.system
+        : `${args.system}\n\n${standingText}`;
     return {
       url: "https://api.anthropic.com/v1/messages",
       headers: { "content-type": "application/json", "x-api-key": args.key, "anthropic-version": "2023-06-01" },
       body: JSON.stringify({
         model: args.model,
         max_tokens: MAX_OUTPUT_TOKENS,
-        system: cached ? [{ type: "text", text: args.system, ...ephemeral }] : args.system,
+        system: systemPayload,
         tools: args.tools.map((tool, index) => ({
           name: tool.name,
           description: tool.description,
@@ -729,8 +742,19 @@ export function composeLeadRequest(args: {
     };
   }
   const openRouterCached = args.cache !== undefined && args.model.startsWith("anthropic/");
+  const standingText = args.standingDirections !== undefined && args.standingDirections.trim() !== ""
+    ? args.standingDirections.trim()
+    : null;
+  const openRouterSystem = openRouterCached
+    ? [
+        { type: "text", text: args.system, ...ephemeral },
+        ...(standingText === null ? [] : [{ type: "text", text: standingText }]),
+      ]
+    : standingText === null
+      ? args.system
+      : `${args.system}\n\n${standingText}`;
   const messages: unknown[] = [
-    { role: "system", content: openRouterCached ? [{ type: "text", text: args.system, ...ephemeral }] : args.system },
+    { role: "system", content: openRouterSystem },
   ];
   if (anchor === -1) {
     messages.push({ role: "user", content: openRouterCached ? [{ type: "text", text: dataBlock, ...ephemeral }] : dataBlock });

@@ -347,6 +347,7 @@ import { clearFallbackChain, dispatchEntryOf, entryMovesOnWords, entryWords, fal
 import { resolvePhaseAgent, resolveScopeProfile, resolveRouteCandidates, routeOfTask, INSTALLATION_SCOPE, type TaskRoute } from "./agentconfig.js";
 import { applyModelChoices, type ApplyResult, type ExtraWrite, type ModelChange, type Slot, type SlotPhase } from "./model-choices.js";
 import { isTaskSize, legOf, projectRoute, readinessRefuses, routeDigestOf, routeWords, TASK_SIZES, PHASES as ROUTE_PHASES, type TaskSize, type ReadinessLookup, type ReadinessObservation, type RouteOverride, type RouteStamp } from "./phase-routing.js";
+import { routeWorkerModel } from "./model-routing.js";
 import { observeProviderReadiness, reportProviderReadinessAuthed } from "./runner.js";
 import { retryVanishedWhenStopped } from "./vanished-retry.js";
 import { requestMissingRechecks } from "./check-only.js";
@@ -2826,7 +2827,20 @@ async function tickCommand(
       dispatched.push({ id, outcome: "skipped", reason: "agent-config", detail: resolution.problem });
       continue;
     }
-    const spec = resolution.spec;
+    const explicitWorkerChoice =
+      (wantsPlan && (planLeg !== null ? (planLeg.chosen === "override" || planLeg.chosen === "pinned") : (ref.planProvider !== null || planProvider !== undefined || planModel !== undefined || providerFlag !== undefined || model !== undefined))) ||
+      (!wantsPlan && (sealedBuildLeg !== null || resolution.source === "pinned" || resolution.source === "flag"));
+    const routedDecision = explicitWorkerChoice
+      ? null
+      : routeWorkerModel(store, {
+          taskKind: ref.sizing?.size === "small" ? (wantsPlan ? "single-file-edit" : "simple-fix") : "multi-file-build",
+          provider: resolution.spec.provider,
+          fallbackModel: resolution.spec.model,
+          now: clock(),
+        });
+    const spec = routedDecision !== null && routedDecision.steppedDown
+      ? { provider: resolution.spec.provider, model: routedDecision.model }
+      : resolution.spec;
     // THE AUTH MODE, strictly, before any claim or row (atomic authority
     // closure): a present mode file for the provider this pass would spend
     // as that says neither word is a stated problem — the same reader the

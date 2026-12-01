@@ -140,10 +140,11 @@ export function PlanSheet({ sheet, className }: { sheet: BrowserPlanSheet; class
       <dl className="approval-rows" data-terms-summary="">
         {mayDo.decisions.map((row, index) => <TermRow key={index} row={row} />)}
       </dl>
-      {(mayDo.usual.length > 0 || mayDo.whyModel !== null || mayDo.versionShort !== "" || mayDo.record !== null) && <details className="approval-details terms-usual" data-terms-usual="">
+      {(mayDo.usual.length > 0 || mayDo.whyModel !== null || (mayDo.routingReason ?? null) !== null || mayDo.versionShort !== "" || mayDo.record !== null) && <details className="approval-details terms-usual" data-terms-usual="">
         <summary>{mayDo.usualSummary !== "" ? `Details · ${mayDo.usualSummary}` : "Details"}</summary>
-        {(mayDo.usual.length > 0 || mayDo.whyModel !== null) && <dl className="approval-rows">
+        {(mayDo.usual.length > 0 || mayDo.whyModel !== null || (mayDo.routingReason ?? null) !== null) && <dl className="approval-rows">
           {mayDo.whyModel !== null && <div className="approval-row"><dt>Why this model</dt><dd><p>{mayDo.whyModel}</p></dd></div>}
+          {mayDo.routingReason != null && mayDo.routingReason !== "" && <div className="approval-row" data-routing-reason=""><dt>Model routing</dt><dd><p>{mayDo.routingReason}</p></dd></div>}
           {mayDo.usual.map((one, index) => <div key={index} className="approval-row"><dt>{one.label}</dt><dd><p>{one.words}</p></dd></div>)}
         </dl>}
         {(mayDo.versionShort !== "" || mayDo.record !== null) && <p className="plan-sheet-foot" data-plan-version="">

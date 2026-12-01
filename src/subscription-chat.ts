@@ -45,6 +45,8 @@ export type SubscriptionLeadRequest = {
   /** `default` lets the authenticated harness choose its current default. */
   model: string;
   system: string;
+  /** Active global + project Standing Directions injected whole right after the static system prefix (never truncated). */
+  standingDirections?: string;
   dataDocument: string;
   history: readonly LeadHistoryMessage[];
   tools: readonly LeadToolSchema[];
@@ -107,6 +109,9 @@ export function composeSubscriptionLeadParts(
   request: Omit<SubscriptionLeadRequest, "provider" | "model" | "timeoutMs" | "signal">,
 ): { systemPrompt: string; userMessage: string } {
   const sanitizedHistory = request.history.map(one => (one.role === "operator" && "images" in one ? { role: one.role, text: one.text } : one));
+  const directionsBlock = request.standingDirections !== undefined && request.standingDirections.trim() !== ""
+    ? [request.standingDirections.trim()]
+    : [];
   if (request.outputSchema !== undefined) {
     return {
       systemPrompt: [
@@ -114,6 +119,7 @@ export function composeSubscriptionLeadParts(
         "STRUCTURED RESPONSE PROTOCOL: Return only the JSON object required by the supplied output schema. Do not use any harness tools or inspect the computer. DATA and CONVERSATION below are the only context.",
       ].join("\n\n"),
       userMessage: [
+        ...directionsBlock,
         `DATA:\n${request.dataDocument}`,
         `CONVERSATION:\n${JSON.stringify(sanitizedHistory)}`,
       ].join("\n\n"),
@@ -136,6 +142,7 @@ export function composeSubscriptionLeadParts(
     `AVAILABLE HOST TOOLS:\n${JSON.stringify(coreTools)}`,
   ].join("\n\n");
   const userMessage = [
+    ...directionsBlock,
     `DATA:\n${request.dataDocument}`,
     `CONVERSATION:\n${JSON.stringify(sanitizedHistory)}`,
     ...(foundTools.length === 0 ? [] : [`ADDITIONAL HOST TOOLS:\n${JSON.stringify(foundTools)}`]),

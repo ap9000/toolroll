@@ -8,6 +8,7 @@ import { flagsOf, groupTitle, needsByGroup, RESULT_SHOT_CHOICES, settingsNeeds }
 import type { EmailFacts, ProviderFacts, SettingsFacts, SettingsGroup } from "../../settings-data.js";
 import { KActs, KButton, KChip, KDisclose, KFormRow, KIcon, KLinkButton, KNeedsPanel, KNote, KSettingsShell } from "../ui/kit/index.js";
 import { HiddenPostForm, PostButton, KCode, KSettingsRecord, KSettingsSection, SettingsAnswer, SettingsSectionForm } from "./settings-form.js";
+import { StandingDirectionsSection } from "./standing-directions-section.js";
 
 const CHAT_APPS = [["telegram", "Telegram"], ["slack", "Slack"], ["discord", "Discord"], ["teams", "Teams"]] as const;
 
@@ -310,6 +311,7 @@ function AgentsGroupView({ facts, flags }: { facts: SettingsFacts; flags: Record
         <SettingsNavLink href="/settings/knowledge" title="Knowledge" status="What agents know about each project" />
         {advancedOn(facts) ? <SettingsNavLink href="/settings/learning" title="Learning" status="Lessons kept from finished work" /> : null}
       </SettingsNavList>
+      <StandingDirectionsSection projects={facts.projects.map((p) => p.name)} />
     </KSettingsShell>
   );
 }

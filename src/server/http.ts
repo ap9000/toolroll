@@ -483,6 +483,12 @@ export async function form(request: IncomingMessage, cap = BODY_CAP, allowJson =
   }
   const raw = Buffer.concat(chunks).toString("utf8");
   const contentType = String(request.headers["content-type"] ?? "");
+  if (allowJson && request.method === "DELETE" && raw.trim() === "" && contentType === "") {
+    const params = new URLSearchParams();
+    const headerCsrf = request.headers["x-csrf-token"];
+    if (typeof headerCsrf === "string") params.set("csrf", headerCsrf);
+    return params;
+  }
   if (allowJson && /^application\/json(?:\s*;|$)/i.test(contentType)) {
     const params = new URLSearchParams();
     try {

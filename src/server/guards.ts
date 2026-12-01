@@ -135,7 +135,8 @@ export function createSharedGuards(runtime: GuardsRuntime) {
     const type = request.headers["content-type"] ?? "";
     const isForm = type.startsWith("application/x-www-form-urlencoded");
     const isJson = options?.allowJson === true && /^application\/json(?:\s*;|$)/i.test(type);
-    if (!isForm && !isJson) {
+    const isEmptyDelete = options?.allowJson === true && request.method === "DELETE" && type === "";
+    if (!isForm && !isJson && !isEmptyDelete) {
       return { status: 415, message: "forms only" };
     }
     for (const field of ["csrf", "token", "digest", "nonce", "confirm"] as const) {

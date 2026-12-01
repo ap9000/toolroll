@@ -152,6 +152,8 @@ export const LOCAL_OWNER_ACTS = Object.freeze([
   "direct-chat-stop",
   "direct-chat-manage",
   "direct-chat-ship",
+  // Standing Directions: plain-English global or project rules managed from Web Settings, Mac Settings, or Lead chat.
+  "manage-directions",
 ] as const);
 export type LocalOwnerAct = (typeof LOCAL_OWNER_ACTS)[number];
 /**

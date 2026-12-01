@@ -51,6 +51,7 @@ import {
 import { redactSecretLines, scanForSecrets } from "./evidence.js";
 import { redactSecretAssignments } from "./builder.js";
 import { LEAD_CONTRACT } from "./lead-contract.js";
+import { renderStandingDirectionsPrompt } from "./standing-directions.js";
 import { LEAD_CORE_TOOLS, LEAD_MAX_PROPOSALS_PER_TURN, LEAD_TOOL_SCHEMAS, executeLeadTool, isLeadTool, leadViewContextFor, projectLabelForLead, redactForLead, startInputOf, toolResultBytes, type LeadToolContext } from "./lead-tools.js";
 import { prepareChatStart, type FastPreview } from "./fast-start.js";
 import type { ReviewSnapshot } from "./chat-review.js";
@@ -414,16 +415,19 @@ export async function runLeadTurn(input: LeadTurnInput): Promise<LeadTurnOutcome
     ...LEAD_TOOL_SCHEMAS.filter(one => LEAD_CORE_TOOLS.has(one.name)),
     ...[...findTools.found].map(name => LEAD_TOOL_SCHEMAS.find(one => one.name === name)).filter((one): one is LeadToolSchema => one !== undefined),
   ];
+  // Standing Directions: active global + active project rules, always injected whole (never RAG-filtered or truncated)
+  // right after the static system prefix so P2 prompt caching stays high.
+  const standingDirections = renderStandingDirectionsPrompt(store, { projects: who.repos });
   const anthropicCached = directProvider === "anthropic-api" || (directProvider === "openrouter-api" && config.model.startsWith("anthropic/"));
   const composeDirect = (key: string, tools: readonly LeadToolSchema[], includeImages = true): { url: string; headers: Record<string, string>; body: string } => {
     if (!direct) throw new Error("not a direct chat provider");
     // Anthropic prompt caching (direct and via OpenRouter): core tools end the first breakpoint, system the second,
     // history before DATA the third, and the growing tail the fourth (docs/plans/token-efficiency.md #2).
     const cache = anthropicCached ? { coreTools: tools.filter(one => LEAD_CORE_TOOLS.has(one.name)).length } : undefined;
-    return composeLeadRequest({ provider: directProvider as DirectChatProviderId, model: config.model, key, system: LEAD_CONTRACT, dataDocument: document, history: includeImages ? history : historyTextOnly(), tools, dataAnchor, ...(cache === undefined ? {} : { cache }) });
+    return composeLeadRequest({ provider: directProvider as DirectChatProviderId, model: config.model, key, system: LEAD_CONTRACT, ...(standingDirections === "" ? {} : { standingDirections }), dataDocument: document, history: includeImages ? history : historyTextOnly(), tools, dataAnchor, ...(cache === undefined ? {} : { cache }) });
   };
   const composeSubscription = (tools: readonly LeadToolSchema[], coreToolsCount?: number): string =>
-    composeSubscriptionLeadPrompt({ system: LEAD_CONTRACT, dataDocument: document, history, tools, ...(coreToolsCount === undefined ? {} : { coreToolsCount }) });
+    composeSubscriptionLeadPrompt({ system: LEAD_CONTRACT, ...(standingDirections === "" ? {} : { standingDirections }), dataDocument: document, history, tools, ...(coreToolsCount === undefined ? {} : { coreToolsCount }) });
   // The reservation-only base: the FULL registry, serialized as a request would be, so any tool found later in this
   // reply is already covered by the worst case. What is sent each round is smaller (the advertised set) and is scanned
   // whole before every dispatch. Only direct API traffic needs a dollar reservation; subscription traffic records zero.
@@ -641,6 +645,7 @@ export async function runLeadTurn(input: LeadTurnInput): Promise<LeadTurnOutcome
           provider: subscriptionProvider as SubscriptionChatProviderId,
           model: stepModel,
           system: LEAD_CONTRACT,
+          ...(standingDirections === "" ? {} : { standingDirections }),
           dataDocument: document,
           history,
           tools: advertised,

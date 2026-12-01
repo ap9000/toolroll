@@ -25,8 +25,9 @@ test("every route row is marked for the local owner; an allow names one of its a
   }
   const ids = new Set(ROUTES.map(row => row.id));
   expect(LOCAL_MARKED_IDS.filter(id => !ids.has(id))).toEqual([]);
-  // The console POSTs a local owner may make, pinned: adding one is a decision this test makes someone write down.
-  expect(ROUTES.filter(row => row.stage === "console" && row.method === "POST" && row.local === "allow").map(row => `${row.id}=${row.localAct}`).sort()).toEqual([
+  // The console write routes a local owner may make, pinned: adding one is a decision this test makes someone write down.
+  const isWrite = (method: string): boolean => method === "POST" || method === "PATCH" || method === "DELETE";
+  expect(ROUTES.filter(row => row.stage === "console" && isWrite(row.method) && row.local === "allow").map(row => `${row.id}=${row.localAct}`).sort()).toEqual([
     // A Flexible thread's owner answers its agent's request, as a task's question is answered (F3; refused while Flexible is off).
     "agents.live.thread.answer=answer-question",
     // Ending one's own thread (final; it only narrows: engine-api.ts threadClose checks the act).
@@ -42,7 +43,10 @@ test("every route row is marked for the local owner; an allow names one of its a
     "agents.live.thread.stop=stop-thread",
     // Reply: the owner's next message to their own thread (engine-api.ts threadTurn checks this exact act).
     "agents.live.thread.turn=reply-thread",
-    "agents.seen=mark-seen", "agents.watch=watch-agent", "chat.attachments=lead-send", "chat.file=file-task", "chat.mate-end=lead-send", "chat.mate-follow=lead-send", "chat.mate-mint=lead-send",
+    "agents.seen=mark-seen", "agents.watch=watch-agent",
+    // Standing Directions: global and project rules managed via HTTP / Engine API.
+    "api.directions.add=manage-directions", "api.directions.remove=manage-directions", "api.directions.update=manage-directions",
+    "chat.attachments=lead-send", "chat.file=file-task", "chat.mate-end=lead-send", "chat.mate-follow=lead-send", "chat.mate-mint=lead-send",
     "chat.mate-stop=lead-send", "chat.proposal.confirm=lead-send", "chat.proposal.dismiss=lead-send", "chat.queued-remove=lead-send", "chat.send=lead-send",
     "decision.answer=answer-question",
     // Direct Chat (server-backed local-clone agent chats, loopback + solo only; src/server/direct-chat.ts re-checks each act).
@@ -52,6 +56,7 @@ test("every route row is marked for the local owner; an allow names one of its a
     // The Agents screen (terminal workbench): looking for agents again, an agent's own sign-in or install in a pane, and
     // the installation's models on a solo install (model-choices.ts re-checks `change-models` and solo).
     "engine.agents-check=check-agents", "engine.chat.send=lead-send",
+    "engine.directions.add=manage-directions", "engine.directions.remove=manage-directions", "engine.directions.update=manage-directions",
     // The Mac app's Automations screen: pause, resume and run now (check or press) of an existing trigger, each its own act
     // (flows.ts triggerAct re-checks it); share, renew, secret, setup, sender, scope, remove, unshare and dropped stay denied.
     "flow.trigger.check=trigger-run", "flow.trigger.pause=trigger-pause", "flow.trigger.press=trigger-run", "flow.trigger.resume=trigger-resume",
@@ -88,7 +93,7 @@ test("every route row is marked for the local owner; an allow names one of its a
   // So is its Projects read (the Mac app's project list and the repositories it could add).
   expect(ROUTES.find(row => row.id === "engine.projects")).toMatchObject({ stage: "console", method: "GET", local: "allow", localAct: "read" });
   // Every console GET is a read.
-  for (const row of ROUTES.filter(one => one.stage === "console" && one.method !== "POST")) expect([row.local, row.localAct], row.id).toEqual(["allow", "read"]);
+  for (const row of ROUTES.filter(one => one.stage === "console" && !isWrite(one.method))) expect([row.local, row.localAct], row.id).toEqual(["allow", "read"]);
 });
 
 test("every edge row is in the inventory map, and the map names only edge rows", () => {

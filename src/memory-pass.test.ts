@@ -60,7 +60,7 @@ describe("the memory pass's verdict", () => {
     const surface = memorySurface(store, repo, "sam");
     const answer = await analyzer({ trace: TRACE, surface, openGaps: [], kind: "claude" });
     expect(given).toEqual(MEMORY_VERDICT_MODEL_SCHEMA);
-    expect(seenArgs).toEqual(expect.arrayContaining(["--model", "claude-haiku-5-5", "--effort", "low"]));
+    expect(seenArgs).toEqual(expect.arrayContaining(["--model", "claude-haiku-4-5", "--effort", "low"]));
     expect(seenEnv).toEqual({ CLAUDE_CODE_PROMPT_CACHE_TTL: "5m" });
     expect(answer.ok && parseVerdict(answer.text, TRACE, surface)).toEqual({ ok: true, verdict: ANSWER });
 
@@ -74,7 +74,7 @@ describe("the memory pass's verdict", () => {
     } });
     const tidyRes = await tidy({ system: "Find contradictions.", data: "[]" });
     expect(tidyRes).toEqual({ ok: true, text: JSON.stringify({ pairs: [] }) });
-    expect(tidyArgs).toEqual(expect.arrayContaining(["--model", "claude-haiku-5-5", "--effort", "low"]));
+    expect(tidyArgs).toEqual(expect.arrayContaining(["--model", "claude-haiku-4-5", "--effort", "low"]));
     expect(tidyEnv).toEqual({ CLAUDE_CODE_PROMPT_CACHE_TTL: "5m" });
   });
 

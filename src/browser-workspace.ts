@@ -665,6 +665,8 @@ export type BrowserPlanSheet = {
   mayDo: {
     decisions: BrowserPlanTermRow[];
     whyModel: string | null;
+    /** Plain-English quota-aware model routing reason (shown inside folded Details on PlanSheet). */
+    routingReason?: string | null;
     usualSummary: string;
     usual: { label: string; words: string }[];
     versionShort: string;

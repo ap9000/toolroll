@@ -164,6 +164,7 @@ public final class WorkbenchStore {
     public var isProjectSettingsOpen: Bool = false
     public var projectSettingsTargetName: String? = nil
     public private(set) var projectSettingsSnapshot: ToolrollClient.ProjectSettingsSnapshot? = nil
+    public private(set) var standingDirections: [ToolrollClient.StandingDirectionDTO] = []
     public var taskViewMode: TaskViewMode = .activity
     public var terminalIsScratch: Bool = false
     private var lastKnownTaskStatuses: [String: TaskStatusTone] = [:]
@@ -4404,6 +4405,88 @@ public final class WorkbenchStore {
 
     public func openProjectLiveViewSettings() {
         openProjectSettings()
+    }
+
+    public func loadStandingDirections() async {
+        if activeProfile.isDemo {
+            return
+        }
+        guard let client else { return }
+        do {
+            standingDirections = try await client.fetchStandingDirections()
+        } catch {
+            notice = WorkbenchNotice(kind: .refusal, message: error.localizedDescription)
+        }
+    }
+
+    public func addStandingDirection(scope: String, text: String) async -> (ok: Bool, message: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return (false, "Enter a standing direction first.") }
+        if activeProfile.isDemo {
+            let now = ISO8601DateFormatter().string(from: Date())
+            let created = ToolrollClient.StandingDirectionDTO(
+                id: "dir_\(UUID().uuidString.prefix(8).lowercased())",
+                scope: scope,
+                text: trimmed,
+                enabled: true,
+                source: "user",
+                createdAt: now,
+                updatedAt: now
+            )
+            standingDirections.append(created)
+            return (true, "Standing direction saved (demo).")
+        }
+        guard let client else { return (false, "Not connected.") }
+        do {
+            let created = try await client.addStandingDirection(scope: scope, text: trimmed)
+            standingDirections.append(created)
+            return (true, "Standing direction saved.")
+        } catch {
+            return (false, error.localizedDescription)
+        }
+    }
+
+    public func toggleStandingDirection(_ direction: ToolrollClient.StandingDirectionDTO) async -> (ok: Bool, message: String) {
+        if activeProfile.isDemo {
+            if let idx = standingDirections.firstIndex(where: { $0.id == direction.id }) {
+                let d = standingDirections[idx]
+                standingDirections[idx] = ToolrollClient.StandingDirectionDTO(
+                    id: d.id,
+                    scope: d.scope,
+                    text: d.text,
+                    enabled: !d.enabled,
+                    source: d.source,
+                    createdAt: d.createdAt,
+                    updatedAt: ISO8601DateFormatter().string(from: Date())
+                )
+            }
+            return (true, direction.enabled ? "Direction paused." : "Direction enabled.")
+        }
+        guard let client else { return (false, "Not connected.") }
+        do {
+            let updated = try await client.updateStandingDirection(id: direction.id, enabled: !direction.enabled)
+            if let idx = standingDirections.firstIndex(where: { $0.id == updated.id }) {
+                standingDirections[idx] = updated
+            }
+            return (true, updated.enabled ? "Direction enabled." : "Direction paused.")
+        } catch {
+            return (false, error.localizedDescription)
+        }
+    }
+
+    public func removeStandingDirection(_ direction: ToolrollClient.StandingDirectionDTO) async -> (ok: Bool, message: String) {
+        if activeProfile.isDemo {
+            standingDirections.removeAll { $0.id == direction.id }
+            return (true, "Standing direction removed.")
+        }
+        guard let client else { return (false, "Not connected.") }
+        do {
+            try await client.removeStandingDirection(id: direction.id)
+            standingDirections.removeAll { $0.id == direction.id }
+            return (true, "Standing direction removed.")
+        } catch {
+            return (false, error.localizedDescription)
+        }
     }
 
     public func loadProjectSettings(repoPath: String) async -> ToolrollClient.ProjectSettingsSnapshot? {

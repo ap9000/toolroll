@@ -38,6 +38,7 @@ import {
   SettingsSectionBlockView,
   SettingsSectionForm,
 } from "./settings-form.js";
+import { StandingDirectionsSection } from "./standing-directions-section.js";
 import type {
   CapsViewData,
   ChatAppViewData,
@@ -3056,6 +3057,8 @@ export function LeadPageView({ data, said, problem }: { data: LeadViewData; said
           }}
         />
       </KSettingsSection>
+
+      {!data.subagentMode ? <StandingDirectionsSection /> : null}
 
       {(data.promises?.length ?? 0) > 0 ? (
         <KSettingsSection id="lead-promises" title="Open promises">

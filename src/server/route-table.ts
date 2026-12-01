@@ -54,7 +54,8 @@ export type LimitedAccess = "deny" | "collection" | "unscoped" | "resource" | "s
 export type Domain = "tasks" | "flows" | "chat" | "settings" | "people" | "remote" | "pages" | "live";
 /** `edge`: answered before the console's sign-in (its own protocol proves the caller). `console`: after identify(). */
 export type Stage = "edge" | "console";
-type RouteMethod = "GET" | "POST" | "GET,HEAD";
+type RouteMethod = "GET" | "POST" | "PATCH" | "DELETE" | "GET,HEAD";
+const isWriteMethod = (method: RouteMethod): boolean => method === "POST" || method === "PATCH" || method === "DELETE";
 /** Who among the admitted callers may use the route: anyone, an approver, or an instance operator (an approver with instance-wide access). */
 export type RouteRole = "any" | "approver" | "operator";
 /** What a caller without the role hears: the console's refusal page (plain text for a token), or a protocol answer. */
@@ -124,7 +125,7 @@ function row(stage: Stage, domain: Domain, id: string, method: RouteMethod, patt
   rows.push({
     id, domain, stage, method, pattern,
     callers: options.callers ?? (options.scope === "step-up" ? ["cookie"] : console_ ? CONSOLE : ["anonymous"]),
-    scope: options.scope ?? (console_ ? (method === "POST" ? "act" : "read") : "none"),
+    scope: options.scope ?? (console_ ? (isWriteMethod(method) ? "act" : "read") : "none"),
     project: options.project ?? (console_ ? "session" : "none"),
     limited: options.limited ?? "deny",
     needsProject: options.needsProject ?? (console_ && method === "GET"),
@@ -245,6 +246,13 @@ const LOCAL_POSTS: Readonly<Record<string, LocalOwnerAct>> = Object.freeze({
   "settings.models-agent": "change-models",
   // Global skill library (v186): solo owner manages library cards, bundles, per-project opt-outs and local tool sync without a password.
   "settings.skills-library": "skill-library",
+  // Standing Directions: global and project rules managed via HTTP / Engine API.
+  "api.directions.add": "manage-directions",
+  "api.directions.update": "manage-directions",
+  "api.directions.remove": "manage-directions",
+  "engine.directions.add": "manage-directions",
+  "engine.directions.update": "manage-directions",
+  "engine.directions.remove": "manage-directions",
   "task.act.archive": "archive-task",
   "task.act.restore": "archive-task",
   "projects.open": "add-project",
@@ -356,7 +364,7 @@ function localMarkOf(stage: Stage, method: RouteMethod, id: string): Pick<RouteD
     if (decided === undefined) throw new Error(`route table: edge row ${id} has no local-owner mark (EDGE_LOCAL)`);
     return { local: decided.local, localAct: decided.local === "allow" ? "read" : null };
   }
-  if (method !== "POST") return LOCAL_GET_DENY.has(id) ? { local: "deny", localAct: null } : { local: "allow", localAct: "read" };
+  if (!isWriteMethod(method)) return LOCAL_GET_DENY.has(id) ? { local: "deny", localAct: null } : { local: "allow", localAct: "read" };
   const act = Object.prototype.hasOwnProperty.call(LOCAL_POSTS, id) ? LOCAL_POSTS[id]! : null;
   return act === null ? { local: "deny", localAct: null } : { local: "allow", localAct: act };
 }
@@ -365,6 +373,8 @@ export const LOCAL_MARKED_IDS: readonly string[] = Object.freeze([...Object.keys
 const edge = (domain: Domain, id: string, method: RouteMethod, path: string, options: Options = {}) => row("edge", domain, id, method, path.startsWith("^") ? path : exact(path), options);
 const get = (domain: Domain, id: string, path: string, options: Options = {}) => row("console", domain, id, "GET", path.startsWith("^") ? path : exact(path), options);
 const post = (domain: Domain, id: string, path: string, options: Options = {}) => row("console", domain, id, "POST", path.startsWith("^") ? path : exact(path), options);
+const patch = (domain: Domain, id: string, path: string, options: Options = {}) => row("console", domain, id, "PATCH", path.startsWith("^") ? path : exact(path), options);
+const del = (domain: Domain, id: string, path: string, options: Options = {}) => row("console", domain, id, "DELETE", path.startsWith("^") ? path : exact(path), options);
 
 const ID = "[0-9]{1,15}";
 const FLOW = "[1-9][0-9]{0,9}";
@@ -501,6 +511,16 @@ get("pages", "engine.hello", "/engine/hello", { limited: "unscoped", ...free });
 get("pages", "engine.agents", "/engine/agents", { limited: "unscoped", callers: ["cookie"], ...free });
 // The installation's model choices as data (Settings → Models' own view), for a browser or terminal session.
 get("settings", "engine.models", "/engine/models", { limited: "unscoped", callers: ["cookie"], ...free });
+// Standing Directions API (Web + CLI/bearer + macOS engine mirror).
+const DIR_ID = "[A-Za-z0-9_-]{1,64}";
+get("settings", "api.directions.list", "/api/directions", { callers: ["cookie", "bearer"], project: "none", limited: "unscoped", ...free });
+post("settings", "api.directions.add", "/api/directions", { callers: ["cookie", "bearer"], project: "none", limited: "unscoped", jsonBody: true, ...anyApprover("Sign in as an approver to change standing directions.", "/settings") });
+patch("settings", "api.directions.update", `^\\/api\\/directions\\/${DIR_ID}$`, { callers: ["cookie", "bearer"], project: "none", limited: "unscoped", jsonBody: true, sample: "/api/directions/dir_1", ...anyApprover("Sign in as an approver to change standing directions.", "/settings") });
+del("settings", "api.directions.remove", `^\\/api\\/directions\\/${DIR_ID}$`, { callers: ["cookie", "bearer"], project: "none", limited: "unscoped", jsonBody: true, sample: "/api/directions/dir_1", ...anyApprover("Sign in as an approver to change standing directions.", "/settings") });
+get("settings", "engine.directions.list", "/engine/directions", { callers: ["cookie", "bearer"], project: "none", limited: "unscoped", ...free });
+post("settings", "engine.directions.add", "/engine/directions", { callers: ["cookie", "bearer"], project: "none", limited: "unscoped", jsonBody: true, ...anyApprover("Sign in as an approver to change standing directions.", "/settings") });
+patch("settings", "engine.directions.update", `^\\/engine\\/directions\\/${DIR_ID}$`, { callers: ["cookie", "bearer"], project: "none", limited: "unscoped", jsonBody: true, sample: "/engine/directions/dir_1", ...anyApprover("Sign in as an approver to change standing directions.", "/settings") });
+del("settings", "engine.directions.remove", `^\\/engine\\/directions\\/${DIR_ID}$`, { callers: ["cookie", "bearer"], project: "none", limited: "unscoped", jsonBody: true, sample: "/engine/directions/dir_1", ...anyApprover("Sign in as an approver to change standing directions.", "/settings") });
 // The engine API's Lead chat read: the person's central Lead conversation as structured data (no HTML), admitted as /chat is.
 // The engine API's Automations read: the flows the web /flows list shows, as data, admitted as /flows is.
 get("flows", "engine.automations", "/engine/automations", { limited: "resource", ...free });
