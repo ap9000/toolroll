@@ -152,7 +152,7 @@ final class CompanionAppState {
             UserDefaults.standard.set(needsOrder.rawValue, forKey: Self.needsOrderKey)
             guard needsOrder != oldValue else { return }
             // The Mac sorts and pages it: what was loaded in the other order goes, and Needs you reads again from page 1.
-            for view in [WorkView.needsYou, .all] { cache.inbox[view] = nil }
+            for view in WorkView.allCases where InboxTicket.ordered(view) { cache.inbox[view] = nil }
             Task { await loadInbox(.needsYou) }
         }
     }
@@ -987,14 +987,19 @@ final class CompanionAppState {
         return .failed(loadFailureMessage(error))
     }
 
+    /// What a Work read is asked under now (InboxTicket): its reply changes the screen only while this still holds.
+    private func inboxTicket(_ view: WorkView) -> InboxTicket {
+        InboxTicket(view: view, epoch: epoch, demo: isDemoMode, order: needsOrder)
+    }
+
     /// `quiet`: a background refresh. The phase doesn't go to loading, and a failure keeps what's shown. A refresh
     /// with more than page 1 loaded keeps the loaded tail (C2).
     func loadInbox(_ view: WorkView, quiet: Bool = false) async {
-        let started = epoch, demo = isDemoMode, order = needsOrder
+        let asked = inboxTicket(view)
         if !quiet { cache.inbox[view, default: Loadable()].phase = .loading }
         do {
-            let page = try await fetch { try await $0.workRows(view: view, cursor: nil, order: order) }
-            guard started == epoch, demo == isDemoMode, order == needsOrder else { return }
+            let page = try await fetch { try await $0.workRows(view: view, cursor: nil, order: asked.order) }
+            guard asked == inboxTicket(view) else { return }
             var c = cache
             c.inbox[view] = Loadable(value: InboxMerge.refreshed(current: c.inbox[view]?.value, firstPage: page), phase: .loaded)
             c.needsCount = page.needsCount
@@ -1002,7 +1007,7 @@ final class CompanionAppState {
             cache = c
             noteSuccess()
         } catch {
-            guard started == epoch, demo == isDemoMode, !quiet else { return }
+            guard asked == inboxTicket(view), !quiet else { return }
             let existing = cache.inbox[view] ?? Loadable()
             cache.inbox[view]?.phase = failurePhase(error, keeping: existing)
         }
@@ -1014,12 +1019,12 @@ final class CompanionAppState {
         guard let current = cache.inbox[view], current.phase != .loading,
               let cursor = current.value?.next
         else { return }
-        let started = epoch, demo = isDemoMode, order = needsOrder
+        let asked = inboxTicket(view)
         cache.inbox[view]?.phase = .loading
         cache.inbox[view]?.value?.moreFailure = nil
         do {
-            let next = try await fetch { try await $0.workRows(view: view, cursor: cursor, order: order) }
-            guard started == epoch, demo == isDemoMode, order == needsOrder else { return }
+            let next = try await fetch { try await $0.workRows(view: view, cursor: cursor, order: asked.order) }
+            guard asked == inboxTicket(view) else { return }
             var c = cache
             guard let merged = InboxMerge.appended(current: c.inbox[view]?.value, cursor: cursor, page: next) else {
                 c.inbox[view]?.phase = .loaded
@@ -1032,12 +1037,12 @@ final class CompanionAppState {
             cache = c
             noteSuccess()
         } catch let error as CompanionRPCError where error.code == CompanionRPCError.invalidCursor {
-            // The cursor expired: start over from page 1.
-            guard started == epoch, demo == isDemoMode else { return }
+            // The cursor expired: start over from page 1 (only while this is still the list it was read for).
+            guard asked == inboxTicket(view) else { return }
             cache.inbox[view] = Loadable(value: nil, phase: .loading)
             await loadInbox(view)
         } catch {
-            guard started == epoch, demo == isDemoMode else { return }
+            guard asked == inboxTicket(view) else { return }
             // The page stays as it was; the error belongs to the button.
             cache.inbox[view]?.phase = .loaded
             if isActive, !(error is CancellationError) {

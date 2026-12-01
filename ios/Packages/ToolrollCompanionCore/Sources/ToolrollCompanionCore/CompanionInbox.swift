@@ -78,6 +78,27 @@ public enum InboxMerge {
     }
 }
 
+/// What one Work read was asked under: the view, the app's generation (a new Mac, demo or not) and, for a view that
+/// lists what waits on the person, its order. A reply, a page or a failure alike, changes the screen only while the
+/// ticket it was asked under is still the current one: a slow read from before an order change or a new Mac never
+/// lands on the list that replaced it.
+public struct InboxTicket: Equatable, Sendable {
+    public let view: WorkView
+    public let epoch: Int
+    public let demo: Bool
+    public let order: NeedsOrder
+
+    public init(view: WorkView, epoch: Int, demo: Bool, order: NeedsOrder) {
+        self.view = view
+        self.epoch = epoch
+        self.demo = demo
+        self.order = Self.ordered(view) ? order : .newest
+    }
+
+    /// The views the Mac sorts by the person's order (they list what waits on the person); the rest stay newest first.
+    public static func ordered(_ view: WorkView) -> Bool { view == .needsYou || view == .all }
+}
+
 /// Newest first / Oldest first for what waits on the person, by when each began waiting (the wire's `at`). Kept per
 /// device; Newest first until the person picks the other.
 public enum NeedsOrder: String, CaseIterable, Identifiable, Sendable {

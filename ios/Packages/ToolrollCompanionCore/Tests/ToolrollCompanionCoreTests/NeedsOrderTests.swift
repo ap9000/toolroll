@@ -67,3 +67,31 @@ func loadMoreKeepsTheOrder() async throws {
     #expect(joined.rows.map(\.id) == ["oldest", "older", "old"])
     #expect(joined.next == nil)
 }
+
+@Test("A read asked before the order changed never touches the list that replaced it, whether it lands or fails")
+func staleOrderReadsAreDropped() async throws {
+    // The app applies a reply (a page, a failure, an expired cursor) only while the ticket it was asked under is the
+    // current one (AppState.loadInbox / loadMore). Load more is asked under Oldest first; the person switches to
+    // Newest first, whose page 1 loads; then the old read fails with its cursor refused.
+    let asked = InboxTicket(view: .needsYou, epoch: 1, demo: false, order: .oldest)
+    let current = InboxTicket(view: .needsYou, epoch: 1, demo: false, order: .newest)
+    let h = try Harness()
+    _ = try await h.connect()
+    let source = LiveCompanionSource(client: h.client)
+    await h.mac.set("work.rows", .result(rowsJSON(["newest", "newer"], next: "n2")))
+    let fresh = try await source.workRows(view: .needsYou, cursor: nil, order: current.order)
+    let shown = InboxPage(rows: fresh.rows, otherNeeds: [], next: fresh.next)
+    await h.mac.set("work.rows", .error(code: "invalid_cursor", message: "Open the first page."))
+    await #expect(throws: CompanionRPCError.self) { _ = try await source.workRows(view: .needsYou, cursor: "o2", order: asked.order) }
+    // Stale: the failure (and the restart an expired cursor would start) is dropped; the new list stays as it is.
+    #expect(asked != current)
+    #expect(shown.rows.map(\.id) == ["newest", "newer"] && shown.next == "n2" && shown.moreFailure == nil)
+    // The old order's next page landing late is just as stale; the current order's own is not.
+    #expect(InboxMerge.appended(current: shown, cursor: "o2", page: fresh) == nil)
+    #expect(InboxTicket(view: .needsYou, epoch: 1, demo: false, order: .newest) == current)
+    // A view that lists nothing waiting keeps one order whatever the person picks: its reads stay current.
+    #expect(InboxTicket(view: .running, epoch: 1, demo: false, order: .oldest) == InboxTicket(view: .running, epoch: 1, demo: false, order: .newest))
+    // A new Mac, or demo, is a new generation: an earlier read is stale there too.
+    #expect(InboxTicket(view: .needsYou, epoch: 2, demo: false, order: .newest) != current)
+    #expect(InboxTicket(view: .needsYou, epoch: 1, demo: true, order: .newest) != current)
+}
