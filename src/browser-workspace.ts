@@ -669,7 +669,8 @@ export type BrowserPlanSheet = {
     usualSummary: string;
     usual: { label: string; words: string }[];
     versionShort: string;
-    recordRun: number | null;
+    /** The filed terms kept exactly (or, revised, the previous version's): said, with the planner's record. */
+    record: { run: number; words: string } | null;
   };
 };
 

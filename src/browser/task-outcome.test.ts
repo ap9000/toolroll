@@ -19,7 +19,7 @@ const sheetOf = (lead: string, digest = "d1"): BrowserPlanSheet => ({
   originNote: null, revisionLead: null, revising: false, unparsedDocument: null, goalShown: null, briefShown: null,
   revisionCard: null, release: null, steps: [], doneWhen: { criteria: [], extraProof: [] },
   before: { amendment: null, summaryWarnings: [], revisionNotes: [], revisionChanges: [], warnings: [], riskyRows: [], risks: [], dependencies: [], contractNote: null },
-  mayDo: { decisions: [], whyModel: null, usualSummary: "", usual: [], versionShort: digest.slice(0, 8), recordRun: null },
+  mayDo: { decisions: [], whyModel: null, usualSummary: "", usual: [], versionShort: digest.slice(0, 8), record: null },
 });
 
 type Headline = "Ready" | "Complete" | "Building";
