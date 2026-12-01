@@ -2,7 +2,7 @@ import { flexibleSignInStatus } from "../agent-thread/sign-in.js";
 import { handlersOf } from './handler-registry.js';
 import { adapterPolicy } from "./route-policy.js";
 /** settings handlers, moved without changing their route bodies. */
-import { mintApiToken,TOKEN_DAYS } from "../api-tokens.js";
+import { daysLeft, expiryNoticeDue, mintApiToken, TOKEN_DAYS, tokenLive } from "../api-tokens.js";
 import { CONSOLE_FORMS,readForm } from "../contracts/console-api.js";
 import { html, htmlString, replaceMarkup, scriptElement, type Html, type HtmlValue } from "../html.js";
 import {
@@ -15,6 +15,7 @@ import type { EdgeContext,HandlerContext } from './handler-context.js';
 import type { ServerRuntime } from './runtime.js';
 import { oneTimeInviteScreen, oneTimeTokenScreen, settingsViewScreen } from "./one-time-secret.js";
 import { refuse } from "./refuse.js";
+import type { SessionsViewData } from "../browser/views/settings-types.js";
 import { redirect,respond,sayTo } from "./http.js";
 /** people handlers, moved without changing their route bodies. */
 import { randomBytes } from "node:crypto";
@@ -33,7 +34,7 @@ import { KEY_FILL_SCRIPT } from "./mutation-key.js";
 import { LOCAL_OWNER_LAPSED } from "../local-owner.js";
 import { withFormToken } from "./request-context.js";
 import { loginHelpOf } from "./login-help.js";
-import type { Store } from "../store.js";
+import type { ApiTokenRow, Store, WebSessionRow } from "../store.js";
 import { FULL_SESSION,SESSION_COOKIE,SIGN_IN_LINK_PATH,type SsoIntent } from "./session.js";
 import { admitLink, saveLinkSession, spendLink } from "./link-redemption.js";
 import { setupCodeMatches,signupCookie,signupFromHere } from "./signup-gate.js";
@@ -73,8 +74,6 @@ export function createPeopleHandlers(runtime: ServerRuntime) {
     const here = sessions.hashOf(who.session);
     const sessionsRows = store.webSessions(everyone ? null : who.name);
     const tokensRows = store.apiTokens(everyone ? null : who.name);
-    const fmt = (ms: number) => `${new Date(ms).toISOString().slice(0, 16).replace("T", " ")} UTC`;
-    const fmtIso = (iso: string) => `${iso.slice(0, 16).replace("T", " ")} UTC`;
     const requestLimits = !isOperator ? null : (() => {
       const overrides = limitOverrides(store.handle);
       const all = overrides.get("*") ?? { readPerMinute: null, actPerMinute: null, perDay: null };
@@ -97,30 +96,8 @@ export function createPeopleHandlers(runtime: ServerRuntime) {
       };
     })();
     const data = {
-      hasPassword: store.accountOf(who.name)?.passwordSet === true,
-      canAct: who.role === "approver",
-      everyone,
-      canSeeEveryone: isOperator,
-      daysChoices: TOKEN_DAYS,
-      limitsNote: "",
-      sessions: sessionsRows.map(one => ({
-        idHash: one.idHash,
-        account: one.account,
-        current: one.idHash === here,
-        label: deviceWords(one.agent),
-        created: fmt(one.createdAt),
-        lastUsed: fmt(one.lastSeen),
-      })),
-      tokens: tokensRows.map(one => ({
-        id: one.id,
-        account: one.account,
-        name: one.name,
-        access: `${one.access === "act" ? "Read and act" : "Read only"} · ${tokenLimitWords(store.handle, one)}`,
-        created: fmtIso(one.createdAt),
-        expires: fmtIso(one.expiresAt),
-        lastUsed: one.lastUsedAt === null ? null : fmtIso(one.lastUsedAt),
-        revoked: one.revokedAt === null ? null : `Revoked ${fmtIso(one.revokedAt)}`,
-      })),
+      ...credentialsViewData({ who: who.name, everyone, canSeeEveryone: isOperator, hasPassword: store.accountOf(who.name)?.passwordSet === true, here,
+        sessions: sessionsRows, tokens: tokensRows, now: now.getTime(), limitWords: one => tokenLimitWords(store.handle, one) }),
       requestLimits,
     };
     return sendScreen(response, 200, settingsViewScreen("Sessions & tokens", {
@@ -1010,4 +987,47 @@ export function createPeopleHandlers(runtime: ServerRuntime) {
  * (fromThisComputer: loopback, no proxy headers) — only then does the footer name the saved file's path. */
 function loginWith(store: Store, here: boolean, problem: HtmlValue | null, returnTo = "/", sso: { label: string; operatorsOnly: boolean } | null = null): Html {
   return loginPage(problem, returnTo, sso, loginHelpOf(store, { here }));
+}
+
+/** Settings → Sessions & tokens (v101): where this person is signed in (sign any of them out) and their live API tokens
+ * (make one, revoke one), each in a person's words; an instance operator may see everyone's. */
+export function credentialsViewData(view: {
+  who: string; everyone: boolean; canSeeEveryone: boolean; hasPassword: boolean; here: string | null;
+  sessions: readonly WebSessionRow[]; tokens: readonly ApiTokenRow[]; now: number;
+  /** A token's request limits in words (request-budget.ts tokenLimitWords). */
+  limitWords: (token: ApiTokenRow) => string;
+}): Omit<SessionsViewData, "requestLimits"> {
+  // How long ago, in a person's words (a minute, an hour, then the day).
+  const ago = (value: string | number | null): string => {
+    if (value === null) return "never";
+    const at = typeof value === "number" ? value : Date.parse(value);
+    const minutes = Math.round((view.now - at) / 60_000);
+    return minutes < 1 ? "just now" : minutes < 60 ? `${minutes} min ago` : minutes < 60 * 24 ? `${Math.round(minutes / 60)} h ago` : new Date(at).toISOString().slice(0, 10);
+  };
+  // v111: a token's projects, and one state: when it stops (soon, said once) or, once replaced, when it ends.
+  const ends = (one: ApiTokenRow): string => {
+    if (one.replacedBy !== null && one.overlapUntil !== null) return `Replaced · stops ${one.overlapUntil.slice(11, 16)} UTC`;
+    if (expiryNoticeDue(one, view.now) === null) return `Expires ${one.expiresAt.slice(0, 10)}`;
+    const days = daysLeft(one.expiresAt, view.now);
+    return `Expires ${days <= 1 ? "within a day" : `in ${days} days`}`;
+  };
+  const scope = (one: ApiTokenRow) => one.projects === null ? "All projects" : one.projects.length === 0 ? "No projects" : one.projects.map(repo => projectName(repo)).join(", ");
+  const sessions = view.sessions.map(one => ({ ...one, here: one.idHash === view.here }));
+  return {
+    hasPassword: view.hasPassword,
+    everyone: view.everyone,
+    canSeeEveryone: view.canSeeEveryone,
+    daysChoices: TOKEN_DAYS,
+    others: sessions.filter(one => !one.here && one.account === view.who).length,
+    sessions: sessions.map(one => ({
+      idHash: one.idHash, idShort: one.idHash.slice(0, 12), account: one.account, here: one.here, device: deviceWords(one.agent),
+      sub: `${one.ssoAt === null ? "Password" : "Identity provider"} · ${one.address ?? "unknown address"} · signed in ${ago(one.createdAt)}`,
+      when: `Active ${ago(one.lastSeen)}`,
+    })),
+    tokens: view.tokens.filter(one => tokenLive(one, view.now)).map(one => ({
+      id: one.id, account: one.account, name: one.name,
+      sub: `${one.access === "act" ? "Can act" : "Read only"} · ${scope(one)} · ${ends(one)} · ${view.limitWords(one)}`,
+      when: `Last used ${ago(one.lastUsedAt)}`,
+    })),
+  };
 }

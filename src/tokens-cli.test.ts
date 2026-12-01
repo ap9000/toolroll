@@ -16,6 +16,7 @@ import { reproveRemote, remoteAllows } from "./operate-remote.js";
 import { runTokensCommand, type TokensCliContext } from "./tokens-cli.js";
 import { TOKEN_NOTICE_KIND, tokenNoticePass } from "./token-notices.js";
 import { SessionsView } from "./browser/views/people-view.js";
+import { credentialsViewData } from "./server/people-tokens.js";
 
 const NOW = new Date("2026-10-06T12:00:00.000Z");
 const DAY = 86_400_000;
@@ -235,22 +236,9 @@ describe("toolroll tokens", () => {
     expect(tokenNoticePass(store, clock).sent).toEqual([{ token: replacement, days: 1 }]);
     expect(tokenNoticePass(store, clock).sent).toEqual([]);
     // The card says its expiry and scope, and never shows a secret.
-    const rows = store.apiTokens("alex").map(tok => ({
-      id: tok.id,
-      account: tok.account,
-      name: tok.name,
-      access: `${tok.access === "act" ? "Read and act" : "Read only"} · All projects`,
-      created: tok.createdAt.slice(0, 16).replace("T", " ") + " UTC",
-      expires: tok.expiresAt.slice(0, 16).replace("T", " ") + " UTC",
-      lastUsed: tok.lastUsedAt,
-      revoked: tok.revokedAt === null ? null : `Revoked ${tok.revokedAt.slice(0, 16).replace("T", " ")} UTC`,
-    }));
     expect(daysLeft(store.apiTokens("alex").find(one => one.id === replacement)!.expiresAt, clock.getTime())).toBe(1);
-    const html = renderToStaticMarkup(createElement(SessionsView, {
-      data: { hasPassword: true, canAct: true, everyone: false, canSeeEveryone: false, daysChoices: [7, 30, 90], limitsNote: "", sessions: [], tokens: rows },
-      said: null,
-      problem: null,
-    }));
+    const data = credentialsViewData({ who: "alex", everyone: false, canSeeEveryone: false, hasPassword: true, here: null, sessions: [], tokens: store.apiTokens("alex"), now: clock.getTime(), limitWords: () => "" });
+    const html = renderToStaticMarkup(createElement(SessionsView, { data, said: null, problem: null }));
     expect(html).toContain("All projects");
     expect(html).toContain("Expires ");
     expect(html).not.toMatch(/so_[a-f0-9]{12}_/);

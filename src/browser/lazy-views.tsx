@@ -98,6 +98,7 @@ export const LedgerView = lazily("pages", "LedgerView");
 export const MenuView = lazily("pages", "MenuView");
 export const NotFoundView = lazily("pages", "NotFoundView");
 export const NoticePageView = lazily("pages", "NoticePageView");
+export const RefusalView = lazily("pages", "RefusalView");
 export const ProjectDetailView = lazily("pages", "ProjectDetailView");
 export const ProjectBrowseView = lazily("pages", "ProjectBrowseView");
 export const ProjectGithubView = lazily("pages", "ProjectGithubView");

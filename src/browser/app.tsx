@@ -40,6 +40,7 @@ import { keyed, markAgentSeen } from "./mutation-key.js";
 import { documentLeaving, installNavigation, loadDocument, pageHeld, whenStayed } from "./navigate.js";
 import { ActionCards, FirstRun, FocusTaskCard, LeadChat, LineSteer, lazyPartsReady, TeamChat, Toaster, WorkspaceResult } from "./lazy-views.js";
 import { installLazyDiffs } from "./lazy-diff.js";
+import { installShortcuts } from "./shortcuts.js";
 import { PresenceSeed } from "./presence.js";
 import { fetchLateFonts, showLateFonts } from "./late-fonts.js";
 import { differsFromBrowser, hydrated, ON_SERVER, releaseHydration, PagePath, pathnameOf, pinForHydration, rememberViewport, rememberZone, renderMatches, renderNow, renderNowMs, renderPinned, searchOf, useBrowserState, whenHydrated, type RenderEnv } from "./render-env.js";
@@ -1056,11 +1057,12 @@ export function documentRenderEnv(mount: HTMLElement): RenderEnv | null {
 }
 
 /** The page's own behaviour beyond React: the revamp kit's (composer, keyboard, overlays, switches) for kit markup from
- * React views and from the server pages the workspace places (src/design/KIT.md), and a result's other changed files,
- * read when opened (lazy-diff.ts). */
+ * React views and from the server pages the workspace places (src/design/KIT.md), a result's other changed files,
+ * read when opened (lazy-diff.ts), and the keyboard shortcuts (shortcuts.ts). */
 function installPageBehavior(): void {
   installKitBehavior();
   installLazyDiffs();
+  installShortcuts();
 }
 
 /** This build's bundle has run, so its scripts are cached: the next page's head asks for them only after its stylesheets

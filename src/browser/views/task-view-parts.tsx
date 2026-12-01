@@ -17,6 +17,8 @@ import { fullWhen, shortWhen } from "../../when.js";
 import { cn } from "../ui/kit/utils.js";
 import { renderNow, renderZone } from "../render-env.js";
 import { BeforeAfterProof, PlanSheet, PostForm, ReauthProof } from "../ui/index.js";
+import { EvidenceRecordParts } from "./evidence-record.js";
+import { KLinkButton } from "../ui/kit/index.js";
 import {
   CompletionReceiptCard,
   CoordinatorProposalCard,
@@ -36,27 +38,6 @@ function WhenTime({ iso }: { iso: string | null }) {
   return <time dateTime={iso} title={fullWhen(iso, zone)}>{shortWhen(iso, renderNow(), zone)}</time>;
 }
 
-function usd(value: number | null): string {
-  return value === null ? "—" : `$${value.toFixed(value < 1 && value > 0 ? 4 : 2)}`;
-}
-
-function ShortHash({ hash }: { hash: string | null }) {
-  if (hash === null) return <>—</>;
-  return <span className="k-mono" title={hash}>{hash.slice(0, 12)}</span>;
-}
-
-const filerWords = (who: EvidencePack["versions"][number]["filedBy"]): string =>
-  who === null || who.name === null ? "automation" : who.kind === "person" ? who.name : `${who.name} (${who.kind})`;
-
-const BASIS_WORDS: Record<NonNullable<NonNullable<EvidencePack["versions"][number]["scope"]>["approved"]>["basis"], string> = {
-  person: "",
-  mode: " (operating mode)",
-  flow: " (the flow runs on its own)",
-  lead: " (the lead, not a person)",
-  schedule: " (standing order)",
-  carried: " (carried from their release approval)",
-  unknown: " (no person's proof on record)",
-};
 
 export function TaskApprovalCard({ approval, className }: { approval: BrowserTaskApproval; className?: string }) {
   let content: ReactElement;
@@ -440,57 +421,16 @@ function ScopeForm({ form }: { form: BrowserScopeFormData }) {
   </details>;
 }
 
+/** The task page's Record section (one-workspace plan S1): the full record, read-only, with Print (the printable page)
+ * and Download JSON at their own addresses. */
 function RecordSection({ pack }: { pack: EvidencePack }) {
   const href = `/t/${encodeURIComponent(pack.task.id)}/evidence`;
-  const allRuns = pack.versions.flatMap(v => v.runs);
-  const entries = pack.ledger.entries.filter(one => one.source !== "request");
-  const requests = pack.ledger.entries.length - entries.length;
-  return <div className="evidence-pack h-record" id="record" data-evidence-pack={pack.task.id} data-evidence-chain={pack.ledger.chain.ok ? "ok" : "broken"} data-evidence-section="">
-    <p className="meta record-actions">
-      <a className="k-link" href={`${href}?format=json`} download={`${pack.task.id}-record.json`}>Download JSON</a>
-      {" · "}
-      <a className="k-link" href={`${href}?print=1`}>Printable page</a>
+  return <div className="h-record" data-evidence-pack={pack.task.id} data-evidence-section="">
+    <p className="k-acts h-record-tools">
+      <KLinkButton sm variant="ghost" href={`${href}?print=1`} data-evidence-print="" label="Print" />
+      <KLinkButton sm variant="ghost" href={`${href}?format=json`} download="" label="Download JSON" />
     </p>
-    <section className="record-block">
-      <h4>Task</h4>
-      <dl className="record-dl">
-        <div><dt>ID</dt><dd className="k-mono">{pack.task.id}</dd></div>
-        <div><dt>Title</dt><dd>{pack.task.title}</dd></div>
-        <div><dt>State</dt><dd>{sentenceCase(pack.task.state)}</dd></div>
-        <div><dt>Filed</dt><dd><WhenTime iso={pack.task.filedAt} /></dd></div>
-        {pack.task.repo !== null && <div><dt>Repository</dt><dd className="k-mono">{pack.task.repo}</dd></div>}
-      </dl>
-    </section>
-    {pack.versions.length > 0 && <section className="record-block">
-      <h4>Versions &amp; approvals ({pack.versions.length})</h4>
-      {pack.versions.map((ver, index) => <div key={ver.id} className="record-version" data-evidence-version={ver.id}>
-        <p><strong>{index === 0 ? "Original" : `Revision ${index}`}</strong> <span className="k-mono">{ver.id}</span> · {sentenceCase(ver.state)} · filed by {filerWords(ver.filedBy)} (<WhenTime iso={ver.filedAt} />)</p>
-        {ver.scope !== null && <div className="meta">
-          <p>Goal: {ver.scope.goal}</p>
-          <p>Digest: <ShortHash hash={ver.scope.digest} />{ver.scope.approved !== null && <> · approved by {ver.scope.approved.by}{BASIS_WORDS[ver.scope.approved.basis]} at <WhenTime iso={ver.scope.approved.at} /></>}</p>
-        </div>}
-      </div>)}
-    </section>}
-    {allRuns.length > 0 && <section className="record-block">
-      <h4>Runs ({allRuns.length})</h4>
-      <ul className="record-runs">
-        {allRuns.map(run => <li key={run.id}>
-          <a className="k-link" href={`/r/${run.id}?record=1`}>Build #{run.id}</a> · {run.role}
-          {" · "}{run.outcome === null ? "Running" : sentenceCase(run.outcome)} · {run.agent}
-          {run.costUsd !== null && run.costUsd > 0 && ` · ${usd(run.costUsd)}`}
-          {run.finishedAt !== null && <> · <WhenTime iso={run.finishedAt} /></>}
-        </li>)}
-      </ul>
-    </section>}
-    {entries.length > 0 && <details className="record-audit">
-      <summary>Sealed audit entries ({entries.length})</summary>
-      <ul className="record-audit-list">
-        {entries.map(entry => <li key={entry.id} className="meta" data-ledger-id={entry.id}>
-          <span className="k-mono">#{entry.id}</span> {entry.action} · <span className="k-mono">{entry.actor}</span> · <WhenTime iso={entry.at} /> · <ShortHash hash={entry.seal?.hash ?? null} />
-        </li>)}
-      </ul>
-    </details>}
-    {pack.ledger.truncated && <p className="meta">This record holds {entries.length} of the task&apos;s entries and the newest {requests} requests; the audit log export has the rest.</p>}
+    <EvidenceRecordParts pack={pack} />
   </div>;
 }
 

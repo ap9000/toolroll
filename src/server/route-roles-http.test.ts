@@ -63,8 +63,10 @@ const refusalText = (route: RouteDeclaration): string => {
   const refusal = route.roleRefusal!;
   return 'message' in refusal ? refusal.message : refusal.body;
 };
+// A page says it HTML-escaped: by html.ts (' as &#39;) or by React, which draws a refusal inside the workspace (&#x27;).
 const said = (route: RouteDeclaration, answer: { body: string }): boolean =>
-  answer.body === refusalText(route) || answer.body.includes(refusalText(route).replaceAll('&', '&amp;').replaceAll("'", '&#39;').replaceAll('"', '&quot;').replaceAll('<', '&lt;'));
+  answer.body === refusalText(route) || ['&#39;', '&#x27;'].some(apostrophe =>
+    answer.body.includes(refusalText(route).replaceAll('&', '&amp;').replaceAll("'", apostrophe).replaceAll('"', '&quot;').replaceAll('<', '&lt;')));
 
 const roleRows = ROUTES.filter(route => route.role !== 'any');
 

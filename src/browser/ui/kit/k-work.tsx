@@ -586,7 +586,7 @@ export function KWorkSubagents({ runId, live, paused = false }: { runId: number 
   const summaryCount = active > 0
     ? `${active} active${subagents.length > active ? ` · ${subagents.length} total` : ""}`
     : `${subagents.length} ${subagents.length === 1 ? "helper" : "helpers"}`;
-  return <details className="k-work-subs" data-work-subagents open={active > 0}>
+  return <details className="k-work-subs" data-work-subagents open={active > 0 || undefined}>
     <summary>
       <span>Helpers</span>
       <span className="k-work-subs-count">{summaryCount}</span>

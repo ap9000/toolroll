@@ -1381,7 +1381,8 @@ export function buildTaskView(data: TaskViewInput): BrowserTaskView {
   };
   const leadBlocks: BrowserTaskLeadBlock[] = [];
   if (data.historyData != null) leadBlocks.push({ key: "history", history: data.historyData });
-  const effectiveControl = taskControlData(data.control ?? { kind: "none" }, task.id, "task", false, progress !== null, data.livePause ?? null);
+  // The Building card carries this exact run's Stop (and Pause): the control card then keeps only its details.
+  const effectiveControl = taskControlData(data.control ?? { kind: "none" }, task.id, "task", false, stop !== null, data.livePause ?? null);
   if (effectiveControl.control.kind !== "none") leadBlocks.push({ key: "control", control: effectiveControl });
   if (data.problem !== null && data.scopeDraft === undefined) leadBlocks.push({ key: "problem", text: data.problem });
   if (openDecisions.length > 0) leadBlocks.push({ key: "questions", cards: openDecisions.map(one => decisionCardData({ ...one, taskId: task.id, repo: data.repo }, data.now, false, null, degraded)) });

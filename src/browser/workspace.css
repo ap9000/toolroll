@@ -1173,3 +1173,83 @@ details.result-request-open > summary::marker { content: ""; }
 .k-work-sub-now { margin: 0; font-size: 11.5px; color: var(--so-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .k-work-sub-out { margin: 4px 0 0; padding: 6px 8px; border-radius: var(--so-radius-sm); border: 1px solid var(--so-line); background: var(--so-code-bg); font: 11.5px/1.45 var(--so-font-mono); white-space: pre-wrap; word-break: break-word; max-height: 160px; overflow-y: auto; }
 .k-work-subs-nested { margin: 6px 0 0 8px; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 6px; }
+
+/* Spend (browser/views/spend-view.tsx): the limit rows and meters, the summary figures, the quiet bars, the plan
+   windows and suggestions and rules. Colour from tokens only. */
+.spend{display:grid;gap:24px;min-width:0}
+.spend-sec{display:grid;gap:0}
+.spend-sec .k-secthead{margin-bottom:0}
+.spend-sec .k-secthead small{font-weight:400;color:var(--so-muted);font-size:12.5px}
+.spend-lim{display:grid;gap:8px;padding:12px 0;border-bottom:1px solid var(--so-line)}
+.spend-lim-h{display:grid;grid-template-columns:minmax(0,1fr) auto 124px;gap:12px;align-items:center}
+.spend-lim-l{display:grid;gap:2px;min-width:0}
+.spend-lim-t{font-weight:500;display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap;overflow-wrap:anywhere}
+.spend-lim-x{font-size:12.5px;color:var(--so-muted)}
+.spend-fig{font-variant-numeric:tabular-nums;text-align:right;white-space:nowrap}
+.spend-lim-a{display:flex;justify-content:flex-end}
+.spend-lim-a .k-btn{min-width:108px}
+.spend-meter{display:block;height:6px;border-radius:3px;background:var(--so-soft);overflow:hidden}
+.spend-meter>i{display:block;height:100%;border-radius:3px;background:var(--so-neutral-ink)}
+.spend-meter.over>i{background:var(--so-danger)}
+.spend-edit{display:grid;gap:12px;padding:4px 0 4px}
+.spend-edit-row{display:flex;flex-wrap:wrap;gap:12px 20px;align-items:flex-end}
+.spend-edit-row .k-field{flex:0 1 220px}
+.spend-edit-row .k-checks{min-height:32px}
+.spend-edit>.k-field{max-width:300px}
+.spend-month{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.spend-sum{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));border-top:1px solid var(--so-line);border-bottom:1px solid var(--so-line)}
+.spend-sum>div{display:grid;gap:4px;align-content:start;padding:16px 16px 16px 0;min-width:0}
+.spend-sum>div+div{border-left:1px solid var(--so-line);padding-left:16px}
+.spend-sum-k{font-size:12px;color:var(--so-muted)}
+.spend-sum-v{font-size:20px;font-weight:600;letter-spacing:-.01em;font-variant-numeric:tabular-nums}
+.spend-sum-x{font-size:12px;color:var(--so-muted);line-height:1.45}
+.spend-bars{display:grid}
+.spend-bar{display:grid;grid-template-columns:minmax(0,200px) minmax(0,1fr) 84px;gap:12px;align-items:center;min-height:40px;padding:6px 0;border-bottom:1px solid var(--so-line)}
+.spend-bar.h{min-height:28px;font-size:11.5px;color:var(--so-muted)}
+.spend-bar.tot{font-weight:600;border-bottom:0}
+.spend-bar-n{min-width:0;overflow-wrap:anywhere}
+.spend-bar-n small{display:block;font-size:11.5px;color:var(--so-muted)}
+.spend-lane{position:relative;height:14px}
+.spend-lane>i{position:absolute;left:0;top:4px;height:6px;border-radius:3px;background:var(--so-neutral-ink);min-width:3px}
+.spend-bar-v{text-align:right;font-variant-numeric:tabular-nums}
+.spend-runs{display:grid}
+.spend-run{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 12px;padding:8px 0;border-bottom:1px solid var(--so-line)}
+.spend-run small{grid-column:1/-1;color:var(--so-muted);font-size:12px;overflow-wrap:anywhere}
+.spend-wins{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:16px;padding-top:12px}
+.spend-win{display:grid;gap:6px;min-width:0}
+.spend-win-h{display:flex;justify-content:space-between;gap:8px}
+.spend-win-h b{font-weight:500}
+.spend-win.warning .spend-meter>i,.spend-win.danger .spend-meter>i{background:var(--so-danger)}
+.spend .k-disclose{padding-top:4px}
+.spend .k-disclose[open]>summary{margin-bottom:8px}
+@media(max-width:760px){.spend-lim-h{grid-template-columns:minmax(0,1fr) auto}
+.spend-lim-a{grid-column:1/-1}
+.spend-lim-a .k-btn{width:100%}
+.spend-sum{grid-template-columns:minmax(0,1fr)}
+.spend-sum>div+div{border-left:0;border-top:1px solid var(--so-line);padding-left:0}
+.spend-bar{grid-template-columns:minmax(0,120px) minmax(0,1fr) 68px;gap:8px;font-size:12.5px}
+.spend-edit-row .k-field{flex:1 1 100%}
+.spend .k-btn.k-btn-primary.k-docked{display:none}
+}
+.spend-rr{display:grid;gap:10px;padding:14px 0;border-bottom:1px solid var(--so-line);min-width:0}
+.spend-rr-h{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;min-width:0}
+.spend-rr-t{font-weight:500;overflow-wrap:anywhere;min-width:0}
+.spend-rr-x{font-size:12.5px;color:var(--so-muted);overflow-wrap:anywhere}
+.spend-rr-g{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.spend-rr-s{display:grid;gap:4px;align-content:start;min-width:0;padding:12px;border:1px solid var(--so-line);border-radius:8px}
+.spend-rr-k{font-size:12px;color:var(--so-muted);overflow-wrap:anywhere}
+.spend-rr-v{font-size:18px;font-weight:600;font-variant-numeric:tabular-nums}
+.spend-rr-v small{font-size:12px;font-weight:400;color:var(--so-muted)}
+.spend-rr-p{display:grid;gap:2px;margin:0;padding:0;list-style:none;font-size:12.5px;color:var(--so-muted)}
+.spend-rr .k-note{margin:0}
+@media(max-width:760px){.spend-rr-g{grid-template-columns:minmax(0,1fr)}
+}
+
+/* The shortcuts list (browser/shortcuts.ts): display-only, opened with ?. */
+.kbd-help { position: fixed; top: 18vh; left: 50%; transform: translateX(-50%); width: min(26rem, 92vw); background: var(--so-paper); border: 1px solid var(--so-line); border-radius: 10px; box-shadow: var(--so-shadow-overlay); padding: 1rem 1.25rem; z-index: 50; }
+.kbd-help h2 { margin: 0 0 .5rem; font-size: .8125rem; }
+.kbd-help table { width: 100%; border-collapse: collapse; font-size: .8125rem; }
+.kbd-help td { padding: .25rem 0; vertical-align: top; }
+.kbd-help td:first-child { width: 7.5rem; color: var(--so-muted); white-space: nowrap; }
+.kbd-help kbd { font-family: var(--so-font-mono); font-size: .75rem; background: var(--so-raised); border: 1px solid var(--so-line); border-radius: .3rem; padding: .05rem .35rem; }
+@media (max-width: 760px) { .kbd-help { top: auto; bottom: 0; left: 0; right: 0; transform: none; width: auto; border-radius: 10px 10px 0 0; padding-bottom: calc(1rem + env(safe-area-inset-bottom, 0rem)); } }

@@ -719,7 +719,7 @@ export function SubagentsListView({ view }: { view: BrowserSubagentsListView }) 
         </article>
       ))}
       {view.canCreate && view.projects.length > 0 && (
-        <details className="card" id="add" open={view.mates.length === 0 || view.adding}>
+        <details className="card" id="add" open={view.mates.length === 0 || view.adding || undefined}>
           <summary>Add subagent</summary>
           <PostForm action="/settings/lead/subagents/new" data-new-subagent="">
             <KField label="Start from">
@@ -908,7 +908,7 @@ export function SubagentDetailView({ view }: { view: BrowserSubagentDetailView }
                     );
                   })}
                   {grant.hasUndo && (
-                    <details className="tool-undo" open={grant.actions.some(a => a.undo !== "")}>
+                    <details className="tool-undo" open={grant.actions.some(a => a.undo !== "") || undefined}>
                       <summary>Undo</summary>
                       <p className="meta">When an action has an opposite, a person can press Undo on its receipts: the opposite is called with the same input.</p>
                       {grant.actions.filter(a => !a.readOnly).map(a => (
@@ -1040,7 +1040,7 @@ export function SubagentDetailView({ view }: { view: BrowserSubagentDetailView }
         )}
       </section>
 
-      <details className="card" open={view.canManage}>
+      <details className="card" open={view.canManage || undefined}>
         <summary>Soul file</summary>
         <p className="meta">
           Who {mate.name} is and its rules, read every turn. Version {mate.version}
@@ -1071,7 +1071,7 @@ export function SubagentDetailView({ view }: { view: BrowserSubagentDetailView }
       </details>
 
       {view.canManage && (
-        <details className="card" open={backupProblem}>
+        <details className="card" open={backupProblem || undefined}>
           <summary>Settings</summary>
           <PostForm action={`/settings/lead/subagents/${mate.id}/settings`}>
             <label>Model
@@ -1086,7 +1086,7 @@ export function SubagentDetailView({ view }: { view: BrowserSubagentDetailView }
               </select>
             </label>
             <input type="hidden" name="backupPresent" value="1" />
-            <details className="k-disclose" id="backup" open={backupProblem || mate.codexBackupModel !== null}>
+            <details className="k-disclose" id="backup" open={backupProblem || mate.codexBackupModel !== null || undefined}>
               <summary>Codex backup · {mate.codexBackupModel === null ? "Off" : "On"}</summary>
               <p className="meta">When Claude hits its limit or isn't installed, send this teammate's card, memory and tool results to Codex through your ChatGPT sign-in. Tool approvals stay the same.</p>
               <KField label="Codex model" hint="Leave blank to turn off. Each Claude or Codex attempt counts toward the daily limit." error={backupProblem && !backupPasswordProblem ? view.problem : null}>
@@ -1190,7 +1190,7 @@ export function RecipeEditorView({ view }: { view: BrowserRecipeEditorView }) {
           <p className="meta">Blank allows work across this project. Add paths to keep the workflow focused.</p>
         </section>
 
-        <details className="card" open={questions.some(q => q.key !== "" || q.label !== "")}>
+        <details className="card" open={questions.some(q => q.key !== "" || q.label !== "") || undefined}>
           <summary>Ask something each time <span className="meta">optional</span></summary>
           <p className="hint">For example: “Test {"{{module}}"} and cover {"{{scenario}}"}.” Add a question for each placeholder. People answer these when they use the recipe; the saved instructions stay the same.</p>
           <p className="meta">Use answers in the name, instructions, exclusions, or success checks. Keep allowed paths and check commands fixed. Don’t ask for passwords or keys.</p>

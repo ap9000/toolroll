@@ -106,7 +106,7 @@ function renderFacts(rows: ReadonlyArray<{ label: string; value: string; mono?: 
   );
 }
 
-function renderField(field: SettingsFieldSpec): ReactElement {
+function renderField(field: SettingsFieldSpec): ReactElement | null {
   if (field.kind === "note") {
     return h(
       "p",
@@ -274,6 +274,8 @@ function renderField(field: SettingsFieldSpec): ReactElement {
       ),
     );
   }
+  // A one-time secret page has no theme buttons or colour picker.
+  if (field.kind === "segment" || field.kind === "color" || field.kind === "row" || field.kind === "disclose" || field.kind === "status") return null;
   return h(
     "div",
     { className: "k-frow k-frow-wide" },

@@ -9,11 +9,13 @@ import {
 import { ActionCards } from "../chat-cards.js";
 import { CoordinatorProposalCard, FormToken, PostForm, ReauthProof, StepUpField } from "../ui/index.js";
 import { threadWhen, whenTitle } from "./when.js";
+import { EvidenceRecordParts } from "./evidence-record.js";
 import type {
   BrowserActionReviewView, BrowserArchiveTasksView, BrowserChatFallbackView, BrowserCodeMapView,
   BrowserDecisionView, BrowserDemoChatView, BrowserDemoExchange, BrowserDemoResultView,
   BrowserEvidenceView, BrowserFastStartView, BrowserFlakyTestsView, BrowserImportTaskView,
   BrowserLedgerView, BrowserMenuView, BrowserNewTaskView, BrowserNotFoundView, BrowserNoticePageView,
+  BrowserRefusalView,
   BrowserProjectBrowseView, BrowserProjectDetailView, BrowserProjectGithubView, BrowserProjectOutsideAddView,
   BrowserProjectPickView, BrowserQueueOrderView, BrowserReleaseSheetView, BrowserRunView,
   BrowserSweepView, BrowserTaskHistoryProblemView, BrowserTaskLandView, BrowserTaskResumeView,
@@ -162,6 +164,15 @@ export function MenuView({ view }: { view: BrowserMenuView }) {
 
 export function NotFoundView({ view }: { view: BrowserNotFoundView }) {
   return <KNotFound path={view.path} title={view.title} {...(view.text === undefined ? {} : { text: view.text })} />;
+}
+
+/** A refused request, said in place: the same markup the server's own refusal page has (server/refuse.ts). */
+export function RefusalView({ view }: { view: BrowserRefusalView }) {
+  return <div className="k-refusal">{view.notFound !== null
+    ? <KNotFound path={view.notFound.path} title={view.notFound.title} text={view.notFound.text} />
+    : <div className="k-doc"><a className="k-backlink" href={view.backHref}>Back</a><header className="k-dh"><div><h1>Request refused</h1></div></header>
+      <KNotice>{view.message}</KNotice>
+      <KActs>{view.act === null ? <KLinkButton variant="outline" href={view.backHref} label="Go back" /> : <KLinkButton variant="primary" href={view.act.href} label={view.act.label} />}</KActs></div>}</div>;
 }
 
 export function NoticePageView({ view }: { view: BrowserNoticePageView }) {
@@ -801,7 +812,7 @@ export function ArchiveTasksView({ view }: { view: BrowserArchiveTasksView }) {
           Also finished tasks untouched for{" "}
           <input type="number" name="days" min={1} max={365} defaultValue={view.days} inputMode="numeric" /> days
         </label>
-        <KButton type="submit" label="Update list" />
+        <button type="submit" className="secondary">Update list</button>
       </form>
       {totalCount === 0 ? (
         <>
@@ -809,7 +820,7 @@ export function ArchiveTasksView({ view }: { view: BrowserArchiveTasksView }) {
           <p><a href="/?view=archived">See archived tasks →</a></p>
         </>
       ) : (
-        <PostForm action="/work/put-away" id="put-away" className="k-sform">
+        <PostForm action="/work/put-away" id="put-away" className="kit-form" data-kit-form="tasks-put-away" data-kit-step-up="">
           <input type="hidden" name="digest" value={view.digest} />
           <input type="hidden" name="days" value={String(view.days)} />
           {view.groups.map(group => (
@@ -833,11 +844,11 @@ export function ArchiveTasksView({ view }: { view: BrowserArchiveTasksView }) {
               </ul>
             </fieldset>
           ))}
-          <StepUpField proof="tasks-put-away" value={password} onChange={setPassword} />
-          <KActs>
-            <KButton variant="primary" type="submit" label="Archive selected" />
-            <span className="k-note">{totalCount} {totalCount === 1 ? "task" : "tasks"} selected</span>
-          </KActs>
+          <div className="kit-proof" data-kit-proof=""><StepUpField proof="tasks-put-away" value={password} onChange={setPassword} /></div>
+          <div className="kit-save-bar" data-kit-save-bar="">
+            <span className="kit-save-state" aria-live="polite" data-kit-state="">{totalCount} {totalCount === 1 ? "task" : "tasks"} selected</span>
+            <button type="submit" className="kit-save">Archive selected</button>
+          </div>
         </PostForm>
       )}
     </div>
@@ -1400,16 +1411,6 @@ export function EvidenceView({ view }: { view: BrowserEvidenceView }) {
   const { pack } = view;
   const taskHref = `/t/${encodeURIComponent(pack.task.id)}`;
   const jsonHref = `${taskHref}/evidence?format=json`;
-  const shortHash = (h: string | null) => h === null ? "—" : <span className="k-mono" title={h}>{h.slice(0, 12)}</span>;
-  const usd = (v: number | null) => v === null ? "—" : `$${v.toFixed(v < 1 && v > 0 ? 4 : 2)}`;
-  const at = (iso: string | null) => iso === null ? "—" : <time dateTime={iso}>{whenTitle(iso)}</time>;
-  const runs = pack.versions.flatMap(v => v.runs);
-  const entries = pack.ledger.entries.filter(e => e.source !== "request");
-  const requests = pack.ledger.entries.length - entries.length;
-  const basisWords: Record<string, string> = {
-    person: "", mode: " (operating mode)", flow: " (the flow runs on its own)", lead: " (the lead, not a person)",
-    schedule: " (standing order)", carried: " (carried from their release approval)", unknown: " (no person's proof on record)",
-  };
 
   return (
     <div className="h-page" data-kit-page="" data-evidence-pack={pack.task.id}>
@@ -1427,117 +1428,7 @@ export function EvidenceView({ view }: { view: BrowserEvidenceView }) {
           }
         />
         <p className="k-note h-lead">Read-only. Everything below is sealed in the audit log; nothing here can be changed.</p>
-        {!pack.ledger.chain.ok && <KNotice>The audit log's chain doesn't verify: {pack.ledger.chain.problem ?? "an entry changed"}. The record below is what the log holds now.</KNotice>}
-
-        <section className="k-sec">
-          <h3>Summary</h3>
-          <KFacts
-            rows={[
-              ["Task", <><span className="k-mono">{pack.task.id}</span>{pack.task.project !== null && ` · ${pack.task.project}`}</>],
-              ["Status", <KChip word={sentenceCase(pack.task.state)} tone={pack.task.state === "done" ? "done" : pack.task.state === "failed" ? "failed" : pack.task.state === "running" ? "live" : ""} />],
-              ["Approval rules", pack.rules === null ? "None: every plan asks a person" : (
-                <>
-                  {sentenceCase(pack.rules.now)}
-                  {pack.rules.changes.length > 0 && (
-                    <details>
-                      <summary>Rule history ({pack.rules.changes.length})</summary>
-                      <ul>{pack.rules.changes.map(c => <li key={c.id}>{c.by}: {c.change ?? "changed"}</li>)}</ul>
-                    </details>
-                  )}
-                </>
-              )],
-              ["Agents", pack.totals.runs === 0 ? "None ran" : `${pack.totals.runs} ${pack.totals.runs === 1 ? "run" : "runs"} · ${usd(pack.totals.costUsd)}`],
-              ["Prepared", <>{at(pack.generatedAt)} for {pack.generatedBy}</>],
-              ["Audit log", pack.ledger.chain.ok ? (
-                <span data-evidence-chain="ok">Chain verified · {pack.ledger.chain.entries} entries · head {shortHash(pack.ledger.chain.head)}</span>
-              ) : (
-                <span data-evidence-chain="broken">Chain broken: {pack.ledger.chain.problem ?? "it doesn't verify"}</span>
-              )],
-            ]}
-          />
-        </section>
-
-        {pack.versions.map((v, idx) => {
-          const scope = v.scope;
-          const approved = scope?.approved ?? null;
-          return (
-            <section key={v.id} className="k-sec" data-evidence-version={v.id}>
-              <h3>{idx === 0 ? "Request and approval" : `Revision ${idx}`}</h3>
-              {pack.versions.length > 1 && <p className="k-note k-mono">{v.id}</p>}
-              <KFacts
-                rows={[
-                  ["Filed", <>{at(v.filedAt)} by {v.filedBy === null || v.filedBy.name === null ? "automation" : v.filedBy.name}</>] as const,
-                  ...(scope === null ? [["Plan", "None written"] as const] : [
-                    ["Goal", scope.goal] as const,
-                    ...(scope.outOfScope ? [["Not in scope", scope.outOfScope] as const] : []),
-                    ...(scope.touches.length ? [["Touches", <>{scope.touches.map((t, i) => <span key={t}>{i > 0 && ", "}<span className="k-mono">{t}</span></span>)}</>] as const] : []),
-                    ...(scope.acceptance.length ? [["Requirements", <ol className="h-ol">{scope.acceptance.map(a => <li key={a.id}>{a.statement}</li>)}</ol>] as const] : []),
-                    ...(scope.budgetUsd !== null ? [["Budget", usd(scope.budgetUsd)] as const] : []),
-                    ["Approved", approved === null ? "Not approved" : <>{approved.by}{basisWords[approved.basis] ?? ""} · {at(approved.at)}{!approved.current && " · the plan changed after this"}</>] as const,
-                    ["Plan version", shortHash(scope.digest)] as const,
-                  ]),
-                ]}
-              />
-            </section>
-          );
-        })}
-
-        <section className="k-sec">
-          <h3>Agents</h3>
-          {runs.length === 0 ? <KNote>No agent has run for this task yet.</KNote> : (
-            <div className="h-table" role="table" aria-label="Agents">
-              <div className="h-tr h-th" role="row">
-                <span role="columnheader">Run</span><span role="columnheader">Role</span><span role="columnheader">Agent</span>
-                <span role="columnheader">Outcome</span><span role="columnheader">Spend</span><span role="columnheader">Finished</span><span role="columnheader">Commit</span>
-              </div>
-              {runs.map(r => (
-                <div key={r.id} className="h-tr" role="row">
-                  <span role="cell"><a className="k-mono k-link" href={`/r/${r.id}?record=1`}>#{r.id}</a></span>
-                  <span role="cell">{r.role}</span>
-                  <span role="cell">{r.agent}{r.model && <> <span className="k-mono">{r.model}</span></>}</span>
-                  <span role="cell">{r.outcome === null ? "Running" : sentenceCase(r.outcome)}</span>
-                  <span role="cell" className="k-num">{usd(r.costUsd)}</span>
-                  <span role="cell">{at(r.finishedAt)}</span>
-                  <span role="cell">{shortHash(r.head)}</span>
-                </div>
-              ))}
-            </div>
-          )}
-        </section>
-
-        <section className="k-sec" data-evidence-result="">
-          <h3>Result</h3>
-          {pack.result === null ? <KNote>No result yet.</KNote> : (
-            <KFacts
-              rows={[
-                ["Checks", <>{pack.result.checks.detail}{pack.result.checks.command && <> <span className="k-mono">{pack.result.checks.command}</span></>}</>],
-                ["Completed", pack.result.completedBy === null ? "Not yet" : <>{pack.result.completedBy} · {at(pack.result.completedAt)}</>],
-                ["Published", pack.result.publication === null ? "Not published" : sentenceCase(pack.result.publication.state)],
-                ["Commit", <>{shortHash(pack.result.base)} → {shortHash(pack.result.head)}</>],
-              ]}
-            />
-          )}
-        </section>
-
-        <section className="k-sec">
-          <h3>Audit log</h3>
-          {entries.length === 0 ? <KNote>No entries.</KNote> : (
-            <ul className="h-log">
-              {[...entries].reverse().map(e => (
-                <li key={e.id} data-ledger-id={e.id}>
-                  <span className="k-num k-muted">{at(e.at)}</span>
-                  <span><b>{e.actor}</b> {e.action}</span>
-                  <span className="k-muted">{e.outcome}</span>
-                  <span className="h-seal">{shortHash(e.seal?.hash ?? null)}</span>
-                </li>
-              ))}
-            </ul>
-          )}
-          {requests > 0 && <KNote>Plus {plural(requests, "request")} made through the console (accepted or refused), listed in the JSON.</KNote>}
-          {pack.ledger.truncated && <KNote>This record holds {entries.length} of the task's entries and the newest {requests} requests; the audit log export has the rest.</KNote>}
-        </section>
-
-        <p className="k-note h-foot">Record digest <span className="k-mono">{pack.digest}</span>.</p>
+        <EvidenceRecordParts pack={pack} />
         <div className="h-phone-tools"><KLinkButton href={jsonHref} download label="Download JSON" /></div>
       </KDoc>
     </div>
@@ -1597,11 +1488,8 @@ export function ReleaseSheetView({ view }: { view: BrowserReleaseSheetView }) {
         <input type="hidden" name="nonce" value={view.nonce} />
         <input type="hidden" name="digest" value={view.digest} />
         <input type="hidden" name="sheet" value="release" />
-        {view.remembered ? (
-          <input type="hidden" name="token" value="" />
-        ) : (
-          <StepUpField proof="mode-sign" value={token} onChange={setToken} label="Your password" />
-        )}
+        {/* A remembered password is the proof: the form carries no password field at all. */}
+        {view.remembered ? null : <StepUpField proof="mode-sign" value={token} onChange={setToken} label="Your password" />}
         <KActs><KButton variant="primary" type="submit" label="Approve release" /></KActs>
       </PostForm>
     );
@@ -1908,7 +1796,7 @@ function DemoResultCard({ exchange, result }: { exchange: BrowserDemoExchange; r
         <p className="meta"><a href={result.taskHref}>Open the task</a></p>
       )}
       {result.diff !== null && (
-        <details className="demo-evidence" open={exchange.state === "ready"}>
+        <details className="demo-evidence" open={exchange.state === "ready" || undefined}>
           <summary>Changes</summary>
           <pre className="demo-diff"><DemoDiffLines diff={result.diff} /></pre>
         </details>

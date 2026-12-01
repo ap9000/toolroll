@@ -1,6 +1,6 @@
 import React from "react";
 import type { PeopleView as PeopleDataView } from "../../settings-data.js";
-import { KActs, KButton, KChip, KDisclose, KLinkButton, KNote, KSettingsShell } from "../ui/kit/index.js";
+import { KActs, KButton, KChip, KDisclose, KFormRow, KInput, KLinkButton, KNote, KSelect, KSettingsShell } from "../ui/kit/index.js";
 import { KCode, KSettingsRecord, KSettingsSection, SettingsAnswer, SettingsSectionForm } from "./settings-form.js";
 import type { PeopleAuditData, SettingsBrowserView, SettingsFormSpec, SessionsViewData } from "./settings-types.js";
 
@@ -291,138 +291,67 @@ export function PeopleView({ view }: { view: Extract<SettingsBrowserView, { kind
 }
 
 export function SessionsView({ data, said, problem }: { data: SessionsViewData; said: string | null; problem: string | null }): React.ReactElement {
-  const activeTokens = data.tokens.filter((t) => t.revoked === null);
+  // An act on this page (sign out, revoke): one button, nothing to prove (the proof row covers only making a token).
+  const act = (fields: Record<string, string>, label: string, variant: "outline" | "danger" = "outline") => (
+    <SettingsSectionForm form={{ action: "/settings/sessions", hidden: { ...fields, ...(data.everyone ? { everyone: "1" } : {}) }, save: { label, variant, sm: true }, fields: [] }} />
+  );
   return (
-    <KSettingsShell group="access" title="Sessions and tokens" lead="Signed-in browsers and remote API tokens." sub back="/settings/access">
+    <KSettingsShell group="access" title="Sessions and tokens" sub back="/settings/access">
       <SettingsAnswer said={said} problem={problem} />
-      {data.canSeeEveryone ? (
-        <KActs>
-          <KLinkButton
-            href={data.everyone ? "/settings/sessions" : "/settings/sessions?everyone=1"}
-            variant="ghost"
-            sm
-            label={data.everyone ? "Show only yours" : "Show everyone’s"}
-          />
-        </KActs>
-      ) : null}
-      <KSettingsSection id="sessions" title="Signed-in browsers">
+      <KSettingsSection
+        id="signed-in"
+        title={<>Signed in{data.canSeeEveryone ? <> <KLinkButton href={data.everyone ? "/settings/sessions" : "/settings/sessions?everyone=1"} variant="ghost" sm label={data.everyone ? "Show only mine" : "Show everyone’s"} /></> : null}</>}
+      >
         {data.sessions.length === 0 ? (
-          <KNote>No active browser sessions.</KNote>
+          <KNote>No one else is signed in.</KNote>
         ) : (
-          <div className="k-srecs">
-            {data.sessions.map((sess) => (
-              <KSettingsRecord
-                key={sess.idHash}
-                title={
-                  <>
-                    {data.everyone ? `${sess.account} · ${sess.label}` : sess.label} {sess.current ? <KChip word="This browser" tone="done" /> : null}
-                  </>
-                }
-                sub={`Signed in ${sess.created}`}
-                when={`Last active ${sess.lastUsed}`}
-                action={
-                  <SettingsSectionForm
-                    form={{
-                      action: "/settings/sessions",
-                      hidden: { action: "end-session", session: sess.idHash, ...(data.everyone ? { everyone: "1" } : {}) },
-                      save: { label: sess.current ? "Sign out" : "Sign out browser", variant: "ghost", sm: true },
-                      fields: [],
-                    }}
-                  />
-                }
-              />
-            ))}
-          </div>
+          data.sessions.map((one) => (
+            <KSettingsRecord
+              key={one.idHash}
+              data-session={one.idShort}
+              title={<>{data.everyone ? <><b>{one.account}</b> · </> : null}{one.device}{one.here ? <> <KChip word="This browser" /></> : null}</>}
+              sub={one.sub}
+              when={one.when}
+              action={one.here ? undefined : act({ action: "end-session", session: one.idHash }, "Sign out")}
+            />
+          ))
         )}
-        {data.sessions.length > 1 ? (
-          <SettingsSectionForm
-            form={{
-              action: "/settings/sessions",
-              hidden: { action: "end-others", ...(data.everyone ? { everyone: "1" } : {}) },
-              save: { label: "Sign out all other browsers", variant: "outline", sm: true },
-              fields: [],
-            }}
-          />
-        ) : null}
+        {data.others > 0 && !data.everyone ? <KActs>{act({ action: "end-others" }, `Sign out everywhere else (${data.others})`)}</KActs> : null}
       </KSettingsSection>
 
-      <KSettingsSection id="tokens" title="API tokens" lead="For scripts, CLI, and remote tools acting as you.">
-        {data.limitsNote ? <KNote>{data.limitsNote}</KNote> : null}
+      <KSettingsSection id="api-tokens" title="API tokens" lead={<>For scripts and CI: send <KCode>Authorization: Bearer &lt;token&gt;</KCode>. A token can’t approve anything.</>}>
         {data.tokens.length === 0 ? (
           <KNote>No API tokens.</KNote>
         ) : (
-          <div className="k-srecs">
-            {data.tokens.map((tok) => (
-              <KSettingsRecord
-                key={tok.id}
-                data-token={tok.id}
-                title={
-                  <>
-                    {data.everyone ? `${tok.account} · ${tok.name}` : tok.name}{" "}
-                    {tok.revoked ? <KChip word="Revoked" tone="failed" /> : <KChip word={tok.access} />}
-                  </>
-                }
-                sub={`Expires ${tok.expires}${tok.revoked ? ` · ${tok.revoked}` : ""}`}
-                when={tok.lastUsed ? `Last used ${tok.lastUsed}` : `Created ${tok.created}`}
-                action={
-                  tok.revoked === null ? (
-                    <SettingsSectionForm
-                      form={{
-                        action: "/settings/sessions",
-                        hidden: { action: "revoke-token", token: tok.id, ...(data.everyone ? { everyone: "1" } : {}) },
-                        save: { label: "Revoke", variant: "danger", sm: true },
-                        fields: [],
-                      }}
-                    />
-                  ) : undefined
-                }
-              />
-            ))}
-          </div>
-        )}
-        <KDisclose summary="Create API token" open={activeTokens.length === 0}>
-          {data.hasPassword ? (
-            <SettingsSectionForm
-              form={{
-                id: "create-token-form",
-                proof: "sessions-token",
-                action: "/settings/sessions",
-                hidden: { action: "create-token" },
-                native: true,
-                save: { label: "Create API token" },
-                confirm: "Create API token",
-                note: "The secret is shown once after creation.",
-                fields: [
-                  { kind: "input", id: "token-name", name: "name", label: "Token name", placeholder: "CI or local script", required: true },
-                  ...(data.canAct
-                    ? [
-                        {
-                          kind: "radios" as const,
-                          name: "access",
-                          legend: "Access",
-                          current: "read",
-                          items: [
-                            { value: "read", label: "Read only", text: "Read status and logs." },
-                            { value: "act", label: "Read and act", text: "Approve and send work." },
-                          ],
-                        },
-                      ]
-                    : []),
-                  {
-                    kind: "select",
-                    id: "token-days",
-                    name: "days",
-                    label: "Expires in",
-                    current: String(data.daysChoices[0] ?? 30),
-                    items: data.daysChoices.map((d) => [String(d), `${d} days`] as const),
-                  },
-                ],
-              }}
+          data.tokens.map((one) => (
+            <KSettingsRecord
+              key={one.id}
+              data-token={one.id}
+              title={<>{data.everyone ? <><b>{one.account}</b> · </> : null}{one.name}</>}
+              sub={one.sub}
+              when={one.when}
+              action={act({ action: "revoke-token", token: one.id }, "Revoke", "danger")}
             />
-          ) : (
-            <KNote>Set a password in General before creating API tokens.</KNote>
-          )}
-        </KDisclose>
+          ))
+        )}
+        {data.everyone ? null : (
+          <KDisclose summary="New API token" open={data.tokens.length === 0}>
+            <SettingsSectionForm
+              form={{ id: "token-form", proof: "sessions-token", action: "/settings/sessions", native: true, hidden: { action: "create-token" }, save: { label: "Make the token" }, confirm: "Make an API token", fields: [] }}
+            >
+              <KFormRow label="Name" hint="So you can tell it apart later.">
+                <KInput id="token-name" name="name" maxLength={60} required placeholder="for example: CI" autoComplete="off" />
+              </KFormRow>
+              <KFormRow label="It can">
+                <KSelect id="token-access" name="access" aria-label="It can" defaultValue="read" items={[["read", "Read (tasks, results, the ledger)"], ["act", "Act as you (file and manage work; never approve)"]]} />
+              </KFormRow>
+              <KFormRow label="Expires in">
+                <KSelect id="token-days" name="days" aria-label="Expires in" defaultValue="90" items={data.daysChoices.map((days) => [String(days), `${days} days`] as const)} />
+              </KFormRow>
+              <KNote>Making a token is a new way in, so it always asks for your password. The token is shown once, on the next page.</KNote>
+            </SettingsSectionForm>
+          </KDisclose>
+        )}
       </KSettingsSection>
 
       {data.requestLimits ? (

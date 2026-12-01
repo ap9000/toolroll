@@ -203,10 +203,11 @@ describe("the demo", () => {
         headers: { cookie, origin: at, "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ csrf, ...form }) });
       const register = await send("/fleet/runner/register", { name: "sneaky", capacity: "1", token: "x", nonce: "0".repeat(32) });
       expect(register.status).toBe(403);
-      expect(await register.text()).toContain("The demo doesn&#39;t register computers.");
+      // Drawn by React inside the workspace, which escapes the apostrophe as &#x27;.
+      expect(await register.text()).toContain("The demo doesn&#x27;t register computers.");
       const retire = await send("/fleet/runner/retire", { name: "demo-box", token: "x" });
       expect(retire.status).toBe(403);
-      expect(await retire.text()).toContain("The demo doesn&#39;t retire computers.");
+      expect(await retire.text()).toContain("The demo doesn&#x27;t retire computers.");
       expect(rows()).toBe(before);
       // Its pages offer neither.
       expect((await fetch(`${at}/settings/change/register-computer`, { headers: { cookie } })).status).toBe(403);

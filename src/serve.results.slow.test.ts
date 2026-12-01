@@ -2462,7 +2462,7 @@ describe("the review cockpit (Priority 5): a ranked, verified projection of comp
     const stale = await post(cookie, `/r/${run}/revise`, { csrf, return: `/r/${run}`, batch: String(e), source: shown.source });
     const staleWords = await stale.text();
     expect(stale.status, staleWords.slice(staleWords.indexOf("<main>"))).toBe(409);
-    expect(staleWords).toContain("the task&#39;s terms changed since this page was shown");
+    expect(staleWords).toMatch(/the task(?:'|&#x27;|&#39;)s terms changed since this page was shown/);
     const oldAfterRescope = await post(cookie, `/r/${run}/revise`, oldBody);
     expect(oldAfterRescope.status).toBe(303);
     expect(oldAfterRescope.headers.get("location")).toBe(sealed.headers.get("location"));

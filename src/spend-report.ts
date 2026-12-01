@@ -18,7 +18,7 @@ import { chatTurnAmountOf, reportedCostUsdOf, runAmountOf, type ReportedAmount }
 import { filersOf, subagentFilers, type Billing } from "./spend.js";
 
 type SpendSource = "run" | "chat" | "lead" | "subagent" | "draft" | "sort" | "eval";
-type SpendRole = "builder" | "repair" | "planner" | "reviewer" | "scout" | "lead" | "chat" | "subagent" | "flow" | "evals";
+export type SpendRole = "builder" | "repair" | "planner" | "reviewer" | "scout" | "lead" | "chat" | "subagent" | "flow" | "evals";
 /** What the work's own records prove about its billing. */
 type BillingEvidence = Billing | "unproved";
 type ChargeBasis = "reported" | "settled" | "estimated";

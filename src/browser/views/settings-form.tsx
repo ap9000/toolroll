@@ -9,6 +9,7 @@ import {
   KDisclose,
   KFacts,
   KFormRow,
+  KIcon,
   KInfoLine,
   KInput,
   KLinkButton,
@@ -24,10 +25,6 @@ import {
 import { isTypedOnlyProof, LocalStepUpContext, Passwordless, PostForm, StepUpContext, StepUpField } from "../ui/index.js";
 import type { SettingsBlockItem, SettingsFieldSpec, SettingsFormSpec, SettingsProjectChoice, SettingsSectionBlock } from "./settings-types.js";
 
-/** Uppercase sentence helper without mutating empty strings. */
-export function sentence(text: string): string {
-  return text === "" ? "" : `${text.charAt(0).toUpperCase()}${text.slice(1)}`;
-}
 
 /** Resolve the effective form submission URL even if named inputs shadow DOM form properties. */
 export function formActionOf(form: HTMLFormElement, submitter: HTMLElement | null): string {
@@ -52,6 +49,7 @@ export function KSettingsSection({
   title,
   state,
   lead,
+  right,
   tabIndex,
   children,
 }: {
@@ -59,6 +57,8 @@ export function KSettingsSection({
   title: React.ReactNode;
   state?: React.ReactNode;
   lead?: React.ReactNode;
+  /** One act beside the heading (an Add). */
+  right?: React.ReactNode;
   tabIndex?: number | undefined;
   children: React.ReactNode;
 }): React.ReactElement {
@@ -69,6 +69,7 @@ export function KSettingsSection({
           {title}
           {state ? <span className="k-ssec-state">{state}</span> : null}
         </h2>
+        {right ?? null}
         {lead ? <p className="k-ssec-lead">{lead}</p> : null}
       </div>
       <div className="k-ssec-b">{children}</div>
@@ -126,8 +127,8 @@ export function HiddenPostForm({
   );
 }
 
-/** Stateful radio wrapper for declarative fields. */
-function ControlledRadios({
+/** Stateful radio wrapper for declarative fields (and a hand-built form row). */
+export function SettingsRadios({
   name,
   legend,
   initial,
@@ -142,10 +143,11 @@ function ControlledRadios({
   return <KRadios name={name} legend={legend} current={current} items={items} onChange={setCurrent} />;
 }
 
-/** Shared status banner for ?said= and ?problem= query feedback. */
+/** Shared status banner for ?said= and ?problem= query feedback, in the server's own words (a tool or project name
+ * that starts the line keeps its case). */
 export function SettingsAnswer({ said, problem }: { said?: string | null; problem?: string | null }): React.ReactElement | null {
-  if (problem) return <KNotice>{sentence(problem)}</KNotice>;
-  if (said) return <KInfoLine>{sentence(said)}</KInfoLine>;
+  if (problem) return <KNotice>{problem}</KNotice>;
+  if (said) return <KInfoLine>{said}</KInfoLine>;
   return null;
 }
 
@@ -211,6 +213,33 @@ function SettingsFieldView({ field }: { field: SettingsFieldSpec }): React.React
       </KFormRow>
     );
   }
+  if (field.kind === "status") {
+    return field.state === "failing"
+      ? <p className="k-notice" role="alert" data-monitoring={field.sink} data-state={field.state}><KIcon name="alert" small /><span>{field.text}</span></p>
+      : <p className="k-note" data-monitoring={field.sink} data-state={field.state}>{field.text}</p>;
+  }
+  if (field.kind === "row") {
+    return <KFormRow label={field.label} hint={field.hint ?? undefined} variant={field.layout ?? ""}>{null}</KFormRow>;
+  }
+  if (field.kind === "disclose") {
+    return <KDisclose summary={field.label}>{field.fields.map((one, idx) => <SettingsFieldView key={idx} field={one} />)}</KDisclose>;
+  }
+  if (field.kind === "segment") {
+    return (
+      <KFormRow label={field.label} hint={field.hint ?? undefined}>
+        <div className="k-seg" role="group" aria-label={field.label}>
+          {field.items.map(([value, label]) => <button key={value} type="submit" name={field.name} value={value} aria-pressed={String(field.current === value) as "true" | "false"}>{label}</button>)}
+        </div>
+      </KFormRow>
+    );
+  }
+  if (field.kind === "color") {
+    return (
+      <KFormRow label={field.label} hint={field.hint ?? undefined}>
+        <input type="color" name={field.name} defaultValue={field.value} aria-label={field.ariaLabel} style={{ width: "40px", height: "36px", padding: "2px", border: "1px solid var(--so-input-line)", borderRadius: "8px", background: "var(--so-paper)", cursor: "pointer" }} />
+      </KFormRow>
+    );
+  }
   if (field.kind === "input") {
     return (
       <KFormRow label={field.label} hint={field.hint ?? undefined} variant={field.layout ?? ""}>
@@ -221,10 +250,13 @@ function SettingsFieldView({ field }: { field: SettingsFieldSpec }): React.React
           defaultValue={field.value}
           placeholder={field.placeholder}
           required={field.required}
+          pattern={field.pattern}
+          spellCheck={field.spellCheck}
+          autoComplete={field.autoComplete}
           min={field.min}
           max={field.max}
           step={field.step}
-          aria-label={field.label}
+          aria-label={field.ariaLabel ?? field.label}
         />
       </KFormRow>
     );
@@ -262,7 +294,7 @@ function SettingsFieldView({ field }: { field: SettingsFieldSpec }): React.React
   if (field.kind === "radios") {
     return (
       <KFormRow label={field.legend} hint={field.hint ?? undefined} variant={field.layout ?? "wide"}>
-        <ControlledRadios name={field.name} legend={field.legend} initial={field.current} items={field.items} />
+        <SettingsRadios name={field.name} legend={field.legend} initial={field.current} items={field.items} />
       </KFormRow>
     );
   }
@@ -608,7 +640,7 @@ export function SettingsSectionForm({ form, children }: { form: SettingsFormSpec
         ))}
         {children}
         <div className="k-sproof" data-k-proof="">
-          <StepUpField proof={form.proof} value={stepUpValue} onChange={setStepUpValue} optional={jsReady} {...(formId ? { id: `${formId}-proof` } : {})} />
+          <StepUpField proof={form.proof} value={stepUpValue} onChange={setStepUpValue} optional={form.proofWhen !== undefined} askedElsewhere={jsReady} {...(formId ? { id: `${formId}-proof` } : {})} />
         </div>
         {form.note ? <KNote>{form.note}</KNote> : null}
         <div className="k-ssave">
@@ -835,6 +867,9 @@ function SettingsBlockItemsView({ items }: { items: readonly SettingsBlockItem[]
             </div>
           );
         }
+        if (item.type === "code-line") {
+          return <KFormRow key={idx} label={item.label} hint={item.hint} variant="wide"><code className="k-scode">{item.code}</code></KFormRow>;
+        }
         return (
           <div key={idx}>
             {item.title ? <p className="k-note">{item.title}</p> : null}
@@ -849,7 +884,8 @@ function SettingsBlockItemsView({ items }: { items: readonly SettingsBlockItem[]
 /** Render a declarative section block. */
 export function SettingsSectionBlockView({ section, asked = false }: { section: SettingsSectionBlock; asked?: boolean }): React.ReactElement {
   return (
-    <KSettingsSection id={section.id} title={section.title} state={section.state} lead={section.lead} tabIndex={asked ? -1 : undefined}>
+    <KSettingsSection id={section.id} title={section.title} state={section.state} lead={section.lead} tabIndex={asked ? -1 : undefined}
+      right={section.right === undefined ? undefined : <span id={section.right.id}><SettingsBlockItemsView items={section.right.items} /></span>}>
       <SettingsBlockItemsView items={section.items} />
     </KSettingsSection>
   );

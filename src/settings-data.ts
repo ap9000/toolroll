@@ -332,6 +332,8 @@ export type ApprovalRulesView = {
   rules: ApprovalRules & { updatedBy: string | null; updatedAt: string | null };
   canChange: boolean;
   approvers: number;
+  /** The rules in plain words (approval-policy.ts rulesSummary), for anyone who can see the project. */
+  summary: string;
 };
 
 export type ReleaseApprovalView = {

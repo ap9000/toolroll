@@ -20,7 +20,7 @@ import { labelOf, nameOf } from "../subagent-admin.js";
 import { grantTool } from "../subagent-tools.js";
 import { adapterPolicy } from "./route-policy.js";
 
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { INSTALLATION_SCOPE } from "../agentconfig.js";
@@ -40,6 +40,7 @@ import {
 authenticateAccount
 } from "../scope.js";
 import { budgetLabel,monthOf } from "../spend.js";
+import { limitNeedsYou } from "../settings-shared.js";
 import { PACKAGE_VERSION } from "../version.js";
 import type {
   ChatAppViewData,
@@ -51,6 +52,9 @@ import type {
   SettingsBrowserView,
   SettingsSectionBlock,
   SkillLibraryViewData,
+  ProjectSkillCard,
+  ProjectSkillsData,
+  SkillCardData,
   SpendViewData,
 } from "../browser/views/settings-types.js";
 import type { HandlerContext } from './handler-context.js';
@@ -125,6 +129,9 @@ import { clearProviderKey, keyStatus, plausibleKey, PROVIDER_KEY_ENV, readAuthMo
 import { NOTE_SURFACE } from "../lesson-notes.js";
 import { checkAboutYou,saveAboutYou } from "../lead-about.js";
 import { cancelCommitment,conditionWords,openCommitments } from '../lead-commitments.js';
+import { leadIdentityOf } from '../lead-identity.js';
+import { aboutYouOf } from '../lead-about.js';
+import { modelName as leadModelName, quickLeadModel } from '../lead-route.js';
 import { checkLeadIdentity } from "../lead-identity.js";
 import { mailboxAccess,readThroughImap } from "../mailbox.js";
 import { startConnect } from "../mcp-connect.js";
@@ -153,7 +160,8 @@ import { deleteProject,holdingsWords,PROJECT_RECOVERY_DELETE_MESSAGE } from "../
 import { applySavedKnowledge,changeKnowledge,knowledgeVersion,knowledgeView, type KnowledgeDraft } from "../project-knowledge.js";
 import { changeLearning } from "../project-learning.js";
 import { listDecisions,recordDecision,retireDecision } from "../project-memory.js";
-import { changeSkills,githubSkill,importSkill,reviseSkillTest,skillsView,testSkill,type SkillFile } from "../project-skills.js";
+import type { SavedSkill } from "../contracts/project-skills.js";
+import { changeSkills,effectiveSkillsForRepo,githubSkill,importSkill,reviseSkillTest,skillsView,testSkill,type SkillFile,type SkillsView } from "../project-skills.js";
 import { changeLibrarySkill, currentLibrary, dismissHeldBundleUpdate, enabledLibrarySkills, importGithubSkillBundle, importLibrarySkill, rollbackSkillBundle, setBundleAutoUpdate, setProjectSkillOptOut, skillLibraryView, sweepSkillBundleUpdates, type SkillLibraryView } from "../skill-library.js";
 import { LOCAL_SKILL_TOOLS, LOCAL_TOOL_LABELS, setLocalSkillSync, syncEnabledLocalTools, type LocalSkillTool } from "../skill-local-sync.js";
 import { signedIn } from "../oauth-run-token.js";
@@ -172,7 +180,7 @@ import { checkSlackCredentials,clearSlackCredentials,loadSlackCredentials,saveSl
 import { ACK_REFUSED_META } from "../chat-live.js";
 import { approvalFactsNow } from "./screen.js";
 import { spendReport,spendReportCsv,spendRows } from "../spend-report.js";
-import { savingsReportOrError } from "../route-savings.js";
+import { notEnoughWords, pricesWords, savingsReportOrError, sideWords } from "../route-savings.js";
 import { notePlanLimitsViewed } from "../plan-limits-demand.js";
 import { budgetStates,monthNamed,spendItems,usd as spendUsd,subagentNames as subagentNamesOf } from "../spend.js";
 import { removeSsoSettings,saveSsoSettings,SSO_CALLBACK,ssoChangeWords } from "../sso-settings.js";
@@ -183,7 +191,7 @@ import { landedSummary, type LandedSummary } from "../landed-cleanup.js";
 import { bytesWords, CLEANUP_CHOICES, IDLE_CHOICES, idleCleanupWords, parseCleanup,parseIdle } from "../storage.js";
 import { setTaskSizing, taskSizingSetting } from "../task-sizing.js";
 import { localActNow } from "../local-owner.js";
-import { checkoutIdle,isDigestTime,liveBackupState,setCheckoutIdle,localModeOf,RESULT_SCREENSHOTS,setLeadQuickAnswers,setLiveBackupSettings,setLocalModeOff,type BackupRun, type BackupSettings, type LiveBackupState, type MonitoringStatus, type ResultScreenshots,type Store, type VerifyCommand } from "../store.js";
+import { checkoutIdle,isDigestTime,leadQuickAnswersOn,liveBackupState,setCheckoutIdle,localModeOf,RESULT_SCREENSHOTS,setLeadQuickAnswers,setLiveBackupSettings,setLocalModeOff,type BackupRun, type BackupSettings, type LiveBackupState, type MonitoringStatus, type ResultScreenshots,type Store, type VerifyCommand } from "../store.js";
 import { defaultLiveFolder,liveCopies,liveFolderOf,liveFolderProblem } from "../live-backup.js";
 import { checkTeamsCredentials,clearTeamsCredentials,loadTeamsCredentials,saveTeamsCredentials,TeamsError } from "../teams-api.js";
 import { TEAMS_MESSAGES_PATH } from "../teams.js";
@@ -252,10 +260,19 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     // A person looking at plan limits: the limits loop keeps them fresh for the next ten minutes (plan-limits-demand.ts).
     notePlanLimitsViewed(store, now);
     const windows = limitsView(store.providerLimits(), [], { project: projectName, subagent: id => subagentNames.get(id) ?? `Subagent ${id}` }, now);
+    // Suggestions and rules (results-routing slice 4): read-only, for every project this console shows, with each row's
+    // words drawn here (route-savings.ts), where its figures are read.
+    const savingsRead = savingsReportOrError(store, consoleProjects(), now);
+    const savings = savingsRead === null || "error" in savingsRead ? savingsRead : { ...savingsRead, rows: savingsRead.rows.map(row => ({ ...row,
+      sides: { configured: sideWords(row.configured), cheaper: sideWords(row.cheaper) }, notEnough: notEnoughWords(row), pricesLine: pricesWords(row) })) };
+    // Each saved limit's row, named as a person reads it: the one Settings flags (Needs you) first, then the other saved
+    // limits, then Everything and each project with none yet.
+    const savedRows: LimitRowView[] = budgets.map(budget => ({ target: `${budget.scope}:${budget.key}`, budget, spentMicrousd: budget.spentMicrousd,
+      label: budget.scope === "installation" ? "Everything" : budget.scope === "project" ? projectName(budget.key)
+        : budgetLabel(budget, budget.scope === "subagent" ? subagentNames.get(Number(budget.key)) ?? `Subagent ${budget.key}` : undefined).replace(/'s$/, "") }));
+    const limitRows = [...savedRows.filter(one => limitNeedsYou(one.budget!)), ...savedRows.filter(one => !limitNeedsYou(one.budget!)), ...unlimited];
     const view = { month: month.name, previous: shift(-1), next: month.name === current.name ? null : shift(1), current: current.name, report: spendReport(rows),
-      budgets, unlimited, targets, windows, subagentNames, edit, facts: approvalFactsNow(),
-      // Suggestions and rules (results-routing slice 4): read-only, for every project this console shows.
-      savings: savingsReportOrError(store, consoleProjects(), now) };
+      budgets, unlimited, targets, windows, subagentNames, edit, facts: approvalFactsNow(), savings, limitRows };
     // A refusal for the open form shows in the form; anything else under the limits' heading.
     const said = { said: url.searchParams.get("said"), problem: edit === null ? url.searchParams.get("problem") : null };
     const spendData: SpendViewData = {
@@ -267,7 +284,6 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
       kind: "settings-spend",
       view: spendData,
       projects: consoleProjects().map(repo => ({ repo, name: projectName(repo) })),
-      requestBudget: null,
       said: said.said,
       problem: said.problem,
     }, { chrome: chromeFor(null, "spend"), sensitive: true }));
@@ -541,8 +557,8 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     const changed = (at: string | null, by: string | null) => at === null ? null : `Changed ${when(at)}${by === null ? "" : ` by ${by}`}`;
     const live = chosen === "" ? null : store.activeMode(chosen, now);
     const rulesView = chosen === ""
-      ? { repo: "", name: "", rules: { notRequester: false, protectProject: false, protectedPaths: [], updatedBy: null, updatedAt: null }, canChange: false, approvers: 0 }
-      : { repo: chosen, name: projectName(chosen), rules: store.approvalRules(chosen), canChange: who.via === "cookie" && store.isInstanceOperator(who.name), approvers };
+      ? { repo: "", name: "", rules: { notRequester: false, protectProject: false, protectedPaths: [], updatedBy: null, updatedAt: null }, canChange: false, approvers: 0, summary: "" }
+      : (() => { const rules = store.approvalRules(chosen); return { repo: chosen, name: projectName(chosen), rules, canChange: who.via === "cookie" && store.isInstanceOperator(who.name), approvers, summary: rulesSummary(rules) }; })();
     const releaseView = !releases || release === null ? null : { repo: chosen, auto: release.auto, setBy: release.setBy, at: release.at, canChange: who.via === "cookie" && who.role === "approver" && !store.isDemo() && store.accountCanAccess(who.name, chosen) };
     return sendScreen(response, 200, settingsViewScreen("Approvals and safety", {
       kind: "settings-approval",
@@ -930,7 +946,12 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
         keyWords,
         subagents,
         subagentMode: url.pathname === "/settings/lead/subagents",
-        promises: openCommitments(store, who.name).map(one => ({ id: one.id, what: one.what, when: conditionWords(store, one.condition) })),
+        promises: openCommitments(store, who.name, 50).map(one => ({ id: one.id, what: one.what, when: conditionWords(store, one.condition), until: one.expiresAt })),
+        // Name and persona, what the lead knows about this person, and quick answers (each saved line says so once).
+        identity: leadIdentityOf(store, who.name),
+        saved: url.searchParams.get("saved"),
+        about: aboutYouOf(store, who.name),
+        quick: { on: leadQuickAnswersOn(store), model: leadModelName(quickLeadModel(store)), canChange: who.role === "approver" && store.isInstanceOperator(who.name) },
       },
       said: url.searchParams.get("said"),
       problem: url.searchParams.get("problem"),
@@ -3779,10 +3800,28 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
         problem: null,
       }, { chrome: chromeFor(chosen || project, "settings") }));
     }
+    // This project's own skills (project-skills.ts): its library, each skill's one status for new tasks here, its
+    // tests and its selection history. A project that can't be read says so in its place.
+    let projectSkills: ProjectSkillsData | null = null;
+    if (chosen) {
+      try {
+        const agent = resolvePhaseAgent(store, "build", chosen, {});
+        projectSkills = projectSkillsDataOf(skillsView(store, chosen, ctx.who.name), {
+          canManage: ctx.who.role === "approver" && ctx.who.via === "cookie",
+          focus: url.searchParams.get("skill") ?? "",
+          effective: effectiveSkillsForRepo(store, chosen).packages,
+          agent: agent.ok ? `Report agent: ${agent.spec.provider} · ${agent.spec.model ?? "default"}. Change it on the test task before approval` : "Choose a report agent on the test task before approval",
+          ...(extra.pasteDraft !== undefined ? { draft: { method: "paste", content: extra.pasteDraft } } : {}),
+        });
+      } catch (error) {
+        projectSkills = { problem: error instanceof Error ? error.message : "Skills are unavailable. Reload to retry." };
+      }
+    }
     const title = chosen ? `Skills for ${projectName(chosen)}` : "Skills";
     return sendScreen(response, status, settingsViewScreen(title, {
       kind: "settings-skills",
       mode: "main",
+      projectSkills,
       repo: chosen || null,
       projectName: chosen ? projectName(chosen) : null,
       projects: projects.map(repo => ({ repo, name: projectName(repo) })),
@@ -3909,15 +3948,17 @@ export function buildIntegrationsSections(list: readonly Integration[], checking
 }
 
 function buildMonitoringSections(s: MonitoringSettings, statusList: readonly MonitoringStatus[], head: number, origin: string | null): SettingsSectionBlock[] {
-  const statusOf = (sink: string, address: string | null): SettingsBlockItem[] => {
+  // How a destination is doing, in one line, under its field. An empty field already says it's off; a status for another
+  // address (it just changed) says nothing about this one yet.
+  const statusOf = (sink: string, address: string | null): SettingsFieldSpec[] => {
     if (address === null) return [];
     const one = statusList.find(row => row.sink === sink && row.target === targetOf(address));
-    if (one === undefined || (one.lastOkAt === null && one.lastError === null)) return [{ type: "note", text: "Starting: the first delivery goes out within a few seconds." }];
+    if (one === undefined || (one.lastOkAt === null && one.lastError === null)) return [{ kind: "status", sink, state: "starting", text: "Starting: the first delivery goes out within a few seconds." }];
     if (one.failures > 0 && one.lastError !== null) {
-      return [{ type: "notice", text: `Failing: ${one.lastError}${one.nextTryAt === null ? "" : ` · trying again ${utcWhen(one.nextTryAt)}`}` }];
+      return [{ kind: "status", sink, state: "failing", text: `Failing: ${one.lastError}${one.nextTryAt === null ? "" : ` · trying again ${utcWhen(one.nextTryAt)}`}` }];
     }
     const behind = Math.max(0, head - one.through);
-    return [{ type: "note", text: `${sink === "traces" ? "Sending" : `Sent through entry #${one.through}`}${one.lastOkAt === null ? "" : ` · last ${utcWhen(one.lastOkAt)}`}${behind > 0 && sink !== "traces" ? ` · ${behind} to go` : ""}` }];
+    return [{ kind: "status", sink, state: "ok", text: `${sink === "traces" ? "Sending" : `Sent through entry #${one.through}`}${one.lastOkAt === null ? "" : ` · last ${utcWhen(one.lastOkAt)}`}${behind > 0 && sink !== "traces" ? ` · ${behind} to go` : ""}` }];
   };
   const metrics = origin === null ? "/metrics" : `${origin}/metrics`;
   return [
@@ -3926,9 +3967,6 @@ function buildMonitoringSections(s: MonitoringSettings, statusList: readonly Mon
       title: "Audit stream and traces",
       lead: "Every ledger entry with its seal, and each run as an OpenTelemetry span.",
       items: [
-        ...statusOf("webhook", s.webhook?.url ?? null),
-        ...statusOf("folder", s.folder?.path ?? null),
-        ...statusOf("traces", s.traces?.endpoint ?? null),
         {
           type: "form",
           form: {
@@ -3939,9 +3977,12 @@ function buildMonitoringSections(s: MonitoringSettings, statusList: readonly Mon
             native: true,
             fields: [
               { kind: "input", id: "monitoring-webhook", name: "webhook", type: "url", label: "Webhook", hint: "Blank: off.", value: s.webhook?.url ?? "", placeholder: "https://logs.example.com/toolroll" },
+              ...statusOf("webhook", s.webhook?.url ?? null),
               ...(s.webhook !== null ? [{ kind: "switch", id: "monitoring-rotate", name: "rotate", label: "Signing secret", hint: "Make a new one. It is shown once, after Save.", switchLabel: "Make a new signing secret", on: false, value: "1", layout: "inline" } satisfies SettingsFieldSpec] : []),
               { kind: "input", id: "monitoring-folder", name: "folder", label: "Folder", hint: "JSON Lines, a file per day. Blank: off.", value: s.folder?.path ?? "", placeholder: "/var/log/toolroll" },
+              ...statusOf("folder", s.folder?.path ?? null),
               { kind: "input", id: "monitoring-traces", name: "traces", type: "url", label: "Collector", hint: "OTLP over HTTP. Blank: off.", value: s.traces?.endpoint ?? "", placeholder: "https://otel.example.com:4318" },
+              ...statusOf("traces", s.traces?.endpoint ?? null),
               { kind: "input", id: "monitoring-header-name", name: "header-name", label: "Header name", hint: "Optional.", value: s.traces?.header?.name ?? "", placeholder: "x-honeycomb-team" },
               { kind: "secret", id: "monitoring-header-value", name: "header-value", label: "Header value", hint: s.traces?.header ? "Saved. Leave blank to keep it." : null, placeholder: s.traces?.header ? "Saved; leave blank to keep" : "API key" },
             ],
@@ -4420,7 +4461,7 @@ function buildSsoSections(settings: OidcSettings | null, redirectUrl: string | n
     const rule = settings?.rules[index] ?? null;
     const chosen = rule === null ? [] : rule.projects === "all" ? ["all"] : rule.projects;
     ruleFields.push(
-      { kind: "input", id: `sso-rule-${index}-group`, name: `group-${index}`, label: `Rule ${index + 1} group`, hint: index === 0 ? "The first rule that matches a person decides. Use * for everyone." : null, value: rule?.group ?? "", placeholder: index === 0 ? "Group, for example: engineering" : "Group" },
+      { kind: "input", id: `sso-rule-${index}-group`, name: `group-${index}`, label: `Rule ${index + 1} group`, hint: index === 0 ? "The first rule that matches a person decides." : null, value: rule?.group ?? "", placeholder: index === 0 ? "Group, for example: engineering" : "Group" },
       { kind: "select", id: `sso-rule-${index}-role`, name: `role-${index}`, label: `Rule ${index + 1} role`, current: rule?.role ?? "operator", items: [["operator", "Can manage and approve"], ["viewer", "Can view"]] },
       { kind: "checkboxes", name: `projects-${index}`, label: `Rule ${index + 1} projects`, items: [{ value: "all", label: "All projects", checked: chosen.includes("all") }, ...projects.map(one => ({ value: one.path, label: one.name, checked: chosen.includes(one.path) }))] },
     );
@@ -4428,7 +4469,7 @@ function buildSsoSections(settings: OidcSettings | null, redirectUrl: string | n
   const redirectItems: SettingsBlockItem[] = redirectUrl === null
     ? [{ type: "note", text: "Open this page from the address people use (your https address) to see the redirect address to register." }]
     : [
-        { type: "code", title: "Redirect address", code: redirectUrl },
+        { type: "code-line", label: "Redirect address", hint: "Register this with the provider as the sign-in redirect.", code: redirectUrl },
         ...(loopbackAddress(redirectUrl) ? [{ type: "info", text: "This page is open on a local address, which only this computer can reach, so a provider can’t send people back to it. Open this page from the address people use (your https address) and register that one instead." } satisfies SettingsBlockItem] : []),
       ];
   const sections: SettingsSectionBlock[] = [{
@@ -4452,9 +4493,12 @@ function buildSsoSections(settings: OidcSettings | null, redirectUrl: string | n
             { kind: "input", id: "sso-issuer", name: "issuer", type: "url", label: "Provider address (issuer)", value: settings?.issuer ?? "", placeholder: "https://acme.okta.com/oauth2/default", required: true },
             { kind: "input", id: "sso-client-id", name: "client-id", label: "Client ID", value: settings?.clientId ?? "", required: true },
             { kind: "secret", id: "sso-client-secret", name: "client-secret", label: "Client secret", hint: settings?.clientSecret ? "Saved. Leave blank to keep it." : "Leave blank for a public client." },
-            { kind: "input", id: "sso-label", name: "label", label: "Button says “Sign in with …”", value: settings?.label ?? "", placeholder: "Okta" },
-            { kind: "input", id: "sso-scopes", name: "scopes", label: "Scopes", value: settings?.scopes ?? "openid email profile" },
-            { kind: "input", id: "sso-groups-claim", name: "groups-claim", label: "Groups claim", value: settings?.groupsClaim ?? "groups" },
+            { kind: "disclose", label: "More", fields: [
+              { kind: "input", id: "sso-label", name: "label", label: "Button says “Sign in with …”", value: settings?.label ?? "", placeholder: "Okta" },
+              { kind: "input", id: "sso-scopes", name: "scopes", label: "Scopes", value: settings?.scopes ?? "openid email profile" },
+              { kind: "input", id: "sso-groups-claim", name: "groups-claim", label: "Groups claim", value: settings?.groupsClaim ?? "groups" },
+            ] },
+            { kind: "row", label: "Who may sign in", hint: "A person’s first matching group sets their role and projects, again at every sign-in. No match, no entry. Use * for everyone.", layout: "wide" },
             ...ruleFields,
             { kind: "radios", name: "passwords", legend: "Passwords", current: settings?.passwords === "operators" ? "operators" : "everyone", layout: "wide",
               items: [{ value: "everyone", label: "Everyone may still use a password" }, { value: "operators", label: "Only instance operators", text: "A way in if the provider is down." }] },
@@ -4772,6 +4816,48 @@ export function buildSlackViewData(store: Store, dir: string, whoName: string): 
     },
     notes: ["Socket Mode connects out to Slack. It does not need a public webhook."],
   });
+}
+
+/** A saved skill as the Skills page shows it: where it came from, its size, its SKILL.md and its files. */
+function skillCardOf(skill: SavedSkill): SkillCardData {
+  const bytes = skill.files.reduce((n, f) => n + Buffer.from(f.base64, "base64").length, 0);
+  const md = skill.files.find(f => f.path === "SKILL.md");
+  return {
+    name: skill.name, sha: skill.sha, description: skill.description, requirements: skill.requirements ?? null, warnings: skill.warnings,
+    source: skill.source, size: `${skill.files.length} ${skill.files.length === 1 ? "file" : "files"} · ${Math.ceil(bytes / 1024)} KB`,
+    skillMd: md === undefined ? "" : Buffer.from(md.base64, "base64").toString("utf8"), files: skill.files.map(f => f.path),
+  };
+}
+
+/** A project's own skills for the Skills page (skills-ui.ts before M3): each name's primary version (the focused one,
+ * else the selected one, else the newest) with its others, each with the one status new tasks here get. */
+export function projectSkillsDataOf(view: SkillsView, options: { canManage: boolean; focus: string; effective: readonly { name: string; sha: string }[]; agent: string; draft?: Record<string, string> }): ProjectSkillsData {
+  const reaches = new Set(options.effective.map(one => one.sha));
+  const card = (skill: SavedSkill): ProjectSkillCard => {
+    const chosen = view.selection[skill.name];
+    const enabled = chosen?.sha === skill.sha && chosen.enabled === true;
+    return {
+      ...skillCardOf(skill), enabled, replaced: chosen?.enabled === true && chosen.sha !== skill.sha, nonce: randomUUID(),
+      status: enabled ? { word: "Enabled here", tone: "done" } : chosen?.enabled === false ? { word: "Off in this project", tone: "" }
+        : reaches.has(skill.sha) ? { word: "Active from the global library", tone: "done" } : { word: "In library", tone: "" },
+    };
+  };
+  const names = [...new Set(view.library.map(one => one.name))];
+  return {
+    problem: null,
+    repo: view.repo, identity: view.identity, revision: view.revision,
+    canManage: options.canManage, focus: options.focus, agent: options.agent, draft: options.draft ?? {},
+    active: options.effective.length,
+    groups: names.map(name => {
+      const versions = view.library.filter(one => one.name === name);
+      const primary = versions.find(one => one.sha === options.focus) ?? versions.find(one => one.sha === view.selection[name]?.sha) ?? versions.at(-1)!;
+      return { name, query: `${name} ${primary.description}`, primary: card(primary), older: versions.filter(one => one !== primary).map(card) };
+    }),
+    history: view.history.map(one => ({
+      revision: one.revision, actor: one.actor, at: utcWhen(one.at), current: one.revision === view.revision,
+      enabled: one.enabled.length ? one.enabled.map(skill => `${skill.name} · ${skill.version}`).join(", ") : "No skills enabled",
+    })),
+  };
 }
 
 export function buildSkillLibraryViewData(libView: SkillLibraryView, repo: string | null, repoName: string | null): SkillLibraryViewData {

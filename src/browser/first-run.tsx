@@ -138,7 +138,8 @@ export function FirstRun({ firstRun }: { firstRun: BrowserFirstRun }) {
         {step.checking && <span className="so-first-run-checking" aria-hidden="true">Checking…</span>}
         {step.action !== null && (step.action.kind === "link"
           ? <Button className="max-[901px]:h-11 max-[901px]:min-h-11" asChild variant="outline" size="sm"><a href={step.action.href}>{step.action.label}</a></Button>
-          : <Command command={step.action.command} />)}
+          // The agent step's command is the one that signs an agent in; Chat turns on by itself once it has run.
+          : step.key === "agent" ? <span data-sign-in-command><Command command={step.action.command} /></span> : <Command command={step.action.command} />)}
       </li>)}
     </ol>
     {waiting && <p className="so-first-run-recheck" role="status" data-first-run-recheck><span className="so-live-dot" aria-hidden="true" />Checking for a signed-in agent</p>}
