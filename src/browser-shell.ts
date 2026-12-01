@@ -53,7 +53,7 @@ const NOFOLLOW = constants.O_NOFOLLOW ?? 0;
 type Encoding = 'br' | 'gzip';
 /** One bundle of one build: where its file is, the digest its name carries, and the compressed copies beside it.
  * `kept`: a retained build's, whose folder and files must be plain and this user's own at every read. */
-type Entry = { dir: string; file: string; digest: string; type: string; encodings: readonly Encoding[]; kept: boolean };
+type Entry = { dir: string; file: string; digest: string; type: string; encodings: readonly Encoding[]; kept: boolean; bytes?: number };
 /** `chunks`: the split workspace's chunks by file; `imports`: those the workspace bundle imports at once; `lazy`: each
  * split view's chunks. A build from before the split has none. */
 type Manifest = { raw: Buffer; entries: Map<BrowserAssetName, Entry>; chunks: Map<string, Entry>; imports: readonly string[]; lazy: ReadonlyMap<LazyPart, readonly string[]> };
@@ -103,9 +103,9 @@ function readManifest(dir: string, kept: boolean): Manifest | null {
       for (const [file, one] of Object.entries(parsed.chunks as Record<string, unknown>)) {
         const match = CHUNK.exec(file);
         if (match === null || one === null || typeof one !== 'object') continue;
-        const { br, gzip } = one as Record<string, unknown>;
+        const { br, gzip, bytes } = one as Record<string, unknown>;
         const encodings = (['br', 'gzip'] as const).filter(encoding => ({ br, gzip })[encoding] !== null && typeof ({ br, gzip })[encoding] === 'object');
-        chunks.set(file, { dir, file, digest: match[2]!, type: TYPES.js, encodings, kept });
+        chunks.set(file, { dir, file, digest: match[2]!, type: TYPES.js, encodings, kept, ...(Number.isSafeInteger(bytes) ? { bytes: bytes as number } : {}) });
       }
     }
     // Only chunks this manifest lists: a name it doesn't list is nothing to preload.
@@ -168,11 +168,13 @@ export function browserAssetPath(name: BrowserAssetName): string {
   return entry === undefined ? `/assets/${name}` : `/assets/${entry.file}`;
 }
 /** The chunks a page fetches beside the workspace bundle: those it imports at once, and the chunks of the split views the
- * page shows (browser-lazy-parts.ts), each once. */
+ * page shows (browser-lazy-parts.ts), each once, largest first (over HTTP/1.1's six connections the big ones then start
+ * in the first round trip and the line stays full while the small ones follow). */
 export function browserPreloadPaths(parts: readonly LazyPart[]): string[] {
   const build = currentBuild();
   if (build === null) return [];
-  return [...new Set([...build.imports, ...parts.flatMap(part => build.lazy.get(part) ?? [])])].map(file => `/assets/${file}`);
+  const size = (file: string) => build.chunks.get(file)?.bytes ?? 0;
+  return [...new Set([...build.imports, ...parts.flatMap(part => build.lazy.get(part) ?? [])])].sort((a, b) => size(b) - size(a)).map(file => `/assets/${file}`);
 }
 
 /**
@@ -372,7 +374,7 @@ export function browserWorkspaceDocument(document: Html, workspace: BrowserWorks
   let out = head === null ? document : replaceMarkup(document, /<meta charset="utf-8">/, () => { early = true; return html`<meta charset="utf-8">${head}`; });
   out = replaceMarkup(out, /<\/head>/, () => html`<link rel="stylesheet" href="${browserAssetPath('workspace.css')}">${head === null || early ? "" : head}${fetchAhead ?? ""}</head>`);
   // Any other page fetches them at once, beside the bundle.
-  const own = drawn === null ? initialize : initialize + scriptLoader(entry, fetchAhead === null ? preloads : []);
+  const own = drawn === null ? initialize : initialize + scriptLoader(entry, fetchAhead === null ? [entry, ...preloads] : []);
   const data = html`${beside}${jsonScript(workspace, { id: "standing-orders-workspace-data", nonce })}${scriptElement(own, { nonce })}`;
   const scripts = drawn !== null ? data : html`${data}<script type="module" src="${browserAssetPath('workspace.js')}" nonce="${nonce}"></script>`;
   if (drawn === null) out = replaceMarkup(out, /<\/head>/, () => html`${preloads.map(path => html`<link rel="modulepreload" href="${path}" nonce="${nonce}">`)}</head>`);
