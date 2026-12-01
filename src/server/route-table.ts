@@ -255,14 +255,13 @@ const LOCAL_POSTS: Readonly<Record<string, LocalOwnerAct>> = Object.freeze({
   "engine.directions.add": "manage-directions",
   "engine.directions.update": "manage-directions",
   "engine.directions.remove": "manage-directions",
-  // Shared Browser (`browser.v1`): open, human takeover/input, host-side 1Password fill, and close.
+  // Shared Browser (`browser.v1`): open, human takeover/input and close. The 1Password fill is a credential act, so it is
+  // not here: a password-free local owner is refused it, as every other credential act refuses one.
   "api.browser.open": "shared-browser",
   "api.browser.takeover": "shared-browser",
-  "api.browser.fill": "shared-browser",
   "api.browser.close": "shared-browser",
   "engine.browser.open": "shared-browser",
   "engine.browser.takeover": "shared-browser",
-  "engine.browser.fill": "shared-browser",
   "engine.browser.close": "shared-browser",
   "task.act.archive": "archive-task",
   "task.act.restore": "archive-task",
@@ -532,8 +531,10 @@ get("settings", "engine.directions.list", "/engine/directions", { callers: ["coo
 post("settings", "engine.directions.add", "/engine/directions", { callers: ["cookie", "bearer"], project: "none", limited: "unscoped", jsonBody: true, ...anyApprover("Sign in as an approver to change standing directions.", "/settings") });
 patch("settings", "engine.directions.update", `^\\/engine\\/directions\\/${DIR_ID}$`, { callers: ["cookie", "bearer"], project: "none", limited: "unscoped", jsonBody: true, sample: "/engine/directions/dir_1", ...anyApprover("Sign in as an approver to change standing directions.", "/settings") });
 del("settings", "engine.directions.remove", `^\\/engine\\/directions\\/${DIR_ID}$`, { callers: ["cookie", "bearer"], project: "none", limited: "unscoped", jsonBody: true, sample: "/engine/directions/dir_1", ...anyApprover("Sign in as an approver to change standing directions.", "/settings") });
-// Shared Browser (`browser.v1`) HTTP + Engine API (approver-only, instance-wide, zero-leak 1Password broker).
-const SHARED_BROWSER = { callers: ["cookie", "bearer"], project: "none", limited: "deny", ...free, ...anyApprover("Sign in as an approver to use the shared browser.", "/agents") } as const;
+// Shared Browser (`browser.v1`) HTTP + Engine API (approver-only, instance-wide, zero-leak 1Password broker). A person's
+// own signed-in session only: its frames are the human view (a takeover can show a revealed password), and takeover and
+// fill act as the person, so no token ever reaches them. A password-free local owner is refused the fill (LOCAL_POSTS).
+const SHARED_BROWSER = { callers: ["cookie"], project: "none", limited: "deny", ...free, ...anyApprover("Sign in as an approver to use the shared browser.", "/agents") } as const;
 get("pages", "api.browser.state", "/api/browser/state", SHARED_BROWSER);
 get("pages", "api.browser.frame", "/api/browser/frame", SHARED_BROWSER);
 post("pages", "api.browser.open", "/api/browser/open", { ...SHARED_BROWSER, jsonBody: true });

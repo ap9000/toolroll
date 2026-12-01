@@ -83,7 +83,7 @@ function setupHarness(nowRef: { value: number }) {
     return paired;
   };
 
-  return { dir, store, engine, pair };
+  return { dir, store, engine, pair, ownerToken: added.token };
 }
 
 describe("companion push.register.v1 RPC & token lifecycle", () => {
@@ -282,6 +282,49 @@ describe("PresenceHold -> APNs Alert -> Silent Withdrawal -> Live Activity -> Au
     expect(r2.apns).toMatchObject({ flushed: 1, sent: 0 });
     expect(requests).toHaveLength(1);
     expect(requests[0]!.authority).toBe(APNS_SANDBOX_AUTHORITY);
+  });
+
+  test("a push reaches only an account that can open its project, and a held alert is re-proved when it flushes", async () => {
+    const nowRef = { value: Date.parse("2026-12-01T12:00:00Z") };
+    const { dir, store, engine, pair, ownerToken } = setupHarness(nowRef);
+    const second = addApprover(store, "sam", new Date(nowRef.value), { name: "owner", token: ownerToken });
+    if (!second.ok) throw new Error("second approver");
+    const limited = store.setAccountProjects("owner", ["/repo/a"], "sam", new Date(nowRef.value));
+    expect(limited).toEqual({ ok: true });
+    const phone = await pair();
+    const session = await PhoneSession.connect(phone, EngineWire.open(engine, "device", phone.deviceId));
+    await session.call("device.hello");
+    await session.call("push.register.v1", { kind: "alert", tokenHex: ALERT_TOKEN, sandbox: false });
+
+    let presence: PresenceSnapshot = { screenLocked: false, idleMs: 10_000 };
+    const requests: ApnsRequest[] = [];
+    const coordinator = new ApnsPushCoordinator({
+      store,
+      config: { keyId: DEFAULT_APNS_KEY_ID, teamId: DEFAULT_APNS_TEAM_ID, bundleId: DEFAULT_APNS_BUNDLE_ID, privateKeyPem: makePem() },
+      clock: () => nowRef.value,
+      probe: () => presence,
+      transport: async req => {
+        requests.push(req);
+        return { status: 200, apnsId: `id-${requests.length}`, reason: null };
+      },
+    });
+    setStoreApnsCoordinator(store, coordinator);
+
+    // Another project's decision never reaches this phone, held or sent; its own project's is held while at the Mac.
+    nowRef.value += 1_000;
+    store.enqueueNotification({ dedupeKey: "dec:other", kind: "decision", subject: "Project B secret title", body: "B", pushClass: "decision", source: { project: "/repo/b" } }, new Date(nowRef.value));
+    store.enqueueNotification({ dedupeKey: "dec:own", kind: "decision", subject: "Q own", body: "A", pushClass: "decision", source: { project: "/repo/a" } }, new Date(nowRef.value));
+    const r1 = await pushPass(store, { configDir: dir, clock: () => new Date(nowRef.value), apns: coordinator });
+    expect(r1.apns).toMatchObject({ sent: 0, held: 1 });
+
+    // The phone is retired while its alert is held (an account rotation marks it revoked without removing the token
+    // row): when the Mac locks, the held alert is dropped, not sent.
+    store.handle.prepare("UPDATE companion_paired_device SET revoked_at = ?, revoked_reason = 'removed' WHERE device_id = ?").run(new Date(nowRef.value).toISOString(), phone.deviceId);
+    nowRef.value += 5_000;
+    presence = { screenLocked: true, idleMs: 20_000 };
+    await pushPass(store, { configDir: dir, clock: () => new Date(nowRef.value), apns: coordinator });
+    expect(requests).toHaveLength(0);
+    expect(requests.map(one => one.body).join("\n")).not.toContain("Project B secret title");
   });
 
   test("Live Activity push & 410 Unregistered auto-prunes token from SQLite", async () => {

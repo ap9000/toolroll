@@ -385,14 +385,20 @@ export class ApnsPushCoordinator {
       this.heldByNotification.delete(item.notificationId);
     }
 
-    // Re-check that the token is still active in SQLite before hitting APNs.
-    const stillRegistered = this.store.handle
-      .prepare("SELECT 1 AS hit FROM companion_push_token WHERE device_id = ? AND kind = 'alert' AND token_hex = ?")
-      .get(item.deviceId, item.tokenHex);
-    if (stillRegistered === undefined) return;
+    // A held alert is re-proved at send time, not when it was queued: the token still belongs to an activated,
+    // unrevoked device of a standing account in this recovery generation, and that account can still open the
+    // notification (its project, its recipient). Anything else drops the alert.
+    const live = listActivePushTokens(this.store, { kind: "alert" }).find(one => one.deviceId === item.deviceId && one.tokenHex === item.tokenHex);
+    if (live === undefined) return;
+    const notif = this.store.notificationById(item.notificationId);
+    if (notif === null || notif.resolvedAt !== null) return;
+    if (notif.recipient !== null && notif.recipient !== live.accountName) return;
+    if (!this.store.accountCanAccess(live.accountName, notif.project) || !this.store.pingAllowed(notif, live.accountName)) return;
 
     const now = new Date(this.clock());
-    const badge = this.store.countInboxScoped(null, now, 100, null).count;
+    // The badge counts only what this phone's account may open.
+    const projects = this.store.accountOf(live.accountName)?.projects;
+    const badge = this.store.countInboxScoped(null, now, 100, projects == null ? null : [...projects]).count;
     const res = await this.sender.sendAlert(
       item.tokenHex,
       {
@@ -525,7 +531,8 @@ export class ApnsPushCoordinator {
           if (notif.recipient !== null && notif.recipient !== token.accountName) continue;
           // Never backfill notifications from before this phone was paired.
           if (notif.createdAt < token.deviceCreatedAt) continue;
-          if (!this.store.pingAllowed(notif, token.accountName)) continue;
+          // The phone's account must be able to open the notification's project, as every other delivery road checks.
+          if (!this.store.accountCanAccess(token.accountName, notif.project) || !this.store.pingAllowed(notif, token.accountName)) continue;
 
           const pairKey = `${notif.id}:${token.tokenHex}`;
           if (this.seenPairs.has(pairKey)) continue;

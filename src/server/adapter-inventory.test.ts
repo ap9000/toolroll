@@ -45,7 +45,7 @@ test("every route row is marked for the local owner; an allow names one of its a
     "agents.live.thread.turn=reply-thread",
     "agents.seen=mark-seen", "agents.watch=watch-agent",
     // Shared Browser (`browser.v1`): open, human takeover/input, host-side 1Password fill, and close.
-    "api.browser.close=shared-browser", "api.browser.fill=shared-browser", "api.browser.open=shared-browser", "api.browser.takeover=shared-browser",
+    "api.browser.close=shared-browser", "api.browser.open=shared-browser", "api.browser.takeover=shared-browser",
     // Standing Directions: global and project rules managed via HTTP / Engine API.
     "api.directions.add=manage-directions", "api.directions.remove=manage-directions", "api.directions.update=manage-directions",
     "chat.attachments=lead-send", "chat.file=file-task", "chat.mate-end=lead-send", "chat.mate-follow=lead-send", "chat.mate-mint=lead-send",
@@ -58,7 +58,7 @@ test("every route row is marked for the local owner; an allow names one of its a
     // The Agents screen (terminal workbench): looking for agents again, an agent's own sign-in or install in a pane, and
     // the installation's models on a solo install (model-choices.ts re-checks `change-models` and solo).
     "engine.agents-check=check-agents",
-    "engine.browser.close=shared-browser", "engine.browser.fill=shared-browser", "engine.browser.open=shared-browser", "engine.browser.takeover=shared-browser",
+    "engine.browser.close=shared-browser", "engine.browser.open=shared-browser", "engine.browser.takeover=shared-browser",
     "engine.chat.send=lead-send", "engine.chat.take-back=lead-send",
     "engine.directions.add=manage-directions", "engine.directions.remove=manage-directions", "engine.directions.update=manage-directions",
     // The Mac app's Automations screen: pause, resume and run now (check or press) of an existing trigger, each its own act

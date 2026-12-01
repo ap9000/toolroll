@@ -176,11 +176,13 @@ interface TestHarness {
   dir: string;
   actToken: string;
   readToken: string;
+  /** The operator's own signed-in browser session: the only caller the shared browser admits. */
+  session: { cookie: string; csrf: string };
   cdp: ReturnType<typeof mockCdp>;
   manager: BrowserControlManager;
   req: (
     path: string,
-    opts?: { method?: string; token?: string; body?: Record<string, unknown> },
+    opts?: { method?: string; token?: string; asPerson?: boolean; body?: Record<string, unknown> },
   ) => Promise<{ status: number; headers: IncomingHttpHeaders; text: string; bytes: Buffer }>;
 }
 
@@ -228,6 +230,14 @@ async function startHarness(): Promise<TestHarness> {
   });
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
   const port = (server.address() as { port: number }).port;
+  const base = `http://127.0.0.1:${port}`;
+  const login = await fetch(`${base}/login`, { method: "POST", body: new URLSearchParams({ name: "operator", token: operator.token }), redirect: "manual" });
+  if (login.status !== 303) throw new Error(`operator sign-in answered ${login.status}`);
+  const cookie = (login.headers.get("set-cookie") ?? "").split(";")[0]!;
+  const page = await (await fetch(`${base}/chat`, { headers: { cookie } })).text();
+  const csrf = (page.match(/name="csrf" value="([^"]+)"/) ?? page.match(/data-csrf="([^"]+)"/))?.[1];
+  if (csrf === undefined) throw new Error("no csrf token on /chat");
+  const session = { cookie, csrf };
 
   const req: TestHarness["req"] = (path, opts = {}) =>
     new Promise((resolve, reject) => {
@@ -244,6 +254,7 @@ async function startHarness(): Promise<TestHarness> {
             connection: "close",
             accept: "application/json",
             ...(opts.token ? { authorization: `Bearer ${opts.token}` } : {}),
+            ...(opts.asPerson ? { cookie: session.cookie, origin: `http://127.0.0.1:${port}`, "x-csrf-token": session.csrf } : {}),
             ...(payload ? { "content-type": "application/json", "content-length": String(Buffer.byteLength(payload)) } : {}),
           },
         },
@@ -265,7 +276,7 @@ async function startHarness(): Promise<TestHarness> {
       r.end(payload);
     });
 
-  const harness: TestHarness = { server, store, port, dir, actToken, readToken, cdp, manager, req };
+  const harness: TestHarness = { server, store, port, dir, actToken, readToken, session, cdp, manager, req };
   harnesses.push(harness);
   return harness;
 }
@@ -287,7 +298,7 @@ describe("Shared Browser HTTP & Engine API (/api/browser/* & /engine/browser/*)"
       const h = await startHarness();
 
       // Initial idle state
-      const initial = await h.req(`${prefix}/state`, { token: h.actToken });
+      const initial = await h.req(`${prefix}/state`, { asPerson: true });
       expect(initial.status).toBe(200);
       expect(JSON.parse(initial.text)).toMatchObject({
         activeSession: null,
@@ -297,7 +308,7 @@ describe("Shared Browser HTTP & Engine API (/api/browser/* & /engine/browser/*)"
       });
 
       // No frame when idle (still nosniff)
-      const missingFrame = await h.req(`${prefix}/frame`, { token: h.actToken });
+      const missingFrame = await h.req(`${prefix}/frame`, { asPerson: true });
       expect(missingFrame.status).toBe(404);
       expect(missingFrame.headers["x-content-type-options"]).toBe("nosniff");
 
@@ -311,7 +322,7 @@ describe("Shared Browser HTTP & Engine API (/api/browser/* & /engine/browser/*)"
       ]) {
         const refused = await h.req(`${prefix}/open`, {
           method: "POST",
-          token: h.actToken,
+          asPerson: true,
           body: { profile: "work", url: badUrl },
         });
         expect([400, 403], badUrl).toContain(refused.status);
@@ -320,7 +331,7 @@ describe("Shared Browser HTTP & Engine API (/api/browser/* & /engine/browser/*)"
       // Open valid HTTPS URL
       const opened = await h.req(`${prefix}/open`, {
         method: "POST",
-        token: h.actToken,
+        asPerson: true,
         body: { profile: "work", url: "https://developer.apple.com/account" },
       });
       expect(opened.status).toBe(200);
@@ -333,7 +344,7 @@ describe("Shared Browser HTTP & Engine API (/api/browser/* & /engine/browser/*)"
       });
 
       // State reflects active session & agent owner
-      const stateAfterOpen = await h.req(`${prefix}/state`, { token: h.actToken });
+      const stateAfterOpen = await h.req(`${prefix}/state`, { asPerson: true });
       expect(stateAfterOpen.status).toBe(200);
       expect(JSON.parse(stateAfterOpen.text)).toMatchObject({
         activeSession: { id: "br-work", takeover: false },
@@ -343,7 +354,7 @@ describe("Shared Browser HTTP & Engine API (/api/browser/* & /engine/browser/*)"
       });
 
       // Frame returns raw JPEG with nosniff
-      const frameRes = await h.req(`${prefix}/frame?session=br-work`, { token: h.actToken });
+      const frameRes = await h.req(`${prefix}/frame?session=br-work`, { asPerson: true });
       expect(frameRes.status).toBe(200);
       expect(frameRes.headers["content-type"]).toBe("image/jpeg");
       expect(frameRes.headers["x-content-type-options"]).toBe("nosniff");
@@ -353,7 +364,7 @@ describe("Shared Browser HTTP & Engine API (/api/browser/* & /engine/browser/*)"
       // Human input & fill are refused before takeover
       const preTap = await h.req(`${prefix}/takeover`, {
         method: "POST",
-        token: h.actToken,
+        asPerson: true,
         body: { session: "br-work", kind: "click", x: 0.5, y: 0.5 },
       });
       expect(preTap.status).toBe(409);
@@ -361,7 +372,7 @@ describe("Shared Browser HTTP & Engine API (/api/browser/* & /engine/browser/*)"
 
       const preFill = await h.req(`${prefix}/fill`, {
         method: "POST",
-        token: h.actToken,
+        asPerson: true,
         body: { session: "br-work", itemId: "itemapple12345", field: "password" },
       });
       expect(preFill.status).toBe(409);
@@ -370,7 +381,7 @@ describe("Shared Browser HTTP & Engine API (/api/browser/* & /engine/browser/*)"
       // Human takes over
       const taken = await h.req(`${prefix}/takeover`, {
         method: "POST",
-        token: h.actToken,
+        asPerson: true,
         body: { session: "br-work", active: true, reason: "Signing in with 1Password" },
       });
       expect(taken.status).toBe(200);
@@ -382,31 +393,31 @@ describe("Shared Browser HTTP & Engine API (/api/browser/* & /engine/browser/*)"
       // Forward click, scroll, key, and secure text while taken over
       const clicked = await h.req(`${prefix}/takeover`, {
         method: "POST",
-        token: h.actToken,
+        asPerson: true,
         body: { session: "br-work", kind: "click", x: 0.25, y: 0.5 },
       });
       expect(clicked.status).toBe(200);
       const typed = await h.req(`${prefix}/takeover`, {
         method: "POST",
-        token: h.actToken,
+        asPerson: true,
         body: { session: "br-work", kind: "type", text: "my-secret-2fa", secure: true },
       });
       expect(typed.status).toBe(200);
       const keyed = await h.req(`${prefix}/takeover`, {
         method: "POST",
-        token: h.actToken,
+        asPerson: true,
         body: { session: "br-work", kind: "key", key: "Enter" },
       });
       expect(keyed.status).toBe(200);
       const scrolled = await h.req(`${prefix}/takeover`, {
         method: "POST",
-        token: h.actToken,
+        asPerson: true,
         body: { session: "br-work", kind: "scroll", x: 0.5, y: 0.5, deltaY: 240 },
       });
       expect(scrolled.status).toBe(200);
 
       // Credentials list returns ONLY domain-matched metadata — zero raw secrets!
-      const credsRes = await h.req(`${prefix}/credentials?session=br-work`, { token: h.actToken });
+      const credsRes = await h.req(`${prefix}/credentials?session=br-work`, { asPerson: true });
       expect(credsRes.status).toBe(200);
       expect(credsRes.text).not.toContain(SECRET);
       expect(credsRes.text).not.toContain(USERNAME);
@@ -419,7 +430,7 @@ describe("Shared Browser HTTP & Engine API (/api/browser/* & /engine/browser/*)"
       // Origin-mismatched 1Password fill is refused (403 origin_mismatch)
       const mismatchFill = await h.req(`${prefix}/fill`, {
         method: "POST",
-        token: h.actToken,
+        asPerson: true,
         body: { session: "br-work", itemId: "itemstripe1234", field: "password" },
       });
       expect(mismatchFill.status).toBe(403);
@@ -429,7 +440,7 @@ describe("Shared Browser HTTP & Engine API (/api/browser/* & /engine/browser/*)"
       // Origin-matched 1Password fill writes directly into CDP field without echoing secret over HTTP!
       const goodFill = await h.req(`${prefix}/fill`, {
         method: "POST",
-        token: h.actToken,
+        asPerson: true,
         body: { session: "br-work", itemId: "itemapple12345", field: "password" },
       });
       expect(goodFill.status).toBe(200);
@@ -444,7 +455,7 @@ describe("Shared Browser HTTP & Engine API (/api/browser/* & /engine/browser/*)"
       // Hand back to agent
       const handedBack = await h.req(`${prefix}/takeover`, {
         method: "POST",
-        token: h.actToken,
+        asPerson: true,
         body: { session: "br-work", active: false },
       });
       expect(handedBack.status).toBe(200);
@@ -456,7 +467,7 @@ describe("Shared Browser HTTP & Engine API (/api/browser/* & /engine/browser/*)"
       // Close session
       const closed = await h.req(`${prefix}/close`, {
         method: "POST",
-        token: h.actToken,
+        asPerson: true,
         body: { session: "br-work" },
       });
       expect(closed.status).toBe(200);
@@ -475,6 +486,31 @@ describe("Shared Browser HTTP & Engine API (/api/browser/* & /engine/browser/*)"
       body: { profile: "default", url: "https://developer.apple.com" },
     });
     expect(readWrite.status).toBe(403);
+  });
+
+  // A token is never the person: frames are the human view (a takeover can show a revealed password), and takeover and
+  // fill act as the person. Neither an act nor a read token reaches any shared-browser route, on either prefix.
+  test.each(["/api/browser", "/engine/browser"] as const)("%s refuses every bearer token, read and act alike", async prefix => {
+    const h = await startHarness();
+    const opened = await h.req(`${prefix}/open`, { method: "POST", asPerson: true, body: { profile: "work", url: "https://developer.apple.com/account" } });
+    expect(opened.status).toBe(200);
+    const session = (JSON.parse(opened.text) as { session: { id: string } }).session.id;
+    const calls: [string, string, Record<string, unknown>?][] = [
+      ["GET", `${prefix}/state`], ["GET", `${prefix}/frame?session=${session}`], ["GET", `${prefix}/credentials?session=${session}`],
+      ["POST", `${prefix}/open`, { profile: "default", url: "https://developer.apple.com" }],
+      ["POST", `${prefix}/takeover`, { session, active: true }],
+      ["POST", `${prefix}/fill`, { session, itemId: "itemapple12345", field: "password" }],
+      ["POST", `${prefix}/close`, { session }],
+    ];
+    for (const token of [h.actToken, h.readToken]) {
+      for (const [method, path, body] of calls) {
+        const res = await h.req(path, { method, token, ...(body ? { body } : {}) });
+        expect([401, 403], `${method} ${path}`).toContain(res.status);
+        expect(res.text).not.toContain(SECRET);
+      }
+    }
+    expect(JSON.stringify(h.cdp.calls)).not.toContain(SECRET);
+    expect(h.cdp.page.focused?.value ?? "").not.toContain(SECRET);
   });
 });
 
