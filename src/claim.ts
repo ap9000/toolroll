@@ -28,6 +28,7 @@
  * rather than probable.
  */
 
+import { STRUCTURED_REPAIR_ATTEMPTS } from "./structured-output.js";
 import { randomUUID } from "node:crypto";
 import { INFRASTRUCTURE_TERMINALS } from "./route-store.js";
 import { RUN_REASON_WORDS } from "./needs-you.js";
@@ -905,7 +906,7 @@ function plannerRepairChild(store: Store, root: Run, repairRunId: number | null)
   }
 
   let cursor = accepted;
-  for (let edge = 1; edge <= 2; edge += 1) {
+  for (let edge = 1; edge <= STRUCTURED_REPAIR_ATTEMPTS; edge += 1) {
     if (cursor.parentRun === root.id) return accepted;
     const parent = cursor.parentRun === null ? null : store.getRun(cursor.parentRun);
     if (
@@ -1078,8 +1079,8 @@ export type FailureClass =
   | "commit-failure"
   | "unknown";
 
-/** 1m, 2m, 4m, 8m, 16m — doubling, capped. Indexed by strikes-1. */
-const BACKOFF_MS = [60_000, 120_000, 240_000, 480_000, 960_000];
+/** 1m, then 2m: indexed by strikes-1; the third strike stalls (MAX_STRIKES), so no later wait is ever read. */
+const BACKOFF_MS = [60_000, 120_000];
 export const MAX_STRIKES = 3;
 
 export type FailureDisposition =
@@ -1386,10 +1387,8 @@ function oneLine(text: string, cap: number): string {
 /** The live claim on a task, if there is one. */
 export const MAX_PLAN_STRIKES = 3;
 
-/** Backoff for planner retries: shorter than the builder's — a planner that
- * cannot start is usually a transient, and nothing downstream is waiting on
- * a workspace. */
-const PLAN_BACKOFF_MS = [60_000, 2 * 60_000, 4 * 60_000] as const;
+/** Backoff for planner retries: the builder's 1m then 2m (the third strike stalls here too). */
+const PLAN_BACKOFF_MS = BACKOFF_MS;
 
 export type PlanFinalize =
   | { ok: true; changes: number; amendment: string | null }
