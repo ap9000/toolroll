@@ -21,6 +21,7 @@ import { addApprover, approve, propose } from "./scope.js";
 import { mintApiToken } from "./api-tokens.js";
 import { CHECK_RECOVERY_HELD } from "./check-recovery-hold.js";
 import { V177_SCHEMA } from "./workspace-identity-schema.js";
+import { V195_WIDENED } from "./acp-providers-schema.js";
 import { baselineFile } from "../test/baseline.js";
 
 const require = createRequire(import.meta.url);
@@ -98,12 +99,12 @@ function snapshot(file: string) {
   }
 }
 
-describe("schema v194 baseline & v190..v194 live compatibility", () => {
-  test("BASELINE_SCHEMA executes cleanly to v194 digest without unused eval tables", () => {
-    expect(BASELINE_SCHEMA_VERSION).toBe(194);
-    expect(SCHEMA_VERSION).toBe(194);
+describe("schema v195 baseline & v190..v195 live compatibility", () => {
+  test("BASELINE_SCHEMA executes cleanly to v195 digest without unused eval tables", () => {
+    expect(BASELINE_SCHEMA_VERSION).toBe(195);
+    expect(SCHEMA_VERSION).toBe(195);
     expect(MIN_COMPAT_SCHEMA_VERSION).toBe(190);
-    expect([...UPDATE_SAFE_MIGRATIONS]).toEqual([191, 192, 193, 194]);
+    expect([...UPDATE_SAFE_MIGRATIONS]).toEqual([191, 192, 193, 194, 195]);
 
     const db = new DatabaseSync(":memory:");
     try {
@@ -122,14 +123,14 @@ describe("schema v194 baseline & v190..v194 live compatibility", () => {
     }
   });
 
-  test("fresh open initializes at v194 directly with zero migrations and idempotent reopen", () => {
+  test("fresh open initializes at v195 directly with zero migrations and idempotent reopen", () => {
     const dir = scratch();
     const file = join(dir, "fresh.db");
     const steps: string[] = [];
     const s = openStore(file, { migrationStep: step => steps.push(step) });
     try {
       expect(steps).toEqual([]);
-      expect(readSchemaVersion(s.handle)).toEqual({ ok: true, version: 194 });
+      expect(readSchemaVersion(s.handle)).toEqual({ ok: true, version: 195 });
       expect(schemaShape(s.handle)).toBe(BASELINE_SHAPE_SHA256);
       const id = s.handle.prepare("SELECT singleton, workspace_id, recovery_generation FROM workspace_identity").get();
       expect(id).toMatchObject({ singleton: 1 });
@@ -145,7 +146,7 @@ describe("schema v194 baseline & v190..v194 live compatibility", () => {
     expect(snapshot(file)).toEqual(before);
   });
 
-  test("baselineFile at v194 opens idempotently with zero migrations", () => {
+  test("baselineFile at v195 opens idempotently with zero migrations", () => {
     const dir = scratch();
     const file = baselineFile(join(dir, "seeded.db"));
     const steps: string[] = [];
@@ -154,8 +155,8 @@ describe("schema v194 baseline & v190..v194 live compatibility", () => {
     expect(steps).toEqual([]);
   });
 
-  test.each([190, 191, 192, 193, -190, -191, -192, -193])(
-    "v%s database with populated history and leftover legacy tables upgrades to v194 preserving all rows",
+  test.each([190, 191, 192, 193, 194, -190, -191, -192, -193, -194])(
+    "v%s database with populated history and leftover legacy tables upgrades to v195 preserving all rows",
     version => {
       const dir = scratch();
       const file = join(dir, `compat-${version}.db`);
@@ -167,10 +168,10 @@ describe("schema v194 baseline & v190..v194 live compatibility", () => {
           raw.exec("DROP TABLE IF EXISTS chat_attachment; DROP TABLE IF EXISTS companion_upload; DROP TABLE IF EXISTS phone_approval_policy; DROP TABLE IF EXISTS companion_push_token;");
         } else if (Math.abs(version) === 191 || Math.abs(version) === 192) {
           raw.exec("DROP TABLE IF EXISTS phone_approval_policy; DROP TABLE IF EXISTS companion_push_token;");
-        } else {
+        } else if (Math.abs(version) === 193) {
           raw.exec("DROP TABLE IF EXISTS companion_push_token;");
         }
-        // Harmless leftover tables from older builds (v190..v193 DBs already on disk) must not block upgrade/open.
+        // Harmless leftover tables from older builds (v190..v194 DBs already on disk) must not block upgrade/open.
         raw.exec(`
           CREATE TABLE IF NOT EXISTS eval_baseline_pin (id INTEGER PRIMARY KEY);
           CREATE TABLE IF NOT EXISTS eval_debt (id INTEGER PRIMARY KEY);
@@ -186,8 +187,8 @@ describe("schema v194 baseline & v190..v194 live compatibility", () => {
       const steps: string[] = [];
       const upgraded = openStore(file, { migrationStep: step => steps.push(step) });
       try {
-        expect(steps).toEqual(["epoch", "chat-attachments", "phone-via", "phone-approvals", "companion-push-tokens"]);
-        expect(readSchemaVersion(upgraded.handle)).toEqual({ ok: true, version: 194 });
+        expect(steps).toEqual(["epoch", "chat-attachments", "phone-via", "phone-approvals", "companion-push-tokens", "acp-providers"]);
+        expect(readSchemaVersion(upgraded.handle)).toEqual({ ok: true, version: 195 });
         expect(upgraded.handle.prepare("PRAGMA integrity_check").get()).toEqual({ integrity_check: "ok" });
         expect(upgraded.handle.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
       } finally {
@@ -195,7 +196,7 @@ describe("schema v194 baseline & v190..v194 live compatibility", () => {
       }
 
       const after = snapshot(file);
-      expect(after.version?.["version"]).toBe(194);
+      expect(after.version?.["version"]).toBe(195);
       expect(after.rows).toEqual(before.rows);
       expect(statSync(file).ino).toBe(inode.ino);
       expect(statSync(file).dev).toBe(inode.dev);
@@ -206,6 +207,42 @@ describe("schema v194 baseline & v190..v194 live compatibility", () => {
       expect(reopenSteps).toEqual([]);
     },
   );
+
+  test("a populated v194 file (the v194 baseline's provider CHECKs) migrates to exactly the baseline's shape, keeping every row", () => {
+    const dir = scratch();
+    const file = join(dir, "true-194.db");
+    makePopulatedDb(file);
+    const raw = new DatabaseSync(file);
+    try {
+      // Narrow the seven CHECKs back to v194's text: the file is then the v194 baseline's shape, byte for byte in its catalog.
+      const cookie = Number(raw.prepare("PRAGMA schema_version").get()?.["schema_version"]);
+      (raw as unknown as { enableDefensive?: (on: boolean) => void }).enableDefensive?.(false);
+      raw.exec("PRAGMA writable_schema = ON");
+      const narrow = raw.prepare("UPDATE sqlite_master SET sql = replace(sql, ?, ?) WHERE type = 'table' AND name = ?");
+      for (const [table, before, after] of V195_WIDENED) narrow.run(after, before, table);
+      raw.exec(`PRAGMA schema_version = ${cookie + 1}`);
+      raw.exec("PRAGMA writable_schema = OFF");
+      raw.prepare("UPDATE schema_version SET version = 194").run();
+      expect(schemaShape(raw)).toBe("cab72771ae29e3e81f3ed95cbabba6aa9e179537e0b47e6afa832f0804000665");
+    } finally {
+      raw.close();
+    }
+    const before = snapshot(file);
+    const steps: string[] = [];
+    const upgraded = openStore(file, { migrationStep: step => steps.push(step) });
+    try {
+      expect(steps).toEqual(["epoch", "chat-attachments", "phone-via", "phone-approvals", "companion-push-tokens", "acp-providers"]);
+      expect(schemaShape(upgraded.handle)).toBe(BASELINE_SHAPE_SHA256);
+      expect(upgraded.handle.prepare("PRAGMA integrity_check").get()).toEqual({ integrity_check: "ok" });
+      expect(upgraded.handle.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
+      expect(upgraded.handle.prepare("SELECT provider, model FROM phase_config ORDER BY phase").all()).toEqual([
+        { provider: "codex", model: "gpt-5-codex" }, { provider: "codex", model: "gpt-5-codex" }, { provider: "codex", model: "gpt-5-codex" },
+      ]);
+    } finally {
+      upgraded.close();
+    }
+    expect(snapshot(file).rows).toEqual(before.rows);
+  });
 
   test.each([189, -189, 107, -107, 47, 1])(
     "version %s (< 190) fails closed before any DDL with upgrade-through-v0.9.131 guidance",
@@ -236,7 +273,7 @@ describe("schema v194 baseline & v190..v194 live compatibility", () => {
     expect(readFileSync(file).equals(originalBytes)).toBe(true);
   });
 
-  test("-SCHEMA_VERSION (-193) refuses without touching the database", () => {
+  test("-SCHEMA_VERSION (-195) refuses without touching the database", () => {
     const dir = scratch();
     const file = baselineFile(join(dir, "impossible.db"), -SCHEMA_VERSION);
     const originalBytes = readFileSync(file);
@@ -249,7 +286,7 @@ describe("schema v194 baseline & v190..v194 live compatibility", () => {
     expect(readFileSync(file).equals(originalBytes)).toBe(true);
   });
 
-  test("190/-190/193 reject missing or damaged workspace_identity before DDL", () => {
+  test("190/-190/195 reject missing or damaged workspace_identity before DDL", () => {
     for (const version of [190, -190, SCHEMA_VERSION]) {
       for (const damage of ["table", "row", "guard", "metadata"] as const) {
         const dir = scratch();
@@ -283,7 +320,7 @@ describe("schema v194 baseline & v190..v194 live compatibility", () => {
     }
   });
 
-  test("190/-190/193 reject missing or variant action_ledger_action index before DDL", () => {
+  test("190/-190/195 reject missing or variant action_ledger_action index before DDL", () => {
     for (const [version, damage] of [
       [190, "missing"],
       [190, "variant"],

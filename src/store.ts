@@ -21,6 +21,7 @@ import { V177_SCHEMA, V177_OBJECTS, WORKSPACE_ID_PATTERN, RECOVERY_GENERATION_PA
 import { adoptChatAttachments, adoptCompanionPushTokens, adoptPhoneVia, chatAttachmentShapeProblem, companionChatShapeProblem, companionPasskeyShapeProblem, companionPushTokensShapeProblem, companionShapeProblem, phoneViaShapeProblem, V191_STEPS, V192_STEPS, V194_STEPS } from "./companion/schema.js";
 import { triggerApnsWithdrawalsForStore } from "./companion/push.js";
 import { adoptPhoneApprovals, phoneApprovalsShapeProblem, V193_STEPS } from "./phone-approvals-schema.js";
+import { acpProvidersShapeProblem, adoptAcpProviders, V195_STEPS } from "./acp-providers-schema.js";
 import { endThreadAuthorityFor } from "./agent-thread/custody.js";
 import { relayCancel } from "./agent-thread/guards.js";
 import { endLapsedFlexible } from "./agent-thread/guards.js";
@@ -278,15 +279,15 @@ export type CheckProgress = CheckProgressSnapshot & { run: number; updatedAt: st
 const REGISTERED_AT_FILING = "again, as it was filed";
 /** A ledger entry with its seal (v103); null until the next pass seals it. */
 export type SealedLedgerEntry = LedgerEntry & { seal: { prev: string; hash: string } | null };
-export const SCHEMA_VERSION = 194;
+export const SCHEMA_VERSION = 195;
 export const MIN_COMPAT_SCHEMA_VERSION = 190;
 /** The providers provider_readiness's CHECK admits (the v193 baseline). Grok, Copilot, Kiro, Amp and Droid joined
  * PROVIDER_ID_VALUES on 2026-12-01 without a schema change; storing their readiness waits for a migration that widens
  * the CHECK. */
 const READINESS_STORED_PROVIDERS: ReadonlySet<ProviderId> = new Set<ProviderId>(["claude", "codex", "openrouter", "gemini", "opencode", "cursor", "cline", "qwen", "goose", "antigravity"]);
-export const UPDATE_SAFE_MIGRATIONS: readonly number[] = Object.freeze([191, 192, 193, 194]);
-export { V190_STEPS, V191_STEPS, V192_STEPS, V193_STEPS, V194_STEPS };
-export type MigrationStep = "epoch" | (typeof V191_STEPS)[number] | (typeof V192_STEPS)[number] | (typeof V193_STEPS)[number] | (typeof V194_STEPS)[number];
+export const UPDATE_SAFE_MIGRATIONS: readonly number[] = Object.freeze([191, 192, 193, 194, 195]);
+export { V190_STEPS, V191_STEPS, V192_STEPS, V193_STEPS, V194_STEPS, V195_STEPS };
+export type MigrationStep = "epoch" | (typeof V191_STEPS)[number] | (typeof V192_STEPS)[number] | (typeof V193_STEPS)[number] | (typeof V194_STEPS)[number] | (typeof V195_STEPS)[number];
 
 /** The tables learning-loops architecture pins (test/attacks/learning-loops-architecture.test.ts) and project delete clears. */
 export const V149_TABLES = Object.freeze(["check_result", "check_fact", "local_observation", "ci_flaky_observation", "ci_pairing_rejected", "learning_watch",
@@ -1444,7 +1445,7 @@ export type OpenOptions = {
   /** v147: who created a NEW database. "laptop" (`up --laptop`) records installation_fact created-by=laptop in the same
    * transaction as installed-at, the one fact initLocalMode starts from. Ignored for a database that already exists. */
   createdBy?: "laptop";
-  /** Test seam only: told after each migration step (V190_STEPS..V193_STEPS); a throw stops the open there, as a crash would. */
+  /** Test seam only: told after each migration step (V191_STEPS..V195_STEPS); a throw stops the open there, as a crash would. */
   migrationStep?: (step: MigrationStep) => void;
 };
 
@@ -1591,12 +1592,12 @@ function initializeStore(db: Database, file: string, options: OpenOptions = {}):
   const proposalDdl = dbOne(db, "SELECT sql FROM sqlite_master WHERE type='table' AND name='lead_proposal'")?.["sql"];
   if (typeof proposalDdl !== "string" || canonicalDdl(proposalDdl) !== canonicalDdl(LEAD_PROPOSAL_DDL("lead_proposal"))) throw new Error(`${file}: shared action history has an unknown shape; refusing to recreate it`);
   if (read === SCHEMA_VERSION) {
-    const missing = companionShapeProblem(db) ?? companionPasskeyShapeProblem(db) ?? companionChatShapeProblem(db) ?? queryIndexShapeProblem(db) ?? chatAttachmentShapeProblem(db) ?? phoneViaShapeProblem(db) ?? phoneApprovalsShapeProblem(db) ?? companionPushTokensShapeProblem(db);
+    const missing = companionShapeProblem(db) ?? companionPasskeyShapeProblem(db) ?? companionChatShapeProblem(db) ?? queryIndexShapeProblem(db) ?? chatAttachmentShapeProblem(db) ?? phoneViaShapeProblem(db) ?? phoneApprovalsShapeProblem(db) ?? companionPushTokensShapeProblem(db) ?? acpProvidersShapeProblem(db);
     if (missing !== null) throw new Error(`${file}: refusing to open — ${missing}, though the schema says v${SCHEMA_VERSION}`);
     db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
     return new Store(db);
   }
-  // Existing v190..v193 (or interrupted -190..-193): verify v187..v190 shapes, then stamp -preflight and run v191..v194.
+  // Existing v190..v194 (or interrupted -190..-194): verify v187..v190 shapes, then stamp -preflight and run v191..v195.
   const preProblem = companionShapeProblem(db) ?? companionPasskeyShapeProblem(db) ?? companionChatShapeProblem(db) ?? queryIndexShapeProblem(db);
   if (preProblem !== null) throw new Error(`${file}: refusing to open — ${preProblem}, though the schema says v${read}`);
   if (read > 0) {
@@ -1627,6 +1628,7 @@ function initializeStore(db: Database, file: string, options: OpenOptions = {}):
   runStep("phone-via", adoptPhoneVia, phoneViaShapeProblem, true);
   runStep("phone-approvals", adoptPhoneApprovals, phoneApprovalsShapeProblem);
   runStep("companion-push-tokens", adoptCompanionPushTokens, companionPushTokensShapeProblem);
+  runStep("acp-providers", adoptAcpProviders, acpProvidersShapeProblem, true);
   reclaimDatabase(db, "migration");
   const expectedMarker = read < 0 ? read : -read;
   if (Number(dbRun(db, "UPDATE schema_version SET version = ? WHERE version = ?", SCHEMA_VERSION, expectedMarker).changes) !== 1) {
@@ -1642,7 +1644,7 @@ function olderThanBaseline(file: string, version: number): string {
   return `${file}: refusing to open — ${what}, older than v${MIN_COMPAT_SCHEMA_VERSION} (Toolroll 0.9.131), and this build cannot upgrade it; update through v0.9.131 first, then open it with this build`;
 }
 
-/** A fresh file becomes the v193 baseline, its version row, installation facts, and workspace identity in one transaction. */
+/** A fresh file becomes the v195 baseline, its version row, installation facts, and workspace identity in one transaction. */
 function createBaseline(db: Database, file: string, createdBy?: "laptop"): number {
   db.exec("BEGIN IMMEDIATE");
   try {

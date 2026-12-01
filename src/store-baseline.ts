@@ -1,16 +1,18 @@
 import { createHash } from "node:crypto";
+import { V195_ACP_PROVIDER_CHECK, V195_PROVIDER_CHECK } from "./acp-providers-schema.js";
 import type { Database } from "./store.js";
 
 /**
- * Schema v194: the baseline database shape for a new installation — every live
+ * Schema v195: the baseline database shape for a new installation — every live
  * table, index, and trigger (372 user tables) plus deterministic singleton seed
- * rows. Databases at v190..v194 upgrade in place; older databases (< v190) are
- * refused before any DDL (update through v0.9.131 first).
+ * rows. Databases at v190..v195 upgrade in place; older databases (< v190) are
+ * refused before any DDL (update through v0.9.131 first). The provider CHECKs
+ * come from acp-providers-schema.ts, the lists the v195 migration widens to.
  */
-export const BASELINE_SCHEMA_VERSION = 194;
+export const BASELINE_SCHEMA_VERSION = 195;
 
 /** The sha256 of `schemaShape` over a database BASELINE_SCHEMA creates. */
-export const BASELINE_SHAPE_SHA256 = "cab72771ae29e3e81f3ed95cbabba6aa9e179537e0b47e6afa832f0804000665";
+export const BASELINE_SHAPE_SHA256 = "fca93e1aa01209466a8bc39f97467aee966fe0c25c000df2c13e0060f157956d";
 
 /** Every schema object, as SQLite keeps it (type, name, table and text), in one deterministic order, hashed. */
 export function schemaShape(db: Database): string {
@@ -2338,7 +2340,7 @@ CREATE TABLE "phase_tier_config" (
   scope      TEXT NOT NULL,
   phase      TEXT NOT NULL CHECK (phase IN ('plan','build','repair','review')),
   tier       TEXT NOT NULL CHECK (tier IN ('light','strong')),
-  provider   TEXT NOT NULL CHECK (provider IN ('claude','codex','openrouter','gemini','opencode','cursor','cline','qwen','goose','antigravity')),
+  provider   TEXT NOT NULL CHECK (${V195_PROVIDER_CHECK}),
   model      TEXT,
   updated_at TEXT NOT NULL,
   updated_by TEXT NOT NULL,
@@ -2348,7 +2350,7 @@ CREATE TABLE phase_tier_alternate (
   scope      TEXT NOT NULL,
   phase      TEXT NOT NULL CHECK (phase IN ('plan','build')),
   tier       TEXT NOT NULL CHECK (tier IN ('light','routine','strong')),
-  provider   TEXT NOT NULL CHECK (provider IN ('claude','codex','openrouter','gemini','opencode','cursor','cline','qwen','goose','antigravity')),
+  provider   TEXT NOT NULL CHECK (${V195_PROVIDER_CHECK}),
   model      TEXT NOT NULL,
   updated_at TEXT NOT NULL,
   updated_by TEXT NOT NULL,
@@ -2373,7 +2375,7 @@ CREATE TABLE "quota" (
 );
 CREATE TABLE acp_attestation (
   id                  INTEGER PRIMARY KEY AUTOINCREMENT,
-  provider            TEXT NOT NULL CHECK (provider IN ('opencode','cursor','cline','qwen','goose','antigravity')),
+  provider            TEXT NOT NULL CHECK (${V195_ACP_PROVIDER_CHECK}),
   runner              TEXT NOT NULL,
   conformance_version INTEGER NOT NULL,
   launch_json         TEXT NOT NULL,
@@ -2390,7 +2392,7 @@ CREATE TABLE acp_attestation (
 CREATE UNIQUE INDEX acp_attestation_live ON acp_attestation (provider, runner) WHERE revoked_at IS NULL;
 CREATE TABLE acp_billing (
   id        INTEGER PRIMARY KEY AUTOINCREMENT,
-  provider  TEXT NOT NULL CHECK (provider IN ('opencode','cursor','cline','qwen','goose','antigravity')),
+  provider  TEXT NOT NULL CHECK (${V195_ACP_PROVIDER_CHECK}),
   runner    TEXT NOT NULL,
   model     TEXT NOT NULL,
   kind      TEXT NOT NULL CHECK (kind IN ('metered','plan')),
@@ -2400,7 +2402,7 @@ CREATE TABLE acp_billing (
 CREATE INDEX acp_billing_by ON acp_billing (provider, runner, model, id);
 CREATE TABLE acp_check_request (
   id                  INTEGER PRIMARY KEY AUTOINCREMENT,
-  provider            TEXT NOT NULL CHECK (provider IN ('opencode','cursor','cline','qwen','goose','antigravity')),
+  provider            TEXT NOT NULL CHECK (${V195_ACP_PROVIDER_CHECK}),
   runner              TEXT NOT NULL,
   model               TEXT NOT NULL,
   conformance_version INTEGER NOT NULL,
@@ -4535,7 +4537,7 @@ CREATE INDEX action_ledger_action ON action_ledger(action, id) WHERE action = 'c
 CREATE TABLE "phase_config" (
   scope      TEXT NOT NULL,
   phase      TEXT NOT NULL CHECK (phase IN ('plan','build','repair','review')),
-  provider   TEXT NOT NULL CHECK (provider IN ('claude','codex','openrouter','gemini','opencode','cursor','cline','qwen','goose','antigravity')),
+  provider   TEXT NOT NULL CHECK (${V195_PROVIDER_CHECK}),
   model      TEXT,
   updated_at TEXT NOT NULL,
   updated_by TEXT NOT NULL,
@@ -4543,7 +4545,7 @@ CREATE TABLE "phase_config" (
 );
 CREATE TABLE "provider_readiness" (
   runner      TEXT NOT NULL REFERENCES runner(name) ON DELETE CASCADE,
-  provider    TEXT NOT NULL CHECK (provider IN ('claude','codex','openrouter','gemini','opencode','cursor','cline','qwen','goose','antigravity')),
+  provider    TEXT NOT NULL CHECK (${V195_PROVIDER_CHECK}),
   state       TEXT NOT NULL CHECK (state IN ('ready','unavailable','unknown')),
   reason      TEXT NOT NULL,
   probe       TEXT NOT NULL,
