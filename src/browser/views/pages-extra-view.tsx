@@ -416,7 +416,6 @@ export function ProjectGithubView({ view }: { view: BrowserProjectGithubView }) 
 }
 
 function PickChosenCard({ chosen }: { chosen: NonNullable<BrowserProjectPickView["chosen"]> }) {
-  const [password, setPassword] = useState("");
   const text = chosen.refusal !== null ? chosen.refusal
     : chosen.state === "open" ? "Already a project here."
     : chosen.state === "outside" ? "It’s outside your projects folder, so Toolroll asks for your password."
@@ -432,7 +431,7 @@ function PickChosenCard({ chosen }: { chosen: NonNullable<BrowserProjectPickView
         <ReauthProof kind="typed-password" field="password">
           <div className="k-field">
             <label className="k-label" htmlFor="pick-password">Your password</label>
-            <KInput id="pick-password" type="password" name="password" data-so-typed="" autoComplete="current-password" required value={password} onChange={e => setPassword(e.target.value)} />
+            <KInput id="pick-password" type="password" name="password" data-so-typed="" autoComplete="current-password" required />
           </div>
         </ReauthProof>
       )}
@@ -1561,7 +1560,6 @@ export function ReleaseSheetView({ view }: { view: BrowserReleaseSheetView }) {
 }
 
 export function TaskResumeView({ view }: { view: BrowserTaskResumeView }) {
-  const [token, setToken] = useState("");
   return (
     <div data-kit-page="">
       <h1>Resume build #{view.run}?</h1>
@@ -1573,7 +1571,8 @@ export function TaskResumeView({ view }: { view: BrowserTaskResumeView }) {
         <p className="row">It continues from the saved work{view.committed ? " and its commit" : ""}. Resuming approves nothing new.</p>
         {view.blocked !== null && <p className="row problem-words">{view.blocked}</p>}
         <ReauthProof kind="step-up" field="token">
-          <label>Your password<input type="password" name="token" autoComplete="current-password" value={token} onChange={e => setToken(e.currentTarget.value)} /></label>
+          {/* Uncontrolled: a password typed before the page hydrates is kept (a controlled "" would wipe it). */}
+          <label>Your password<input type="password" name="token" autoComplete="current-password" /></label>
         </ReauthProof>
         <button type="submit">Resume</button>
       </PostForm>

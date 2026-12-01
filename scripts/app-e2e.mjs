@@ -1066,7 +1066,10 @@ await journey("stop", SCRIPTED, "Stop a build while it runs, then resume it with
   await confirm.waitFor({ timeout: 15_000 });
   await confirm.locator('input[name="token"]').fill(w.passwords.alex);
   await Promise.all([page.waitForNavigation(), confirm.locator("button").first().click()]);
-  const resumed = rows(`SELECT resumed_by, resumed_via FROM run_stop WHERE run = ${running.id}`)[0];
+  // The resume is a fact in the database: wait for it (bounded) rather than read it the instant the page returns.
+  const resumedRow = () => rows(`SELECT resumed_by, resumed_via FROM run_stop WHERE run = ${running.id}`)[0];
+  await until("the resume to be recorded", async () => resumedRow()?.resumed_by === "alex", { timeoutMs: 15_000, everyMs: 250 }).catch(() => undefined);
+  const resumed = resumedRow();
   if (resumed?.resumed_by !== "alex") throw new Error(`the resume: ${JSON.stringify(resumed)}`);
   // The stopped build is already finished; the answer is the resumed one, which may not have started yet.
   const built = await builtAndChecked(id, 600_000, running.id);
