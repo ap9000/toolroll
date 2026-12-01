@@ -4,6 +4,8 @@ import Foundation
 /// so every screen has one decode path and one rendering path.
 public protocol CompanionDataSource: Sendable {
     func workRows(view: WorkView, cursor: String?) async throws -> WorkRows
+    /// The same rows with what waits on the person in `order` (the Mac sorts and pages it; a cursor keeps its order).
+    func workRows(view: WorkView, cursor: String?, order: NeedsOrder) async throws -> WorkRows
     func taskSteps(task: String) async throws -> StepCards
     /// The result's changed files (`run` nil: the task's current result).
     func taskDiff(task: String, run: Int?) async throws -> ResultDiff
@@ -135,6 +137,13 @@ public protocol CompanionDataSource: Sendable {
 
 /// A source that predates them (a test double, an older Mac's shape) says so.
 public extension CompanionDataSource {
+    /// A source with no order of its own (a fixture) lists its rows as they are.
+    func workRows(view: WorkView, cursor: String?, order: NeedsOrder) async throws -> WorkRows {
+        try await workRows(view: view, cursor: cursor)
+    }
+}
+
+public extension CompanionDataSource {
     func resumeTask(task: String, runId: Int, challenge: String, idempotencyKey: String, assertion: WebAuthnAssertion?, useFreshSession: Bool) async throws -> TaskResumeResponse {
         throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Resume this on your Mac.")
     }
@@ -187,6 +196,8 @@ public struct LiveCompanionSource: CompanionDataSource {
     private struct WorkParams: Encodable, Sendable {
         let view: String
         let cursor: String?
+        /// Sent only for Oldest first, so a Mac from before the sort reads the same request it always did.
+        var order: String? = nil
     }
 
     private struct TaskParams: Encodable, Sendable {
@@ -210,7 +221,11 @@ public struct LiveCompanionSource: CompanionDataSource {
     }
 
     public func workRows(view: WorkView, cursor: String?) async throws -> WorkRows {
-        try await client.call("work.rows", params: WorkParams(view: view.rawValue, cursor: cursor))
+        try await workRows(view: view, cursor: cursor, order: .newest)
+    }
+
+    public func workRows(view: WorkView, cursor: String?, order: NeedsOrder) async throws -> WorkRows {
+        try await client.call("work.rows", params: WorkParams(view: view.rawValue, cursor: cursor, order: order == .oldest ? "oldest" : nil))
     }
 
     public func taskSteps(task: String) async throws -> StepCards {

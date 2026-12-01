@@ -39,3 +39,31 @@ func needRowRaisedAtDecodes() throws {
     #expect(try JSONDecoder().decode(NeedRow.self, from: Data(with.utf8)).at == "2026-11-29T10:00:00.000Z")
     #expect(try JSONDecoder().decode(NeedRow.self, from: Data(without.utf8)).at == nil)
 }
+
+private func rowsJSON(_ ids: [String], next: String?) -> String {
+    let rows = ids.map { id in
+        #"{"id":"\#(id)","title":"\#(id)","href":"/t/\#(id)","project":null,"age":"","status":{"label":"Plan","tone":"attention","token":"plan"},"word":{"word":"Plan","tone":"needs"},"ask":"decide","chip":null,"group":"decide","rank":0,"detail":null,"problem":null,"need":{"id":"\#(id)","title":"\#(id)","href":"/t/\#(id)","project":null,"age":"","at":"2026-11-29T10:00:00.000Z","state":"needs","ask":"approve","group":"decide","reason":null,"line":null,"action":null,"question":null},"waiting":null}"#
+    }.joined(separator: ",")
+    let cursor = next.map { #""\#($0)""# } ?? "null"
+    return #"{"version":1,"project":null,"projectName":"Studio","needsCount":3,"groups":null,"rows":[\#(rows)],"needs":[],"next":\#(cursor),"room":"workspace","spend":null,"limits":null}"#
+}
+
+@Test("Load more asks the Mac for the next page in the chosen order, and the page joins in the Mac's order")
+func loadMoreKeepsTheOrder() async throws {
+    let h = try Harness()
+    _ = try await h.connect()
+    let source = LiveCompanionSource(client: h.client)
+    await h.mac.set("work.rows", .result(rowsJSON(["oldest", "older"], next: "c2")))
+    let first = try await source.workRows(view: .needsYou, cursor: nil, order: .oldest)
+    await h.mac.set("work.rows", .result(rowsJSON(["old"], next: nil)))
+    let second = try await source.workRows(view: .needsYou, cursor: "c2", order: .oldest)
+    // Newest first is the request a Mac from before the sort always read: no order sent.
+    _ = try await source.workRows(view: .needsYou, cursor: nil, order: .newest)
+    let sent = await h.mac.params.filter { $0["view"] != nil }
+    #expect(sent.map { $0["order"] } == ["oldest", "oldest", nil])
+    #expect(sent.map { $0["cursor"] } == [nil, "c2", nil])
+    let page = InboxPage(rows: first.rows, otherNeeds: [], next: first.next)
+    let joined = try #require(InboxMerge.appended(current: page, cursor: "c2", page: second))
+    #expect(joined.rows.map(\.id) == ["oldest", "older", "old"])
+    #expect(joined.next == nil)
+}

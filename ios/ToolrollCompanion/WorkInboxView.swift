@@ -344,12 +344,24 @@ struct WorkInboxView: View {
     // MARK: Filter pills
 
     @ViewBuilder
+    /// Needs you lists two or more: the sort is offered.
+    private var sortable: Bool {
+        guard filter == .needsYou, let value = page.value else { return false }
+        return value.rows.filter { $0.kind.isNeedsYou }.count + value.otherNeeds.count > 1
+    }
+
+    @ViewBuilder
     private var filterControl: some View {
         if dynamicTypeSize.isAccessibilitySize {
             Menu {
                 Picker("Show", selection: $filter) {
                     ForEach(WorkFilter.allCases) { item in
                         Text(label(for: item)).tag(item)
+                    }
+                }
+                if sortable {
+                    Picker("Sort", selection: $appState.needsOrder) {
+                        ForEach(NeedsOrder.allCases) { one in Text(one.title).tag(one) }
                     }
                 }
             } label: {
@@ -366,9 +378,11 @@ struct WorkInboxView: View {
             }
             .accessibilityLabel("Show \(label(for: filter))")
         } else {
+            // Newest / Oldest first ends the same row while two or more wait (never a row of its own).
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     ForEach(WorkFilter.allCases) { item in pill(item) }
+                    if sortable { NeedsOrderMenu(order: $appState.needsOrder) }
                 }
             }
             .scrollClipDisabled()
@@ -443,7 +457,6 @@ struct WorkInboxView: View {
                 Group {
                     if filter == .needsYou {
                         // Every waiting task and ask in one list, in the order this device keeps.
-                        if rows.count + value.otherNeeds.count > 1 { NeedsOrderMenu(order: $appState.needsOrder) }
                         ForEach(NeedsEntry.sorted(tasks: rows, asks: value.otherNeeds, order: appState.needsOrder)) { entry in
                             switch entry {
                             case .task(let row): rowLink(row)
@@ -976,30 +989,34 @@ struct OfflineCard: View {
     }
 }
 
-/// Needs you's sort: Newest first or Oldest first, by when each was raised (kept on this device).
+/// Needs you's sort: Newest first or Oldest first, by when each was raised (the Mac sorts and pages it; kept on this
+/// device). A pill like the filters beside it; `compact`: the arrows alone, for a narrow sidebar.
 struct NeedsOrderMenu: View {
     @Binding var order: NeedsOrder
+    var compact = false
 
     var body: some View {
-        HStack {
-            Spacer()
-            Menu {
-                Picker("Sort", selection: $order) {
-                    ForEach(NeedsOrder.allCases) { one in Text(one.title).tag(one) }
-                }
-            } label: {
-                HStack(spacing: 4) {
-                    Text(order.title)
-                    Image(systemName: "chevron.up.chevron.down").font(.caption2.weight(.semibold)).accessibilityHidden(true)
-                }
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(ToolrollTheme.ink)
-                .frame(minHeight: 44)
-                .contentShape(Rectangle())
+        Menu {
+            Picker("Sort", selection: $order) {
+                ForEach(NeedsOrder.allCases) { one in Text(one.title).tag(one) }
             }
-            .accessibilityLabel("Sort")
-            .accessibilityValue(order.title)
+        } label: {
+            HStack(spacing: 4) {
+                if !compact { Text(order.title) }
+                Image(systemName: compact ? "arrow.up.arrow.down" : "chevron.up.chevron.down")
+                    .font(compact ? .subheadline.weight(.medium) : .caption2.weight(.semibold))
+                    .accessibilityHidden(true)
+            }
+            .font(.subheadline.weight(.medium))
+            .foregroundStyle(ToolrollTheme.ink)
+            .padding(.horizontal, compact ? 10 : 14)
+            .frame(minHeight: 36)
+            .background(Capsule().fill(ToolrollTheme.surface))
+            .overlay { Capsule().strokeBorder(ToolrollTheme.border, lineWidth: 1) }
+            .contentShape(Capsule())
         }
+        .accessibilityLabel("Sort")
+        .accessibilityValue(order.title)
     }
 }
 

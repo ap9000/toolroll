@@ -307,7 +307,14 @@ private struct IPadSidebar: View {
                 } else {
                     if appState.hasSeveralMacs { allMacsRow }
                     if appState.approvalsNeedPasskey { ApprovalsNeedPasskeyCard(appState: appState) }
-                    if !appState.isOffline { filterPicker.padding(.vertical, 4) }
+                    if !appState.isOffline {
+                        // Newest / Oldest first beside the filters while two or more wait (never a row of its own).
+                        HStack(spacing: 8) {
+                            filterPicker
+                            if sortable { NeedsOrderMenu(order: Binding(get: { appState.needsOrder }, set: { appState.needsOrder = $0 }), compact: true) }
+                        }
+                        .padding(.vertical, 4)
+                    }
                     rows
                     leadSection.padding(.top, 14)
                 }
@@ -445,6 +452,12 @@ private struct IPadSidebar: View {
 
     // MARK: Filter
 
+    /// Needs you lists two or more: the sort is offered.
+    private var sortable: Bool {
+        guard filter == .needsYou, let value = page.value else { return false }
+        return value.rows.filter { $0.kind.isNeedsYou }.count + value.otherNeeds.count > 1
+    }
+
     @ViewBuilder
     private var filterPicker: some View {
         Picker("Show", selection: $filter) {
@@ -488,7 +501,6 @@ private struct IPadSidebar: View {
                     SectionLabel("Saved · \(saved.formatted(date: .omitted, time: .shortened))").padding(.horizontal, 4).padding(.top, 4)
                 }
                 if filter == .needsYou {
-                    if shown.count + value.otherNeeds.count > 1 { NeedsOrderMenu(order: Binding(get: { appState.needsOrder }, set: { appState.needsOrder = $0 })).padding(.horizontal, 4) }
                     ForEach(NeedsEntry.sorted(tasks: shown, asks: value.otherNeeds, order: appState.needsOrder)) { entry in
                         switch entry {
                         case .task(let row): taskRow(row, diff: appState.diff(row.id).value)
