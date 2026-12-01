@@ -13,13 +13,17 @@ import { FormToken, LocalStepUpContext, Passwordless, StepUpContext } from "./ui
 import { FocusTaskCard } from "./ui/task-parts.js";
 import { ViewHost } from "./views/index.js";
 import * as views from "./views/bundle.js";
+import * as settings from "./views/settings-view.js";
+import * as flows from "./views/flows-extra-view.js";
+import * as pages from "./views/pages-bundle.js";
 import * as flow from "./views/flow-view.js";
 import * as result from "./views/result-view.js";
 import * as agentsLive from "./views/agents-live-view.js";
 import * as teamChat from "./team-chat.js";
+import * as chat from "./chat-parts.js";
 
 // The split parts are all in this one bundle: a view renders at once, never through a fallback.
-provideParts({ views, flow, result, "agents-live": agentsLive, "team-chat": teamChat });
+provideParts({ views, settings, flows, pages, flow, result, "agents-live": agentsLive, "team-chat": teamChat, chat });
 
 /** The workspace's markup, as the browser's first render of the same workspace and env draws it. */
 export function renderWorkspace(workspace: BrowserWorkspace, env: RenderEnv): string {

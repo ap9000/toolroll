@@ -6,7 +6,7 @@ import { useEffect, useRef, useState } from "react";
 import type { BrowserProjectCloneReview, BrowserProjectRow, BrowserProjectsView } from "../../browser-workspace.js";
 import { PostForm, ReauthProof } from "../ui/index.js";
 import { KActs, KButton, KChip, KCount, KDock, KEmpty, KFacts, KField, KGroup, KInfoLine, KInput, KLinkButton, KNote, KNotice, KOverlay, KPageHeader, KRow, KSelect, KSlots, KStatus } from "../ui/kit/index.js";
-import { threadWhen } from "./task-view.js";
+import { threadWhen } from "./when.js";
 
 /** In words people use: today, yesterday, or the date, by the one formatter in the viewer's zone. */
 function openedWords(iso: string): string {

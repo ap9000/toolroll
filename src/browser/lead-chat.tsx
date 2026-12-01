@@ -8,6 +8,7 @@ import { useStickToBottomContext } from "use-stick-to-bottom";
 import type { BrowserCatchUpBrief, BrowserChatControls, BrowserMessage, BrowserWorkspace } from "../browser-workspace.js";
 import { CardBody, Conversation, ConversationContent, PostForm, ReplyBlocks } from "./ui/index.js";
 import { ActionCards, CHAT_COMMANDS } from "./chat-cards.js";
+import { returnSends } from "./return-sends.js";
 import { FirstRequest, FirstRun, withSuggestion } from "./first-run.js";
 import { ChatMark, LiveReplyBubble, useLiveReply } from "./live-reply.js";
 import { KButton, KComposer, KLinkButton, KOverlay, KPageHeader } from "./ui/kit/index.js";
@@ -376,12 +377,5 @@ export function LeadChat({ controller, docked = null }: { controller: Controller
   </div>;
 }
 
-/** A phone's on-screen keyboard has no Shift + Enter, so on a phone (a touch screen of the phone layout's width, or
- * whenever mobile-viewport.ts sees its keyboard up) Return writes a new line and Send sends; Cmd/Ctrl + Enter sends
- * anywhere. A desk or a wide tablet, whose keyboards have Shift, sends on Enter. */
 /** The composer chip's choice for the conversation across every project (/chat). */
 const ALL_PROJECTS = "All projects";
-const PHONE_TYPING = "(hover: none) and (pointer: coarse) and (max-width: 900px)";
-export function returnSends(): boolean {
-  return !document.documentElement.hasAttribute("data-mobile-keyboard") && !matchMedia(PHONE_TYPING).matches;
-}

@@ -6,7 +6,7 @@ import { createRoot, hydrateRoot } from "react-dom/client";
 import type { BrowserCrewItem, BrowserProjectState, BrowserRailTask, BrowserWorkspace } from "../browser-workspace.js";
 import { DISPLAY_STATES, STATE_WORDS, type DisplayState } from "../agent-state-words.js";
 import {
-  Alert, Artifact, ArtifactContent, Disclosure, FocusTaskCard, LocalStepUpContext, MessageContent, FormToken, Passwordless, PostForm, StepUpContext } from "./ui/index.js";
+  Alert, Artifact, ArtifactContent, Disclosure, LocalStepUpContext, MessageContent, FormToken, Passwordless, PostForm, StepUpContext } from "./ui/index.js";
 import {
   awaitReceipt, carryDraft, editDraft, emptyDraft, isWorkspace, queuedDraft, readWorkspace, receiveDraft, rejectDraft,
   parseWorkspaceText, restoreDraft, sameConversation, saveDraft, sendMessage, submitDraft, WorkspaceAuthError,
@@ -15,9 +15,7 @@ import type { ChatDraft, DraftScope, DraftStorage } from "./workspace-client.js"
 import { LiveReplyBubble, useLiveReply } from "./live-reply.js";
 import { browserCrewFromIndex } from "../browser-crew.js";
 import type { TeamSnapshot } from "../team-contract.js";
-import { ActionCards } from "./chat-cards.js";
 import { ReplyBlocks } from "./ui/reply-blocks.js";
-import { LineSteer } from "./line-steer.js";
 import { TaskDetails, ViewHost, type ThreadChat } from "./views/index.js";
 import { threadWhen, whenTitle } from "./views/when.js";
 import { HeadlineBadge, headlineGlyph } from "./views/status-summary.js";
@@ -30,7 +28,7 @@ import { createChime } from "./chime.js";
 import { ActivityLine, WORKSPACE_NUDGE } from "./live-task.js";
 import { closeAll, installKitBehavior } from "./ui/kit/behavior.js";
 import { Icon } from "./icons.js";
-import { LeadChat, returnSends } from "./lead-chat.js";
+import { returnSends } from "./return-sends.js";
 import { LiveState, NeedsDock, PhoneHeader, publishNeeds, Rail, useNeeds } from "./shell.js";
 import { SearchMenu } from "./search.js";
 import "./workspace.css";
@@ -40,13 +38,11 @@ import "./search.css";
 import "./lead-chat.css";
 import { keyed, markAgentSeen } from "./mutation-key.js";
 import { documentLeaving, installNavigation, loadDocument, pageHeld, whenStayed } from "./navigate.js";
-import { lazyPartsReady, TeamChat, Toaster, WorkspaceResult } from "./lazy-views.js";
+import { ActionCards, FirstRun, FocusTaskCard, LeadChat, LineSteer, lazyPartsReady, TeamChat, Toaster, WorkspaceResult } from "./lazy-views.js";
 import { installLazyDiffs } from "./lazy-diff.js";
-import { FirstRun } from "./first-run.js";
 import { PresenceSeed } from "./presence.js";
 import { differsFromBrowser, hydrated, ON_SERVER, releaseHydration, PagePath, pathnameOf, pinForHydration, rememberViewport, rememberZone, renderNow, renderNowMs, renderPinned, searchOf, whenHydrated, type RenderEnv } from "./render-env.js";
 
-export { REPLACED_THREAD_DIVIDER, replyTook } from "./lead-chat.js";
 
 function isSettingsFrame(pathname: string): boolean {
   return pathname === "/settings" || pathname.startsWith("/settings/") || pathname === "/setup" || pathname.startsWith("/setup/")

@@ -5,7 +5,7 @@ import { act, createElement, createRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { LineSteer, STEER_LIMITS, steerMessage } from "./line-steer.js";
-import { replyTook } from "./app.js";
+import { replyTook } from "./lead-chat.js";
 import type { BrowserMessage } from "../browser-workspace.js";
 
 let root: Root | null = null, host: HTMLElement, panel: HTMLDivElement;

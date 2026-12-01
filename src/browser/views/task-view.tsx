@@ -572,7 +572,6 @@ function FactValue({ fact }: { fact: BrowserTaskFact }) {
       : <a key={index} href={part.href}>{part.label}</a>)}</>;
 }
 
-export { threadWhen, whenTitle } from "./when.js";
 
 /** One server-side thread entry: when, who and what, then its words, link and card. */
 function ThreadEntry({ item }: { item: BrowserTaskThreadItem }) {

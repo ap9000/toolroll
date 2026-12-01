@@ -1,5 +1,6 @@
 /**
- * The rebuilt views (one chunk, views/bundle.ts), the Flows canvas, a result, the Live grid and team chat load on their own
+ * The workspace's views (views/bundle.ts), Settings, the flow pages, the other pages (views/pages-bundle.ts), the Flows
+ * canvas, a result, the Live grid and team chat load on their own
  * (scripts/browser-build.mjs splits them into hashed chunks): the shell carries only what every page needs, and a page
  * fetches its own view's chunks beside the bundle (browser-shell.ts preloads them, from browser-lazy-parts.ts). The app waits for them before it first renders a
  * page (app.tsx) or shows one in place (navigate.ts), so a view is drawn at once, never through a fallback.
@@ -15,10 +16,14 @@ import { TOAST_EVENT, type ToastAsk } from "./toast.js";
 
 const loaders = {
   views: () => import("./views/bundle.js"),
+  settings: () => import("./views/settings-view.js"),
+  flows: () => import("./views/flows-extra-view.js"),
+  pages: () => import("./views/pages-bundle.js"),
   flow: () => import("./views/flow-view.js"),
   result: () => import("./views/result-view.js"),
   "agents-live": () => import("./views/agents-live-view.js"),
   "team-chat": () => import("./team-chat.js"),
+  chat: () => import("./chat-parts.js"),
 } as const satisfies Record<LazyPart, () => Promise<unknown>>;
 export type Modules = { [P in LazyPart]: Awaited<ReturnType<(typeof loaders)[P]>> };
 
@@ -41,7 +46,7 @@ export function provideParts(modules: Modules): void { Object.assign(loaded, mod
 
 /** Resolves once every part `page` shows has loaded or failed to (a failed one says so where it would be). A part that
  * failed before is fetched again. */
-export function lazyPartsReady(page: Pick<BrowserWorkspace, "view" | "team"> & { result?: unknown }): Promise<void> {
+export function lazyPartsReady(page: Parameters<typeof lazyPartsOf>[0]): Promise<void> {
   return Promise.all(lazyPartsOf(page).map(part => {
     if (failed.delete(part)) loading.delete(part);
     return load(part);
@@ -75,55 +80,60 @@ export const FlowView = lazily("flow", "FlowView");
 export const AgentsView = lazily("views", "AgentsView");
 export const LiveGrid = lazily("agents-live", "LiveGrid");
 export const SearchView = lazily("views", "SearchView");
-export const SettingsView = lazily("views", "SettingsView");
-export const CapsView = lazily("views", "CapsView");
-export const PeopleView = lazily("views", "PeopleView");
-export const SessionsView = lazily("views", "SessionsView");
-export const FlowsListView = lazily("views", "FlowsListView");
-export const FlowImportView = lazily("views", "FlowImportView");
-export const NewFlowView = lazily("views", "NewFlowView");
-export const GalleryUseView = lazily("views", "GalleryUseView");
-export const KitView = lazily("views", "KitView");
-export const SubagentsListView = lazily("views", "SubagentsListView");
-export const SubagentDetailView = lazily("views", "SubagentDetailView");
-export const RecipeRunView = lazily("views", "RecipeRunView");
-export const RecipeEditorView = lazily("views", "RecipeEditorView");
-export const RecipePreviewView = lazily("views", "RecipePreviewView");
-export const LedgerView = lazily("views", "LedgerView");
-export const MenuView = lazily("views", "MenuView");
-export const NotFoundView = lazily("views", "NotFoundView");
-export const NoticePageView = lazily("views", "NoticePageView");
-export const ProjectDetailView = lazily("views", "ProjectDetailView");
-export const ProjectBrowseView = lazily("views", "ProjectBrowseView");
-export const ProjectGithubView = lazily("views", "ProjectGithubView");
-export const ProjectPickView = lazily("views", "ProjectPickView");
-export const ProjectOutsideAddView = lazily("views", "ProjectOutsideAddView");
-export const CodeMapView = lazily("views", "CodeMapView");
-export const FlakyTestsView = lazily("views", "FlakyTestsView");
-export const ArchiveTasksView = lazily("views", "ArchiveTasksView");
-export const NewTaskView = lazily("views", "NewTaskView");
-export const FastStartView = lazily("views", "FastStartView");
-export const ImportTaskView = lazily("views", "ImportTaskView");
-export const RunView = lazily("views", "RunView");
-export const DecisionView = lazily("views", "DecisionView");
-export const EvidenceView = lazily("views", "EvidenceView");
-export const ReleaseSheetView = lazily("views", "ReleaseSheetView");
-export const TaskResumeView = lazily("views", "TaskResumeView");
-export const QueueOrderView = lazily("views", "QueueOrderView");
-export const TaskLandView = lazily("views", "TaskLandView");
-export const TaskHistoryProblemView = lazily("views", "TaskHistoryProblemView");
-export const DemoChatView = lazily("views", "DemoChatView");
-export const ChatFallbackView = lazily("views", "ChatFallbackView");
-export const ActionReviewView = lazily("views", "ActionReviewView");
-export const SweepView = lazily("views", "SweepView");
-export const WelcomeView = lazily("views", "WelcomeView");
-export const CodeThreadView = lazily("views", "CodeThreadView");
-export const CodeShippingView = lazily("views", "CodeShippingView");
-export const CodeNoticeView = lazily("views", "CodeNoticeView");
-export const DirectChatsListView = lazily("views", "DirectChatsListView");
-export const DirectChatDetailView = lazily("views", "DirectChatDetailView");
-export const DirectChatShipView = lazily("views", "DirectChatShipView");
+export const SettingsView = lazily("settings", "SettingsView");
+export const CapsView = lazily("settings", "CapsView");
+export const PeopleView = lazily("settings", "PeopleView");
+export const SessionsView = lazily("settings", "SessionsView");
+export const FlowsListView = lazily("flows", "FlowsListView");
+export const FlowImportView = lazily("flows", "FlowImportView");
+export const NewFlowView = lazily("flows", "NewFlowView");
+export const GalleryUseView = lazily("flows", "GalleryUseView");
+export const KitView = lazily("flows", "KitView");
+export const SubagentsListView = lazily("flows", "SubagentsListView");
+export const SubagentDetailView = lazily("flows", "SubagentDetailView");
+export const RecipeRunView = lazily("flows", "RecipeRunView");
+export const RecipeEditorView = lazily("flows", "RecipeEditorView");
+export const RecipePreviewView = lazily("flows", "RecipePreviewView");
+export const LedgerView = lazily("pages", "LedgerView");
+export const MenuView = lazily("pages", "MenuView");
+export const NotFoundView = lazily("pages", "NotFoundView");
+export const NoticePageView = lazily("pages", "NoticePageView");
+export const ProjectDetailView = lazily("pages", "ProjectDetailView");
+export const ProjectBrowseView = lazily("pages", "ProjectBrowseView");
+export const ProjectGithubView = lazily("pages", "ProjectGithubView");
+export const ProjectPickView = lazily("pages", "ProjectPickView");
+export const ProjectOutsideAddView = lazily("pages", "ProjectOutsideAddView");
+export const CodeMapView = lazily("pages", "CodeMapView");
+export const FlakyTestsView = lazily("pages", "FlakyTestsView");
+export const ArchiveTasksView = lazily("pages", "ArchiveTasksView");
+export const NewTaskView = lazily("pages", "NewTaskView");
+export const FastStartView = lazily("pages", "FastStartView");
+export const ImportTaskView = lazily("pages", "ImportTaskView");
+export const RunView = lazily("pages", "RunView");
+export const DecisionView = lazily("pages", "DecisionView");
+export const EvidenceView = lazily("pages", "EvidenceView");
+export const ReleaseSheetView = lazily("pages", "ReleaseSheetView");
+export const TaskResumeView = lazily("pages", "TaskResumeView");
+export const QueueOrderView = lazily("pages", "QueueOrderView");
+export const TaskLandView = lazily("pages", "TaskLandView");
+export const TaskHistoryProblemView = lazily("pages", "TaskHistoryProblemView");
+export const DemoChatView = lazily("pages", "DemoChatView");
+export const ChatFallbackView = lazily("pages", "ChatFallbackView");
+export const ActionReviewView = lazily("pages", "ActionReviewView");
+export const SweepView = lazily("pages", "SweepView");
+export const WelcomeView = lazily("pages", "WelcomeView");
+export const CodeThreadView = lazily("pages", "CodeThreadView");
+export const CodeShippingView = lazily("pages", "CodeShippingView");
+export const CodeNoticeView = lazily("pages", "CodeNoticeView");
+export const DirectChatsListView = lazily("pages", "DirectChatsListView");
+export const DirectChatDetailView = lazily("pages", "DirectChatDetailView");
+export const DirectChatShipView = lazily("pages", "DirectChatShipView");
 export const TeamChat = lazily("team-chat", "TeamChat");
+export const LeadChat = lazily("chat", "LeadChat");
+export const ActionCards = lazily("chat", "ActionCards");
+export const LineSteer = lazily("chat", "LineSteer");
+export const FirstRun = lazily("chat", "FirstRun");
+export const FocusTaskCard = lazily("chat", "FocusTaskCard");
 
 /** The toasts' host (sonner), loaded after the page is drawn: no page needs it to show, only to report an act. Toasts
  * are asked for by event (toast.ts); one asked before it loaded shows once it has. */

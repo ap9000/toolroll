@@ -6,7 +6,7 @@
  * typedNotesFor), each with its author — the viewer's own as "You", anyone else's by name — and when. */
 import { KChip, KDisclose, KNote } from "../ui/kit/index.js";
 import type { BrowserResultView } from "../../browser-workspace.js";
-import { threadWhen, whenTitle } from "./task-view.js";
+import { threadWhen, whenTitle } from "./when.js";
 
 type Selected = NonNullable<BrowserResultView["selected"]>;
 type Report = NonNullable<Selected["agentReport"]>;

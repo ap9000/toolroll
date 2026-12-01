@@ -40,17 +40,23 @@ const browserOptions = {
   banner: { js: "/*! Third-party notices: /assets/THIRD_PARTY_NOTICES.txt */" },
   logLevel: "info",
 };
-// The workspace splits (src/browser/lazy-views.tsx): the rebuilt views (one chunk), the Flows canvas, a result, the Live grid and
+// The workspace splits (src/browser/lazy-views.tsx): the workspace's views, Settings, the flow pages, the other pages, the Flows canvas, a result, the Live grid and
 // team chat are chunks of their own, imported by the page's own module script. Live mode's terminal stays one
 // file of its own.
 const result = await build({ ...browserOptions, entryPoints: { workspace: "src/browser/app.tsx" }, splitting: true, chunkNames: "chunk-[name]-[hash]", write: false });
 const terminalBuild = await build({ ...browserOptions, entryPoints: { terminal: "src/browser/terminal-app.tsx" } });
+// The server's schemas never reach a browser bundle: one Settings view importing a module that defines zod schemas put
+// 450 KB of zod on every page with a view. A browser module imports names and types, never a schema module.
+for (const built of [result, terminalBuild]) {
+  const zod = Object.keys(built.metafile.inputs).find(input => /node_modules[\\/]zod[\\/]/.test(input));
+  if (zod !== undefined) throw new Error(`browser build: a browser bundle imports zod (${zod}); import the names it needs from a module without schemas`);
+}
 
 // Each chunk is named by the full SHA-256 of its exact bytes (`chunk-<view>.<digest>.js`), as the bundles are below:
 // the server serves a file only under the name its bytes prove. A file's bytes name the chunks it imports, so a chunk is
 // named after every chunk it imports has its final name (the import graph has no cycles: esbuild's chunks never import
 // an entry point). The workspace entry keeps its plain name here and is hashed with the other bundles below.
-const LAZY_VIEWS = { "src/browser/views/bundle.ts": "views", "src/browser/views/flow-view.tsx": "flow", "src/browser/views/result-view.tsx": "result", "src/browser/views/agents-live-view.tsx": "agents-live", "src/browser/team-chat.tsx": "team-chat" };
+const LAZY_VIEWS = { "src/browser/views/bundle.ts": "views", "src/browser/views/settings-view.tsx": "settings", "src/browser/views/flows-extra-view.tsx": "flows", "src/browser/views/pages-bundle.ts": "pages", "src/browser/views/flow-view.tsx": "flow", "src/browser/views/result-view.tsx": "result", "src/browser/views/agents-live-view.tsx": "agents-live", "src/browser/team-chat.tsx": "team-chat", "src/browser/chat-parts.tsx": "chat" };
 const chunks = {};
 const lazy = {};
 let workspaceImports = [];

@@ -7,6 +7,7 @@ import type { Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { BrowserActionCard, BrowserMessage, BrowserWorkspace } from "../browser-workspace.js";
 import { WorkspaceApp } from "./app.js";
+import { lazyPartsReady } from "./lazy-views.js";
 import { pillWords, questionBefore } from "./lead-chat.js";
 
 const message = (id: number, role: "operator" | "assistant", text: string, extra: Partial<BrowserMessage> = {}): BrowserMessage =>
@@ -28,6 +29,8 @@ let root: Root | null = null;
 let posts: { url: string; body: URLSearchParams }[] = [];
 let answer: (url: string, body: URLSearchParams) => Response = () => new Response(null, { status: 204 });
 const mount = async (initial: BrowserWorkspace) => {
+  // As the app's start does: the page's split parts (here the lead chat's chunk) first, then the render.
+  await lazyPartsReady(initial);
   const host = document.createElement("div"); document.body.append(host); root = createRoot(host);
   await act(async () => root!.render(createElement(WorkspaceApp, { initial })));
 };
