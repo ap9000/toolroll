@@ -253,12 +253,28 @@ struct WorkHomeView: View {
                     )
                 }
                 if inFlightTotal > 0 {
-                    fleetPill(
-                        id: "inflight",
-                        dotColor: ToolrollPalette.live,
-                        isLive: true,
-                        title: inFlightTotal == 1 ? "1 in flight" : "\(inFlightTotal) in flight"
-                    )
+                    Button {
+                        withAnimation(WorkspaceThemeEngine.shared.snappyAnimation) {
+                            store.openLiveFleet()
+                        }
+                    } label: {
+                        HStack(spacing: 6) {
+                            ToolrollKineticLoader(provider: "lead", height: 9)
+                            Text(inFlightTotal == 1 ? "1 in flight" : "\(inFlightTotal) in flight")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(ToolrollPalette.signal)
+                            Image(systemName: "square.grid.2x2")
+                                .font(.system(size: 8.5, weight: .semibold))
+                                .foregroundStyle(ToolrollPalette.signal.opacity(0.8))
+                        }
+                        .padding(.horizontal, 9)
+                        .frame(height: 24)
+                        .background(ToolrollPalette.signalSoft, in: Capsule())
+                        .overlay(Capsule().strokeBorder(ToolrollPalette.signal.opacity(0.28), lineWidth: 1))
+                        .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Open Live Fleet Grid (⌘⇧L)")
                 }
                 if store.leadChat.pendingProposals > 0 {
                     HStack(spacing: 5) {

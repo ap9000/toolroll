@@ -250,6 +250,15 @@ struct ToolrollMacApp: App {
                 }
                 .keyboardShortcut("4", modifiers: [.command])
 
+                Button("Live Fleet Grid") {
+                    if store.workspaceMode == .fleet {
+                        store.workspaceMode = .workbench
+                    } else {
+                        store.openLiveFleet()
+                    }
+                }
+                .keyboardShortcut("l", modifiers: [.command, .shift])
+
                 Button("Toggle Lead Thread") {
                     store.toggleInspector(tab: .lead)
                 }

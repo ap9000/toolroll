@@ -187,3 +187,134 @@ public struct LiveActivityTimeline: Sendable, Equatable {
         return LiveActivityTimeline(items: items, hasHiddenCommands: hasHiddenCommands)
     }
 }
+
+public struct LiveSubagentItem: Identifiable, Sendable, Equatable {
+    public let index: Int
+    public let via: Int?
+    public let title: String
+    public let status: LiveStepStatus
+    public let latestLine: String?
+    public let startedAt: String?
+    public let endedAt: String?
+    public let timeline: LiveActivityTimeline
+
+    public var id: Int { index }
+
+    public init(
+        index: Int,
+        via: Int? = nil,
+        title: String,
+        status: LiveStepStatus,
+        latestLine: String? = nil,
+        startedAt: String? = nil,
+        endedAt: String? = nil,
+        timeline: LiveActivityTimeline
+    ) {
+        self.index = index
+        self.via = via
+        self.title = title
+        self.status = status
+        self.latestLine = latestLine
+        self.startedAt = startedAt
+        self.endedAt = endedAt
+        self.timeline = timeline
+    }
+}
+
+public enum LiveSubagentGroup {
+    public static func build(from records: [LiveAgentRecord], isLive: Bool = false) -> [LiveSubagentItem] {
+        guard !records.isEmpty else { return [] }
+        var order: [Int] = []
+        var byIndex: [Int: [LiveAgentRecord]] = [:]
+        var titles: [Int: String] = [:]
+        var parents: [Int: Int] = [:]
+        var startedAt: [Int: String] = [:]
+        var endedAt: [Int: String] = [:]
+        var endedOk: [Int: Bool?] = [:]
+
+        for rec in records {
+            if rec.k == "over" { continue }
+            let idx = rec.subIndex ?? 0
+            if byIndex[idx] == nil {
+                order.append(idx)
+                byIndex[idx] = []
+            }
+            if rec.k == "child" {
+                if let desc = rec.desc?.trimmingCharacters(in: .whitespacesAndNewlines), !desc.isEmpty {
+                    titles[idx] = desc
+                }
+                if let via = rec.via {
+                    parents[idx] = via
+                }
+                if let at = rec.at {
+                    startedAt[idx] = at
+                }
+                continue
+            }
+            if rec.k == "end" {
+                if let at = rec.at {
+                    endedAt[idx] = at
+                }
+                endedOk[idx] = rec.ok
+                byIndex[idx]?.append(rec)
+                continue
+            }
+            if startedAt[idx] == nil, let at = rec.at {
+                startedAt[idx] = at
+            }
+            byIndex[idx]?.append(rec)
+        }
+
+        return order.compactMap { idx -> LiveSubagentItem? in
+            let subRecords = byIndex[idx] ?? []
+            let hasExplicitChild = titles[idx] != nil || parents[idx] != nil || endedOk[idx] != nil
+            if !hasExplicitChild && subRecords.isEmpty {
+                return nil
+            }
+            let finished = endedOk.keys.contains(idx)
+            let timeline = LiveActivityTimeline.build(from: subRecords, isLive: isLive && !finished)
+            if !hasExplicitChild && timeline.items.isEmpty {
+                return nil
+            }
+            let status: LiveStepStatus
+            if finished {
+                if let ok = endedOk[idx] ?? nil {
+                    status = ok ? .succeeded : .failed
+                } else {
+                    status = .completed
+                }
+            } else {
+                status = isLive ? .running : .completed
+            }
+            let latestLine = extractLatestLine(from: timeline)
+            let label = titles[idx] ?? (idx == 0 ? "Helper agent" : "Subagent #\(idx)")
+            return LiveSubagentItem(
+                index: idx,
+                via: parents[idx],
+                title: label,
+                status: status,
+                latestLine: latestLine,
+                startedAt: startedAt[idx],
+                endedAt: endedAt[idx],
+                timeline: timeline
+            )
+        }
+    }
+
+    private static func extractLatestLine(from timeline: LiveActivityTimeline) -> String? {
+        for item in timeline.items.reversed() {
+            switch item {
+            case .step(_, let kind, let summary, _, _):
+                if !summary.isEmpty { return "\(kind): \(summary)" }
+            case .message(_, let text):
+                let first = text.split(separator: "\n").first.map(String.init)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                if let first, !first.isEmpty { return first }
+            case .hiddenSteps(_, let kind, let count, let failedCount, let runningCount):
+                return LiveActivityItem.hiddenStepLabel(kind: kind, count: count, failedCount: failedCount, runningCount: runningCount)
+            case .output(_, _, let lines):
+                if let first = lines.first, !first.isEmpty { return first }
+            }
+        }
+        return nil
+    }
+}

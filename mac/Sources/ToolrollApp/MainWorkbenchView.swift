@@ -39,7 +39,9 @@ public struct MainWorkbenchView: View {
                         }
 
                         Group {
-                            if store.workspaceMode == .canvas {
+                            if store.workspaceMode == .fleet {
+                                LiveFleetView(store: store)
+                            } else if store.workspaceMode == .canvas {
                                 CanvasWorkspaceView(store: store)
                             } else if store.workspaceMode == .automations {
                                 AutomationsView(store: store)
@@ -183,6 +185,7 @@ public struct MainWorkbenchView: View {
     private var breadcrumbTitle: String {
         if let chatThread = store.selectedChatThread { return chatThread.title }
         switch store.workspaceMode {
+        case .fleet: return "Live Fleet"
         case .canvas: return "Canvas"
         case .automations: return "Automations"
         case .workbench: break
@@ -491,8 +494,14 @@ public struct MainWorkbenchView: View {
     }
 
     private var diffBadge: String? {
-        guard !store.isInspectorVisible, let added = store.diffResponse?.totals?.added, added > 0 else { return nil }
-        return "+\(added)"
+        guard !store.isInspectorVisible else { return nil }
+        if let added = store.effectiveDiffResponse?.totals?.added, added > 0 {
+            return "+\(added)"
+        }
+        if let count = store.effectiveDiffResponse?.files.count, count > 0 {
+            return "\(count)"
+        }
+        return nil
     }
 
     private func historyButton(_ systemName: String, enabled: Bool, help: String, action: @escaping () async -> Void) -> some View {

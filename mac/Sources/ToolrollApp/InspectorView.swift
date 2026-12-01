@@ -520,8 +520,23 @@ private struct DiffInspectorView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if let diff = store.diffResponse, !diff.files.isEmpty {
+            if let diff = store.effectiveDiffResponse, !diff.files.isEmpty {
+                let isLiveWorktree = store.isShowingLiveRunDiff || (diff.live == true)
                 HStack(spacing: 8) {
+                    if isLiveWorktree {
+                        HStack(spacing: 5) {
+                            Circle()
+                                .fill(ToolrollPalette.signal)
+                                .frame(width: 5.5, height: 5.5)
+                            Text("Live worktree")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(ToolrollPalette.signal)
+                        }
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2.5)
+                        .background(ToolrollPalette.signalSoft, in: Capsule())
+                        .overlay(Capsule().strokeBorder(ToolrollPalette.signal.opacity(0.28), lineWidth: 1))
+                    }
                     if let totals = diff.totals {
                         Text("\(totals.files) files")
                             .font(.system(size: 11, weight: .semibold, design: .monospaced))
@@ -532,6 +547,10 @@ private struct DiffInspectorView: View {
                         Text("-\(totals.removed)")
                             .font(.system(size: 11, weight: .medium, design: .monospaced))
                             .foregroundStyle(ToolrollPalette.danger)
+                    } else {
+                        Text(diff.files.count == 1 ? "1 file" : "\(diff.files.count) files")
+                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(ToolrollPalette.ink)
                     }
                     Spacer()
                     if store.availableDiffRuns.count > 1 {

@@ -1154,13 +1154,14 @@ public struct DiffTotals: Codable, Sendable, Equatable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case files, added, removed, additions, deletions
+        case files, added, removed, additions, insertions, deletions
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         files = try c.decodeIfPresent(Int.self, forKey: .files) ?? 0
         added = (try? c.decodeIfPresent(Int.self, forKey: .additions))
+            ?? (try? c.decodeIfPresent(Int.self, forKey: .insertions))
             ?? (try? c.decodeIfPresent(Int.self, forKey: .added))
             ?? 0
         removed = (try? c.decodeIfPresent(Int.self, forKey: .deletions))
@@ -1193,7 +1194,7 @@ public struct DiffFileEntry: Codable, Sendable, Equatable, Identifiable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case file, path, added, removed, additions, deletions, status
+        case file, path, added, removed, additions, insertions, deletions, status
     }
 
     public init(from decoder: Decoder) throws {
@@ -1201,6 +1202,7 @@ public struct DiffFileEntry: Codable, Sendable, Equatable, Identifiable {
         fileIndex = try c.decodeIfPresent(Int.self, forKey: .file) ?? 0
         path = try c.decode(String.self, forKey: .path)
         added = (try? c.decodeIfPresent(Int.self, forKey: .additions))
+            ?? (try? c.decodeIfPresent(Int.self, forKey: .insertions))
             ?? (try? c.decodeIfPresent(Int.self, forKey: .added))
         removed = (try? c.decodeIfPresent(Int.self, forKey: .deletions))
             ?? (try? c.decodeIfPresent(Int.self, forKey: .removed))
@@ -1224,16 +1226,43 @@ public struct ResultDiffResponse: Codable, Sendable, Equatable {
     public let totals: DiffTotals?
     public let files: [DiffFileEntry]
     public let problem: String?
+    public let live: Bool?
 
-    public init(version: Int = 1, task: String, run: Int? = nil, totals: DiffTotals? = nil, files: [DiffFileEntry] = [], problem: String? = nil) {
+    enum CodingKeys: String, CodingKey {
+        case version, task, run, totals, files, problem, live
+    }
+
+    public init(
+        version: Int = 1,
+        task: String,
+        run: Int? = nil,
+        totals: DiffTotals? = nil,
+        files: [DiffFileEntry] = [],
+        problem: String? = nil,
+        live: Bool? = nil
+    ) {
         self.version = version
         self.task = task
         self.run = run
         self.totals = totals
         self.files = files
         self.problem = problem
+        self.live = live
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        version = try c.decodeIfPresent(Int.self, forKey: .version) ?? 1
+        task = try c.decodeIfPresent(String.self, forKey: .task) ?? ""
+        run = try c.decodeIfPresent(Int.self, forKey: .run)
+        totals = try c.decodeIfPresent(DiffTotals.self, forKey: .totals)
+        files = try c.decodeIfPresent([DiffFileEntry].self, forKey: .files) ?? []
+        problem = try c.decodeIfPresent(String.self, forKey: .problem)
+        live = try c.decodeIfPresent(Bool.self, forKey: .live)
     }
 }
+
+public typealias DiffResponse = ResultDiffResponse
 
 public struct ResultDiffFileResponse: Codable, Sendable, Equatable {
     public let path: String
@@ -1675,14 +1704,32 @@ public struct LiveAgentRecord: Codable, Sendable, Equatable, Identifiable {
     public let ok: Bool?
     public let out: [String]
     public let desc: String?
+    public let subIndex: Int?
+    public let via: Int?
+    public let parent: String?
 
     enum CodingKeys: String, CodingKey {
-        case k, at, detail, kind, target, ok, out, desc
+        case k, at, detail, kind, target, ok, out, desc, via, parent
         case textLines = "t"
         case stepId = "id"
+        case subIndex = "s"
     }
 
-    public init(k: String, at: String? = nil, detail: String? = nil, textLines: [String] = [], stepId: String? = nil, kind: String? = nil, target: String? = nil, ok: Bool? = nil, out: [String] = [], desc: String? = nil) {
+    public init(
+        k: String,
+        at: String? = nil,
+        detail: String? = nil,
+        textLines: [String] = [],
+        stepId: String? = nil,
+        kind: String? = nil,
+        target: String? = nil,
+        ok: Bool? = nil,
+        out: [String] = [],
+        desc: String? = nil,
+        subIndex: Int? = nil,
+        via: Int? = nil,
+        parent: String? = nil
+    ) {
         self.k = k
         self.at = at
         self.detail = detail
@@ -1693,6 +1740,9 @@ public struct LiveAgentRecord: Codable, Sendable, Equatable, Identifiable {
         self.ok = ok
         self.out = out
         self.desc = desc
+        self.subIndex = subIndex
+        self.via = via
+        self.parent = parent
     }
 
     public init(from decoder: Decoder) throws {
@@ -1707,6 +1757,9 @@ public struct LiveAgentRecord: Codable, Sendable, Equatable, Identifiable {
         ok = try c.decodeIfPresent(Bool.self, forKey: .ok)
         out = (try? c.decodeIfPresent([String].self, forKey: .out)) ?? []
         desc = try c.decodeIfPresent(String.self, forKey: .desc)
+        subIndex = try c.decodeIfPresent(Int.self, forKey: .subIndex)
+        via = try c.decodeIfPresent(Int.self, forKey: .via)
+        parent = try c.decodeIfPresent(String.self, forKey: .parent)
     }
 }
 
@@ -1715,22 +1768,31 @@ public struct LiveRunWindowResponse: Codable, Sendable, Equatable {
     public let live: Bool
     public let records: [LiveAgentRecord]
     public let cursor: String?
+    public let restarted: Bool
 
     private struct WindowInner: Decodable {
         let ok: Bool?
         let records: [LiveAgentRecord]?
         let cursor: String?
+        let restarted: Bool?
     }
 
     enum CodingKeys: String, CodingKey {
-        case version, live, window
+        case version, live, window, records, cursor, restarted
     }
 
-    public init(version: Int = 1, live: Bool = false, records: [LiveAgentRecord] = [], cursor: String? = nil) {
+    public init(
+        version: Int = 1,
+        live: Bool = false,
+        records: [LiveAgentRecord] = [],
+        cursor: String? = nil,
+        restarted: Bool = false
+    ) {
         self.version = version
         self.live = live
         self.records = records
         self.cursor = cursor
+        self.restarted = restarted
     }
 
     public init(from decoder: Decoder) throws {
@@ -1740,9 +1802,11 @@ public struct LiveRunWindowResponse: Codable, Sendable, Equatable {
         if let inner = try? c.decode(WindowInner.self, forKey: .window) {
             records = inner.records ?? []
             cursor = inner.cursor
+            restarted = inner.restarted ?? false
         } else {
-            records = []
-            cursor = nil
+            records = (try? c.decodeIfPresent([LiveAgentRecord].self, forKey: .records)) ?? []
+            cursor = try c.decodeIfPresent(String.self, forKey: .cursor)
+            restarted = (try? c.decodeIfPresent(Bool.self, forKey: .restarted)) ?? false
         }
     }
 
@@ -1750,6 +1814,9 @@ public struct LiveRunWindowResponse: Codable, Sendable, Equatable {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(version, forKey: .version)
         try c.encode(live, forKey: .live)
+        try c.encode(records, forKey: .records)
+        try c.encodeIfPresent(cursor, forKey: .cursor)
+        try c.encode(restarted, forKey: .restarted)
     }
 }
 
@@ -1820,5 +1887,221 @@ extension WorkRowsResponse {
         copy.next = next
         copy.limits = limits
         return copy
+    }
+}
+
+public struct LiveFleetTile: Codable, Sendable, Equatable, Identifiable {
+    public let runId: Int?
+    public let tileId: String?
+    public let taskId: String
+    public let title: String
+    public let project: String?
+    public let role: String
+    public let provider: String
+    public let model: String?
+    public let state: String
+    public let now: String?
+    public let subagentCount: Int?
+    public let changedFiles: Int?
+    public let insertions: Int?
+    public let deletions: Int?
+    public let startedAt: String?
+    public let endedAt: String?
+    public let why: String?
+    public let quietSince: String?
+    public let local: Bool?
+    public let parentRun: Int?
+    public let taskHref: String?
+
+    public var id: String {
+        if let tileId, !tileId.isEmpty { return tileId }
+        if let runId { return "run-\(runId)" }
+        return "task-\(taskId)-\(role)"
+    }
+
+    public var isWorking: Bool { state == "working" }
+    public var isPaused: Bool { state == "paused" }
+    public var isNeedsYou: Bool { state == "needs-you" }
+    public var isActive: Bool {
+        state == "working" || state == "paused" || state == "needs-you"
+    }
+
+    public var displayAgentLabel: String {
+        if let model, !model.isEmpty {
+            if !provider.isEmpty, !model.lowercased().contains(provider.lowercased()) {
+                return "\(provider) · \(model)"
+            }
+            return model
+        }
+        return provider.isEmpty ? "Agent" : provider
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case runId, id, taskId, title, project, role, provider, agent, model, state
+        case now, subagentCount, changedFiles, insertions, deletions
+        case startedAt, endedAt, why, stuckWhy, quietSince, local, parentRun, taskHref
+    }
+
+    public init(
+        runId: Int? = nil,
+        tileId: String? = nil,
+        taskId: String,
+        title: String,
+        project: String? = nil,
+        role: String = "builder",
+        provider: String = "",
+        model: String? = nil,
+        state: String = "working",
+        now: String? = nil,
+        subagentCount: Int? = nil,
+        changedFiles: Int? = nil,
+        insertions: Int? = nil,
+        deletions: Int? = nil,
+        startedAt: String? = nil,
+        endedAt: String? = nil,
+        why: String? = nil,
+        quietSince: String? = nil,
+        local: Bool? = nil,
+        parentRun: Int? = nil,
+        taskHref: String? = nil
+    ) {
+        self.runId = runId
+        self.tileId = tileId
+        self.taskId = taskId
+        self.title = title
+        self.project = project
+        self.role = role
+        self.provider = provider
+        self.model = model
+        self.state = state
+        self.now = now
+        self.subagentCount = subagentCount
+        self.changedFiles = changedFiles
+        self.insertions = insertions
+        self.deletions = deletions
+        self.startedAt = startedAt
+        self.endedAt = endedAt
+        self.why = why
+        self.quietSince = quietSince
+        self.local = local
+        self.parentRun = parentRun
+        self.taskHref = taskHref
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let explicitRunId = try? c.decodeIfPresent(Int.self, forKey: .runId)
+        let idAsInt = try? c.decodeIfPresent(Int.self, forKey: .id)
+        let idAsString = try? c.decodeIfPresent(String.self, forKey: .id)
+        runId = explicitRunId ?? idAsInt
+        tileId = idAsString
+        taskId = try c.decodeIfPresent(String.self, forKey: .taskId) ?? ""
+        title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+        project = try c.decodeIfPresent(String.self, forKey: .project)
+        role = try c.decodeIfPresent(String.self, forKey: .role) ?? "builder"
+        let prov = try c.decodeIfPresent(String.self, forKey: .provider)
+        let ag = try c.decodeIfPresent(String.self, forKey: .agent)
+        provider = prov ?? ag ?? ""
+        model = try c.decodeIfPresent(String.self, forKey: .model)
+        state = try c.decodeIfPresent(String.self, forKey: .state) ?? "working"
+        now = try c.decodeIfPresent(String.self, forKey: .now)
+        subagentCount = try c.decodeIfPresent(Int.self, forKey: .subagentCount)
+        changedFiles = try c.decodeIfPresent(Int.self, forKey: .changedFiles)
+        insertions = try c.decodeIfPresent(Int.self, forKey: .insertions)
+        deletions = try c.decodeIfPresent(Int.self, forKey: .deletions)
+        startedAt = try c.decodeIfPresent(String.self, forKey: .startedAt)
+        endedAt = try c.decodeIfPresent(String.self, forKey: .endedAt)
+        let rawWhy = try c.decodeIfPresent(String.self, forKey: .why)
+        let rawStuck = try c.decodeIfPresent(String.self, forKey: .stuckWhy)
+        why = rawWhy ?? rawStuck
+        quietSince = try c.decodeIfPresent(String.self, forKey: .quietSince)
+        local = try c.decodeIfPresent(Bool.self, forKey: .local)
+        parentRun = try c.decodeIfPresent(Int.self, forKey: .parentRun)
+        taskHref = try c.decodeIfPresent(String.self, forKey: .taskHref)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encodeIfPresent(runId, forKey: .runId)
+        try c.encodeIfPresent(tileId, forKey: .id)
+        try c.encode(taskId, forKey: .taskId)
+        try c.encode(title, forKey: .title)
+        try c.encodeIfPresent(project, forKey: .project)
+        try c.encode(role, forKey: .role)
+        try c.encode(provider, forKey: .provider)
+        try c.encodeIfPresent(model, forKey: .model)
+        try c.encode(state, forKey: .state)
+        try c.encodeIfPresent(now, forKey: .now)
+        try c.encodeIfPresent(subagentCount, forKey: .subagentCount)
+        try c.encodeIfPresent(changedFiles, forKey: .changedFiles)
+        try c.encodeIfPresent(insertions, forKey: .insertions)
+        try c.encodeIfPresent(deletions, forKey: .deletions)
+        try c.encodeIfPresent(startedAt, forKey: .startedAt)
+        try c.encodeIfPresent(endedAt, forKey: .endedAt)
+        try c.encodeIfPresent(why, forKey: .why)
+        try c.encodeIfPresent(quietSince, forKey: .quietSince)
+        try c.encodeIfPresent(local, forKey: .local)
+        try c.encodeIfPresent(parentRun, forKey: .parentRun)
+        try c.encodeIfPresent(taskHref, forKey: .taskHref)
+    }
+}
+
+public struct LiveFleetResponse: Codable, Sendable, Equatable {
+    public let version: Int
+    public let tiles: [LiveFleetTile]
+
+    enum CodingKeys: String, CodingKey {
+        case version, tiles
+    }
+
+    public init(version: Int = 1, tiles: [LiveFleetTile] = []) {
+        self.version = version
+        self.tiles = tiles
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        version = try c.decodeIfPresent(Int.self, forKey: .version) ?? 1
+        tiles = (try? c.decodeIfPresent([LiveFleetTile].self, forKey: .tiles)) ?? []
+    }
+}
+
+public struct LeadAttachmentMeta: Codable, Sendable, Equatable, Identifiable {
+    public let id: String
+    public let filename: String
+    public let mime: String
+    public let bytes: Int
+
+    public init(id: String, filename: String, mime: String, bytes: Int) {
+        self.id = id
+        self.filename = filename
+        self.mime = mime
+        self.bytes = bytes
+    }
+}
+
+public struct LeadAttachmentUploadResponse: Codable, Sendable, Equatable {
+    public let ok: Bool
+    public let attachment: LeadAttachmentMeta?
+    public let error: String?
+    public let problem: String?
+
+    enum CodingKeys: String, CodingKey {
+        case ok, attachment, error, problem
+    }
+
+    public init(ok: Bool, attachment: LeadAttachmentMeta? = nil, error: String? = nil, problem: String? = nil) {
+        self.ok = ok
+        self.attachment = attachment
+        self.error = error
+        self.problem = problem
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        ok = try c.decodeIfPresent(Bool.self, forKey: .ok) ?? false
+        attachment = try c.decodeIfPresent(LeadAttachmentMeta.self, forKey: .attachment)
+        error = try c.decodeIfPresent(String.self, forKey: .error)
+        problem = try c.decodeIfPresent(String.self, forKey: .problem)
     }
 }
