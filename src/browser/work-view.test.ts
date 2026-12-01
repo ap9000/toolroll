@@ -393,7 +393,7 @@ test("the phone's Needs-you sheet lists every waiting task and ask; its sort, in
   const select = sheet.querySelector<HTMLSelectElement>(".k-sheet-h [data-needs-order] select")!;
   expect(select.value).toBe("newest");
   await act(async () => { select.value = "oldest"; select.dispatchEvent(new Event("change", { bubbles: true })); });
-  await act(async () => { await new Promise(done => setTimeout(done, 0)); });
+  await act(async () => { await vi.waitFor(() => expect(asked).toHaveLength(2)); });
   expect(asked).toEqual(["/?view=needs-you&format=workspace", "/?view=needs-you&order=oldest&format=workspace"]);
   expect(titles()).toEqual([...[...newest].reverse(), "r0", "r1"]);
   expect(document.cookie).toContain("so-needs-order=oldest");
