@@ -33,7 +33,7 @@ const OP_TIMEOUT_MS = 15_000;
 const LIST_CACHE_TTL_MS = 15_000;
 const ITEM_ID = /^[A-Za-z0-9_-]{8,64}$/;
 
-export function findOpCli(): string | null {
+function findOpCli(): string | null {
   const dirs = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", ...(process.env["PATH"] ?? "").split(":")];
   for (const d of dirs) {
     if (!d) continue;

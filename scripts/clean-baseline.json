@@ -24,7 +24,7 @@
     "typescript(no-unsafe-unary-minus)": 2,
     "typescript(no-useless-default-assignment)": 5,
     "typescript(only-throw-error)": 10,
-    "typescript(prefer-promise-reject-errors)": 12,
+    "typescript(prefer-promise-reject-errors)": 11,
     "typescript(require-array-sort-compare)": 80,
     "typescript(switch-exhaustiveness-check)": 31,
     "typescript(unbound-method)": 191,

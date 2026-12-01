@@ -53,7 +53,7 @@ export interface BrowserFrame extends BrowserSessionSummary {
   canGoForward: boolean;
 }
 
-export interface BrowserAxNode {
+interface BrowserAxNode {
   ref: string;
   role: string;
   name: string;
@@ -170,7 +170,7 @@ const coded = (code: string, message: string): Error => Object.assign(new Error(
  * debugging port, so nothing else on the Mac (another account, a web page, an agent's shell) can find or drive it.
  * Messages are NUL-terminated JSON; page commands ride the attached target's flattened session.
  */
-export class PipeCdpClient implements CdpTransport {
+class PipeCdpClient implements CdpTransport {
   sessionId: string | null = null;
   private nextId = 1;
   private partial = Buffer.alloc(0);
