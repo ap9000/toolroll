@@ -190,6 +190,9 @@ describe("the phone's reads, as its account", () => {
     expect(await refusal(() => reads.workRows(principal, { view: "nonsense" }))).toMatchObject({ code: "invalid_params" });
     expect(await refusal(() => reads.workRows(principal, { cursor: "" }))).toMatchObject({ code: "invalid_cursor" });
     expect(await refusal(() => reads.workRows(principal, { cursor: "not-a-cursor" }))).toMatchObject({ code: "invalid_cursor" });
+    expect(await refusal(() => reads.workRows(principal, { order: "sideways" }))).toMatchObject({ code: "invalid_params" });
+    // Oldest first reads like any other view (the Mac sorts and pages it).
+    expect(JSON.stringify(await reads.workRows(principal, { view: "needs-you", order: "oldest" }))).toContain('"room":"workspace"');
     const hello = await reads.deviceHello(principal) as Record<string, unknown>;
     expect(Object.keys(hello).sort()).toEqual(["account", "deviceId", "toolroll", "version", "workspaceId", "workspaceLabel"]);
     expect(hello).toMatchObject({ account: "bea", deviceId: "dev_bea", workspaceId: principal.workspaceId });

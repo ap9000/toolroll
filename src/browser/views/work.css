@@ -19,7 +19,9 @@
 [data-view] .so-work .so-work-list { padding: 0 0 var(--so-space-2xl); }
 [data-view] .so-work .so-work-split:not(.has-panel) .so-work-list { border-right: 0; }
 [data-view] .so-work .so-work-grp .k-grp { margin-top: var(--so-space-md); padding: 0 var(--so-space-xl); color: var(--so-muted); font-weight: 500; }
-[data-view] .so-work .so-work-sort { display: flex; justify-content: flex-end; padding: var(--so-space-sm) var(--so-space-xl) 0; }
+/* Newest / Oldest first beside the views: the same height as their track. */
+[data-view] .so-work .so-work-tools > [data-needs-order] { flex: none; display: inline-flex; }
+[data-view] .so-work .so-work-tools .so-needs-order .k-sel { height: 30px; line-height: 28px; }
 [data-view] .so-work .so-work-row { cursor: pointer; }
 [data-view] .so-work .so-work-row[data-selected] .k-row { background: var(--so-soft); }
 [data-view] .so-work .so-work-more, [data-view] .so-work .so-tri-more { display: block; margin: 0; padding: var(--so-space-sm) var(--so-space-xl); font-size: 12.5px; color: var(--so-muted); }
@@ -69,7 +71,6 @@
   [data-view] .so-work .so-work-setup { padding: 0 var(--so-phone-gutter) var(--so-space-sm); }
   [data-view] .so-work .so-work-list { border-right: 0; overflow: visible; padding: 0 0 var(--so-space-lg); }
   [data-view] .so-work .so-work-grp .k-grp { padding: 0 var(--so-phone-gutter); }
-  [data-view] .so-work .so-work-sort { padding: var(--so-space-xs) var(--so-phone-gutter) 0; }
   [data-view] .so-work .so-work-row { cursor: auto; }
 }
 @media (max-width: 760px) {
@@ -77,6 +78,7 @@
   /* The phone header already says Work. */
   [data-view] .so-work .so-work-hl { display: none; }
   [data-view] .so-work .so-work-tools { width: 100%; }
+  [data-view] .so-work .so-work-tools .so-needs-order .k-sel { height: 48px; line-height: 46px; }
   [data-view] .so-work .so-work-h .k-seg { flex: 1 1 auto; padding-right: var(--so-space-xl); -webkit-mask-image: linear-gradient(to right, var(--so-ink) 88%, transparent); mask-image: linear-gradient(to right, var(--so-ink) 88%, transparent); }
   [data-view] .so-work .so-work-split { display: block; flex: none; border-top: 0; }
 }

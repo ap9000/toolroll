@@ -1,18 +1,27 @@
-/** Newest first / Oldest first for what waits on a person (Work's Needs you and the phone's Needs-you sheet): sorted by
- * when each began waiting (`at`, the time its age counts from), kept per browser. The server draws Newest first; a
- * browser that chose Oldest first switches after hydrating (useBrowserState), so the markup always matches. */
+/** Newest first / Oldest first for what waits on a person (Work's Needs you and the phone's Needs-you sheet). The server
+ * sorts and pages by when each began waiting (work-index.ts `order`), so every page and "Next page" agree; the choice
+ * is this browser's `so-needs-order` cookie, read by the server like `so-theme`, so the page is drawn in its order and
+ * hydrates as drawn. Here only the asks that are no task's row are merged in by the same time. */
 import type { BrowserHomeRow, BrowserWorkView, WorkNeedsGroup } from "../browser-workspace.js";
 import { KSelect } from "./ui/kit/index.js";
-import { useBrowserState } from "./render-env.js";
 
 export type NeedsOrder = "newest" | "oldest";
-const SETTING = "toolroll.needs.order";
-const saved = (): NeedsOrder => { try { return window.localStorage.getItem(SETTING) === "oldest" ? "oldest" : "newest"; } catch { return "newest"; } };
 
-/** The order this browser keeps, and the setter that keeps it (a convenience: without storage it lasts the page). */
-export function useNeedsOrder(): [NeedsOrder, (next: NeedsOrder) => void] {
-  const [order, setOrder] = useBrowserState<NeedsOrder>(() => "newest", saved);
-  return [order, next => { setOrder(next); try { window.localStorage.setItem(SETTING, next); } catch { /* this browser keeps no settings */ } }];
+/** Keep `next` for this browser (a year; none for the default). Nothing else reads it but the server's list. */
+export function keepNeedsOrder(next: NeedsOrder): void {
+  try {
+    document.cookie = next === "oldest"
+      ? `so-needs-order=oldest; Path=/; Max-Age=31536000; SameSite=Lax${window.location.protocol === "https:" ? "; Secure" : ""}`
+      : "so-needs-order=; Path=/; Max-Age=0; SameSite=Lax";
+  } catch { /* this browser keeps no settings: the address still carries the order */ }
+}
+
+/** `href` asking for `order`, from its first page (a cursor belongs to the order it was read in). */
+export function withNeedsOrder(href: string, order: NeedsOrder): string {
+  const url = new URL(href, window.location.origin);
+  url.searchParams.delete("cursor");
+  if (order === "oldest") url.searchParams.set("order", "oldest"); else url.searchParams.delete("order");
+  return url.pathname + url.search + url.hash;
 }
 
 /** The rows by when each began waiting; a row with no time keeps its place after the timed ones. */
@@ -24,13 +33,14 @@ export function byRaised<T>(rows: readonly T[], at: (row: T) => string | undefin
 }
 
 export function NeedsOrderSelect({ order, onChange }: { order: NeedsOrder; onChange: (next: NeedsOrder) => void }) {
-  return <KSelect sm aria-label="Sort" value={order} onChange={event => onChange(event.target.value === "oldest" ? "oldest" : "newest")}
+  return <KSelect sm className="so-needs-order" aria-label="Sort" value={order} onChange={event => onChange(event.target.value === "oldest" ? "oldest" : "newest")}
     items={[["newest", "Newest first"], ["oldest", "Oldest first"]]} />;
 }
 
-/** Work's Needs-you groups with every row they hold: the list's own waiting rows (each carrying its ask), then the asks
- * that are no task's row, sorted in `order`. */
-export function workNeedGroups(view: BrowserWorkView, order: NeedsOrder): { key: WorkNeedsGroup; label: string; count: number; rows: BrowserHomeRow[] }[] {
+/** Work's Needs-you groups with every row they hold: the list's own waiting rows (in the server's order), with the asks
+ * that are no task's row merged in by when each was raised. */
+export function workNeedGroups(view: BrowserWorkView): { key: WorkNeedsGroup; label: string; count: number; rows: BrowserHomeRow[] }[] {
+  const order = view.list.order ?? "newest";
   const waiting = (view.list.rows ?? []).flatMap(row => row.need === undefined ? [] : [row.need]);
   const groupOf = (row: BrowserHomeRow): WorkNeedsGroup => row.group ?? (row.ask === "review" ? "review" : row.ask === "wrong" || row.ask === "setup" || row.ask === "other" ? "unblock" : "decide");
   return view.needs.map(group => ({ ...group, rows: byRaised([...waiting.filter(row => groupOf(row) === group.key), ...group.rows], row => row.at, order) }));

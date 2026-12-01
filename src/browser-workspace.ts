@@ -231,6 +231,8 @@ export type BrowserTasksView = {
   kind: 'tasks';
   /** List (rows under group headings) or Board (the same index as columns). */
   layout: 'list' | 'board';
+  /** What waits on a person, newest or oldest raised first (the server sorted and paged it so; absent: newest). */
+  order?: 'newest' | 'oldest';
   /** The status filters (All, Needs you, Running, Queued, Finished), as addresses with their counts. */
   tabs: (BrowserLink & { key?: string; count: number; active: boolean })[];
   /** The project filter: All and each project in view (null with one project). */

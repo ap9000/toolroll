@@ -92,7 +92,7 @@ function rowOf(store: Store, item: WorkIndexItem, now: Date, multi: boolean, can
     const href = releaseSheetHref(item.activeTaskId);
     return { id: item.rootId, title: item.title, href, state, ask: "release", group: "decide", reason: null,
       project: multi || item.repo === null ? (item.repo === null ? "Unplaced" : projectName(item.repo)) : null,
-      age: relativeAge(item.updatedAt, now), at: item.updatedAt, line: release(item.activeTaskId), action: { label: "Review the release", href }, question: null };
+      age: relativeAge(item.listedAt, now), at: item.listedAt, line: release(item.activeTaskId), action: { label: "Review the release", href }, question: null };
   }
   const action = item.primaryAction;
   const href = action?.code === "open-result" && action.target.runId != null
@@ -117,7 +117,7 @@ function rowOf(store: Store, item: WorkIndexItem, now: Date, multi: boolean, can
   return {
     id: item.rootId, title: item.title, href: taskHref(item.rootId), state, ask, ...(state === "needs" && item.ask !== null ? { group: item.ask } : {}), reason,
     project: multi || item.repo === null ? (item.repo === null ? "Unplaced" : projectName(item.repo)) : null,
-    age: relativeAge(item.updatedAt, now), at: item.updatedAt, line: door === null ? line : door.title,
+    age: relativeAge(item.listedAt, now), at: item.listedAt, line: door === null ? line : door.title,
     action: door !== null ? { label: door.road === "agents" ? "Change the agents" : "Edit the plan", href: `${taskHref(action!.target.taskId)}#${door.road === "agents" ? "agents" : "scope"}` }
       : href === null || action === null ? null : { label: action.label, href }, question,
   };

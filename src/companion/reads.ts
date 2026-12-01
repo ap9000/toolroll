@@ -150,9 +150,13 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
       if (view === undefined) refuse("invalid_params", "Unknown view.");
       if (cursor !== null && (cursor.length === 0 || cursor.length > MAX_CURSOR)) refuse("invalid_cursor", "Open the first page.");
       if (params["project"] !== undefined) refuse("invalid_params", "Project filters aren't available on the phone yet.");
+      // What waits on the person, newest or oldest raised first (the phone's own choice); a cursor keeps its order.
+      const order = stringParam(params, "order") ?? "newest";
+      if (order !== "newest" && order !== "oldest") refuse("invalid_params", "Unknown order.");
       const url = new URL("http://companion.invalid/work/rows");
       if (view !== "all") url.searchParams.set("view", view);
       if (cursor !== null) url.searchParams.set("cursor", cursor);
+      if (order === "oldest") url.searchParams.set("order", order);
       const account = store.accountOf(principal.accountName)!;
       // A detached exchange: nothing is sent anywhere; a refusal Work writes is read back as its status only.
       const request = new IncomingMessage(new Socket());
