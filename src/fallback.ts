@@ -25,7 +25,7 @@ import { canonicalChainJson, chainDigestOf, LIVE_CHAIN_VERSION, liveChainFromJso
 import type { Store } from "./store.js";
 import { moveTask } from "./task-moves.js";
 
-export const MAX_FALLBACK_ENTRIES = 3;
+const MAX_FALLBACK_ENTRIES = 3;
 
 /** What a project's setting names: the rest of each entry's terms resolve at filing and seal with the approval. */
 export type FallbackEntry = { provider: string; model: string; authMode: "subscription" | "api-key" };
@@ -44,7 +44,7 @@ function hasTables(store: Store): boolean {
   return true;
 }
 
-export function entryDigestOf(entry: ChainEntry): string {
+function entryDigestOf(entry: ChainEntry): string {
   return createHash("sha256").update(`toolroll:fallback-entry:v1:${profileDigestOf(entry.profile)}:${entry.authMode}`, "utf8").digest("hex").slice(0, 32);
 }
 
@@ -65,7 +65,7 @@ export function entryMovesOnWords(entry: Pick<FallbackEntry, "provider" | "authM
 /** Whether this entry spends money, by what it was pinned to: an API key, or a provider that only bills by use. A plan
  * entry is never paid: where its login can't be proved to be that plan, it doesn't run (invoke.ts), it is never
  * reinterpreted as a paid agent. */
-export function entryPaid(_store: Store, entry: Pick<FallbackEntry, "provider" | "authMode">): boolean {
+function entryPaid(_store: Store, entry: Pick<FallbackEntry, "provider" | "authMode">): boolean {
   return entry.authMode === "api-key" || !planCapable(entry.provider);
 }
 
@@ -84,7 +84,7 @@ export function parseEntry(text: string): FallbackEntry | string {
   return { provider: text.slice(0, first), model: text.slice(first + 1, last), authMode: billing === "plan" ? "subscription" : "api-key" };
 }
 
-export function entriesProblem(entries: readonly FallbackEntry[]): string | null {
+function entriesProblem(entries: readonly FallbackEntry[]): string | null {
   if (entries.length === 0 || entries.length > MAX_FALLBACK_ENTRIES) return `A chain lists 1 to ${MAX_FALLBACK_ENTRIES} fallback agents.`;
   const seen = new Set<string>();
   for (const entry of entries) {

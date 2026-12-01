@@ -159,7 +159,7 @@ export const KINDS = ["decision", "interaction", "wait", "not-possible", "note"]
 export const MARKS = ["clock", "installed", "started", "task-sent", "terms-shown", "filed", "approved", "build-start", "build-end", "ready", "accepted"];
 
 /** The split timings reported for every timed journey: each from one mark to the next one that was reached. */
-export const SPLITS = [
+const SPLITS = [
   { name: "install", from: "clock", to: "installed", about: "the install command, or npx's download until Toolroll prints its first line" },
   { name: "start", from: "installed", to: "started", about: "until the first screen is drawn" },
   { name: "first task filed", from: "started", to: ["terms-shown", "filed"], about: "writing the task (keys are instant here) and Toolroll reading it, until its terms show or it is filed" },
@@ -170,7 +170,7 @@ export const SPLITS = [
 ];
 
 /** The person's time the journey doesn't spend (it presses keys at once), added once to the measured time (B1.2). */
-export const PERSON_ALLOWANCE = { "typing the task": 20, "reading the terms": 10, "reviewing the result": 30 };
+const PERSON_ALLOWANCE = { "typing the task": 20, "reading the terms": 10, "reviewing the result": 30 };
 export const PERSON_SECONDS = Object.values(PERSON_ALLOWANCE).reduce((sum, one) => sum + one, 0);
 
 const round = seconds => Math.round(seconds * 10) / 10;
@@ -254,7 +254,7 @@ export function totalOf(marks) {
 /** The README's own install paths (v2, finding 1) and the one the plan leads with; `local` is this checkout's build. */
 export const INSTALLS = ["npx", "npm", "brew", "local"];
 /** The Homebrew formula the README names. */
-export const BREW_FORMULA = "ap9000/toolroll/toolroll";
+const BREW_FORMULA = "ap9000/toolroll/toolroll";
 
 /** What a package source is: a registry spec (toolroll@1.2.3) or a local tarball or folder. Null when it is neither. */
 export function packageSource(spec, cwd = process.cwd()) {

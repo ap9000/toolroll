@@ -13,13 +13,13 @@ import { readMailbox, SCREENSHOT_BYTE_CAP, storeEvidence, validateScreenshotByte
 import type { Store } from "./store.js";
 
 /** Where a check saves its screenshots, inside the checkout it ran in. */
-export const CHECK_SHOTS_DIR = "evidence/checks";
+const CHECK_SHOTS_DIR = "evidence/checks";
 /** At most this many are kept per check; the rest are named. */
 export const CHECK_SHOTS_MAX = 8;
 const IMAGE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}\.(?:png|jpe?g)$/i;
 const FOLDER_PROBLEM = "the folder isn't a plain folder inside the checkout";
 
-export type CheckShot = { path: string; raw: Buffer; kind: "png" | "jpeg" };
+type CheckShot = { path: string; raw: Buffer; kind: "png" | "jpeg" };
 export type CheckShots = { files: CheckShot[]; problems: { path: string; problem: string }[] };
 
 /** A check's image of one tested commit, in the words the result page reads (CHECK_SCREENSHOT_CAPTURE). */

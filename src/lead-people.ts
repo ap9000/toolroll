@@ -11,9 +11,9 @@ import { labelOf, nameOf, zonesOf } from "./subagent-admin.js";
 import { parseSoul } from "./subagents.js";
 import { deskOf } from "./subagent-desk.js";
 
-export type PersonEntry = { id: string; account: string; name: string; role: string; projects: string[]; profile: string | null };
-export type SubagentEntry = { id: string; mate: SubagentRow; name: string; role: string; project: string };
-export type TeamEntry = { id: string; conversation: string; name: string; members: string[]; purpose: string; projects: string[] };
+type PersonEntry = { id: string; account: string; name: string; role: string; projects: string[]; profile: string | null };
+type SubagentEntry = { id: string; mate: SubagentRow; name: string; role: string; project: string };
+type TeamEntry = { id: string; conversation: string; name: string; members: string[]; purpose: string; projects: string[] };
 export type PeopleIndex = { people: PersonEntry[]; subagents: SubagentEntry[]; teams: TeamEntry[] };
 
 const OPEN_TASK = new Set(["queued", "running", "failed"]);

@@ -41,7 +41,7 @@ export const LIVE_WORDS = {
 } as const;
 
 /** Each app's starting least time between two live edits (§3.5); a "slow down" doubles it, up to the most. */
-export const LIVE_SPACING_MS: Readonly<Record<LivePlatform, number>> = { slack: 1_500, discord: 1_250, teams: 2_000 };
+const LIVE_SPACING_MS: Readonly<Record<LivePlatform, number>> = { slack: 1_500, discord: 1_250, teams: 2_000 };
 const MOST_SPACING_MS = 10_000;
 /** A message older than this when the 👀 would go gets none. */
 const ACK_WINDOW_MS = 60_000;

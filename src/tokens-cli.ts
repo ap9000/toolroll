@@ -10,11 +10,11 @@ import { canonicalProject, projectName } from "./project.js";
 import { authenticateAccount } from "./scope.js";
 import type { ApiTokenRow, Store } from "./store.js";
 
-export const TOKENS_ACTIONS = ["create", "list", "revoke", "rotate"] as const;
+const TOKENS_ACTIONS = ["create", "list", "revoke", "rotate"] as const;
 type TokensAction = (typeof TOKENS_ACTIONS)[number];
 
 /** The most a piped password may be: a password, not a file. */
-export const PASSWORD_STDIN_BYTES = 4096;
+const PASSWORD_STDIN_BYTES = 4096;
 /** Flags that would put a credential in argv. Refused by name, their values never echoed. */
 const SECRET_FLAGS = ["password", "token", "token-file", "token-env"] as const;
 

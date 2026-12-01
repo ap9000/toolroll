@@ -27,7 +27,7 @@ import { cleanTerminalLine } from "./terminal-text.js";
 import { ciName, ciWords, refusalOf, releaseCiOf, RELEASE_CI_SEEN_ACTION, type ReleaseCiRun, type ReleaseCiSnapshot } from "./release-refusal.js";
 
 // The CI reading and the refusals live in release-refusal.ts, so scope.ts approve() can read them without a cycle.
-export { ciWords, releaseApprovalRefusal, releaseCiOf, RELEASE_CI_SEEN_ACTION, type ReleaseCiRun, type ReleaseCiSnapshot } from "./release-refusal.js";
+export { ciWords, releaseApprovalRefusal, RELEASE_CI_SEEN_ACTION, type ReleaseCiRun, type ReleaseCiSnapshot } from "./release-refusal.js";
 
 const SHA = /^[0-9a-f]{40}$/;
 const DIGEST = /^[0-9a-f]{64}$/;
@@ -63,7 +63,7 @@ export function recordReleaseCi(store: Store, input: { taskId: string; candidate
 
 /** What of a CI reading the card binds: its state and each check's attempt, whether it finished, and how. Queued and
  * in progress read alike (neither is finished); the time it was read is not bound. */
-export function ciBinding(ci: ReleaseCiSnapshot | null): unknown {
+function ciBinding(ci: ReleaseCiSnapshot | null): unknown {
   return ci === null ? null : { candidate: ci.candidate, state: ci.state, failed: ci.failed, runs: ci.runs.map(run => [run.id, run.name, run.status === "completed", run.conclusion]) };
 }
 
@@ -118,7 +118,7 @@ export function releaseApprovalCard(store: Store, taskId: string, options: { rea
 
 /** What approving does, in the sheet's and the CLI's words: the consequence, the check's access, and whether later
  * commits carry. */
-export function releaseConsequence(card: ReleaseApprovalCard): string[] {
+function releaseConsequence(card: ReleaseApprovalCard): string[] {
   const id = card.seal.identity;
   const carries = card.seal.kind === "terms" && card.seal.terms.policy.carry;
   return [
@@ -160,8 +160,8 @@ export function approveReleaseCard(store: Store, input: { taskId: string; cardDi
 
 // ---- notifications --------------------------------------------------------------------------------------------
 
-export const RELEASE_READY_KIND = "release-ready";
-export const RELEASE_STOPPED_KIND = "release-stopped";
+const RELEASE_READY_KIND = "release-ready";
+const RELEASE_STOPPED_KIND = "release-stopped";
 /** The one push phrase for a release waiting on its person (push.ts PUSH_WORDS.release). */
 export const RELEASE_PUSH_WORDS = "A release is ready for your approval";
 const READY_KEY = /^release-ready:([1-9][0-9]{0,14}):([0-9a-f]{32,64})$/;
@@ -277,7 +277,7 @@ const TASK_ID = /^[A-Za-z0-9._-]{1,200}$/;
 const VERSION = /^\d+\.\d+\.\d+$/;
 
 /** A journal's own fields, strictly; null when any is missing or not its exact shape. */
-export function readWaitingJournal(file: string, raw: unknown, expectedFile: (branch: string) => string, expectedMainFile?: (version: string) => string): WaitingJournal | null {
+function readWaitingJournal(file: string, raw: unknown, expectedFile: (branch: string) => string, expectedMainFile?: (version: string) => string): WaitingJournal | null {
   if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return null;
   const j = raw as Record<string, unknown>;
   const task = j["task"] as Record<string, unknown> | null | undefined;

@@ -8,9 +8,9 @@ import { agentsLiveRuns, type AgentsLiveRun, type Store } from "./store.js";
 import { wasInterrupted } from "./run-ending.js";
 
 /** An ended agent stays on the grid this long, then leaves (it remains on the List). */
-export const LIVE_ENDED_KEEP_MS = 10 * 60_000;
+const LIVE_ENDED_KEEP_MS = 10 * 60_000;
 
-export type AgentLiveState = "working" | "needs-you" | "done" | "failed" | "stopped" | "parked";
+type AgentLiveState = "working" | "needs-you" | "done" | "failed" | "stopped" | "parked";
 
 export type AgentLiveTile = {
   runId: number;

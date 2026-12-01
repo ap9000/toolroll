@@ -32,7 +32,7 @@ import { delimiter, dirname, isAbsolute, join, resolve, sep } from "node:path";
 /** Every coding-agent CLI Toolroll can run (provider.ts, acp-agents.ts) and the ones it knows of. */
 export const AGENT_CLIS = ["claude", "codex", "gemini", "opencode", "cursor-agent", "cline", "qwen", "goose", "amp", "aider", "copilot", "droid", "crush", "kiro", "q"];
 /** What opens a browser. */
-export const BROWSER_OPENERS = ["open", "xdg-open", "sensible-browser", "x-www-browser", "gnome-open", "kde-open", "wslview"];
+const BROWSER_OPENERS = ["open", "xdg-open", "sensible-browser", "x-www-browser", "gnome-open", "kde-open", "wslview"];
 /** Names that may appear on a world's PATH only as one of its own stand-in files. */
 export const STAND_IN_ONLY = new Set([...AGENT_CLIS, ...BROWSER_OPENERS, "gh", "security", "osascript", "launchctl", "systemctl",
   "google-chrome", "chromium", "chromium-browser", "firefox", "safari"]);
@@ -48,7 +48,7 @@ export const APPROVED_TOOLS = Object.freeze([
   "defaults", "bwrap", "socat", "rg", "cc", "as", "ld", "seq", "yes", "truncate", "sync", "printenv", "nproc", "getconf", "curl",
 ]);
 /** Approved only where a journey says so (the mail journey's server runs in Docker). */
-export const OPTIONAL_TOOLS = Object.freeze(["docker"]);
+const OPTIONAL_TOOLS = Object.freeze(["docker"]);
 const SHELLS = new Set(["sh", "bash", "zsh"]);
 /** Folders whose programs are version-manager shims (they resolve the real program somewhere else at run time). */
 const SHIM = /[/\\](\.volta|\.asdf|\.mise|mise|\.rtx|\.nodenv|\.pyenv|\.rbenv)[/\\]|[/\\]shims[/\\]/;
@@ -378,7 +378,7 @@ export function openedLines(opened) {
 
 /** Whether this process runs inside a macOS sandbox (the plane's check fence), where no new sandbox can be made and the
  * fence itself denies the person's home folders. */
-export function insideMacSandbox() {
+function insideMacSandbox() {
   if (process.platform !== "darwin" || !existsSync("/usr/bin/sandbox-exec")) return false;
   try {
     execFileSync("/usr/bin/sandbox-exec", ["-p", "(version 1)(deny default)(allow process-exec)(allow process-fork)(allow file-read*)(allow sysctl-read)(allow mach-lookup)", "/usr/bin/true"], { stdio: "ignore", timeout: 10_000 });

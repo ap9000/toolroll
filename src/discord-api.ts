@@ -113,7 +113,7 @@ export function discordApi(
     return Array.isArray(raw) ? { items: raw } : data;
   }, withheldPart);
 }
-export const discordCredentialFile = (dir: string) =>
+const discordCredentialFile = (dir: string) =>
   join(dir, "discord-connection.json");
 export function loadDiscordCredentials(dir: string): DiscordCredentials | null {
   try {

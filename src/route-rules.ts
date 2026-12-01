@@ -28,14 +28,14 @@ import { BUILT_IN, type Store } from "./store.js";
 // ---- the terms ----------------------------------------------------------------------------------------------------
 
 /** The policy version a grant is sealed under: a grant sealed under another version pauses its rule. */
-export const ROUTING_POLICY_VERSION = 1;
+const ROUTING_POLICY_VERSION = 1;
 const DAY = 24 * 60 * 60_000;
 /** When to suggest (Suggest and trigger terms): records of the last 90 days, the newest 20 decided. */
-export const SUGGEST_TERMS = Object.freeze({ windowDays: 90, newest: 20, minDecided: 10, minMature: 0.9, lastClean: 3, configuredGap: 0.05, maxNotCounted: 1 / 3 });
+const SUGGEST_TERMS = Object.freeze({ windowDays: 90, newest: 20, minDecided: 10, minMature: 0.9, lastClean: 3, configuredGap: 0.05, maxNotCounted: 1 / 3 });
 /** How long a grant lasts, how long Not now keeps a suggestion quiet, and when Needs you says a grant ends soon. */
-export const GRANT_DAYS = 90;
-export const NOT_NOW_DAYS = 30;
-export const EXPIRY_WARNING_DAYS = 7;
+const GRANT_DAYS = 90;
+const NOT_NOW_DAYS = 30;
+const EXPIRY_WARNING_DAYS = 7;
 
 /** A rule's switch-back terms, sealed at acceptance (route_rule.grant_json) and read only from there. */
 export type Grant = {
@@ -76,7 +76,7 @@ export function grantWords(grant: Grant): string[] {
 
 // ---- reading rules -------------------------------------------------------------------------------------------------
 
-export type RuleState = "active" | "trialling" | "paused" | "switched-off" | "turned-off" | "expired" | "dropped" | "finished";
+type RuleState = "active" | "trialling" | "paused" | "switched-off" | "turned-off" | "expired" | "dropped" | "finished";
 export type RuleRow = {
   id: number; repo: string; cohortSize: "small" | "medium"; kind: "rule" | "trial"; provider: string; model: string;
   configured: { provider: string; model: string | null }; state: RuleState; generation: number; grant: Grant | null;
@@ -203,7 +203,7 @@ function configuredBuilder(store: Store, repo: string, size: "small" | "medium")
 
 /** What an offer for this cohort and model would say now, whether or not it qualifies: the parts its digests bind,
  * and why it doesn't qualify (null: it does). */
-export function offerNow(store: Store, repo: string, size: "small" | "medium", model: string, now: Date): { suggestion: Suggestion | null; why: string | null; parts: Suggestion["offer"] | null } {
+function offerNow(store: Store, repo: string, size: "small" | "medium", model: string, now: Date): { suggestion: Suggestion | null; why: string | null; parts: Suggestion["offer"] | null } {
   const configured = configuredBuilder(store, repo, size);
   if (configured === null) return { suggestion: null, why: "the configured builder can't be read", parts: null };
   if (configured.provider !== "claude") return { suggestion: null, why: "only Claude reports the model it ran, so only a Claude builder can earn a rule", parts: null };
@@ -239,7 +239,7 @@ export function offerNow(store: Store, repo: string, size: "small" | "medium", m
 }
 
 /** A suggestion id read back: its cohort, model and the three digest prefixes it was offered under. */
-export function readSuggestionId(id: string): { size: "small" | "medium"; model: string; evidence: string; prices: string; depends: string } | null {
+function readSuggestionId(id: string): { size: "small" | "medium"; model: string; evidence: string; prices: string; depends: string } | null {
   const match = /^(small|medium):([A-Za-z0-9][A-Za-z0-9._/-]{0,127}):([0-9a-f]{12})$/.exec(id);
   if (match === null) return null;
   return { size: match[1] as "small" | "medium", model: match[2]!, evidence: match[3]!.slice(0, 4), prices: match[3]!.slice(4, 8), depends: match[3]!.slice(8, 12) };
@@ -618,7 +618,7 @@ export function ruleWords(store: Store, rule: RuleRow): string {
 /** When to offer a trial (docs/plans/results-routing.md, "Trials"): the configured Claude builder of a cohort has at
  * least 10 decided records here at ≥ 90% accepted with checks passing, and a cheaper Claude model has too few results
  * here to be suggested on its own. A trial tries it on the next 10 eligible tasks, each approved by a person. */
-export const TRIAL_TERMS = Object.freeze({ places: 10, configuredMinDecided: 10, configuredMinMature: 0.9, days: 90 });
+const TRIAL_TERMS = Object.freeze({ places: 10, configuredMinDecided: 10, configuredMinMature: 0.9, days: 90 });
 
 export type TrialOffer = {
   /** `trial:<size>:<model>:<offer>` — what the person starts, and what Not now names. */
@@ -631,13 +631,13 @@ export type TrialOffer = {
 };
 
 /** A trial offer's id read back: its cohort, model and the three digest prefixes it was offered under. */
-export function readTrialOfferId(id: string): { size: "small" | "medium"; model: string; evidence: string; prices: string; depends: string } | null {
+function readTrialOfferId(id: string): { size: "small" | "medium"; model: string; evidence: string; prices: string; depends: string } | null {
   return id.startsWith("trial:") ? readSuggestionId(id.slice("trial:".length)) : null;
 }
 
 /** What a trial offer for this cohort and model would say now, whether or not it qualifies: the parts its digests
  * bind, and why it doesn't qualify (null: it does). */
-export function trialOfferNow(store: Store, repo: string, size: "small" | "medium", model: string, now: Date): { offer: TrialOffer | null; why: string | null; parts: TrialOffer["offer"] | null } {
+function trialOfferNow(store: Store, repo: string, size: "small" | "medium", model: string, now: Date): { offer: TrialOffer | null; why: string | null; parts: TrialOffer["offer"] | null } {
   const configured = configuredBuilder(store, repo, size);
   if (configured === null) return { offer: null, why: "the configured builder can't be read", parts: null };
   if (configured.provider !== "claude") return { offer: null, why: "only Claude reports the model it ran, so only a Claude builder runs a trial", parts: null };

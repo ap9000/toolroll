@@ -149,10 +149,10 @@ export function assignmentActionHref(assignment: AssignmentSnapshot): string | n
   return assignmentTaskHref(assignment, taskId) + anchor;
 }
 
-export type AssignmentAttemptRow = { taskId: string; label: string; href: string; runId: number | null; detail: string | null };
+type AssignmentAttemptRow = { taskId: string; label: string; href: string; runId: number | null; detail: string | null };
 
 /** Every version of the assignment, oldest first, as the card lists them. */
-export function assignmentAttemptsOf(assignment: AssignmentSnapshot): AssignmentAttemptRow[] {
+function assignmentAttemptsOf(assignment: AssignmentSnapshot): AssignmentAttemptRow[] {
   return assignment.attempts.map((attempt, index) => ({
     taskId: attempt.taskId, label: `${index === 0 ? 'Original' : `Correction ${index}`} · ${attempt.label}`,
     href: assignmentTaskHref(assignment, attempt.taskId), runId: attempt.runId,

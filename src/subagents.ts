@@ -123,7 +123,7 @@ export const SUBAGENT_TEMPLATES: readonly { id: string; label: string; about: st
   },
 ];
 
-export type { TurnAction, TurnAnswer } from "./contracts/subagent-turn.js";
+export type { TurnAnswer } from "./contracts/subagent-turn.js";
 /** Each field's limit, in characters: stated in the prompt before it answers (turnPrompt), and an answer over one is
  * asked once to shorten (subagentTurn); one still over is kept whole, never cut. "text" is what the next zones read;
  * "note" is a decision or send-back note. Not in the turn's schema (src/contracts/subagent-turn.ts): the CLI would
@@ -247,7 +247,7 @@ export function readTurn(value: unknown, context: Pick<TurnContext, "kind" | "ca
 
 export type TurnRequest = { model: string; prompt: string; timeoutMs: number };
 /** v97: what the turn cost, as the CLI estimates it (a Claude plan covers it; the figure is at API prices), and its tokens. */
-export type TurnCost = { costUsd?: number; tokensIn?: number; tokensOut?: number };
+type TurnCost = { costUsd?: number; tokensIn?: number; tokensOut?: number };
 export type TurnReply = ({ ok: true; value: unknown; ms: number } & TurnCost) | ({ ok: false; said: string; backupReason?: "usage-limit" | "unavailable" } & TurnCost);
 /** Runs one turn; injectable so tests never spend a subscription turn. */
 export type TurnRunner = (request: TurnRequest) => Promise<TurnReply>;

@@ -15,12 +15,12 @@ import type { LeadImageAttachment } from "./converse.js";
 
 /** At most this many messages wait per person, and this many characters in all; a waiting message expires after 7 days. */
 export const LEAD_QUEUE_MAX_MESSAGES = 10;
-export const LEAD_QUEUE_MAX_CHARS = 20_000;
+const LEAD_QUEUE_MAX_CHARS = 20_000;
 export const LEAD_QUEUE_EXPIRY_MS = 7 * 86_400_000;
 
 /** What a queued message was sent with: resolved and validated at send, re-validated before its turn. */
 export type LeadQueueContext = { task?: string; result?: number; mode?: string; project?: string };
-export type LeadQueueStatus = "queued" | "running" | "answered" | "failed" | "cancelled" | "uncertain";
+type LeadQueueStatus = "queued" | "running" | "answered" | "failed" | "cancelled" | "uncertain";
 export type LeadQueueRow = {
   message: number; thread: number; approver: string; approverGeneration: number; session: number; ceilingDigest: string;
   requestId: string; payloadHash: string; context: LeadQueueContext | null; status: LeadQueueStatus; revision: number;
@@ -33,7 +33,7 @@ export type LeadQueueClaim = LeadQueueRow & { runner: string; status: "running" 
 
 /** The identity of a send: the same request with the same words, context and images is the same message (images, by
  * their hashes in order, only when there are any: a message without keeps the identity it always had). */
-export function leadQueuePayloadHash(thread: number, text: string, context: LeadQueueContext | null, images: readonly string[] = []): string {
+function leadQueuePayloadHash(thread: number, text: string, context: LeadQueueContext | null, images: readonly string[] = []): string {
   return createHash("sha256").update(JSON.stringify([thread, text, context === null ? null : canonical(context), ...(images.length === 0 ? [] : [images])])).digest("hex");
 }
 const canonical = (context: LeadQueueContext): LeadQueueContext => Object.fromEntries(Object.entries(context).filter(([, value]) => value !== undefined).sort(([a], [b]) => a.localeCompare(b)));

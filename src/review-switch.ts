@@ -6,33 +6,8 @@ import type { BuildFinding } from "./contracts/review-findings.js";
 import type { Store } from "./store.js";
 
 /** One automatic-review finding: how bad, where, and how it fails (src/contracts/review-findings.ts). */
-export type { BuildFinding, FindingSeverity } from "./contracts/review-findings.js";
+export type { BuildFinding } from "./contracts/review-findings.js";
 
-export const REVIEW_SCHEMA = `
--- A project's explicit review switch. No row: on while the project is under a hands-off mode, off otherwise.
-CREATE TABLE IF NOT EXISTS review_switch (
-  repo        TEXT PRIMARY KEY,
-  enabled     INTEGER NOT NULL CHECK (enabled IN (0, 1)),
-  changed_by  TEXT NOT NULL,
-  changed_at  TEXT NOT NULL
-);
--- One row per reviewed build run: pending until its one reviewer run settles it.
-CREATE TABLE IF NOT EXISTS build_review (
-  run           INTEGER PRIMARY KEY,
-  task_id       TEXT NOT NULL,
-  repo          TEXT NOT NULL,
-  state         TEXT NOT NULL CHECK (state IN ('pending', 'reviewed', 'not-reviewed')),
-  request       INTEGER,
-  reviewer_run  INTEGER,
-  findings_json TEXT,
-  reason        TEXT,
-  sent_back_as  TEXT,
-  queued_at     TEXT NOT NULL,
-  finished_at   TEXT
-);
-CREATE INDEX IF NOT EXISTS build_review_pending ON build_review (repo) WHERE state = 'pending';
-CREATE INDEX IF NOT EXISTS build_review_sent_back ON build_review (sent_back_as) WHERE sent_back_as IS NOT NULL;
-`;
 
 export type ReviewSwitch = { on: boolean; source: "project" | "hands-off" | "default"; changedBy: string | null; changedAt: string | null };
 
@@ -83,7 +58,7 @@ export function buildReviewOf(store: Pick<Store, "handle">, runId: number): Buil
 export const findingWords = (finding: BuildFinding): string => `${finding.severity} ${finding.file}:${finding.line} — ${finding.scenario}`;
 
 /** The review's standing in one line, or null while nothing was asked. */
-export function buildReviewHeadline(view: BuildReviewView | null): string | null {
+function buildReviewHeadline(view: BuildReviewView | null): string | null {
   if (view === null) return null;
   if (view.state === "pending") return "Reviewing — an automatic review is reading this result.";
   if (view.state === "not-reviewed") return `Not reviewed${view.reason === null ? "." : `: ${view.reason}`}`;

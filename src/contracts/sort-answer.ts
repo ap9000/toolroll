@@ -17,14 +17,14 @@ import { parseContract, type ContractResult } from "./contract.js";
 import { flowSortAnswerSchema, flowSortNoteSchema, SORT_ROUTE_KEY } from "./flow.js";
 
 /** Jev's answer to the zone's question: the key of the answer it picked, how sure it is (0–1), and every answer's chance. */
-export const jevChoiceSchema = z.object({
+const jevChoiceSchema = z.object({
   choice: z.string(),
   confidence: z.unknown().optional(),
   probabilities: z.unknown().optional(),
 });
 
 /** Jev's answer to something else the zone notes: a score's level (as a number) or a yes/no's chance of yes. */
-export const jevNoteSchema = z.object({
+const jevNoteSchema = z.object({
   score: z.unknown().optional(),
   noul: z.unknown().optional(),
   confidence: z.unknown().optional(),
@@ -57,7 +57,7 @@ export function readJevReply(input: unknown): ContractResult<JevReply> {
 const noteShape = flowSortNoteSchema.options[0].shape;
 
 /** One thing the zone also noted, as the card shows it: the level or yes/no, and how sure (0–1). */
-export const sortNoteAnswerSchema = z.strictObject({
+const sortNoteAnswerSchema = z.strictObject({
   id: noteShape.id,
   question: noteShape.question.describe("The question the zone also notes."),
   kind: z.enum(["score", "yes-no"]),

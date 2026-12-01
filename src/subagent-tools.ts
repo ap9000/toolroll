@@ -29,7 +29,7 @@ export type ToolLister = (spec: ToolSpec, values: Record<string, string>) => Pro
 export type ToolIo = { callTool?: ToolCaller; listTools?: ToolLister; toolHome?: string | undefined; fenceAvailable?: () => boolean };
 
 /** Actions whose names say they only read start as "do it"; everything else asks first until its manager says otherwise. */
-export const READ_VERB = /^(get|list|search|find|read|fetch|lookup|look_up|query|show|describe|count|check|view|retrieve)([_.-]|$)/i;
+const READ_VERB = /^(get|list|search|find|read|fetch|lookup|look_up|query|show|describe|count|check|view|retrieve)([_.-]|$)/i;
 export const defaultRule = (action: Pick<ToolActionInfo, "name" | "readOnly">): ToolRule => ({ use: action.readOnly || READ_VERB.test(action.name) ? "free" : "ask" });
 /** How long a tool's listing is trusted before a turn lists it again. */
 const LISTING_MS = 6 * 60 * 60_000;
@@ -41,7 +41,7 @@ type Done = { ok: true; said: string } | { ok: false; said: string };
 export const callName = (tool: string, action: string) => `${tool}.${action}`;
 
 /** A fresh listing merged into a grant: rules already set are kept, new actions get the default, and gone ones drop out. */
-export function withActions(rules: Record<string, ToolRule>, actions: readonly ToolActionInfo[]): { actions: ToolActionInfo[]; rules: Record<string, ToolRule> } {
+function withActions(rules: Record<string, ToolRule>, actions: readonly ToolActionInfo[]): { actions: ToolActionInfo[]; rules: Record<string, ToolRule> } {
   return { actions: [...actions], rules: Object.fromEntries(actions.map(one => [one.name, rules[one.name] ?? defaultRule(one)])) };
 }
 

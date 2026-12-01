@@ -36,7 +36,7 @@ export function browserApprovalDigest(terms: BrowserTerms): string {
 /** The flow's script zones that say they start a browser, each with the script it runs now; null when one's script is
  * missing, waiting for approval, or runs a project file (an approval seals the script's own text, never a file the
  * project can change). */
-export function browserZonesOf(store: Store, flow: FlowRow, definition: FlowDefinition): BrowserZone[] | null {
+function browserZonesOf(store: Store, flow: FlowRow, definition: FlowDefinition): BrowserZone[] | null {
   const out: BrowserZone[] = [];
   for (const stage of definition.stages) {
     if (stage.kind !== "check" || stage.browser !== true) continue;

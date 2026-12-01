@@ -35,8 +35,8 @@ import { phoneFinishOf } from "./finish.js";
 import type { CompanionReadHandlers, PairedDevicePrincipal } from "./daemon.js";
 
 /** A refusal the phone sees as an RPC error code (daemon.ts sends `{code, message}`). */
-export const CompanionReadError = EngineError;
-export type CompanionReadError = EngineError;
+const CompanionReadError = EngineError;
+type CompanionReadError = EngineError;
 
 export type CompanionReadRuntime = Pick<ServerRuntime, "store" | "clock" | "evidenceRoot" | "visible" | "familyOf" | "runVisible" | "taskRepoOf" | "workAccess" | "options" | "liveCeiling" | "managedRepos">;
 

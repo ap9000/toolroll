@@ -9,8 +9,8 @@ import { z } from "zod";
 import type { TextLimitKey } from "../text-limits.js";
 import { limited, versioned } from "./contract.js";
 
-export const DECISION_STATUSES = ["active", "superseded", "retired"] as const;
-export const DECISION_SOURCES = ["conversation", "task", "result", "manual", "backward-pass"] as const;
+const DECISION_STATUSES = ["active", "superseded", "retired"] as const;
+const DECISION_SOURCES = ["conversation", "task", "result", "manual", "backward-pass"] as const;
 
 /** A text field: bounded by its TEXT_LIMITS entry when written, read as saved (text-limits.ts: reading never
  * re-validates length, so an older runtime still reads text a newer one allowed). */
@@ -42,7 +42,7 @@ export type Decision = z.infer<typeof decisionSchema>;
 export type DecisionRecord = z.infer<typeof decisionRecordSchema>;
 
 /** What a person or the lead asks to record; only the choice and its reason are required. */
-export const decisionDraftSchema = z.strictObject({
+const decisionDraftSchema = z.strictObject({
   claim: z.string(),
   why: z.string(),
   decidedBy: z.string().optional(),

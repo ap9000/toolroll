@@ -242,13 +242,13 @@ export function releaseBaselineRecord(store: Store, repo: string): { recorded: f
 }
 
 /** How long the change list's settings check may take before the list is unread. */
-export const CONFIG_LIST_MS = 60_000;
+const CONFIG_LIST_MS = 60_000;
 /** The commits after `from` up to `to`, as verified Git objects only, from the project's recorded Git directory: the
  * release coordinator's checkout config allowlist first, then commit-extract's verified range (every commit hashed here,
  * a shallow boundary, grafts or replacement refs refused, and the range proved to stop only in the last release's own
  * history). When they can't be read, why, in Toolroll's own fixed words (never the repository's text), so a card says
  * why it shows no list rather than a shortened one. */
-export function readCommitsBetween(repo: string, from: string, to: string): { ok: true; commits: { sha: string; subject: string }[] } | { ok: false; why: string } {
+function readCommitsBetween(repo: string, from: string, to: string): { ok: true; commits: { sha: string; subject: string }[] } | { ok: false; why: string } {
   if (!SHA.test(from) || !SHA.test(to)) return { ok: false, why: "a commit id isn't a full id" };
   let gitDir: string;
   try {
@@ -320,7 +320,7 @@ export function pullRequestCommits(slug: string, pr: number, head: string, read:
 }
 
 /** The ledger act that records a verified release (the merged tree proved equal to the approved one). */
-export const RELEASE_VERIFIED_ACTION = "release verified";
+const RELEASE_VERIFIED_ACTION = "release verified";
 
 /** The project's own Git directory: `<realpath(repo)>/.git`, a real directory. */
 function gitDirOf(repo: string): string | null {
@@ -369,7 +369,7 @@ export function verifiedReleaseBaseline(store: Store, repo: string): { recorded:
 
 /** What changed since the last verified release, for a release's sealed identity (terms or a release check's purpose),
  * from Toolroll's records only. */
-export function releaseChangeList(store: Store, terms: Pick<ReleaseTerms, "repo" | "approvedSha" | "pr">, read?: PullRequestReader): ChangeList {
+function releaseChangeList(store: Store, terms: Pick<ReleaseTerms, "repo" | "approvedSha" | "pr">, read?: PullRequestReader): ChangeList {
   const record = verifiedReleaseBaseline(store, terms.repo);
   // A release recorded with a merge commit that can't be read: the list couldn't be read (eval-harness review 2,
   // finding 4) — never the pull request's commits, as if there were no previous release.

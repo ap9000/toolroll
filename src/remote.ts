@@ -58,7 +58,7 @@ export type RemoteOptions = {
 export const DEFAULT_BUDGET_MS = 15_000;
 
 /** GitHub is the bottleneck here, not the local machine. */
-export const DEFAULT_REMOTE_CONCURRENCY = 6;
+const DEFAULT_REMOTE_CONCURRENCY = 6;
 
 export const EMPTY: RemoteState = {
   pulls: [],

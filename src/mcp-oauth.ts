@@ -40,7 +40,7 @@ export const OAUTH_TIMES = { requestMs: 10 * 60_000, codeMs: 60_000, accessSecon
 export const OAUTH_LIMITS = { requests: 200, requestsPerSource: 20, clients: 500, clientsPerSource: 20 } as const;
 /** The most a registration or form body may be. */
 const MAX_BODY = 16 * 1024;
-export const OAUTH_SCOPES = ["read", "act"] as const;
+const OAUTH_SCOPES = ["read", "act"] as const;
 const REFRESH_SHAPE = /^sor_([a-f0-9]{12})_([A-Za-z0-9_-]{43})$/;
 
 export const RESOURCE_PATH = "/mcp";
@@ -66,7 +66,7 @@ export const oauthProjects = (store: Store, tokenId: string): string[] | null =>
 
 // ---- the HTTP side --------------------------------------------------------------------------------------------------
 
-export type OAuthSession = { name: string; role: "approver" | "viewer"; csrf: string;
+type OAuthSession = { name: string; role: "approver" | "viewer"; csrf: string;
   /** The account's credential generation this session signed in under: a code is never issued under another. */
   generation: number;
   /** Signed in with an identity provider: its name, and whether an explicit re-check made on request awaits one step-up. */

@@ -67,7 +67,7 @@ import {
 } from "./telegram-status.js";
 import {
   DELIVERY_CLAIM_MS, hashPairingCode, keptEntities, keyboardWith, linkNote, phoneLinkButton, termsUpload,
-  type CallbackKeyboard, type InlineButton, type Keyboard, type TelegramTransport, type TelegramUpload,
+  type CallbackKeyboard, type InlineButton, type TelegramTransport, type TelegramUpload,
 } from "./telegram-api.js";
 import { recordTypedStart, typedStartCard, typedStartOf, typedYes } from "./typed-start.js";
 
@@ -82,17 +82,15 @@ export { teamCommand, TELEGRAM_PAIR_FIRST as PAIR_FIRST } from "./chat-rooms.js"
 export function teamRequestId(chatId: string, updateId: number): string { return roomRequestId("telegram", chatId, String(updateId)); }
 
 export const CONVERSATION_CLAIM_MS = 2 * 60_000;
-export const CONVERSATION_RETRY_MS = 5_000;
-export const CONVERSATION_MAX_AGE_MS = 10 * 60_000;
 export const CONVERSATION_WAIT_MAX_AGE_MS = 2 * 3_600_000;
-export const CARD_TTL_MS = 24 * 3_600_000;
-export const DELIVERY_MAX_AGE_MS = CARD_TTL_MS;
+const CARD_TTL_MS = 24 * 3_600_000;
+const DELIVERY_MAX_AGE_MS = CARD_TTL_MS;
 export const PART_RETRY_MS = [5_000, 15_000, 60_000, 300_000] as const;
 export const PART_CAP = 3_900;
-export const TELEGRAM_TEXT_MAX = 4_096 - 300;
-export const PAGE_BUDGET = 10;
-export const TELEGRAM_MAX_WAITING = 10;
-export const UNREADABLE_REGISTRY = "current project access could not be read";
+const TELEGRAM_TEXT_MAX = 4_096 - 300;
+const PAGE_BUDGET = 10;
+const TELEGRAM_MAX_WAITING = 10;
+const UNREADABLE_REGISTRY = "current project access could not be read";
 const WATCHED_SINCE_CLAIM = "Held: its person is watching this agent now";
 
 export const TELEGRAM_COMMANDS: readonly { command: string; description: string }[] = [
@@ -131,11 +129,7 @@ export type BridgeReport = {
   digests?: number;
   problems: string[];
 };
-export type CardEffect =
-  | { kind: "ack"; text: string }
-  | { kind: "edit"; text: string; keyboard?: Keyboard }
-  | { kind: "signal"; run: () => void };
-export type ConversationReport = { answered: number; refused: number; problems: string[] };
+type ConversationReport = { answered: number; refused: number; problems: string[] };
 
 type Update = TelegramUpdate;
 type SendResult = { ok: true; messageId: string | null } | { ok: false; error: string; retryAfter?: number };
@@ -163,7 +157,7 @@ const tryOriginButton = (phoneOrigin: (() => string | null) | undefined, link: P
   try { return link == null ? null : phoneLinkButton(phoneOrigin?.() ?? null, link); } catch { return null; }
 };
 
-export async function telegramChannelProblem(
+async function telegramChannelProblem(
   store: Store,
   expected: { botId: string; bindingId: number; approverGeneration: number } & ({ repos: readonly string[] } | { ceilingDigest: string }),
   readProjects: () => Promise<readonly string[]>,
@@ -180,7 +174,7 @@ export async function telegramChannelProblem(
   return same ? null : "the connected projects changed";
 }
 
-export function askKeyboard(ask: LeadAsk): CallbackKeyboard {
+function askKeyboard(ask: LeadAsk): CallbackKeyboard {
   const rows: CallbackKeyboard = [];
   for (let at = 0; at < ask.options.length; at += 2) {
     rows.push(ask.options.slice(at, at + 2).map((label, offset) => telegramButton(label.slice(0, 60), `ask:${ask.turn}:${at + offset}`)));
@@ -236,7 +230,7 @@ function decideOfferFor(store: Store, binding: TelegramBinding, target: DecideTa
   return principal.ok ? decideOffer(store, target, principal.who, now, "telegram", root) : null;
 }
 
-export async function deliverTelegramPart(
+async function deliverTelegramPart(
   transport: TelegramTransport, chatId: string, text: string, keyboard?: InlineButton[][], entities?: TelegramEntity[], silent?: boolean,
 ): Promise<SendResult> {
   let answer: Awaited<ReturnType<TelegramTransport>>;
@@ -290,7 +284,7 @@ function digestEntry(row: TelegramDelivery, titleOf?: (taskId: string) => string
   const body = first === undefined ? "" : `\n    ${first.length > 200 ? `${first.slice(0, 200).replace(/[\uD800-\uDBFF]$/, "")}…` : first}`;
   return `• ${notificationIdentity(row, title !== undefined && mentions(subject, title) ? undefined : title)}${subject}${chatText(body, task)}`;
 }
-export function digestText(rows: readonly TelegramDelivery[], since: string | null, now: Date, titleOf?: (taskId: string) => string): string {
+function digestText(rows: readonly TelegramDelivery[], since: string | null, now: Date, titleOf?: (taskId: string) => string): string {
   const window = since === null ? "" : ` since ${since.slice(0, 16).replace("T", " ")}`;
   const lines = [`digest — ${rows.length} routine fact(s)${window} (as of ${now.toISOString().slice(0, 16).replace("T", " ")})`, ""];
   for (const row of rows) lines.push(digestEntry(row, titleOf));
@@ -477,7 +471,6 @@ export async function deliverTelegramOutbox(
   for (const binding of bindings) await deliverOutboxTo(store, state, botId, binding, transport, owner, clock, report, digest, digestDue, readProjects, canDeliver, phoneOrigin, evidenceRoot);
 }
 
-export const telegramDelivery = deliverTelegramOutbox;
 
 async function deliverOutboxTo(
   store: Store, state: ChatState, botId: string, binding: TelegramBinding, transport: TelegramTransport, owner: string,

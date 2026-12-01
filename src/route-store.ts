@@ -41,7 +41,7 @@ export function execClassOf(reason: string, terminalClass: string | null): ExecC
 
 // ---- cohort snapshot (written at admission) ---------------------------------------------------------------------
 
-export type CohortRow = {
+type CohortRow = {
   run: number; taskRef: number; rootRef: number; repo: string | null; role: "builder" | "repair";
   size: "small" | "medium" | "large" | null; risky: boolean | null; qualityMode: "default" | "strict";
   evidenceDemands: boolean; publication: "none" | "notify" | "automerge"; release: boolean; protected: boolean;
@@ -206,7 +206,7 @@ export function bumpModelsGeneration(store: Store, scope: string, phase: string,
 /** Pause every running rule or trial whose recorded dependency generations no longer match: a compare-and-swap on
  * the rule's own generation, so a rule another writer already moved is left to that writer. An unreadable
  * dependency list pauses too. */
-export function pauseDependentRules(store: Store, now: Date): number {
+function pauseDependentRules(store: Store, now: Date): number {
   let paused = 0;
   for (const rule of store.handle.prepare("SELECT id, generation, depends_json FROM route_rule WHERE state IN ('active','trialling')").all()) {
     let stale = true;
@@ -244,12 +244,12 @@ export function forgetProjectRoutes(store: Store, repo: string): number {
 
 /** A person who proved themselves for this act (model-choices.ts ModelAuthority's shape): the account, the credential
  * generation the proof was checked against, how they proved it, and whether the session or login still stands. */
-export type RulePerson = { actor: string; generation: number; method: string; live: () => boolean };
+type RulePerson = { actor: string; generation: number; method: string; live: () => boolean };
 /** Who asks a rule act: a person, or this computer's local owner (local mode) inside the one act it may do. */
 export type RuleDoor = { kind: "person"; person: RulePerson } | { kind: "local-owner"; actor: string };
 /** The acts and the door each takes (docs/plans/results-routing.md, Authority). Raising acts take a person with a
  * step-up; lowering acts take a person, or a local owner whose in-flight act is exactly the one named here. */
-export const RULE_ACTS = Object.freeze({
+const RULE_ACTS = Object.freeze({
   accept: { raising: true, localAct: null },
   keep: { raising: true, localAct: null },
   "suggest-on": { raising: true, localAct: null },

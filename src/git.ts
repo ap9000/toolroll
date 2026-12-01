@@ -92,7 +92,7 @@ function stripHeadsPrefix(ref: string): string {
  * Unrecognized input yields a zeroed state rather than throwing — a tracking
  * field we cannot read must never take down discovery of the repo around it.
  */
-export function parseTrack(field: string): TrackingState {
+function parseTrack(field: string): TrackingState {
   const trimmed = field.trim();
   if (trimmed === "") return emptyTrack();
   if (trimmed === "[gone]") return { ahead: 0, behind: 0, gone: true };

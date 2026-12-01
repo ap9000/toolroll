@@ -69,7 +69,7 @@ export const freePort = () => new Promise(done => { const server = createServer(
  * still running are listed in <output>/processes.json, so a runner whose run was killed outright (no `finally` runs
  * then) stops them before it retries (e2e-parallel.mjs); whatever is left when this process exits is killed with it.
  */
-export const PROCESSES_FILE = "processes.json";
+const PROCESSES_FILE = "processes.json";
 const owned = new Map();
 let ownedFile = option("--output", null) === null ? null : join(resolve(option("--output", "")), PROCESSES_FILE);
 function saveOwned() {
@@ -261,8 +261,8 @@ export const SKIPPED_FADE = /Transition was aborted because of invalid state/;
 /** The check every run ends with. */
 export const BROWSER_CHECK = "No browser errors on any page";
 /** The check a scripted run also ends with: every model call it made had a scripted answer. */
-export const PROVIDER_CHECK = "Every model call was scripted";
-export const ISOLATION_CHECK = "Residue check: no trace of this run in the person's home, no real model turn";
+const PROVIDER_CHECK = "Every model call was scripted";
+const ISOLATION_CHECK = "Residue check: no trace of this run in the person's home, no real model turn";
 
 /**
  * Every journey says what it tests. SCRIPTED: Toolroll's own behaviour (approvals, results, flows moving cards, chat
@@ -270,13 +270,13 @@ export const ISOLATION_CHECK = "Residue check: no trace of this run in the perso
  * integration itself (the lead's real turns, the planner and builder protocols, the classifier), with real models.
  */
 export const SCRIPTED = "scripted", REAL_MODEL = "real-model";
-export const MODES = [SCRIPTED, REAL_MODEL];
+const MODES = [SCRIPTED, REAL_MODEL];
 /**
  * Which journeys a run takes (--journeys): "scripted" runs the scripted ones against the scripted provider; "real"
  * runs the real-model ones, and the journeys they need, with real models; "all" (the default) runs every journey
  * with real models, as the nightly journeys do.
  */
-export const JOURNEYS = ["scripted", "real", "all"];
+const JOURNEYS = ["scripted", "real", "all"];
 
 /** A group's line in `--groups --json`: how many journeys it has, how many of them are real-model, and how many scripted
  * ones are its own (not shared with another group, as a first-run setup is): a scripted run of a group with none of

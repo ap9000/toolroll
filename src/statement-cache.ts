@@ -38,20 +38,20 @@ import type { Statement } from './store.js';
  * node:sqlite resets a statement after each run/get/all and binds every parameter afresh on each call (unbound ones
  * read NULL), so sequential callers sharing one statement see exactly what a fresh one would give them.
  */
-export const STATEMENT_CACHE_ENTRIES = 512;
-export const STATEMENT_CACHE_BYTES = 2 * 1024 * 1024;
+const STATEMENT_CACHE_ENTRIES = 512;
+const STATEMENT_CACHE_BYTES = 2 * 1024 * 1024;
 /** The longest text one entry may keep (the work projection is about 47 KB). */
-export const STATEMENT_CACHE_ENTRY_BYTES = 256 * 1024;
+const STATEMENT_CACHE_ENTRY_BYTES = 256 * 1024;
 
 /** Native settings that change how a statement reads for whoever holds it. */
 const SETTINGS = new Set(['setReadBigInts', 'setReturnArrays', 'setAllowBareNamedParameters', 'setAllowUnknownNamedParameters']);
 const lead = (sql: string) => sql.replace(/^(?:\s|--[^\n]*(?:\n|$)|\/\*[\s\S]*?\*\/)+/, '');
 /** TEMP objects and request-slot tables (work-reads.ts): per request, never worth keeping. */
-export const transientSql = (sql: string): boolean =>
+const transientSql = (sql: string): boolean =>
   /\btemp\s*\.|\bCREATE\s+TEMP(?:ORARY)?\b|\bso_work_ranked_\d+\b/i.test(sql);
 /** Schema-changing statements. Transient (TEMP) DDL does not empty the cache: it can't change a main-schema text's
  * meaning that SQLite's own re-prepare doesn't already handle, and work-reads.ts runs it on every request. */
-export const schemaChanging = (sql: string): boolean =>
+const schemaChanging = (sql: string): boolean =>
   // Every statement of a script (split loosely: a ';' inside a literal only makes this clear more often, never less).
   sql.split(';').some(part => /^(?:CREATE|DROP|ALTER|VACUUM|REINDEX|ANALYZE)\b/i.test(lead(part)) && !transientSql(part));
 

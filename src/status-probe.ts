@@ -54,9 +54,9 @@ export const BACKGROUND_STATUS_TIMEOUT_MS = 3_000;
 const KILL_GRACE_MS = 250;
 const STATUS_MAX_BUFFER = 32 * 1024;
 /** The plain names a status command gets from the environment it was asked from. */
-export const STATUS_ENV_NAMES: readonly string[] = ["USER", "LOGNAME", "LANG", "LC_ALL", "LC_CTYPE", "TZ"];
+const STATUS_ENV_NAMES: readonly string[] = ["USER", "LOGNAME", "LANG", "LC_ALL", "LC_CTYPE", "TZ"];
 /** The location names it gets only when each names a trusted folder (statusEnvironment). */
-export const STATUS_LOCATION_NAMES: readonly string[] = ["HOME", "TMPDIR", "CLAUDE_CONFIG_DIR", "CODEX_HOME"];
+const STATUS_LOCATION_NAMES: readonly string[] = ["HOME", "TMPDIR", "CLAUDE_CONFIG_DIR", "CODEX_HOME"];
 
 type Env = Readonly<Record<string, string | undefined>>;
 type ExclusionStore = Pick<Store, "knownRepos" | "listProjects" | "listWorktrees" | "databaseFile">;
@@ -68,7 +68,7 @@ const NOT_FOUND: ExecResult = { code: 127, stdout: "", stderr: "", timedOut: fal
 const REFUSED: ExecResult = { code: 126, stdout: "", stderr: "", timedOut: false, notFound: false };
 
 /** The repository `dir` is in (the nearest folder above it holding `.git`), read from the folders alone; null outside. */
-export function repositoryOf(dir: string): string | null {
+function repositoryOf(dir: string): string | null {
   let at = realOrNull(dir);
   while (at !== null) {
     if (existsSync(join(at, ".git"))) return at;
@@ -134,7 +134,7 @@ function isScript(file: string): boolean {
 }
 
 /** A launcher's package folder: the nearest folder above it holding a package.json, else its own folder. */
-export function packageFolderOf(script: string): string {
+function packageFolderOf(script: string): string {
   for (let folder = dirname(script); ; ) {
     if (existsSync(join(folder, "package.json"))) return folder;
     const up = dirname(folder);
@@ -144,7 +144,7 @@ export function packageFolderOf(script: string): string {
 }
 
 /** The status command's binary: the first match on PATH, and whether it is a trusted install (see the header). */
-export function resolveStatusBinary(binary: string, trust: StatusTrust): Resolved {
+function resolveStatusBinary(binary: string, trust: StatusTrust): Resolved {
   const refused = (why: string): Resolved => ({ ok: false, missing: false, why });
   const excluded = (path: string): boolean => trust.untrusted.some(root => inside(path, root));
   for (const entry of trust.path.split(delimiter)) {
@@ -177,7 +177,7 @@ export function resolveStatusBinary(binary: string, trust: StatusTrust): Resolve
 /** A launcher's interpreter as its first line names it: an absolute program, or `env NAME` (`env -S NAME …` too), with
  * the words after it; null for a first line this doesn't read (it then runs nothing). Read without following a final
  * symlink, at most 256 bytes. */
-export function shebangOf(script: string): { kind: "absolute"; path: string; args: string[] } | { kind: "env"; name: string; args: string[] } | null {
+function shebangOf(script: string): { kind: "absolute"; path: string; args: string[] } | { kind: "env"; name: string; args: string[] } | null {
   let fd: number | null = null;
   let head: string;
   try {
@@ -245,7 +245,7 @@ export function launchPath(launch: { folders: readonly string[] }, trust: Status
 }
 
 /** The PATH a status command gets: the trusted, absolute folders of `trust.path`, outside every untrusted folder. */
-export function trustedPathOf(trust: StatusTrust): string {
+function trustedPathOf(trust: StatusTrust): string {
   if (trust.uid === undefined) return "";
   const kept: string[] = [];
   for (const entry of trust.path.split(delimiter)) {
@@ -263,7 +263,7 @@ export function trustedPathOf(trust: StatusTrust): string {
  * trustedFolders: not writable by others, no ACL that lets anyone change it). What is handed on is the real path that
  * was checked, never the value as written, so a symlink re-pointed after the check changes nothing.
  */
-export function trustedLocation(value: string | undefined, trust: StatusTrust): string | null {
+function trustedLocation(value: string | undefined, trust: StatusTrust): string | null {
   if (value === undefined || value === "" || !isAbsolute(value) || trust.uid === undefined) return null;
   const outside = (path: string): boolean => !trust.untrusted.some(root => inside(path, root));
   if (!outside(resolve(value))) return null;

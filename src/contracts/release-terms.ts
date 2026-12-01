@@ -11,7 +11,7 @@ import { readVersioned, versioned, type ContractResult } from "./contract.js";
 /** The carry rules this runtime knows (release-carry.ts CARRY_RULES). A sealed policy naming any other refuses. */
 export const CARRY_RULES_VERSION = 1;
 
-export const releasePolicySchema = versioned(1, {
+const releasePolicySchema = versioned(1, {
   rules: z.literal(CARRY_RULES_VERSION),
   /** False: every later commit asks again ("Ask for every release commit", or `toolroll release --no-carry`). */
   carry: z.boolean(),

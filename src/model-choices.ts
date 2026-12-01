@@ -19,7 +19,7 @@ import { isProviderId, validateSpec } from "./provider.js";
 import type { Store } from "./store.js";
 
 export type SlotPhase = "plan" | "build" | "repair" | "review";
-export type SlotTier = "routine" | "light" | "strong";
+type SlotTier = "routine" | "light" | "strong";
 export type Slot = { phase: SlotPhase; tier: SlotTier };
 export type Pair = { provider: string; model: string | null };
 /** One row to set (an exact pair) or clear (null). */
@@ -71,7 +71,7 @@ export function stateDigest(store: Store, scope: string): string {
 export type DiffRow = { slot: Slot; before: Pair | null; after: Pair | null };
 /** What a preview showed: the scope and every row's before → after. Bound into the apply, so a row that moved in
  * between, or a change the preview never showed, is refused. */
-export function diffDigest(scope: string, diff: readonly DiffRow[]): string {
+function diffDigest(scope: string, diff: readonly DiffRow[]): string {
   return sha({ scope, diff: diff.map(row => [slotKey(row.slot), row.before, row.after]) });
 }
 /** A preview read from ONE snapshot: the rows it moves, what a cleared project row would inherit, and both digests
@@ -86,7 +86,7 @@ export function previewModelChange(store: Store, scope: string, change: readonly
   });
 }
 /** The rows this change really moves (a set to the value already there is no change). */
-export function diffOf(store: Store, scope: string, change: readonly ModelChange[]): DiffRow[] {
+function diffOf(store: Store, scope: string, change: readonly ModelChange[]): DiffRow[] {
   return ALL_SLOTS.flatMap(slot => {
     const wanted = change.find(one => slotKey(one.slot) === slotKey(slot));
     if (wanted === undefined) return [];
@@ -128,7 +128,7 @@ export function presetChange(name: PresetName): ModelChange[] {
 
 /** The routes a task filed now would get at a scope, for every size and demand that picks a tier (inheritance,
  * review following the planner, and repair following each size's builder included), or the words for why none can. */
-export const ROUTE_CASES: readonly { label: string; size: "small" | "medium" | "large"; risky: boolean; strict: boolean }[] = Object.freeze([
+const ROUTE_CASES: readonly { label: string; size: "small" | "medium" | "large"; risky: boolean; strict: boolean }[] = Object.freeze([
   { label: "small", size: "small", risky: false, strict: false }, { label: "routine", size: "medium", risky: false, strict: false },
   { label: "large", size: "large", risky: false, strict: false }, { label: "risky", size: "small", risky: true, strict: false },
   { label: "strict", size: "medium", risky: false, strict: true },
@@ -232,7 +232,7 @@ export type ExtraWrite =
   | { kind: "also-set"; phase: "plan" | "build"; tier: SlotTier; provider: string; model: string }
   | { kind: "also-clear"; phase: "plan" | "build"; tier: SlotTier; provider: string | null }
   | { kind: "legacy-light-clear"; phase: SlotPhase };
-export type ApplyRefusal = { ok: false; reason: "authority" | "unknown-project" | "stale" | "invalid"; problem: string };
+type ApplyRefusal = { ok: false; reason: "authority" | "unknown-project" | "stale" | "invalid"; problem: string };
 export type ApplyResult = { ok: true; diff: DiffRow[]; unresolved: string | null; extra: number } | ApplyRefusal;
 
 class Refused extends Error { constructor(readonly refusal: ApplyRefusal) { super(refusal.problem); } }

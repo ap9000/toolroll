@@ -61,7 +61,7 @@ export const FAST_WINDOW_MS = 30 * 60_000;
 export const FAST_MAX_FILES = 3;
 export const FAST_MAX_LINES = 150;
 /** How long a rendered form may still be pressed. */
-export const FAST_PREVIEW_MS = 15 * 60_000;
+const FAST_PREVIEW_MS = 15 * 60_000;
 
 /** Which person surface is filing. `chat` is a Start card a person taps or answers yes to (one-step-chat.md); a flow, a
  * token or an agent has no entry here. */
@@ -125,7 +125,7 @@ export type PasswordFacts = Pick<ApprovalPasswordFacts, "passwordless" | "localO
 export type FastProof = { password: PasswordFacts } | { chat: ChatApprovalLimits };
 
 /** Every person surface's eligibility: the rules, then a machine is refused. */
-export function fastStartEligible(store: Store, input: FastInput & { taskId: string; sizing: TaskSizing; rule?: StartRule } & ({ password: PasswordFacts } | { proof: FastProof }), now: Date): { ok: true; scope: Scope } | { ok: false; reason: FastRefusal } {
+function fastStartEligible(store: Store, input: FastInput & { taskId: string; sizing: TaskSizing; rule?: StartRule } & ({ password: PasswordFacts } | { proof: FastProof }), now: Date): { ok: true; scope: Scope } | { ok: false; reason: FastRefusal } {
   if (machineActing()) return { ok: false, reason: "machine" };
   return fastStartRules(store, { ...input, proof: "proof" in input ? input.proof : { password: input.password } }, now);
 }

@@ -16,7 +16,7 @@ let realKill: typeof process.kill | null = null;
 export function inRehearsal(): boolean { return depth > 0; }
 
 /** The refusal a rehearsal gives any signal to a recorded process. */
-export const REHEARSAL_SIGNAL_REFUSED = "a rehearsal never signals a process: every pid in its database copy belongs to the real computer";
+const REHEARSAL_SIGNAL_REFUSED = "a rehearsal never signals a process: every pid in its database copy belongs to the real computer";
 
 /** Enter a rehearsal; the returned function leaves it (once), restoring `process.kill` when the last one leaves. */
 export function enterRehearsal(): () => void {

@@ -22,9 +22,9 @@ const DRAFT_TIMEOUT_MS = 180_000;
 export const DRAFT_CHARS = TEXT_LIMITS.stageOutput;
 
 export type DraftCard = { title: string; description: string | null; note: string | null; outputs: Record<string, string>; source: { label: string } | null };
-export type DraftRequest = { model: string; prompt: string; timeoutMs: number };
+type DraftRequest = { model: string; prompt: string; timeoutMs: number };
 /** v105: `costUsd` is what the CLI said the draft cost (a plan covers it; a key pays it). */
-export type DraftAnswer = { ok: true; text: string; ms: number; costUsd?: number } | { ok: false; said: string };
+type DraftAnswer = { ok: true; text: string; ms: number; costUsd?: number } | { ok: false; said: string };
 /** Runs one draft; injectable so tests never spend a subscription turn. */
 export type DraftRunner = (request: DraftRequest) => Promise<DraftAnswer>;
 

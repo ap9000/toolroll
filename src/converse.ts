@@ -30,10 +30,10 @@ import type { ChatProviderId, DirectChatProviderId, SubscriptionChatProviderId }
 
 // ---------------------------------------------------------------- limits
 
-export const WRAPPER_CAP_BYTES = 262_144; // the provider response body
-export const ENVELOPE_CAP_BYTES = 65_536; // the assistant text inside it
+const WRAPPER_CAP_BYTES = 262_144; // the provider response body
+const ENVELOPE_CAP_BYTES = 65_536; // the assistant text inside it
 export const REPLY_CAP_BYTES = 32_768;
-export const MAX_PROPOSALS = 3;
+const MAX_PROPOSALS = 3;
 export const MAX_DEPTH = 6;
 export const MAX_OUTPUT_TOKENS = 2_048;
 export const TURN_WALL_CLOCK_MS = 120_000;
@@ -149,7 +149,7 @@ export function settleForPrice(price: ModelPrice, tokensIn: number, tokensOut: n
 // ---------------------------------------------------------------- keys
 
 export const DIRECT_CHAT_PROVIDERS: readonly DirectChatProviderId[] = ["anthropic-api", "openrouter-api"];
-export const SUBSCRIPTION_CHAT_PROVIDERS: readonly SubscriptionChatProviderId[] = ["claude-subscription", "codex-subscription"];
+const SUBSCRIPTION_CHAT_PROVIDERS: readonly SubscriptionChatProviderId[] = ["claude-subscription", "codex-subscription"];
 
 export function isDirectChatProvider(provider: ChatProviderId): provider is DirectChatProviderId {
   return (DIRECT_CHAT_PROVIDERS as readonly string[]).includes(provider);
@@ -274,7 +274,7 @@ function scan(text: string, maxDepth: number): string | null {
 
 /** What the MODEL may say and nothing more (v3 change 3): opaque repoId,
  * no provenance, no ceiling, no approval-shaped anything. */
-export type ChatTaskDraft = {
+type ChatTaskDraft = {
   kind: "task";
   repoId: string;
   title: string;
@@ -447,8 +447,8 @@ export type LeadProviderAnswer = { text: string; calls: LeadToolCall[]; tokensIn
   billingReported?: "subscription" | "api-key" | null };
 
 /** Anthropic prices a cache write at 1.25x and a cache read at 0.1x the input price (5-minute cache). */
-export const CACHE_WRITE_RATIO = 1.25;
-export const CACHE_READ_RATIO = 0.1;
+const CACHE_WRITE_RATIO = 1.25;
+const CACHE_READ_RATIO = 0.1;
 /** The price a worst case reserves at while prompt caching is on: every input token as a cache write (the dearest). */
 export function cacheWorstPrice(price: ModelPrice): ModelPrice {
   return { inMicrousd: Math.ceil(price.inMicrousd * CACHE_WRITE_RATIO), outMicrousd: price.outMicrousd };
@@ -794,7 +794,7 @@ export function parseProviderWrapper(
 
 // ---------------------------------------------------------------- data document
 
-export const DATA_DOCUMENT_BUDGET_BYTES = 24_576;
+const DATA_DOCUMENT_BUDGET_BYTES = 24_576;
 
 /**
  * The snapshot, serialized for the model: repos as opaque ids only (no

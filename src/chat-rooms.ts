@@ -51,7 +51,7 @@ export type RoomBackend = {
   unbind(chatId: string, by: string): boolean;
 };
 
-export type RoomCounts = { ignored: number; chatQueued?: number; chatRefused?: number; statusReplies?: number };
+type RoomCounts = { ignored: number; chatQueued?: number; chatRefused?: number; statusReplies?: number };
 
 export type RoomInbound = {
   store: Store;

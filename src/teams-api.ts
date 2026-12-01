@@ -10,9 +10,9 @@ import { chatObject as object } from "./chat-delivery.js";
 
 export type TeamsCredentials = ChatIdentity & { tenant: string; secret: string };
 export class TeamsError extends ChatDeliveryError {}
-export const teamsCredentialFile = (dir: string) => join(dir, "teams-connection.json");
+const teamsCredentialFile = (dir: string) => join(dir, "teams-connection.json");
 const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-export const teamsGuid = (v: unknown): v is string => typeof v === "string" && GUID.test(v);
+const teamsGuid = (v: unknown): v is string => typeof v === "string" && GUID.test(v);
 const validSecret = (v: unknown): v is string => typeof v === "string" && /^[A-Za-z0-9._~-]{16,200}$/.test(v);
 
 export function teamsIdentity(app: string, tenant: string): ChatIdentity {

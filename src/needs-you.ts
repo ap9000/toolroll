@@ -20,7 +20,7 @@ export type WaitKey = "build-stopping" | "build-finishing" | "build-checking" | 
  * work-index.ts read it back). */
 export const STORAGE_HOLD_PREFIX = "protected-storage — ";
 
-export type NeedActionCode =
+type NeedActionCode =
   | "approve-scope" | "approve-card" | "answer-decision" | "inspect-decisions" | "sign-in" | "recheck-stopped" | "inspect-hold"
   | "place-task" | "write-scope" | "select-agent" | "repair-dependency" | "repair-capability" | "start-worker" | "reconcile-run"
   | "open-result" | "retry-task" | "inspect-task" | "inspect-findings" | "unhold";
@@ -183,7 +183,7 @@ export const WAITS: Readonly<Record<WaitKey, (context: NeedContext) => string>> 
 
 /** Words that name the machine's internals (plain-words.ts, the one table); no Needs you or Waiting sentence carries
  * them, and a recorded reason that does is replaced by the need's own words. */
-export { BANNED_WORDS, PLAIN_WORDS, bannedWordsIn, hasInternalWords } from "./plain-words.js";
+export { PLAIN_WORDS, bannedWordsIn, hasInternalWords } from "./plain-words.js";
 import { hasInternalWords } from "./plain-words.js";
 
 /** The sentence for a need: its recorded reason when the need keeps one and
@@ -220,7 +220,7 @@ export function processNeedOf(fact: { run: number; kind: "open" | "alive" | "els
 }
 
 /** The stages a code reads as (task-status.ts TaskStage). */
-export type CodeStage = "queued" | "planning" | "needs-you" | "waiting" | "building" | "checking" | "reviewing" | "finished" | "complete" | "failed" | "stopped";
+type CodeStage = "queued" | "planning" | "needs-you" | "waiting" | "building" | "checking" | "reviewing" | "finished" | "complete" | "failed" | "stopped";
 /** Every dispatch and work-index code, as what it means for a person (docs/plans/plain-toolroll.md P1.2): a need with
  * the act that resolves it, a wait (worded as what it waits for), or a plain state. A code is exactly one of these.
  * `act` is the work-index row's own act for the code, the same act it had before this table: a need keeps its act, a
@@ -364,7 +364,7 @@ export function latestFinishedAttempt<T extends { id: number; role: string; fini
 export const NO_REASON_RECORDED = "No reason was recorded for this attempt.";
 export const INTERNAL_ERROR = "The attempt stopped with an internal error.";
 /** About as long as one plain line reads. */
-export const REASON_LINE_LIMIT = 140;
+const REASON_LINE_LIMIT = 140;
 
 /** A recorded reason that is machine output, not words: a stack trace, a file path or "Error:" text. Its detail
  * belongs behind a link, never in the line itself. */

@@ -33,15 +33,15 @@ import { readNoFollow } from "./eval-gate.js";
 export type OracleVerdict = { outcome: "pass" | "fail" | "error"; why: string | null };
 /** A case's hidden check (`oracle.mjs`): the files it grades, inputs chosen from a seeded random source, and the
  * answer it computes itself for each. */
-export type CaseOracle = { files: readonly string[]; inputs: (random: () => number) => unknown[]; expected: (input: unknown) => unknown };
+type CaseOracle = { files: readonly string[]; inputs: (random: () => number) => unknown[]; expected: (input: unknown) => unknown };
 
 /** The most a graded program may print, and the most of each graded file the oracle copies. */
-export const ORACLE_OUTPUT_BYTES = 64 * 1024;
+const ORACLE_OUTPUT_BYTES = 64 * 1024;
 const GRADED_FILE_BYTES = 256 * 1024;
 const EVALS_ROOT = fileURLToPath(new URL("../evals/", import.meta.url));
 
 /** A random source seeded by the nonce (mulberry32 over its digest): the inputs are fresh for every grading. */
-export function seededRandom(nonce: string): () => number {
+function seededRandom(nonce: string): () => number {
   let state = createHash("sha256").update(nonce).digest().readUInt32LE(0);
   return () => {
     state = (state + 0x6d2b79f5) >>> 0;
@@ -65,7 +65,7 @@ export type GradeRunner = (input: { cwd: string; stdin: string; timeoutMs: numbe
 /** The default: the installed node, `probe.mjs`, inside the release check's fence — writes only the grading folder, no
  * network (a proxy of its own that allows no host), the installed eval set and whatever else `deny` names unreadable. No
  * fence on this machine: nothing is graded (the attempt is an error, never a pass). */
-export const fencedGradeRunner: GradeRunner = async ({ cwd, stdin, timeoutMs, deny }) => {
+const fencedGradeRunner: GradeRunner = async ({ cwd, stdin, timeoutMs, deny }) => {
   if (!macosFenceAvailable() && !linuxFenceAvailable()) throw new Error("this machine can't fence the graded program");
   // The storage check, awaited off this thread (protected-storage.ts); a refusal keeps its words.
   const storage = await prepareProtectedStorage();
@@ -151,7 +151,7 @@ export async function gradeCase(input: { caseDir: string; inputDir: string; time
 }
 
 /** The oracle process's entry file, from the installed release (the sources under a test). */
-export function oracleEntry(): { file: string; args: string[] } {
+function oracleEntry(): { file: string; args: string[] } {
   const source = import.meta.url.endsWith(".ts");
   const entry = fileURLToPath(new URL(source ? "./eval-oracle-main.ts" : "./eval-oracle-main.js", import.meta.url));
   return { file: process.execPath, args: [...(source ? ["--import", import.meta.resolve("tsx")] : []), entry] };

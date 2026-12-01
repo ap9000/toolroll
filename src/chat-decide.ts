@@ -49,7 +49,7 @@ import { soloChatSeatRefusal } from "./install-mode.js";
 export { permissionPlainWords };
 
 /** The tokens live in chat_decide_action and the open "What should change?" in chat_decide_prompt (store.ts). */
-export type DecideAct = (typeof DECIDE_ACTS)[number];
+type DecideAct = (typeof DECIDE_ACTS)[number];
 export type DecideTarget =
   | { kind: "result"; taskId: string; run: number }
   | { kind: "failed"; taskId: string }
@@ -86,7 +86,7 @@ export const DECIDE_LABELS = {
 const OFFER_TTL_MS = 7 * 86_400_000;
 const CHANNEL_NAMES: Record<DecideChannel, string> = { telegram: "Telegram", slack: "Slack", discord: "Discord", teams: "Teams" };
 const PROMPT_TTL_MS = 30 * 60_000;
-export const WHAT_SHOULD_CHANGE = "What should change?";
+const WHAT_SHOULD_CHANGE = "What should change?";
 
 /** `taskId`: the task the button acts on, when it isn't the card's own (a youiyoux card's one-task Approve). */
 type ActSpec = { act: DecideAct; run: number | null; digest: string; label?: string; taskId?: string };
@@ -191,7 +191,7 @@ type Listed = { taskId: string; digest: string };
  * approval summary's other rows (who builds, what it may touch and cost, what differs, every risk, the usual settings
  * by name: approval-summary.ts). Both parts are bound: the words by cardTermsDigest/shownTermsDigest, the summary by
  * its key (wholeCardDigest, planInChat). */
-export function wholeTermsText(store: Store, taskId: string, scope: Scope, now: Date): string {
+function wholeTermsText(store: Store, taskId: string, scope: Scope, now: Date): string {
   const summary = approvalSummaryOf(scope, summaryContextOf(store, taskId, scope, now));
   return `${scopeTermsText(scope)}\n\n${summaryText(summary, one => one.fields.some(field => field === "goal" || field === "outOfScope" || field === "acceptance"))}`;
 }
@@ -215,7 +215,7 @@ function listedOf(digest: string): Listed[] | null {
 /** Whether a card's words arrive as one message that shows each of them as written: within Telegram's part, Slack's and
  * (after its escapes) Discord's limits, with room for the question a tap adds. Teams draws card text as Markdown, where
  * a link's label hides its address, and Slack turns `:name:` into an emoji: there such words never approve. */
-export function shownWhole(text: string, channel: DecideChannel): boolean {
+function shownWhole(text: string, channel: DecideChannel): boolean {
   if (!shownAsWritten(text, channel)) return false;
   switch (channel) {
     case "telegram": return text.length + ROOM <= 3_900;
@@ -604,7 +604,7 @@ export function privateReleaseChat(store: Store, seat: ReleaseSeat): boolean {
  * policy, protected work), never a nightly check, only in their private chat, and the card as the live records say
  * it now (chat-management.md §0a.5).
  */
-export function releaseInChat(store: Store, taskId: string, approver: string, now: Date, channel: DecideChannel,
+function releaseInChat(store: Store, taskId: string, approver: string, now: Date, channel: DecideChannel,
   /** The seat a tap came from, checked strictly; "offer" only where the card is drawn for the binding's own chat (no act). */
   seat: ReleaseSeat | "offer", root?: string):
   { ok: true; card: ReleaseCard; modeDigest: string; source: "setting" | "mode"; scope: Scope } | { ok: false; why: string } {
@@ -713,7 +713,7 @@ export function linksFor(target: DecideTarget): DecideButton[][] {
 
 /** Where a plan card's task is now, for a card whose buttons no longer act: the family's current version, named only
  * inside this person's projects, and linked only while it still waits on them. Never a live button. */
-export function planWhereNow(store: Store, taskId: string, who: VerifiedApprover, now: Date, root?: string): { said: string; rows: DecideButton[][] } {
+function planWhereNow(store: Store, taskId: string, who: VerifiedApprover, now: Date, root?: string): { said: string; rows: DecideButton[][] } {
   const family = store.taskFamilyOf(taskId, who.repos, false);
   if (family === null) return { said: "It has moved on.", rows: [] };
   const current = family.current.id;
@@ -795,7 +795,7 @@ function offerFields(offer: DecideOffer): string[] {
 const PRIVATE_CARD = "Its words name a key or a folder on this computer, so you review it in Toolroll.";
 
 /** Whether a card's whole text fits one message of this chat app as the app draws it (its own escaping counted). */
-export function fitsOneMessage(text: string, channel: DecideChannel): boolean {
+function fitsOneMessage(text: string, channel: DecideChannel): boolean {
   switch (channel) {
     // Plain text, no parse mode; the transport sends at most 4,000 characters (telegram.ts).
     case "telegram": return text.length <= 4_000;
@@ -1022,7 +1022,7 @@ export function mergedText(shown: string, result: { ok: true } | { ok: false; me
 export type DecidePrompt = { id: number; taskId: string; run: number; digest: string; message: string | null };
 
 /** One open "What should change?" per person and chat: a newer one replaces it. */
-export function openDecidePrompt(store: Store, seat: DecideSeat, taskId: string, run: number, digest: string, now: Date): number {
+function openDecidePrompt(store: Store, seat: DecideSeat, taskId: string, run: number, digest: string, now: Date): number {
   store.handle.prepare("UPDATE chat_decide_prompt SET consumed_at = ? WHERE channel = ? AND binding = ? AND chat = ? AND consumed_at IS NULL")
     .run(now.toISOString(), seat.channel, seat.binding, seat.chat);
   return Number(store.handle.prepare("INSERT INTO chat_decide_prompt (channel, binding, chat, task_id, run, digest, created_at, expires_at) VALUES (?,?,?,?,?,?,?,?)")

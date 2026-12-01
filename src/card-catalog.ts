@@ -47,8 +47,8 @@ export const CARD_CATALOG = defineCatalog(schema, {
   },
 });
 
-export type CardComponent = keyof typeof CARD_CATALOG.data.components;
-export type CardElement = { type: CardComponent; props: Record<string, unknown>; children: string[] };
+type CardComponent = keyof typeof CARD_CATALOG.data.components;
+type CardElement = { type: CardComponent; props: Record<string, unknown>; children: string[] };
 /** A checked spec, as the parts of its card in order. */
 export type CardPlan = { parts: { type: CardComponent; props: Record<string, unknown> }[]; buttons: Record<string, unknown>[] };
 

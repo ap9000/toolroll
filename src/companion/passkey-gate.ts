@@ -51,9 +51,9 @@ export interface PasskeyLeaseUse {
 
 export type PasskeyActionProof = PasskeyAssertionProof | PasskeyLeaseUse;
 
-export const PASSKEY_WINDOW_OPTIONS = [0, 15, 60] as const;
+const PASSKEY_WINDOW_OPTIONS = [0, 15, 60] as const;
 export type PasskeyWindowMinutes = (typeof PASSKEY_WINDOW_OPTIONS)[number];
-export const DEFAULT_PASSKEY_WINDOW_MINUTES: PasskeyWindowMinutes = 15;
+const DEFAULT_PASSKEY_WINDOW_MINUTES: PasskeyWindowMinutes = 15;
 
 export function parsePasskeyWindowMinutes(raw: unknown): PasskeyWindowMinutes | null {
   const n = typeof raw === "number" ? raw : typeof raw === "string" && /^\d+$/.test(raw.trim()) ? Number(raw.trim()) : NaN;
@@ -396,7 +396,7 @@ export function clearPasskeyLeases(store: Store, accountName?: string, deviceId?
  * Checks whether a workspace or project requires Passkeys for approvals (`passkey_approval_policy` table).
  * When enabled, `chat` (`chat-code`) approvals are refused.
  */
-export const PASSKEY_REQUIRED_WORKSPACE_SCOPE = "*";
+const PASSKEY_REQUIRED_WORKSPACE_SCOPE = "*";
 
 export function passkeyRequiredForApprovals(store: Store, repo: string | null): boolean {
   const workspaceVal = store.handle
@@ -494,7 +494,7 @@ export function setPhoneApprovalPolicy(store: Store, input: { deviceId: string; 
 }
 
 /** The ledger act a phone's approvals setting change writes. */
-export const PHONE_APPROVALS_CHANGED = "phone approvals changed";
+const PHONE_APPROVALS_CHANGED = "phone approvals changed";
 
 /** Whether a phone's own setting of `to` minutes asks less often than the policy it has now (Codex final #3): any window
  * instead of every time; a longer window; or the same minutes made renewable (a pairing from before v193 has a fixed
@@ -505,14 +505,14 @@ export function loosens(from: { minutes: number; source: "phone" | "workspace" }
 }
 
 /** A policy in the ledger's words: "every time", "fixed 15 min" (the workspace's), "renewable 60 min" (the phone's). */
-export function policyWords(policy: { minutes: number; source: "phone" | "workspace" }): string {
+function policyWords(policy: { minutes: number; source: "phone" | "workspace" }): string {
   if (policy.minutes <= 0) return "every time";
   return `${policy.source === "phone" ? "renewable" : "fixed"} ${policy.minutes} min`;
 }
 
 /** The latest a renewable window may run, from the live passkey that opened it, whatever its renewals (Codex final #2):
  * twice its span (the shorter of what the passkey signed and the setting), and never more than 12 hours. */
-export const WINDOW_RENEWAL_MAX_MS = 12 * 3_600_000;
+const WINDOW_RENEWAL_MAX_MS = 12 * 3_600_000;
 function absoluteEndMs(lease: { provedAtMs: number; signedMinutes?: number }, windowMinutes: number): number {
   const span = Math.min(windowMinutes, lease.signedMinutes ?? windowMinutes) * 60_000;
   return lease.provedAtMs + Math.min(2 * span, WINDOW_RENEWAL_MAX_MS);

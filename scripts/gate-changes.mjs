@@ -24,7 +24,7 @@ import { randomBytes } from "node:crypto";
 import { appendFileSync } from "node:fs";
 import { readGit } from "./deploy-git.mjs";
 
-export const GATE_LIST = "scripts/gate-files.json";
+const GATE_LIST = "scripts/gate-files.json";
 const SHA = /^[0-9a-f]{40}$/;
 
 /** The longest trailer pattern read, and the most trailers read from one pull request. */

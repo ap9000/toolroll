@@ -23,7 +23,7 @@ import { BRANCH_PREFIXES, isOwnBranch } from "./names.js";
 
 /** The tables whose history is the audit record itself: never touched. */
 const KEPT = new Set(["action_ledger", "ledger_seal", "ledger_checkpoint"]);
-export const OWN_BRANCHES = BRANCH_PREFIXES;
+const OWN_BRANCHES = BRANCH_PREFIXES;
 
 export type ProjectHoldings = {
   tasks: number; versions: number; runs: number; evidence: number; checkouts: number;

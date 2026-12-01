@@ -190,7 +190,7 @@ export const PEEK_LIMITS: PeekLimits = {
   deadlineMs: 3_000,
 };
 
-export type PeekRow = { kind: "changed" | "deleted" | "unchecked"; path: string; detail: string };
+type PeekRow = { kind: "changed" | "deleted" | "unchecked"; path: string; detail: string };
 
 export type Observation =
   | {

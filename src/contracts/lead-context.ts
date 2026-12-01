@@ -10,11 +10,11 @@ import { limited } from "./contract.js";
 /** How many tasks the bundle reads, projects it names, and open promises, corrections and proposals it shows. */
 export const LEAD_CONTEXT_COUNTS = { tasks: 8, projects: 8, promises: 10, corrections: 5, proposals: 5 } as const;
 
-export const LEAD_CHANNELS = ["console", "terminal", "telegram", "slack", "discord", "teams"] as const;
+const LEAD_CHANNELS = ["console", "terminal", "telegram", "slack", "discord", "teams"] as const;
 
 /** A task as the lead reads it: which project (`r1`...), its ids, state, goal, outcome, checks, the next action and
  * the questions still open on it. */
-export const leadTaskSchema = z.strictObject({
+const leadTaskSchema = z.strictObject({
   repo: z.string(),
   id: z.string(),
   currentExecution: z.string(),
@@ -28,15 +28,15 @@ export const leadTaskSchema = z.strictObject({
 });
 
 /** The lead's own open promise in this conversation, and when it is due. */
-export const leadPromiseSchema = z.strictObject({ id: z.int(), what: limited("promise", "leadPromise"), when: z.string(), expires: z.string() });
+const leadPromiseSchema = z.strictObject({ id: z.int(), what: limited("promise", "leadPromise"), when: z.string(), expires: z.string() });
 
 /** A correction the operator confirmed since the lead's last reply. */
-export const leadCorrectionSchema = z.strictObject({ proposal: z.int(), change: limited("correction", "leadCorrection") });
+const leadCorrectionSchema = z.strictObject({ proposal: z.int(), change: limited("correction", "leadCorrection") });
 
 /** A proposal still open in this conversation, which a correction may affect. */
-export const leadOpenProposalSchema = z.strictObject({ proposal: z.int(), kind: z.string(), about: limited("about", "leadProposalAbout").nullable() });
+const leadOpenProposalSchema = z.strictObject({ proposal: z.int(), kind: z.string(), about: limited("about", "leadProposalAbout").nullable() });
 
-export const LEAD_CONTEXT_VERSION = 3;
+const LEAD_CONTEXT_VERSION = 3;
 
 export const leadContextSchema = z.strictObject({
   snapshotVersion: z.literal(LEAD_CONTEXT_VERSION),

@@ -25,7 +25,7 @@ export type ScanOptions = {
  * that takes a minute — a single checkout's `node_modules` can hold thousands
  * of vendored repositories, none of which are yours.
  */
-export const DEFAULT_SKIP: ReadonlySet<string> = new Set([
+const DEFAULT_SKIP: ReadonlySet<string> = new Set([
   "node_modules",
   "vendor",
   "bower_components",

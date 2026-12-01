@@ -15,26 +15,26 @@ import {
 } from "./telegram-chat.js";
 
 export {
-  TOKEN_ENV, TOKEN_ENVS, PAIRING_TTL_MS, BRIDGE_LEASE_MS, DELIVERY_CLAIM_MS, TELEGRAM_HOOK_PATH,
+  TOKEN_ENV, TOKEN_ENVS, PAIRING_TTL_MS, BRIDGE_LEASE_MS, DELIVERY_CLAIM_MS,
   telegramHookSecret, telegramPushUrl, pushedByTelegram,
   type TokenSource, loadBotToken, saveBotToken, clearBotToken, redactToken, scrub,
   type TelegramTransport, type TelegramUpload, termsUpload, createTransport,
-  networkFence, networkFenceLine, transportError, multipartOf, hashPairingCode, mintPairingCode,
+  networkFence, networkFenceLine, multipartOf, hashPairingCode, mintPairingCode,
   type InlineButton,
 } from "./telegram-api.js";
 
 export {
-  CONVERSATION_CLAIM_MS, CONVERSATION_RETRY_MS, CONVERSATION_MAX_AGE_MS, CONVERSATION_WAIT_MAX_AGE_MS,
-  CARD_TTL_MS, PART_RETRY_MS, PART_CAP, TELEGRAM_MAX_WAITING,
-  type TelegramReadProjects, type TelegramConversationOptions, type BridgeReport, type CardEffect,
+  CONVERSATION_CLAIM_MS, CONVERSATION_WAIT_MAX_AGE_MS,
+  PART_RETRY_MS, PART_CAP,
+  type TelegramReadProjects, type TelegramConversationOptions, type BridgeReport,
   telegramConversationRepos, resolveTelegramLead, tooLongText, whichTaskText, replyContextFor,
   NO_PHONE_LINK, NO_TASK_LINK, proposalLink, confirmedLink, proposalPreview, proposalOutcomeText,
   handoffCardText, confirmedCardText, TELEGRAM_ACTION_PARITY, parityGaps,
   type PhoneLink, type ResolvedLead, type ParitySupport,
   teamCommand, teamRequestId, PAIR_FIRST,
-  telegramRequestId, mintCardTokens, splitParts, digestText, askKeyboard,
+  telegramRequestId, mintCardTokens, splitParts,
   processTelegramConversations, deliverTelegramOutbox, deliverTelegramTeam,
-  deliverTelegramPart, telegramDelivery, receiveTelegram,
+  receiveTelegram,
 } from "./telegram-chat.js";
 
 export const MAX_POLL_SECONDS = 25;
@@ -59,7 +59,7 @@ export type FollowReport = {
   chatConfirmed?: number;
 };
 
-export const TELEGRAM_COMMANDS = [
+const TELEGRAM_COMMANDS = [
   { command: "tasks", description: "Pick a task to talk about" },
   { command: "status", description: "Recent work across your projects" },
   { command: "lead", description: "Back to the lead" },
@@ -360,7 +360,7 @@ export async function followBridge(
 const bridgeWakers = new Map<string, Set<() => void>>();
 const bridgeWokenEarly = new Set<string>();
 
-export function wakeTelegramBridge(botId: string): void {
+function wakeTelegramBridge(botId: string): void {
   const wakers = bridgeWakers.get(botId);
   if (wakers === undefined || wakers.size === 0) { bridgeWokenEarly.add(botId); return; }
   for (const wake of wakers) wake();
@@ -370,7 +370,7 @@ function newestNotificationIdOf(store: Store): number {
   return Number(store.handle.prepare("SELECT COALESCE(MAX(id), 0) AS id FROM notification").get()?.["id"] ?? 0);
 }
 
-export function telegramOutboxDue(store: Store, botId: string, mark: number, now: Date): boolean {
+function telegramOutboxDue(store: Store, botId: string, mark: number, now: Date): boolean {
   const approvers = [...new Set(store.liveTelegramBindings(botId).map(binding => binding.approver))];
   if (approvers.length === 0) return false;
   if (store.telegramRetryAt(botId) > now.toISOString()) return false;

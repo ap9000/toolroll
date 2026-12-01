@@ -54,7 +54,7 @@ export type LimitedAccess = "deny" | "collection" | "unscoped" | "resource" | "s
 export type Domain = "tasks" | "flows" | "chat" | "settings" | "people" | "remote" | "pages" | "live";
 /** `edge`: answered before the console's sign-in (its own protocol proves the caller). `console`: after identify(). */
 export type Stage = "edge" | "console";
-export type RouteMethod = "GET" | "POST" | "GET,HEAD";
+type RouteMethod = "GET" | "POST" | "GET,HEAD";
 /** Who among the admitted callers may use the route: anyone, an approver, or an instance operator (an approver with instance-wide access). */
 export type RouteRole = "any" | "approver" | "operator";
 /** What a caller without the role hears: the console's refusal page (plain text for a token), or a protocol answer. */

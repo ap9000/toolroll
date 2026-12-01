@@ -18,9 +18,9 @@ import { createServer as createTcpServer, type Socket } from "node:net";
 import { WebSocketServer, WebSocket } from "ws";
 import type { CompanionDaemonEngine, PeerLink } from "./daemon.js";
 
-export const DIRECT_MAX_PAYLOAD = 70_000;
+const DIRECT_MAX_PAYLOAD = 70_000;
 
-export interface DirectLimits {
+interface DirectLimits {
   /** Open TCP sockets, all addresses together. */
   sockets: number;
   /** Open TCP sockets from one address. */

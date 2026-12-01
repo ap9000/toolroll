@@ -28,7 +28,7 @@ export const INTERPRETER_INJECTION_ENV: readonly string[] = [
 /** Bumped whenever the conformance probe changes what it proves: every attestation made under another version is void. */
 export const ACP_CONFORMANCE_VERSION = 2;
 
-export type FileBinding = {
+type FileBinding = {
   role: "launcher" | "interpreter" | "package" | "entry";
   path: string;
   sha256: string;
@@ -51,7 +51,7 @@ const READ_CAP = 64 * 1024;
 const HASH_CHUNK = 1024 * 1024;
 
 /** sha256 of a regular file, read without following a final symlink. */
-export function hashFile(path: string): string | null {
+function hashFile(path: string): string | null {
   let fd: number | null = null;
   try {
     fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | (constants.O_NONBLOCK ?? 0));
@@ -119,7 +119,7 @@ function onPath(name: string, path: string): string | null {
 }
 
 /** The interpreter and its arguments a shebang line names — `#!/abs/interp [arg]` or `#!/usr/bin/env [-S] name [args]` — or null. */
-export function parseShebang(line: string, path: string): { interpreter: string; args: string[] } | null {
+function parseShebang(line: string, path: string): { interpreter: string; args: string[] } | null {
   if (!line.startsWith("#!")) return null;
   const words = line.slice(2).trim().split(/\s+/).filter(one => one !== "");
   const [first, ...rest] = words;

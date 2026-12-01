@@ -9,7 +9,7 @@
 import { steerStandingParts } from "./steer-status.js";
 import type { SteerNote, Store } from "./store.js";
 
-export const RUN_NOTES_SHOWN = 20;
+const RUN_NOTES_SHOWN = 20;
 
 export type RunNote = {
   id: number;

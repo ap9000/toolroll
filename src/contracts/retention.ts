@@ -10,7 +10,7 @@
 
 import { z } from "zod";
 
-export const RETENTION_KIND_VALUES = ["evidence", "checkouts", "chat", "notifications"] as const;
+const RETENTION_KIND_VALUES = ["evidence", "checkouts", "chat", "notifications"] as const;
 export const retentionKindSchema = z.enum(RETENTION_KIND_VALUES);
 
 export const RETENTION_DAYS = { min: 1, max: 3650 } as const;

@@ -120,7 +120,7 @@ export type ChatActionEffect =
   | { kind: "say"; text: string }
   | { kind: "signal"; run: () => void };
 
-export type TelegramConversationHooks = {
+type TelegramConversationHooks = {
   only?: "turns" | "replies";
   claim: () => TelegramConversation | null;
   renew: (id: number) => boolean;
@@ -1477,7 +1477,7 @@ export async function settleChatActionFollowUp(
 }
 
 /** Bound to the paired member, exact channel/message, pending proposal and current ceiling. */
-export function applyChatAction(
+function applyChatAction(
   options: ChatDeliveryOptions,
   event: ChatEvent,
   binding: ChatBinding,
@@ -1488,15 +1488,6 @@ export function applyChatAction(
   return result.merge;
 }
 
-/** Execute a chat action plus any async post-transaction follow-up (GitHub merge or release-terms file upload). */
-export async function executeChatAction(
-  options: ChatDeliveryOptions,
-  event: ChatEvent,
-  binding: ChatBinding,
-  repos: readonly string[],
-): Promise<void> {
-  await settleChatActionFollowUp(options, runChatAction(options, event, binding, repos));
-}
 
 /**
  * Carry new conversation messages to every room that follows one: the

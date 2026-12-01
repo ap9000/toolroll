@@ -6,7 +6,7 @@ export const dollarWords = (micro: number) => `$${(micro / 1_000_000).toFixed(2)
 /** The most runs a day a grant may allow. */
 export const UNATTENDED_MAX_RUNS = 50;
 /** The largest per-attempt budget a grant may name: $100. */
-export const UNATTENDED_MAX_BUDGET_MICROUSD = 100_000_000;
+const UNATTENDED_MAX_BUDGET_MICROUSD = 100_000_000;
 
 /** A per-attempt budget as typed ("5", "$7.50", "" for no cap), the one way the server and the flow page read it. */
 export function unattendedBudgetOf(typed: string): { ok: true; value: number | null } | { ok: false; message: string } {

@@ -17,7 +17,7 @@ import { signInSlot } from "../names.js";
 export { signInSlot };
 
 /** The ledger's action for every change to a person's sign-in. */
-export const SIGN_IN_ACTION = "claude sign-in for threads";
+const SIGN_IN_ACTION = "claude sign-in for threads";
 /** How long a staged save may take before it is retired unused. */
 export const SIGN_IN_STAGE_MS = 15 * 60_000;
 const SETUP_TOKEN = FLEXIBLE_RELAY_UPSTREAMS.claude.auth["setup-token"];
@@ -25,7 +25,7 @@ const API_KEY = FLEXIBLE_RELAY_UPSTREAMS.claude.auth["api-key"];
 const GENERATION = /^[0-9a-f]{32}$/;
 const PERSON = (value: unknown): value is string => typeof value === "string" && value.length >= 1 && value.length <= 200;
 
-export type SignInRefusalReason = "not-available" | "invalid-request" | "not-proved" | "shape" | "api-key" | "save-ended" | "not-saved" | "check-refused";
+type SignInRefusalReason = "not-available" | "invalid-request" | "not-proved" | "shape" | "api-key" | "save-ended" | "not-saved" | "check-refused";
 export type SignInRefusal = { ok: false; reason: SignInRefusalReason; message: string };
 const WORDS: Readonly<Record<SignInRefusalReason, string>> = Object.freeze({
   "not-available": "Interactive agent threads are off: Settings → General, or `toolroll config set flexible on`. Nothing was saved.",
@@ -49,7 +49,7 @@ export function setupTokenFromPaste(paste: string): { ok: true; token: string } 
 
 export const looksLikeClaudeCredential = (text: string): boolean => /sk-ant-[A-Za-z0-9_-]{6,}/.test(text.replace(/\s+/g, ""));
 
-export type SignInRow = { person: string; accountGeneration: number; generation: string; kind: "setup-token"; state: "staged" | "active" | "retiring"; saveOp: string | null; proof: "password-now" | "sso-now" | "restored"; stagedAt: string; retireAfter: string | null; activatedAt: string | null; retiredAt: string | null; checkOutcome: string; checkStatus: number | null; checkedAt: string | null };
+type SignInRow = { person: string; accountGeneration: number; generation: string; kind: "setup-token"; state: "staged" | "active" | "retiring"; saveOp: string | null; proof: "password-now" | "sso-now" | "restored"; stagedAt: string; retireAfter: string | null; activatedAt: string | null; retiredAt: string | null; checkOutcome: string; checkStatus: number | null; checkedAt: string | null };
 const readRow = (r: Record<string, unknown> | undefined): SignInRow | null => r === undefined ? null : {
   person: String(r["person"]), accountGeneration: Number(r["account_generation"]), generation: String(r["generation"]), kind: "setup-token", state: String(r["state"]) as SignInRow["state"],
   saveOp: r["save_op"] == null ? null : String(r["save_op"]), proof: String(r["proof"]) as SignInRow["proof"], stagedAt: String(r["staged_at"]),
@@ -80,7 +80,7 @@ export function stageSignIn(store: Store, input: { person: string; password: str
     return { ok: true, staged: { person: input.person, generation, op, accountGeneration: account.generation, proof } };
   });
 }
-export function placeFlexibleSignIn(state: string, staged: StagedSignIn, token: string): "ok" | "exists" {
+function placeFlexibleSignIn(state: string, staged: StagedSignIn, token: string): "ok" | "exists" {
   return createSignInSecret(state, { person: staged.person, generation: staged.generation, kind: "setup-token", value: token });
 }
 export function activateSignIn(store: Store, input: { staged: StagedSignIn; password: string; now: Date; check?: SignInCheck | null }): { ok: true; replaced: boolean } | SignInRefusal {
@@ -211,7 +211,7 @@ export const signInRefusedWords = (status: number): string =>
   `Toolroll couldn't use your Claude sign-in for threads: Claude answered ${status}. Replace it in Settings → General, or with \`toolroll config set flexible-sign-in\`.`;
 
 export type SignInCheck = { outcome: "accepted"; status: 200 } | { outcome: "refused"; status: number } | { outcome: "inconclusive"; status: number } | { outcome: "unreachable"; status: null };
-export const SIGN_IN_CHECK_LIMITS = Object.freeze({ connectMs: 5_000, totalMs: 10_000, bodyBytes: 4 * 1024 });
+const SIGN_IN_CHECK_LIMITS = Object.freeze({ connectMs: 5_000, totalMs: 10_000, bodyBytes: 4 * 1024 });
 const CHECK_MODEL = CLAUDE_EXACT.find(one => one.value.startsWith("claude-haiku-"))?.value ?? "claude-haiku-4-5";
 const checkOutcomeOf = (check: SignInCheck): string => check.outcome === "accepted" ? "token-count check accepted" : `check ${check.outcome}${check.status === null ? "" : ` (HTTP ${check.status})`}`;
 

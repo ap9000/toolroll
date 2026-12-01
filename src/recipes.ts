@@ -16,34 +16,8 @@ import { RECIPE_FORMAT, RECIPE_LIMITS, readRecipeDocument, type RecipeDocument, 
 import { resolve } from "node:path";
 import { FolderUnavailable } from "./folder-gate.js";
 
-export const RECIPE_SCHEMA = `
-CREATE TABLE IF NOT EXISTS workflow_recipe (
-  id TEXT NOT NULL, revision INTEGER NOT NULL CHECK(revision > 0),
-  repo TEXT NOT NULL, document TEXT NOT NULL, digest TEXT NOT NULL,
-  author TEXT NOT NULL, created_at TEXT NOT NULL,
-  PRIMARY KEY(id, revision)
-);
-CREATE INDEX IF NOT EXISTS workflow_recipe_project ON workflow_recipe(repo, id, revision DESC);
-CREATE TRIGGER IF NOT EXISTS workflow_recipe_no_update BEFORE UPDATE ON workflow_recipe
-BEGIN SELECT RAISE(ABORT, 'recipe revisions are immutable'); END;
-CREATE TRIGGER IF NOT EXISTS workflow_recipe_no_delete BEFORE DELETE ON workflow_recipe
-BEGIN SELECT RAISE(ABORT, 'recipe revisions are immutable'); END;
-CREATE TABLE IF NOT EXISTS workflow_preview (
-  token TEXT PRIMARY KEY, actor TEXT NOT NULL, repo TEXT NOT NULL,
-  document TEXT NOT NULL, digest TEXT NOT NULL, source TEXT NOT NULL,
-  created_at TEXT NOT NULL, expires_at TEXT NOT NULL,
-  -- routine_id: history (routines became scheduled flows in v115; the flow_id column is added after this runs).
-  task_id TEXT REFERENCES task(id), routine_id INTEGER,
-  saved_id TEXT, saved_revision INTEGER,
-  CHECK(task_id IS NULL OR routine_id IS NULL),
-  FOREIGN KEY(saved_id, saved_revision) REFERENCES workflow_recipe(id, revision)
-);
-CREATE INDEX IF NOT EXISTS workflow_preview_project ON workflow_preview(repo, created_at DESC);
-CREATE INDEX IF NOT EXISTS workflow_preview_source ON workflow_preview(repo, source, created_at DESC)
-WHERE task_id IS NOT NULL OR routine_id IS NOT NULL;
-`;
 
-export type { RecipeDocument, RecipeInput } from "./contracts/recipes.js";
+export type { RecipeDocument } from "./contracts/recipes.js";
 export const RECIPE_INPUT_LIMIT = RECIPE_LIMITS.inputs;
 export type RecipeAnswers = ReadonlyMap<string, string>;
 export type Recipe = { id: string; revision: number; repo: string | null; document: RecipeDocument; digest: string; author: string };

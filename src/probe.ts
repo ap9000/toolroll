@@ -54,7 +54,7 @@ export function isVerified(capability: Capability, now: Date): boolean {
 }
 
 /** Run one capability's probe and record what it said. */
-export async function probeOne(
+async function probeOne(
   store: Store,
   capability: Capability,
   by: string,

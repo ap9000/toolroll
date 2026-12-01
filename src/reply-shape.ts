@@ -24,9 +24,9 @@ export type ShapeOptions = {
   appOrigin?: string | readonly (string | null)[] | null;
 };
 
-export const BOLD_ANCHORS = 3;
+const BOLD_ANCHORS = 3;
 /** A bold anchor is a few words, not a sentence. */
-export const BOLD_ANCHOR_CHARS = 40;
+const BOLD_ANCHOR_CHARS = 40;
 
 const URL_CHARS = String.raw`https?:\/\/[^\s<>()\[\]"'\`]+`;
 const LINK = new RegExp(String.raw`\[([^\]\n]{1,120})\]\((${URL_CHARS})\)`, "g");
@@ -34,7 +34,7 @@ const PROTECTED = new RegExp(String.raw`\x60\x60\x60[\s\S]*?(?:\x60\x60\x60|$)|\
 const HOLD = (index: number): string => `\u0000${index}\u0000`;
 
 /** Did the owner ask for ids (an id, a digest, a hash, a run number or a project's r-number)? */
-export function askedForIds(asked: string | undefined): boolean {
+function askedForIds(asked: string | undefined): boolean {
   if (asked === undefined) return false;
   return /\b(?:ids?|identifiers?|digests?|sha(?:256)?|hash(?:es)?|commit|turn\s*(?:#|number)|run\s*(?:#|numbers?|ids?)|r\d{1,3})\b|#\d+/i.test(asked);
 }

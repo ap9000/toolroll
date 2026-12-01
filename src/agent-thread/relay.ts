@@ -9,10 +9,10 @@ import { dirname } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import type { Store } from "../store.js";
 import { interruptTurnAndStop, issueRelayGrant, revokeRelayGrant } from "./custody.js";
-import { FLEXIBLE_RELAY_UPSTREAMS, FLEXIBLE_UNAVAILABLE, chargeFlexibleTurn, flexibleAvailable, flexibleTurn, onRelayCancel, relayCancel, type FlexibleCostBasis, type FlexibleTurnRow, type RelayCancel, type RelayCredentialKind, type RelayUpstream } from "./guards.js";
+import { FLEXIBLE_RELAY_UPSTREAMS, FLEXIBLE_UNAVAILABLE, chargeFlexibleTurn, flexibleAvailable, flexibleTurn, onRelayCancel, relayCancel, type FlexibleCostBasis, type FlexibleTurnRow, type RelayCancel, type RelayUpstream } from "./guards.js";
 import { signInEpochOf, signInForTurn, signInHoldsFor, signInRefusedBy, signInRefusedWords, signInStandsAt, type DispatchSignIn } from "./sign-in.js";
 
-export { FLEXIBLE_RELAY_UPSTREAMS, onRelayCancel, relayCancel, type RelayCancel, type RelayCredentialKind, type RelayUpstream };
+export { FLEXIBLE_RELAY_UPSTREAMS, relayCancel, type RelayCancel };
 export type FlexibleRelayEndpoint = { url: string; token: string; revoke: () => void };
 export type FlexibleRelay = { url: string; port: number; issue: (grant: { thread: string; turn: string; launch: string }) => FlexibleRelayEndpoint };
 export type FlexibleRelayServer = FlexibleRelay & { thread: string; inFlight: () => number; close: () => Promise<void> };
@@ -20,7 +20,7 @@ export type FlexibleRelayRefusal = { ok: false; reason: "not-available" | "inval
 
 const START_WORDS = Object.freeze({ "not-available": FLEXIBLE_UNAVAILABLE, "invalid-request": "That isn't a thread Toolroll can start a sign-in relay for. Nothing was started.", "thread-unknown": "There's no such thread, or it isn't ready.", "no-state-folder": "Toolroll's state folder can't be found, so its sign-in relay can't start." } as const);
 const refuse = (reason: keyof typeof START_WORDS): FlexibleRelayRefusal => ({ ok: false, reason, message: START_WORDS[reason] });
-export const LINUX_SECOND_RELAY_PORT = 1080;
+const LINUX_SECOND_RELAY_PORT = 1080;
 export const relayUrlInside = (port: number, platform: NodeJS.Platform = process.platform): string => platform === "linux" ? `http://127.0.0.1:${LINUX_SECOND_RELAY_PORT}` : `http://127.0.0.1:${port}`;
 
 type CallReason = "threads-off" | "unsettled" | "check-failed" | "credential-header" | "header" | "beta" | "route" | "too-many" | "no-turn" | "billing-mismatch" | "no-sign-in" | "sign-in-refused" | "body-too-large" | "body" | "model" | "max-tokens" | "server-tool" | "server-fetch";

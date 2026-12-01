@@ -23,7 +23,7 @@ export const TERMINAL_PROGRAMS: readonly TerminalProgram[] = ["claude", "codex",
 
 /** At most this many running sessions per console, and this many kept at all (ended ones count until removed). */
 export const MAX_LIVE_TERMINALS = 8;
-export const MAX_KEPT_TERMINALS = 16;
+const MAX_KEPT_TERMINALS = 16;
 /** At most this many pages attached to one session (a desktop, a phone, a spare tab or two). */
 export const MAX_VIEWERS = 4;
 /** After SIGHUP, the terminal's processes have this long before SIGKILL. */
@@ -31,8 +31,8 @@ export const CLOSE_GRACE_MS = 2_000;
 /** Typed input not yet read by the program, per terminal: past this, more is refused until it reads. */
 export const MAX_PENDING_INPUT = 1024 * 1024;
 /** How often a running terminal's processes are noted, so ones that outlive their parent are still known. */
-export const CUSTODY_REFRESH_MS = 5_000;
-export const COLS = { min: 2, max: 500 } as const;
+const CUSTODY_REFRESH_MS = 5_000;
+const COLS = { min: 2, max: 500 } as const;
 export const ROWS = { min: 1, max: 200 } as const;
 
 /** The slice of node-pty this module uses, so tests can stand a fake in. */
@@ -57,7 +57,7 @@ export type Pty = {
 export type PtySpawn = (file: string, args: string[], options: { cwd: string; env: NodeJS.ProcessEnv; cols: number; rows: number }) => Pty;
 
 /** A device path as `ps` prints it: /dev/ttys012 → ttys012, /dev/pts/3 → pts/3. */
-export const ttyName = (path: unknown): string | null => typeof path === "string" && /^\/dev\/(ttys\d+|pts\/\d+|tty[a-z]?\d+)$/.test(path) ? path.slice(5) : null;
+const ttyName = (path: unknown): string | null => typeof path === "string" && /^\/dev\/(ttys\d+|pts\/\d+|tty[a-z]?\d+)$/.test(path) ? path.slice(5) : null;
 
 /**
  * node-pty's write queue (@lydell/node-pty 1.2.0-beta.15, pinned exactly): typed input waits in its
@@ -114,7 +114,7 @@ export function loadPtySpawn(): PtySpawn | null {
 }
 
 /** How many lines above the screen a terminal keeps for a page that attaches later. */
-export const SCREEN_SCROLLBACK_LINES = 5000;
+const SCREEN_SCROLLBACK_LINES = 5000;
 
 type HeadlessTerminal = {
   write(data: string, callback?: () => void): void;
@@ -183,14 +183,14 @@ export type TerminalViewer = {
 /** Flow control (T4 review): the program's output is paused while any viewer has this much unsent, while the screen
  * mirror has this much unparsed, or while a page is attaching; it resumes once all are under the lower marks. */
 export const VIEWER_PAUSE_BYTES = 1024 * 1024;
-export const VIEWER_RESUME_BYTES = 256 * 1024;
+const VIEWER_RESUME_BYTES = 256 * 1024;
 export const MIRROR_PAUSE_CHARS = 4 * 1024 * 1024;
-export const MIRROR_RESUME_CHARS = 1024 * 1024;
+const MIRROR_RESUME_CHARS = 1024 * 1024;
 /** Output held for a page while its screen is prepared: past this the page is closed ("Too much output") rather than
  * the queue growing. */
-export const ATTACH_HOLD_BYTES = 4 * 1024 * 1024;
+const ATTACH_HOLD_BYTES = 4 * 1024 * 1024;
 /** The largest screen sent to a page that attaches (characters of the serialized screen and scrollback). */
-export const SNAPSHOT_MAX_CHARS = 8 * 1024 * 1024;
+const SNAPSHOT_MAX_CHARS = 8 * 1024 * 1024;
 export type TerminalControl =
   | { t: "hello"; cols: number; rows: number; program: TerminalProgram; ended: boolean }
   | { t: "control"; role: "controller" | "observer"; controller: string | null; viewers: string[]; epoch: number }
@@ -278,13 +278,13 @@ type Session = TerminalSummary & {
   skillsDir: string | null;
 };
 /** What a sensitive pane holds for its one page before that page attaches (it attaches within a moment of the start). */
-export const SENSITIVE_EARLY_BYTES = 256 * 1024;
+const SENSITIVE_EARLY_BYTES = 256 * 1024;
 /** A sensitive pane nobody attached to by then is ended and dropped, with whatever it printed. */
-export const SENSITIVE_ATTACH_MS = 30_000;
+const SENSITIVE_ATTACH_MS = 30_000;
 /** At most this many agent sign-ins or installs at once (they don't count toward a person's terminals). */
-export const MAX_AGENT_PANES = 1;
+const MAX_AGENT_PANES = 1;
 /** What the page that attaches hears when output was dropped before it came. */
-export const DROPPED_WORDS = "\r\n[Toolroll: earlier output was dropped]\r\n";
+const DROPPED_WORDS = "\r\n[Toolroll: earlier output was dropped]\r\n";
 
 /**
  * Where a console's terminals are written down for the updater, which runs as another process (terminal-catalog.ts):
@@ -340,8 +340,8 @@ export const COPY_CONFIG = "[core]\n\trepositoryformatversion = 0\n\tfilemode = 
 
 /** What a take-over's shell starts with: the person's own identity, locale, shell and path, and nothing else of the
  * console's environment (its login shell reads the person's startup files from there). */
-export const TAKE_OVER_ENV = ["HOME", "USER", "LOGNAME", "SHELL", "PATH", "LANG", "LC_ALL", "LC_CTYPE", "LC_MESSAGES", "TMPDIR", "TZ"] as const;
-export function takeOverEnvironment(from: NodeJS.ProcessEnv, buildWritable: readonly string[] = []): NodeJS.ProcessEnv {
+const TAKE_OVER_ENV = ["HOME", "USER", "LOGNAME", "SHELL", "PATH", "LANG", "LC_ALL", "LC_CTYPE", "LC_MESSAGES", "TMPDIR", "TZ"] as const;
+function takeOverEnvironment(from: NodeJS.ProcessEnv, buildWritable: readonly string[] = []): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   for (const key of TAKE_OVER_ENV) if (typeof from[key] === "string") env[key] = from[key];
   if (env["PATH"] !== undefined) env["PATH"] = trustedPath(env["PATH"], buildWritable);
@@ -1226,7 +1226,7 @@ export function membersOf(table: ProcessTable, session: { leader: number; tty: s
  * helper such as ssh-agent is unreadable even to its own user). Null when the lookup itself failed: a timeout, a signal
  * or partial output is never a smaller answer. A process gone in between is simply absent.
  */
-export function cwdsOf(pids: readonly number[]): { cwds: Map<number, string>; unreadable: number[] } | null {
+function cwdsOf(pids: readonly number[]): { cwds: Map<number, string>; unreadable: number[] } | null {
   const cwds = new Map<number, string>(), unreadable: number[] = [];
   if (pids.length === 0) return { cwds, unreadable };
   if (process.platform === "linux") {
@@ -1262,7 +1262,7 @@ export function cwdsOf(pids: readonly number[]): { cwds: Map<number, string>; un
  * uncertain and its worktree stays. Null when that can't be known: the lookup failed, or a process whose working
  * directory can't be read started after the terminal did (one from before — a login's ssh-agent — can't be its own).
  */
-export function worktreeResidents(table: ProcessTable, worktreeReal: string, terminalStartedMs: number = 0): Set<number> | null {
+function worktreeResidents(table: ProcessTable, worktreeReal: string, terminalStartedMs: number = 0): Set<number> | null {
   const uid = process.getuid?.() ?? -1;
   const candidates = [...table].filter(([pid, row]) => pid !== process.pid && row.uid === uid).map(([pid]) => pid);
   const read = cwdsOf(candidates);

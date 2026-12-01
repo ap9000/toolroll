@@ -31,17 +31,12 @@ import type { Store } from "./store.js";
 
 export const LIFECYCLE_RETENTION_DAYS = 30;
 /** At most this many rows per step per sweep. */
-export const NOTIFICATION_SWEEP_BATCH = 2000;
+const NOTIFICATION_SWEEP_BATCH = 2000;
 /** store.ts LEGACY_NOTIFICATION_DESTINATION (a leaf can't import the store; a test holds them equal). */
 export const LEGACY_DESTINATION = "legacy:single-destination";
 /** What a settled legacy receipt says: settled without a send, as every `skipped:` receipt is. */
 export const LEGACY_SETTLED_RECEIPT = "skipped:legacy-undeliverable";
 
-export type NotificationRetentionCategory = "lifecycle-ping" | "legacy-delivery";
-export const NOTIFICATION_RETENTION_CATEGORIES: Readonly<Record<NotificationRetentionCategory, { days: number; words: string }>> = Object.freeze({
-  "lifecycle-ping": { days: LIFECYCLE_RETENTION_DAYS, words: "progress updates (task filed, build started, phase, finished…) once delivered and their task is finished" },
-  "legacy-delivery": { days: LIFECYCLE_RETENTION_DAYS, words: "old single-destination delivery records that can never be delivered" },
-});
 /** The fixed rule in one sentence, for Settings → Retention and `retention show`. */
 export const NOTIFICATION_RETENTION_WORDS = `Progress updates and undeliverable old delivery records go after ${LIFECYCLE_RETENTION_DAYS} days once settled, whatever this says.`;
 

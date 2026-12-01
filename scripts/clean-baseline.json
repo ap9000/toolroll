@@ -2,7 +2,8 @@
   "oxlint": {
     "eslint(no-loss-of-precision)": 3,
     "eslint(no-unneeded-ternary)": 1,
-    "eslint(no-unused-vars)": 414,
+    "eslint(no-unsafe-finally)": 2,
+    "eslint(no-unused-vars)": 415,
     "eslint(no-useless-computed-key)": 2,
     "eslint(no-useless-concat)": 10,
     "eslint(no-useless-escape)": 6,
@@ -40,11 +41,9 @@
     "unicorn(prefer-string-starts-ends-with)": 16
   },
   "knip": {
-    "devDependencies": 8,
-    "duplicates": 7,
-    "exports": 1636,
-    "files": 5,
-    "types": 441,
+    "duplicates": 3,
+    "exports": 269,
+    "types": 61,
     "unresolved": 1
   },
   "tsc": {

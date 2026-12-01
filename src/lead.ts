@@ -68,8 +68,8 @@ function promiseChannelOfTurn(channel: LeadChannel | undefined): CommitmentChann
 }
 
 /** The thread's recent history the model sees, most recent first until the cap. */
-export const LEAD_HISTORY_CAP_BYTES = 16_384;
-export const LEAD_HISTORY_MAX_MESSAGES = 40;
+const LEAD_HISTORY_CAP_BYTES = 16_384;
+const LEAD_HISTORY_MAX_MESSAGES = 40;
 
 export type LeadTurnInput = {
   store: Store;

@@ -127,7 +127,7 @@ export type ResultEvidenceInput = {
  * `shortened` — the record was cut at its storage cap, so its download is
  * the stored part only, never the full bytes; `missing` — a record the
  * result owes was never stored. */
-export type EvidenceProblemKind = "damaged" | "shortened" | "missing";
+type EvidenceProblemKind = "damaged" | "shortened" | "missing";
 export type EvidenceProblem = { kind: EvidenceProblemKind; words: string };
 
 /** Every evidence problem, classified, in a stable order. Empty means
@@ -205,7 +205,7 @@ export function resultFactsAttributeMap(facts: SharedResultFacts): Record<string
 }
 
 /** The shared fact names, in the order `resultFactsAttributeMap` lists them. */
-export const RESULT_FACT_KEYS = ["run", "head", "base", "head-source", "checks", "caveats", "evidence", "publication"] as const;
+const RESULT_FACT_KEYS = ["run", "head", "base", "head-source", "checks", "caveats", "evidence", "publication"] as const;
 
 /** Parse the shared facts back — the test-side and proof-side reader.
  * Only the shared keys are read; a panel's own presentation attributes
@@ -273,7 +273,7 @@ export function isRevisionFeedback(comment: { reviewerRun: number | null; severi
   return comment.reviewerRun === null || comment.severity === "problem";
 }
 
-export const REVISION_BATCH_CAP = 500;
+const REVISION_BATCH_CAP = 500;
 
 /** Parse a posted batch back into distinct positive ids, or null when the
  * field is absent or malformed (an out-of-date form, a hand-built POST). */

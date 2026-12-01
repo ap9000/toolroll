@@ -269,9 +269,6 @@ export function taskHref(taskId: string): string {
   return `/t/${encodeURIComponent(taskId)}`;
 }
 
-export function runHref(runId: number): string {
-  return `/r/${Math.trunc(runId)}`;
-}
 
 // ---- rendering -------------------------------------------------------------
 
@@ -400,7 +397,7 @@ export function safeReturn(raw: string | null | undefined): string {
  * identity-provider re-check returns to). Nothing here is a second redirect framework: one
  * same-site path, or "/".
  */
-export const LOGIN_RETURN_PAGES = /^\/(oauth\/authorize|t\/[^/]+|r\/[1-9]\d*|code(?:\/[a-f0-9]{32}(?:\/ship)?)?|review|chat|tasks|work|board|projects|routines|recipes|fleet|settings(\/[a-z-]+|\/change\/[a-z-]+)?|mode)$/;
+const LOGIN_RETURN_PAGES = /^\/(oauth\/authorize|t\/[^/]+|r\/[1-9]\d*|code(?:\/[a-f0-9]{32}(?:\/ship)?)?|review|chat|tasks|work|board|projects|routines|recipes|fleet|settings(\/[a-z-]+|\/change\/[a-z-]+)?|mode)$/;
 export function loginReturn(raw: string | null | undefined): string {
   const safe = safeReturn(raw);
   if (safe === "/") return "/";

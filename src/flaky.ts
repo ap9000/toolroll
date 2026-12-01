@@ -30,8 +30,8 @@ export function watchObservation(store: Store, input: { repo: string; identity: 
 
 /** How far back the list looks, how long the pruned rows are kept, and how many runs clear a row (the plan's defaults). */
 export const FLAKY_WINDOW_DAYS = 90;
-export const FLAKY_RETAIN_DAYS = 180;
-export const FLAKY_CLEAR_RUNS = 20;
+const FLAKY_RETAIN_DAYS = 180;
+const FLAKY_CLEAR_RUNS = 20;
 const DAY_MS = 86_400_000;
 /** Twin checks one settled check is compared with, observations it writes, and rows the list and a history read. */
 const TWINS_MAX = 50;
@@ -119,7 +119,7 @@ export function pruneObservations(store: Store, now: Date): number {
 
 // ---- the list ------------------------------------------------------------------------------------------------------
 
-export type FlakyStatus = "mixed outcomes" | "no failures since its file changed" | "not enough recorded history";
+type FlakyStatus = "mixed outcomes" | "no failures since its file changed" | "not enough recorded history";
 export type FlakyRow = {
   /** The stable handle `flaky show` takes: the identity, or `github:<lane>`. */
   key: string;

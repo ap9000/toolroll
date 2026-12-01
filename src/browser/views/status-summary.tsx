@@ -10,7 +10,7 @@ import type { ReactNode } from "react";
 import { type DetailMark, type HeadlineTone, type StatusDetail, type TaskStatus } from "../../task-status.js";
 import { Button, cn } from "../ui/index.js";
 
-export const HEADLINE_DOT: Record<HeadlineTone, string> = {
+const HEADLINE_DOT: Record<HeadlineTone, string> = {
   neutral: "bg-muted-foreground", live: "bg-info", attention: "bg-attention",
   ready: "bg-transparent ring-2 ring-inset ring-success", success: "bg-success", danger: "bg-destructive",
 };
@@ -72,7 +72,7 @@ export function statusWhyLines(status: TaskStatus, extra: readonly string[] = []
 }
 
 /** The legacy work tones, read as the headline tone they now always come from. */
-export function headlineToneOf(tone: string): HeadlineTone {
+function headlineToneOf(tone: string): HeadlineTone {
   return tone === "attention" ? "attention" : tone === "problem" ? "danger" : tone === "live" ? "live" : tone === "ready" ? "ready" : tone === "done" ? "success" : "neutral";
 }
 

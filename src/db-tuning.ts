@@ -37,7 +37,7 @@ export const CONNECTION_PROFILE = Object.freeze({
 });
 
 /** The pragmas. Each is a per-connection setting: none writes the file or changes its format. */
-export function connectionProfilePragmas(profile: typeof CONNECTION_PROFILE = CONNECTION_PROFILE): readonly string[] {
+function connectionProfilePragmas(profile: typeof CONNECTION_PROFILE = CONNECTION_PROFILE): readonly string[] {
   return [`PRAGMA cache_size = -${profile.cacheSizeKiB}`, `PRAGMA journal_size_limit = ${profile.journalSizeLimitBytes}`, `PRAGMA temp_store = ${profile.tempStore}`];
 }
 

@@ -37,18 +37,6 @@ export type SavedPolicy = OrgPolicy & { updatedBy: string | null; updatedAt: str
 
 export const OPEN_POLICY: OrgPolicy = { providers: null, models: null, tools: null, ceiling: "escalated" };
 
-/** v105 keeps its version: the policy is a table of its own, made beside the spend tables. One row, or none. */
-export const POLICY_SCHEMA = `
-CREATE TABLE IF NOT EXISTS org_policy (
-  id             INTEGER PRIMARY KEY CHECK (id = 1),
-  providers_json TEXT,
-  models_json    TEXT,
-  tools_json     TEXT,
-  ceiling        TEXT NOT NULL DEFAULT 'escalated' CHECK (ceiling IN ('safe', 'standard', 'escalated')),
-  updated_by     TEXT NOT NULL,
-  updated_at     TEXT NOT NULL
-);
-`;
 
 const listOf = (value: unknown): string[] | null => {
   if (value === null || value === undefined) return null;
@@ -150,7 +138,7 @@ export function toolRefusal(policy: OrgPolicy, tool: string): string | null {
 // ---- the permission ceiling ------------------------------------------------------------------
 
 const RANK: Record<PermissionLevel, number> = { safe: 0, standard: 1, escalated: 2 };
-export const levelAbove = (level: PermissionLevel, ceiling: PermissionLevel): boolean => RANK[level] > RANK[ceiling];
+const levelAbove = (level: PermissionLevel, ceiling: PermissionLevel): boolean => RANK[level] > RANK[ceiling];
 
 /** The level a profile runs at. */
 export function levelOfProfile(profile: ExecutionProfile): PermissionLevel {
@@ -170,7 +158,7 @@ function profileAt(profile: ExecutionProfile, level: PermissionLevel): Execution
 }
 
 /** A level's words for one provider: "Full access", "Auto", "Accept edits". */
-export function levelWords(profile: ExecutionProfile): string {
+function levelWords(profile: ExecutionProfile): string {
   if (profile.provider === "claude") return profile.permissionArgv === "bypassPermissions" ? "full access" : profile.permissionArgv === "auto" ? "auto" : "accept edits";
   if (profile.provider === "gemini") return profile.approvalArgv === "yolo" ? "full access" : "auto edit";
   if (isAcpProfile(profile)) return "full access inside the OS fence";
@@ -207,7 +195,7 @@ export function sessionCeilingRefusal(policy: OrgPolicy, provider: string, what:
 }
 
 /** Everything the policy says about a profile before it runs: refused (words), or what runs and any lowering. */
-export function profileVerdict(policy: OrgPolicy, profile: ExecutionProfile): CeilingVerdict {
+function profileVerdict(policy: OrgPolicy, profile: ExecutionProfile): CeilingVerdict {
   const agent = agentRefusal(policy, profile.provider, profile.model);
   if (agent !== null) return { ok: false, message: agent };
   const repair = profile.repairModel === "inherit" || profile.repairModel === profile.model ? null : agentRefusal(policy, profile.provider, profile.repairModel);

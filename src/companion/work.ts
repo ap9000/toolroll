@@ -55,7 +55,7 @@ export interface CompanionWorkHandlers {
   call: (principal: PairedDevicePrincipal, method: string, params: Record<string, unknown>) => Promise<unknown>;
 }
 
-export type CompanionWorkRuntime = Pick<ServerRuntime, "store" | "clock" | "evidenceRoot" | "visible" | "managedRepos" | "familyOf" | "runVisible">;
+type CompanionWorkRuntime = Pick<ServerRuntime, "store" | "clock" | "evidenceRoot" | "visible" | "managedRepos" | "familyOf" | "runVisible">;
 
 export interface CompanionWorkDeps {
   runtime: CompanionWorkRuntime;
@@ -68,9 +68,9 @@ export interface CompanionWorkDeps {
 
 /** Write limits (task.create and task.revise together): chat.send's — per iPhone 6 a minute and 60 an hour; per account,
  * across its phones, 10 a minute and 120 an hour. Link reads (a gh call each) have their own buckets of the same size. */
-export const WORK_LIMITS = { device: { perMinute: 6, perHour: 60 }, account: { perMinute: 10, perHour: 120 } } as const;
+const WORK_LIMITS = { device: { perMinute: 6, perHour: 60 }, account: { perMinute: 10, perHour: 120 } } as const;
 /** Comments one send-back carries at most. */
-export const REVISE_MAX_COMMENTS = 50;
+const REVISE_MAX_COMMENTS = 50;
 /** What a viewer is told instead. */
 export const WORK_NOT_APPROVER = "Only approvers start or send back work. Ask an approver to change your role.";
 /** The criterion a described filing carries when the person wrote none (the plan they approve can change it). */

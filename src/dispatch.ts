@@ -54,7 +54,7 @@ export type DispatchAction =
    * or the console's Resume). */
   | "resume-run";
 
-export type DispatchDiagnosisCode =
+type DispatchDiagnosisCode =
   | "updating"
   | "complete"
   | "needs-verification"
@@ -125,7 +125,7 @@ export type DispatchDiagnosis = {
 /** The typed review-retry facts a dispatch reader gets (v50): the source
  * build, the projection's state word, how many root attempts ran and how
  * many explicit retries remain, and the latest attempt's recorded reason. */
-export type ReviewDispatchView = {
+type ReviewDispatchView = {
   sourceRun: number;
   state: ReviewRetryState["state"];
   /** The attempt running, queued, or most recently ended (1..cap); null before any. */
@@ -222,7 +222,7 @@ export function scopeApprovedForDispatch(store: Store, taskRef: number, now: Dat
 
 /** The phase the ordinary dispatch loop would choose before it resolves an
  * agent. */
-export function dispatchRoleFor(store: Store, taskRef: number, now: Date): "builder" | "planner" | "scout" {
+function dispatchRoleFor(store: Store, taskRef: number, now: Date): "builder" | "planner" | "scout" {
   const ref = store.refForId(taskRef);
   const approved = scopeApprovedForDispatch(store, taskRef, now);
   if (ref?.plan === "requested" && !approved) return "planner";
@@ -317,14 +317,14 @@ export function buildersFor(store: Store, repo: string, now: Date, assignedRunne
  * lease for the project lapsed is not free for it, however recently the builder itself checked in: its other projects'
  * loops keep its heartbeat fresh while this one is stopped.
  */
-export function watchingProject(store: Store, runner: string, repo: string, now: Date): boolean {
+function watchingProject(store: Store, runner: string, repo: string, now: Date): boolean {
   const row = store.handle.prepare("SELECT MAX(expires_at) AS until FROM watch_lease WHERE runner = ? AND repo = ?").get(runner, repo);
   const until = row?.["until"];
   return until === null || until === undefined || String(until) > now.toISOString();
 }
 
 /** The words for a project whose builder checks in while its loop there stopped. */
-export const WATCH_STALLED_WORDS = "This project's builder stopped; Toolroll is restarting it.";
+const WATCH_STALLED_WORDS = "This project's builder stopped; Toolroll is restarting it.";
 
 /** Whether a task in `repo` could start for want of nothing but a person: a live builder bound to it, whose loop for
  * the project is running. */
@@ -586,7 +586,7 @@ export function agentlessCommand(claudeInstalled: boolean, codexInstalled: boole
  * failed, a probe timed out), a builder hasn't reported both (a test's fake agent, an older builder), or there is no
  * builder — then the other, more specific answers apply.
  */
-export function agentlessSignIn(store: Store, runners: readonly string[], platform: NodeJS.Platform = process.platform): { command: string; words: string } | null {
+function agentlessSignIn(store: Store, runners: readonly string[], platform: NodeJS.Platform = process.platform): { command: string; words: string } | null {
   if (runners.length === 0) return null;
   let claudeInstalled = false, codexInstalled = false;
   for (const name of runners) {
@@ -603,7 +603,7 @@ export function agentlessSignIn(store: Store, runners: readonly string[], platfo
 
 /** No models chosen anywhere here: no role row, tier row or other-provider candidate, at the installation or any
  * project (the same test as model-choices.ts fillDefaultRouting's "nothing set"). */
-export function modelsUnset(store: Store): boolean {
+function modelsUnset(store: Store): boolean {
   return store.handle.prepare("SELECT 1 FROM phase_config UNION ALL SELECT 1 FROM phase_tier_config UNION ALL SELECT 1 FROM phase_tier_alternate LIMIT 1").get() === undefined;
 }
 
@@ -623,7 +623,7 @@ export function signInAgainWords(pause: Pick<AuthPause, "provider" | "authMode">
 }
 
 /** When a usage limit resets, in this computer's own time: "at 16:40", "tomorrow at 09:00", "on Nov 14 09:00". */
-export function resetWhenWords(at: string, now: Date, zone: string = viewerZone()): string {
+function resetWhenWords(at: string, now: Date, zone: string = viewerZone()): string {
   const words = shortWhen(at, now, zone, true);
   if (words === at) return "later";
   if (/^\d/.test(words)) return `at ${words}`;

@@ -14,7 +14,7 @@ import { limited, parseContract, readJson, type ContractResult } from "./contrac
 const chat = z.object({ id: z.int(), type: z.string().optional() });
 const sender = z.object({ id: z.int(), username: z.string().optional(), first_name: z.string().optional() });
 
-export const telegramMessageSchema = z.object({
+const telegramMessageSchema = z.object({
   message_id: z.int(),
   text: z.string().optional(),
   chat: chat.optional(),
@@ -29,7 +29,7 @@ export const telegramMessageSchema = z.object({
   caption: z.string().optional(),
 });
 
-export const telegramCallbackQuerySchema = z.object({
+const telegramCallbackQuerySchema = z.object({
   id: z.string(),
   /** Read by `readTelegramButtonData`, after the sender and chat are proved. */
   data: z.string().optional(),
@@ -60,9 +60,9 @@ export function parseTelegramUpdate(raw: string): ContractResult<TelegramUpdate>
  * flow, choice or question button; a decide token (chat-decide.ts); a task from /tasks, or back to the lead; and an
  * option of the lead's question to its owner (by index, or `x` for "Something else").
  */
-export const TELEGRAM_BUTTON_DATA = /^(?:[a-f0-9]{32}|d:[a-f0-9]{24}|pick:(?:lead|[1-9][0-9]{0,14})|ask:[1-9][0-9]{0,14}:(?:[0-3]|x))$/;
+const TELEGRAM_BUTTON_DATA = /^(?:[a-f0-9]{32}|d:[a-f0-9]{24}|pick:(?:lead|[1-9][0-9]{0,14})|ask:[1-9][0-9]{0,14}:(?:[0-3]|x))$/;
 
-export const telegramButtonDataSchema = limited("callback_data", "telegramCallbackDataBytes")
+const telegramButtonDataSchema = limited("callback_data", "telegramCallbackDataBytes")
   .regex(TELEGRAM_BUTTON_DATA, { error: "not a Toolroll button" });
 
 /** A button that calls back (the other kind opens a link). */

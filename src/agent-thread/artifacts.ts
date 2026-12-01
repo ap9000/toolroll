@@ -6,11 +6,11 @@ import type { Store } from "../store.js";
 import { assertManagedClonePath } from "./git-workspace.js";
 import type { DirectChatProvider } from "./providers.js";
 
-export const MAX_ARTIFACT_BYTES = 10 * 1024 * 1024, MAX_ARTIFACTS_PER_TURN = 20;
-export const ALLOWED_IMAGE_MIMES = Object.freeze({ "image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp", "image/gif": ".gif" } as const);
-export const ALLOWED_ATTACHMENT_TEXT_MIMES = Object.freeze({ "text/plain": ".txt", "text/markdown": ".md", "application/json": ".json" } as const);
+const MAX_ARTIFACT_BYTES = 10 * 1024 * 1024, MAX_ARTIFACTS_PER_TURN = 20;
+const ALLOWED_IMAGE_MIMES = Object.freeze({ "image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp", "image/gif": ".gif" } as const);
+const ALLOWED_ATTACHMENT_TEXT_MIMES = Object.freeze({ "text/plain": ".txt", "text/markdown": ".md", "application/json": ".json" } as const);
 export type SafeImageMime = keyof typeof ALLOWED_IMAGE_MIMES;
-export type AllowedArtifactMime = SafeImageMime | keyof typeof ALLOWED_ATTACHMENT_TEXT_MIMES;
+type AllowedArtifactMime = SafeImageMime | keyof typeof ALLOWED_ATTACHMENT_TEXT_MIMES;
 
 const IMAGE_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".webp", ".gif"]);
 const SKIPPED_SCAN_DIRS = new Set([".git", "node_modules", ".toolroll-attachments", ".next", ".turbo", ".venv", "venv", "dist", "build", "target"]);

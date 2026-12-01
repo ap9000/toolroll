@@ -19,11 +19,11 @@ import { cancelFallenPhoneWork, PHONE_ORIGIN_GONE, phoneOriginStands } from "./c
 import { AttachmentFiles, turnAttachments } from "./companion/attachments.js";
 
 /** The words a task composer's mode adds to a turn (render-chat.ts TASK_COMPOSER_MODES), by mode. */
-export type ComposerModes = Readonly<Record<string, string>>;
+type ComposerModes = Readonly<Record<string, string>>;
 
 /** The context a lead turn is given for what the person was looking at: the same words for a message sent now and one
  * that waited. Null when the message was sent from the lead's own chat. */
-export function leadTurnContext(store: Store, context: LeadQueueContext | null, names: { project: (path: string) => string; modes: ComposerModes }): string | undefined {
+function leadTurnContext(store: Store, context: LeadQueueContext | null, names: { project: (path: string) => string; modes: ComposerModes }): string | undefined {
   if (context === null) return undefined;
   if (context.task !== undefined) {
     const viewed = context.result === undefined ? null : store.getRun(context.result);

@@ -214,7 +214,7 @@ function prose(
  * — `missing-goal`, `bad-touches`, `plan-too-long`, `amendment-too-long`, `acceptance-too-many` — so repair eligibility
  * (document-only problems) and durable outcomes read the same as before the contract.
  */
-export const planProblemOf: (issue: ContractIssue) => PlanProblem = contractProblemOf;
+const planProblemOf: (issue: ContractIssue) => PlanProblem = contractProblemOf;
 
 /** scope.ts's rubric problem as a path-named line: `acceptance[0].id: is over 40 bytes`. */
 function acceptanceLine(problem: PlanProblem): string {
@@ -349,7 +349,7 @@ export type Milestone = { id: string; description: string };
  * than silently inheriting stale completion state from a differently-worded
  * predecessor.
  */
-export function milestoneId(index: number, description: string): string {
+function milestoneId(index: number, description: string): string {
   const hash = createHash("sha256").update(description.trim().toLowerCase(), "utf8").digest("hex").slice(0, 8);
   return `m${index + 1}-${hash}`;
 }
@@ -358,7 +358,7 @@ export function milestonesOf(document: ExecutionPlanDocument): Milestone[] {
   return document.milestones.map((description, index) => ({ id: milestoneId(index, description), description }));
 }
 
-export type ProgressEntry = { id: string; state: MilestoneState; note: string | null };
+type ProgressEntry = { id: string; state: MilestoneState; note: string | null };
 
 /** The builder's atomic progress checkpoint: every milestone in the plan
  * revision it received, exactly once each, bound to that revision's exact
@@ -462,7 +462,7 @@ export function isMilestoneRegression(previous: MilestoneState | undefined, next
   return previous === "completed" && next !== "completed";
 }
 
-export type PlanRevisionProposal = {
+type PlanRevisionProposal = {
   /** The complete replacement plan document — the same shape the planner
    * itself produces, never a diff, so a revision is always fully readable
    * on its own. */

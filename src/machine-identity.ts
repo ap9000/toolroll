@@ -109,7 +109,7 @@ let cachedConfigured: string[] | null = null;
 const remembered = new Map<string, Set<string>>();
 
 /** This machine's identity, read once per process. */
-export function machineIdentity(): MachineIdentity {
+function machineIdentity(): MachineIdentity {
   if (cachedIdentity === null) cachedIdentity = readMachineIdentity();
   return cachedIdentity;
 }

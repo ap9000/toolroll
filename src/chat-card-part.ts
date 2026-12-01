@@ -5,7 +5,7 @@ import type { ChatCard } from "./contracts/chat-card.js";
 import { cardPlainText } from "./card-render.js";
 
 /** The buttons of a card, as a part's links. */
-export const cardLinks = (card: ChatCard): Pick<ChatContent, "link" | "also"> => {
+const cardLinks = (card: ChatCard): Pick<ChatContent, "link" | "also"> => {
   const [first, ...rest] = card.buttons;
   return { ...(first === undefined ? {} : { link: first }), ...(rest.length === 0 ? {} : { also: rest }) };
 };

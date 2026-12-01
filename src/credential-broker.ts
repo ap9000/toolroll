@@ -35,7 +35,7 @@ const ITEM_ID = /^[A-Za-z0-9_-]{8,64}$/;
 /** Known multi-label public suffixes that must never match as a root domain. */
 const MULTI_LABEL_TLDS = new Set(["co.uk", "org.uk", "ac.uk", "com.au", "net.au", "co.jp", "co.nz", "com.br", "com.cn", "co.kr"]);
 
-export function findOpCli(): string | null {
+function findOpCli(): string | null {
   const dirs = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", ...(process.env["PATH"] ?? "").split(":")];
   for (const d of dirs) {
     if (!d) continue;

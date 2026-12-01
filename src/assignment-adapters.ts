@@ -12,7 +12,7 @@ import type { Store } from "./store.js";
 import { parseContract } from "./contracts/contract.js";
 import { ASSIGNMENT_INPUTS, type AssignmentInput, type AssignmentOperation } from "./contracts/gateway-tools.js";
 
-export const ASSIGNMENT_ACTIONS = Object.keys(ASSIGNMENT_INPUTS) as AssignmentOperation[];
+const ASSIGNMENT_ACTIONS = Object.keys(ASSIGNMENT_INPUTS) as AssignmentOperation[];
 export type { AssignmentOperation };
 type Args = Record<string, unknown>;
 type Failure = { ok: false; reason: string; message: string };
@@ -33,7 +33,7 @@ export const ASSIGNMENT_TOOLS = [
 /** The CLI and MCP read an assignment call with the same schema; MCP reads it before dispatch too, and this protects
  * direct adapter callers. A refusal is its path-named lines; a ref or project path with control characters, which
  * JSON Schema can't say, is refused after parsing. */
-export function readAssignmentArgs<O extends AssignmentOperation>(operation: O, args: Args): { ok: true; value: AssignmentInput<O> } | Failure {
+function readAssignmentArgs<O extends AssignmentOperation>(operation: O, args: Args): { ok: true; value: AssignmentInput<O> } | Failure {
   if (!ASSIGNMENT_ACTIONS.includes(operation)) return failure("usage", "Choose show, updates, claim, check, brief, inbox, or ack.");
   const read = parseContract(ASSIGNMENT_INPUTS[operation] as never, args);
   if (!read.ok) return failure("usage", read.issues.map(one => one.line).join("; "));

@@ -19,7 +19,7 @@ export type FindingSeverity = (typeof FINDING_SEVERITIES)[number];
 export const FINDINGS_MAX = 40;
 
 /** One finding: how bad, where (a path and the closest line), and how it fails, in one sentence. */
-export const buildFindingSchema = z.object({
+const buildFindingSchema = z.object({
   severity: z.enum(FINDING_SEVERITIES),
   file: limited("file", "reviewPath").min(1).describe(`file: at most ${TEXT_LIMITS.reviewPath} characters, on one line.`),
   line: z.number().min(1).multipleOf(1),

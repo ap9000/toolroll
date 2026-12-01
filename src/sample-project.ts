@@ -187,14 +187,14 @@ export function registerSampleCheck(store: Pick<Store, "transact" | "handle" | "
 
 /** Why the sample project wasn't added, as a fixed key (each surface words it; never words from a folder or git).
  * `incomplete`: refused, and its registry line couldn't be taken back — its message names the line and the fix. */
-export type SampleAddProblem = "no-root" | "exists" | "failed" | "not-added" | "refused" | "incomplete";
+type SampleAddProblem = "no-root" | "exists" | "failed" | "not-added" | "refused" | "incomplete";
 export type SampleAdded =
   | { ok: true; repo: string; created: boolean; added: boolean; checkSet: boolean }
   | { ok: false; reason: SampleAddProblem; message?: string };
 
 /** The folder the sample goes in: the first projects folder of what the caller serves now, or null (none, or a ceiling
  * with nothing configured, which would be the legacy serve-everything mode: never a place to make a project). */
-export function sampleRootOf(ceiling: ProjectCeiling): string | null {
+function sampleRootOf(ceiling: ProjectCeiling): string | null {
   if (unscoped(ceiling)) return null;
   const root = ceiling.roots[0];
   return root === undefined || root === "" || !isAbsolute(root) ? null : root.replace(/\/+$/, "") || null;

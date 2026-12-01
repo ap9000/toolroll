@@ -13,15 +13,15 @@ type Report = NonNullable<Selected["agentReport"]>;
 type Said = NonNullable<Selected["youSaid"]>[number];
 
 /** Decisions and assumptions shown before the rest fold; what's undone and every risk always show. */
-export const REPORT_SHOWN = 3;
+const REPORT_SHOWN = 3;
 /** Quotes shown before the rest fold. */
-export const SAID_SHOWN = 2;
+const SAID_SHOWN = 2;
 
 type Line = { tag: string; text: string };
 
 /** The agent's lines, in reading order: what it left undone and the risks first (they matter before Accept), then its
  * decisions and assumptions. */
-export function reportLines(report: Report): { always: Line[]; more: Line[] } {
+function reportLines(report: Report): { always: Line[]; more: Line[] } {
   return {
     always: [...report.notDone.map(text => ({ tag: "Not done", text })), ...report.risks.map(text => ({ tag: "Risk", text }))],
     more: [...report.decisions.map(text => ({ tag: "Decided", text })), ...report.assumptions.map(text => ({ tag: "Assumed", text }))],
@@ -29,7 +29,7 @@ export function reportLines(report: Report): { always: Line[]; more: Line[] } {
 }
 
 /** The quiet line for what the agent didn't report: null when it reported both kinds. */
-export function unreportedWords(report: Report): string | null {
+function unreportedWords(report: Report): string | null {
   const choices = report.decisions.length + report.assumptions.length > 0;
   const risks = report.notDone.length + report.risks.length > 0;
   return !choices && !risks ? "The agent didn't report decisions or risks." : !risks ? "The agent didn't report risks." : null;

@@ -21,7 +21,7 @@ export const acceptanceCriterionSchema = z.strictObject({
   evidence: z.array(z.enum(EVIDENCE_KINDS as readonly EvidenceKind[] as [EvidenceKind, ...EvidenceKind[]])).min(1).max(EVIDENCE_KINDS.length),
 });
 
-export const PLAN_VERSION = 1;
+const PLAN_VERSION = 1;
 
 export const planSchema = versioned(PLAN_VERSION, {
   goal: limited("goal", "goal").min(1),
@@ -47,7 +47,7 @@ const pick = (body: Record<string, unknown>, fields: readonly string[]) => pickK
  * the fields it knew and ignored any others, read a null goal, plan or acceptance as missing and null touches as
  * none; this keeps exactly that, so every plan that parsed then parses now. Values themselves are never rewritten.
  */
-export function upgradeUnversionedPlan(body: Record<string, unknown>): Record<string, unknown> {
+function upgradeUnversionedPlan(body: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = { version: PLAN_VERSION, ...pick(body, PLAN_FIELDS) };
   for (const field of ["goal", "plan", "touches", "acceptance"] as const) {
     if (out[field] === null) delete out[field];
@@ -58,7 +58,7 @@ export function upgradeUnversionedPlan(body: Record<string, unknown>): Record<st
   return out;
 }
 
-export const PLAN_UPGRADES = { 0: upgradeUnversionedPlan } as const;
+const PLAN_UPGRADES = { 0: upgradeUnversionedPlan } as const;
 
 /** The payload as version 1, upgraded when it was saved unversioned; null for anything that is not an object. */
 export function planPayloadBody(input: unknown): Record<string, unknown> | null {

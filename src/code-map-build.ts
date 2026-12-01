@@ -37,7 +37,7 @@ export type MapDeps = {
 
 let extractorName: string | null = null;
 /** Pinned by the parser's own package: a parser bump rebuilds every map. */
-export function currentExtractor(): string {
+function currentExtractor(): string {
   if (extractorName !== null) return extractorName;
   const require = createRequire(import.meta.url);
   const { version } = JSON.parse(readFileSync(require.resolve("typescript-parser/package.json"), "utf8")) as { version: string };
@@ -46,7 +46,7 @@ export function currentExtractor(): string {
 
 let pinProven: boolean | null = null;
 /** Connect a pinned name that can't resolve to a local listener: only a libcurl that honours the pin reaches it. */
-export async function curlPinWorks(): Promise<boolean> {
+async function curlPinWorks(): Promise<boolean> {
   if (pinProven !== null) return pinProven;
   let hits = 0;
   const server = createServer((_request, response) => { hits++; response.writeHead(404); response.end(); });
@@ -128,12 +128,12 @@ async function readBlobs(dir: string, pin: Pin, bounded: BoundedRunner, wanted: 
 }
 
 /** A failed build's reason, in the words the page shows, and the state it reads as. */
-export class MapRefused extends Error {
+class MapRefused extends Error {
   constructor(message: string, readonly state: "failed" | "too-large") { super(message); }
 }
 
 /** The parser process's entry, from the installed release (the sources under a test). */
-export function parserEntry(): { file: string; args: string[] } {
+function parserEntry(): { file: string; args: string[] } {
   const source = import.meta.url.endsWith(".ts");
   const entry = fileURLToPath(new URL(source ? "./code-map-main.ts" : "./code-map-main.js", import.meta.url));
   return { file: process.execPath, args: [`--max-old-space-size=${LIMITS.parserHeapMb}`, ...(source ? ["--import", import.meta.resolve("tsx")] : []), entry] };
@@ -150,9 +150,9 @@ async function parseBlobs(dir: string, bounded: BoundedRunner, files: { path: st
   catch { throw new MapRefused("couldn't finish reading", "failed"); }
 }
 
-export type BuildContext = { repo: string; commit: string; urlDigest: string; record: number; builtAt: string; extractor: string };
+type BuildContext = { repo: string; commit: string; urlDigest: string; record: number; builtAt: string; extractor: string };
 /** Everything between a clean private folder and a map. Throws MapRefused when no new version can come of it. */
-export async function buildFromFolder(dir: string, pin: Pin, bounded: BoundedRunner, context: BuildContext, entry = parserEntry()): Promise<CodeMap> {
+async function buildFromFolder(dir: string, pin: Pin, bounded: BoundedRunner, context: BuildContext, entry = parserEntry()): Promise<CodeMap> {
   const listed = await bounded("git", mapGitArgs(dir, pin, ["ls-tree", "-r", "-l", "-z", context.commit]), { cwd: dir, env: mapGitEnv(pin), timeoutMs: 60_000, maxStdout: 16 * 1024 * 1024, maxStderr: 4096, label: "code-map-tree" });
   if (listed.killed === "output") throw new MapRefused(`too large: more than ${LIMITS.treeEntries.toLocaleString("en-US")} files`, "too-large");
   if (listed.code !== 0) throw new MapRefused("couldn't read main: its file list couldn't be read", "failed");

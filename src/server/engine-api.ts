@@ -102,7 +102,7 @@ export function readRunLive(runtime: Pick<ServerRuntime, "identify" | "sessions"
 }
 
 /** A live read's query: `file` (main or sub) and an optional `cursor`, nothing else; null when it asks for more. */
-export function liveQueryOf(url: URL): { file: "main" | "sub"; cursor: string | null } | null {
+function liveQueryOf(url: URL): { file: "main" | "sub"; cursor: string | null } | null {
   const file = url.searchParams.get("file") ?? "main";
   if ((file !== "main" && file !== "sub") || [...url.searchParams.keys()].some(key => key !== "file" && key !== "cursor")
     || url.searchParams.getAll("file").length > 1 || url.searchParams.getAll("cursor").length > 1) return null;

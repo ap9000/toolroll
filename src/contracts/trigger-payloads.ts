@@ -20,7 +20,7 @@ const text = loose(z.string());
 const named = z.object({ name: text }).catch({});
 
 /** A GitHub issue or pull request, from a poll or inside a webhook event. */
-export const githubIssueSchema = z.object({
+const githubIssueSchema = z.object({
   /** Coerced with `Number()` after parsing; a card needs a safe integer. */
   number: z.unknown().optional(),
   /** An issue that is a pull request carries this (any value). */
@@ -39,7 +39,7 @@ export const githubIssueSchema = z.object({
 }).catch({});
 
 /** A GitHub Actions workflow run. */
-export const githubRunSchema = z.object({
+const githubRunSchema = z.object({
   conclusion: text,
   head_branch: text,
   head_sha: text,
@@ -71,7 +71,7 @@ export const githubEventSchema = z.object({
 }).catch({});
 
 /** A Linear issue, from the GraphQL query (`labels { nodes }`) or a webhook's `data` (`labels` as a list). */
-export const linearIssueSchema = z.object({
+const linearIssueSchema = z.object({
   identifier: text,
   title: text,
   description: text,
@@ -103,7 +103,7 @@ export const linearEventSchema = z.object({
  * A plain webhook's body: any JSON. The trigger's own `titleField` and `bodyField` paths (or title/summary/message and
  * description/body/text) are picked from it after parsing, and a body without one is shown whole, so it is kept as sent.
  */
-export const webhookPayloadSchema = z.unknown();
+const webhookPayloadSchema = z.unknown();
 
 /** A message as the mailbox reader hands it on (mailbox.ts normalizes and clips the raw mail before this). */
 export const inboundMailSchema = z.object({

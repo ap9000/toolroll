@@ -10,7 +10,7 @@
  */
 import { spawn as nodeSpawn, type ChildProcess, type SpawnOptions } from "node:child_process";
 
-export const BONJOUR_SERVICE = "_toolroll._tcp";
+const BONJOUR_SERVICE = "_toolroll._tcp";
 const MACHINE_ID = /^[a-z2-7]{26}$/;
 
 export type Spawner = (file: string, args: readonly string[], options: SpawnOptions) => ChildProcess;

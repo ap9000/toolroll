@@ -123,4 +123,4 @@ export function recentGitIncident(record: string, checkout: string, since: Date)
 }
 
 /** How many distinct changes on one checkout reach a person in a day before the rest share one last notice. */
-export const INCIDENT_CHANGES_PER_DAY = 3;
+const INCIDENT_CHANGES_PER_DAY = 3;

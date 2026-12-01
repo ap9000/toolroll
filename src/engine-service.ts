@@ -48,7 +48,7 @@ export interface ActorContext {
   stands(): boolean;
 }
 
-export const NOT_PAIRED = "This iPhone is no longer paired.";
+const NOT_PAIRED = "This iPhone is no longer paired.";
 export const sha256 = (text: string): string => createHash("sha256").update(text, "utf8").digest("hex");
 
 /** The actor runtime a device needs. */
@@ -92,7 +92,6 @@ export function deviceActors(runtime: DeviceRuntime, { sameWorkspace = false } =
       repo !== null && as(p, () => runtime.visible(repo)) && store.accountCanAccess(p.accountName, repo),
   };
 }
-export type DeviceActors = ReturnType<typeof deviceActors>;
 
 /** A minute and an hour bucket per device and per account, each its own; a take takes from all four or none.
  * chat.send's numbers by default: per iPhone 6 a minute and 60 an hour; per account, 10 a minute and 120 an hour. */

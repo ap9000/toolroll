@@ -14,11 +14,11 @@ import { z } from "zod";
 import { limited, parseContract, toModelSchema, type ContractResult } from "./contract.js";
 
 /** How many options fit on one screen, and the fewest that make a decision. */
-export const DECISION_OPTIONS_MIN = 2;
-export const DECISION_OPTIONS_MAX = 6;
+const DECISION_OPTIONS_MIN = 2;
+const DECISION_OPTIONS_MAX = 6;
 
 /** Option ids travel in URLs, CLI arguments, and CAS updates — they are identifiers, not prose. */
-export const OPTION_ID = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
+const OPTION_ID = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
 
 /** Decisions have no shorten turn: an over-long field is refused, so the model is not told it will be asked. */
 const NO_SHORTEN = { shorten: false } as const;

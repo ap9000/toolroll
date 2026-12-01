@@ -38,7 +38,7 @@ export function providerCap(env = process.env) {
 }
 
 /** Real provider sessions running on this computer: processes named claude or codex. Null when it can't tell. */
-export function providerSessions() {
+function providerSessions() {
   let count = 0;
   for (const name of ["claude", "codex"]) {
     try { count += execFileSync("pgrep", ["-x", name], { encoding: "utf8", timeout: 5_000, stdio: ["ignore", "pipe", "ignore"] }).trim().split("\n").filter(Boolean).length; } catch (error) {

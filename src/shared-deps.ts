@@ -373,7 +373,7 @@ function useCopies(root: string, copies: SharedCopy[], checkouts: readonly { pat
 }
 
 /** Half-made copies under deps/ (a crash mid-promotion), old enough that nothing is still making them. */
-export function sharedDebris(root: string, now: Date): string[] {
+function sharedDebris(root: string, now: Date): string[] {
   let names: string[] = [];
   try { names = readdirSync(root); } catch { return []; }
   return names.filter(name => {

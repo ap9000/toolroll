@@ -74,7 +74,7 @@ const SCOUT_BROWSER_TOOLS = ["browser_navigate", "browser_navigate_back", "brows
  * command, so the read-only posture holds by permission as well as by the
  * clean-tree proof.
  */
-export const SCOUT_ALLOWED_TOOLS: readonly string[] = ["WebSearch", "WebFetch", ...SCOUT_BROWSER_TOOLS.map(tool => `mcp__${SCOUT_BROWSER}__${tool}`)];
+const SCOUT_ALLOWED_TOOLS: readonly string[] = ["WebSearch", "WebFetch", ...SCOUT_BROWSER_TOOLS.map(tool => `mcp__${SCOUT_BROWSER}__${tool}`)];
 const SCOUT_RESEARCH_TOOLS: readonly string[] = ["WebSearch", "WebFetch"];
 
 /** The scout's browser launch, or null when this install has no Playwright entry (the scout then researches without
@@ -94,7 +94,7 @@ export function scoutBrowserLaunch(tool: { command: string | null; args: readonl
 }
 
 /** What the fenced scout gets: the running browser's loopback address, nothing it could launch itself. */
-export function scoutBrowser(url: string): Record<string, unknown> {
+function scoutBrowser(url: string): Record<string, unknown> {
   return { [SCOUT_BROWSER]: { type: "http", url } };
 }
 
@@ -149,7 +149,7 @@ export type ScoutRequest = {
   browserTool?: { command: string | null; args: readonly string[] } | null;
 };
 
-export type ReportArtifact = {
+type ReportArtifact = {
   key: string;
   bytesOriginal: number;
   bytesStored: number;
@@ -829,7 +829,7 @@ function readReportFile(worktree: string, reportFile: string): { raw: string; pa
 const SHORTEN_TIMEOUT_MS = 5 * 60_000;
 
 /** The shorten turn's ask: the fields over their limits, and the same report again within them. */
-export function shortenReportBrief(over: readonly ReportProblem[], reportFile: string, structured: boolean): string {
+function shortenReportBrief(over: readonly ReportProblem[], reportFile: string, structured: boolean): string {
   return [
     "Your report is over its limits:",
     ...over.map(one => `- ${one.message}`),

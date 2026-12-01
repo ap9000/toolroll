@@ -79,7 +79,7 @@ const PROFILE_INDEXES: Readonly<Record<"darwin" | "linux", readonly string[]>> =
 };
 
 /** The chat and vault variables no launch gets. */
-export const PROTECTED_ENV_PREFIXES: readonly string[] = ["SLACK_", "TELEGRAM_", "DISCORD_", "TEAMS_", "OP_", "BW_", "BITWARDENCLI_"];
+const PROTECTED_ENV_PREFIXES: readonly string[] = ["SLACK_", "TELEGRAM_", "DISCORD_", "TEAMS_", "OP_", "BW_", "BITWARDENCLI_"];
 
 export function isProtectedEnvName(name: string): boolean {
   const upper = name.toUpperCase();
@@ -94,7 +94,7 @@ export function withoutProtectedEnv<T extends Record<string, string | undefined>
 }
 
 /** How far the link walk goes in each present root. */
-export const PROTECTED_WALK = { depth: 4, entries: 5_000 } as const;
+const PROTECTED_WALK = { depth: 4, entries: 5_000 } as const;
 
 const real = (path: string): string => { try { return realpathSync(path); } catch { return resolve(path); } };
 const within = (child: string, parent: string): boolean => { const rel = relative(parent, child); return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel); };
@@ -259,14 +259,14 @@ const ANSWERED: ReadonlySet<string> = new Set(["ENOENT", "ENOTDIR", "EPERM", "EA
 // ---- the check, off the thread ---------------------------------------------------------------------------------
 
 /** How long the storage check may take before the launch is refused (a slow Mac finishes well inside it). */
-export const STORAGE_LOOK_MS = 10_000;
+const STORAGE_LOOK_MS = 10_000;
 /** At most this much of the check's answer is read. */
 const LOOK_OUTPUT_MAX = 8 * 1024 * 1024;
 /** The plane's own variables the check reads (protectedStorageNames), handed to its child as they are here. */
 const STORAGE_ENV = ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "OP_CONFIG_DIR", "BITWARDENCLI_APPDATA_DIR"] as const;
 
 /** What the check asked of its child, and how the child's run ended. */
-export type StorageLookRequest = { home: string; env: Record<string, string>; platform: NodeJS.Platform };
+type StorageLookRequest = { home: string; env: Record<string, string>; platform: NodeJS.Platform };
 export type StorageLookResult =
   | { kind: "done"; storage: ProtectedStorage; unfinished: string[] }
   | { kind: "timed-out"; at: string | null }

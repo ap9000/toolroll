@@ -334,7 +334,7 @@ export type ShellCaller = { json: boolean; agent: boolean; terminal: boolean };
 
 /** This process's own caller facts (or a test's), read only when a refusal is worded: the agent check walks the
  * process's ancestors. */
-export function shellCallerOf(json: boolean, seam?: () => ShellCaller): ShellCaller {
+function shellCallerOf(json: boolean, seam?: () => ShellCaller): ShellCaller {
   return seam?.() ?? { json, agent: underAgent(process.env), terminal: process.stdin.isTTY === true && process.stdout.isTTY === true };
 }
 

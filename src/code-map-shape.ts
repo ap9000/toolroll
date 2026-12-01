@@ -2,7 +2,7 @@
  * The generated code map's shape and the pure work of making it from a tree and parsed facts (docs/plans/code-map.md §1).
  * No file text is stored: only names, lines, sizes and edges. Every name here came from the repository and is untrusted.
  */
-export const CODE_MAP_VERSION = 1;
+const CODE_MAP_VERSION = 1;
 export const EXTRACTOR_TAG = "map-v1";
 
 /** On every excerpt, answer and file. `<commit>` is the full commit the map was made from. */
@@ -15,14 +15,14 @@ export const LIMITS = {
   groupAbove: 40, groupAtLeast: 3, manifestBytes: 64 * 1024, parserOutput: 32 * 1024 * 1024, parserHeapMb: 768, parserMs: 120_000,
 } as const;
 
-export type Lang = "ts" | "js" | "python" | "go" | "rust" | "java" | "kotlin" | "swift" | "ruby" | "php" | "c" | "cpp" | "csharp" | "shell" | "sql" | "docs" | "config" | "binary" | "other";
+type Lang = "ts" | "js" | "python" | "go" | "rust" | "java" | "kotlin" | "swift" | "ruby" | "php" | "c" | "cpp" | "csharp" | "shell" | "sql" | "docs" | "config" | "binary" | "other";
 export type FileState = "read" | "path-only" | "too-large" | "parse-error" | "withheld";
 export type MapSymbol = { name: string; kind: string; line: number };
 export type MapFile = { path: string; area: string; kind: "file" | "exec" | "link" | "submodule"; bytes: number; lang: Lang; state: FileState; test: string | null; symbols: MapSymbol[] };
-export type MapEdge = { from: string; to: string; kind: "imports" | "re-exports" | "dynamic-import"; line: number };
+type MapEdge = { from: string; to: string; kind: "imports" | "re-exports" | "dynamic-import"; line: number };
 export type MapArea = { id: string; name: string; root: string; package: string; files: number; bytes: number; languages: Partial<Record<Lang, number>>; tests: number; entryPoints: string[] };
-export type MapPackage = { root: string; name: string | null; manifest: string | null; entryPoints: string[] };
-export type MapCounts = { entries: number; files: number; read: number; pathOnly: number; tooLarge: number; parseErrors: number; withheld: number; links: number; submodules: number; vendored: number };
+type MapPackage = { root: string; name: string | null; manifest: string | null; entryPoints: string[] };
+type MapCounts = { entries: number; files: number; read: number; pathOnly: number; tooLarge: number; parseErrors: number; withheld: number; links: number; submodules: number; vendored: number };
 export type MapWarning = "symbols-truncated" | "edges-truncated" | "read-limit" | "areas-folded" | "tsconfig-extends" | "tsconfig-unreadable";
 export type CodeMapManifest = {
   v: 1; label: string; repo: string; commit: string; remote: { urlDigest: string; record: number }; builtAt: string; extractor: string;
@@ -32,7 +32,7 @@ export type CodeMapManifest = {
 export type CodeMapGraph = { edges: MapEdge[] };
 export type CodeMap = CodeMapManifest & CodeMapGraph;
 
-export const CODE_FILE = /\.(?:[cm]?[jt]sx?)$/i;
+const CODE_FILE = /\.(?:[cm]?[jt]sx?)$/i;
 const MINIFIED = /\.min\.[cm]?js$/i;
 export const isParsedLanguage = (path: string): boolean => CODE_FILE.test(path) && !MINIFIED.test(path);
 
@@ -51,7 +51,7 @@ const BY_EXTENSION: Record<string, Lang> = {
   png: "binary", jpg: "binary", jpeg: "binary", gif: "binary", webp: "binary", ico: "binary", pdf: "binary", zip: "binary", gz: "binary", tar: "binary", woff: "binary", woff2: "binary",
   ttf: "binary", otf: "binary", mp3: "binary", mp4: "binary", mov: "binary", wasm: "binary", so: "binary", dylib: "binary", dll: "binary", exe: "binary", jar: "binary", class: "binary", sqlite: "binary", db: "binary",
 };
-export function languageOf(path: string): Lang {
+function languageOf(path: string): Lang {
   const name = path.slice(path.lastIndexOf("/") + 1);
   const dot = name.lastIndexOf(".");
   return dot < 1 ? "other" : BY_EXTENSION[name.slice(dot + 1).toLowerCase()] ?? "other";

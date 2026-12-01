@@ -20,7 +20,7 @@ export type DistinctHeaders = Record<string, string[] | undefined>;
 export type Proof = { ok: true; signedId: string | null } | { ok: false; said: string };
 
 /** A Standard Webhooks timestamp may be this far from now, either way. */
-export const STANDARD_TOLERANCE_MS = 5 * 60_000;
+const STANDARD_TOLERANCE_MS = 5 * 60_000;
 const HEX = (bytes: number) => new RegExp(`^[0-9a-f]{${bytes * 2}}$`);
 const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
 const HIDDEN = /[\u0000-\u001f\u007f]/;

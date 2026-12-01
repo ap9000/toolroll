@@ -9,7 +9,7 @@ import { parseSortDecision } from "./flow-sort.js";
 import type { FlowStage } from "./flows.js";
 import type { FlowRow, FlowStepRunRow, Store } from "./store.js";
 
-export type ZoneInsight = {
+type ZoneInsight = {
   zone: string; title: string; kind: string;
   /** Cards that arrived in the window, and what happened next. */
   entered: number; movedOn: number; failed: number; sentBack: number;
@@ -19,7 +19,7 @@ export type ZoneInsight = {
   typicalMinutes: number | null;
   lastProblem: { card: number; cardTitle: string; note: string | null; at: string } | null;
 };
-export type ScriptInsight = { script: string; runs: number; passed: number; failed: number; typicalSeconds: number | null; lastFailure: string | null };
+type ScriptInsight = { script: string; runs: number; passed: number; failed: number; typicalSeconds: number | null; lastFailure: string | null };
 /**
  * How a sort zone is doing, from what people did after it: a card a person
  * moved to where a different answer leads was sorted wrong; one that moved
@@ -27,14 +27,14 @@ export type ScriptInsight = { script: string; runs: number; passed: number; fail
  * placed says what the answer should have been. Cards nobody has touched
  * since are not counted either way.
  */
-export type SortInsight = {
+type SortInsight = {
   zone: string; title: string; sureAt: number;
   sorted: number; alone: number; notSure: number; corrected: number;
   /** How often Jev was right, by how sure it was: [from, to) in whole percents. */
   bands: { from: number; to: number; right: number; of: number }[];
   costUsd: number;
 };
-export type StepRunInsight = {
+type StepRunInsight = {
   card: number; cardTitle: string; entry: number; zone: string; zoneTitle: string; kind: "check" | "update" | "sort" | "draft" | "request" | "email" | "tool" | "subagent";
   script: string | null; version: number | null; state: FlowStepRunRow["state"]; result: string | null; exitCode: number | null; durationMs: number | null; at: string; hasLog: boolean;
 };
@@ -50,7 +50,7 @@ export type FlowInsights = {
   /** A plane review's problems, the ones seen on the most days first: which causes keep coming back. */
   recurring: RecurringProblem[];
 };
-export type RecurringProblem = { problem: string; title: string; days: number; lastSeen: string; card: number | null };
+type RecurringProblem = { problem: string; title: string; days: number; lastSeen: string; card: number | null };
 
 const median = (values: number[]): number | null => {
   if (values.length === 0) return null;

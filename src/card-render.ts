@@ -232,7 +232,7 @@ const TELEGRAM_ROWS = 20;
  * standing-orders · 3h ago"; a number keeps its column's label: "Failed attempts 2"). A column with the same value in
  * every shown row is said once above the rows instead ("All: queued · Failed attempts 0").
  */
-export function telegramTableRows(block: Table, keep: number): { same: string; rows: { name: string; rest: string }[]; more: number } {
+function telegramTableRows(block: Table, keep: number): { same: string; rows: { name: string; rest: string }[]; more: number } {
   const shown = block.rows.slice(0, Math.max(0, keep));
   const more = block.more + block.rows.length - shown.length;
   const cell = (at: number, value: string): string => block.columns[at]!.numeric ? `${block.columns[at]!.label} ${value}` : value;

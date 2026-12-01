@@ -24,7 +24,6 @@ export const envelopeSchema = z.looseObject({
   reason: str.optional(),
   message: str.optional(),
 });
-export type Envelope = z.infer<typeof envelopeSchema>;
 
 /** A command's refusal: its stable reason, usually with a message, and whatever the command adds. */
 function refusal<C extends string>(command: C) {
@@ -38,11 +37,11 @@ function answers<C extends string, S extends z.ZodRawShape>(command: C, shape: S
 
 // ---- the declared command guide, as `contract --commands` dumps it ----
 
-export const commandFlagSchema = z.looseObject({ name: str, takesValue: z.boolean(), meaning: str }).readonly();
+const commandFlagSchema = z.looseObject({ name: str, takesValue: z.boolean(), meaning: str }).readonly();
 export type CommandFlag = z.infer<typeof commandFlagSchema>;
 
 /** The remote policy every command row states; see `remote` below. */
-export const REMOTE_POLICIES = ["yes", "no", "step-up"] as const;
+const REMOTE_POLICIES = ["yes", "no", "step-up"] as const;
 export type RemotePolicy = typeof REMOTE_POLICIES[number];
 
 export const commandRowSchema = z.looseObject({

@@ -24,7 +24,7 @@ import { folderAnswers } from "./folder-gate.js";
 export const NETWORK_POLICY_VERSION = 1;
 
 /** `allowlist`: only the snapshot's hosts, through the run's proxy. `open`: anywhere (an approver's explicit choice). */
-export type NetworkMode = "allowlist" | "open";
+type NetworkMode = "allowlist" | "open";
 /**
  * What a build may reach on this machine's own loopback. Linux gives every build a loopback of its own, so this only
  * matters on macOS, where one loopback serves everything and the sandbox can't admit some local ports while refusing
@@ -43,7 +43,7 @@ export const PROJECT_NETWORK_DEFAULT: ProjectNetwork = { mode: "allowlist", host
 /** At most this many hosts a project adds (a list longer than this is a different policy: open). */
 export const MAX_NETWORK_HOSTS = 200;
 /** At most this many in a sealed snapshot: the project's, plus its provider's and every registry's. */
-export const MAX_SNAPSHOT_HOSTS = MAX_NETWORK_HOSTS + 100;
+const MAX_SNAPSHOT_HOSTS = MAX_NETWORK_HOSTS + 100;
 
 /**
  * A host as a policy names it: lowercase ASCII (an international name in its punycode form), no trailing dot, at
@@ -291,7 +291,7 @@ export function networkWords(network: NetworkProfile | null, provider: string, o
 const REGISTRY_NAMES: Readonly<Record<Ecosystem, string>> = { npm: "npm", python: "PyPI", rust: "crates.io", go: "the Go proxy", ruby: "RubyGems", jvm: "Maven and Gradle" };
 
 /** What the run's proxy saw: connections it made and refused, by host (at most HOST_LIMIT hosts, the rest summed). */
-export type EgressCounts = { connections: number; refused: number; hosts: { host: string; connections: number; refused: number }[]; otherHosts: number };
+type EgressCounts = { connections: number; refused: number; hosts: { host: string; connections: number; refused: number }[]; otherHosts: number };
 const HOST_LIMIT = 50;
 
 /** What a run's record keeps about its network: the mode it ran under, whether a caller's own proxy carried it, how many

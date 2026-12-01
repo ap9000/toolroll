@@ -61,7 +61,7 @@ export function flowDecisionAt(store: Store, cardId: number, entry: number): Wai
 }
 
 export type ChatFlowAction = "approve" | "edit" | "send-back";
-export const CHAT_FLOW_LABELS: Record<ChatFlowAction, string> = { approve: "Approve", edit: "Edit", "send-back": "Send back" };
+const CHAT_FLOW_LABELS: Record<ChatFlowAction, string> = { approve: "Approve", edit: "Edit", "send-back": "Send back" };
 const PART_CHARS = 2800;
 const PROMPT_MS = 30 * 60_000;
 const DRAFT_LIMIT = 4000;
@@ -494,7 +494,7 @@ function freshButtons(store: Store, binding: FlowSeat, waiting: Waiting, now: Da
   return { keyboard: minted.keyboard.map(row => row.flatMap(one => "callback_data" in one && typeof one.callback_data === "string" ? [{ label: one.text, token: one.callback_data }] : [])), place: minted.tokens };
 }
 
-export function flowWhereNow(store: Store, cardId: number, repos: readonly string[] | null): { said: string; keyboard: FlowKeyboard } {
+function flowWhereNow(store: Store, cardId: number, repos: readonly string[] | null): { said: string; keyboard: FlowKeyboard } {
   const card = store.getFlowCard(cardId);
   const flow = card === null ? null : store.getFlow(card.flow);
   if (card === null || flow === null || repos === null || !repos.includes(flow.repo)) return { said: "This card has moved on since.", keyboard: [] };

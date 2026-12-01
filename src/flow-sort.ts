@@ -18,7 +18,7 @@ export const JEV_MODEL = "~typesafe/jev-latest";
 /** Jev reads up to 32,000 tokens; the card is kept well under that. */
 const STATE_CHARS = 40_000;
 
-export type { SortDecision, SortNoteAnswer } from "./contracts/sort-answer.js";
+export type { SortDecision } from "./contracts/sort-answer.js";
 
 export type SortCard = { title: string; description: string | null; note: string | null; outputs: Record<string, string>; source: { label: string } | null };
 type Question = { type: "choice"; instructions: string; criteria: Record<string, string> } | { type: "score"; instructions: string; criteria: string[] } | { type: "noul"; instructions: string };

@@ -17,7 +17,7 @@ import { proposeNetworkChanges } from "./route-change.js";
 import type { Store } from "./store.js";
 
 /** The explicit change a network request proposes: null mode or local leaves that part as it is now. */
-export type NetworkChange = { add: string[]; remove: string[]; mode: "open" | "allowlist" | null; local: "any" | "proxy-only" | null };
+type NetworkChange = { add: string[]; remove: string[]; mode: "open" | "allowlist" | null; local: "any" | "proxy-only" | null };
 
 /** The exact terms a person approves: computed from the current setting, never read from the request file. */
 export type NetworkRequestTerms = {
@@ -51,7 +51,7 @@ const hostList = (value: unknown): string[] | null => {
 };
 
 /** The change a request proposes, read strictly; null when it names none or anything in it is malformed. */
-export function readNetworkChange(params: unknown): NetworkChange | null {
+function readNetworkChange(params: unknown): NetworkChange | null {
   if (params === null || typeof params !== "object") return null;
   const change = (params as { change?: unknown }).change;
   if (change === null || typeof change !== "object" || Array.isArray(change)) return null;

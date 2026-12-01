@@ -11,7 +11,7 @@
 import { protectedChanges } from "./approval-policy.js";
 import { assignmentChecksForRun } from "./assignment.js";
 import {
-  INELIGIBLE_REASONS, REASON_WORDS, selectionSchema,
+  REASON_WORDS, selectionSchema,
   type ExecClass, type NotCountedReason, type RecordReason, type RecordState, type RejectReason, type ResultRecordView, type Selection,
 } from "./contracts/route-results.js";
 import { changedFilesOf, COMPLETION_ACTION } from "./result-completion.js";
@@ -20,7 +20,7 @@ import { INFRASTRUCTURE_TERMINALS, saveResultRecord } from "./route-store.js";
 import { wasInterrupted } from "./run-ending.js";
 // The execution class and the cohort snapshot live with their writer (route-store.ts), which store.ts imports: kept
 // light so the store's module graph doesn't reach the evaluator's readers.
-export { cohortOf, EXEC_CLASS_OF_REASON, execClassOf, type CohortInput, type CohortRow } from "./route-store.js";
+export { cohortOf, EXEC_CLASS_OF_REASON, execClassOf } from "./route-store.js";
 
 // ---- the record ---------------------------------------------------------------------------------------------------
 
@@ -233,7 +233,7 @@ export function recordWords(record: Pick<RecordValue, "state" | "reason" | "mode
 }
 
 /** A record row as saved, in the shape `models results --json` and the task page read. */
-export function recordView(row: Record<string, unknown>, task: string): ResultRecordView {
+function recordView(row: Record<string, unknown>, task: string): ResultRecordView {
   const n = (key: string) => Number(row[key] ?? 0);
   const s = (key: string) => row[key] == null ? null : String(row[key]);
   let selections: Selection[] = [];
@@ -254,7 +254,7 @@ export function recordView(row: Record<string, unknown>, task: string): ResultRe
 }
 
 /** The value as a view, for a record evaluated now and not (yet) saved. */
-export function valueView(value: RecordValue): ResultRecordView {
+function valueView(value: RecordValue): ResultRecordView {
   return recordView({ repo: value.repo, cohort_size: value.cohortSize, provider: value.provider, model: value.model, state: value.state, reason: value.reason,
     result_run: value.resultRun, accepted_at: value.acceptedAt, decided_at: value.decidedAt, model_failures: value.modelFailures, infra_failures: value.infraFailures,
     api_microusd: value.apiMicrousd, subscription_runs: value.subscriptionRuns, subscription_tokens: value.subscriptionTokens, unknown_runs: value.unknownRuns,
@@ -289,14 +289,13 @@ export function resultRecordWordsOf(store: Store, taskId: string, evidenceRoot: 
 /** The families the re-evaluation pass looks at: a root task with a code-writing run that has a cohort snapshot, whose
  * record is missing or not closed (a final verdict still gathers its family's later spending until it closes); the
  * least recently evaluated first. */
-export function familiesToEvaluate(store: Store, repo: string, limit: number): string[] {
+function familiesToEvaluate(store: Store, repo: string, limit: number): string[] {
   return store.handle.prepare(`SELECT root.external_id AS task FROM run_cohort c JOIN task_ref root ON root.id = c.root_ref
     LEFT JOIN route_record rec ON rec.task_ref = c.root_ref
     WHERE c.repo = ? AND (rec.task_ref IS NULL OR rec.closed = 0)
     GROUP BY c.root_ref ORDER BY COALESCE(MIN(rec.evaluated_at), ''), c.root_ref LIMIT ?`).all(repo, limit).map(row => String(row["task"]));
 }
 
-export { INELIGIBLE_REASONS };
 
 /** The re-evaluation pass (the reconcile pass of each project, operate.ts): every family with a cohort snapshot whose
  * record is missing or not closed is evaluated again from its rows, oldest evaluation first, at most `limit` a pass,

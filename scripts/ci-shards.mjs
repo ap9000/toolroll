@@ -37,7 +37,7 @@ const SHA = /^[0-9a-f]{40}$/;
 export const INCLUDE = ["src/**/*.test.ts", "test/attacks/**/*.test.ts"];
 /** A construct that can skip a test (or leave one to do): `.skip`, `.skipIf`, `.runIf`, `.todo`, `ctx.skip(…)`, a `skip:` option, and the
  * attack harness's `needs(ctx, probe)`. */
-export const SKIP_CONSTRUCT = /\.(skip|skipIf|runIf|todo)\b|\bskip\(|\bskip\s*:|\bneeds\(/;
+const SKIP_CONSTRUCT = /\.(skip|skipIf|runIf|todo)\b|\bskip\(|\bskip\s*:|\bneeds\(/;
 /**
  * The attack harness's native probes each platform requires (test/attacks/harness.ts needs(): with
  * TOOLROLL_REQUIRE_NATIVE set, an unavailable probe of that platform fails the test instead of skipping it). On that
@@ -118,7 +118,7 @@ export function inventory(root) {
  * the file is new in the candidate (it takes no coverage the base had). A test the base always ran can't start
  * skipping unseen. With `native`, the platform's required native probes don't count as a way to skip.
  */
-export function skipPermitted(file, base, native) {
+function skipPermitted(file, base, native) {
   const at = join(base, file);
   if (!existsSync(at)) return true;
   try {

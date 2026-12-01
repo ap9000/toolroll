@@ -35,7 +35,7 @@ export const LAPTOP_LABEL_DARWIN = "com.toolroll.up";
 export const LAPTOP_LABEL_LINUX = "toolroll-up";
 
 /** The services laptop mode never runs beside on macOS: the desktop app's browser controller, either name. */
-export const BROWSER_SERVICE_LABELS = ["com.toolroll.browser", "com.standing-orders.browser"] as const;
+const BROWSER_SERVICE_LABELS = ["com.toolroll.browser", "com.standing-orders.browser"] as const;
 
 /** The watch labels daemon.ts writes (labelFor / legacyLabelFor). */
 const WATCH_PREFIXES = ["com.toolroll.watch.", "com.standing-orders.watch."] as const;
@@ -64,7 +64,7 @@ export type LaptopServiceFs = {
   realpath: (path: string) => string;
 };
 
-export const nodeFs: LaptopServiceFs = {
+const nodeFs: LaptopServiceFs = {
   exists: existsSync,
   readFile: path => readFileSync(path, "utf8"),
   readdir: path => readdirSync(path),
@@ -87,7 +87,7 @@ function checkPath(name: string, value: string): string | null {
  * its file name kept (the file may not exist yet). A relative, empty or
  * control-character path, or a folder that cannot be resolved, refuses.
  */
-export function canonicalDatabasePath(db: string, fs: Pick<LaptopServiceFs, "realpath"> = nodeFs): string | { error: string } {
+function canonicalDatabasePath(db: string, fs: Pick<LaptopServiceFs, "realpath"> = nodeFs): string | { error: string } {
   const problem = checkPath("the database path", db);
   if (problem !== null) return { error: problem };
   const name = basename(db);

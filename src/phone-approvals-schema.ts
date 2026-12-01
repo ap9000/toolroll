@@ -38,7 +38,7 @@ export function isPhoneApprovalWindow(value: unknown): value is PhoneApprovalWin
   return typeof value === "number" && (PHONE_APPROVAL_WINDOWS as readonly number[]).includes(value);
 }
 
-export const V193_SCHEMA = `
+const V193_SCHEMA = `
 CREATE TABLE IF NOT EXISTS phone_approval_policy (
   device_id TEXT PRIMARY KEY,
   window_minutes INTEGER NOT NULL CHECK (window_minutes IN (0, 15, 60, 480)),
@@ -47,7 +47,6 @@ CREATE TABLE IF NOT EXISTS phone_approval_policy (
   updated_via TEXT NOT NULL CHECK (updated_via IN ('pairing', 'phone', 'mac'))
 );
 `;
-export const V193_TABLES = Object.freeze(["phone_approval_policy"] as const);
 
 /** The v193 migration's steps, in order (a test seam may stop after each). */
 export const V193_STEPS = Object.freeze(["phone-approvals"] as const);

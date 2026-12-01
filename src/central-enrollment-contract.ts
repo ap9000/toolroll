@@ -144,7 +144,6 @@ export function assessEnrollmentCapture(raw: string): EnrollmentAssessment {
 }
 
 const phases = ["expectation-durable", "records-prepared", "expectation-enrolled", "service-activated"] as const;
-export type EnrollmentPhase = typeof phases[number];
 const transitionSchema = z.object({ before: z.string().max(ENROLLMENT_RECORD_LIMIT), after: z.string().max(ENROLLMENT_RECORD_LIMIT),
   from: z.enum(phases), to: z.enum(phases),
 }).strict();

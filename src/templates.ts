@@ -25,7 +25,7 @@
 
 import type { AcceptanceCriterion } from "./scope.js";
 
-export type TaskTemplate = {
+type TaskTemplate = {
   kind: "task";
   name: string;
   purpose: string;
@@ -41,7 +41,7 @@ export type TaskTemplate = {
   edit: string[];
 };
 
-export type ScheduledTemplate = {
+type ScheduledTemplate = {
   kind: "scheduled";
   name: string;
   purpose: string;
@@ -57,7 +57,7 @@ export type ScheduledTemplate = {
   edit: string[];
 };
 
-export type RecipeTemplate = {
+type RecipeTemplate = {
   kind: "recipe";
   name: string;
   purpose: string;

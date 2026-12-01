@@ -30,7 +30,7 @@ export function readProposalActionRow(row: unknown): ContractResult<ProposalActi
 }
 
 export const DECIDE_ACTS = ["accept", "changes", "retry", "approve", "not-now", "merge"] as const;
-export const DECIDE_PHASES = ["offer", "yes", "cancel"] as const;
+const DECIDE_PHASES = ["offer", "yes", "cancel"] as const;
 
 /** A decide button (chat-decide.ts): who and where it was sent, what it does to which task and run, and the stamp it holds. */
 export const decideActionRowSchema = z.strictObject({

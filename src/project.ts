@@ -55,21 +55,6 @@ export async function isGitRepo(path: string, exec: ProjectExec = run): Promise<
   return result.code === 0;
 }
 
-/** Validate a whole selection before enrolling anything; subfolders resolve to their checkout root. */
-export async function projectSelection(paths: readonly string[], exec: ProjectExec = run): Promise<string[]> {
-  if (paths.length === 0 || paths.length > 50) throw new Error("Choose between 1 and 50 project folders.");
-  const repos = new Set<string>();
-  for (const path of paths) {
-    if (!path.trim() || path.length > 4096) throw new Error("Choose a valid project folder.");
-    const canonical = canonicalProject(path);
-    if (canonical === null) throw new Error(`This folder is unavailable: ${path}`);
-    const result = await exec("git", ["rev-parse", "--show-toplevel"], { cwd: canonical, timeoutMs: 5000 });
-    const root = result.code === 0 ? canonicalProject(result.stdout.trim()) : null;
-    if (root === null) throw new Error(`This folder is not a Git project: ${path}`);
-    repos.add(root);
-  }
-  return [...repos];
-}
 
 export type ProjectCeiling = {
   /** Canonical repo paths named at startup. */
@@ -169,9 +154,9 @@ export function expandHomePath(path: string, home: string): string | null {
 }
 
 /** Folders the system owns: a projects folder or an added repository is never one of these, nor inside one. */
-export const SYSTEM_TREES = ["/System", "/Library", "/usr", "/bin", "/sbin", "/etc", "/dev", "/private", "/var", "/proc", "/sys", "/boot", "/run", "/lib", "/lib64", "/cores", "/Network"];
+const SYSTEM_TREES = ["/System", "/Library", "/usr", "/bin", "/sbin", "/etc", "/dev", "/private", "/var", "/proc", "/sys", "/boot", "/run", "/lib", "/lib64", "/cores", "/Network"];
 /** Folders that hold everyone's folders: never a projects folder themselves (a folder inside one may be). */
-export const SYSTEM_TOPS = ["/Applications", "/Volumes", "/Users", "/home", "/opt", "/mnt", "/media", "/srv", "/tmp", "/root", "/snap"];
+const SYSTEM_TOPS = ["/Applications", "/Volumes", "/Users", "/home", "/opt", "/mnt", "/media", "/srv", "/tmp", "/root", "/snap"];
 
 /** A folder as the console's bounded look found it (folder-look.ts `folderFacts`): its real path in the disk's own
  * spelling and the identity (device:inode, from bigint stats) of it and of every folder above it, itself first. */

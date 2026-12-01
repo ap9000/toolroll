@@ -17,7 +17,7 @@ import type { WorkSummaryAccess } from "./work-summary.js";
 
 export type TidyRule = "release" | "routine" | "ci" | "finished";
 /** The preview's groups, in order. "finished" is a person's own choice only; tidy never applies it on its own. */
-export const TIDY_GROUPS: readonly { rule: TidyRule; label: string }[] = [
+const TIDY_GROUPS: readonly { rule: TidyRule; label: string }[] = [
   { rule: "release", label: "Old releases" },
   { rule: "routine", label: "Old routine runs" },
   { rule: "ci", label: "Resolved CI notices" },
@@ -32,7 +32,7 @@ export const TIDY_PASS_LIMIT = 25;
 export type TidyItem = { rule: TidyRule; taskId: string; title: string; repo: string | null; reason: string; updatedAt: string; members: number[] };
 
 /** What the release journals say about one release task (release.ts writes them; read only). */
-export type ReleaseFact = { taskId: string; version: string; product: string; candidate: string; superseded: boolean; done: boolean; published: boolean; stopped: boolean };
+type ReleaseFact = { taskId: string; version: string; product: string; candidate: string; superseded: boolean; done: boolean; published: boolean; stopped: boolean };
 /** Every release journal's facts, or why they can't be trusted: one unreadable journal leaves the release rule out. */
 export type ReleaseFacts = { facts: ReleaseFact[]; problem: string | null };
 
@@ -111,7 +111,7 @@ function releaseTaskMatches(store: Store, fact: ReleaseFact): boolean {
 }
 
 /** -1, 0 or 1: numeric parts first, then a release above any of its pre-releases. */
-export function compareVersions(a: string, b: string): number {
+function compareVersions(a: string, b: string): number {
   const [ma, pa = ""] = a.split("-", 2) as [string, string?];
   const [mb, pb = ""] = b.split("-", 2) as [string, string?];
   const na = ma.split(".").map(Number), nb = mb.split(".").map(Number);

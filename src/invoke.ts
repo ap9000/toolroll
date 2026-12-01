@@ -126,7 +126,7 @@ function transportSessionId(id: unknown): string | null {
   return normalized === "" ? null : normalized;
 }
 
-export type ProviderUsage = {
+type ProviderUsage = {
   tokensIn: number | null;
   tokensOut: number | null;
   costUsd: number | null;
@@ -1387,7 +1387,7 @@ const SIGN_INS_OMITTED_ENV: readonly string[] = ["CLAUDE_CONFIG_DIR"];
  * reaches securityd (sandbox-runtime.ts SEATBELT_NO_KEYCHAIN) and nothing else in the keychain. The check can't renew
  * Claude's token: one that has expired fails its sign-in. A value that isn't a plain token is left out.
  */
-export const KEYCHAIN_SIGN_INS: readonly { service: string; env: string; token(secret: string): string | null }[] = [
+const KEYCHAIN_SIGN_INS: readonly { service: string; env: string; token(secret: string): string | null }[] = [
   { service: "Claude Code-credentials", env: "CLAUDE_CODE_OAUTH_TOKEN", token: secret => {
     try { const token = (JSON.parse(secret) as { claudeAiOauth?: { accessToken?: unknown } }).claudeAiOauth?.accessToken; return typeof token === "string" ? token : null; } catch { return null; }
   } },
@@ -1506,7 +1506,7 @@ export function checkoutSandboxOf(store: Store, repo: string, runIds: readonly n
 
 /** A fenced launch's stamp: the level it runs at and exactly what it was given (check-stamp.ts), read from the grants the
  * launch itself takes, never from what was asked for. */
-export function fencedStamp(level: "sandboxed" | "sign-ins", fence: readonly string[], grants: FenceGrants, network: NetworkProfile | undefined): CheckStamp {
+function fencedStamp(level: "sandboxed" | "sign-ins", fence: readonly string[], grants: FenceGrants, network: NetworkProfile | undefined): CheckStamp {
   const writes = grants.writes;
   return {
     version: CHECK_STAMP_VERSION, level, policyDigest: fenceDigest(fence, grants),
@@ -1551,7 +1551,7 @@ export function observeClaudeBilling(seen: ClaudeBillingSeen, event: Record<stri
  * API key: every other own-key alias, so a stray one can't override the one key injected. Foreign keys and (for a
  * Claude build) plugin variables always. The live plan proof and the launch both use this one answer.
  */
-export function childAuthEnv(args: { provider: string; phase: string; authMode: string; keyEnvName: string | null; ownKeyEnv: readonly string[];
+function childAuthEnv(args: { provider: string; phase: string; authMode: string; keyEnvName: string | null; ownKeyEnv: readonly string[];
   extraOmitEnv: readonly string[]; runEnv: Record<string, string> | undefined; runOmitEnv: readonly string[] | undefined }): { env: Record<string, string | undefined>; omitEnv: string[] } {
   const env = { ...process.env, ...args.runEnv };
   return {

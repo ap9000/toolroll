@@ -62,7 +62,7 @@ export function projectLabel(repo: string): string {
 
 /** The phone's reading of saved results: `root` lets a finished result read its saved checks, requirements and
  * review exactly as the console does. Without it, the dispatch diagnosis speaks. */
-export type PhoneRead = { root?: string | undefined; now?: Date; repos?: readonly string[] };
+type PhoneRead = { root?: string | undefined; now?: Date; repos?: readonly string[] };
 
 /** The shared headline (task-status.ts) for a dispatch diagnosis on the phone. */
 function headlineFor(store: Store, id: string, d: DispatchDiagnosis, read_: PhoneRead = {}): TaskStatus {
@@ -199,7 +199,7 @@ export function phoneTaskListText(choices: readonly PhoneTaskChoice[], focused: 
 }
 
 /** Said under a task's status when a chat app chooses it. */
-export const PHONE_FOCUS_LINE = "Talking about this task now: ask anything or say what to change. Reply to this message later to come back to it; /lead goes back to the lead.";
+const PHONE_FOCUS_LINE = "Talking about this task now: ask anything or say what to change. Reply to this message later to come back to it; /lead goes back to the lead.";
 
 /** A chosen task's status, then the line that says the chat now talks about it. */
 export function phoneFocusText(view: string): string {

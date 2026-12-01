@@ -50,7 +50,7 @@ export interface BrowserFrame extends BrowserSessionSummary {
   canGoForward: boolean;
 }
 
-export interface BrowserAxNode {
+interface BrowserAxNode {
   ref: string;
   role: string;
   name: string;
@@ -136,7 +136,7 @@ function normalizeNavUrl(raw: string): string {
 }
 
 /** Pure Node 22 WebSocket client for Chrome DevTools Protocol (loopback only). */
-export class WebSocketCdpClient implements CdpTransport {
+class WebSocketCdpClient implements CdpTransport {
   private ws: WebSocket;
   private nextId = 1;
   private readonly pending = new Map<number, { resolve: (v: Record<string, unknown>) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> }>();

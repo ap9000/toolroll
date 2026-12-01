@@ -90,7 +90,7 @@ export function readRuntimeUpdateJournal(input: unknown): JournalRead<RuntimeUpd
 }
 
 /** `updater-starting.json`: a launched or resuming updater on its way to `id`. Only `id` and `at` are read. */
-export const updaterStartingSchema = z.object({ id: z.unknown().exactOptional(), state: z.unknown().exactOptional(), at: z.unknown().exactOptional() });
+const updaterStartingSchema = z.object({ id: z.unknown().exactOptional(), state: z.unknown().exactOptional(), at: z.unknown().exactOptional() });
 /** The mark's update id and start time when it has them; a mark without them is no updater starting, as before. */
 export function updaterStartingOf(input: unknown): { id: unknown; at: number } | null {
   const read = updaterStartingSchema.safeParse(input);
@@ -99,7 +99,7 @@ export function updaterStartingOf(input: unknown): { id: unknown; at: number } |
 }
 
 /** A staged release's `update.json` as pruning reads it: only `startedAt`, from a partial or older file alike. */
-export const stagedReleaseStartSchema = z.object({ startedAt: z.unknown().exactOptional() });
+const stagedReleaseStartSchema = z.object({ startedAt: z.unknown().exactOptional() });
 
 /**
  * When a staged release started, for pruning: `startedAt` as text (`""` when absent or when the file holds some other

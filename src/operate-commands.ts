@@ -3,7 +3,7 @@
  * graph here) so the binary can route without loading it; operate.ts's command table is typed against this list, so a
  * verb can't be routed without a handler or handled without being routed.
  */
-export const OPERATE_COMMAND_NAMES = [
+const OPERATE_COMMAND_NAMES = [
   "up", "evals",
   // Only `lead token` reaches here; the central service's lead verbs answer first.
   "lead",

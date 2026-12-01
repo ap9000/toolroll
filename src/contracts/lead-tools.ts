@@ -62,7 +62,7 @@ const VIEW_THEME_NAME = /^[a-z][a-z0-9-]{0,31}$/;
 /** The workbench's theme roles (tui/crates/toolroll-tui/src/theme.rs Role), each to a #rrggbb colour. */
 /** The roles an agent may colour: never a status's (needs-you, running, passed, failed and their -soft badges), whose
  * colours come from the themes only (view_cli.rs STATUS_ROLES refuses them too). */
-export const VIEW_ROLES = ["paper", "ink", "muted", "line", "selection", "selection-ink", "ground", "raised", "fill", "chat-bubble", "chat-bubble-ink"] as const;
+const VIEW_ROLES = ["paper", "ink", "muted", "line", "selection", "selection-ink", "ground", "raised", "fill", "chat-bubble", "chat-bubble-ink"] as const;
 const viewHex = z.string().regex(/^#[0-9a-fA-F]{6}$/);
 const viewColors = z.strictObject({
   paper: viewHex.optional(), ink: viewHex.optional(), muted: viewHex.optional(), line: viewHex.optional(), selection: viewHex.optional(),

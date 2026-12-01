@@ -35,7 +35,7 @@ export const ROUTE_VERSION = 3;
 /** The version a route with no selection seals as. */
 export const PLAIN_ROUTE_VERSION = 2;
 /** The newest route version this code reads. */
-export const READ_ROUTE_VERSION = ROUTE_VERSION;
+const READ_ROUTE_VERSION = ROUTE_VERSION;
 
 const phase = z.enum(ROUTE_PHASES);
 const provider = z.enum(ROUTE_PROVIDERS);
@@ -71,9 +71,9 @@ function legSchema<const T extends readonly [string, ...string[]]>(tiers: T) {
 }
 
 /** One leg of a version 2 route: the light tier exists. */
-export const routeLegSchema = legSchema(["light", "routine", "strong"]);
+const routeLegSchema = legSchema(["light", "routine", "strong"]);
 /** One leg of a version 3 route: a version 2 leg, and the build leg may say how it was selected. */
-export const routeLegV3Schema = routeLegSchema.extend({ selection: selectionSchema.optional() });
+const routeLegV3Schema = routeLegSchema.extend({ selection: selectionSchema.optional() });
 
 const terms = {
   risk: z.enum(RISKS),
@@ -84,20 +84,20 @@ const terms = {
   demands: z.array(z.string()),
 };
 
-export const sealedRouteV1Schema = versioned(1, {
+const sealedRouteV1Schema = versioned(1, {
   ...terms,
   legs: z.array(legSchema(["routine", "strong"])).length(ROUTE_PHASES.length),
   overrides: z.array(routeOverrideSchema),
 });
 
-export const sealedRouteV2Schema = versioned(PLAIN_ROUTE_VERSION, {
+const sealedRouteV2Schema = versioned(PLAIN_ROUTE_VERSION, {
   ...terms,
   legs: z.array(routeLegSchema).length(ROUTE_PHASES.length),
   overrides: z.array(routeOverrideSchema),
   size: taskSizingSchema.nullable(),
 });
 
-export const sealedRouteV3Schema = versioned(READ_ROUTE_VERSION, {
+const sealedRouteV3Schema = versioned(READ_ROUTE_VERSION, {
   ...terms,
   legs: z.array(routeLegV3Schema).length(ROUTE_PHASES.length),
   overrides: z.array(routeOverrideSchema),
@@ -107,7 +107,7 @@ export const sealedRouteV3Schema = versioned(READ_ROUTE_VERSION, {
 /** A sealed route as saved, in any version. */
 export const sealedRouteSchema = z.discriminatedUnion("version", [sealedRouteV1Schema, sealedRouteV2Schema, sealedRouteV3Schema]);
 
-export type SealedRoute = z.infer<typeof sealedRouteSchema>;
+type SealedRoute = z.infer<typeof sealedRouteSchema>;
 export type RouteVersion = SealedRoute["version"];
 /** A leg as every reader returns it: only a version 3 build leg can carry a selection. */
 export type RouteLeg = z.infer<typeof routeLegSchema> & { selection?: Selection | undefined };

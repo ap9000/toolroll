@@ -332,7 +332,7 @@ export type BuildRequest = {
  * evidence rows already written for it. The caller seals it with
  * `finalize` (a `park` ending) — nothing here has touched the claim or the task.
  */
-export type ParkPackage = {
+type ParkPackage = {
   decision: ParsedDecision;
   artifactIds: number[];
 };
@@ -352,7 +352,7 @@ export type BuildResult =
       /** What the agent said on its way out of a failed attempt, cleaned (agent-said.ts): kept on the run. */
       agentSaid?: string[] };
 
-export type BuildRefusal =
+type BuildRefusal =
   | "skills-unavailable"
   /** Sprint 8: the organisation policy stops this provider, model or permission level. */
   | "policy"
@@ -422,23 +422,23 @@ export type BuildRefusal =
 
 /** Long enough for real work; short enough that a stuck build ends the same night. A build without a sealed profile has
  * no turn cap (the reference harness bounds runaways by time, not turns): this clock is what bounds its spend. */
-export const DEFAULT_BUILD_TIMEOUT_MS = 30 * 60_000;
+const DEFAULT_BUILD_TIMEOUT_MS = 30 * 60_000;
 /**
  * Bounded repair (§6): a malformed park gets the same session back, twice,
  * with a compact error naming exactly what failed — then it is an incident.
  * The turns are short and narrow because the job is narrow: re-emit one
  * file. Sandcastle's mechanism, sized to sandcastle's numbers.
  */
-export const REPAIR_TURNS = STRUCTURED_REPAIR_ATTEMPTS;
-export const REPAIR_MAX_TURNS = STRUCTURED_REPAIR_MAX_TURNS;
-export const REPAIR_TIMEOUT_MS = STRUCTURED_REPAIR_TIMEOUT_MS;
+const REPAIR_TURNS = STRUCTURED_REPAIR_ATTEMPTS;
+const REPAIR_MAX_TURNS = STRUCTURED_REPAIR_MAX_TURNS;
+const REPAIR_TIMEOUT_MS = STRUCTURED_REPAIR_TIMEOUT_MS;
 /**
  * How often a running build says "still here" — extending its lease and its
  * runner's liveness in one beat. Every 15 s against a one-minute liveness
  * window (runner.ts) means three beats can be lost to load before anything
  * looks dead.
  */
-export const DEFAULT_PULSE_MS = RUNNER_HEARTBEAT_MS;
+const DEFAULT_PULSE_MS = RUNNER_HEARTBEAT_MS;
 
 /** Branches an unattended agent may never commit to, whatever it was asked. */
 export const PROTECTED = new Set(["main", "master", "trunk", "develop", "release"]);
@@ -486,7 +486,7 @@ export function gitFailureWords(result: ExecResult): string {
   return redactSecretText(why).slice(0, 400);
 }
 
-export function redactSecretText(text: string): string {
+function redactSecretText(text: string): string {
   return redactSecretAssignments(text).slice(0, 200);
 }
 
@@ -549,7 +549,7 @@ function providerVersionOf(provider: string): string | null {
 
 /** A build's network (egress.ts): the one its approval sealed, or — sealed before network policies existed — the
  * narrowed legacy one (provider hosts and the repository's registries, nothing added since). */
-export function launchNetworkOf(store: Store, taskRef: number, profile: ExecutionProfile): LaunchNetwork {
+function launchNetworkOf(store: Store, taskRef: number, profile: ExecutionProfile): LaunchNetwork {
   if (profile.network !== undefined) return { policy: profile.network };
   const repo = store.refForId(taskRef)?.repo ?? null;
   return { policy: legacyNetwork(profile.provider, repo === null ? [] : repositoryEcosystems(repo)) };
@@ -606,7 +606,7 @@ export function checkLaunchOf(store: Store, runId: number, profile: ExecutionPro
 
 /** Where a build may write (writes-mode.ts): what its approval sealed, or — sealed before write allowlists — anywhere
  * its fence allows, as it was approved. */
-export function launchWritesOf(profile: ExecutionProfile): WritesMode {
+function launchWritesOf(profile: ExecutionProfile): WritesMode {
   return profile.writes ?? "anywhere";
 }
 
@@ -1845,7 +1845,7 @@ export async function bringWorktreeTo(git: Runner, worktree: string, candidate: 
   return { ok: true };
 }
 
-export type CapturedBuild = {
+type CapturedBuild = {
   store: Store;
   request: BuildRequest;
   agent: BuildRequest["agent"];
@@ -1884,7 +1884,7 @@ export type CapturedBuild = {
 };
 
 /** What settlement needs to know about the plan this attempt built against. */
-export type PlanBinding = {
+type PlanBinding = {
   /** This attempt's terminal revision-proposal file, worktree-relative. */
   proposal: string;
   /** The revision number the brief named — what a page and a page's
@@ -1907,7 +1907,7 @@ export type PlanBinding = {
  * the same bytes, and a checkpoint written twice would read as progress
  * twice.
  */
-export type ProgressIngestState = {
+type ProgressIngestState = {
   runId: number;
   taskRef: number;
   /** Null when this task has no ledger row to attach a checkpoint to —
@@ -1982,7 +1982,7 @@ function routeProvenanceOf(store: Store, runId: number): { route: NonNullable<Ha
   return stamped === null ? {} : { route: { digest: stamped.routeDigest, phase: stamped.phase, provider: stamped.provider, model: stamped.model, chosen: stamped.chosen } };
 }
 
-export async function settleProviderOutcome(captured: CapturedBuild, result: AgentOutcome): Promise<BuildResult> {
+async function settleProviderOutcome(captured: CapturedBuild, result: AgentOutcome): Promise<BuildResult> {
   // The canonical input is consumed before parking, committing, or returning
   // a no-change result. Leaving it behind would make the next lease dirty.
   if (captured.rubric !== undefined) {
@@ -3222,7 +3222,7 @@ async function keptWorkResult(captured: CapturedBuild, head: string, summary: st
 }
 
 /** The short turn a stopped agent's own session is resumed with. */
-export function handoffResumePrompt(done: string): string {
+function handoffResumePrompt(done: string): string {
   return [
     `Your last turn ended before the handoff. Finish the task and write ${done}.`,
     "Every rule from the original brief still applies.",
@@ -3350,9 +3350,9 @@ async function stoppedWords(captured: CapturedBuild): Promise<string> {
   return `${SERVICE_STOP_WORDS} ${kept}; the task is back in the queue and continues from there. ${RUN_AGAIN_WORDS}`;
 }
 
-export const SERVICE_STOP_WORDS = "Toolroll stopped while this task was building.";
+const SERVICE_STOP_WORDS = "Toolroll stopped while this task was building.";
 /** What a person does after Toolroll stopped: work continues only while Toolroll runs (or keeps running in the background). */
-export const RUN_AGAIN_WORDS = "Run `toolroll` again to continue.";
+const RUN_AGAIN_WORDS = "Run `toolroll` again to continue.";
 
 /**
  * The attempt ended without a handoff, even after any resumed turn. When it
@@ -4345,7 +4345,7 @@ async function commit(
 }
 
 /** The plain words for images left out of a commit. */
-export function evidenceImagesNotice(paths: readonly string[]): string {
+function evidenceImagesNotice(paths: readonly string[]): string {
   return `Left ${paths.length} image${paths.length === 1 ? "" : "s"} under ${WORKTREE_EVIDENCE_DIR} out of the commit: screenshots belong in the run's evidence, not the repository.`;
 }
 

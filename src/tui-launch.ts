@@ -56,14 +56,14 @@ import { basename, dirname, isAbsolute, join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnHoldingLink } from "./engine-handoff.js";
 import { trustedBinary } from "./trusted-path.js";
-export { aclVerdictOf, trustedBinary, type AclVerdict } from "./trusted-path.js";
+export { aclVerdictOf, trustedBinary } from "./trusted-path.js";
 import { isTuiPage, type TuiExit, type TuiSession } from "./tui-contract.js";
 
 /** The exit codes the binary ends with (tui/crates/toolroll-tui/src/app.rs EXIT_* and bootstrap.rs). */
 export const TUI_EXIT = { leave: 0, ended: 1, stop: 40, keep: 41, classic: 42, unprotected: 43, centralUnavailable: 44 } as const;
 /** Platforms with a terminal workbench build (scripts/tui-build.mjs PLATFORMS): its optional package's name. The same
  * keys name the bundled binary's folder, dist/tui/<key>/toolroll-tui. */
-export const TUI_PACKAGES: Readonly<Record<string, string>> = Object.freeze({
+const TUI_PACKAGES: Readonly<Record<string, string>> = Object.freeze({
   "darwin-arm64": "@toolroll/tui-darwin-arm64", "darwin-x64": "@toolroll/tui-darwin-x64",
   "linux-x64": "@toolroll/tui-linux-x64", "linux-arm64": "@toolroll/tui-linux-arm64",
 });

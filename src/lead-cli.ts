@@ -61,7 +61,7 @@ export type LeadCliInput = {
 
 export type LeadCliResult = { code: number; reason?: string; message?: string };
 
-export const LEAD_CLI_EXIT = { ok: 0, failed: 1, usage: 2, refused: 3 } as const;
+const LEAD_CLI_EXIT = { ok: 0, failed: 1, usage: 2, refused: 3 } as const;
 
 function money(microusd: number): string {
   return `$${(microusd / 1_000_000).toFixed(2)}`;
@@ -99,7 +99,7 @@ export function answerContextLines(store: Store, payload: Record<string, unknown
 }
 
 /** One line per proposal, numbered in thread order, for the operator to name. */
-export function proposalLines(proposals: readonly LeadProposal[], repos: readonly string[], ordinal: (proposal: LeadProposal) => number = (_p) => 0): string[] {
+function proposalLines(proposals: readonly LeadProposal[], repos: readonly string[], ordinal: (proposal: LeadProposal) => number = (_p) => 0): string[] {
   return proposals.map((one, index) => {
     const number = ordinal(one) || index + 1;
     const payload = one.payload;
@@ -144,7 +144,7 @@ export function proposalLines(proposals: readonly LeadProposal[], repos: readonl
 }
 
 /** The lines for one proposal, its answer context included when it is an answer. */
-export function proposalBlock(store: Store, proposal: LeadProposal, repos: readonly string[], number: number): string[] {
+function proposalBlock(store: Store, proposal: LeadProposal, repos: readonly string[], number: number): string[] {
   const [line] = proposalLines([proposal], repos, () => number);
   if (proposal.kind === "review") {
     const snapshot = proposal.payload["snapshot"] as import("./chat-review.js").ReviewSnapshot | undefined;

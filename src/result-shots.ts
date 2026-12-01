@@ -23,12 +23,10 @@ import { itemCaption, readFlowItems } from "./flow-items.js";
 import { FLOW_SHOTS_KIND, RESULT_SHOTS_KIND, type Notification, type ResultScreenshots, type Store } from "./store.js";
 import { savedChatPart, type ChatContent, type ChatState } from "./chat-delivery-state.js";
 
-import { RESULT_SHOT_CHOICES } from "./settings-shared.js";
 
 /** "Up to 4": the most screenshots one result ever sends. */
-export const RESULT_SHOTS_MAX = 4;
+const RESULT_SHOTS_MAX = 4;
 
-export { RESULT_SHOT_CHOICES };
 
 export function resultShotLimit(choice: ResultScreenshots): number {
   return choice === "first" ? 1 : choice === "all" ? RESULT_SHOTS_MAX : 0;

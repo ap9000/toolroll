@@ -40,7 +40,6 @@ export type ComputersSubject = {
   readonly drafts: Readonly<Record<string, string>>;
 };
 
-const AREA = "/settings/computers";
 /** What a register nonce is for (mintApprovalNonce's purpose): one register form, one post. */
 export const RUNNER_REGISTER = "runner-register";
 /** Why a computer is in the state it is, in one line (as Agents said it). */
@@ -280,4 +279,3 @@ export function computersSections(deps: ComputersDeps, subject: ComputersSubject
   return { start: startSection(deps, subject), builders: buildersSection(deps, subject) } as unknown as SectionImpls;
 }
 
-export { AREA as COMPUTERS_PATH };

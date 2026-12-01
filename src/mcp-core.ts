@@ -38,11 +38,11 @@ export const META_CAPABILITIES = "io.modelcontextprotocol/clientCapabilities";
 /** The revision's own error code for an unsupported protocol version. */
 export const UNSUPPORTED_VERSION = -32022;
 export const MAX_REQUEST = 256 * 1024;
-export const MAX_DEPTH = 32;
+const MAX_DEPTH = 32;
 
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 
-export function depthOf(value: unknown): number {
+function depthOf(value: unknown): number {
   // The byte cap bounds the work list. Neither nesting nor array width
   // becomes a JavaScript call stack or a spread argument list.
   const pending = [{ value, depth: 0 }];
@@ -328,7 +328,7 @@ export function callArguments(params: Record<string, unknown>): Record<string, u
 }
 
 /** A handler's answer as a tools/call result: a refusal is `isError`, never a protocol error. */
-export function answerResult(answered: Answer): Record<string, Json> {
+function answerResult(answered: Answer): Record<string, Json> {
   return answered.ok ? { content: [{ type: "text", text: JSON.stringify(answered.body) }] } : { content: [{ type: "text", text: answered.message }], isError: true };
 }
 

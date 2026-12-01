@@ -73,7 +73,7 @@ export function renderNowMs(): number { return pinned?.now ?? Date.now(); }
 /** The viewer's time zone. */
 export function renderZone(): string { return pinned?.zone ?? viewerZone(); }
 /** The viewer's locale for clock words (toLocaleTimeString); undefined is the browser's own. */
-export function renderLocale(): string | undefined { return pinned?.locale; }
+function renderLocale(): string | undefined { return pinned?.locale; }
 
 /** A clock time ("16:39" or "4:39 PM", as the viewer's locale writes it) in the viewer's zone. */
 export function clockWords(at: number | Date): string {
@@ -120,7 +120,7 @@ export function searchOf(path: string): URLSearchParams {
 }
 
 /** The cookie the browser keeps its time zone in, so the server draws the next page's times in it (workspace-ssr.ts). */
-export const ZONE_COOKIE = "so-tz";
+const ZONE_COOKIE = "so-tz";
 /** Remember this browser's time zone for the server's next render of a page. */
 export function rememberZone(): void {
   try {
@@ -130,7 +130,7 @@ export function rememberZone(): void {
   } catch { /* Cookies off: the server draws times in UTC and the page redraws them in this zone. */ }
 }
 /** The cookie the browser keeps its viewport width in, so the server lays out the next page for it (workspace-ssr.ts). */
-export const WIDTH_COOKIE = "so-vw";
+const WIDTH_COOKIE = "so-vw";
 /** Remember this browser's viewport width (now, and whenever it changes) for the server's next render of a page. */
 export function rememberViewport(): void {
   const save = () => {

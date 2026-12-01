@@ -598,7 +598,7 @@ export function slackLivePayload(channel: string, mrkdwn: string): Record<string
 }
 
 /** The live message for one owner message, in its thread (where the reply goes). */
-export function slackLive(options: Pick<SlackChatOptions, "api">, event: ChatEvent, spacingMs?: number): ChatLiveTransport {
+function slackLive(options: Pick<SlackChatOptions, "api">, event: ChatEvent, spacingMs?: number): ChatLiveTransport {
   return {
     platform: "slack",
     ...(spacingMs === undefined ? {} : { spacingMs }),

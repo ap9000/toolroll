@@ -40,8 +40,8 @@ import { youiyouxState } from "./youiyoux-intake.js";
 export type IntegrationState = "connected" | "not-set-up" | "broken";
 export type IntegrationGroup = "chat" | "code" | "mail" | "tools" | "monitoring" | "agents";
 /** Where a person goes (or what they run) to set something up or fix it. */
-export type IntegrationPlace = { href: string | null; command: string | null };
-export type IntegrationAction =
+type IntegrationPlace = { href: string | null; command: string | null };
+type IntegrationAction =
   | ({ kind: "setup"; label: "Set up" } & IntegrationPlace)
   | { kind: "test"; label: "Check connection" }
   | ({ kind: "fix"; label: "Fix"; words: string } & IntegrationPlace)
@@ -149,7 +149,7 @@ type CheckRow = { key: string; outcome: "ok" | "failed" | "absent"; account: str
 
 const str = (value: unknown): string | null => (value === null || value === undefined ? null : String(value));
 
-export function readIntegrationChecks(store: Store): Map<string, CheckRow> {
+function readIntegrationChecks(store: Store): Map<string, CheckRow> {
   if (!tableExists(store, "integration_check")) return new Map();
   const rows = store.handle.prepare("SELECT * FROM integration_check").all();
   return new Map(rows.map(row => [String(row["key"]), {
@@ -329,7 +329,7 @@ async function probeLinear(io: IntegrationIo, key: string): Promise<ProbeResult>
 }
 
 /** Whether something answers at host:port: a connection opened and closed, no login and no message. */
-export function reachServer(host: string, port: number, secure: boolean): Promise<void> {
+function reachServer(host: string, port: number, secure: boolean): Promise<void> {
   return new Promise((resolve, reject) => {
     const socket = secure ? tlsConnect({ host, port, servername: host, timeout: PROBE_MS }) : tcpConnect({ host, port, timeout: PROBE_MS });
     const done = (error?: Error) => { socket.removeAllListeners(); socket.destroy(); if (error === undefined) resolve(); else reject(error); };
@@ -565,7 +565,7 @@ export async function checkIntegrations(io: IntegrationIo, keys?: readonly strin
 }
 
 /** What an agent row says while its CLI is signed out: "signed out (run `codex login`)". */
-export const agentSignedOutWords = (command: string): string => `signed out (run \`${command}\`)`;
+const agentSignedOutWords = (command: string): string => `signed out (run \`${command}\`)`;
 const SIGNED_OUT_DETAIL = /^signed out \(run `[^`]+`\)$/;
 
 /** One line per agent whose CLI the last check saw signed out ("Codex · signed out (run `codex login`)"), for `status`. */

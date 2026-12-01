@@ -4,7 +4,7 @@
 import type { LeadProgress } from "./lead-progress.js";
 
 /** Telegram and Teams show typing for about five seconds, Discord for ten: refreshed inside the shorter window. */
-export const TYPING_REFRESH_MS = 4_000;
+const TYPING_REFRESH_MS = 4_000;
 
 export type WarmHooks = {
   /** React to the owner's own message. Absent: the app (or this bot's permission) has no reactions. */

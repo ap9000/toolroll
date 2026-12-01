@@ -31,13 +31,13 @@ export const FLOW_SEND_KEY = /^flow-send:([1-9][0-9]{0,14}):([1-9][0-9]{0,9})$/;
 /** The notice a "Person chooses" visit sends: `flow-choose:<card>:<entry>`, a "flow-decision" like an approval's. */
 export const FLOW_CHOOSE_KEY = /^flow-choose:([1-9][0-9]{0,14}):([1-9][0-9]{0,9})$/;
 /** What the person is asked under the buttons. */
-export const REPLY_ASK = "Or reply with what you'd change.";
+const REPLY_ASK = "Or reply with what you'd change.";
 
 const SUMMARY_CHARS = 1500;
 const STEP_CHARS = 500;
 
 /** A visit's content and its links (src/contracts/flow-send.ts). */
-export type { FlowSendContent, FlowSendLink };
+export type { FlowSendContent };
 
 /** Who a card's "Send to me" and "Person chooses" zones are for: its owner, else the flow's. */
 export function flowPersonOf(card: Pick<FlowCardRow, "owner">, flow: Pick<FlowRow, "owner">): string {
@@ -138,7 +138,7 @@ export function readFlowSend(json: string): FlowSendContent | null {
 }
 
 /** The words of a sent visit: its title, summary and pull request (the one link that isn't a page of Toolroll's). */
-export function flowSendText(content: FlowSendContent): string {
+function flowSendText(content: FlowSendContent): string {
   const pull = content.links.find((one): one is { label: string; url: string } => "url" in one);
   return [content.title, content.summary, ...(pull === undefined ? [] : [`${pull.label}: ${pull.url}`])].filter(one => one !== "").join("\n\n");
 }
@@ -192,7 +192,7 @@ export function chooseStep(store: Store, flow: FlowRow, definition: FlowDefiniti
 }
 
 /** The words above a choice's buttons: what was done, then what to do. */
-export function flowChooseBody(content: FlowSendContent): string {
+function flowChooseBody(content: FlowSendContent): string {
   return [content.summary, ...flowSendTail(content)].join("\n\n");
 }
 

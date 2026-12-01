@@ -73,7 +73,7 @@ function read(file: string): ReleaseJournal | null {
 }
 
 /** Why this journal isn't resumed by itself, or null when its last stop may be (the coordinator's absence aside). */
-export function notResumable(journal: ReleaseJournal, file: string, now: Date): string | null {
+function notResumable(journal: ReleaseJournal, file: string, now: Date): string | null {
   const stop = journal.stopped;
   if (stop === null) return "it isn't stopped";
   if (journal.step === "done") return "it is done";
@@ -98,7 +98,7 @@ const realpath = (path: string): string | null => { try { return realpathSync(pa
  * ref-name rules), the version strict, and the checkout an absolute folder whose real path is exactly the path recorded
  * (no link swapped in on the way) and is the project the plane itself recorded for the release's task.
  */
-export function argvProblem(journal: ReleaseJournal, projectOf: (taskId: string) => string | null): string | null {
+function argvProblem(journal: ReleaseJournal, projectOf: (taskId: string) => string | null): string | null {
   if (typeof journal.packageVersion !== "string" || !STRICT_RELEASE_VERSION.test(journal.packageVersion)) return "its version isn't a plain release version";
   if (journal.mode !== "main" && (typeof journal.branch !== "string" || !releaseBranchName(journal.branch))) return "its branch isn't a branch name the release command takes";
   const checkout = journal.checkout;
@@ -193,7 +193,7 @@ export function serviceCli(moduleFile: string = fileURLToPath(import.meta.url)):
   try { return cli !== null && dirname(cli) === folder && lstatSync(cli).isFile() ? cli : null; } catch { return null; }
 }
 
-export function startDetached(plan: { args: string[]; cwd: string; log: string }, database: string, cli: string | null = serviceCli()): void {
+function startDetached(plan: { args: string[]; cwd: string; log: string }, database: string, cli: string | null = serviceCli()): void {
   if (cli === null) throw new Error("This build's own toolroll entry (cli.js) isn't beside it; nothing was started.");
   const out = openSync(plan.log, "a", 0o600);
   try {
@@ -206,7 +206,7 @@ export function startDetached(plan: { args: string[]; cwd: string; log: string }
 let sweeping = false;
 let lastSweep = 0;
 /** How often the worker looks for releases whose coordinator died. */
-export const RESUME_SWEEP_MS = 60_000;
+const RESUME_SWEEP_MS = 60_000;
 
 /** The worker's sweep: at most one at a time, at most every RESUME_SWEEP_MS. Answers the journals it resumed. */
 export async function sweepOrphanedReleases(store: Store, database: string, stateDir: string, now: Date): Promise<ResumeOutcome[]> {

@@ -4,13 +4,10 @@ import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync 
 import type { Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { recordRunCheckLevel } from "../check-levels.js";
 import { CHECK_RECOVERY_HELD, checkRequestDigest, representCheckHoldDetail } from "../check-recovery-hold.js";
-import { storeEvidence } from "../evidence.js";
 import { addApprover, hashPassword } from "../scope.js";
 import { openStore, type Store } from "../store.js";
 import { createSignInSecret } from "../tool-secret-store.js";
-import { sealVerificationReceipt } from "../verification-evidence.js";
 import type { CustodyIO, ProcRow, ProcessWitness, SignalResult } from "./custody.js";
 import { admitFlexibleTurn, beginFlexibleTurn, flexibleDigestOf, flexibleTermsJson, setFlexibleSetting, type FlexibleClock, type FlexibleLevel, type FlexibleTerms } from "./guards.js";
 
@@ -129,7 +126,7 @@ export function plantTerms(store: Store, repo: string, by: string, now: Date, ov
   store.handle.prepare("INSERT INTO flexible_terms (repo, terms_json, digest, signed_terms_json, signed_digest, signed_by, signed_at, proof, changed_by, changed_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'password-now', ?, ?)").run(repo, json, digest, json, digest, by, at, by, at);
   return { terms, digest };
 }
-export function plantSignIn(store: Store, state: string, person: string, token = ["sk", "ant", "oat01", randomBytes(24).toString("hex")].join("-"), now = new Date()): void {
+function plantSignIn(store: Store, state: string, person: string, token = ["sk", "ant", "oat01", randomBytes(24).toString("hex")].join("-"), now = new Date()): void {
   const generation = randomBytes(16).toString("hex"), stamp = now.toISOString(), acctGen = store.accountOf(person)!.generation;
   if (createSignInSecret(state, { person, generation, kind: "setup-token", value: token }) !== "ok") throw new Error("sign-in secret");
   store.handle.prepare("UPDATE flexible_sign_in SET state = 'retiring', retired_at = ? WHERE person = ? AND state <> 'retiring'").run(stamp, person);
@@ -164,26 +161,4 @@ export function openFlexWorld(opts: {
   };
 }
 
-export function buildPassingRun(store: Store, evRoot: string, repo: string, taskId: string, branch: string, worktree: string, baseSha: string, headSha: string, at: Date): { runId: number; pubId: number; refId: number } {
-  const ref = store.lookupRef(taskId)!, scope = store.getScope(taskId)!, stamp = at.toISOString();
-  const runId = Number(store.handle.prepare(`INSERT INTO run (task_ref, lease_id, runner, branch, worktree, model, role, provider, started_at, finished_at, base_revision, head_revision, scope_digest, committed, outcome) VALUES (?, ?, 'w1', ?, ?, 'sonnet', 'builder', 'claude', ?, ?, ?, ?, ?, 1, 'built')`).run(ref.id, `lease-${taskId}`, branch, worktree, stamp, stamp, baseSha, headSha, scope.digest).lastInsertRowid);
-  mkdirSync(evRoot, { recursive: true });
-  storeEvidence(store, evRoot, runId, "check-log", "check.log", Buffer.from("PASS\n"), "machine check", at, { captureStatus: "ok", redacted: false });
-  sealVerificationReceipt(store, evRoot, runId, headSha, store.liveVerifyCommand(repo)!, { configured: true, ran: true, exitCode: 0 }, at);
-  recordRunCheckLevel(store, { id: runId, taskId, repo }, "full", "project", at);
-  store.handle.prepare("INSERT INTO run_check (run, status, exit_code, suites_json, release, recorded_at) VALUES (?, 'passed', 0, '[]', 0, ?)").run(runId, stamp);
-  const pubId = store.createPublicationIntent({ run: runId, taskRef: ref.id, githubRepo: "acme/payments-api", remote: "origin", base: "main", head: branch, headSha, bodyHash: "h1", draft: false }, at);
-  store.handle.prepare("UPDATE publication SET state = 'opened', pr_number = 42, pr_url = 'https://github.com/acme/payments-api/pull/42' WHERE id = ?").run(pubId);
-  store.handle.prepare("INSERT INTO pull_request_follow (publication, flow_card, revisions, created_at, updated_at) VALUES (?, NULL, 0, ?, ?)").run(pubId, stamp, stamp);
-  return { runId, pubId, refId: ref.id };
-}
 
-export function mockGithubExec(headSha: string, opts: { mergeResult?: { code: number; stderr?: string }; mergeCommit?: string | null; viewOid?: string; log?: string[] } = {}) {
-  return async (_c: string, args: readonly string[]) => {
-    opts.log?.push(`${args[0]} ${args[1]}`);
-    if (args[0] === "pr" && args[1] === "view") {
-      return { code: 0, stdout: JSON.stringify({ state: opts.mergeCommit ? "MERGED" : "OPEN", isDraft: false, headRefOid: opts.viewOid ?? headSha, statusCheckRollup: [{ status: "COMPLETED", conclusion: "SUCCESS" }], mergeCommit: opts.mergeCommit ? { oid: opts.mergeCommit } : null, baseRefName: "main", url: "https://github.com/acme/payments-api/pull/42" }), stderr: "", notFound: false };
-    }
-    return { code: opts.mergeResult?.code ?? 0, stdout: "", stderr: opts.mergeResult?.stderr ?? "", notFound: false };
-  };
-}

@@ -45,7 +45,7 @@ export type BrowserOptions = {
 };
 
 /** The public page the check opens through the scout's proxy. */
-export const PREFLIGHT_PAGE = "https://example.com/";
+const PREFLIGHT_PAGE = "https://example.com/";
 const PREFLIGHT_TIMEOUT_MS = 60_000;
 const CLOSE_GRACE_MS = 5_000;
 const IMAGE = /\.(png|jpe?g)$/i;
@@ -156,7 +156,7 @@ function entries(folder: string): string[] {
 }
 
 type Answer = { ok: true; message: Record<string, unknown> } | { ok: false; reason: string };
-export type McpSession = {
+type McpSession = {
   start: () => Promise<{ ok: true } | { ok: false; reason: string }>;
   call: (tool: string, input: Record<string, unknown>) => Promise<{ ok: true; result: Record<string, unknown> } | { ok: false; reason: string }>;
   close: () => Promise<void>;
@@ -310,7 +310,7 @@ export function browserContractProblem(launch: BrowserLaunch, options: BrowserOp
 const NPM_REGISTRY = "https://registry.npmjs.org/";
 const sha256 = (text: string): string => createHash("sha256").update(text).digest("hex");
 /** The pinned lockfile's digest, recorded when the helper is installed and checked before every use. */
-export const SCOUT_BROWSER_LOCK_DIGEST = sha256(JSON.stringify(SCOUT_BROWSER_LOCK));
+const SCOUT_BROWSER_LOCK_DIGEST = sha256(JSON.stringify(SCOUT_BROWSER_LOCK));
 
 /** The npm of the Node running Toolroll (`lib/node_modules/npm/bin/npm-cli.js` beside it), run by that Node by path:
  * never an `npm` found on PATH. Null where this Node has none beside it (a bundled runtime). */

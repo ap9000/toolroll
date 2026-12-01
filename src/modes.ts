@@ -221,7 +221,7 @@ export const CHAT_APPROVE_ALL: readonly ChatProvider[] = CHAT_PROVIDERS;
 
 const CHAT_NAMES: Record<ChatProvider, string> = { telegram: "Telegram", slack: "Slack", discord: "Discord", teams: "Teams" };
 /** "Telegram", "Telegram or Slack", "Telegram, Slack, Discord or Teams". */
-export const chatNames = (chats: readonly ChatProvider[]): string =>
+const chatNames = (chats: readonly ChatProvider[]): string =>
   chats.length <= 1 ? chats.map(one => CHAT_NAMES[one]).join("") : `${chats.slice(0, -1).map(one => CHAT_NAMES[one]).join(", ")} or ${CHAT_NAMES[chats[chats.length - 1]!]}`;
 
 /** Every term in words — what the ceremony renders and the password

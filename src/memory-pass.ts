@@ -33,20 +33,20 @@ import { MEMORY_VERDICT_MODEL_SCHEMA, MEMORY_VERDICT_VERSION, memoryEvidenceSche
 export type { MemoryProposal, Verdict };
 
 /** One session's trace, in characters (TEXT_LIMITS.memoryTrace). */
-export const MEMORY_TRACE_BYTES = TEXT_LIMITS.memoryTrace;
-export const MEMORY_MIN_SESSIONS = 2;
-export const MEMORY_MAX_PROPOSALS = 6;
+const MEMORY_TRACE_BYTES = TEXT_LIMITS.memoryTrace;
+const MEMORY_MIN_SESSIONS = 2;
+const MEMORY_MAX_PROPOSALS = 6;
 /** The project instructions' budget: the same limit knowledge holds them to. */
-export const INSTRUCTION_BUDGET_BYTES = TEXT_LIMITS.knowledgeInstructionsBytes;
+const INSTRUCTION_BUDGET_BYTES = TEXT_LIMITS.knowledgeInstructionsBytes;
 /** How many claims of each kind one verdict keeps. */
 const VERDICT_ITEMS = 20;
-export const MEMORY_GAP_MAX_AGE_MS = 90 * 24 * 3_600_000;
+const MEMORY_GAP_MAX_AGE_MS = 90 * 24 * 3_600_000;
 
 const sha = (text: string): string => createHash('sha256').update(text).digest('hex');
 
 // ---- 1. collect ------------------------------------------------------------------
 
-export type MemorySource = { id: string; repo: string; kind: 'claude' | 'codex' | 'lead' | 'crew'; source: string; at: string; trace: () => string };
+type MemorySource = { id: string; repo: string; kind: 'claude' | 'codex' | 'lead' | 'crew'; source: string; at: string; trace: () => string };
 
 /** The Claude Code project directory for a checkout: the path with every slash turned into a dash. */
 export const claudeProjectDir = (cwd: string, home = homedir()): string => join(home, '.claude', 'projects', cwd.replaceAll('/', '-'));
@@ -62,7 +62,7 @@ const jsonLines = (path: string): unknown[] => readFileSync(path, 'utf8').split(
 const obj = (v: unknown): Record<string, unknown> => (v !== null && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
 
 /** Claude Code: one JSONL per session; user/assistant text verbatim, tool calls one line, results clipped, thinking dropped. */
-export function distillClaude(path: string): string {
+function distillClaude(path: string): string {
   const lines: string[] = [];
   for (const raw of jsonLines(path)) {
     const row = obj(raw), message = obj(row['message']);
@@ -78,7 +78,7 @@ export function distillClaude(path: string): string {
   return redact(lines.join('\n'));
 }
 /** Codex: rollout JSONL; messages and custom tool calls, outputs clipped. */
-export function distillCodex(path: string): string {
+function distillCodex(path: string): string {
   const lines: string[] = [];
   for (const raw of jsonLines(path)) {
     const row = obj(raw), payload = obj(row['payload']);
@@ -147,7 +147,7 @@ function planeSources(store: Store, repo: string, evidenceRoot: string | undefin
   return out;
 }
 
-export function collectSessions(store: Store, repo: string, options: { evidenceRoot?: string; home?: string; local?: boolean } = {}): MemorySource[] {
+function collectSessions(store: Store, repo: string, options: { evidenceRoot?: string; home?: string; local?: boolean } = {}): MemorySource[] {
   const home = options.home ?? homedir();
   const sources = [...planeSources(store, repo, options.evidenceRoot), ...(options.local === false ? [] : [...fileSources(repo, 'claude', home), ...fileSources(repo, 'codex', home)])];
   return sources.sort((a, b) => b.at.localeCompare(a.at));
@@ -168,7 +168,7 @@ export function memorySurface(store: Store, repo: string, actor: string): Memory
 
 export type MemoryAnalyzer = (input: { trace: string; surface: MemorySurface; openGaps: { key: string; mistake: string }[]; kind: MemorySource['kind'] }) => Promise<{ ok: true; text: string } | { ok: false; problem: string }>;
 
-export function analysisPrompt(surface: MemorySurface, openGaps: { key: string; mistake: string }[]): string {
+function analysisPrompt(surface: MemorySurface, openGaps: { key: string; mistake: string }[]): string {
   return [
     'You are auditing one past session of an agent working on this project against the project memory it was given. Do not review the code. Measure how the memory steered the session and spot mistakes an instruction or a recorded decision could have prevented.',
     'INSTRUCTIONS (refer to them ONLY by id):', ...surface.instructions.map(i => `[${i.id}] ${i.text}`),

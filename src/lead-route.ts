@@ -18,7 +18,7 @@ import type { Store } from "./store.js";
  * the main model. Matched as whole words in their plain form, the form a request takes ("fix it", "can you merge",
  * "file a task"): "what's running?" or "is it merged?" ask about a state and stay quick. A quick step that asks to act
  * anyway is escalated (quickStepEscalates), so this list is the first line, not the only one. */
-export const QUICK_ACT_WORDS: readonly string[] = Object.freeze([
+const QUICK_ACT_WORDS: readonly string[] = Object.freeze([
   "file", "make", "create", "add", "fix", "change", "build", "plan", "approve", "confirm", "merge", "release", "ship",
   "deploy", "cancel", "pause", "hold", "resume", "retry", "steer", "remember", "delete", "archive", "send", "run",
   "start", "stop",
@@ -35,7 +35,7 @@ const ASKING_OPENINGS = new Set([
 ]);
 
 /** The longest message the quick model takes: longer ones are rarely a plain status question. */
-export const QUICK_MESSAGE_MAX_CHARS = 240;
+const QUICK_MESSAGE_MAX_CHARS = 240;
 
 const words = (text: string): string[] => text.toLowerCase().replace(/[’]/g, "'").split(/[^a-z0-9']+/).filter(one => one !== "");
 

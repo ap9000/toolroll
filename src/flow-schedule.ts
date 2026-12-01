@@ -29,7 +29,7 @@ export type Schedule =
 
 export const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"] as const;
 
-export function validTimezone(value: string): boolean {
+function validTimezone(value: string): boolean {
   if (value.trim() !== value) return false;
   if (!/^[A-Za-z0-9_+/-]{1,80}$/.test(value)) return false;
   try { new Intl.DateTimeFormat("en", { timeZone: value }).format(0); return true; }
@@ -37,8 +37,8 @@ export function validTimezone(value: string): boolean {
 }
 
 /** Bounds a person would pick on purpose: 5 minutes to 7 days. */
-export const MIN_EVERY_MINUTES = 5;
-export const MAX_EVERY_MINUTES = 7 * 24 * 60;
+const MIN_EVERY_MINUTES = 5;
+const MAX_EVERY_MINUTES = 7 * 24 * 60;
 
 /**
  * Existing daily schedules remain UTC. Calendar schedules may name an IANA
@@ -64,7 +64,7 @@ export function parseSchedule(text: string): Schedule | null {
   return null;
 }
 
-export function scheduleText(schedule: Schedule): string {
+function scheduleText(schedule: Schedule): string {
   return schedule.kind === "every" ? `every:${schedule.minutes}` : `${schedule.kind === "weekly" ? `weekly:${schedule.day}` : schedule.kind}:${schedule.hhmm}${schedule.timezone === undefined ? "" : `@${schedule.timezone}`}`;
 }
 

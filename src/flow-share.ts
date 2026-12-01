@@ -27,11 +27,10 @@ import { FLOW_ALIASES, WEBHOOK_SENDERS, FLOW_FILE_FORMAT, legacyFlowNeed, legacy
 import { parseSchedule } from "./flow-schedule.js";
 import type { FlowRow, Store } from "./store.js";
 
-export { FLOW_FILE_FORMAT, FLOW_FILE_VERSION };
-export type { FlowFile, FlowFileParameter, FlowFileScript };
+export type { FlowFile };
 /** The largest flow file Toolroll reads or fetches. */
 export const FLOW_FILE_MAX_BYTES = 256 * 1024;
-export const FLOW_FILE_SUFFIX = ".toolroll-flow.json";
+const FLOW_FILE_SUFFIX = ".toolroll-flow.json";
 
 const PARAM = /\{\{\s*param\.([a-z0-9][a-z0-9-]{0,39})\s*\}\}/g;
 const REMOVED = "[removed]";
@@ -353,7 +352,7 @@ export function parseFlowFile(text: string): FlowFile {
 }
 
 /** --param k=v lines (or a form's fields) as values; refuses parameters the file doesn't ask for. */
-export function parameterValues(file: FlowFile, given: Record<string, string>): Record<string, string> {
+function parameterValues(file: FlowFile, given: Record<string, string>): Record<string, string> {
   const values: Record<string, string> = {};
   for (const [id, value] of Object.entries(given)) {
     if (!file.parameters.some(one => one.id === id)) refuse(`This flow doesn't ask for ${id}. It asks for: ${file.parameters.map(one => one.id).join(", ") || "nothing"}.`);

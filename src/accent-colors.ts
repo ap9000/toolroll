@@ -20,7 +20,7 @@
  * approximations. Pantone is not affiliated with Toolroll.
  */
 
-export type AccentTokens = { signal: string; hover: string; on: string; soft: string; selection: string };
+type AccentTokens = { signal: string; hover: string; on: string; soft: string; selection: string };
 export type AccentPreset = { id: string; name: string; year: number | null; hex: string };
 
 export const DEFAULT_ACCENT = "#171717";
@@ -90,7 +90,7 @@ export function normalHex(raw: string): string | null {
 }
 
 /** The readable tokens a colour resolves to, light and dark. */
-export function accentTokens(hex: string): { light: AccentTokens; dark: AccentTokens } {
+function accentTokens(hex: string): { light: AccentTokens; dark: AccentTokens } {
   const [L0, C, H] = toOklch(hex);
   let light = hex;
   const readsLight = (one: string) => contrast(one, mix(one, PAPER_LIGHT, 0.12)) >= 4.5 && contrast(one, FRAME_LIGHT) >= 3;

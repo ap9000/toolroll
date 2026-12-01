@@ -16,9 +16,9 @@
  */
 import type { ConsoleFormName } from "./contracts/console-api.js";
 
-export type ProofKind = "none" | "step-up" | "credential" | "typed-password" | "typed-now-operator";
+type ProofKind = "none" | "step-up" | "credential" | "typed-password" | "typed-now-operator";
 /** Who the route table admits (route-table.ts `role`); `handler` notes a narrower check the handler makes itself. */
-export type ProofRole = "any" | "approver" | "operator";
+type ProofRole = "any" | "approver" | "operator";
 
 export type ProofRow = {
   /** Stable id the kit is called with. */

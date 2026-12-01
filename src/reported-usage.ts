@@ -22,7 +22,7 @@ export function reportedModelOf(value: unknown): string | null {
 }
 
 /** The one model a Claude result's `modelUsage` names; null when it names none, several, or anything malformed. */
-export function soleReportedModel(modelUsage: unknown): string | null {
+function soleReportedModel(modelUsage: unknown): string | null {
   if (typeof modelUsage !== "object" || modelUsage === null || Array.isArray(modelUsage)) return null;
   const keys = Object.keys(modelUsage);
   return keys.length === 1 ? reportedModelOf(keys[0]) : null;

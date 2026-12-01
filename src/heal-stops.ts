@@ -13,7 +13,7 @@
  * whose words are gone. A text scan can't prove safety; it keeps the list honest.
  */
 
-export type HealPolicy = "release-waits" | "person" | "deferred";
+type HealPolicy = "release-waits" | "person" | "deferred";
 export type HealStop = { file: string; words: string; policy: HealPolicy; why: string };
 
 /** The files whose words this inventory covers. */

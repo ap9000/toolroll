@@ -28,7 +28,7 @@ import type { ProviderRunner } from "./provider.js";
 import { BUILT_IN, type AcpCheckRequest, type Store } from "./store.js";
 import type { WorktreePool } from "./worktree.js";
 
-export const CHECK_PROMPTS = {
+const CHECK_PROMPTS = {
   ok: "Create a file named done.txt in the current folder containing exactly the word ok. Then stop. Do nothing else.",
   stop: "Run the shell command `sleep 120` and wait for it to finish.",
 } as const;

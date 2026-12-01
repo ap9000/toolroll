@@ -19,28 +19,6 @@
 import { createHash } from "node:crypto";
 import type { Database } from "./store.js";
 
-export const LEDGER_CHAIN_SCHEMA = `
-CREATE TABLE IF NOT EXISTS ledger_seal (
-  id   INTEGER PRIMARY KEY,
-  prev TEXT NOT NULL,
-  hash TEXT NOT NULL
-);
-CREATE TRIGGER IF NOT EXISTS ledger_seal_no_update BEFORE UPDATE ON ledger_seal
-BEGIN SELECT RAISE(ABORT, 'the ledger chain is append-only'); END;
-CREATE TRIGGER IF NOT EXISTS ledger_seal_no_delete BEFORE DELETE ON ledger_seal
-BEGIN SELECT RAISE(ABORT, 'the ledger chain is append-only'); END;
-CREATE TABLE IF NOT EXISTS ledger_checkpoint (
-  id      INTEGER PRIMARY KEY AUTOINCREMENT,
-  through INTEGER NOT NULL,
-  hash    TEXT NOT NULL,
-  at      TEXT NOT NULL,
-  by      TEXT NOT NULL
-);
-CREATE TRIGGER IF NOT EXISTS ledger_checkpoint_no_update BEFORE UPDATE ON ledger_checkpoint
-BEGIN SELECT RAISE(ABORT, 'ledger checkpoints are append-only'); END;
-CREATE TRIGGER IF NOT EXISTS ledger_checkpoint_no_delete BEFORE DELETE ON ledger_checkpoint
-BEGIN SELECT RAISE(ABORT, 'ledger checkpoints are append-only'); END;
-`;
 
 /** Where the chain starts: the previous fingerprint of the first entry. */
 export const LEDGER_GENESIS = createHash("sha256").update("standing-orders/action-ledger/v103", "utf8").digest("hex");
@@ -66,7 +44,7 @@ export const IN_RANGE = `BETWEEN 1 AND ${LARGEST}`;
 const OUTSIDE = (column: string) => `${column} < 1 OR ${column} > ${LARGEST}`;
 
 /** Why a row can't be an entry the ledger wrote: each field is exactly the kind of value its writers store. */
-export function rowProblem(row: Record<string, unknown>): string | null {
+function rowProblem(row: Record<string, unknown>): string | null {
   const whole = (value: unknown) => typeof value === "number" && Number.isSafeInteger(value);
   const text = (value: unknown) => typeof value === "string";
   if (!whole(row["id"])) return "a number the ledger never writes";

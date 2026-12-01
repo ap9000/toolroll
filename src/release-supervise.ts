@@ -29,7 +29,7 @@ export const HEAL_MAX: Readonly<Record<string, number>> = {
   "homebrew-pending": 6,
 };
 /** Before a stop with no journal yet: nothing was changed, and this command alone counts. */
-export const HEAL_PREFLIGHT_MAX = 5;
+const HEAL_PREFLIGHT_MAX = 5;
 /** The pause before each run again: short for a transient failure, longer for something that clears with time. */
 const PAUSE_MS: Readonly<Record<Exclude<StopPolicy, "person">, readonly number[]>> = {
   "auto-resume": [30_000, 60_000, 120_000, 300_000],

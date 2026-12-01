@@ -18,7 +18,7 @@ export type LaunchCustody = { host: string; machineId: string | null; bootId: st
 export type ProcRow = { pid: number; ppid: number; pgid: number; uid: number; start: string | null; zombie: boolean };
 export type SignalResult = "sent" | "gone" | "changed" | "denied" | "unavailable";
 export type CustodyIO = { platform: NodeJS.Platform; self: number; table(): ProcRow[] | null; namespaceOf(pid: number): string | null | "unreadable"; holdersOf(folder: string): number[] | null; signal(targets: readonly ProcessWitness[], signal: NodeJS.Signals): Map<number, SignalResult>; identityBound: boolean; bootId(): string | null; sleep(ms: number): Promise<void> };
-export type CustodyBlocker = { pid: number; why: "in-folder" | "orphaned-group" | "unidentified" };
+type CustodyBlocker = { pid: number; why: "in-folder" | "orphaned-group" | "unidentified" };
 export type CustodyScan = { members: (ProcRow & { start: string })[]; blockers: CustodyBlocker[]; incomplete: string | null; namespaces: string[]; witnesses: ProcessWitness[]; table: ProcRow[] };
 export type CustodyOutcome =
   | { verified: true; how: "boot-changed" | "none-left" | "best-effort"; namespaces: string[]; witnesses: ProcessWitness[] }
@@ -231,7 +231,7 @@ for t in req["targets"]:
     finally: os.close(fd)
 print(json.dumps(out))`;
 
-export const TRUSTED_PYTHONS: readonly string[] = Object.freeze(["/usr/bin/python3", "/opt/homebrew/bin/python3", "/usr/local/bin/python3"]);
+const TRUSTED_PYTHONS: readonly string[] = Object.freeze(["/usr/bin/python3", "/opt/homebrew/bin/python3", "/usr/local/bin/python3"]);
 let pinnedPython: string | null | undefined;
 export function trustedPython(candidates: readonly string[] = TRUSTED_PYTHONS): string | null {
   if (pinnedPython !== undefined && candidates === TRUSTED_PYTHONS) return pinnedPython;
@@ -304,9 +304,9 @@ export function assessProcessCustody(input: { pid: number | null; bootId: string
 }
 
 // 3. Flexible Launch Records, Grants & Settlement
-export const FLEXIBLE_AGENT_PROVIDERS = ["claude", "codex", "gemini", "openrouter"] as const;
+const FLEXIBLE_AGENT_PROVIDERS = ["claude", "codex", "gemini", "openrouter"] as const;
 export type FlexibleAgentProvider = (typeof FLEXIBLE_AGENT_PROVIDERS)[number];
-export type FlexibleLaunchState = "spawning" | "live" | "stopping" | "exited" | "unresolved";
+type FlexibleLaunchState = "spawning" | "live" | "stopping" | "exited" | "unresolved";
 export type FlexibleLaunchRow = { id: string; thread: string; turn: string | null; provider: FlexibleAgentProvider; level: FlexibleLevel; fenceDigest: string; holder: string; host: string; machineId: string | null; bootId: string | null; marker: string; leaderPid: number | null; leaderStart: string | null; namespaces: string[]; witnesses: ProcessWitness[]; state: FlexibleLaunchState; startedAt: string; stopReason: string | null; endedAt: string | null; endDetail: string | null; networkClosedAt: string | null };
 const LAUNCH_ID = /^[0-9a-f]{32}$/, text = (v: unknown): string | null => (v === null || v === undefined ? null : String(v));
 const jsonList = <T>(json: unknown, valid: (o: unknown) => o is T): T[] => { try { const p = JSON.parse(String(json)) as unknown; return Array.isArray(p) ? p.filter(valid) : []; } catch { return []; } };
@@ -318,7 +318,7 @@ function readLaunch(r: Record<string, unknown> | undefined): FlexibleLaunchRow |
 }
 export const flexibleLaunch = (store: Store, id: string): FlexibleLaunchRow | null => LAUNCH_ID.test(id) ? readLaunch(store.handle.prepare("SELECT * FROM flexible_thread_launch WHERE id = ?").get(id) as Record<string, unknown> | undefined) : null;
 export const unsettledLaunch = (store: Store, thread: string): FlexibleLaunchRow | null => readLaunch(store.handle.prepare("SELECT * FROM flexible_thread_launch WHERE thread = ? AND state <> 'exited'").get(thread) as Record<string, unknown> | undefined);
-export const custodyOf = (launch: FlexibleLaunchRow, folder: string): LaunchCustody => ({ host: launch.host, machineId: launch.machineId, bootId: launch.bootId, folder, namespaces: launch.namespaces, witnesses: launch.witnesses, leader: launch.leaderPid === null || launch.leaderStart === null ? null : { pid: launch.leaderPid, start: launch.leaderStart } });
+const custodyOf = (launch: FlexibleLaunchRow, folder: string): LaunchCustody => ({ host: launch.host, machineId: launch.machineId, bootId: launch.bootId, folder, namespaces: launch.namespaces, witnesses: launch.witnesses, leader: launch.leaderPid === null || launch.leaderStart === null ? null : { pid: launch.leaderPid, start: launch.leaderStart } });
 export const defaultCustodyIO = (): CustodyIO => realCustodyIO(currentBootId);
 export type FlexibleLaunchMeta = { provider: FlexibleAgentProvider; level: FlexibleLevel; turn: string | null; holder: string };
 export function recordSpawning(store: Store, input: { thread: string; meta: FlexibleLaunchMeta; fenceDigest: string; bootId: string | null; clock?: FlexibleClock }): { id: string; marker: string } {
@@ -414,7 +414,7 @@ export function revokeRelayGrant(store: Store, token: string, clock: FlexibleClo
   const d = sha256(token), revoked = store.transact(() => Number(store.handle.prepare("UPDATE flexible_relay_grant SET revoked_at = ? WHERE token_digest = ? AND revoked_at IS NULL").run(clock().toISOString(), d).changes));
   relayCancel({ digest: d }); return revoked;
 }
-export function revokeLaunchGrants(store: Store, launch: string, clock: FlexibleClock = () => new Date()): number {
+function revokeLaunchGrants(store: Store, launch: string, clock: FlexibleClock = () => new Date()): number {
   const revoked = store.transact(() => Number(store.handle.prepare("UPDATE flexible_relay_grant SET revoked_at = ? WHERE launch = ? AND revoked_at IS NULL").run(clock().toISOString(), launch).changes));
   relayCancel({ launch }); return revoked;
 }

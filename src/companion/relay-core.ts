@@ -8,7 +8,7 @@
  */
 
 export const MAX_NOISE_MESSAGE_BYTES = 65_535;
-export const ENVELOPE_HEADER_BYTES = 5;
+const ENVELOPE_HEADER_BYTES = 5;
 export const MAX_DAEMON_FRAME_BYTES = MAX_NOISE_MESSAGE_BYTES + ENVELOPE_HEADER_BYTES;
 export const HEARTBEAT_PAYLOAD_BYTES = 8;
 
@@ -48,14 +48,14 @@ export const TOKEN = Object.freeze({ maxTtlSec: 300, skewSec: 30, maxPartBytes: 
  * device and each pair session has its own, and class totals bound the room (512 + 32 × 64 + 4 × 16). */
 export const REPLAY = Object.freeze({ daemon: 512, perDevice: 64, perPairSession: 16, devicesTotal: 32 * 64, pairSessionsTotal: 4 * 16 });
 
-export const MACHINE_ID = /^[a-z2-7]{26}$/;
+const MACHINE_ID = /^[a-z2-7]{26}$/;
 export const ID = /^[A-Za-z0-9_-]{1,128}$/;
-export const JTI = /^[A-Za-z0-9_-]{16,64}$/;
+const JTI = /^[A-Za-z0-9_-]{16,64}$/;
 const B64URL = /^[A-Za-z0-9_-]+$/;
 
 export type Role = "daemon" | "pair" | "device";
 export type PrincipalKind = Role;
-export type RefusalCode =
+type RefusalCode =
   | "bad_request" | "token_invalid" | "token_expired" | "token_not_yet_valid" | "device_revoked" | "machine_unknown"
   | "device_unknown" | "rate_limited" | "too_many_peers" | "replay_cache_full" | "daemon_unavailable";
 export interface Refusal { status: number; code: RefusalCode; retryAfterSec?: number }
@@ -78,20 +78,20 @@ export const maxUses = (role: Role): number => role === "pair" ? TOKEN.pairMaxUs
 
 // ---- base64url / base32 / WebCrypto ----
 
-export function fromB64Url(s: string): Uint8Array {
+function fromB64Url(s: string): Uint8Array {
   if (!B64URL.test(s)) throw new Error("not base64url");
   const bin = atob(s.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - (s.length % 4)) % 4));
   return Uint8Array.from(bin, ch => ch.charCodeAt(0));
 }
 
-export function toB64Url(bytes: Uint8Array): string {
+function toB64Url(bytes: Uint8Array): string {
   let bin = "";
   for (const b of bytes) bin += String.fromCharCode(b);
   return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 
 /** A 32-byte Ed25519 key in unpadded base64url, or null. */
-export function relayKeyOrNull(value: unknown): Uint8Array | null {
+function relayKeyOrNull(value: unknown): Uint8Array | null {
   if (typeof value !== "string" || value.length !== 43) return null;
   try { const key = fromB64Url(value); return key.length === 32 ? key : null; } catch { return null; }
 }
@@ -112,7 +112,7 @@ export async function deriveMachineId(pubKey: Uint8Array): Promise<string> {
   return out.slice(0, 26);
 }
 
-export async function verifyEd25519(pubRaw: Uint8Array, message: Uint8Array, sig: Uint8Array): Promise<boolean> {
+async function verifyEd25519(pubRaw: Uint8Array, message: Uint8Array, sig: Uint8Array): Promise<boolean> {
   if (pubRaw.length !== 32 || sig.length !== 64) return false;
   try {
     const key = await crypto.subtle.importKey("raw", bs(pubRaw), { name: "Ed25519" }, false, ["verify"]);
@@ -228,7 +228,7 @@ export class RelayReplayCache {
 
 // ---- Envelope ----
 
-export function encodeEnvelope(op: number, connId: number, payload: Uint8Array): Uint8Array {
+function encodeEnvelope(op: number, connId: number, payload: Uint8Array): Uint8Array {
   const out = new Uint8Array(ENVELOPE_HEADER_BYTES + payload.length);
   out[0] = op;
   new DataView(out.buffer).setUint32(1, connId >>> 0, false);
@@ -236,7 +236,7 @@ export function encodeEnvelope(op: number, connId: number, payload: Uint8Array):
   return out;
 }
 
-export const jsonBytes = (value: unknown): Uint8Array => utf8(JSON.stringify(value));
+const jsonBytes = (value: unknown): Uint8Array => utf8(JSON.stringify(value));
 
 // ---- Challenges (stateless: 16 random bytes + expiry, HMAC-SHA256; no pool anyone can fill) ----
 
@@ -252,7 +252,7 @@ export async function mintChallenge(secret: string, nowMs: number): Promise<stri
 }
 
 /** Valid under any of `secrets` (the current one and, while rotating, the previous one) and not expired. */
-export async function challengeValid(secrets: readonly string[], challenge: string, nowMs: number): Promise<boolean> {
+async function challengeValid(secrets: readonly string[], challenge: string, nowMs: number): Promise<boolean> {
   let raw: Uint8Array;
   try { raw = fromB64Url(challenge); } catch { return false; }
   if (raw.length !== 24 + 32) return false;

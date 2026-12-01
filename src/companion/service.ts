@@ -119,7 +119,7 @@ const RELAY_CALL_MS = 10_000;
 const FORGET_MACHINE_MS = 5_000;
 
 /** A relay's refusal, with its code (`Toolroll-Relay-Error`, protocol §3.1). */
-export class RelayHttpError extends Error {
+class RelayHttpError extends Error {
   constructor(readonly status: number, readonly code: string, readonly retryAfterMs: number | null) {
     super(`the relay answered ${status}: ${describeRelayCode(code)}`);
   }

@@ -61,7 +61,7 @@ export const MAX_PHONES_PER_MAC = 32;
 
 /** Strip C0/C1 controls, DEL, line/para separators, bidi overrides, and zero-width marks. */
 const UNSAFE_DEVICE_NAME = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u061c\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g;
-export const MAX_DEVICE_NAME = 48;
+const MAX_DEVICE_NAME = 48;
 
 export function sanitizeDeviceName(raw: unknown): string {
   if (typeof raw !== "string") return "iPhone";
@@ -237,7 +237,7 @@ export function sweepCompanionRecords(db: CompanionDb, now: Date): { tombstones:
 
 // ---- What Settings shows (§7 interface) --------------------------------------------------------------------------
 
-export type PhoneState = "active" | "finishing" | "retired";
+type PhoneState = "active" | "finishing" | "retired";
 
 export interface PhoneRow {
   deviceId: string;
@@ -322,7 +322,7 @@ export function retireCompanionOnRestore(db: CompanionDb): number {
 
 // ---- Gate 2: Passkeys, Single-Use Challenges, and Mutation Idempotency (ADR 0005) ----------------------------------
 
-export type PasskeyChallengeKind = "register" | "approve" | "accept" | "land" | "ship" | "unlock" | "resume" | "policy";
+type PasskeyChallengeKind = "register" | "approve" | "accept" | "land" | "ship" | "unlock" | "resume" | "policy";
 
 export interface AccountPasskeyRow {
   credentialId: string;
@@ -350,7 +350,7 @@ export interface PasskeyChallengeRow {
   consumedAt: string | null;
 }
 
-export type DeviceIdempotencyState = "in_flight" | "completed" | "unknown";
+type DeviceIdempotencyState = "in_flight" | "completed" | "unknown";
 
 export interface DeviceIdempotencyRow {
   deviceId: string;
@@ -362,7 +362,7 @@ export interface DeviceIdempotencyRow {
   updatedAt: string;
 }
 
-export const IDEMPOTENCY_RETENTION_MS = 24 * 60 * 60 * 1000;
+const IDEMPOTENCY_RETENTION_MS = 24 * 60 * 60 * 1000;
 export const IDEMPOTENCY_MAX_PER_DEVICE = 1_000;
 /**
  * Receipts kept for the life of the pairing, never swept by age or by the per-phone cap: a filing or a send-back from

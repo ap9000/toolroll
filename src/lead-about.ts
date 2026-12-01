@@ -6,7 +6,7 @@ import { scanForSecrets } from "./evidence.js";
 
 export const ABOUT_YOU_MAX_LINES = 20;
 /** Each line is under 200 characters. */
-export const ABOUT_YOU_LINE_MAX = 199;
+const ABOUT_YOU_LINE_MAX = 199;
 
 /** This person's confirmed lines; an older store reads as none. */
 export function aboutYouOf(store: Store, account: string | null | undefined): string[] {

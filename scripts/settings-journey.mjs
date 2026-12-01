@@ -34,9 +34,9 @@ import { pathToFileURL } from "node:url";
 import { FIXTURE_KINDS, OWNER, ROOT, VIEWER, isolateEnvironment, startFixture } from "./settings-journey/fixture.mjs";
 import * as probes from "./settings-journey/probes.mjs";
 
-export const STEPS_DIR = join(ROOT, "scripts", "settings-journey");
-export const ALLOWLIST_FILE = join(STEPS_DIR, "allowlist.json");
-export const WIDTHS = { 1440: { width: 1440, height: 900 }, 390: { width: 390, height: 844 } };
+const STEPS_DIR = join(ROOT, "scripts", "settings-journey");
+const ALLOWLIST_FILE = join(STEPS_DIR, "allowlist.json");
+const WIDTHS = { 1440: { width: 1440, height: 900 }, 390: { width: 390, height: 844 } };
 const NOT_STEPS = new Set(["fixture", "probes"]);
 const ACCOUNTS = ["owner", "viewer", "anon"];
 const SLUG = /^[a-z0-9][a-z0-9-]{0,63}$/;
@@ -122,7 +122,7 @@ async function openProject(page, base) {
 
 /** Runs the journey and answers the report. `browser` is a launched Playwright browser; `root`/`liveDb` come from
  * isolateEnvironment, which must already have run. */
-export async function runJourney({ browser, root, liveDb, steps, widths = ["1440", "390"], only = null, out, allowlist = {} }) {
+async function runJourney({ browser, root, liveDb, steps, widths = ["1440", "390"], only = null, out, allowlist = {} }) {
   const findings = [], shots = [], pagesSeen = [], errors = [];
   const ran = new Set();
   for (const name of steps) {

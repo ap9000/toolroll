@@ -191,10 +191,10 @@ export function finishedView(store: Store, batch: Pick<ChatBatch, "items">, now:
 const FAILURE = /fail|exhausted|fenced/;
 const pad = (n: number) => String(n).padStart(2, "0");
 /** This computer's local day and time, which is what a person means by "the evening". */
-export function localDay(now: Date): string {
+function localDay(now: Date): string {
   return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
 }
-export function localTime(now: Date): string {
+function localTime(now: Date): string {
   return `${pad(now.getHours())}:${pad(now.getMinutes())}`;
 }
 

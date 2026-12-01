@@ -47,7 +47,7 @@ const WIDE: readonly (readonly [number, number])[] = [
 ];
 
 /** The columns one grapheme takes: 0 for a lone combining or format mark, 2 for wide and emoji, else 1. */
-export function graphemeWidth(cluster: string): number {
+function graphemeWidth(cluster: string): number {
   if (cluster === "") return 0;
   if (/\p{Regional_Indicator}/u.test(cluster)) return 2;
   if (/\p{Extended_Pictographic}/u.test(cluster) && (cluster.includes("️") || /\p{Emoji_Presentation}/u.test(cluster))) return 2;

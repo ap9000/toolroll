@@ -12,7 +12,7 @@ import { z } from "zod";
 import { parseContract, type ContractResult } from "./contract.js";
 
 /** One file's row. null additions/deletions = binary. */
-export const diffStatFileSchema = z.object({
+const diffStatFileSchema = z.object({
   path: z.string(),
   additions: z.int().nullable(),
   deletions: z.int().nullable(),
@@ -39,7 +39,7 @@ export type DiffStatFile = z.infer<typeof diffStatFileSchema>;
 export const candidateEndpointsSchema = diffStatSchema.pick({ head: true, filesTruncated: true }).extend({ base: z.string().nullable() });
 
 /** What a saved assessment reads: the inventory's identity and every changed path. */
-export const savedInventorySchema = diffStatSchema
+const savedInventorySchema = diffStatSchema
   .pick({ schema: true, head: true, base: true, filesTruncated: true, fileCount: true })
   .extend({ files: z.array(diffStatFileSchema.pick({ path: true })) });
 

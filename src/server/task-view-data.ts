@@ -83,7 +83,6 @@ import {
   consentDoorOf,
   earlierVersionsWords,
   EVIDENCE_SHEET,
-  milestoneStateWord,
   publicationFactsOf,
   revisionLineageWords,
   revisionSentence,
@@ -400,7 +399,7 @@ export function approvalSheetPartsData(input: ApprovalSheetInput): {
   };
 }
 
-export function approveKitOf(input: ApprovalSheetInput, freshSince: string | null): NonNullable<BrowserTaskView["approve"]> {
+function approveKitOf(input: ApprovalSheetInput, freshSince: string | null): NonNullable<BrowserTaskView["approve"]> {
   const parts = approvalSheetPartsData(input);
   const rebuild = input.rebuild ?? null;
   const after = rebuild !== null ? "builds it again to this plan" : input.deliverable === "report" ? "starts the investigation" : "starts the build";
@@ -420,7 +419,7 @@ export function approveKitOf(input: ApprovalSheetInput, freshSince: string | nul
   };
 }
 
-export function agentsCardData(
+function agentsCardData(
   taskId: string,
   view: RouteView | null | undefined,
   canEdit: boolean,
@@ -1708,4 +1707,4 @@ export function buildTaskView(data: TaskViewInput): BrowserTaskView {
   };
 }
 
-export { approvalSummaryOf, checkAccessWords, codexCommandsOffline, gateWords, milestoneStateWord, networkWords, providerName, sandboxTermsWords, stepRowsOf, writesWords };
+export { approvalSummaryOf, checkAccessWords, codexCommandsOffline, gateWords, networkWords, providerName, sandboxTermsWords, stepRowsOf, writesWords };

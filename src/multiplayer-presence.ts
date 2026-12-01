@@ -26,14 +26,14 @@ import type { TaskRooms } from "./task-live.js";
 import { teardownGit } from "./teardown-git.js";
 import { admitRemoteTerminalRequest, isRemoteTerminalRequest } from "./terminal-connection.js";
 
-export type TaskPresenceEntry = {
+type TaskPresenceEntry = {
   viewers: string[];
   terminalController: string | null;
   terminalProgram: string | null;
   terminalViewers: number;
 };
 
-export type PresenceResponse = {
+type PresenceResponse = {
   ok: true;
   me: string;
   tasks: Record<string, TaskPresenceEntry>;
@@ -41,7 +41,7 @@ export type PresenceResponse = {
   accounts: string[];
 };
 
-export type ApprovalPingResponse = {
+type ApprovalPingResponse = {
   ok: true;
   taskId: string;
   enqueued: boolean;

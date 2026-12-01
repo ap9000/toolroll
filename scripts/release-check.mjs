@@ -160,7 +160,7 @@ export function journeyEnv(kind, gate, env = process.env, keepGoing = false) {
  * The plane's handshake, read whole from stdin (bounded in size and time): `{"nonce","mode","plan","watch"}`. Null when
  * stdin is a terminal or empty, or what it holds isn't a handshake — a person's own run, which reports nothing.
  */
-export async function readHandshake(input = process.stdin, { timeoutMs = 10_000, maxBytes = 1024 * 1024 } = {}) {
+async function readHandshake(input = process.stdin, { timeoutMs = 10_000, maxBytes = 1024 * 1024 } = {}) {
   if (input.isTTY) return null;
   const text = await new Promise(resolve => {
     const chunks = [];
@@ -263,7 +263,7 @@ export const DEPLOY_PART_NAMES = ["build", "rehearsal", "upgrade"];
  * database and starts against it, isolated), and the upgrade path when the plane owes it. Its report is the last line,
  * in deploy mode, with every deploy part and nothing else. `run` is a partRunner's.
  */
-export async function deployCheck(handshake, { run, failure, upgradeLines = [] }) {
+async function deployCheck(handshake, { run, failure, upgradeLines = [] }) {
   const owed = new Set(["build", "rehearsal", ...handshake.owed]);
   // The build too runs inside the deploy check's throwaway computer and fence (Codex review, finding 2).
   const build = await run("build", process.execPath, [join("scripts", "deploy-check.mjs"), "--build", "--copy", handshake.copy]);
@@ -427,7 +427,7 @@ const PART_MS = (Number(process.env.TOOLROLL_CHECK_PART_MINUTES) || 120) * 60_00
 const STREAM_LINE_BYTES = 2048;
 const yes = value => value ? "yes" : "no";
 /** How a part ended, in one line: its start, exit code, signal, timeout and cancellation, each said apart. */
-export function partEnding(one) {
+function partEnding(one) {
   return `== ${one.label} ended: started ${one.startedAt ?? "never (cancelled before it started)"}, exit ${one.cancelled ? "none" : one.code}, signal ${one.signal ?? "none"}, `
     + `timed out ${yes(one.timedOut)}, stopped ${yes(one.stopped)}${one.spawnFailed ? ", could not start" : ""}, took ${took(one.ms)}`;
 }
@@ -523,7 +523,7 @@ export function failureExcerpt(label, code, text, max = 8 * 1024, signal = null)
 }
 
 /** The plane's limit when its handshake doesn't say (the approved release check's timeout, 60 minutes). */
-export const RELEASE_LIMIT_MS = 60 * 60_000;
+const RELEASE_LIMIT_MS = 60 * 60_000;
 /**
  * When a release run stops whatever still runs: before the plane's own limit on the command (`limitMs`, from the
  * handshake), with room to stop the parts and print every log and the report — a tenth of the limit, at least three
@@ -534,7 +534,7 @@ export function checkDeadline(started, limitMs = null) {
   return started + limit - Math.min(Math.max(3 * 60_000, Math.round(limit / 10)), Math.round(limit / 2));
 }
 // Units and browser lanes make their own roots. An outer root adds a redundant level to their Unix socket paths.
-export const partTempRoot = label => !/^(unit|app|flows)(-|$)/.test(label);
+const partTempRoot = label => !/^(unit|app|flows)(-|$)/.test(label);
 
 const took = ms => ms < 60_000 ? `${Math.round(ms / 1000)} s` : `${Math.round(ms / 6000) / 10} min`;
 

@@ -30,7 +30,7 @@ import { chownSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, re
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-export const CANDIDATE_USER = "so-candidate";
+const CANDIDATE_USER = "so-candidate";
 /** Fixed on macOS, where nothing assigns one: above the hosted image's own users. */
 const MACOS_ID = 5501;
 // Never under /opt: GitHub's runners leave it writable by every user, and Toolroll then rightly refuses to keep secrets below it.

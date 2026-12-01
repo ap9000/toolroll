@@ -10,7 +10,7 @@ import { parseContract, type ContractResult } from "./contract.js";
 import { CHAT_BUTTON_TOKEN } from "./chat-content.js";
 
 /** Toolroll's buttons: toolroll_* since the rename; standing_orders_* buttons on older messages still work. */
-export const SLACK_BUTTON_ACTION = /^(?:toolroll|standing_orders)_(?:confirm|dismiss|yes|cancel|flow_approve|flow_edit|flow_send_back|flow_choose_[0-3]|flow_note_(?:yes|no)|question_choice|question_words|decide_[0-9]{1,2})$/;
+const SLACK_BUTTON_ACTION = /^(?:toolroll|standing_orders)_(?:confirm|dismiss|yes|cancel|flow_approve|flow_edit|flow_send_back|flow_choose_[0-3]|flow_note_(?:yes|no)|question_choice|question_words|decide_[0-9]{1,2})$/;
 /** A link button opens its page in Slack's own client; Slack still reports the tap, and there is nothing to do. */
 export const SLACK_LINK_ACTION = /^(?:toolroll|standing_orders)_link(?:_[0-9]+)?$/;
 

@@ -28,7 +28,7 @@ export const CHECK_LEVEL_HINTS: Readonly<Record<CheckLevel, string>> = {
 };
 
 /** Ledger actions. The ledger is append-only, so the newest entry is the setting. */
-export const PROJECT_LEVEL_ACTION = "check level changed";
+const PROJECT_LEVEL_ACTION = "check level changed";
 export const TASK_LEVEL_ACTION = "task checks chosen";
 export const RUN_LEVEL_ACTION = "checks used";
 

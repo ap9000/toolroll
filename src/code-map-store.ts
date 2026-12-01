@@ -10,62 +10,10 @@ import type { CodeMap, CodeMapGraph, CodeMapManifest } from "./code-map-shape.js
 import { LIMITS } from "./code-map-shape.js";
 import type { SpawnRecord } from "./bounded-spawn.js";
 
-export const V152_SCHEMA = `
-CREATE TABLE IF NOT EXISTS code_map_version (
-  id INTEGER PRIMARY KEY, repo TEXT NOT NULL, remote_digest TEXT NOT NULL, remote_record INTEGER NOT NULL, commit_sha TEXT NOT NULL,
-  extractor TEXT NOT NULL, built_at TEXT NOT NULL, manifest BLOB NOT NULL, manifest_sha TEXT NOT NULL, graph BLOB NOT NULL, graph_sha TEXT NOT NULL, report TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS code_map_version_repo ON code_map_version (repo, id);
-CREATE TABLE IF NOT EXISTS code_map_current (repo TEXT PRIMARY KEY, version INTEGER NOT NULL REFERENCES code_map_version(id));
-CREATE TABLE IF NOT EXISTS code_map_refresh (
-  repo TEXT PRIMARY KEY, lease_token INTEGER NOT NULL DEFAULT 0, lease_owner TEXT, lease_until TEXT,
-  request_id INTEGER NOT NULL DEFAULT 0, requested_at TEXT, requested_by TEXT,
-  failures INTEGER NOT NULL DEFAULT 0, retry_after TEXT, last_error TEXT, last_checked_at TEXT,
-  seen_digest TEXT, seen_record INTEGER, seen_commit TEXT, seen_extractor TEXT, seen_state TEXT,
-  spawn_pid INTEGER, spawn_pgid INTEGER, spawn_started TEXT, spawn_folder TEXT, enforced TEXT, proxy TEXT
-);
-CREATE TABLE IF NOT EXISTS code_map_family (
-  root_task TEXT PRIMARY KEY, repo TEXT NOT NULL, arm TEXT NOT NULL CHECK (arm IN ('map','holdout')), enrolled_at TEXT NOT NULL, observe_until TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS code_map_family_repo ON code_map_family (repo);
-CREATE TABLE IF NOT EXISTS code_map_snapshot (
-  run INTEGER PRIMARY KEY, state TEXT NOT NULL CHECK (state IN ('map','off','none','remote-changed','holdout','unavailable')),
-  version INTEGER, excerpt TEXT NOT NULL, excerpt_sha TEXT NOT NULL, file_selected INTEGER NOT NULL CHECK (file_selected IN (0,1))
-);
-CREATE INDEX IF NOT EXISTS code_map_snapshot_version ON code_map_snapshot (version);
-CREATE TABLE IF NOT EXISTS code_map_delivery (
-  id INTEGER PRIMARY KEY, run INTEGER NOT NULL, attempt INTEGER NOT NULL, at TEXT NOT NULL,
-  outcome TEXT NOT NULL CHECK (outcome IN ('delivered','not-delivered')),
-  reason TEXT CHECK (reason IS NULL OR reason IN ('no-confinement','write-failed','sha-mismatch','version-pruned','not-selected')), path_sha TEXT,
-  UNIQUE (run, attempt)
-);
-CREATE TABLE IF NOT EXISTS code_map_meta (id INTEGER PRIMARY KEY CHECK (id = 1), run_watermark INTEGER NOT NULL);
-CREATE TRIGGER IF NOT EXISTS code_map_version_no_update BEFORE UPDATE ON code_map_version BEGIN SELECT RAISE(ABORT,'a code map version is immutable'); END;
-CREATE TRIGGER IF NOT EXISTS code_map_version_guarded_delete BEFORE DELETE ON code_map_version
-WHEN EXISTS (SELECT 1 FROM code_map_current WHERE version = OLD.id)
-  OR EXISTS (SELECT 1 FROM code_map_snapshot s JOIN run r ON r.id = s.run WHERE s.version = OLD.id AND r.outcome IS NULL)
-BEGIN SELECT RAISE(ABORT,'a code map version in use stays'); END;
-CREATE TRIGGER IF NOT EXISTS code_map_family_no_update BEFORE UPDATE ON code_map_family BEGIN SELECT RAISE(ABORT,'a family arm is frozen'); END;
-CREATE TRIGGER IF NOT EXISTS code_map_family_no_delete BEFORE DELETE ON code_map_family BEGIN SELECT RAISE(ABORT,'a family arm is frozen'); END;
-CREATE TRIGGER IF NOT EXISTS code_map_snapshot_no_update BEFORE UPDATE ON code_map_snapshot BEGIN SELECT RAISE(ABORT,'a code map snapshot is immutable'); END;
-CREATE TRIGGER IF NOT EXISTS code_map_snapshot_no_delete BEFORE DELETE ON code_map_snapshot BEGIN SELECT RAISE(ABORT,'a code map snapshot is immutable'); END;
-CREATE TRIGGER IF NOT EXISTS code_map_delivery_no_update BEFORE UPDATE ON code_map_delivery BEGIN SELECT RAISE(ABORT,'a code map delivery is immutable'); END;
-CREATE TRIGGER IF NOT EXISTS code_map_delivery_no_delete BEFORE DELETE ON code_map_delivery BEGIN SELECT RAISE(ABORT,'a code map delivery is immutable'); END;
-CREATE TRIGGER IF NOT EXISTS code_map_meta_no_update BEFORE UPDATE ON code_map_meta BEGIN SELECT RAISE(ABORT,'the watermark is set once'); END;
-CREATE TRIGGER IF NOT EXISTS code_map_meta_no_delete BEFORE DELETE ON code_map_meta BEGIN SELECT RAISE(ABORT,'the watermark is set once'); END;
-`;
 
 /** The tables and triggers V152_SCHEMA makes, for the startup check and the tests. */
-export const V152_TABLES = Object.freeze(["code_map_version", "code_map_current", "code_map_refresh", "code_map_family", "code_map_snapshot", "code_map_delivery", "code_map_meta"] as const);
 export const V152_TRIGGERS = Object.freeze(["code_map_version_no_update", "code_map_version_guarded_delete", "code_map_family_no_update", "code_map_family_no_delete", "code_map_snapshot_no_update",
   "code_map_snapshot_no_delete", "code_map_delivery_no_update", "code_map_delivery_no_delete", "code_map_meta_no_update", "code_map_meta_no_delete"] as const);
-/** v152: a saved project reads the map on, with no enrollment yet. */
-export const V152_ADDED_COLUMNS: Readonly<Record<string, Readonly<Record<string, { definition: string; saved: string }>>>> = Object.freeze({
-  project: {
-    code_map: { definition: "INTEGER NOT NULL DEFAULT 1 CHECK (code_map IN (0,1))", saved: "1" },
-    code_map_enroll_until: { definition: "TEXT", saved: "NULL" },
-  },
-});
 
 const sha = (value: string | Buffer): string => createHash("sha256").update(value).digest("hex");
 export const digestOfUrl = (url: string): string => sha(url);
@@ -103,7 +51,7 @@ export function readRefresh(store: Store, repo: string): Refresh | null {
 }
 const ensureRefresh = (store: Store, repo: string): void => { store.handle.prepare("INSERT OR IGNORE INTO code_map_refresh (repo) VALUES (?)").run(repo); };
 
-export const LEASE_MS = 10 * 60_000;
+const LEASE_MS = 10 * 60_000;
 export type Lease = { repo: string; token: number; owner: string; requestId: number; previous: SpawnRecord };
 
 /** Take the lease in one statement. A takeover always gets a higher token; null when it is held. */
@@ -139,7 +87,7 @@ export const recordCheck = (store: Store, lease: Lease, facts: CheckFacts, now: 
     [now.toISOString(), facts.digest, facts.record, facts.commit, facts.extractor, facts.state, facts.enforced ?? null, facts.proxy ?? null]);
 /** What the peek saw, kept even if the build then fails: the page's "Main has moved to …". */
 export const recordPeek = (store: Store, lease: Lease, commit: string): boolean => fenced(store, lease, "seen_commit = ?", [commit]);
-export const BACKOFF_MS = [30 * 60_000, 2 * 3_600_000, 6 * 3_600_000] as const;
+const BACKOFF_MS = [30 * 60_000, 2 * 3_600_000, 6 * 3_600_000] as const;
 /** A failed check: 30 minutes, then 2 hours, then 6 hours. */
 export function recordFailure(store: Store, lease: Lease, why: string, state: string, now: Date): boolean {
   const failures = readRefresh(store, lease.repo)?.failures ?? 0;
@@ -147,7 +95,7 @@ export function recordFailure(store: Store, lease: Lease, why: string, state: st
   return fenced(store, lease, "failures = failures + 1, retry_after = ?, last_error = ?, last_checked_at = ?, seen_state = ?", [new Date(now.getTime() + wait).toISOString(), why.slice(0, 300), now.toISOString(), state]);
 }
 
-export const REQUEST_GAP_MS = 10 * 60_000;
+const REQUEST_GAP_MS = 10 * 60_000;
 /** Queue a manual check: at most one per project per 10 minutes. It never bypasses back-off. */
 export function requestRefresh(store: Store, repo: string, by: string, now: Date): "queued" | "already-queued" {
   return store.transact(() => {
@@ -247,10 +195,3 @@ export function forgetCodeMap(store: Store, repo: string): void {
   store.handle.prepare(`DELETE FROM code_map_version WHERE repo = ? AND id NOT IN (SELECT s.version FROM code_map_snapshot s JOIN run r ON r.id = s.run WHERE s.version IS NOT NULL AND r.outcome IS NULL)`).run(repo);
 }
 
-/** The startup check: a store at this version holds every table and trigger, or its map can't be trusted. */
-export function codeMapShapeProblem(db: { prepare(sql: string): { get(...args: string[]): unknown } }): string | null {
-  const has = db.prepare("SELECT 1 FROM sqlite_master WHERE type = ? AND name = ?");
-  for (const table of V152_TABLES) if (has.get("table", table) === undefined) return `the code map table ${table} is missing`;
-  for (const trigger of V152_TRIGGERS) if (has.get("trigger", trigger) === undefined) return `the code map trigger ${trigger} is missing`;
-  return null;
-}

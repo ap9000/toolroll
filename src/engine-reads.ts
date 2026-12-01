@@ -37,15 +37,15 @@ import { wasInterrupted } from "./run-ending.js";
 import { agentChoicesFor, routeOfTask } from "./agentconfig.js";
 
 /** A run that is the task's delivered result (task-views.ts runIsTaskResult): a finished build or investigation. */
-export const isResultRun = (run: Pick<Run, "role" | "finishedAt">): boolean => run.finishedAt !== null && (run.role === "builder" || run.role === "scout");
+const isResultRun = (run: Pick<Run, "role" | "finishedAt">): boolean => run.finishedAt !== null && (run.role === "builder" || run.role === "scout");
 
 /** Any builder or scout run a live terminal can open on (finished, failed, or still running). */
-export const isTakeOverRun = (run: Pick<Run, "role">): boolean => run.role === "builder" || run.role === "scout";
+const isTakeOverRun = (run: Pick<Run, "role">): boolean => run.role === "builder" || run.role === "scout";
 
 const VALID_SHA = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
 
 /** A recorded full git commit SHA (SHA-1 or SHA-256), or null. */
-export const validSha = (value: string | null | undefined): string | null =>
+const validSha = (value: string | null | undefined): string | null =>
   value !== null && value !== undefined && VALID_SHA.test(value) ? value : null;
 
 /** The commit Toolroll opens a build terminal on: the build's own saved commit when it made one, else the base commit it started from. */
@@ -583,7 +583,7 @@ export function taskResultOf(store: Store, evidenceRoot: string, family: TaskFam
 }
 
 /** An agent's setup as the agents read says it: Toolroll's own commands (agent-detect.ts AGENT_SETUP). */
-export function setupOf(id: string, home: string | null = null): AgentsRead["agents"][number]["setup"] {
+function setupOf(id: string, home: string | null = null): AgentsRead["agents"][number]["setup"] {
   const setup = agentSetupOf(id);
   if (setup === null) return { install: null, canInstall: false, signIn: null, canSignIn: false, key: null, check: null, note: null, registry: null, registryUnsure: false };
   const pkg = setup.installRun?.binary === "npm" ? setup.installRun.args[2] ?? null : null;
@@ -615,7 +615,7 @@ export function agentsReadOf(detection: AgentDetection | null, view: "full" | "s
 // ---- Plan failures (the stranger test, round 10) --------------------------------------------------------------------
 
 /** The incidents only a planning turn opens (claim.ts sealPlanFailure): Plan again resolves them, never Retry. */
-export const PLANNER_INCIDENTS: Readonly<Record<string, "plan" | "question" | "stalled">> = Object.freeze({
+const PLANNER_INCIDENTS: Readonly<Record<string, "plan" | "question" | "stalled">> = Object.freeze({
   "malformed-plan": "plan", "malformed-decision": "question", "plan-attempts-exhausted": "stalled",
 });
 
@@ -628,7 +628,7 @@ function latestFinishedPlanner(planners: readonly Run[]): Run | null {
 }
 
 /** The line a stopped plan reads as: what stopped it, in plain words (needs-you.ts), never the attempt's own message. */
-export function planStoppedLine(kind: "plan" | "question" | "stalled", strikes: number, reason: string | null): string {
+function planStoppedLine(kind: "plan" | "question" | "stalled", strikes: number, reason: string | null): string {
   if (kind === "plan") return "The plan didn't pass its checks.";
   if (kind === "question") return "The planner's question didn't pass its checks.";
   const why = failedAttemptSentence(reason).replace(/[.\s]+$/, "").replace(/^./, first => first.toLowerCase());

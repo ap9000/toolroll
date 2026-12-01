@@ -22,7 +22,7 @@ import { grantTool, type ToolIo } from "./subagent-tools.js";
 import { SUBAGENT_TEMPLATES } from "./subagents.js";
 
 /** A tool a kit's subagent works better with: the catalog entry that connects it, and why. */
-export type KitTool = { tool: string; label: string; why: string };
+type KitTool = { tool: string; label: string; why: string };
 export type Kit = {
   id: string; name: string; promise: string;
   /** The subagent it hires: a template, and the name it starts with. */

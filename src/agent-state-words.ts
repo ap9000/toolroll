@@ -10,11 +10,7 @@ export const STATE_WORDS: Record<DisplayState, string> = {
   "needs-you": "Needs you", failed: "Failed", stuck: "Stuck", paused: "Paused", working: "Working", waiting: "Waiting", done: "Done", idle: "Idle",
 };
 /** For someone who may not act on it: the obligation is still there, and still counts. */
-export const NEEDS_SOMEONE = "Needs someone";
 /** Each state's tone, for the console's one palette (attention, problem, live, ready, done, muted). */
-export const STATE_TONE: Record<DisplayState, "attention" | "problem" | "live" | "ready" | "done" | "muted"> = {
-  "needs-you": "attention", failed: "problem", stuck: "problem", paused: "muted", working: "live", waiting: "muted", done: "ready", idle: "muted",
-};
 
 export type StateCounts = Record<DisplayState, number>;
 export const NO_COUNTS: StateCounts = Object.freeze({ "needs-you": 0, failed: 0, stuck: 0, paused: 0, working: 0, waiting: 0, done: 0, idle: 0 });

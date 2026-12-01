@@ -8,9 +8,9 @@
 import type { SpendItem } from "./spend.js";
 import type { Database } from "./store.js";
 
-export type TierTask = { taskId: string; tier: string; size: string | null; planRuns: number; minutesToResult: number | null; microusd: number };
-export type TierRow = { tier: string; tasks: number; results: number; medianMinutesToResult: number | null; planRuns: number; microusd: number };
-export type TierSaved = {
+type TierTask = { taskId: string; tier: string; size: string | null; planRuns: number; minutesToResult: number | null; microusd: number };
+type TierRow = { tier: string; tasks: number; results: number; medianMinutesToResult: number | null; planRuns: number; microusd: number };
+type TierSaved = {
   /** Small changes that built with no planner run. */
   plansSkipped: number;
   /** Those skipped plans at this month's median planner run, in minutes; null when no planner run was measured. */

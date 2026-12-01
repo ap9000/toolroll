@@ -148,10 +148,10 @@ export type MainProtection = { effective: boolean; missing: string[]; notYetRequ
  * package carries, then the package assembled, checked and packed), and the publish job that publishes exactly that
  * tarball. The tag runs no tests again. Nothing else reported on the merge commit (main-push.yml) holds publication. */
 export const RELEASE_TAG_CHECKS = ["release proof", "package / binary · darwin-arm64", "package / binary · darwin-x64", "package / binary · linux-x64", "package / binary · linux-arm64", "package / assemble", "publish"] as const;
-export const RELEASE_TAG_WORKFLOW = ".github/workflows/publish.yml";
+const RELEASE_TAG_WORKFLOW = ".github/workflows/publish.yml";
 
 export const RELEASE_STEPS = ["gate", "approval", "check", "complete", "quiet", "deploy", "link", "ci", "merge", "tree", "tag", "publish", "homebrew", "done"] as const;
-export type ReleaseStep = typeof RELEASE_STEPS[number];
+type ReleaseStep = typeof RELEASE_STEPS[number];
 type WaitingStep = WaitLimit;
 /** How long each waiting step may take, in minutes, before the release stops there (rerunning continues from it). The
  * check's covers the first attempt and the two same-commit reruns the plane may give it, each of which a busy machine
@@ -182,7 +182,6 @@ export type CheckRun = { name: string; status: string; conclusion: string | null
  * incident and twice per candidate — for a release check and for a GitHub CI job alike. A failing test, a typecheck, an
  * attack test, a migration: none tolerated. An unexplained failure blocks, and a person decides.
  */
-export const INFRA_RERUNS_PER_INCIDENT = 1;
 export const INFRA_RERUNS_PER_CANDIDATE = 2;
 /** One failed attempt that a later attempt of the same job passed. */
 export type CheckFailure = { id: number; name: string; conclusion: string | null };
@@ -213,7 +212,7 @@ export type GateState = {
 export type Installed = { services: string[]; clis: { name: string; runtime: string | null }[]; versions?: Record<string, string | null> };
 
 /** A CLI name's link on PATH and where it pointed before the release moved it (release-links.ts). */
-export type SavedLink = { name: string; path: string; before: string | null; foreign?: true };
+type SavedLink = { name: string; path: string; before: string | null; foreign?: true };
 /** A deployment that stopped and couldn't recover. `gate`: the update pause it left, when its journal is before the swap. */
 export type DeployStop = { ok: false; message: string; gate?: { id: string; phase: string } };
 /** The tap's formula for a version: current, a proposal open, missing — or `newer`: the tap's default branch already
@@ -222,18 +221,18 @@ export type HomebrewState = { kind: "current" } | { kind: "proposed"; pr: number
 /** Homebrew after publication (pipeline-speed.md, P1): its own durable state, finished by `toolroll release <branch>`.
  * `pending`: a change proposed or its checks still running; `failed`: its checks failed (a later run reads them again);
  * `current`: merged, or already on the tap; `superseded`: the tap already names a newer version, so nothing was changed. */
-export type HomebrewProgress = "pending" | "failed" | "current" | "superseded";
+type HomebrewProgress = "pending" | "failed" | "current" | "superseded";
 
 /** One commit that landed after the approval, with its files and line counts (release_carry). */
-export type LandedCommit = { sha: string; files: { path: string; added: number; deleted: number }[] };
+type LandedCommit = { sha: string; files: { path: string; added: number; deleted: number }[] };
 /** A release's authority record as the coordinator reads it (store.ts release_authority). */
-export type AuthorityView = { id: number; generation: number; state: string; tipSha: string; tipTask: string; version: string; pr: number; landed: LandedCommit[] };
-export type ReleaseAction = "dispatch" | "deploy" | "merge" | "complete";
+type AuthorityView = { id: number; generation: number; state: string; tipSha: string; tipTask: string; version: string; pr: number; landed: LandedCommit[] };
+type ReleaseAction = "dispatch" | "deploy" | "merge" | "complete";
 /** The plane's answer after a failed release check: rerun (confirmed infrastructure), already rerunning, or stop. */
 export type FailureClassName = "deterministic" | "infrastructure" | "unknown" | "agent-behaviour";
-export type RecheckView = { action: "rerun"; why: string } | { action: "pending" } | { action: "stop"; class: FailureClassName | null; why: string };
+type RecheckView = { action: "rerun"; why: string } | { action: "pending" } | { action: "stop"; class: FailureClassName | null; why: string };
 
-export type OperationView = { id: string; kind: "deploy" | "merge"; state: "reserved" | "running" | "succeeded" | "failed" | "unknown"; candidate: string; externalRef: string | null; reservedAt: string;
+type OperationView = { id: string; kind: "deploy" | "merge"; state: "reserved" | "running" | "succeeded" | "failed" | "unknown"; candidate: string; externalRef: string | null; reservedAt: string;
   /** Reserved by a person's own deploy run (deploy-browser.mjs), not a coordinator. */
   direct: boolean;
   /** Whether the process that issued it is proven gone (store.ts releaseIssuerGone): read when the view is made. */
@@ -244,7 +243,7 @@ export type OperationView = { id: string; kind: "deploy" | "merge"; state: "rese
   stage: string | null };
 /** The release's authority record, through the plane's store (release-once.md). Absent: a plane too old to carry, and
  * every commit asks for a person as before. */
-export type ReleaseAuthorityAdapter = {
+type ReleaseAuthorityAdapter = {
   authority(taskId: string): Promise<AuthorityView | null>;
   live(taskId: string, action: ReleaseAction): Promise<{ applies: boolean; ok: boolean; why: string | null }>;
   lease(authority: number, owner: string): Promise<{ ok: true; epoch: number } | { ok: false; why: string }>;
@@ -291,7 +290,7 @@ export type ReleaseAuthorityAdapter = {
 };
 
 /** What the coordinator tells the plane for a person's release (release-approval.ts). Ids and its own readings only. */
-export type ReleaseReadyAdapter = {
+type ReleaseReadyAdapter = {
   /** The approval step was entered (a fresh filing or a resumed one): one notification per task and scope digest. */
   asked(taskId: string): Promise<void>;
   /** The pull request's required checks on the candidate, as this coordinator just read them. */
@@ -304,7 +303,7 @@ export type ReleaseReadyAdapter = {
 
 /** The plane's automatic release approval, as the coordinator asks it. Every answer is the plane's own: the coordinator
  * hands it ids, never evidence (the plane reads GitHub CI itself for `approve`). */
-export type AutoReleaseAdapter = {
+type AutoReleaseAdapter = {
   /** The project's "Approve automatically when checks pass", read now (off when unreadable). */
   setting(taskId: string): Promise<boolean>;
   /** Seal `auto-check` so the release check runs before anyone approves. */
@@ -561,7 +560,7 @@ class Restart extends Error {
 }
 
 /** Every commit that landed after the approval, in words: the summary and the merge message list them all. */
-export function landedWords(landed: readonly LandedCommit[]): string[] {
+function landedWords(landed: readonly LandedCommit[]): string[] {
   if (landed.length === 0) return [];
   return [`Landed after the approval (${landed.length} commit${landed.length === 1 ? "" : "s"}):`,
     ...landed.map(one => `- ${one.sha.slice(0, 7)}: ${one.files.map(file => `${file.path} (+${file.added} −${file.deleted})`).join(", ")}`)];
@@ -1893,12 +1892,12 @@ async function begin(options: ReleaseOptions, adapters: ReleaseAdapters, now: Da
 }
 
 /** Why a version can't be released from a commit, what hasn't happened, and the one way on (release-from-main.md). */
-export function mainProofWords(version: string, short: string, why: string, nothing: string): string {
+function mainProofWords(version: string, short: string, why: string, nothing: string): string {
   return `${version} can't be released from ${short}: ${why.replace(/\.$/, "")}. ${nothing}. Merge a release pull request for ${version} (\`toolroll release prepare ${version}\`), then run \`toolroll release ${version}\`.`;
 }
 
 /** The release task's goal for a release from main: what a person approves (release-from-main.md, Words). */
-export function mainGoalWords(j: Pick<ReleaseJournal, "packageName" | "packageVersion" | "candidate" | "pr" | "tag" | "full" | "main">): string {
+function mainGoalWords(j: Pick<ReleaseJournal, "packageName" | "packageVersion" | "candidate" | "pr" | "tag" | "full" | "main">): string {
   const check = j.full === true
     ? "runs the full release check on this Mac (about 40 minutes)"
     : "runs the deploy check on this Mac: it builds it, upgrades a copy of your database and starts it against that copy (about 4 minutes)";
@@ -1961,7 +1960,7 @@ async function beginMain(options: ReleaseOptions, adapters: ReleaseAdapters, now
 }
 
 /** The release before `version` by number (0.9.118 → 0.9.117), or null for a .0 (its predecessor isn't derivable). */
-export function previousVersion(version: string): string | null {
+function previousVersion(version: string): string | null {
   const match = /^(\d+)\.(\d+)\.(\d+)$/.exec(version);
   if (match === null || Number(match[3]) === 0) return null;
   return `${match[1]}.${match[2]}.${Number(match[3]) - 1}`;
@@ -2181,7 +2180,7 @@ export function prChecksVerdict(runs: readonly CheckRun[], head: string, require
  * What a failed release check means and what happens next, by its class (check-failure.ts), in words. Only confirmed
  * infrastructure reruns on its own; nothing else is rerun to pass.
  */
-export function checkFailedWords(input: { sha: string; run: number; class: FailureClassName | null; why: string; branch: string; checkout: string; taskId: string }): string {
+function checkFailedWords(input: { sha: string; run: number; class: FailureClassName | null; why: string; branch: string; checkout: string; taskId: string }): string {
   const short = input.sha.slice(0, 7), again = `\`toolroll release ${input.branch} --repo ${input.checkout} --new\``;
   switch (input.class) {
     case "deterministic":
@@ -2210,7 +2209,7 @@ export function workflowIs(path: string | null | undefined, file: string): boole
 /** The words `toolroll release` reads as its own (release-cli.ts), never as a branch: such a branch is named with --branch. */
 const RELEASE_WORDS = new Set(["status", "nightly", "carry", "revoke", "ask-every-commit", "unsandboxed-carry", "auto-approve", "publish-ok", "approve"]);
 /** How a person names this branch to `toolroll release` again. */
-export function releaseBranchArg(branch: string): string { return RELEASE_WORDS.has(branch) ? `--branch ${branch}` : branch; }
+function releaseBranchArg(branch: string): string { return RELEASE_WORDS.has(branch) ? `--branch ${branch}` : branch; }
 
 // Last in the file on purpose: the password-freshness pins count this module's functions by position.
 /** The preflight's stop when the service and the CLI names don't run one build: which runs what, which is newer, and

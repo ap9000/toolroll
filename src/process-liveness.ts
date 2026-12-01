@@ -39,7 +39,7 @@ function newerMacProcess(pid: number, witness: HistoricalWitness | undefined): b
 }
 
 /** How long a run must have been over before a number its group once held can be read as someone else's. */
-export const REUSED_GROUP_AFTER_MS = 10 * 60_000;
+const REUSED_GROUP_AFTER_MS = 10 * 60_000;
 
 /**
  * Whether a group whose exit is recorded is now a different group under the same number (macOS; run 3313's pid-less

@@ -39,11 +39,11 @@ const DAY_MS = 86_400_000;
 /** `storage clean --landed` takes only what has waited at least this long. */
 export const BACKLOG_DAYS = 7;
 /** The local branches the one-time pass looks at: Toolroll's build and plan branches, under either name. */
-export const BACKLOG_PREFIXES: readonly string[] = ["toolroll/", "toolroll-plan/", "standing-orders/"];
+const BACKLOG_PREFIXES: readonly string[] = ["toolroll/", "toolroll-plan/", "standing-orders/"];
 /** The ledger action that closes a teardown. */
 export const LANDED_CLEANED_ACTION = "landed work cleaned up";
 /** Reconcile looks at most this many results and finishes at most this many items a pass; the pass by hand has no cap. */
-export const AUTO_LOOKS = 20;
+const AUTO_LOOKS = 20;
 export const AUTO_ITEMS = 40;
 const MAIN = "refs/heads/main";
 const SHA = /^[0-9a-f]{40}$/;
@@ -54,7 +54,7 @@ export function gitOf(runner?: Runner): Git {
   return teardownGit(runner);
 }
 
-export type LandedHow = "merged" | "in-main" | "content-in-main";
+type LandedHow = "merged" | "in-main" | "content-in-main";
 /** `trusted`: it may complete a task automatically (a recorded merge, or the recorded remote's main). */
 export type LandedProof = { landed: true; how: LandedHow; reason: string; trusted: boolean } | { landed: false; why: string };
 /** What Toolroll last saw of the result's pull request. */
@@ -151,7 +151,7 @@ export async function remoteLandedProof(remote: () => Promise<RemoteMainRead>, r
 
 // ---- finding landed results ------------------------------------------------
 
-export type LandedTarget = { kind: "checkout" | "branch"; target: string; expect: string };
+type LandedTarget = { kind: "checkout" | "branch"; target: string; expect: string };
 export type LandedKeep = { repo: string; what: string; why: string };
 export type LandedCandidate = {
   repo: string; taskId: string; rootId: string; runId: number; receipt: string; head: string; finishedAt: string;

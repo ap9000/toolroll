@@ -21,10 +21,10 @@ import { mkdtempSync, readdirSync, readlinkSync, realpathSync, rmSync, writeFile
 import { constants as osConstants, tmpdir } from "node:os";
 import { join } from "node:path";
 
-export const OWNER_FILE = ".toolroll-temp-owner";
+const OWNER_FILE = ".toolroll-temp-owner";
 export const NEVER_INDEX = ".metadata_never_index";
 /** How long a suite's group has after SIGTERM before SIGKILL. */
-export const GRACE_MS = 5_000;
+const GRACE_MS = 5_000;
 const SIGNAL_CODES = { SIGINT: 130, SIGTERM: 143, SIGHUP: 129 };
 
 const sleep = ms => new Promise(done => setTimeout(done, ms));
@@ -59,7 +59,7 @@ export function removeRoot(root) {
 }
 
 /** Pids whose working folder is `root` or inside it (never this process or its ancestors): /proc on Linux, lsof on macOS. */
-export function runningInside(root) {
+function runningInside(root) {
   if (process.platform === "win32") return [];
   const bases = new Set([root]);
   try { bases.add(realpathSync(root)); } catch { return []; }

@@ -83,9 +83,9 @@ export function lastPublished(versions, count = Infinity) {
 export const ROLLBACK_FROM = "0.9.23";
 /** The oldest release that records a person's proof for each approval (0.9.64). A plane older than that can't say who
  * approved, so the deploy refuses its candidate (docs/plans/approval-policy.md; the changelog says to update first). */
-export const PERSON_PROOF_FROM = "0.9.64";
+const PERSON_PROOF_FROM = "0.9.64";
 /** The deploy's refusal over a plane with no proof on record: the facts check must end in exactly this. */
-export const NO_PROOF_REFUSAL = "A person has to approve this candidate's scope: no record shows a person approved these exact words; approve it again.";
+const NO_PROOF_REFUSAL = "A person has to approve this candidate's scope: no record shows a person approved these exact words; approve it again.";
 /** Whether `version` is at or after `from`. */
 export function atLeast(version, from) {
   const [a, b] = [version, from].map(v => v.split(".").map(Number));
@@ -671,7 +671,7 @@ async function onePath(version, { candidate, candidateDist, candidateVersion, ta
 }
 
 /** A failed version's own log for stderr: its header, then its last `max` bytes (the end says what failed). */
-export function versionLog(version, why, text, max = 16 * 1024) {
+function versionLog(version, why, text, max = 16 * 1024) {
   const bytes = Buffer.from(String(text), "utf8");
   const kept = bytes.length <= max ? bytes.toString("utf8") : `… (the last ${max} bytes of ${bytes.length})\n${bytes.subarray(bytes.length - max).toString("utf8")}`;
   return `== upgrade ${version} failed (${why}); its own log:\n${kept.trimEnd()}`;

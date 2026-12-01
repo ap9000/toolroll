@@ -1,7 +1,7 @@
 /** Live facts extracted from the approved check's ordinary output. */
-export const CHECK_SUITES = ["unit", "flows", "app"] as const;
+const CHECK_SUITES = ["unit", "flows", "app"] as const;
 export type CheckSuiteName = (typeof CHECK_SUITES)[number];
-export type CheckSuiteState = "pending" | "running" | "passed" | "failed" | "unknown";
+type CheckSuiteState = "pending" | "running" | "passed" | "failed" | "unknown";
 
 export type CheckSuiteProgress = {
   state: CheckSuiteState;
@@ -13,7 +13,7 @@ export type CheckSuiteProgress = {
   groups?: CheckGroupsProgress;
 };
 
-export type CheckGroupsProgress = { passed: number; failed: number; total: number };
+type CheckGroupsProgress = { passed: number; failed: number; total: number };
 
 export type CheckProgressSnapshot = {
   version: 1;
@@ -56,7 +56,7 @@ function countWords(name: CheckSuiteName, suite: CheckSuiteProgress): string {
   return `${name} …`;
 }
 
-export function checkProgressLine(suites: Record<CheckSuiteName, CheckSuiteProgress>): string {
+function checkProgressLine(suites: Record<CheckSuiteName, CheckSuiteProgress>): string {
   return CHECK_SUITES.map(name => suiteWords(name, suites[name])).join(" · ");
 }
 
@@ -318,7 +318,7 @@ type ParallelRun = { suite: "flows" | "app" | null; total: number; groups: Map<s
 const emptyGroup = (): GroupRun => ({ passed: 0, failed: 0, skipped: 0, total: null, result: null });
 
 /** How often a running check's display snapshot may be written: the page and the phone read it, nobody needs more. */
-export const CHECK_PROGRESS_WRITE_MS = 1_000;
+const CHECK_PROGRESS_WRITE_MS = 1_000;
 
 export type ProgressWriter = {
   /** A display snapshot: written now if the last write is old enough, else kept (the newest wins) for one later write.

@@ -17,7 +17,7 @@ export type ReplyVoice = {
 };
 
 /** A reply longer than this is counted as long in the eval's report. */
-export const LONG_REPLY_CHARACTERS = 320;
+const LONG_REPLY_CHARACTERS = 320;
 
 const CODE = /```[\s\S]*?(?:```|$)|`[^`\n]+`/g;
 const OWNER_AS_ADDRESS = /(?<![\w-])the\s+owner(?![\w-])/i;

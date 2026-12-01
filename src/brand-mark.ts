@@ -18,14 +18,14 @@ const ALIASES: Record<string, BrandIconId> = {
  * The icon for a service id, catalog tool name, chat app or integration key
  * ("telegram", "agent:codex", "mcp:<repo>:sentry"), or null for a letter.
  */
-export function brandIconFor(name: string): BrandIconId | null {
+function brandIconFor(name: string): BrandIconId | null {
   const key = name.toLowerCase().replace(/^agent:/, "").replace(/^mcp:.*:/, "");
   if (Object.hasOwn(BRAND_ICONS, key)) return key as BrandIconId;
   return ALIASES[key] ?? null;
 }
 
 /** The letter a mark without a logo shows. */
-export function brandLetter(label: string): string {
+function brandLetter(label: string): string {
   return (label.trim().match(/[\p{L}\p{N}]/u)?.[0] ?? "?").toUpperCase();
 }
 
@@ -46,10 +46,4 @@ export function brandMarkHtml(name: string | null, label: string, connected: boo
 }
 
 /** Where the integration tiles (Settings → Tools) switch to their phone layout, and the mark with them. */
-export const TILE_PHONE = "@media(max-width:600px)";
 
-/** The mark's own sizes; `--brand-mark` is its side, for layouts that line up beside it. */
-export const BRAND_MARK_CSS = `:root{--brand-mark:32px}${TILE_PHONE}{:root{--brand-mark:28px}}` +
-  `.brand-mark{box-sizing:border-box;flex:0 0 auto;width:var(--brand-mark);height:var(--brand-mark);border-radius:8px;display:inline-grid;place-items:center;background:var(--so-neutral-soft);color:var(--so-muted);font-style:normal;font-weight:600;font-size:15px;line-height:1}` +
-  `.brand-mark svg{display:block;width:calc(var(--brand-mark) * .625);height:calc(var(--brand-mark) * .625)}.brand-mark[data-connected="true"]{color:var(--so-ink)}` +
-  `${TILE_PHONE}{.brand-mark{font-size:14px}}`;

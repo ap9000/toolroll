@@ -67,7 +67,7 @@ export type ApprovalSummary = {
 };
 
 /** The project's usual settings for this scope's agent, as a plain task filed now would be sealed with them. */
-export type UsualSettings = { profile: ExecutionProfile | null; qualityMode: QualityMode };
+type UsualSettings = { profile: ExecutionProfile | null; qualityMode: QualityMode };
 
 /** What a revision's sentence says, read from the store (store.revisionLineageOf and the source's own scope). */
 export type RevisionFacts = {
@@ -91,9 +91,9 @@ export type SummaryContext = {
   evidence?: string | null;
 };
 
-export const NO_CONTEXT: SummaryContext = { usual: null, revision: null, rules: null };
+const NO_CONTEXT: SummaryContext = { usual: null, revision: null, rules: null };
 
-export const USUAL_LABEL = "Your usual project settings";
+const USUAL_LABEL = "Your usual project settings";
 const OTHER_LABEL = "Other settings";
 
 /** How each requirement is shown to be met, in plain words. */
@@ -244,7 +244,7 @@ function fallbackDifferences(scope: Scope): string[] {
 
 /** The revision's sentences: which build it revises, then (as notes) whether anything was copied, whether its limits
  * changed, and what an extra attempt needs. Each changed limit is its own row (`revisionChanges`). */
-export function revisionParts(facts: RevisionFacts): { lead: string; notes: string[] } {
+function revisionParts(facts: RevisionFacts): { lead: string; notes: string[] } {
   const notes: string[] = [];
   if (!facts.hadPlan) notes.push("The earlier version had no plan, so nothing was copied.");
   else if (facts.changed !== null && facts.changed.length === 0) notes.push("It keeps the same limits.");
@@ -264,7 +264,7 @@ export function revisionWords(facts: RevisionFacts): string {
 }
 
 /** Each limit a revision changes from the build it revises, as a row: "Network: was …, now …" (never folded). */
-export function revisionChangeRows(facts: RevisionFacts | null): SummaryRow[] {
+function revisionChangeRows(facts: RevisionFacts | null): SummaryRow[] {
   return (facts?.changed ?? []).map(one => ({ label: `${one.label.charAt(0).toUpperCase()}${one.label.slice(1)}`, words: `was ${one.was}, now ${one.now}`, fields: [] }));
 }
 
@@ -460,7 +460,7 @@ export function describeScope(scope: Scope, readiness: ReadinessLookup = NO_READ
 /** The project's usual settings for this scope's agent: the profile a plain task filed now would be sealed with on that
  * same agent (so its built-in limits compare like for like), and the installation's checks level. Null when the
  * project's configuration can't say (the summary then calls the rest "Other settings"). */
-export function usualSettingsOf(store: Store, repo: string | null, scope: Pick<Scope, "profile">, platform: NodeJS.Platform = process.platform): UsualSettings | null {
+function usualSettingsOf(store: Store, repo: string | null, scope: Pick<Scope, "profile">, platform: NodeJS.Platform = process.platform): UsualSettings | null {
   const qualityMode = store.qualityDefault().mode;
   const profile = scope.profile ?? null;
   if (profile === null) return { profile: null, qualityMode };
@@ -495,7 +495,7 @@ export function limitChanges(before: Scope, next: Scope): LimitChange[] {
 }
 
 /** A revision's facts from its lineage and the source's own scope. */
-export function revisionFactsOf(store: Store, lineage: RevisionLineage | null, scope: Scope): RevisionFacts | null {
+function revisionFactsOf(store: Store, lineage: RevisionLineage | null, scope: Scope): RevisionFacts | null {
   if (lineage === null) return null;
   const source = lineage.sourceHadScope ? store.getScope(lineage.sourceTask) : null;
   const changed = source === null ? null : limitChanges(source, scope);

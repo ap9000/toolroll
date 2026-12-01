@@ -146,7 +146,6 @@ export type LeadToolContext = {
 
 export type LeadToolResult = { ok: true; body: unknown } | { ok: false; message: string };
 
-export { reportSummaryFor } from "./report-summary.js";
 import { reportSummaryFor } from "./report-summary.js";
 import { labelOf, nameOf, summaryOf, zonesOf } from "./subagent-admin.js";
 import { SUBAGENT_TEMPLATES, withSection } from "./subagents.js";
@@ -265,7 +264,7 @@ export function honestText(value: unknown, maxChars: number): value is string {
   return honest(value, maxChars);
 }
 
-export function readOptionalText(value: unknown, maxChars: number): string | null | undefined {
+function readOptionalText(value: unknown, maxChars: number): string | null | undefined {
   if (value === undefined || value === null) return null;
   return honest(value, maxChars) ? value : undefined;
 }
@@ -496,7 +495,7 @@ const ROLE_OF_WORD: Record<string, Phase> = { planner: "plan", plan: "plan", bui
  * pick. Nothing here is a term chat may bind on its own; every change goes
  * through a confirmed card into the one authenticated edit transaction.
  */
-export function agentsOver(store: Store, taskId: string, now: Date): Record<string, unknown> | null {
+function agentsOver(store: Store, taskId: string, now: Date): Record<string, unknown> | null {
   const ref = store.lookupRef(taskId);
   if (ref === null) return null;
   const routed = routeOfTask(store, taskId, ref, now);
@@ -589,9 +588,9 @@ const LEAD_TOOL_KEYWORDS: Partial<Record<LeadToolName, readonly string[]>> = {
 };
 
 /** At most this many find_tools searches per reply, results per search, and bytes of found tool schemas per reply. */
-export const FIND_TOOLS_PER_TURN = 3;
-export const FIND_TOOLS_MAX_RESULTS = 6;
-export const FIND_TOOLS_SCHEMA_BYTES = 48_000;
+const FIND_TOOLS_PER_TURN = 3;
+const FIND_TOOLS_MAX_RESULTS = 6;
+const FIND_TOOLS_SCHEMA_BYTES = 48_000;
 const FIND_TOOLS_NONE = "Nothing matched. The other tools cover flows, subagents, sweeps, agents and models, project tools and integrations, controls and settings pages, holds and the queue, task actions (retry, stop, merge), result images and evidence, people, promises, Direct Chats, and Toolroll's UI appearance/theme/colors/chat bubbles — search again with one of those words.";
 
 const MAKE_WORDS = new Set(["make", "add", "create", "set", "draft", "new", "start", "change", "edit", "build", "run", "hold", "cancel", "release", "move", "switch", "turn"]);

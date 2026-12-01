@@ -177,7 +177,7 @@ export async function runLeadFollowPass(input: LeadFollowInput): Promise<void> {
 }
 
 /** How long a burst of one sweep's updates is held so it lands on one page (docs/plans/lead-fan-out.md). */
-export const SWEEP_SETTLE_MS = 2 * 60_000;
+const SWEEP_SETTLE_MS = 2 * 60_000;
 
 /**
  * Whether to hold this pass's page for a sweep: every unread event is a sweep child's, a sweep among them still has

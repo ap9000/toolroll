@@ -60,10 +60,10 @@ import {
 } from "./contracts/flow.js";
 import { isRecord } from "./is-record.js";
 
-export { CHOICES_MAX, CHOICES_MIN, FLOW_COLORS, FLOW_END, FLOW_MERGE_METHODS, FLOW_STAGE_KINDS, LONGEST_WAIT_MINUTES, SCRIPT_LANGUAGES, SCRIPT_NAME, sortKeyOf };
+export { CHOICES_MAX, CHOICES_MIN, FLOW_COLORS, FLOW_END, FLOW_MERGE_METHODS, FLOW_STAGE_KINDS, SCRIPT_LANGUAGES, SCRIPT_NAME, sortKeyOf };
 export type {
-  FlowChoice, FlowColor, FlowDefinition, FlowEmail, FlowLimit, FlowMergeMethod, FlowRequest, FlowSort, FlowSortAnswer, FlowSortNote, FlowStage, FlowStageKind,
-  FlowStepInput, FlowTool, FlowWait, FlowZone, ScriptLanguage,
+  FlowChoice, FlowColor, FlowDefinition, FlowLimit, FlowSort, FlowStage, FlowStageKind,
+  FlowStepInput, FlowWait, FlowZone, ScriptLanguage,
 } from "./contracts/flow.js";
 
 /** What each kind is called and does, in the words the canvas uses. */
@@ -91,7 +91,7 @@ export const FLOW_KIND_WORDS: Record<FlowStageKind, { label: string; about: stri
 export const LANGUAGE_WORDS: Record<ScriptLanguage, string> = { shell: "Shell", python: "Python", node: "Node" };
 
 /** The default for "sure enough to act alone". */
-export const SORT_SURE_AT = 0.8;
+const SORT_SURE_AT = 0.8;
 
 const HEADER = /^[A-Za-z0-9][A-Za-z0-9-]{0,63}$/;
 
@@ -119,7 +119,7 @@ export function clockTime(value: unknown): string | null {
   const match = typeof value === "string" ? /^\s*([01]?[0-9]|2[0-3]):([0-5][0-9])\s*$/.exec(value) : null;
   return match === null ? null : `${match[1]!.padStart(2, "0")}:${match[2]}`;
 }
-export function knownTimeZone(zone: string): boolean {
+function knownTimeZone(zone: string): boolean {
   try { new Intl.DateTimeFormat("en-GB", { timeZone: zone }); return true; } catch { return false; }
 }
 /** Whether a time falls inside an "hours" wait (22:00–06:00 runs past midnight), in its time zone or this computer's. */
@@ -265,7 +265,7 @@ const issue = (path: string, what: string, kind: ContractIssue["kind"] = "invali
 /** What JSON Schema can't say about a drawing, each named by its path: paths lead to zones that exist and never back into
  * their own zone, answers and options have names of their own, a web address's host is written out, tool arguments are a
  * JSON object, an hours wait's times differ in a real time zone, and a merge comes after a person's decision. */
-export function drawingProblems(definition: FlowDefinition): ContractIssue[] {
+function drawingProblems(definition: FlowDefinition): ContractIssue[] {
   const problems: ContractIssue[] = [];
   const ids = new Set<string>();
   definition.stages.forEach((stage, index) => {
@@ -580,7 +580,7 @@ function limitFromStep(step: FlowStepFields, old: FlowLimit | null, at: string, 
 }
 
 /** What a draft zone asks for when the steps leave it out. */
-export const DRAFT_DEFAULT = "Write a short, friendly reply to the person who sent this card, in plain words.";
+const DRAFT_DEFAULT = "Write a short, friendly reply to the person who sent this card, in plain words.";
 
 /** What an agent is asked when the steps leave it out: the card, any send-back note, and every earlier research step's report. */
 function defaultInstructions(kind: "task" | "report", earlier: readonly FlowStage[]): string {

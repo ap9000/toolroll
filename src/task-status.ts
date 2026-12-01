@@ -15,7 +15,7 @@ import { html, type Html } from "./html.js";
 import type { AssignmentSnapshot } from "./assignment.js";
 import { FAILED_CHECK } from "./result-acts.js";
 import { CODE_READING, NEEDS, needSentence, waitSentence, type NeedAction, type NeedContext, type NeedKey, type WaitKey } from "./needs-you.js";
-export type { NeedKey, WaitKey } from "./needs-you.js";
+export type { WaitKey } from "./needs-you.js";
 
 /** A cancelled task with a successor reads "Replaced by <id>" everywhere, never "Cancelled". */
 export const replacedWords = (successor: string): string => `Replaced by ${successor}`;
@@ -30,14 +30,14 @@ export const HEADLINE_TONE: Readonly<Record<Headline, HeadlineTone>> = {
 };
 
 /** The project's own checks and the pull request's CI are two different things, never one word (Checks beside CI). */
-export const CHECKS_LABEL = "Project checks";
-export const PR_CI_LABEL = "PR CI";
+const CHECKS_LABEL = "Project checks";
+const PR_CI_LABEL = "PR CI";
 /** The one verb for opening a saved result, on every surface. */
 export const OPEN_RESULT = "Open result";
 /** A machine-run check under way (a prepared candidate: no agent runs), on every surface that has no richer words. */
 export const MACHINE_CHECK_RUNNING = "Running the check on the prepared version.";
 
-export type DetailKey = "checks" | "pull-request" | "requirements" | "evidence";
+type DetailKey = "checks" | "pull-request" | "requirements" | "evidence";
 /** The row's small icon: the only coloured part of a detail. `failed` is red
  * and only ever appears under the Failed headline; `note` is ink, with a caution mark. */
 export type DetailMark = "ok" | "running" | "none" | "note" | "failed";
@@ -68,7 +68,7 @@ export type ChecksFact = {
  * `covered`. `running`: a check is waiting for its batch or running on this commit. */
 export type ReleaseState = "pending" | "covered" | "running";
 export const CHECKED_AT_RELEASE = "Checks deferred to release";
-export function releaseStateOf(checks: Pick<ChecksFact, "status" | "level" | "release"> | null | undefined): ReleaseState | undefined {
+function releaseStateOf(checks: Pick<ChecksFact, "status" | "level" | "release"> | null | undefined): ReleaseState | undefined {
   if (checks?.level !== "off" || checks.status === "passed" || checks.status === "failed") return undefined;
   return checks.release != null ? "covered" : "pending";
 }
@@ -123,12 +123,12 @@ export function approvedCheckStateOf(checks: Pick<ChecksFact, "status" | "level"
 }
 
 /** The Project checks row for a check whose command was approved again since it ran (one whole sentence). */
-export const CHECKS_STALE_ROW = "Out of date: the check command changed since they ran";
+const CHECKS_STALE_ROW = "Out of date: the check command changed since they ran";
 /** The road's Checks step for a check whose command was approved again since it ran: out of date, never a failure. */
 export const CHECKS_OUT_OF_DATE = "Checks out of date";
 /** A saved check that can't be read, in the words every surface uses. */
 export const CHECK_UNREADABLE = "The check result couldn't be read.";
-export const CHECK_UNREADABLE_ASK = `${CHECK_UNREADABLE} Run checks on it, or open the result to see why.`;
+const CHECK_UNREADABLE_ASK = `${CHECK_UNREADABLE} Run checks on it, or open the result to see why.`;
 /** A saved check whose files are intact but whose command was approved again since it ran. */
 export const CHECK_COMMAND_CHANGED = "The check command changed since this check; run checks again.";
 const unreadableAsk = (checks: Pick<ChecksFact, "cause"> | null | undefined): string => checks?.cause === "command-changed" ? CHECK_COMMAND_CHANGED : CHECK_UNREADABLE_ASK;
@@ -140,12 +140,12 @@ export type CompletionBlocker = { key: "check-failed" | "check-missing" | "crite
 export type ChecksBatch = { state: "waiting" | "together" | "split" | "conflict" | "alone"; tested: string | null; peers: string[] };
 
 /** "T2", "T2 and T3", "T2, T3 and 2 more": short enough for one line. The full list is on the result. */
-export function peerWords(peers: readonly string[], shown = 2): string {
+function peerWords(peers: readonly string[], shown = 2): string {
   if (peers.length <= shown) return peers.length <= 1 ? peers.join("") : `${peers.slice(0, -1).join(", ")} and ${peers.at(-1)}`;
   return `${peers.slice(0, shown).join(", ")} and ${peers.length - shown} more`;
 }
 /** "Checked together with T2 on 1a2b3c4": every surface says a shared check the same way, naming the commit it tested. */
-export function checkedTogetherWords(batch: ChecksBatch): string | null {
+function checkedTogetherWords(batch: ChecksBatch): string | null {
   const sha = short(batch.tested);
   return batch.state === "together" && batch.peers.length > 0 && sha !== null ? `Checked together with ${peerWords(batch.peers)} on ${sha}` : null;
 }
@@ -583,7 +583,7 @@ export function unverifiedWhenRefuted(requirements: NonNullable<TaskStatusFacts[
 }
 
 /** Saved evidence health from the receipt's artifact list and its caveats. */
-export function evidenceOf(receipt: AssignmentSnapshot["receipt"], problems: readonly string[] = receipt?.caveats ?? []): NonNullable<TaskStatusFacts["evidence"]> | null {
+function evidenceOf(receipt: AssignmentSnapshot["receipt"], problems: readonly string[] = receipt?.caveats ?? []): NonNullable<TaskStatusFacts["evidence"]> | null {
   if (receipt === null) return null;
   // The check's own reading is the Project checks row's to say (a changed command is not a missing file).
   problems = problems.filter(one => one !== receipt.checks.detail);
@@ -685,7 +685,7 @@ const ICON_PATHS: Record<DetailMark, Html> = {
   note: html`<path d="M12 8v5"/><path d="M12 16.5h.01"/><path d="M10.3 3.9 2.4 18a2 2 0 0 0 1.7 3h15.8a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/>`,
   failed: html`<path d="M18 6 6 18M6 6l12 12"/>`,
 };
-export const statusIconSvg = (mark: DetailMark): Html =>
+const statusIconSvg = (mark: DetailMark): Html =>
   html`<svg class="status-icon status-icon--${mark}" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON_PATHS[mark]}</svg>`;
 
 /** The detail rows as server HTML: quiet rows, colour only on the icon. */
@@ -700,15 +700,7 @@ export function statusDetailsHtml(status: TaskStatus): Html {
 
 /** The status card's fold of exact reasons: "More", never a third thing called Details. */
 export const STATUS_MORE = "More";
-/** The technical reasons, one tap away. */
-export function statusWhyHtml(status: TaskStatus, extra: readonly string[] = [], diagnostics: readonly { token: string; label: string; detail: string }[] = []): Html {
-  const lines = [...new Set([...status.details.flatMap(one => one.why === null ? [] : [`${one.label}: ${one.why}`]), ...status.why, ...extra])];
-  if (lines.length === 0 && diagnostics.length === 0) return html``;
-  return html`<details class="status-why"><summary>${STATUS_MORE}</summary>${lines.map(one => html`<p class="meta">${one}</p>`)}${diagnostics.map(one => html`<p class="meta" data-work-diagnostic="${one.token}">${one.label} · ${one.detail}</p>`)}</details>`;
-}
 
-/** Shared CSS for the server-rendered status: neutral rows, coloured icons. */
-export const TASK_STATUS_CSS = `.status-headline{display:flex;align-items:center;gap:.6rem;margin:0;font-size:1.125rem;font-weight:600;color:var(--foreground)}.status-headline i{width:.625rem;height:.625rem;border-radius:999px;flex-shrink:0;background:var(--muted-foreground)}[data-headline-tone=live] .status-headline i{background:var(--so-info,#0d74ce)}[data-headline-tone=attention] .status-headline i{background:var(--so-attention,var(--attention))}[data-headline-tone=ready] .status-headline i{background:transparent;box-shadow:inset 0 0 0 2px var(--so-success,#218358)}[data-headline-tone=success] .status-headline i{background:var(--so-success,#218358)}[data-headline-tone=danger] .status-headline i{background:var(--so-danger,#c4320a)}.status-sentence{margin:.35rem 0 0;color:var(--muted-foreground)}.status-details{list-style:none;margin:.75rem 0 0;padding:.25rem 0 0;border-top:1px solid var(--so-line,var(--border))}.status-detail{display:grid;grid-template-columns:14px 7.5rem minmax(0,1fr);align-items:center;gap:.6rem;padding:.4rem 0;font-size:.8125rem;color:var(--foreground)}.status-detail .status-icon{align-self:center;color:var(--muted-foreground)}.status-detail--ok .status-icon{color:var(--so-success,#218358)}.status-detail--running .status-icon{color:var(--so-info,#0d74ce)}.status-detail--note .status-icon{color:var(--so-ink)}.status-detail--failed .status-icon{color:var(--so-danger,#c4320a)}.status-detail-label{color:var(--muted-foreground)}.status-detail-text{display:flex;flex-wrap:wrap;align-items:baseline;gap:0 .6rem;min-width:0;overflow-wrap:anywhere}.status-detail-text a{color:inherit}.status-detail-act{font-weight:600;white-space:nowrap}.status-detail--note .status-detail-act{color:var(--so-ink)}@media(max-width:480px){.status-detail{grid-template-columns:14px 6.5rem minmax(0,1fr);min-height:2.75rem;padding:.25rem 0}.status-detail-text a{display:inline-block;padding:.75rem 0;margin:-.75rem 0}}.status-why{border:0;padding:0;margin:.25rem 0 0;background:transparent;box-shadow:none}.status-why>summary{cursor:pointer;min-height:2.75rem;display:list-item;align-content:center;font-size:.8125rem;color:var(--muted-foreground)}.status-why p{margin:.25rem 0 .5rem}.receipt-note{display:flex;align-items:center;gap:.45rem;font-size:.8125rem;color:var(--foreground)}.receipt-note .status-icon{color:var(--so-ink)}`;
 
 /** A dispatch diagnosis as its stage, for the phone and CLI reads that hold
  * no assignment. A done task is Complete once a person marked its result;

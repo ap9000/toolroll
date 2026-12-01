@@ -32,7 +32,6 @@ import type { LeadImageAttachment, LeadImageMediaType } from "../converse.js";
 import { LEAD_MAX_IMAGES_PER_MESSAGE } from "../converse.js";
 import type { Store } from "../store.js";
 
-export const CHAT_ATTACH_FEATURE = "chat.attach.v1";
 /** One part's decoded bytes: base64 of this (57,336 bytes) plus the request around it fits one 60,000-byte frame. */
 export const UPLOAD_PART_BYTES = 43_000;
 /** One `chat.attachment.read` piece (its base64, envelope included, stays far under the 1 MiB unary limit). */
@@ -57,8 +56,8 @@ export const ATTACHMENT_LIMITS = {
 const UPLOAD_TTL_MS = 24 * 3_600_000;
 const ATTACHED_AFTER_CLOSE_MS = 30 * 86_400_000;
 
-export type AttachmentKind = "image" | "file" | "page";
-export const ATTACHMENT_MIMES: Readonly<Record<AttachmentKind, readonly string[]>> = Object.freeze({
+type AttachmentKind = "image" | "file" | "page";
+const ATTACHMENT_MIMES: Readonly<Record<AttachmentKind, readonly string[]>> = Object.freeze({
   image: ["image/jpeg", "image/png"],
   page: ["image/jpeg"],
   file: ["text/plain", "text/markdown", "application/json", "application/pdf"],
@@ -91,7 +90,7 @@ export function sanitizeAttachmentName(raw: unknown, fallback = "attachment"): s
 // ---- content checks --------------------------------------------------------------------------------------------------
 
 /** The type a file's bytes say it is (images and PDFs by magic; anything else is text only if it reads as UTF-8). */
-export function sniffAttachment(bytes: Buffer): "image/jpeg" | "image/png" | "application/pdf" | "text" | null {
+function sniffAttachment(bytes: Buffer): "image/jpeg" | "image/png" | "application/pdf" | "text" | null {
   if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return "image/jpeg";
   if (bytes.length >= 8 && bytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return "image/png";
   if (bytes.length >= 5 && bytes.subarray(0, 5).toString("latin1") === "%PDF-") return "application/pdf";
@@ -179,7 +178,7 @@ export function pngProblem(bytes: Buffer): string | null {
 const SECRET_WORDS = "That file looks like it contains a password or key, so it wasn't kept. Remove it and attach the file again.";
 
 /** A text file: UTF-8, no NUL bytes, no line that looks like a password or key. */
-export function textProblem(bytes: Buffer): string | null {
+function textProblem(bytes: Buffer): string | null {
   let text: string;
   try { text = new TextDecoder("utf-8", { fatal: true }).decode(bytes); } catch { return "That file isn't plain text."; }
   if (text.includes("\u0000")) return "That file isn't plain text.";
@@ -200,7 +199,7 @@ export function textProblem(bytes: Buffer): string | null {
  *    map never changes a run's text;
  *  - literal strings (escapes, octal), hex strings and UTF-16 are decoded, and pieces are joined across TJ arrays,
  *    text blocks and ActualText ligature spans before scanning. */
-export type PdfText = { ok: true; strings: string; checked: string[] } | { ok: false; problem: string };
+type PdfText = { ok: true; strings: string; checked: string[] } | { ok: false; problem: string };
 
 const PDF_UNCHECKABLE = "That PDF can't be checked here. Send it as a text file, or a smaller, unprotected PDF.";
 const PDF_IMAGE_FILTERS = new Set(["DCTDecode", "DCT", "JPXDecode", "JBIG2Decode", "CCITTFaxDecode", "CCF"]);
@@ -353,7 +352,7 @@ function throughMap(bytes: Buffer, cmap: CMap): string {
   return text;
 }
 
-export function pdfText(bytes: Buffer): PdfText {
+function pdfText(bytes: Buffer): PdfText {
   try { return readPdfText(bytes); } catch (error) {
     if (error instanceof PdfRefused) return { ok: false, problem: PDF_UNCHECKABLE };
     throw error;
@@ -510,7 +509,7 @@ export function pdfProblem(bytes: Buffer): string | null {
 }
 
 /** Every check for one finished upload, by its declared kind and type. Null when it passes. */
-export function attachmentProblem(kind: AttachmentKind, mime: string, bytes: Buffer): { code: string; message: string } | null {
+function attachmentProblem(kind: AttachmentKind, mime: string, bytes: Buffer): { code: string; message: string } | null {
   const sniffed = sniffAttachment(bytes);
   const asText = mime === "text/plain" || mime === "text/markdown" || mime === "application/json";
   if (!(ATTACHMENT_MIMES[kind] ?? []).includes(mime) || (asText ? sniffed !== "text" : sniffed !== mime)) {
@@ -1018,7 +1017,7 @@ export type ChatAttachments = ReturnType<typeof createChatAttachments>;
 
 /** What an account's attachments take, until the bytes are actually freed: every row (a retired one stays counted until
  * the sweep deletes its file and then the row) and every upload under way. */
-export function accountBytesUsed(store: Pick<Store, "handle">, account: string): number {
+function accountBytesUsed(store: Pick<Store, "handle">, account: string): number {
   return Number(store.handle.prepare(`SELECT (SELECT COALESCE(SUM(expected_bytes), 0) FROM companion_upload WHERE account = ? AND state = 'uploading')
     + (SELECT COALESCE(SUM(bytes), 0) FROM chat_attachment WHERE account = ?) AS n`).get(account, account)?.["n"] ?? 0);
 }

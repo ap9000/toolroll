@@ -28,7 +28,7 @@ import { NO_AGENT_YET } from "../agent-detect.js";
 import type { Store } from "../store.js";
 
 /** Why the sample project wasn't added, as a fixed key in the address (never words from it). */
-export const SAMPLE_PROBLEMS = {
+const SAMPLE_PROBLEMS = {
   "no-root": "There's no project folder to put the sample in. Add a folder instead.",
   exists: `A folder named ${SAMPLE_PROJECT_NAME} is already there and wasn't made here, so nothing was changed.`,
   failed: "The sample project couldn't be made. Nothing was added. Try again, or add a folder instead.",

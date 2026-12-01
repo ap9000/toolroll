@@ -10,7 +10,7 @@
  */
 const FRAGMENT = /^\/r\/[0-9]{1,15}\?fragment=diff-file&path=[^#]*$/;
 
-export function loadLazyDiff(file: HTMLDetailsElement, fetcher: typeof fetch = (input, init) => fetch(input, init)): Promise<void> {
+function loadLazyDiff(file: HTMLDetailsElement, fetcher: typeof fetch = (input, init) => fetch(input, init)): Promise<void> {
   const href = file.getAttribute("data-diff-lazy") ?? "";
   const body = file.querySelector<HTMLElement>("[data-diff-body]");
   if (!FRAGMENT.test(href) || body === null || file.hasAttribute("data-diff-loaded") || file.hasAttribute("data-diff-loading")) return Promise.resolve();

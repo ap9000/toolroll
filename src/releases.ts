@@ -17,14 +17,14 @@ import type { Store } from "./store.js";
 
 export const RELEASE_CACHE_FILE = "latest-release.json";
 /** Holds "off" while a person has switched the daily check off on Settings → Updates. */
-export const UPDATE_SWITCH_FILE = "update-check";
-export const RUNNER_VERSIONS_FILE = "runner-versions.json";
+const UPDATE_SWITCH_FILE = "update-check";
+const RUNNER_VERSIONS_FILE = "runner-versions.json";
 export const CHECK_EVERY_MS = 24 * 60 * 60 * 1000;
-export const CHECK_TIMEOUT_MS = 5_000;
+const CHECK_TIMEOUT_MS = 5_000;
 /** The npm registry `toolroll update` downloads releases from. */
 export const REGISTRY = "https://registry.npmjs.org";
-export const REGISTRY_URL = `${REGISTRY}/toolroll/latest`;
-export const RELEASES_PAGE = "https://github.com/ap9000/toolroll/releases/tag/";
+const REGISTRY_URL = `${REGISTRY}/toolroll/latest`;
+const RELEASES_PAGE = "https://github.com/ap9000/toolroll/releases/tag/";
 const NOTES_API = "https://api.github.com/repos/ap9000/toolroll/releases/tags/";
 const NOTES_MAX = 20_000;
 const VERSION = /^\d{1,6}\.\d{1,6}\.\d{1,6}(?:-[0-9A-Za-z.-]{1,40})?$/;
@@ -242,7 +242,7 @@ export async function latestVersionNow(io: { fetch?: typeof fetch } = {}): Promi
 
 /** What a release says about itself in one line ("Release 0.9.9: lighter tests, cleaner status"), when its notes
  * have such a line; null otherwise. */
-export function releaseSummary(notes: string, version: string): string | null {
+function releaseSummary(notes: string, version: string): string | null {
   const escaped = version.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const line = new RegExp(`^\\s*(?:#{1,6}\\s*)?(?:Toolroll\\s+)?(?:Release\\s+)?v?${escaped}\\s*[:—–-]\\s*(.+?)\\s*$`, "im").exec(notes);
   const summary = line?.[1]?.replace(/[*_`]/g, "").replace(/\s+/g, " ").replace(/[.\s]+$/, "").trim() ?? "";

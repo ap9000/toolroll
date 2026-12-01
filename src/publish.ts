@@ -33,7 +33,7 @@ import type { Publication, PublicationGrant, Store } from "./store.js";
 import { parseCiRollup, recordCiChecks, releasePublication, mergeIntentRecoveryHeld, settleObservedMergeIntent } from "./store.js";
 import { headWithin } from "./names.js";
 
-export const BODY_TEMPLATE_VERSION = 2;
+const BODY_TEMPLATE_VERSION = 2;
 /** After this many failed attempts a publication stops retrying and pages instead. */
 export const MAX_PUBLISH_ATTEMPTS = 5;
 const EXEC_TIMEOUT_MS = 60_000;
@@ -531,11 +531,11 @@ function firstLine(text: string): string {
 
 // ---- the merge sweep (v21; four review rounds are the spec) ---------------
 
-export const MERGE_LEASE_MS = 5 * 60_000;
+const MERGE_LEASE_MS = 5 * 60_000;
 // F1: a firing row is STALE only when this deadline passes - one sweep
 // interval plus grace, stamped at the CAS, never a guess.
-export const FIRING_GRACE_MS = 10 * 60_000;
-export const MERGE_MAX_ATTEMPTS = 3;
+const FIRING_GRACE_MS = 10 * 60_000;
+const MERGE_MAX_ATTEMPTS = 3;
 
 /** The exact terms a merge intent binds - drift supersedes, never surprises. */
 export function mergeTermsHash(grant: PublicationGrant): string {
@@ -905,7 +905,7 @@ export async function sweepMerges(
 
 /** A conditional settle (store.settleObservation) and, only when it won, that head's checks' own timing (v146 ci_check),
  * in one transaction: a stale, losing answer neither settles nor records a check. */
-export function settleWithChecks(
+function settleWithChecks(
   store: Store,
   observation: { githubRepo: string; prNumber: number; headSha: string; state: "passing" | "failing" | "running" | "none"; generation: number },
   rollup: unknown,

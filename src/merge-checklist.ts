@@ -32,15 +32,15 @@ export function landedNowOf(store: Store, assignment: AssignmentSnapshot, read: 
   return history !== null && history.landed ? { words: history.words, reverted: history.reverted } : null;
 }
 
-export const CHECKLIST_KEYS = ["plan", "build", "checks", "requirements", "pull-request", "pr-ci", "up-to-date", "conflicts", "comments", "release"] as const;
+const CHECKLIST_KEYS = ["plan", "build", "checks", "requirements", "pull-request", "pr-ci", "up-to-date", "conflicts", "comments", "release"] as const;
 export type ChecklistKey = (typeof CHECKLIST_KEYS)[number];
 /** yes: done; no: in the way (with its act when one exists); waiting: under way, nothing to do yet; unknown: Toolroll
  * keeps no record of it; note: a fact worth seeing that is not in the way (no check is set: Land doesn't need one);
  * skip: doesn't apply to this task. */
-export type ChecklistMark = "yes" | "no" | "waiting" | "unknown" | "note" | "skip";
+type ChecklistMark = "yes" | "no" | "waiting" | "unknown" | "note" | "skip";
 /** The existing act a blocker carries. `fix`: Send back, with `note` as its feedback (empty: send the saved notes). */
-export type ChecklistAct = { kind: "run-checks"; run: number } | { kind: "retry"; taskId: string } | { kind: "fix"; run: number; note: string };
-export type ChecklistRow = { key: ChecklistKey; label: string; mark: ChecklistMark; say: string; act: ChecklistAct | null };
+type ChecklistAct = { kind: "run-checks"; run: number } | { kind: "retry"; taskId: string } | { kind: "fix"; run: number; note: string };
+type ChecklistRow = { key: ChecklistKey; label: string; mark: ChecklistMark; say: string; act: ChecklistAct | null };
 export type MergeChecklist = {
   taskId: string; activeTaskId: string; run: number | null; head: string | null;
   /** yes: nothing Toolroll records is in the way; no: something is (the first `no` row); not-yet: only waiting rows.
@@ -51,7 +51,7 @@ export type MergeChecklist = {
   rows: ChecklistRow[];
 };
 
-export const CHECKLIST_LABELS: Readonly<Record<ChecklistKey, string>> = {
+const CHECKLIST_LABELS: Readonly<Record<ChecklistKey, string>> = {
   plan: "Plan approved",
   build: "Build finished",
   checks: "Project checks passed on this commit",
@@ -68,7 +68,7 @@ export const NOT_RECORDED = "Toolroll doesn't record this. The pull request on G
 /** The same, for a project that doesn't open pull requests (it may not be on GitHub at all). */
 export const NOT_RECORDED_LOCAL = "Toolroll doesn't record this. Your repository shows it.";
 /** The act labels, the same words the result page uses. */
-export const CHECKLIST_ACT_LABELS: Readonly<Record<ChecklistAct["kind"], string>> = { "run-checks": "Run checks", retry: "Retry", fix: "Ask the agent to fix" };
+const CHECKLIST_ACT_LABELS: Readonly<Record<ChecklistAct["kind"], string>> = { "run-checks": "Run checks", retry: "Retry", fix: "Ask the agent to fix" };
 
 const short = (sha: string | null | undefined): string => sha == null ? "this commit" : sha.slice(0, 7);
 /** A project with no check command: where a person sets one (Settings → Projects → the project → Checks). */

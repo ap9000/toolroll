@@ -834,7 +834,7 @@ export function createDemoSandbox(now: Date): {
 type DemoProject = "payments-api" | "web-console";
 type DemoFile = { path: string; before: string | null; after: string };
 
-export type DemoPlan = {
+type DemoPlan = {
   kind: "flaky-test" | "bug" | "copy" | "flag" | "default";
   project: DemoProject;
   title: string;
@@ -971,7 +971,7 @@ function demoLeadFiles(project: DemoProject): Record<string, string> {
 }
 
 /** The scripted lead's choice: a plan named by the request's words, else the default. */
-export function pickDemoPlan(text: string): DemoPlan {
+function pickDemoPlan(text: string): DemoPlan {
   const words = text.toLowerCase();
   if (/\b(tests?|flaky|flake|spec|ci)\b/.test(words)) return DEMO_PLANS["flaky-test"];
   if (/\b(flags?|toggle|feature|rollout)\b/.test(words)) return DEMO_PLANS.flag;

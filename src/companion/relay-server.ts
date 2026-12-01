@@ -23,7 +23,6 @@ import {
 export const RELAY_LIMITS = LIMITS;
 /** Close codes (relay/PROTOCOL.md "Close codes"). */
 export const RelayClose = CLOSE;
-export const clientRateKey = rateKeyOf;
 
 export interface ReferenceRelayOptions {
   host?: string;

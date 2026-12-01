@@ -365,7 +365,7 @@ function gitDirsOf(checkout: string, vouched: ReadonlySet<string> = NO_VOUCHED):
 
 
 /** What includeIn answers when Git didn't finish parsing the file in time: still a refusal, named as what it is. */
-export const INCLUDE_PARSE_TIMED_OUT = "Git didn't finish reading it in time";
+const INCLUDE_PARSE_TIMED_OUT = "Git didn't finish reading it in time";
 /** The include parse's own limit: a loaded machine (a CI runner's parallel test files) can take seconds to start git, and
  * a refusal that names a slow machine an "unreadable file" sent two releases chasing a config that was fine. */
 const INCLUDE_PARSE_MS = 15_000;
@@ -881,7 +881,7 @@ export const WRITE_VIEW_FLAGS: readonly string[] = ["-c", "worktree.useRelativeP
 /** Whether the checkout's .lfsconfig (read as git parses it, that file only) sets any git-lfs key that could name a
  * program (anything but INERT_LFS). A file that
  * isn't a plain one, or doesn't parse, counts as naming one. */
-export function lfsExtensionIn(checkout: string, gitFile = "git", limit?: Limit): boolean {
+function lfsExtensionIn(checkout: string, gitFile = "git", limit?: Limit): boolean {
   const path = join(checkout, ".lfsconfig");
   try { if (!lstatSync(path).isFile()) return true; } catch { return false; }
   if (limit !== undefined && limit() <= 0) return true;
@@ -971,7 +971,7 @@ const withoutFilters = (carried: readonly string[]): string[] =>
  * pager or credential helper; no network (lazy fetch off, every protocol refused); and attributes read from the empty
  * tree, so no filter or textconv a .gitattributes names can run. A diff also takes --no-ext-diff --no-textconv.
  */
-export const PAGE_READ_FLAGS: readonly string[] = [
+const PAGE_READ_FLAGS: readonly string[] = [
   "--no-lazy-fetch", "--attr-source=4b825dc642cb6eb9a060e54bf8d69288fbee4904",
   "-c", "protocol.allow=never", "-c", "core.pager=cat", "-c", "core.alternateRefsCommand=", "-c", "core.attributesFile=/dev/null",
 ];

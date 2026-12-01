@@ -81,14 +81,14 @@ export class PingBudget {
 }
 
 /** A page asks for a few rooms at once: its workspace, what it shows, its conversation. */
-export const LIVE_ROOMS_PER_PAGE = 6;
+const LIVE_ROOMS_PER_PAGE = 6;
 const ROOM_NAME = /^(workspace|task|flow|chat|team|agent|summary|agents-live|direct-chat)(?::([^?]{1,400}))?(?:\?([^#]{0,600}))?$/;
 /** At most one workspace nudge a second: a burst of writes is one re-read, the first heard at once. */
 const WORKSPACE_SETTLE_MS = 1_000;
 /** A running reply's preview: at most one snapshot every 80 ms; the last one always goes out. */
 const TURN_SETTLE_MS = 80;
 /** A summary room's `change`: the snapshot (`at`, as ever) and every project's Needs-you count (`needsYou`). */
-export function summaryFrame(fingerprint: string | null): Record<string, unknown> {
+function summaryFrame(fingerprint: string | null): Record<string, unknown> {
   const cut = fingerprint?.indexOf("\n") ?? -1;
   if (fingerprint === null || cut < 0) return { at: fingerprint };
   const count = Number(fingerprint.slice(cut + 1));
@@ -118,7 +118,7 @@ export type LiveRoom =
   | { kind: "direct-chat"; threadId: string };
 
 /** A room's name, read strictly: anything else is not a room. */
-export function parseLiveRoom(name: string): LiveRoom | null {
+function parseLiveRoom(name: string): LiveRoom | null {
   const match = ROOM_NAME.exec(name);
   if (match === null) return null;
   const [, kind, id, query] = match;

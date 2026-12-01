@@ -25,15 +25,15 @@ export type TeamsChatOptions = Omit<ChatDeliveryOptions, "state" | "label" | "me
   liveReplies?: LiveReplies };
 
 const serviceKey = (conversation: string) => `serviceUrl:${conversation}`;
-export const teamsUserId = (v: unknown): v is string => typeof v === "string" && /^29:[A-Za-z0-9_=-]{10,200}$/.test(v);
+const teamsUserId = (v: unknown): v is string => typeof v === "string" && /^29:[A-Za-z0-9_=-]{10,200}$/.test(v);
 /** A conversation id; a channel post's carries its thread as ";messageid=<first message>" (v89). */
-export const teamsConversationId = (v: unknown): v is string => typeof v === "string" && /^[A-Za-z0-9:@._%-]{8,300}(;messageid=[0-9]{1,20})?$/.test(v);
+const teamsConversationId = (v: unknown): v is string => typeof v === "string" && /^[A-Za-z0-9:@._%-]{8,300}(;messageid=[0-9]{1,20})?$/.test(v);
 const validServiceUrl = (v: unknown): v is string => {
   if (typeof v !== "string") return false;
   try { const url = new URL(v); return url.protocol === "https:" && !url.username && !url.password && !url.search && !url.hash; } catch { return false; }
 };
 
-export async function teamsMember(api: TeamsApi, state: ChatState, installation: string, member: string, channel: string): Promise<boolean> {
+async function teamsMember(api: TeamsApi, state: ChatState, installation: string, member: string, channel: string): Promise<boolean> {
   const serviceUrl = state.meta(installation, serviceKey(channel));
   if (serviceUrl === null) return false;
   try {
@@ -133,7 +133,7 @@ function openUrlAction(origin: string | null, target: ChatContent["link"]): Reco
 }
 
 /** One Adaptive Card: plain text (within PLATFORM_LIMITS.teams: teamsMessages splits longer), then the buttons (submit tokens, or one link). */
-export function teamsCard(text: string, actions: Record<string, unknown>[]): Record<string, unknown> {
+function teamsCard(text: string, actions: Record<string, unknown>[]): Record<string, unknown> {
   return {
     type: "message",
     attachments: [{
@@ -146,7 +146,7 @@ export function teamsCard(text: string, actions: Record<string, unknown>[]): Rec
 
 /** Text longer than one Teams message, as several, never cut: the leading parts as plain messages, and the last as
  * `last` makes it (a card with the buttons, or a message), so the buttons come after all of the text. */
-export function teamsMessages(text: string, markdown: boolean, last: (text: string) => Record<string, unknown>): Record<string, unknown>[] {
+function teamsMessages(text: string, markdown: boolean, last: (text: string) => Record<string, unknown>): Record<string, unknown>[] {
   // Checked whole before the cut (outbound-privacy.ts), then each activity again at the client.
   const parts = checkedChunks(text, text.length <= PLATFORM_LIMITS.teams ? [text] : splitChatText(text, PLATFORM_LIMITS.teams));
   return parts.map((part, at) => at === parts.length - 1 ? last(part) : { type: "message", text: part, textFormat: markdown ? "markdown" : "plain" });

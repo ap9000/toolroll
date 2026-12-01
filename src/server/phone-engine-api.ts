@@ -4,23 +4,22 @@
  * to fake in tests.
  */
 
-import type { CompanionService, DirectAddress, DirectPathState, HostedPathState } from "../companion/service.js";
+import type { CompanionService, DirectPathState, HostedPathState } from "../companion/service.js";
 import { listPhones as listPhoneRows, renamePhone as renamePhoneRow, revokePairedDeviceRecord, getPairedDevice,
   listAllAccountPasskeys, revokeAccountPasskey,
-  type AccountPasskeyRow, type PhoneRow, type PhoneState, type RetiredReason } from "../companion/store.js";
-import type { PairingQrPayload, PairingStatus, PairingView } from "../companion/daemon.js";
+  type AccountPasskeyRow, type PhoneRow, type RetiredReason } from "../companion/store.js";
+import type { PairingQrPayload, PairingView } from "../companion/daemon.js";
 import {
   passkeyApprovalWindowMinutes,
   setPasskeyApprovalWindowMinutes,
   parsePasskeyWindowMinutes,
-  PASSKEY_WINDOW_OPTIONS,
   type PasskeyWindowMinutes,
 } from "../companion/passkey-gate.js";
 import type { Store } from "../store.js";
 import { cancelPhoneWork, PHONE_ORIGIN_GONE } from "../companion/chat-origin.js";
 
-export type { AccountPasskeyRow, DirectAddress, DirectPathState, HostedPathState, PairingStatus, PairingView, PasskeyWindowMinutes, PhoneRow, PhoneState, RetiredReason };
-export { parsePasskeyWindowMinutes, PASSKEY_WINDOW_OPTIONS };
+export type { AccountPasskeyRow, DirectPathState, HostedPathState, PairingView, PasskeyWindowMinutes, PhoneRow, RetiredReason };
+export { parsePasskeyWindowMinutes };
 
 /** The running companion service, as the page sees it. */
 export type PhoneService = CompanionService;

@@ -10,8 +10,8 @@ import { handoverLines, handoverNoteOf } from "./handover-note.js";
 import { captureFixture, labelProviderCapture, providerCapture, providerCaptures } from "./provider-capture.js";
 import type { Store } from "./store.js";
 
-export const FINDING_ACTIONS = ["list", "show", "send", "resend", "close"] as const;
-export const CAPTURE_ACTIONS = ["list", "show", "mark", "export"] as const;
+const FINDING_ACTIONS = ["list", "show", "send", "resend", "close"] as const;
+const CAPTURE_ACTIONS = ["list", "show", "mark", "export"] as const;
 
 export type FollowThroughContext = {
   store: Store; evidenceRoot: string; now: Date;
@@ -25,7 +25,7 @@ const text = (flags: Flags, name: string): string | undefined => { const value =
 
 const findingLines = (finding: Finding): string[] => [`${findingLine(finding)}`, `  ${finding.taskId} · from ${finding.source === "lead" ? findingFromWords(finding) : finding.sentBy}: ${findingStandingWords(finding)}`];
 
-export const sendWords = (sent: Extract<SendAnswer, { ok: true }>): string => ({
+const sendWords = (sent: Extract<SendAnswer, { ok: true }>): string => ({
   running: `Finding #${sent.id} goes to the running build.`,
   "next-attempt": `Finding #${sent.id} waits for this task's next attempt.`,
   "with-person": `Finding #${sent.id} has used its rounds: it's yours to decide.`,

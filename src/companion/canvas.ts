@@ -44,7 +44,7 @@ export interface CompanionCanvasHandlers {
   call: (principal: PairedDevicePrincipal, method: string, params: Record<string, unknown>) => Promise<unknown>;
 }
 
-export type CompanionCanvasRuntime = Pick<ServerRuntime, "store" | "visible" | "managedRepos" | "familyOf" | "clock">;
+type CompanionCanvasRuntime = Pick<ServerRuntime, "store" | "visible" | "managedRepos" | "familyOf" | "clock">;
 
 /** How much Canvas work phones may hold the Mac to (defaults: CANVAS_LIMITS). */
 export interface CanvasLimits {
@@ -57,7 +57,7 @@ export interface CanvasLimits {
   perSecond: number;
 }
 
-export const CANVAS_LIMITS: CanvasLimits = { perDevice: 4, global: 8, burst: 120, perSecond: 4 };
+const CANVAS_LIMITS: CanvasLimits = { perDevice: 4, global: 8, burst: 120, perSecond: 4 };
 
 export interface CompanionCanvasDeps {
   runtime: CompanionCanvasRuntime;

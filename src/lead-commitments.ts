@@ -9,7 +9,7 @@ import { LEAD_SAY_KIND } from './lead-voice.js';
 import { leadNameOf } from './lead-identity.js';
 
 /** The table: `LEAD_COMMITMENT_SCHEMA` in store.ts (additive, no version bump). */
-export const COMMITMENT_DAYS = 7;
+const COMMITMENT_DAYS = 7;
 const DAY_MS = 86_400_000;
 /** How long an unmet condition waits before it is looked at again. */
 const RECHECK_MS = 30_000;
@@ -21,7 +21,7 @@ export const RUN_OUTCOMES = ['finished', 'built', 'failed'] as const;
 export const CHECK_RESULTS = ['passed', 'failed', 'either'] as const;
 /** Where a promise was made, and so where it is reported: `chat` is the console or terminal conversation; a phone
  * or team chat also gets the line as the lead's own message, on that chat only. */
-export const COMMITMENT_CHANNELS = ['chat', 'telegram', 'slack', 'discord', 'teams'] as const;
+const COMMITMENT_CHANNELS = ['chat', 'telegram', 'slack', 'discord', 'teams'] as const;
 export type CommitmentChannel = typeof COMMITMENT_CHANNELS[number];
 const PROMISE_KEY = 'lead-promise:';
 

@@ -19,7 +19,7 @@ import { ON_SERVER, useBrowserState } from "./render-env.js";
 
 /** The one Needs-you count, its words and the list it opens. */
 export type Needs = { count: number; saturated: boolean; label: string; href: string; scope: string | null };
-export function needsOf(workspace: BrowserWorkspace): Needs {
+function needsOf(workspace: BrowserWorkspace): Needs {
   if (workspace.needsYou) return { ...workspace.needsYou };
   // A server without the field: the count the Work row carries (the same Tasks count).
   const work = workspace.navigation.find(item => item.label === "Work" || item.label === "Home" || item.label === "Tasks");
@@ -64,7 +64,7 @@ export function publishNeeds(states: readonly BrowserProjectState[], total: numb
 
 const NAV_ICONS: Record<string, KitIcon> = { Work: "tasks", Home: "home", Tasks: "tasks", Flows: "flows", Agents: "agents", Projects: "projects", Settings: "settings" };
 export const OPEN_SEARCH_EVENT = "so:open-search";
-export const openSearch = (trigger?: HTMLElement | null): void => { window.dispatchEvent(new CustomEvent(OPEN_SEARCH_EVENT, { detail: trigger ?? null })); };
+const openSearch = (trigger?: HTMLElement | null): void => { window.dispatchEvent(new CustomEvent(OPEN_SEARCH_EVENT, { detail: trigger ?? null })); };
 
 function Brand() {
   return <a className="so-rail-brand" href="/"><span className="so-brand-mark" aria-hidden="true"><i /><i /><i /></span>Toolroll</a>;

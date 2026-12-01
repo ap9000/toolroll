@@ -17,7 +17,7 @@ import { projectName } from "./project.js";
 import type { Store } from "./store.js";
 import { shortWhen, viewerZone } from "./when.js";
 
-export const BUILDER_NOTICE_KIND = "builder-restart";
+const BUILDER_NOTICE_KIND = "builder-restart";
 /** How long a stopped builder may take to come back before the outbox says it is still restarting. */
 export const STILL_RESTARTING_AFTER_MS = 3 * 60_000;
 /** At most one "restarted automatically" an hour for a project (unless it closes a "still restarting"). */

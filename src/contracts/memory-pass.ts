@@ -10,9 +10,9 @@ import { TEXT_LIMITS, type TextLimitKey } from "../text-limits.js";
 import { limited, readVersioned, toModelSchema, versioned, type ContractResult } from "./contract.js";
 import { isRecord } from "../is-record.js";
 
-export const MEMORY_EFFECTS = ["harm", "non-compliance", "irrelevant"] as const;
-export const MEMORY_DOMAINS = ["project", "orchestration"] as const;
-export const MEMORY_PROPOSAL_KINDS = ["instruction-add", "instruction-remove", "decision-add"] as const;
+const MEMORY_EFFECTS = ["harm", "non-compliance", "irrelevant"] as const;
+const MEMORY_DOMAINS = ["project", "orchestration"] as const;
+const MEMORY_PROPOSAL_KINDS = ["instruction-add", "instruction-remove", "decision-add"] as const;
 
 /** A text field: bounded by its TEXT_LIMITS entry for the model, read as saved (verdicts kept through 0.9.36 clipped
  * a long field and marked the cut with `…`, one past the limit). */
@@ -88,7 +88,7 @@ export type SavedVerdict = z.infer<typeof savedVerdictSchema>;
  * A verdict kept before it carried `version` (through 0.9.36), as version 1. Those left a gap's `matchesGap` out when
  * there was none; that reads as null. Values are never rewritten.
  */
-export function upgradeVerdictV0(body: Record<string, unknown>): Record<string, unknown> {
+function upgradeVerdictV0(body: Record<string, unknown>): Record<string, unknown> {
   const gaps = body["gaps"];
   return {
     version: MEMORY_VERDICT_VERSION,
@@ -97,7 +97,7 @@ export function upgradeVerdictV0(body: Record<string, unknown>): Record<string, 
   };
 }
 
-export const MEMORY_VERDICT_UPGRADES = { 0: upgradeVerdictV0 } as const;
+const MEMORY_VERDICT_UPGRADES = { 0: upgradeVerdictV0 } as const;
 
 /** Read a kept verdict: version 1 as itself, an unversioned one upgraded, a newer one refused plainly. */
 export function readSavedVerdict(input: unknown): ContractResult<SavedVerdict> {

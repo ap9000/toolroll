@@ -36,16 +36,6 @@ export function composerSync(textarea: HTMLTextAreaElement): void {
   for (const send of box.querySelectorAll<HTMLButtonElement>(".k-send[data-gate]:not(:disabled)")) send.setAttribute("aria-disabled", String(!on));
 }
 
-/** Show or clear the composer's refusal under the whole box; the words stay in it. */
-export function composerError(id: string, message: string | null): void {
-  const slot = document.getElementById(`${id}-err`);
-  const textarea = document.getElementById(`${id}-text`);
-  if (slot) slot.textContent = message ?? "";
-  if (textarea) {
-    if (message) textarea.setAttribute("aria-invalid", "true");
-    else textarea.removeAttribute("aria-invalid");
-  }
-}
 
 /** Swap the send for Stop while the work runs (the icon morphs; nothing fades). */
 export function composerWorking(id: string, working: boolean): void {
@@ -58,7 +48,7 @@ export function composerWorking(id: string, working: boolean): void {
 // ---- the phone keyboard -----------------------------------------------------------------------------------------
 
 /** The visual viewport shrinks when the on-screen keyboard opens: --kb is how much of the layout it covers. */
-export function trackKeyboard(): void {
+function trackKeyboard(): void {
   const viewport = window.visualViewport;
   if (!viewport) return;
   const covered = Math.max(0, Math.round(window.innerHeight - viewport.height - viewport.offsetTop));
@@ -149,7 +139,7 @@ function close(entry: Open, how: "close" | "escape" | "scrim" | "removed"): void
 }
 
 /** An overlay whose panel a re-render or navigation removed settles as cancelled and gives the page back. */
-export function releaseRemoved(): void {
+function releaseRemoved(): void {
   for (const entry of stack.slice().reverse()) if (!entry.panel.isConnected) close(entry, "removed");
   if (stack.length === 0) { observer?.disconnect(); observer = null; }
 }

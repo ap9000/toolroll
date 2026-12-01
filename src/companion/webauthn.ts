@@ -113,7 +113,7 @@ export function normalizeAcceptNote(note: unknown): string | null {
  * remote pushed to, the base branch, the branch prefix and draft), the ones owePullRequest acts on. */
 export type PublishDestination = { githubRepo: string; remote: string; base: string; headPrefix: string; draft: boolean };
 
-export function publishDestinationOf(grant: PublishDestination | null): PublishDestination | null {
+function publishDestinationOf(grant: PublishDestination | null): PublishDestination | null {
   return grant === null ? null : { githubRepo: grant.githubRepo, remote: grant.remote, base: grant.base, headPrefix: grant.headPrefix, draft: grant.draft };
 }
 
@@ -258,7 +258,7 @@ function isOnP256Curve(xBuf: Buffer, yBuf: Buffer): boolean {
 }
 
 /** Encodes raw 32-byte (x, y) P-256 coordinates as SubjectPublicKeyInfo DER and checks Node crypto parses it. */
-export function p256CoordsToSpkiDer(x: Buffer, y: Buffer): Buffer | null {
+function p256CoordsToSpkiDer(x: Buffer, y: Buffer): Buffer | null {
   if (!isOnP256Curve(x, y)) return null;
   const spki = Buffer.concat([P256_SPKI_PREFIX, Buffer.from([0x04]), x, y]);
   try {

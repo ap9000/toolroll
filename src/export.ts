@@ -31,11 +31,11 @@ import { SUBSCRIPTION_CAPABLE, readAuthMode } from "./keys.js";
 import type { ProviderId } from "./provider.js";
 import { plural } from "./design/kit.js";
 
-export const EXPORT_FORMAT = "standing-orders/export/v1";
+const EXPORT_FORMAT = "standing-orders/export/v1";
 
-export type ExportFile = { path: string; data: Buffer };
-export type ManifestEntry = { path: string; sha256: string; bytes: number; rows?: number };
-export type ExportManifest = {
+type ExportFile = { path: string; data: Buffer };
+type ManifestEntry = { path: string; sha256: string; bytes: number; rows?: number };
+type ExportManifest = {
   format: typeof EXPORT_FORMAT;
   generatedAt: string;
   generatedBy: string;

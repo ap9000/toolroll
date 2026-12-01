@@ -33,11 +33,11 @@ export function ownFolder(path: string): boolean {
   catch { return false; }
 }
 export const ownObjects = (p: string): boolean => { try { const h = lstatSync(p); return h.isDirectory() && !h.isSymbolicLink(); } catch { return false; } };
-export const sha256Buffer = (b: Buffer | string): string => createHash("sha256").update(b).digest("hex");
-export const sha256File = (p: string): string => sha256Buffer(readFileSync(p));
+const sha256Buffer = (b: Buffer | string): string => createHash("sha256").update(b).digest("hex");
+const sha256File = (p: string): string => sha256Buffer(readFileSync(p));
 
 export const FLEXIBLE_THREAD_ID = /^[0-9a-f]{32}$/;
-export type FlexibleThreadState = "preparing" | "ready" | "removing" | "removed" | "failed";
+type FlexibleThreadState = "preparing" | "ready" | "removing" | "removed" | "failed";
 export type FlexibleThreadRow = { id: string; repo: string; baseSha: string; keepRef: string; folder: string; createdBy: string; createdAt: string; state: FlexibleThreadState; endedAt: string | null; endDetail: string | null; livePid: number | null };
 export const flexibleKeepRef = (id: string): string => `refs/toolroll/threads/${id}/base`;
 export const flexibleThreadBranch = (id: string): string => `toolroll/code-${id}`;
@@ -99,7 +99,7 @@ export function flexibleProjectKnown(store: Store, repo: string): boolean {
   return !("error" in reg) && reg.repos.includes(repo);
 }
 
-export type ProjectRefs = Readonly<Record<string, string>>;
+type ProjectRefs = Readonly<Record<string, string>>;
 type RefGit = (cwd: string, args: readonly string[]) => Promise<{ code: number; stdout: string }>;
 export async function readProjectRefs(git: RefGit, project: string): Promise<ProjectRefs | null> {
   const listed = await git(project, ["for-each-ref", "--format=%(refname)%00%(objectname)"]);
@@ -121,7 +121,7 @@ export function refSnapshotOf(store: Store, thread: string): ProjectRefs | null 
   if (!row || sha256Buffer(String(row["refs_json"])) !== row["digest"]) return null;
   try { const p = JSON.parse(String(row["refs_json"])) as unknown; return p !== null && typeof p === "object" && !Array.isArray(p) && Object.values(p).every(v => typeof v === "string") ? p as ProjectRefs : null; } catch { return null; }
 }
-export const refsChangedOutside = (b: ProjectRefs, a: ProjectRefs): string[] => [...new Set([...Object.keys(b), ...Object.keys(a)])].filter(n => !n.startsWith("refs/toolroll/") && b[n] !== a[n]).sort();
+const refsChangedOutside = (b: ProjectRefs, a: ProjectRefs): string[] => [...new Set([...Object.keys(b), ...Object.keys(a)])].filter(n => !n.startsWith("refs/toolroll/") && b[n] !== a[n]).sort();
 
 function ensurePrivateDir(dir: string): void {
   try { mkdirSync(dir, { mode: 0o700 }); } catch (e) { if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e; }
@@ -236,7 +236,7 @@ export async function removeFlexibleThread(store: Store, input: { id: string; by
 // ---------------------------------------------------------------------------
 // 5. Controlled Quarantined Import & Leftovers
 // ---------------------------------------------------------------------------
-export type FlexibleImportCheck =
+type FlexibleImportCheck =
   | "candidate-unreadable" | "candidate-changed" | "nothing-to-send" | "not-descendant" | "merge" | "too-large" | "bad-path"
   | "submodule" | "placeholder" | "protected" | "symlink" | "secret" | "unreadable" | "import-exists" | "branch-moved" | "default-branch" | "fetch-failed" | "ambiguous" | "timed-out";
 export type FlexibleImportRefusal =
@@ -262,7 +262,7 @@ const CHECK_WORDS: Readonly<Record<FlexibleImportCheck, string>> = Object.freeze
 const pre = (reason: keyof typeof PRE_WORDS, detail?: string): FlexibleImportRefusal => ({ ok: false, reason, message: detail === undefined ? PRE_WORDS[reason] : `${PRE_WORDS[reason]} (${detail})` });
 const refused = (check: FlexibleImportCheck, detail?: string): FlexibleImportRefusal => ({ ok: false, reason: "import-refused", check, message: detail === undefined ? CHECK_WORDS[check] : `${CHECK_WORDS[check]} (${detail})` });
 
-export const FLEXIBLE_IMPORT_LIMITS = Object.freeze({ commits: 1_000, objects: 50_000, blobBytes: 16 * 1024 * 1024, diskBytes: 256 * 1024 * 1024, patchBytes: 64 * 1024 * 1024, fetchMs: 120_000, objectEntries: 500_000, inflatedBytes: 512 * 1024 * 1024, treeEntries: 200_000, importMs: 300_000 });
+const FLEXIBLE_IMPORT_LIMITS = Object.freeze({ commits: 1_000, objects: 50_000, blobBytes: 16 * 1024 * 1024, diskBytes: 256 * 1024 * 1024, patchBytes: 64 * 1024 * 1024, fetchMs: 120_000, objectEntries: 500_000, inflatedBytes: 512 * 1024 * 1024, treeEntries: 200_000, importMs: 300_000 });
 export type FlexibleImportLimits = { readonly [K in keyof typeof FLEXIBLE_IMPORT_LIMITS]: number };
 const limitsOf = (over: Partial<FlexibleImportLimits> | undefined): FlexibleImportLimits => ({ ...FLEXIBLE_IMPORT_LIMITS, ...over });
 export const FLEXIBLE_IMPORTS_DIR = ".imports", FLEXIBLE_CHANGES_LIMITS = Object.freeze({ readMs: 30_000, patchBytes: 4 * 1024 * 1024 });

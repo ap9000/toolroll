@@ -85,7 +85,7 @@ export function openEvalGate(dir: string, config: EvalGateConfig): void {
 
 /** The world's gate, as this process's environment names it: null outside an eval world, its terms, or why it can't
  * be read (which refuses every dispatch). */
-export function evalWorldGate(env: Readonly<Record<string, string | undefined>> = process.env): { dir: string; config: EvalGateConfig } | { dir: string; problem: string } | null {
+function evalWorldGate(env: Readonly<Record<string, string | undefined>> = process.env): { dir: string; config: EvalGateConfig } | { dir: string; problem: string } | null {
   const dir = env[EVAL_GATE_ENV];
   if (dir === undefined || dir === "") return null;
   const bytes = readNoFollow(join(dir, CONFIG), MAX_GATE_BYTES);

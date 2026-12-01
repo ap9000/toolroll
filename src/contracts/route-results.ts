@@ -44,7 +44,7 @@ export const REASON_WORDS: Readonly<Record<RecordReason, string>> = Object.freez
 });
 
 /** Why a run was refused a cohort before dispatch: any of these makes its record not counted ("not eligible"). */
-export const INELIGIBLE_REASONS = ["no-sealed-route", "not-built-in", "large", "risky", "unsized", "strict", "evidence-demands", "automerge", "release", "protected"] as const;
+const INELIGIBLE_REASONS = ["no-sealed-route", "not-built-in", "large", "risky", "unsized", "strict", "evidence-demands", "automerge", "release", "protected"] as const;
 export type IneligibleReason = (typeof INELIGIBLE_REASONS)[number];
 
 /** Who a revision came from (task_ref.revision_origin). Only `person` rejects a record. */
@@ -52,7 +52,7 @@ export const REVISION_ORIGINS = ["person", "automatic-review", "flow", "lead", "
 export type RevisionOrigin = (typeof REVISION_ORIGINS)[number];
 
 /** A failed run's execution class, kept before the tick normalizes its reason (run.exec_class). */
-export const EXEC_CLASSES = ["model", "infrastructure"] as const;
+const EXEC_CLASSES = ["model", "infrastructure"] as const;
 export type ExecClass = (typeof EXEC_CLASSES)[number];
 
 /** The build leg's sealed selection, as a run's cohort keeps it (route v3 `selection`; earlier routes by `chosen`). */
@@ -64,7 +64,7 @@ export const selectionSchema = z.discriminatedUnion("kind", [
 export type Selection = z.infer<typeof selectionSchema>;
 
 /** One record as `toolroll models results --json` returns it. */
-export const resultRecordSchema = z.strictObject({
+const resultRecordSchema = z.strictObject({
   task: z.string(),
   repo: z.string().nullable(),
   size: z.enum(["small", "medium"]).nullable(),

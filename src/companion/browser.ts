@@ -23,7 +23,7 @@ export interface CompanionBrowserHandlers {
   closeAll: () => void;
 }
 
-export type CompanionBrowserRuntime = Pick<ServerRuntime, "store" | "managedRepos" | "clock" | "visible">;
+type CompanionBrowserRuntime = Pick<ServerRuntime, "store" | "managedRepos" | "clock" | "visible">;
 
 export interface CompanionBrowserDeps {
   runtime: CompanionBrowserRuntime;

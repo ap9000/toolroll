@@ -14,13 +14,13 @@ import { join } from "node:path";
 import { LIVE_RETAIN_MS, legacyLiveLogPath, liveLogPath, liveWindowRecords } from "./live.js";
 import type { LiveActivityKind, LiveRecord } from "./live-records.js";
 
-export const RUN_EFFICIENCY_VERSION = 3;
+const RUN_EFFICIENCY_VERSION = 3;
 /** Budgets for one derivation: never more than the live file's own cap, and a bounded record count. */
-export const EFFICIENCY_READ_BYTES = 4 * 1024 * 1024;
-export const EFFICIENCY_RECORDS = 20_000;
+const EFFICIENCY_READ_BYTES = 4 * 1024 * 1024;
+const EFFICIENCY_RECORDS = 20_000;
 const LONGEST = 5;
 
-export type StepsState = "complete" | "truncated" | "expired" | "absent";
+type StepsState = "complete" | "truncated" | "expired" | "absent";
 export type RunEfficiency = {
   version: number;
   /** Waiting to start (claimed → provider started) and the agent (provider started → finished); null when unrecorded. */

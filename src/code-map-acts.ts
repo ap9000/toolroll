@@ -8,7 +8,7 @@ import { personProof } from "./person-proof.js";
 import { machineActing } from "./scope.js";
 import type { Store } from "./store.js";
 
-export type MapPerson = { actor: string; generation: number; method: string; live?: () => boolean };
+type MapPerson = { actor: string; generation: number; method: string; live?: () => boolean };
 export type MapDoor = { kind: "person"; person: MapPerson } | { kind: "local-owner"; actor: string };
 export type MapActResult = { ok: true } | { ok: false; problem: string };
 

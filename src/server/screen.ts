@@ -66,17 +66,6 @@ export function viewScreen(title: string, view: NonNullable<NonNullable<Screen["
   return { title, body: html``, ...options, workspace: { view } };
 }
 
-export function withScript(
-  base: Screen["functional"],
-  add: NonNullable<Screen["functional"]>,
-): NonNullable<Screen["functional"]> {
-  const app = base === undefined ? add.app : base.app !== undefined && add.app !== undefined ? [...base.app, ...add.app] : undefined;
-  return {
-    script: (base?.script ?? "") + add.script,
-    fetches: (base?.fetches ?? false) || (add.fetches ?? false),
-    ...(app === undefined ? {} : { app }),
-  };
-}
 
 export const QUEUE_VIEW = "/?view=order";
 
