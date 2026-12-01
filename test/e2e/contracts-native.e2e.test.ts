@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { z } from "zod";
@@ -81,18 +81,14 @@ describe("F12 — Cross-Client Parity, Static Security Gates & Native Contracts"
 
   // ---- F12 Tier 1 (5 checks) ----
   describe("F12 Tier 1 — Contract digest, fixtures & static gates", () => {
-    test("1. GET /engine/hello contract digest matches engineContractDigest() and schemas.json (if present)", async () => {
+    test("1. GET /engine/hello contract digest matches engineContractDigest() and the Rust client's contract-digest.txt", async () => {
       const res = await admin.getJson<{ version: number; contract: string; responses: string[] }>("/engine/hello");
       expect(res.status).toBe(200);
       const digest = engineContractDigest();
       expect(res.data.version).toBe(ENGINE_API_VERSION);
       expect(res.data.contract).toBe(digest);
       expect(res.data.responses.sort()).toEqual(Object.keys(ENGINE_RESPONSES).sort());
-      const schemasPath = join(FIXTURE_DIR, "schemas.json");
-      if (existsSync(schemasPath)) {
-        const stored = JSON.parse(readFileSync(schemasPath, "utf8")) as { digest: string };
-        expect(stored.digest).toBe(digest);
-      }
+      expect(readFileSync(join(REPO_ROOT, "tui", "crates", "toolroll-api", "src", "contract-digest.txt"), "utf8").trim()).toBe(digest);
     });
 
     test.each(Object.entries(FIXTURE_MAP))("2. Fixture %s parses strictly against ENGINE_RESPONSES.%s", (file, key) => {
@@ -160,7 +156,7 @@ describe("F12 — Cross-Client Parity, Static Security Gates & Native Contracts"
     });
 
     test("3. Fixture directory contains every declared fixture file", () => {
-      const files = readdirSync(FIXTURE_DIR).filter(f => f.endsWith(".json") && f !== "schemas.json").sort();
+      const files = readdirSync(FIXTURE_DIR).filter(f => f.endsWith(".json")).sort();
       expect(files).toEqual(Object.keys(FIXTURE_MAP).sort());
     });
 

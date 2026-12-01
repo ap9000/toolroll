@@ -3,10 +3,10 @@
  * console's real answers, paths replaced) parse as their schemas exactly, keys and all, so a Rust client checking the
  * same files checks the same shapes. Every response the contract names has a fixture.
  */
-import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { describe, expect, test } from "vitest";
 import { z } from "zod";
-import { checkEngineResponse, ENGINE_API_VERSION, ENGINE_RESPONSES, engineContractDigest, engineJsonSchemas, type EngineResponseName } from "./engine-api.js";
+import { checkEngineResponse, ENGINE_API_VERSION, ENGINE_RESPONSES, engineContractDigest, type EngineResponseName } from "./engine-api.js";
 
 const DIR = new URL("../../test/fixtures/engine-api/", import.meta.url);
 /** Each fixture file and the response it is. */
@@ -53,13 +53,11 @@ const FIXTURES: Record<string, EngineResponseName> = {
   "direct-chat-attached.json": "directChatAttached",
   "direct-chat-attach-refused.json": "directChatAttached",
 };
-/** Not a response: every schema as JSON Schema, with the contract's digest (what a client generates its models from). */
-const SCHEMAS = "schemas.json";
 const fixture = (name: string): unknown => JSON.parse(readFileSync(new URL(name, DIR), "utf8"));
 
 describe("the engine API's fixtures", () => {
   test("every file is named, and every response has one", () => {
-    expect(readdirSync(DIR).filter(one => one.endsWith(".json") && one !== SCHEMAS).sort()).toEqual(Object.keys(FIXTURES).sort());
+    expect(readdirSync(DIR).filter(one => one.endsWith(".json")).sort()).toEqual(Object.keys(FIXTURES).sort());
     expect([...new Set(Object.values(FIXTURES))].sort()).toEqual(Object.keys(ENGINE_RESPONSES).sort());
   });
 
@@ -85,9 +83,11 @@ describe("the engine API's fixtures", () => {
   });
 });
 
-test("schemas.json is the contract as it is now (ENGINE_WRITE_SCHEMAS=1 rewrites it on purpose)", () => {
-  const now = { digest: engineContractDigest(), version: ENGINE_API_VERSION, ...engineJsonSchemas() };
-  if (process.env["ENGINE_WRITE_SCHEMAS"] === "1") writeFileSync(new URL(SCHEMAS, DIR), `${JSON.stringify(now, null, 2)}\n`);
-  expect(fixture(SCHEMAS)).toEqual(now);
-  expect(now.digest).toMatch(/^[0-9a-f]{64}$/);
+test("the Rust and Swift client models were generated from this contract (node scripts/gen-client-models.mjs regenerates them)", () => {
+  const digest = engineContractDigest();
+  expect(digest).toMatch(/^[0-9a-f]{64}$/);
+  const read = (path: string) => readFileSync(new URL(`../../${path}`, import.meta.url), "utf8");
+  expect(read("tui/crates/toolroll-api/src/contract-digest.txt").trim()).toBe(digest);
+  expect(read("tui/crates/toolroll-api/src/models.rs")).toContain(`"${digest}"`);
+  expect(read("swift/ToolrollShared/Sources/ToolrollShared/EngineAPIModels.swift")).toContain(`engineContractDigest = "${digest}"`);
 });

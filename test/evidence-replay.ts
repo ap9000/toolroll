@@ -29,7 +29,20 @@ export type EvidenceBaseline = {
   adjudication: Record<string, AdjudicateResult>;
 };
 
-export const evidenceBaseline = JSON.parse(readFileSync(join(root, "baseline.json"), "utf8")) as Record<string, EvidenceBaseline>;
+type RecordedBaseline = { proof: "saved" | null; handoff: "saved"; receipt: { sha256: string } | null; adjudication: Record<string, string> };
+const recorded = JSON.parse(readFileSync(join(root, "baseline.json"), "utf8")) as { outcomes: Record<string, AdjudicateResult> } & Record<`run-${string}`, RecordedBaseline>;
+
+/** baseline.json written out: "saved" is the saved file's JSON; a receipt's bytes are its compact JSON, held to the
+ * recorded sha256; each adjudication is its named outcome. */
+export const evidenceBaseline: Record<string, EvidenceBaseline> = Object.fromEntries(evidenceSamples.map(({ run, proof, handoff, receipt }) => {
+  const one = recorded[run as `run-${string}`];
+  return [run, {
+    proof: one.proof === null ? null : { ok: true, proof: JSON.parse(proof!) } as ProofParseResult,
+    handoff: JSON.parse(handoff!) as Record<string, unknown>,
+    receipt: one.receipt === null ? null : { bytes: JSON.stringify(JSON.parse(receipt!)), sha256: one.receipt.sha256 },
+    adjudication: Object.fromEntries(Object.entries(one.adjudication).map(([facts, outcome]) => [facts, recorded.outcomes[outcome]!])),
+  }];
+}));
 
 const RUBRIC: ApprovedCriterion[] = [
   { id: "c1", statement: "The change works.", evidence: ["check"] },

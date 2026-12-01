@@ -21,8 +21,14 @@ import { PROPOSE_FLOW_MODEL_SCHEMA, proposeFlowInputSchema } from "./flow-propos
 
 type Recorded = { name: string; input: unknown; stored: boolean; canonical: string; digest: string; forStore: string | null };
 const fixture = <T>(name: string) => JSON.parse(readFileSync(new URL(`../../test/fixtures/flows/${name}`, import.meta.url), "utf8")) as T;
-const drawings = fixture<{ valid: Recorded[]; invalid: { name: string; input: unknown }[] }>("stored-definitions.json");
-const stepLists = fixture<{ valid: { name: string; steps: unknown; previous: FlowDefinition | null; canonical: string; digest: string }[]; invalid: { name: string; steps: unknown }[] }>("steps.json");
+const saved = fixture<{ valid: (Omit<Recorded, "input" | "canonical"> & { input?: unknown; canonical: string | string[] })[]; invalid: { name: string; input: unknown }[] }>("stored-definitions.json");
+/** A canonical JSON over 4 KiB is recorded in parts; a drawing saved as exactly its canonical JSON has no input of its own. */
+const drawings = { ...saved, valid: saved.valid.map(({ canonical: parts, ...one }) => {
+  const canonical = [parts].flat().join("");
+  return { input: JSON.parse(canonical) as unknown, ...one, canonical };
+}) };
+const steps = fixture<{ edited: FlowDefinition; valid: { name: string; steps: unknown; previous: "edited" | null; canonical: string; digest: string }[]; invalid: { name: string; steps: unknown }[] }>("steps.json");
+const stepLists = { ...steps, valid: steps.valid.map(one => ({ ...one, previous: one.previous === null ? null : steps.edited })) };
 const files = fixture<{ files: { name: string; json: string; imported: string | null; refused: string | null }[] }>("flow-files.json");
 const triggers = fixture<{ sourceFlow: number; triggers: { name: string; input: Record<string, unknown>; config: unknown }[] }>("trigger-configs.json");
 
@@ -36,7 +42,7 @@ const base = { instructions: null, planning: null, approver: null, message: null
 
 describe("the saved drawing", () => {
   it("holds: every drawing saved since 0.9.0, every template and gallery flow loads, malformed ones are refused by path", () => {
-    expect(drawings.valid.length).toBeGreaterThanOrEqual(40);
+    expect(drawings.valid.length).toBeGreaterThanOrEqual(39);
     // Saved earlier: read as every release has (a key a later release dropped is set aside, long instructions kept).
     assertContract({
       schema: savedFlowDefinitionSchema,

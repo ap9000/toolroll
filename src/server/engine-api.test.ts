@@ -467,7 +467,7 @@ describe("every answer is its contract's shape", () => {
   });
 
   test("work rows, step cards, the diff and one file, and a LiveSession window", async () => {
-    // The handshake first: this build's contract, the one the fixtures and schemas.json hold.
+    // The handshake first: this build's contract, the one the fixtures and the client models hold.
     expect(helloSchema.parse((await read("operator", "/engine/hello")).body)).toMatchObject({ version: 1, contract: engineContractDigest() });
     expect((await read("operator", "/engine/agents?fresh=1")).status).toBe(400);
     workRowsSchema.parse((await read("operator", "/work/rows")).body);

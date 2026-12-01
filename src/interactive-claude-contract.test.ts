@@ -14,7 +14,6 @@ test("runtime and terminal facts are additive; legacy windows still parse", () =
   for (const change of [{ protocol: 2 }, { cols: 0 }, { generation: 0 }, { lifecycle: "ready" }, { control: "granted" }, { executable: "claude" }]) {
     expect(threadFactsSchema.safeParse({ ...fixture.thread, terminal: { ...fixture.thread.terminal, ...change } }).success).toBe(false);
   }
-  // Generated schema fixture intentionally unchanged: lead regenerates ENGINE_WRITE_SCHEMAS=1, then reviews digest.
 });
 
 test("keys, slash commands, fake permission, resize, Unicode, long output and controlled exit", async () => {

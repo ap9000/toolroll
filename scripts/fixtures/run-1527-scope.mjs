@@ -17,8 +17,7 @@
  * verbatim. The acceptance ids and statements are the ones both versions
  * carried.
  *
- * Shared by src/builder.test.ts (the durable regression) and
- * scripts/natural-instructions-smoke.mjs (the bounded real-model check).
+ * Read by src/builder.slow.test.ts (the durable regression).
  */
 
 /** The exact phrases the run 1527 handoff quoted as its reason to stop. */
