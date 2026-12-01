@@ -20,6 +20,7 @@ import {
   KSelect,
   KSwitchInput,
   KTextarea,
+  type KButtonProps,
 } from "../ui/kit/index.js";
 import { isTypedOnlyProof, LocalStepUpContext, Passwordless, PostForm, StepUpContext, StepUpField } from "../ui/index.js";
 import type { SettingsBlockItem, SettingsFieldSpec, SettingsFormSpec, SettingsProjectChoice, SettingsSectionBlock } from "./settings-types.js";
@@ -105,6 +106,12 @@ export function KSettingsRecord({
 }
 
 /** PostForm wrapper that injects `<input type="hidden">` fields safely (avoiding DOM `hidden` bool). */
+/** A form that is one small submit button (with its hidden fields), in a row of actions with `acts`. */
+export function PostButton({ action, fields, acts, ...button }: { action: string; fields?: Readonly<Record<string, string>>; acts?: boolean } & KButtonProps): React.ReactElement {
+  const submit = <KButton sm type="submit" {...button} />;
+  return <HiddenPostForm action={action} hiddenFields={fields}>{acts ? <KActs>{submit}</KActs> : submit}</HiddenPostForm>;
+}
+
 export function HiddenPostForm({
   hiddenFields,
   children,

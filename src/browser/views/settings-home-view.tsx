@@ -7,7 +7,7 @@ import { HUB_ANCHORS } from "../../settings-anchors.js";
 import { flagsOf, groupTitle, needsByGroup, RESULT_SHOT_CHOICES, settingsNeeds } from "../../settings-shared.js";
 import type { EmailFacts, ProviderFacts, SettingsFacts, SettingsGroup } from "../../settings-data.js";
 import { KActs, KButton, KChip, KDisclose, KFormRow, KIcon, KLinkButton, KNeedsPanel, KNote, KSettingsShell } from "../ui/kit/index.js";
-import { HiddenPostForm, KCode, KSettingsRecord, KSettingsSection, SettingsAnswer, SettingsSectionForm } from "./settings-form.js";
+import { HiddenPostForm, PostButton, KCode, KSettingsRecord, KSettingsSection, SettingsAnswer, SettingsSectionForm } from "./settings-form.js";
 
 const CHAT_APPS = [
   ["telegram", "Telegram"],
@@ -766,9 +766,7 @@ function AlertsGroupView({ facts, flags }: { facts: SettingsFacts; flags: Record
                   sub={dev.state === "ok" ? undefined : dev.state === "failing" ? "Failing" : "Expired"}
                   action={
                     dev.removable ? (
-                      <HiddenPostForm action="/push/remove" hiddenFields={{ id: String(dev.id) }}>
-                        <KButton sm variant="ghost" type="submit" label={`Remove ${dev.words.split(" · ")[0] ?? "device"}`} />
-                      </HiddenPostForm>
+                      <PostButton action="/push/remove" fields={{ id: String(dev.id) }} variant="ghost" label={`Remove ${dev.words.split(" · ")[0] ?? "device"}`} />
                     ) : undefined
                   }
                 />

@@ -29,6 +29,7 @@ import {
 import { ReauthProof, StepUpField } from "../ui/index.js";
 import {
   HiddenPostForm,
+  PostButton,
   KCode,
   KSettingsRecord,
   KSettingsSection,
@@ -313,9 +314,7 @@ export function ModePageReactView({ view }: { view: ModePageView }): React.React
                 sub={`Signed by ${view.live.signedBy} · ends ${view.live.until}`}
                 action={
                   view.approver ? (
-                    <HiddenPostForm action="/mode/revoke">
-                      <KButton sm type="submit" label="End this mode now" />
-                    </HiddenPostForm>
+                    <PostButton action="/mode/revoke" label="End this mode now" />
                   ) : undefined
                 }
               />
@@ -584,14 +583,7 @@ export function ControlPageView({ view }: { view: Extract<SettingsBrowserView, {
           }
           lead={setup.connectionDetail}
         >
-          <HiddenPostForm
-            action="/settings/connection/check"
-            hiddenFields={{ provider: setup.provider, return: `/control?provider=${encodeURIComponent(setup.provider)}` }}
-          >
-            <KActs>
-              <KButton sm type="submit" label="Check again" />
-            </KActs>
-          </HiddenPostForm>
+          <PostButton action="/settings/connection/check" fields={{ provider: setup.provider, return: `/control?provider=${encodeURIComponent(setup.provider)}` }} label="Check again" acts />
         </KSettingsSection>
       ) : null}
       <KSettingsSection id="control-setup" title="Builder settings">
@@ -620,11 +612,7 @@ export function ControlPageView({ view }: { view: Extract<SettingsBrowserView, {
             ? "Repository instructions are installed."
             : (setup.instructionsNote ?? "Add Toolroll workflow instructions to this repository.")}
         </KNote>
-        <HiddenPostForm action="/control/instructions-preview" hiddenFields={{ repo: setup.repo }}>
-          <KActs>
-            <KButton type="submit" variant="outline" sm label="Preview instructions" />
-          </KActs>
-        </HiddenPostForm>
+        <PostButton action="/control/instructions-preview" fields={{ repo: setup.repo }} variant="outline" label="Preview instructions" acts />
       </KSettingsSection>
     </KSettingsShell>
   );
@@ -948,9 +936,7 @@ export function ModelsPageView({
                 {manage ? (
                   <KActs>
                     <KLinkButton sm href={`${scopedHref(one.repo)}&suggestion=${encodeURIComponent(one.id)}#models-suggested`} label="Review change" />
-                    <HiddenPostForm action="/settings/models/not-now" hiddenFields={{ scope: one.repo, id: one.id }}>
-                      <KButton sm variant="ghost" type="submit" label="Not now" />
-                    </HiddenPostForm>
+                    <PostButton action="/settings/models/not-now" fields={{ scope: one.repo, id: one.id }} variant="ghost" label="Not now" />
                   </KActs>
                 ) : null}
               </KFormRow>
@@ -963,9 +949,7 @@ export function ModelsPageView({
                       <StepUpField proof="models-rules" value={acceptPw} onChange={setAcceptPw} />
                       <KButton sm type="submit" label={one.save} />
                     </HiddenPostForm>
-                    <HiddenPostForm action="/settings/models/not-now" hiddenFields={{ scope: one.repo, id: one.id }}>
-                      <KButton sm variant="ghost" type="submit" label="Not now" />
-                    </HiddenPostForm>
+                    <PostButton action="/settings/models/not-now" fields={{ scope: one.repo, id: one.id }} variant="ghost" label="Not now" />
                   </KActs>
                 ) : null}
               </KFormRow>
@@ -981,14 +965,10 @@ export function ModelsPageView({
                           <StepUpField proof="models-rules" value={acceptPw} onChange={setAcceptPw} />
                           <KButton sm type="submit" label="Keep" />
                         </HiddenPostForm>
-                        <HiddenPostForm action="/settings/models/turn-off" hiddenFields={{ scope: one.repo, rule: String(one.id) }}>
-                          <KButton sm variant="ghost" type="submit" label="Drop" />
-                        </HiddenPostForm>
+                        <PostButton action="/settings/models/turn-off" fields={{ scope: one.repo, rule: String(one.id) }} variant="ghost" label="Drop" />
                       </KActs>
                     ) : (
-                      <HiddenPostForm action="/settings/models/turn-off" hiddenFields={{ scope: one.repo, rule: String(one.id) }}>
-                        <KButton sm type="submit" label="Turn off" />
-                      </HiddenPostForm>
+                      <PostButton action="/settings/models/turn-off" fields={{ scope: one.repo, rule: String(one.id) }} label="Turn off" />
                     )}
                   </KFormRow>
                 ))}
@@ -1000,9 +980,7 @@ export function ModelsPageView({
                 {(s.trials ?? []).map((one) => (
                   <KFormRow key={one.id} label={s.repo === null ? `${one.title} · ${one.project}` : one.title} hint={one.words} variant="top">
                     {!manage || !one.live ? null : (
-                      <HiddenPostForm action="/settings/models/stop" hiddenFields={{ scope: one.repo, rule: String(one.id) }}>
-                        <KButton sm type="submit" label="Stop" />
-                      </HiddenPostForm>
+                      <PostButton action="/settings/models/stop" fields={{ scope: one.repo, rule: String(one.id) }} label="Stop" />
                     )}
                   </KFormRow>
                 ))}
@@ -1019,9 +997,7 @@ export function ModelsPageView({
                 variant="inline"
               >
                 {!manage ? null : s.suggest.on ? (
-                  <HiddenPostForm action="/settings/models/suggest-off" hiddenFields={{ scope: s.repo }}>
-                    <KButton sm type="submit" label="Turn off" />
-                  </HiddenPostForm>
+                  <PostButton action="/settings/models/suggest-off" fields={{ scope: s.repo }} label="Turn off" />
                 ) : (
                   <HiddenPostForm action="/settings/models/suggest-on" hiddenFields={{ scope: s.repo }}>
                     <StepUpField proof="models-rules" id="models-suggest-pw" value={suggestPw} onChange={setSuggestPw} />
@@ -1060,9 +1036,7 @@ export function ModelsPageView({
               return (
                 <KFormRow key={one.tool} label={one.name} hint={one.problem === null ? state : `${state} · ${one.problem}`} variant="inline">
                   {manage && one.behind && one.updateCommand !== null ? (
-                    <HiddenPostForm action="/settings/models/update" hiddenFields={{ tool: one.tool }}>
-                      <KButton sm type="submit" label={`Update ${one.name}`} />
-                    </HiddenPostForm>
+                    <PostButton action="/settings/models/update" fields={{ tool: one.tool }} label={`Update ${one.name}`} />
                   ) : one.behind ? (
                     <span className="k-note">Update it the way you installed it</span>
                   ) : null}
@@ -1073,18 +1047,14 @@ export function ModelsPageView({
           {manage ? (
             <>
               <KFormRow label="Check for new versions" hint={`Checked ${view.watch.checkedAt ?? "never"}.`} variant="inline">
-                <HiddenPostForm action="/settings/models/check">
-                  <KButton sm type="submit" label="Check now" />
-                </HiddenPostForm>
+                <PostButton action="/settings/models/check" label="Check now" />
               </KFormRow>
               <KFormRow
                 label="Automatic checks"
                 hint={`${view.watch.enabled ? "On" : "Off"}. Every 6 hours, with a message when a new model or CLI update appears. Uses public lists and sends nothing about you or your projects.`}
                 variant="inline"
               >
-                <HiddenPostForm action="/settings/models/watch" hiddenFields={{ enabled: view.watch.enabled ? "0" : "1" }}>
-                  <KButton sm type="submit" label={view.watch.enabled ? "Turn off" : "Turn on"} />
-                </HiddenPostForm>
+                <PostButton action="/settings/models/watch" fields={{ enabled: view.watch.enabled ? "0" : "1" }} label={view.watch.enabled ? "Turn off" : "Turn on"} />
               </KFormRow>
             </>
           ) : (
@@ -1276,9 +1246,7 @@ export function ToolsPageView({
                   }
                   action={
                     manage ? (
-                      <HiddenPostForm action="/settings/tools/change" hiddenFields={{ ...base, action: "test", name: tool.name }}>
-                        <KButton sm type="submit" aria-label={`Test ${tool.name} in ${view.project}`} label="Test" />
-                      </HiddenPostForm>
+                      <PostButton action="/settings/tools/change" fields={{ ...base, action: "test", name: tool.name }} aria-label={`Test ${tool.name} in ${view.project}`} label="Test" />
                     ) : null
                   }
                 >
@@ -1354,11 +1322,7 @@ export function ToolsPageView({
                       />
                     </KDisclose>
                     {manage ? (
-                      <HiddenPostForm action="/settings/tools/change" hiddenFields={{ ...base, action: "remove", name: tool.name }}>
-                        <KActs>
-                          <KButton sm variant="danger" type="submit" label={`Remove from ${view.project}`} />
-                        </KActs>
-                      </HiddenPostForm>
+                      <PostButton action="/settings/tools/change" fields={{ ...base, action: "remove", name: tool.name }} variant="danger" label={`Remove from ${view.project}`} acts />
                     ) : null}
                   </div>
                 </KSettingsRecord>
@@ -1871,11 +1835,7 @@ export function ProjectSettingsPageView({
               </KActs>
             </HiddenPostForm>
           ) : null}
-          <HiddenPostForm action="/settings/project/flexible" hiddenFields={{ repo: view.repo, action: "off" }}>
-            <KActs>
-              <KButton sm type="submit" label="Turn off Flexible" />
-            </KActs>
-          </HiddenPostForm>
+          <PostButton action="/settings/project/flexible" fields={{ repo: view.repo, action: "off" }} label="Turn off Flexible" acts />
         </>
       );
     };
@@ -2372,11 +2332,7 @@ export function ProjectSettingsPageView({
               Open code map
             </a>
           </p>
-          <HiddenPostForm action="/settings/project/code-map" hiddenFields={{ repo: view.repo, on: view.codeMap.on ? "0" : "1" }}>
-            <KActs>
-              <KButton sm type="submit" label={view.codeMap.on ? "Turn off" : "Turn on"} />
-            </KActs>
-          </HiddenPostForm>
+          <PostButton action="/settings/project/code-map" fields={{ repo: view.repo, on: view.codeMap.on ? "0" : "1" }} label={view.codeMap.on ? "Turn off" : "Turn on"} acts />
           {view.codeMap.enrollUntil !== null ? (
             <KFormRow
               label="Holdout"
@@ -2384,9 +2340,7 @@ export function ProjectSettingsPageView({
               variant="inline"
             >
               {view.codeMap.canEndHoldout ? (
-                <HiddenPostForm action="/settings/project/code-map/holdout" hiddenFields={{ repo: view.repo }}>
-                  <KButton sm type="submit" label="End holdout" />
-                </HiddenPostForm>
+                <PostButton action="/settings/project/code-map/holdout" fields={{ repo: view.repo }} label="End holdout" />
               ) : null}
             </KFormRow>
           ) : null}
@@ -2396,9 +2350,7 @@ export function ProjectSettingsPageView({
       {view.canDelete || canRemove ? (
         <KSettingsSection id="remove" title="Remove or delete">
           <KFormRow label="Remove from Toolroll" hint="Its tasks and results stay saved. Add it again to bring it back." variant="inline">
-            <HiddenPostForm action="/projects/remove" hiddenFields={{ repo: view.repo }}>
-              <KButton sm type="submit" label="Remove from Toolroll" />
-            </HiddenPostForm>
+            <PostButton action="/projects/remove" fields={{ repo: view.repo }} label="Remove from Toolroll" />
           </KFormRow>
           {view.canDelete ? (
             <KDisclose summary="Delete project" open={Boolean(problem)}>
@@ -2742,9 +2694,7 @@ export function UpdatesPageView({
           ]}
         />
         <KActs>
-          <HiddenPostForm action="/settings/updates/check">
-            <KButton sm type="submit" label="Check now" />
-          </HiddenPostForm>
+          <PostButton action="/settings/updates/check" label="Check now" />
           {view.rollbackTo ? (
             <SettingsSectionForm
               form={{
@@ -2815,9 +2765,7 @@ export function UpdatesPageView({
             ))}
           </ul>
           <KActs>
-            <HiddenPostForm action="/settings/updates/seen">
-              <KButton sm type="submit" label="Dismiss" />
-            </HiddenPostForm>
+            <PostButton action="/settings/updates/seen" label="Dismiss" />
           </KActs>
         </KSettingsSection>
       ) : null}
@@ -2871,18 +2819,13 @@ export function KnowledgePageView({ state }: { state: Extract<SettingsBrowserVie
                   sub={`${v.summary} · by ${v.actor}`}
                   when={v.at}
                   action={
-                    <HiddenPostForm
-                      action="/settings/knowledge/change"
-                      hiddenFields={{
+                    <PostButton action="/settings/knowledge/change" fields={{
                         repo: h.repo,
                         action: "restore",
                         identity: "",
                         revision: String(v.revision),
                         restore: String(v.revision),
-                      }}
-                    >
-                      <KButton sm variant="outline" type="submit" label="Restore" />
-                    </HiddenPostForm>
+                      }} variant="outline" label="Restore" />
                   }
                 />
               ))}
@@ -3000,11 +2943,7 @@ export function KnowledgePageView({ state }: { state: Extract<SettingsBrowserVie
           </div>
         ) : null}
         {v.indexDetail ? <KNote>{v.indexDetail}</KNote> : null}
-        <HiddenPostForm action="/settings/knowledge/refresh" hiddenFields={{ repo: v.repo }}>
-          <KActs>
-            <KButton sm variant="outline" type="submit" label="Refresh code index" />
-          </KActs>
-        </HiddenPostForm>
+        <PostButton action="/settings/knowledge/refresh" fields={{ repo: v.repo }} variant="outline" label="Refresh code index" acts />
       </KSettingsSection>
 
       <KSettingsSection id="knowledge-decisions" title={`Decisions (${v.decisions.length})`}>
@@ -3018,17 +2957,12 @@ export function KnowledgePageView({ state }: { state: Extract<SettingsBrowserVie
                 when={d.at}
                 action={
                   d.retiredAt === null ? (
-                    <HiddenPostForm
-                      action="/settings/knowledge/decision"
-                      hiddenFields={{
+                    <PostButton action="/settings/knowledge/decision" fields={{
                         repo: v.repo,
                         action: "retire",
                         decision: String(d.id),
                         reason: "retired",
-                      }}
-                    >
-                      <KButton sm variant="ghost" type="submit" label="Retire" />
-                    </HiddenPostForm>
+                      }} variant="ghost" label="Retire" />
                   ) : (
                     <KChip word="Retired" />
                   )
@@ -3095,9 +3029,7 @@ export function LearningPageView({ state }: { state: Extract<SettingsBrowserView
                 }
                 action={
                   lesson.kind === "system" ? null : (
-                    <HiddenPostForm
-                      action="/settings/learning/change"
-                      hiddenFields={{
+                    <PostButton action="/settings/learning/change" fields={{
                         repo: v.repo,
                         action: lesson.state === "active" ? "disable" : "adopt",
                         identity: v.identity,
@@ -3105,10 +3037,7 @@ export function LearningPageView({ state }: { state: Extract<SettingsBrowserView
                         lesson: String(lesson.id),
                         version: String(lesson.version),
                         sha: lesson.sha,
-                      }}
-                    >
-                      <KButton sm variant="outline" type="submit" label={lesson.state === "active" ? "Disable" : "Adopt"} />
-                    </HiddenPostForm>
+                      }} variant="outline" label={lesson.state === "active" ? "Disable" : "Adopt"} />
                   )
                 }
               />
@@ -3144,11 +3073,7 @@ export function LeadPageView({ data, said, problem }: { data: LeadViewData; said
           ) : (
             <KSettingsSection id="lead-runs" title="What runs the lead" lead="The lead is off. Sign in an agent on this computer to turn it on:">
               <KCode>{data.command}</KCode>
-              <HiddenPostForm action="/lead/check" hiddenFields={{ return: data.facts.returnTo }}>
-                <KActs>
-                  <KButton sm type="submit" label="Check again" />
-                </KActs>
-              </HiddenPostForm>
+              <PostButton action="/lead/check" fields={{ return: data.facts.returnTo }} label="Check again" acts />
             </KSettingsSection>
           )
         ) : data.words !== null ? (
@@ -3245,9 +3170,7 @@ export function LeadPageView({ data, said, problem }: { data: LeadViewData; said
                 title={p.what}
                 sub={p.when}
                 action={
-                  <HiddenPostForm action="/settings/lead/promise/cancel" hiddenFields={{ promise: String(p.id) }}>
-                    <KButton sm type="submit" label="Cancel" />
-                  </HiddenPostForm>
+                  <PostButton action="/settings/lead/promise/cancel" fields={{ promise: String(p.id) }} label="Cancel" />
                 }
               />
             ))}
@@ -3324,11 +3247,7 @@ export function ChatAppPageView({ data, said, problem }: { data: ChatAppViewData
               A reply hasn't reached your phone
               {data.retryForm.details && data.retryForm.details.length > 0 ? `: ${data.retryForm.details.join(" · ")}` : "."}
             </KNotice>
-            <HiddenPostForm action={data.retryForm.action}>
-              <KActs>
-                <KButton sm variant="outline" type="submit" label={`Retry ${data.retryForm.pendingCount} unsent replies`} />
-              </KActs>
-            </HiddenPostForm>
+            <PostButton action={data.retryForm.action} variant="outline" label={`Retry ${data.retryForm.pendingCount} unsent replies`} acts />
           </div>
         ) : null}
         {data.notes.map((n, idx) => (
@@ -3449,17 +3368,12 @@ export function SkillsPageView({ state }: { state: Extract<SettingsBrowserView, 
                 }
                 sub={`${sk.description} · ${sk.source}`}
                 action={
-                  <HiddenPostForm
-                    action="/settings/skills/change"
-                    hiddenFields={{
+                  <PostButton action="/settings/skills/change" fields={{
                       action: sk.enabled ? "disable-skill" : "enable-skill",
                       sha: sk.sha,
                       revision: String(lib.revision),
                       ...(state.repo ? { repo: state.repo } : {}),
-                    }}
-                  >
-                    <KButton sm variant="outline" type="submit" label={sk.enabled ? "Disable" : "Enable"} />
-                  </HiddenPostForm>
+                    }} variant="outline" label={sk.enabled ? "Disable" : "Enable"} />
                 }
               />
             ))}
@@ -3524,16 +3438,11 @@ export function SkillsPageView({ state }: { state: Extract<SettingsBrowserView, 
                 title={b.repoLabel}
                 sub={`${b.skillCount} skills · ${b.pinnedCommit.slice(0, 12)}`}
                 action={
-                  <HiddenPostForm
-                    action="/settings/skills/change"
-                    hiddenFields={{
+                  <PostButton action="/settings/skills/change" fields={{
                       action: "sweep-bundle",
                       bundle: b.id,
                       ...(state.repo ? { repo: state.repo } : {}),
-                    }}
-                  >
-                    <KButton sm variant="outline" type="submit" label="Check updates" />
-                  </HiddenPostForm>
+                    }} variant="outline" label="Check updates" />
                 }
               />
             ))}
@@ -3550,17 +3459,12 @@ export function SkillsPageView({ state }: { state: Extract<SettingsBrowserView, 
                 title={ls.label}
                 sub={`${ls.targetDir}${ls.lastSynced ? ` · synced ${ls.lastSynced}` : ""}`}
                 action={
-                  <HiddenPostForm
-                    action="/settings/skills/change"
-                    hiddenFields={{
+                  <PostButton action="/settings/skills/change" fields={{
                       action: "local-sync",
                       tool: ls.tool,
                       enabled: ls.enabled ? "0" : "1",
                       ...(state.repo ? { repo: state.repo } : {}),
-                    }}
-                  >
-                    <KButton sm variant="outline" type="submit" label={ls.enabled ? "Turn off" : "Turn on"} />
-                  </HiddenPostForm>
+                    }} variant="outline" label={ls.enabled ? "Turn off" : "Turn on"} />
                 }
               />
             ))}
@@ -3851,9 +3755,7 @@ export function PhonePageView({ data, said, problem }: { data: PhoneViewData; sa
                     </p>
                     <KNote>The QR code is shown only once. If you closed it before scanning, cancel and pair again.</KNote>
                     <KActs>
-                      <HiddenPostForm action="/settings/phone/cancel" hiddenFields={{ pairing: livePairing.pairSessionId }}>
-                        <KButton variant="outline" sm type="submit" label="Cancel" />
-                      </HiddenPostForm>
+                      <PostButton action="/settings/phone/cancel" fields={{ pairing: livePairing.pairSessionId }} variant="outline" label="Cancel" />
                     </KActs>
                   </div>
                   <div data-view="code" hidden={activeView !== "code"}>
@@ -3872,18 +3774,11 @@ export function PhonePageView({ data, said, problem }: { data: PhoneViewData; sa
                     </p>
                     <KNote>Only confirm if your iPhone shows exactly this code. If it doesn't, cancel: someone else may have scanned your QR code.</KNote>
                     <KActs>
-                      <HiddenPostForm
-                        action="/settings/phone/confirm"
-                        hiddenFields={{
+                      <PostButton action="/settings/phone/confirm" fields={{
                           pairing: livePairing.pairSessionId,
                           ...(livePairing.setsUpApprovals ? { setup: "1" } : {}),
-                        }}
-                      >
-                        <KButton variant="primary" sm type="submit" label="Codes match — pair" />
-                      </HiddenPostForm>
-                      <HiddenPostForm action="/settings/phone/cancel" hiddenFields={{ pairing: livePairing.pairSessionId }}>
-                        <KButton variant="outline" sm type="submit" label="Cancel" />
-                      </HiddenPostForm>
+                        }} variant="primary" label="Codes match — pair" />
+                      <PostButton action="/settings/phone/cancel" fields={{ pairing: livePairing.pairSessionId }} variant="outline" label="Cancel" />
                     </KActs>
                     {livePairing.setsUpApprovals ? (
                       <KNote>Confirming also lets this iPhone set up its passkey for approvals in the next 5 minutes.</KNote>
