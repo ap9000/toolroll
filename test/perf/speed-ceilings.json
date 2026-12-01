@@ -3,7 +3,7 @@
   "about": [
     "The phone speed budget (scripts/speed-budget.mjs, npm run test:perf:speed): every console page at owner size on a phone profile.",
     "resources: the gate. Per page, on a first visit (cold cache): the bytes on the critical path as sent (document, stylesheets, scripts fetched before the app has taken the page over) and how many requests, and the bytes before its first paint (document and stylesheets: the server draws the page). Over a ceiling fails the run. Rewrite from a run with --write-resource-ceilings (measured + 3%); lower one when a page gets lighter, raise one only on purpose (a Gate-change trailer discloses it).",
-    "timings: reported, never gated in CI (wall-clock time on a shared runner moves with the machine). The bar every page is held to (first paint, repeat-visit and first-visit load to the page taken over by the app, server time, in ms), a page's own ceiling with its reason, and the noise allowance that --strict-timings judges against on a quiet computer.",
+    "timings: reported, never gated in CI (wall-clock time on a shared runner moves with the machine). The bar every page is held to (first paint, repeat-visit and first-visit load to the page taken over by the app, interactive: taken over and the main thread free for the first tap, server time, in ms), a page's own ceiling with its reason, and the noise allowance that --strict-timings judges against on a quiet computer.",
     "calibrationTolerance: the most the calibration workload may move between the start and the end of a run; past it the timings are marked unstable and never judged.",
     "reference: the calibration workload's timings on the computer the timing ceilings were set on (an Apple-silicon laptop): another computer's CPU slowdown and server wall times are scaled to it."
   ],
@@ -89,6 +89,7 @@
       "firstPaintMs": 500,
       "phoneLoadMs": 500,
       "firstVisitMs": 500,
+      "interactiveMs": 500,
       "serverMs": 100
     },
     "noiseAllowance": 0.15,

@@ -32,7 +32,13 @@
  * (the bytes and requests are the same either way); the h2 timings are reported beside it.
  *
  *   node scripts/speed-budget.mjs [--tasks 1000] [--samples 5] [--output folder] [--playwright <index.mjs>]
- *     [--protocols h1,h2] [--strict-timings] [--write-reference] [--write-resource-ceilings]
+ *     [--protocols h1,h2] [--profiles slow,recent] [--pages "Work,Chat"] [--trace] [--strict-timings] [--write-reference] [--write-resource-ceilings]
+ *
+ * --profiles slow,recent times every page a second way, as a recent iPhone on good Wi-Fi (RECENT below), reported beside
+ * the slow phone under each page's `recent` and never judged.
+ * --pages times only the pages named (by label; the resource gate then judges only those, and refuses to rewrite the
+ * ceilings). --trace adds each page's first-visit waterfall to the report (every resource's start, first byte and end,
+ * its size as sent, and the long tasks), for finding what a visit waits on.
  *
  * --write-reference prints this computer's calibration timings; --write-resource-ceilings rewrites the resource
  * ceilings from this run (measured plus RESOURCE_MARGIN). Both are deliberate re-basings: the file is a gate.
@@ -59,8 +65,19 @@ const CEILINGS = JSON.parse(readFileSync(CEILINGS_FILE, "utf8"));
 const OUT = join(option("--output", join(here, "evidence", "speed-budget")), "speed-budget.json");
 const PHONE = { viewport: { width: 390, height: 844 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true };
 const NETWORK = { offline: false, latency: 60, downloadThroughput: 10e6 / 8, uploadThroughput: 5e6 / 8 };
+/** The second way the pages are timed (--profiles slow,recent): a recent iPhone on good Wi-Fi through Tailscale. Its CPU
+ * is 1.5x slower than the reference computer (an Apple-silicon laptop): an iPhone 15's A16 is about as fast per core as
+ * that laptop's chip, and the 1.5 covers Safari's engine and a phone's thermal limits; scaled by the same calibration as
+ * the slow profile's 4x (on a computer slower than the reference, never below no throttle at all). 50 Mbps down, 20 up,
+ * a 30 ms round trip. Reported beside the slow phone, never gated: the slow phone stays the budget's reference. */
+const RECENT = { cpuSlowdown: 1.5, network: { offline: false, latency: 30, downloadThroughput: 50e6 / 8, uploadThroughput: 20e6 / 8 } };
+const PROFILES = option("--profiles", "slow").split(",").filter(one => one === "slow" || one === "recent");
+if (!PROFILES.includes("slow")) throw new Error("--profiles: the slow phone is always timed (it is the budget's reference)");
 const CRITICAL = new Set(["document", "stylesheet", "script"]);
 const PROTOCOLS = option("--protocols", "h1,h2").split(",").filter(one => one === "h1" || one === "h2");
+const ONLY = option("--pages", null)?.split(",").map(one => one.trim()).filter(Boolean) ?? null;
+const TRACE = flag("--trace");
+if (ONLY !== null && flag("--write-resource-ceilings")) throw new Error("--write-resource-ceilings rewrites every page's ceiling: run it without --pages");
 
 /** HTTP/2 over TLS in front of the console (the shape of Tailscale's HTTPS front): each h2 stream is one HTTP/1.1
  * request to the console, its answer streamed back. A throwaway certificate for 127.0.0.1, made with openssl. */
@@ -180,15 +197,21 @@ try {
     if (flag("--write-reference")) console.log(`reference for this computer: ${JSON.stringify({ browserBenchMs: Math.round(before.browserBenchMs * 10) / 10, nodeBenchMs: Math.round(before.nodeBenchMs * 10) / 10 })}`);
     const reference = CEILINGS.reference;
     const cpuRate = Math.min(8, Math.max(1, reference.cpuSlowdown * reference.browserBenchMs / before.browserBenchMs));
+    const recentRate = Math.min(8, Math.max(1, RECENT.cpuSlowdown * reference.browserBenchMs / before.browserBenchMs));
+    let shape = { network: NETWORK, rate: cpuRate };
     const serverScale = reference.nodeBenchMs / before.nodeBenchMs;
     console.log(`calibration: browser workload ${before.browserBenchMs.toFixed(1)} ms (reference ${reference.browserBenchMs}) -> CPU slowdown ${cpuRate.toFixed(2)}x; node ${before.nodeBenchMs.toFixed(1)} ms (reference ${reference.nodeBenchMs}) -> server wall times x${serverScale.toFixed(2)}`);
 
     const pages = [["Work", "/"], ["Work (board)", "/?view=board"], ["Task page", `/t/${encodeURIComponent(facts.probeTask)}`], ["Result tab", `/t/${encodeURIComponent(facts.resultTask)}?tab=result`],
       ["Chat", "/chat"], ["Agents", "/agents"], ["Agents Live", "/agents?view=live"], ["Settings", "/settings"], ["Settings: models", "/settings/models"],
       ["Settings: general", "/settings/general"], ["Settings: sessions", "/settings/sessions"], ["Spend", "/spend"], ["Flows", "/flows"], ["Projects", "/projects"],
-      ["Search", "/search?q=checkout"]];
+      ["Search", "/search?q=checkout"]].filter(([label]) => ONLY === null || ONLY.includes(label));
+    if (ONLY !== null && pages.length !== ONLY.length) throw new Error(`--pages names a page the budget doesn't time: ${ONLY.join(", ")}`);
     const rows = new Map();
-    for (const protocol of PROTOCOLS) {
+    for (const profile of PROFILES) for (const protocol of PROTOCOLS) {
+      shape = profile === "recent" ? { network: RECENT.network, rate: recentRate } : { network: NETWORK, rate: cpuRate };
+      // The slow phone's first way in reads the server and the resources; a second profile only times the visits.
+      const primary = profile === "slow" && protocol === PROTOCOLS[0];
       const at = protocol === "h2" ? `https://127.0.0.1:${front.port}` : base;
       const contextOptions = PHONE;
       // The h2 pass has a browser of its own that trusts the front's certificate.
@@ -202,7 +225,12 @@ try {
       await page0.fill("#login-password", facts.people.alex);
       await Promise.all([page0.waitForURL(url => !url.pathname.startsWith("/login")), page0.press("#login-password", "Enter")]);
       await page0.waitForFunction(() => document.cookie.includes("so-vw="), null, { timeout: 30_000 });
-      const storageState = await login.storageState();
+      // A cold visit has an empty cache, so it goes without the cookie that says the typefaces are cached (late-fonts.ts):
+      // the signing-in page fetched them into its own context's cache, never the cold contexts'.
+      const signedIn = await login.storageState();
+      // Likewise the note that this build's scripts are cached (browser-shell.ts SCRIPTS_CACHED_KEY, in localStorage).
+      const storageState = { ...signedIn, cookies: signedIn.cookies.filter(one => one.name !== "so-fonts"),
+        origins: signedIn.origins.map(origin => ({ ...origin, localStorage: origin.localStorage.filter(one => one.name !== "so-scripts") })) };
       await login.close();
       const cookie = storageState.cookies.map(one => `${one.name}=${one.value}`).join("; ");
 
@@ -210,46 +238,99 @@ try {
        * meanwhile, whether the server drew it and the app hydrated it as drawn, and the critical path it took. */
       const visit = async (context, label, path) => {
         const page = await context.newPage();
+        // The page says when it is interactive through a binding, so nothing polls it meanwhile (a waitForFunction
+        // evaluates Playwright's own script in the page, some 20 ms at 4x CPU, in the middle of the hydration it times).
+        let said;
+        const interactive = new Promise(resolve => { said = resolve; });
+        await page.exposeBinding("__speedInteractive", () => said());
         await page.addInitScript(() => {
-          window.__rendered = 0; window.__paint = 0; window.__shift = 0;
-          addEventListener("standing-orders:workspace-rendered", () => { if (!window.__rendered) window.__rendered = performance.now(); });
+          window.__rendered = 0; window.__interactive = 0; window.__paint = 0; window.__shift = 0;
+          // Interactive: the app has taken the page over and the main thread is free for the first input, i.e. a task
+          // queued at that moment has run (whatever the hydration's own commit left queued runs first).
+          addEventListener("standing-orders:workspace-rendered", () => {
+            if (window.__rendered) return;
+            window.__rendered = performance.now();
+            // The stylesheets the page was taken over on: the group's alone, or with today's two.
+            const group = document.querySelector('link[rel="stylesheet"][data-so-styles]')?.getAttribute("data-so-styles");
+            window.__styles = !group ? "all" : document.querySelectorAll('link[rel="stylesheet"]:not([data-so-styles])').length > 0 ? `${group}+all` : group;
+            const channel = new MessageChannel();
+            channel.port1.onmessage = () => { window.__interactive = performance.now(); window.__speedInteractive(); };
+            channel.port2.postMessage(null);
+          });
           new PerformanceObserver(list => { for (const one of list.getEntries()) if (one.name === "first-contentful-paint") window.__paint = one.startTime; }).observe({ type: "paint", buffered: true });
           new PerformanceObserver(list => { for (const one of list.getEntries()) if (!one.hadRecentInput) window.__shift += one.value; }).observe({ type: "layout-shift", buffered: true });
+          window.__long = [];
+          try { new PerformanceObserver(list => { for (const one of list.getEntries()) window.__long.push([Math.round(one.startTime), Math.round(one.duration)]); }).observe({ type: "longtask", buffered: true }); } catch { /* no long tasks here */ }
         });
         const cdp = await context.newCDPSession(page);
         await cdp.send("Network.enable");
-        await cdp.send("Network.emulateNetworkConditions", NETWORK);
-        await cdp.send("Emulation.setCPUThrottlingRate", { rate: cpuRate });
+        await cdp.send("Network.emulateNetworkConditions", shape.network);
+        await cdp.send("Emulation.setCPUThrottlingRate", { rate: shape.rate });
         const fetched = [];
         page.on("requestfinished", one => { if (CRITICAL.has(one.resourceType())) fetched.push({ one }); });
         const answer = await page.goto(at + path, { waitUntil: "load" });
         if (answer === null || answer.status() !== 200) throw new Error(`${label} (${path}, ${protocol}) answered ${answer?.status()}`);
         // The fact waited on: the app has taken the page over (a page the server drew: hydrated in full).
-        await page.waitForFunction(() => window.__rendered > 0 && window.__paint > 0, null, { timeout: 30_000 });
+        // guard: bound a page that never says it is interactive is a broken page, said, not waited on for good
+        let timer;
+        await Promise.race([interactive, new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`${label} (${path}, ${protocol}): the app never took the page over`)), 30_000); })]).finally(() => clearTimeout(timer));
+        await page.waitForFunction(() => window.__interactive > 0 && window.__paint > 0, null, { timeout: 30_000 });
+        // What was on the way before the page was taken over; a chunk the app asks for afterwards (the toasts' host) isn't.
+        const origin = await page.evaluate(() => performance.timeOrigin + window.__rendered);
+        const critical = fetched.filter(({ one }) => one.timing().startTime < origin);
+        // The layout shift counts until the typefaces have arrived too (a first visit fetches them once the page has
+        // hydrated and keeps them off screen until the next page: src/late-fonts.ts), and a frame has been drawn since.
+        await page.waitForFunction(() => (!document.documentElement.hasAttribute("data-font-wait") || document.cookie.includes("so-fonts=1")) && document.fonts.status === "loaded", null, { timeout: 30_000 });
+        await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+        // A page on a group's sheet adds today's two in idle time once interactive (src/browser/styles.ts upgradeWhenIdle):
+        // waited for, so every sheet it links is checked as loaded.
+        await page.waitForFunction(() => {
+          const links = [...document.querySelectorAll('link[rel="stylesheet"]')];
+          const grouped = links.some(link => link.hasAttribute("data-so-styles"));
+          return (!grouped || links.some(link => !link.hasAttribute("data-so-styles"))) && links.every(link => link.sheet !== null);
+        }, null, { timeout: 30_000 });
         // From navigation to the page taken over by the app: not the load event, which also waits for the typefaces (they
         // swap in, text shows at once in the fallback face). The first paint is the server's drawing of the page.
         const seen = await page.evaluate(() => {
           const mount = document.getElementById("standing-orders-workspace");
-          return { ms: window.__rendered, paintMs: window.__paint, shift: window.__shift, drawn: mount?.hasAttribute("data-render") === true,
+          return { ms: window.__rendered, interactiveMs: window.__interactive, paintMs: window.__paint,
+            // Which stylesheets the server gave the page (browser-shell.ts stylesFor), and whether it had to add today's two.
+            // Every stylesheet the page links arrived and holds rules (a missing one would leave the page unstyled).
+            sheets: [...document.querySelectorAll('link[rel="stylesheet"]')].every(link => { try { return link.sheet !== null && link.sheet.cssRules.length > 0; } catch { return false; } }),
+            styles: window.__styles,
+            // Today's two fetched before the page was interactive, on a page the group's sheet covered (they must wait for
+            // idle time then).
+            earlySheets: window.__styles === "all" || window.__styles.endsWith("+all") ? 0 : performance.getEntriesByType("resource")
+              .filter(one => /\/assets\/workspace[-.][0-9a-f]{64}\.css$/.test(new URL(one.name).pathname) && one.startTime < window.__interactive).length,
+            upgraded: document.querySelectorAll('link[rel="stylesheet"]:not([data-so-styles])').length > 0 && document.querySelector('link[rel="stylesheet"][data-so-styles]') !== null, shift: window.__shift, drawn: mount?.hasAttribute("data-render") === true,
             mismatches: Number(mount?.getAttribute("data-hydration-errors") ?? 0),
             http: performance.getEntriesByType("navigation")[0].nextHopProtocol };
+        });
+        // --trace: what the visit waited on, in order (a first visit's, kept per page).
+        const trace = !TRACE ? null : await page.evaluate(() => {
+          const short = name => { const path = new URL(name, location.href).pathname; return path.replace(/\.[0-9a-f]{64}\./, ".").slice(0, 60); };
+          const nav = performance.getEntriesByType("navigation")[0];
+          return {
+            resources: [nav, ...performance.getEntriesByType("resource")].map(one => ({ name: one === nav ? "document" : short(one.name), type: one.initiatorType, start: Math.round(one.startTime), firstByte: Math.round(one.responseStart), end: Math.round(one.responseEnd), sent: one.transferSize, priority: one.renderBlockingStatus })),
+            long: window.__long,
+          };
         });
         // What was on the way before the page was taken over: the document, its stylesheets and scripts, as sent; and of
         // those, what its first paint waited on (the document and its stylesheets).
         let bytes = 0, paintBytes = 0;
-        for (const { one } of fetched) {
+        for (const { one } of critical) {
           const size = (await one.sizes()).responseBodySize;
           bytes += size;
           if (one.resourceType() !== "script") paintBytes += size;
         }
-        const requests = fetched.length;
+        const requests = critical.length;
         await page.close();
-        return { ...seen, bytes, paintBytes, requests };
+        return { ...seen, bytes, paintBytes, requests, trace };
       };
 
       for (const [label, path] of pages) {
         const wall = [], cpu = [];
-        if (protocol === PROTOCOLS[0]) {
+        if (primary) {
           await serverRead(base, path, cookie);
           for (let i = 0; i < SERVER_SAMPLES; i++) {
             const read = await serverRead(base, path, cookie);
@@ -271,22 +352,28 @@ try {
         for (let i = 0; i < SAMPLES; i++) repeat.push(await visit(warm, label, path));
         await warm.close();
         const row = rows.get(label) ?? { label, path };
-        if (protocol === PROTOCOLS[0]) Object.assign(row, {
+        if (primary) Object.assign(row, {
           criticalBytes: median(first.map(one => one.bytes)), criticalRequests: Math.max(...first.map(one => one.requests)), paintBytes: median(first.map(one => one.paintBytes)),
           serverMs: Math.round(median(wall) * serverScale), serverCpuMs: Math.round(median(cpu) * 10) / 10,
         });
         const visits = [...first, ...repeat];
-        row[protocol] = {
+        const timed = {
           firstPaintMs: Math.round(median(first.map(one => one.paintMs))), firstMs: Math.round(median(first.map(one => one.ms))),
+          firstInteractiveMs: Math.round(median(first.map(one => one.interactiveMs))),
           repeatPaintMs: Math.round(median(repeat.map(one => one.paintMs))), repeatMs: Math.round(median(repeat.map(one => one.ms))),
+          repeatInteractiveMs: Math.round(median(repeat.map(one => one.interactiveMs))),
           layoutShift: Math.round(Math.max(...visits.map(one => one.shift)) * 1e4) / 1e4,
+          styles: first[0].styles, sheets: visits.every(one => one.sheets), earlySheets: Math.max(...visits.map(one => one.earlySheets)), upgraded: visits.every(one => one.upgraded || one.styles === "all"),
           drawn: visits.every(one => one.drawn), mismatches: Math.max(...visits.map(one => one.mismatches)),
-          samples: { firstPaint: first.map(one => Math.round(one.paintMs)), first: first.map(one => Math.round(one.ms)), repeatPaint: repeat.map(one => Math.round(one.paintMs)), repeat: repeat.map(one => Math.round(one.ms)), bytes: first.map(one => one.bytes), paintBytes: first.map(one => one.paintBytes) },
+          samples: { firstPaint: first.map(one => Math.round(one.paintMs)), first: first.map(one => Math.round(one.ms)), firstInteractive: first.map(one => Math.round(one.interactiveMs)),
+            repeatPaint: repeat.map(one => Math.round(one.paintMs)), repeat: repeat.map(one => Math.round(one.ms)), repeatInteractive: repeat.map(one => Math.round(one.interactiveMs)), bytes: first.map(one => one.bytes), paintBytes: first.map(one => one.paintBytes) },
         };
-        if (protocol === PROTOCOLS[0]) Object.assign(row, { firstPaintMs: row[protocol].firstPaintMs, firstMs: row[protocol].firstMs, repeatMs: row[protocol].repeatMs, samples: { ...row[protocol].samples, serverWall: wall.map(Math.round), serverCpu: cpu.map(one => Math.round(one * 10) / 10) } });
+        if (TRACE) timed.trace = first[first.length - 1].trace;
+        if (profile === "slow") row[protocol] = timed; else (row[profile] ??= {})[protocol] = timed;
+        if (primary) Object.assign(row, { firstPaintMs: row[protocol].firstPaintMs, firstMs: row[protocol].firstMs, repeatMs: row[protocol].repeatMs, samples: { ...row[protocol].samples, serverWall: wall.map(Math.round), serverCpu: cpu.map(one => Math.round(one * 10) / 10) } });
         rows.set(label, row);
-        const out = row[protocol];
-        console.log(`${protocol} ${label.padEnd(20)} critical ${String(Math.round(median(first.map(one => one.bytes)) / 1024)).padStart(4)} KB in ${String(Math.max(...first.map(one => one.requests))).padStart(2)} requests (paint ${String(Math.round(median(first.map(one => one.paintBytes)) / 1024)).padStart(3)} KB)   first paint ${String(out.firstPaintMs).padStart(4)} ms, hydrated ${String(out.firstMs).padStart(5)} ms   repeat ${String(out.repeatPaintMs).padStart(4)} / ${String(out.repeatMs).padStart(4)} ms   shift ${out.layoutShift}${out.drawn ? "" : "   NOT DRAWN BY THE SERVER"}${out.mismatches > 0 ? `   ${out.mismatches} HYDRATION MISMATCHES` : ""}${protocol === PROTOCOLS[0] ? `   server ${String(row.serverMs).padStart(4)} ms (cpu ${row.serverCpuMs})` : ""}`);
+        const out = timed;
+        console.log(`${profile === "slow" ? "" : `${profile} `}${protocol} ${label.padEnd(20)} critical ${String(Math.round(median(first.map(one => one.bytes)) / 1024)).padStart(4)} KB in ${String(Math.max(...first.map(one => one.requests))).padStart(2)} requests (paint ${String(Math.round(median(first.map(one => one.paintBytes)) / 1024)).padStart(3)} KB)   first paint ${String(out.firstPaintMs).padStart(4)} ms, hydrated ${String(out.firstMs).padStart(5)} ms, interactive ${String(out.firstInteractiveMs).padStart(5)} ms   repeat ${String(out.repeatPaintMs).padStart(4)} / ${String(out.repeatMs).padStart(4)} / ${String(out.repeatInteractiveMs).padStart(4)} ms   shift ${out.layoutShift}   styles ${out.styles}${out.drawn ? "" : "   NOT DRAWN BY THE SERVER"}${out.mismatches > 0 ? `   ${out.mismatches} HYDRATION MISMATCHES` : ""}${primary ? `   server ${String(row.serverMs).padStart(4)} ms (cpu ${row.serverCpuMs})` : ""}`);
       }
       if (browser !== mainBrowser) await browser.close();
     }
@@ -295,7 +382,7 @@ try {
     const drift = Math.max(Math.abs(after.browserBenchMs - before.browserBenchMs) / Math.min(after.browserBenchMs, before.browserBenchMs),
       Math.abs(after.nodeBenchMs - before.nodeBenchMs) / Math.min(after.nodeBenchMs, before.nodeBenchMs));
     const stable = drift <= CEILINGS.calibrationTolerance;
-    report.calibration = { before, after, drift, stable, cpuRate, serverScale };
+    report.calibration = { before, after, drift, stable, cpuRate, serverScale, ...(PROFILES.includes("recent") ? { recentRate } : {}) };
     console.log(`calibration after: browser ${after.browserBenchMs.toFixed(1)} ms, node ${after.nodeBenchMs.toFixed(1)} ms (drift ${(drift * 100).toFixed(1)}%: ${stable ? "stable" : "UNSTABLE, timings not judged"})`);
 
     if (flag("--write-resource-ceilings")) {
@@ -315,6 +402,9 @@ try {
       // its own first render matches it: either failing is a bug, whatever the timings.
       for (const protocol of PROTOCOLS) {
         if (!row[protocol].drawn) report.violations.push(`${row.label} (${protocol}): the server did not draw the page (no data-render on its workspace)`);
+        if (!row[protocol].sheets) report.violations.push(`${row.label} (${protocol}): a stylesheet it links did not load`);
+        if (row[protocol].earlySheets > 0) report.violations.push(`${row.label} (${protocol}): today's stylesheets were fetched before the page was interactive`);
+        if (!row[protocol].upgraded) report.violations.push(`${row.label} (${protocol}): today's stylesheets were not added once the page was idle`);
         if (row[protocol].mismatches > 0) report.violations.push(`${row.label} (${protocol}): ${row[protocol].mismatches} hydration mismatches (React drew part of the page again)`);
       }
     }
@@ -323,7 +413,9 @@ try {
       const own = timings.pages[row.label] ?? {};
       const checks = [["server time", row.serverMs, own.serverMs ?? timings.budget.serverMs]];
       for (const protocol of PROTOCOLS) checks.push([`${protocol} first paint`, row[protocol].firstPaintMs, own.firstPaintMs ?? timings.budget.firstPaintMs],
-        [`${protocol} repeat visit`, row[protocol].repeatMs, own.phoneLoadMs ?? timings.budget.phoneLoadMs], [`${protocol} first visit`, row[protocol].firstMs, own.firstVisitMs ?? timings.budget.firstVisitMs]);
+        [`${protocol} repeat visit`, row[protocol].repeatMs, own.phoneLoadMs ?? timings.budget.phoneLoadMs], [`${protocol} first visit`, row[protocol].firstMs, own.firstVisitMs ?? timings.budget.firstVisitMs],
+        [`${protocol} repeat visit interactive`, row[protocol].repeatInteractiveMs, own.repeatInteractiveMs ?? timings.budget.interactiveMs],
+        [`${protocol} first visit interactive`, row[protocol].firstInteractiveMs, own.firstInteractiveMs ?? timings.budget.interactiveMs]);
       for (const [what, value, ceiling] of checks) {
         if (value <= ceiling) continue;
         const allowed = Math.round(ceiling * (1 + timings.noiseAllowance));
