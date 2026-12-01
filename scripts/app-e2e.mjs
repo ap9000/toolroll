@@ -2625,7 +2625,10 @@ await journey("pages", SCRIPTED, "Sign-in with an identity provider: turned on i
     if (rows("SELECT role FROM approver WHERE name = 'priya'")[0]?.role !== "approver") throw new Error("priya didn't get an operator account from the eng-leads group");
     // A step-up is that sign-in: no password field. The sign-in itself never counts as checked now (B2); one explicit
     // re-check with the provider does, for the next step-up, and adding a tool goes through.
+    // The popover is the page's own script: wait until the page has hydrated (it says so) before pressing Save.
+    await priya.addInitScript(() => { addEventListener("standing-orders:workspace-rendered", () => { globalThis.__soRendered = true; }); });
     await priya.goto(`${base}/settings/tools?repo=${encodeURIComponent(repo)}`);
+    await priya.waitForFunction(() => globalThis.__soRendered === true, null, { timeout: 30_000 });
     // Add on the common tools: the confirmation popover offers the provider's check, never a password field.
     const catalog = priya.locator("#tools-add-catalog");
     await catalog.locator('select[name="catalog"]').selectOption("chrome-devtools");

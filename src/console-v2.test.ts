@@ -137,7 +137,11 @@ repos: [repo, other], clock: () => T0, chatEnv: {},
       const data = await workspace(cookie, `/t/${id}`);
       const view = data.view as BrowserTaskView;
       expect(view.kind).toBe("task");
-      if (id === "live") expect(view.pause).toMatchObject({ run: liveRun, state: null });
+      // A live build's Pause sits on the Building card beside milestones, else in the control card (one per page).
+      if (id === "live") {
+        const control = view.lead.find(block => block.key === "control");
+        expect(view.pause ?? (control && "control" in control ? control.control.livePause : null)).toMatchObject({ run: liveRun, state: null });
+      }
       if (id === "finished") expect(view.result).toMatchObject({ current: true, selected: { taskId: "finished", build: doneRun } });
       const ssrWithPause = view.pause == null ? ssr : `${ssr}\n<form method="post" action="${view.pause.action}">`;
       const serverForms = formsOf(ssrWithPause);
