@@ -27,6 +27,7 @@ import {
   generateEd25519KeyPair,
   parseRelayToken,
   RELAY_REPLAY_BUDGETS,
+  RelayOp,
   RelayReplayCache,
   signRegistrationPop,
   signRelayToken,
@@ -381,6 +382,40 @@ describe("reference relay only", () => {
     const daemonSide = new Daemon(standing);
     await openPhone(target, m, daemonSide, phone);
     standing.close();
+  });
+
+  test("a device revoked while its admission is held: its socket is closed 4403 and the daemon never hears PEER_OPEN", async () => {
+    const { target } = await start();
+    const m = await register(target);
+    const daemon = await connectDaemon(target, m);
+    const phone = newPhone();
+    await admit(target, m, [phone]);
+    const decide = RelayRoom.prototype.connect;
+    let decidedNow!: () => void, release!: () => void;
+    const decided = new Promise<void>(resolve => { decidedNow = resolve; });
+    const held = new Promise<void>(resolve => { release = resolve; });
+    const spy = vi.spyOn(RelayRoom.prototype, "connect").mockImplementation(async function (this: RelayRoom<unknown>, parsed) {
+      const answer = await decide.call(this, parsed);
+      decidedNow();
+      await held;
+      return answer;
+    });
+    try {
+      const attempt = connect(target, deviceToken(target, m, phone));
+      await bounded(decided, "the phone's admission decided");
+      // Revoked after the decision, before the shell accepts (the socket sweep has no socket to find yet).
+      expect((await admin(target, m, "DELETE", `/v1/machines/${m.machineId}/devices/${phone.deviceId}`)).status).toBe(200);
+      release();
+      const result = await bounded(attempt, "the held upgrade");
+      if (result.ws !== undefined) expect((await closeOf(result.ws)).code).toBe(RelayClose.revoked);
+      else expect(result.refused.status).toBeGreaterThanOrEqual(400);
+    } finally {
+      spy.mockRestore();
+    }
+    // The daemon's next envelope is its heartbeat's answer: no PEER_OPEN came before it.
+    daemon.heartbeat(Date.now());
+    expect((await daemon.envelope("the heartbeat's answer")).op).toBe(RelayOp.HEARTBEAT_ACK);
+    daemon.ws.close();
   });
 
   test("a socket cap slot is given back when the upgrade is refused or its client leaves during the decision", async () => {
