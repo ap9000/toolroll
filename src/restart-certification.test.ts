@@ -35,7 +35,7 @@ function scripted(answers: Record<string, { code?: number; stdout?: string }>) {
   return async (file: string, args: readonly string[]) => {
     const key = `${file} ${args.join(" ")}`;
     const match = Object.entries(answers).find(([prefix]) => key.startsWith(prefix));
-    return { ...OK, ...(match?.[1] ?? {}) };
+    return { ...OK, ...match?.[1] };
   };
 }
 

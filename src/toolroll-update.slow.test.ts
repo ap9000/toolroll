@@ -1,23 +1,20 @@
 import { listenLocal } from "../test/test-world.js";
 import { test, expect } from "vitest";
-import { spawn, spawnSync } from "node:child_process";
-import { createHash, generateKeyPairSync, randomUUID, sign, type KeyObject } from "node:crypto";
+import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import fs, { existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, symlinkSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { openStore } from "./store.js";
-import { updateAdmissionPaused, UPDATE_PAUSED } from "./update-gate.js";
-import {
-  abandonRuntimeUpdate, checkProvenance, findSigstoreVerifier, lastCompletedUpdate, launchRuntimeUpdate, machineSystem, prepareRuntimeUpdate, pruneRuntimes, readRuntimeUpdate, requestRuntimeUpdateCancel, resumeRuntimeUpdate, runtimeUpdateStatus, markWhatsNewSeen,
-  startRuntimeRollback, startRuntimeUpdate, PROVENANCE_ISSUER, PROVENANCE_REPOSITORY, PROVENANCE_WORKFLOW, UPDATE_JOB_LABEL, UPDATE_STEPS, type RuntimePhase, type UpdateSystem,
-} from "./toolroll-update.js";
+import { UPDATE_PAUSED } from "./update-gate.js";
+import { abandonRuntimeUpdate, checkProvenance, lastCompletedUpdate, launchRuntimeUpdate, machineSystem, prepareRuntimeUpdate, pruneRuntimes, readRuntimeUpdate, requestRuntimeUpdateCancel, resumeRuntimeUpdate, runtimeUpdateStatus, markWhatsNewSeen, startRuntimeRollback, startRuntimeUpdate, PROVENANCE_REPOSITORY, PROVENANCE_WORKFLOW, UPDATE_JOB_LABEL, UPDATE_STEPS, type UpdateSystem } from "./toolroll-update.js";
 import { REGISTRY, setUpdateChecks } from "./releases.js";
 import { runUpdateCommand } from "./toolroll-update-cli.js";
 import { addApprover } from "./scope.js";
 import { createDecisionServer } from "./serve.js";
-import { TARBALL, sha512, der, seq, oid, utf8, extension, SIGNING, OTHER_KEY, signingCertificate, provenance, fixture, scriptedLaunchctl, scriptedNpm, failingHealth, SERVICE_PID, RESTARTED_SERVICE_PID } from "../test/toolroll-update-kit.js";
+import { TARBALL, sha512, provenance, fixture, scriptedLaunchctl, scriptedNpm, SERVICE_PID, RESTARTED_SERVICE_PID } from "../test/toolroll-update-kit.js";
 import { fakePid } from "../test/fake-pid.js";
 
 test("c1: a scripted update runs verify, drain, backup, rehearse, switch, restart and health in order", async () => {

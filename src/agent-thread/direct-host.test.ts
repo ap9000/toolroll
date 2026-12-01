@@ -11,7 +11,7 @@ import { openStore } from "../store.js";
 import { sealVerificationReceipt } from "../verification-evidence.js";
 import { FakeCustody, GIT_TEST_ENV as GIT_ENV, cleanTempDirs, makeGitRepo, mkTempDir } from "./_test-kit.js";
 import * as arts from "./artifacts.js";
-import type { CustodyIO, ProcessWitness, ProcRow } from "./custody.js";
+import type { CustodyIO, ProcRow } from "./custody.js";
 import { DirectChatHost, buildProviderCommand, buildSanitizedChildEnv, buildTurnPrompt, directChatPostureOf, importLegacyDirectChatJson, parseDirectChatLine, writeDirectChatLogFixture } from "./direct-host.js";
 import * as gw from "./git-workspace.js";
 import { baseStillAncestor, cancelDirectChatShip, directChatArmedPass, executeDirectChatShip, listDirectChatShips, previewDirectChatShip } from "./ship.js";

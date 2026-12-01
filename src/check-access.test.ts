@@ -9,7 +9,6 @@ import { describeScope } from "./approval-summary.js";
 import { runOperate, EXIT } from "./operate.js";
 import { checkAccessHere, checkAccessOf, checkNetworkOf, narrowestAccess, narrowestNetwork, signInHostsMissing, signInsAvailable, signInsUnavailableWords, widerThan } from "./check-access.js";
 import { resolveScopeProfile } from "./agentconfig.js";
-import { checkLaunchOf } from "./builder.js";
 import { INSIDE_FENCE } from "../test/inside-fence.js";
 import { checkoutLaunchOf, checkoutRunner, keychainSignIns, ranAtLine, readKeychainSecret, signInsLaunch, widestRan } from "./invoke.js";
 

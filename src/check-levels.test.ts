@@ -19,7 +19,7 @@ import { sealVerificationReceipt } from "./verification-evidence.js";
 import { createDecisionServer } from "./serve.js";
 import { assignmentOf, checkAssignmentAsOperator } from "./assignment.js";
 import { assignmentTaskStatusOf } from "./assignment-presentation.js";
-import { taskStatusOf, completionBlockersOf, requirementWordOf, HEADLINES, HEADLINE_TONE } from "./task-status.js";
+import { taskStatusOf, completionBlockersOf, requirementWordOf } from "./task-status.js";
 import { releaseCoverageOf } from "./release-coverage.js";
 import { workIndexPage, workIndexTask } from "./work-index.js";
 import { verifyApproverByPassword } from "./principal.js";

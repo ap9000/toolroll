@@ -81,7 +81,7 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
   vi.setSystemTime(NOW);
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  if (typeof window.localStorage === "undefined") {
+  if (window.localStorage === undefined) {
     const store = makeStorage();
     vi.stubGlobal("localStorage", store);
     Object.defineProperty(window, "localStorage", { configurable: true, value: store });

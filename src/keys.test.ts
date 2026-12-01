@@ -10,13 +10,12 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } fr
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { openStore, type Store } from "./store.js";
-import { saveProviderKey, readProviderKey, clearProviderKey, keyStatus, keyFileFor, verifyProviderKey, verdictWords, readAuthMode, readAuthModeStrict, setAuthMode, PROVIDER_KEY_ENV, OWN_KEY_ENV } from "./keys.js";
+import { saveProviderKey, readProviderKey, clearProviderKey, keyStatus, keyFileFor, verifyProviderKey, verdictWords, readAuthMode, readAuthModeStrict, setAuthMode, PROVIDER_KEY_ENV } from "./keys.js";
 import { invokeAgent } from "./invoke.js";
 import { runOperate } from "./operate.js";
 import { register } from "./runner.js";
 import { acquire, release } from "./claim.js";
 import type { RunOptions } from "./exec.js";
-import { fakePid } from "../test/fake-pid.js";
 import { bareLegacy } from "../test/route-fixture.js";
 
 const T0 = new Date("2026-08-29T12:00:00.000Z");

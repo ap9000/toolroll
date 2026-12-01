@@ -8,10 +8,7 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import {
-  cachedRelease, CHECK_EVERY_MS, isNewer, isSecurityRelease, latestRelease, notifySecurityRelease, RELEASE_CACHE_FILE, recordRunnerVersion,
-  runnerVersions, setUpdateChecks, updateChecksOff, updateLine, type Release,
-} from "./releases.js";
+import { cachedRelease, CHECK_EVERY_MS, isNewer, isSecurityRelease, latestRelease, notifySecurityRelease, RELEASE_CACHE_FILE, recordRunnerVersion, runnerVersions, setUpdateChecks, updateChecksOff, type Release } from "./releases.js";
 import { openStore, type Store } from "./store.js";
 import { addApprover } from "./scope.js";
 import { runOperate } from "./operate.js";

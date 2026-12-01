@@ -3,25 +3,12 @@
  * a release fixture per test, closed after it, and the plane's own calls the attacks drive. The suite is split over
  * files only so CI can run its halves side by side; every attack is unchanged.
  */
-import { afterEach, describe, expect, test } from "vitest";
-import { releaseFixture, builtRun, sealedCheck, reportOf, RELEASE_NOW, EVIDENCE, type ReleaseFixture } from "./release-fixture.js";
-import { authorizeAutoCheck, ciProblem, giveUpAutoApproval, holdApprovalForCi, liftCiHold, sealAutoGreen, setReleaseApproval, type CiObservation } from "../src/release-auto.js";
-import { noteCiRunning, releaseCiRunningOf, RELEASE_CI_RUNNING_WORDS } from "../src/release-ci-hold.js";
-import { releaseAutoApproves } from "../src/release-authority.js";
-import { approve, liveReleaseOf, personApprovalOf, propose, releaseApprovalOf } from "../src/scope.js";
-import { releaseAuthorityOfTask } from "../src/store.js";
-import { scopeApprovedForDispatch } from "../src/dispatch.js";
-import { deploymentGate } from "../src/deploy-gate.js";
-import { mergePullRequest } from "../src/pull-request-flow.js";
+import { afterEach } from "vitest";
+import { releaseFixture, sealedCheck, reportOf, RELEASE_NOW, EVIDENCE, type ReleaseFixture } from "./release-fixture.js";
+import { authorizeAutoCheck, sealAutoGreen, setReleaseApproval, type CiObservation } from "../src/release-auto.js";
 import { assignmentOf } from "../src/assignment.js";
-import { runReleaseCommand } from "../src/release-cli.js";
 import { REQUIRED_PR_CHECKS, REQUIRED_PR_CHECKS_WORKFLOW } from "../src/release.js";
-import { RELEASE_RECHECK_ACTION, retriedOfRun, SETUP_REPLAY_RETRY, setupReplayWords } from "../src/check-failure.js";
-import { launchFailedBeforeCheck } from "../src/builder.js";
-import { CHECK_REPORT_CAPTURE, CheckBaselineUnverifiable } from "../src/check-report.js";
-import { verificationEvidence } from "../src/verification-evidence.js";
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { RELEASE_RECHECK_ACTION } from "../src/check-failure.js";
 
 
 /** The test's release fixture, closed after each test. */

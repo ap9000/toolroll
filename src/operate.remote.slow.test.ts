@@ -428,7 +428,7 @@ describe("runOperateAs", () => {
   it("never falls back to the owner: no saved login, no prompt, no lead token from the environment", async () => {
     // Any read of a lead token from the environment throws (and so would fail the run).
     const env = process.env;
-    process.env = new Proxy(env, { get: (target, key) => { if (typeof key === "string" && /LEAD_TOKEN$/.test(key)) throw new Error(`a remote run read ${key}`); return Reflect.get(target, key); } });
+    process.env = new Proxy(env, { get: (target, key) => { if (typeof key === "string" && key.endsWith("LEAD_TOKEN")) throw new Error(`a remote run read ${key}`); return Reflect.get(target, key); } });
     try {
       // Commands that take an approver's credential locally (from --as/--token, the saved login or a prompt) run as the person.
       expect(await as(sam, ["task", "hold", taskA, "--reason", "waiting on design", "--key", "hold-1", "--json"])).toBe(0);

@@ -12,7 +12,10 @@
     "checkJs": false,
     "jsx": "react-jsx",
     "lib": ["es2024", "dom", "dom.iterable"],
-    "types": ["node", "react", "react-dom"]
+    "types": ["node", "react", "react-dom"],
+    // The tests' unused locals are counted by check:clean (scripts/clean-baseline.json) until they reach zero.
+    "noUnusedLocals": false,
+    "noUnusedParameters": false
   },
   "include": ["src/**/*.test.ts", "src/**/*.test.tsx", "src/browser/ui/assets.d.ts", "test/**/*.ts", "vitest.config.ts"],
   "exclude": ["node_modules", "dist", "test/attacks"]

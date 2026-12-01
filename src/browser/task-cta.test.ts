@@ -9,7 +9,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { AssignmentCard } from "../assignment-presentation.js";
 import type { BrowserTaskThreadItem, BrowserTaskView } from "../browser-workspace.js";
 import { TaskView } from "./views/task-view.js";
-import { FormToken, Passwordless } from "./ui/post-form.js";
+import { FormToken } from "./ui/post-form.js";
 import { taskRoad } from "../first-run.js";
 import { stepRowsOf } from "../workspace-projection.js";
 

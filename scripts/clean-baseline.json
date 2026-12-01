@@ -3,15 +3,14 @@
     "eslint(no-loss-of-precision)": 3,
     "eslint(no-unneeded-ternary)": 1,
     "eslint(no-unsafe-finally)": 2,
-    "eslint(no-unused-vars)": 415,
+    "eslint(no-unused-vars)": 192,
     "eslint(no-useless-computed-key)": 2,
     "eslint(no-useless-concat)": 10,
     "eslint(no-useless-escape)": 6,
     "eslint(no-useless-return)": 8,
-    "eslint(no-var)": 8,
-    "eslint(prefer-const)": 12,
+    "eslint(prefer-const)": 4,
     "oxc(no-accumulating-spread)": 4,
-    "typescript(await-thenable)": 54,
+    "typescript(await-thenable)": 52,
     "typescript(no-duplicate-type-constituents)": 1,
     "typescript(no-empty-object-type)": 2,
     "typescript(no-explicit-any)": 60,
@@ -20,34 +19,31 @@
     "typescript(no-meaningless-void-operator)": 1,
     "typescript(no-misused-promises)": 20,
     "typescript(no-misused-spread)": 20,
-    "typescript(no-redundant-type-constituents)": 43,
+    "typescript(no-redundant-type-constituents)": 41,
     "typescript(no-this-alias)": 13,
     "typescript(no-unsafe-unary-minus)": 2,
-    "typescript(no-useless-default-assignment)": 2,
+    "typescript(no-useless-default-assignment)": 5,
     "typescript(only-throw-error)": 10,
     "typescript(prefer-promise-reject-errors)": 12,
-    "typescript(require-array-sort-compare)": 81,
+    "typescript(require-array-sort-compare)": 80,
     "typescript(switch-exhaustiveness-check)": 31,
     "typescript(unbound-method)": 191,
     "unicorn(no-new-array)": 2,
-    "unicorn(no-typeof-undefined)": 1,
-    "unicorn(no-useless-fallback-in-spread)": 9,
+    "unicorn(no-useless-fallback-in-spread)": 1,
     "unicorn(prefer-array-flat-map)": 4,
     "unicorn(prefer-array-some)": 5,
-    "unicorn(prefer-date-now)": 1,
     "unicorn(prefer-includes)": 9,
-    "unicorn(prefer-optional-catch-binding)": 1,
     "unicorn(prefer-regexp-test)": 2,
-    "unicorn(prefer-string-starts-ends-with)": 16
+    "unicorn(prefer-string-starts-ends-with)": 10
   },
   "knip": {
     "duplicates": 3,
-    "exports": 269,
-    "types": 61,
-    "unresolved": 1
+    "exports": 276,
+    "types": 61
   },
   "tsc": {
-    "type errors in attack tests": 51,
-    "type errors in tests": 819
+    "type errors in attack tests": 38,
+    "type errors in tests": 32,
+    "unused locals and parameters in tests": 68
   }
 }

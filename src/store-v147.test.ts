@@ -14,7 +14,6 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { addApprover, authenticateAccount, authenticateApprover, hashPassword, proveAccountNow, proveCredential } from "./scope.js";
-import { setPasswordless, passwordlessOn } from "./passwordless.js";
 import { PersistentSessions } from "./server/session.js";
 import {
   enrollOwnerPassword, initLocalMode, installationCreatedBy, localModeOf, localOwnerBinding, openStore, setLocalModeOff, type Store,

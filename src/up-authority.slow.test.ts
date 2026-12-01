@@ -5,28 +5,22 @@
  * file's discipline, and the runner lifecycle are each their own proof.
  */
 
-import { describe, test, expect, beforeEach, afterEach, vi } from "vitest";
-import { mkdirSync, mkdtempSync, rmSync, existsSync, statSync, readFileSync, writeFileSync, realpathSync, readdirSync, symlinkSync } from "node:fs";
-import { tmpdir, userInfo } from "node:os";
+import { describe, test, expect, beforeEach, afterEach } from "vitest";
+import { mkdirSync, mkdtempSync, rmSync, existsSync, statSync, readFileSync, writeFileSync, realpathSync, readdirSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createServer } from "node:net";
 import { execFileSync, spawn } from "node:child_process";
-import { consoleSignInLink, easyStartInitLocalMode, runOperate, parseOperateArgs, upLinkRequest, upNarrowDeferred } from "./operate.js";
-import { run as execRun } from "./exec.js";
-import { type Runner as CommandRunner } from "./builder.js";
-import { sweepServiceRunning } from "./storage-sweep-schedule.js";
+import { consoleSignInLink, easyStartInitLocalMode, runOperate, parseOperateArgs, upLinkRequest } from "./operate.js";
 import { enrollOwnerPassword, laptopPortOf, openStore, reportLifecycle } from "./store.js";
 import { backgroundShow } from "./laptop-background.js";
-import { register } from "./runner.js";
-import { addApprover, authenticateApprover, hashPassword } from "./scope.js";
-import { addRepos, loadProjectRegistry, registryRemovals, updateRepos } from "./repos.js";
-import { instanceRunDir, proveLiveConsole, readInstance } from "./console-instance.js";
+import { hashPassword } from "./scope.js";
+import { loadProjectRegistry } from "./repos.js";
+import { instanceRunDir, proveLiveConsole } from "./console-instance.js";
 import { packageVersion } from "./monitoring.js";
-import { underAgent } from "./prompt.js";
 import { shortTempDir } from "../test/short-temp.js";
 import { SOCKETS_TOO_DEEP } from "../test/inside-fence.js";
 import type { SignInOpener } from "./sign-in-page.js";
-import { termsArgs } from "../test/approval-terms.js";
 import { freePort, freePorts, listenedPort } from "../test/free-port.js";
 
 /** This test's own port, chosen at run time (test/free-port.ts); a test needing more asks freePorts for its own. */

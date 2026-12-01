@@ -6,25 +6,20 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { FormToken } from "./browser/ui/index.js";
 import { UpdatesPageView } from "./browser/views/settings-pages-view.js";
 import { spawnSync } from "node:child_process";
-import { createHash, generateKeyPairSync, randomUUID, sign, type KeyObject } from "node:crypto";
-import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { syncBuiltinESMExports } from "node:module";
+import { randomUUID } from "node:crypto";
+import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { openStore } from "./store.js";
 import { proveRunStopped } from "./stop-proof.js";
-import { updateAdmissionPaused, UPDATE_PAUSED } from "./update-gate.js";
-import {
-  checkProvenance, findSigstoreVerifier, lastCompletedUpdate, launchRuntimeUpdate, machineSystem, prepareRuntimeUpdate, pruneRuntimes, readRuntimeUpdate, releaseNotes, requestRuntimeUpdateCancel, resumeRuntimeUpdate, runtimeUpdateStatus, markWhatsNewSeen,
-  releaseStalledUpdate, startRuntimeRollback, startRuntimeUpdate, updateWaitingOf, waitingUpdate, PROVENANCE_ISSUER, PROVENANCE_REPOSITORY, PROVENANCE_WORKFLOW, UPDATE_JOB_LABEL, UPDATER_START_MS, UPDATE_STEPS, type RuntimePhase, type UpdateSystem,
-} from "./toolroll-update.js";
-import { REGISTRY, setUpdateChecks } from "./releases.js";
+import { checkProvenance, findSigstoreVerifier, lastCompletedUpdate, launchRuntimeUpdate, machineSystem, pruneRuntimes, readRuntimeUpdate, requestRuntimeUpdateCancel, resumeRuntimeUpdate, runtimeUpdateStatus, releaseStalledUpdate, startRuntimeRollback, startRuntimeUpdate, updateWaitingOf, waitingUpdate, PROVENANCE_ISSUER, PROVENANCE_REPOSITORY, PROVENANCE_WORKFLOW, UPDATE_JOB_LABEL, UPDATER_START_MS } from "./toolroll-update.js";
+import { REGISTRY } from "./releases.js";
 import { oldReleaseProblem, runUpdateCommand } from "./toolroll-update-cli.js";
 import { addApprover } from "./scope.js";
 import { createDecisionServer } from "./serve.js";
 import { runOperate } from "./operate.js";
-import { TARBALL, sha512, der, seq, oid, utf8, extension, SIGNING, OTHER_KEY, signingCertificate, provenance, fixture, scriptedLaunchctl, scriptedNpm, failingHealth, SERVICE_PID } from "../test/toolroll-update-kit.js";
+import { TARBALL, sha512, OTHER_KEY, provenance, fixture, scriptedNpm, failingHealth, SERVICE_PID } from "../test/toolroll-update-kit.js";
 
 test("r1: provenance is accepted only from a certificate naming ap9000/toolroll, its publish workflow and GitHub Actions, whatever the statement claims", async () => {
   const hex = sha512(TARBALL).toString("hex");

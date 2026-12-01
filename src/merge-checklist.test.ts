@@ -21,7 +21,7 @@ import { assignmentStatusFacts, statusOf } from "./task-status.js";
 import { recordActionWhole } from "./action-ledger.js";
 import { LAND_INTENT, LAND_SETTLED } from "./local-landing.js";
 import { landedRowsOf } from "./landed-rows.js";
-import { checklistFromAssignment, checklistLines, mergeChecklistOf, noCheckSetWords, NOT_RECORDED, NOT_RECORDED_LOCAL, type ChecklistKey, type MergeChecklist } from "./merge-checklist.js";
+import { checklistFromAssignment, checklistLines, mergeChecklistOf, noCheckSetWords, NOT_RECORDED_LOCAL, type ChecklistKey, type MergeChecklist } from "./merge-checklist.js";
 import { revisionFormOf, workspaceOf } from "../test/serve-kit.js";
 import { stepCardsOf } from "./engine-reads.js";
 

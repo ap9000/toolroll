@@ -256,7 +256,7 @@ function summaryFrames(who: string): Promise<string> {
       response.setEncoding("utf8");
       const done = () => { clearTimeout(timer); request.destroy(); resolve(text); };
       const timer = setTimeout(done, 5_000);
-      response.on("data", (chunk: string) => { text += chunk; if (/\\"path\\":/.test(text) && /\n\n$/.test(text)) done(); });
+      response.on("data", (chunk: string) => { text += chunk; if (/\\"path\\":/.test(text) && text.endsWith("\n\n")) done(); });
     });
     request.on("error", error => { if ((error as NodeJS.ErrnoException).code !== "ECONNRESET") reject(error); });
     request.end();

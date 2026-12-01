@@ -6,8 +6,9 @@
   "plugins": ["eslint", "typescript", "unicorn", "oxc"],
   "categories": { "correctness": "error" },
   "options": { "typeAware": true, "reportUnusedDisableDirectives": "error" },
-  // relay/cloudflare types come from its own install (`npm run relay:install`); the relay lane checks it.
-  "ignorePatterns": ["dist/**", "evals/cases/**", "src/design/**", "relay/cloudflare/**", "tui/**", "ios/**", "mac/**"],
+  // relay/cloudflare types come from its own install (`npm run relay:install`); the relay lane checks it. The push
+  // fixtures are earlier releases' service workers, kept byte for byte as they shipped.
+  "ignorePatterns": ["dist/**", "evals/cases/**", "src/design/**", "relay/cloudflare/**", "tui/**", "ios/**", "mac/**", "test/fixtures/push/**"],
   "rules": {
     // Off: every match is deliberate. Toolroll rejects control characters in untrusted text and strips terminal
     // escapes in about 190 places (input validation, log and ANSI cleaning); the rule's bug class, an invisible control

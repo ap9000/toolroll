@@ -9,15 +9,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, afterEach, describe, expect, test, vi } from "vitest";
 import { ChatAppPageView } from "./browser/views/settings-pages-view.js";
 import { buildSlackViewData } from "./server/settings.js";
-import {
-  mkdtempSync,
-  mkdirSync,
-  realpathSync,
-  rmSync,
-  writeFileSync,
-  readFileSync,
-  statSync,
-} from "node:fs";
+import { mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";

@@ -35,7 +35,7 @@ function scripted(answers: Record<string, { code?: number; stdout?: string; stde
     calls.push({ file, args: [...args] });
     const key = `${file} ${args.slice(0, 2).join(" ")}`;
     const match = Object.entries(answers).find(([prefix]) => key.startsWith(prefix));
-    return { ...OK, ...(match?.[1] ?? {}) };
+    return { ...OK, ...match?.[1] };
   };
   return { exec, calls };
 }

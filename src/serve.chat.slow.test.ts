@@ -8,13 +8,12 @@ import { createTestWorld } from "../test/test-world.js";
 import { describe, test, expect, beforeEach } from "vitest";
 import { sizingOn } from "../test/sizing-on.js";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, realpathSync, rmSync, statSync, readFileSync, writeFileSync } from "node:fs";
 import { saveSlackCredentials } from "./slack-api.js";
 import { mintApiToken } from "./api-tokens.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { leadTimeoutNotice, type Store } from "./store.js";
-import { release } from "./claim.js";
 import { addApprover, approvalOf, approve, propose } from "./scope.js";
 import { createDecisionServer } from "./serve.js";
 import { parseWorkspaceText } from "./browser/workspace-client.js";
@@ -634,7 +633,7 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     const before = await read();
     expect(before).toMatchObject({ version: 1, user: 'alex', csrf, conversation: { messages: [], taskId: null } });
     expect(before.crew.map(one => one.id).sort()).toEqual(['a', 'b']);
-    expect(before.crew.every(one => one.href.startsWith('/chat?task='))).toBe(true);
+    expect(before.crew.every(one => one.href.startsWith("/chat?task="))).toBe(true);
     const request = before.conversation!.requestId;
     script.push(() => answer([{ type: 'text', text: 'Inspect <script>unsafe</script> as text.' }]));
     expect((await sendJson(cookie, { csrf, message: 'Summarize current work', request, 'request-session': String(before.conversation!.sessionId) })).status).toBe(202);
@@ -695,9 +694,9 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
         buffer += decoder.decode(chunk.value, { stream: true });
         for (let cut = buffer.indexOf('\n\n'); cut >= 0; cut = buffer.indexOf('\n\n')) {
           const block = buffer.slice(0, cut); buffer = buffer.slice(cut + 2);
-          if (block.startsWith('event: turn\n')) turns.push(JSON.parse(block.split('\ndata: ')[1]!));
-          if (block.startsWith('event: gone\n')) gone.push(JSON.parse(block.split('\ndata: ')[1]!).room);
-          if (block.startsWith('event: change\n')) changes.push(JSON.parse(block.split('\ndata: ')[1]!).room);
+          if (block.startsWith("event: turn\n")) turns.push(JSON.parse(block.split('\ndata: ')[1]!));
+          if (block.startsWith("event: gone\n")) gone.push(JSON.parse(block.split('\ndata: ')[1]!).room);
+          if (block.startsWith("event: change\n")) changes.push(JSON.parse(block.split('\ndata: ')[1]!).room);
         }
       }
       return turns;
@@ -1126,7 +1125,7 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     expect(tasksView.tabs.map(tab => tab.label)).toEqual(['All', 'Needs you', 'Ready', 'Running', 'Queued', 'Complete']);
     expect(tasksView.tabs.find(tab => tab.active)?.label).toBe('All');
     expect(tasksView.rows.map(row => row.id).sort()).toEqual(['a', 'b']);
-    expect(tasksView.rows.every(row => row.href.startsWith('/t/'))).toBe(true);
+    expect(tasksView.rows.every(row => row.href.startsWith("/t/"))).toBe(true);
     expect((await fetch(url('/?project=%2Fforeign&format=workspace'), { headers: { cookie } })).status).toBe(404);
     expect((await fetch(url(`/?project=${encodeURIComponent(repoDir)}&project=%2Fforeign&format=workspace`), { headers: { cookie } })).status).toBe(404);
   });
@@ -1882,7 +1881,7 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     if (!opened.ok) throw new Error(opened.reason);
     expect(store.startLeadTurn(opened.id, clockNow)).toMatchObject({ ok: true });
 
-    let html = await page(cookie);
+    const html = await page(cookie);
     expect(workspaceOf(html).conversation?.pendingTurnId).toBe(opened.id);
     expect(html).toContain('class="k-send k-stop"');
     const stopped = await post(cookie, "/chat/mate/stop", { csrf, turn: String(opened.id) });
@@ -1905,7 +1904,7 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     expect(proposeAsCoordinator(store, minted.token, "next", { ref: "b" }, clockNow)).toMatchObject({ ok: true, id: 1 });
     expect(proposeAsCoordinator(store, minted.token, "answer", { decision: 1, option: "go", rationale: "tests are green" }, clockNow, { readDecisions: new Set([1]) })).toMatchObject({ ok: true, id: 2 });
     const cookie = await login();
-    let html = await page(cookie);
+    const html = await page(cookie);
     const csrf = csrfFrom(html);
     expect(html).toContain('action="/proposals/1/confirm"');
     expect(html).toContain('action="/proposals/2/confirm"');
@@ -2340,7 +2339,7 @@ describe("scout tasks and the digest card on the console (mate arc §10)", () =>
 
   test("Settings → Notifications saves each person's own choice: Only when I'm needed, Every step, an evening digest", async () => {
     const cookie = await login();
-    let page = await (await fetch(`${base}/settings`, { headers: { cookie } })).text();
+    const page = await (await fetch(`${base}/settings`, { headers: { cookie } })).text();
     const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(page)?.[1] ?? "";
     const post = (fields: Record<string, string>) => fetch(`${base}/settings/notifications`, { method: "POST", headers: { cookie, origin: base }, body: new URLSearchParams({ csrf, ...fields }), redirect: "manual" });
     expect((await post({ mode: "loud" })).status).toBe(400);
@@ -2364,7 +2363,7 @@ describe("scout tasks and the digest card on the console (mate arc §10)", () =>
     store.upsertProject("/repo/main", "main", T0);
     store.upsertProject("/repo/side", "side", T0);
     const cookie = await login();
-    let page = await (await fetch(`${base}/settings`, { headers: { cookie } })).text();
+    const page = await (await fetch(`${base}/settings`, { headers: { cookie } })).text();
     const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(page)?.[1] ?? "";
     const post = (fields: Record<string, string>) => fetch(`${base}/settings/notifications/mute`, { method: "POST", headers: { cookie, origin: base }, body: new URLSearchParams({ csrf, ...fields }), redirect: "manual" });
     expect((await post({ repo: "/repo/nowhere" })).status).toBe(400);
@@ -2499,7 +2498,7 @@ describe("scout tasks and the digest card on the console (mate arc §10)", () =>
     expect(store.refFor("built-in", taskId).permissionMode).toBe("bypassPermissions");
     expect(full?.profile).toMatchObject({ provider: "claude", permissionArgv: "bypassPermissions" });
 
-    let taskPage = await (await fetch(`${base}/t/${encodeURIComponent(taskId)}`, { headers: { cookie } })).text();
+    const taskPage = await (await fetch(`${base}/t/${encodeURIComponent(taskId)}`, { headers: { cookie } })).text();
     expect(radioChecked(taskPage, "permission-mode", "bypassPermissions")).toBe(true);
     const sawDigest = /name="sawDigest" value="([0-9a-f]{32})"/.exec(taskPage)?.[1] ?? "";
     const changed = await fetch(`${base}/t/${encodeURIComponent(taskId)}/scope`, {
@@ -2543,7 +2542,7 @@ describe("scout tasks and the digest card on the console (mate arc §10)", () =>
 
   test("Settings chooses the global quality default and a task can sign its own override", async () => {
     const cookie = await login();
-    let settings = await (await fetch(`${base}/settings/approval`, { headers: { cookie } })).text();
+    const settings = await (await fetch(`${base}/settings/approval`, { headers: { cookie } })).text();
     expect(radioChecked(settings, "quality-mode", "default")).toBe(true);
     const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(settings)?.[1] ?? "";
 

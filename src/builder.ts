@@ -591,7 +591,7 @@ function commandRunner(store: Store, runId: number, profile: ExecutionProfile, i
 /** A build's checks' level and network: its approval's level as this platform can give it (sign-ins sealed before
  * run sandboxed while sign-ins are off, and the run is stamped with that, what actually ran), and under sign-ins the network its
  * approval sealed less its agent's own provider hosts (never its checks'). */
-export function checkLaunchOf(store: Store, runId: number, profile: ExecutionProfile, platform: NodeJS.Platform = process.platform): { access: CheckAccess; network: NetworkProfile | null } {
+function checkLaunchOf(store: Store, runId: number, profile: ExecutionProfile, platform: NodeJS.Platform = process.platform): { access: CheckAccess; network: NetworkProfile | null } {
   // Easy-start C5: while local mode is on, a sealed unsandboxed level launches with at most sign-ins (re-read here, at launch).
   const asked = checkAccessHere(profile.checkAccess ?? CHECK_ACCESS_DEFAULT, platform);
   const access = localModeOn(store) ? localModeCap(asked) : asked;

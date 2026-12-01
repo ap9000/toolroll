@@ -32,7 +32,6 @@ import { mintSharedActionReview, prepareSharedAction } from './chat-actions.js';
 import { assignmentOf } from './assignment.js';
 import { confirmLeadProposal } from "./lead-doors.js";
 import { leadProposalCardData } from "./server/chat-projection.js";
-import { withFormToken } from "./server/request-context.js";
 import { LEAD_TOOL_SCHEMAS, executeLeadTool } from "./lead-tools.js";
 import { runLeadCli } from "./lead-cli.js";
 import { readChatResult } from "./chat-review.js";

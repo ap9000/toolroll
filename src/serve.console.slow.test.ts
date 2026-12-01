@@ -14,7 +14,7 @@ import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openStore, type Store } from "./store.js";
-import { acquire, release } from "./claim.js";
+import { acquire } from "./claim.js";
 import { register, hashToken } from "./runner.js";
 import { addApprover, approve, propose } from "./scope.js";
 import { parseExecutionPlanDocument, milestonesOf } from "./plan.js";

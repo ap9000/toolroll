@@ -147,7 +147,7 @@ describe("inherited review context (v51)", () => {
     const base = commitFiles(repo, { "README.md": "# fixture\n", ...options.baseFiles }, "base");
     const source = options.noChange ? base : commitFiles(
       repo,
-      { "src/limit.ts": LIMIT_TS, "src/guard.ts": options.guardSource ?? GUARD_TS, "src/report.ts": REPORT_TS, ...(options.extraSourceFiles ?? {}) },
+      { "src/limit.ts": LIMIT_TS, "src/guard.ts": options.guardSource ?? GUARD_TS, "src/report.ts": REPORT_TS, ...options.extraSourceFiles },
       "feature",
     );
     if (options.revisionBaseSha === "base") git(repo, "checkout", "-q", base);

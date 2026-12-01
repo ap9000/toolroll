@@ -13,7 +13,7 @@ import { openStore, type Store } from "./store.js";
 import { addApprover, approve } from "./scope.js";
 import { run as exec, type ExecResult } from "./exec.js";
 import type { Runner } from "./backend.js";
-import { flowFromSteps, type FlowDefinition } from "./flows.js";
+import { flowFromSteps } from "./flows.js";
 import { advanceFlows } from "./flow-engine.js";
 import { runFlowSteps, type StepIo } from "./flow-steps.js";
 import { saveScript, validateScript } from "./flow-scripts.js";

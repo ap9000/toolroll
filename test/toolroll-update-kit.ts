@@ -1,22 +1,14 @@
 /** Shared fixtures for the Toolroll update tests (src/toolroll-update*.test.ts): signed provenance, a scripted machine,
  * scripted launchctl and npm, and a failing health check. */
-import { spawnSync } from "node:child_process";
-import { createHash, generateKeyPairSync, randomUUID, sign, type KeyObject } from "node:crypto";
-import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { syncBuiltinESMExports } from "node:module";
+import { createHash, generateKeyPairSync, sign, type KeyObject } from "node:crypto";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { openStore } from "../src/store.js";
-import { updateAdmissionPaused, UPDATE_PAUSED } from "../src/update-gate.js";
-import {
-  checkProvenance, findSigstoreVerifier, lastCompletedUpdate, launchRuntimeUpdate, machineSystem, prepareRuntimeUpdate, pruneRuntimes, readRuntimeUpdate, releaseNotes, requestRuntimeUpdateCancel, resumeRuntimeUpdate, runtimeUpdateStatus, markWhatsNewSeen,
-  startRuntimeRollback, startRuntimeUpdate, PROVENANCE_ISSUER, PROVENANCE_REPOSITORY, PROVENANCE_WORKFLOW, UPDATE_JOB_LABEL, UPDATE_STEPS, type RuntimePhase, type UpdateSystem,
-} from "../src/toolroll-update.js";
-import { REGISTRY, setUpdateChecks } from "../src/releases.js";
-import { runUpdateCommand } from "../src/toolroll-update-cli.js";
-import { addApprover } from "../src/scope.js";
-import { createDecisionServer } from "../src/serve.js";
+import { updateAdmissionPaused } from "../src/update-gate.js";
+import { startRuntimeUpdate, PROVENANCE_ISSUER, PROVENANCE_REPOSITORY, PROVENANCE_WORKFLOW, type RuntimePhase, type UpdateSystem } from "../src/toolroll-update.js";
+import { REGISTRY } from "../src/releases.js";
 import { fakePid } from "./fake-pid.js";
 export const TARBALL = new TextEncoder().encode("the toolroll 0.7.0 package bytes");
 export const sha512 = (bytes: Uint8Array) => createHash("sha512").update(bytes).digest();

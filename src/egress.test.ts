@@ -4,7 +4,7 @@ import { connect, createServer as createTcpServer, type Server as TcpServer, typ
 import { connectFirst } from "./scout-net.js";
 import { getEventListeners } from "node:events";
 import { untilClosed } from "./egress.js";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -13,8 +13,6 @@ import {
 } from "./egress.js";
 import { codexOfflineDependencySuggestion } from "./needs-you.js";
 import { canonicalProfileJson, profileDigestOf, profileFromJson, type ExecutionProfile } from "./scope.js";
-import { shortTempDir } from "../test/short-temp.js";
-import { SOCKETS_TOO_DEEP } from "../test/inside-fence.js";
 
 const closers: (() => unknown)[] = [];
 afterEach(async () => { for (const close of closers.splice(0)) await close(); });

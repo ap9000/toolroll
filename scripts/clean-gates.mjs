@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-/** The cleanliness ratchet (`npm run check:clean`): Oxlint findings by rule, Knip findings by kind, unused locals and
- * parameters, and type errors in the tests, each held to scripts/clean-baseline.json. A count above its baseline
+/** The cleanliness ratchet (`npm run check:clean`): Oxlint findings by rule, Knip findings by kind, and the tests' type
+ * errors and unused locals and parameters, each held to scripts/clean-baseline.json. A count above its baseline
  * fails; a count below it asks for the baseline to come down (`--update` writes the current counts), so the codebase
  * only ever gets cleaner. A rule or kind missing from the baseline has a baseline of zero.
  * node scripts/clean-gates.mjs [--update] */
@@ -25,27 +25,29 @@ const tally = keys => {
   for (const key of keys) counts[key] = (counts[key] ?? 0) + 1;
   return counts;
 };
-/** Each `file(line,col): error TSnnnn:` line's place, file and code. */
-const tscErrors = stdout => [...stdout.matchAll(/^((.+?)\(\d+,\d+\)): error TS(\d+):/gm)].map(([, at, file, code]) => ({ at, file, code }));
+/** Each `file(line,col): error TSnnnn:` line's file and code. */
+const tscErrors = stdout => [...stdout.matchAll(/^(.+?)\(\d+,\d+\): error TS(\d+):/gm)].map(([, file, code]) => ({ file, code }));
 
 async function measure() {
-  const [oxlint, knip, unusedNode, unusedBrowser, tests, attacks] = await Promise.all([
+  const [oxlint, knip, tests, unusedTests, attacks] = await Promise.all([
     run("oxlint", ["--format", "json"]),
     run("knip", ["--reporter", "json", "--no-progress"]),
-    run("tsc", ["--noEmit", "--noUnusedLocals", "--noUnusedParameters"]),
-    run("tsc", ["-p", "tsconfig.browser.json", "--noUnusedLocals", "--noUnusedParameters"]),
     run("tsc", ["-p", "tsconfig.test.json"]),
+    run("tsc", ["-p", "tsconfig.test.json", "--noUnusedLocals", "--noUnusedParameters"]),
     run("tsc", ["-p", "tsconfig.attacks.json"]),
   ]);
   const lint = JSON.parse(oxlint).diagnostics.map(one => one.code ?? "unused-disable-directive");
   const dead = JSON.parse(knip).issues.flatMap(file => Object.entries(file)
     .filter(([kind]) => kind !== "file" && kind !== "owners")
     .flatMap(([kind, found]) => Array.from({ length: Array.isArray(found) ? found.length : Object.keys(found ?? {}).length }, () => kind)));
-  // The browser project reaches shared node modules too: a place both report counts once.
-  const unused = new Set([...tscErrors(unusedNode), ...tscErrors(unusedBrowser)].filter(one => UNUSED_CODES.has(one.code)).map(one => one.at)).size;
-  return { oxlint: tally(lint), knip: tally(dead), tsc: { "unused locals and parameters": unused, "type errors in tests": tscErrors(tests).length,
-    // The attack program also reaches the helpers and code it imports; those errors are counted where they belong.
-    "type errors in attack tests": tscErrors(attacks).filter(one => one.file.startsWith("test/attacks/")).length } };
+  // The code's own unused locals and parameters are tsconfig.json errors (npm run typecheck); the tests' are counted.
+  // The attack program also reaches the helpers and code it imports; those errors are counted where they belong.
+  const outsideAttacks = one => !one.file.startsWith("test/attacks/");
+  return { oxlint: tally(lint), knip: tally(dead), tsc: {
+    "type errors in tests": tscErrors(tests).length,
+    "unused locals and parameters in tests": tscErrors(unusedTests).filter(one => UNUSED_CODES.has(one.code) && outsideAttacks(one)).length,
+    "type errors in attack tests": tscErrors(attacks).filter(one => !outsideAttacks(one)).length,
+  } };
 }
 
 const sorted = counts => Object.fromEntries(Object.entries(counts).filter(([, n]) => n > 0).sort(([a], [b]) => a.localeCompare(b)));

@@ -217,7 +217,7 @@ export function createE2EWorld() {
     return new Promise((res, reject) => {
       const child = spawn(process.execPath, [BIN_PATH, ...args], {
         cwd: opts.cwd ?? repo,
-        env: { ...env, ...(opts.extraEnv ?? {}) },
+        env: { ...env, ...opts.extraEnv },
         stdio: ["pipe", "pipe", "pipe"],
       });
       let stdout = "", stderr = "";
@@ -282,7 +282,7 @@ export function createE2EWorld() {
       ...env,
       ...(opts.phonePort !== undefined ? { TOOLROLL_PHONE_PORT: String(opts.phonePort) } : {}),
       ...(opts.relayUrl !== undefined ? { TOOLROLL_RELAY_URL: opts.relayUrl } : {}),
-      ...(opts.extraEnv ?? {}),
+      ...opts.extraEnv,
     };
     const child = spawn(process.execPath, [BIN_PATH, ...args], {
       cwd: repo,

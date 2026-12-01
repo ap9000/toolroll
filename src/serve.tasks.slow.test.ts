@@ -2249,7 +2249,7 @@ describe("failures say what failed and builds say how far along: the demo's own 
     expect(building.earlier).toEqual({ summary: "1 earlier attempt stopped", attempts: [{ label: `Build #${stopped.id}`, href: `/t/harden-webhook-retries?tab=result&run=${stopped.id}`, text: "The plan changed, so a fresh attempt took over." }] });
     // Not a red mark in the thread beside the healthy build.
     expect(building.thread!.some(one => one.key === `run-${stopped.id}`)).toBe(false);
-    expect(building.thread!.some(one => one.kind === "progress" && /^Building/.test(one.title))).toBe(true);
+    expect(building.thread!.some(one => one.kind === "progress" && one.title.startsWith("Building"))).toBe(true);
   });
 
   test("the Tasks list says the same: a failed row from the database alone, a live row from its own attempt's progress", async () => {

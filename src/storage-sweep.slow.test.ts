@@ -4,8 +4,6 @@
  * without anyone running a command; the unit tests keep it off unless a test turns it on.
  */
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { htmlString } from "./html.js";
-import { withFormToken } from "./server/request-context.js";
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

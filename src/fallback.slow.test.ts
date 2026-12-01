@@ -4,7 +4,7 @@
  * exact terminal a real exhausted run produced (test/fixtures/fallback). docs/plans/fallback-chains.md.
  */
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { mkdtemp, rm, mkdir, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { readFileSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -229,7 +229,7 @@ describe("a chain, against real git", () => {
       await file("t-1"); await approve("t-1");
       let child: { env: Record<string, string | undefined>; omitEnv: readonly string[] } | null = null;
       const opus: Runner = async (file, args, options) => {
-        child = { env: { ...process.env, ...(options?.env ?? {}) }, omitEnv: options?.omitEnv ?? [] };
+        child = { env: { ...process.env, ...options?.env }, omitEnv: options?.omitEnv ?? [] };
         return finishes(file, args, options);
       };
       await tick(byModel({ sonnet: exhausted(false), opus }), T0);

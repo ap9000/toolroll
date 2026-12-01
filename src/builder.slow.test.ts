@@ -96,7 +96,7 @@ beforeEach(() => {
   wt = freshWorktree();
 });
 /** The open run record the current test's build writes to. */
-let runId = 0;
+const runId = 0;
 
 const freshWorktree = (): string => mkdtempSync(join2(tmpdir2(), "no-wt-"));
 
@@ -2133,7 +2133,7 @@ describe("the pulse", () => {
       const { fence: _fence, ...rest } = options ?? {};
       return runClaudeStreamJsonl(process.execPath, [FAKE_CLAUDE], {
         ...rest,
-        env: { ...(rest.env ?? {}), ...env },
+        env: { ...rest.env, ...env },
         onStreamEvent: event => { rest.onStreamEvent?.(event); watch(event); },
       });
     }, { [STREAM_INPUT]: true }) as Runner;

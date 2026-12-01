@@ -27,7 +27,7 @@ import type { LeadProviderAnswer } from "./converse.js";
 import { resultFactsFromHtml, resultReturnTarget } from "./result-review.js";
 import { Window } from "happy-dom";
 import { validateTaskText, TASK_TEXT_LIMITS } from "./task-text.js";
-import { presented, T0, renderedHtmlOf, workspaceOf, workListOf, revisionIdOf, plannerKeptTerms, revisionFormOf } from "../test/serve-kit.js";
+import { presented, renderedHtmlOf, workspaceOf, workListOf, revisionIdOf, plannerKeptTerms, revisionFormOf } from "../test/serve-kit.js";
 import { handoffBytes } from "../test/handoff-fixture.js";
 import type { HandoffArtifact } from "./contracts/handoff.js";
 import { nativePage } from "../test/native-page.js";

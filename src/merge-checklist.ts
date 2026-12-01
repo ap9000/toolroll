@@ -64,7 +64,7 @@ const CHECKLIST_LABELS: Readonly<Record<ChecklistKey, string>> = {
   release: "Release check passed",
 };
 /** The one sentence for a row Toolroll keeps no record of. */
-export const NOT_RECORDED = "Toolroll doesn't record this. The pull request on GitHub shows it.";
+const NOT_RECORDED = "Toolroll doesn't record this. The pull request on GitHub shows it.";
 /** The same, for a project that doesn't open pull requests (it may not be on GitHub at all). */
 export const NOT_RECORDED_LOCAL = "Toolroll doesn't record this. Your repository shows it.";
 /** The act labels, the same words the result page uses. */

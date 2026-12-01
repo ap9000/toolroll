@@ -107,7 +107,7 @@ test("no source file walks \"/\" or /Volumes", () => {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
       const path = join(dir, entry.name);
       if (entry.isDirectory()) { walk(path); continue; }
-      if (!/\.(ts|mts|js|mjs)$/.test(entry.name) || /\.test\.ts$/.test(entry.name)) continue;
+      if (!/\.(ts|mts|js|mjs)$/.test(entry.name) || entry.name.endsWith(".test.ts")) continue;
       const text = readFileSync(path, "utf8");
       for (const found of text.matchAll(ROOT_WALK)) offenders.push(`${relative(root, path)}:${text.slice(0, found.index).split("\n").length}: ${found[0]}`);
     }

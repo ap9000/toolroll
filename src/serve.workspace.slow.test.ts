@@ -18,7 +18,6 @@ import { assignmentOf } from "./assignment.js";
 import { Window, type Element as HappyElement, type HTMLAnchorElement as HappyAnchor } from "happy-dom";
 import { presented, workListOf, workspaceOf, sealScopeFixture } from "../test/serve-kit.js";
 import { handoffBytes } from "../test/handoff-fixture.js";
-import type { BrowserWorkspace } from "./browser-workspace.js";
 import { workIndexPage } from "./work-index.js";
 import { nativePage } from "../test/native-page.js";
 
