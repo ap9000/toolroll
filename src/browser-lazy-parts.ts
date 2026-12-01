@@ -2,13 +2,14 @@
  * (browser-shell.ts), and the app waits for them before it draws it (browser/lazy-views.tsx). One list for both. */
 import type { BrowserWorkspace } from "./browser-workspace.js";
 
-export const LAZY_PARTS = ["views", "settings", "flows", "pages", "flow", "result", "agents-live", "team-chat", "chat"] as const;
+export const LAZY_PARTS = ["views", "task", "settings", "flows", "pages", "flow", "result", "agents-live", "team-chat", "chat"] as const;
 export type LazyPart = (typeof LAZY_PARTS)[number];
 
-/** The views each split part draws (views/bundle.ts, settings-view.tsx, flows-extra-view.tsx, pages-bundle.ts); the Flows
+/** The views each split part draws (views/bundle.ts, task-view.tsx, settings-view.tsx, flows-extra-view.tsx, pages-bundle.ts); the Flows
  * canvas and a result are their own. */
 const PART_OF = new Map<string, LazyPart>([
-  ...["work", "tasks", "task", "projects", "agents", "search"].map(kind => [kind, "views"] as const),
+  ...["work", "tasks", "projects", "agents", "search"].map(kind => [kind, "views"] as const),
+  ["task", "task"],
   // SettingsBrowserView (22)
   ...["settings-home", "settings-area", "settings-spend", "settings-mode", "settings-mode-confirm",
     "settings-control", "settings-models", "settings-tools", "settings-project", "settings-project-picker",

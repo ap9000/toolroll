@@ -1,5 +1,5 @@
 /**
- * The workspace's views (views/bundle.ts), Settings, the flow pages, the other pages (views/pages-bundle.ts), the Flows
+ * The workspace's views (views/bundle.ts), the task page, Settings, the flow pages, the other pages (views/pages-bundle.ts), the Flows
  * canvas, a result, the Live grid and team chat load on their own
  * (scripts/browser-build.mjs splits them into hashed chunks): the shell carries only what every page needs, and a page
  * fetches its own view's chunks beside the bundle (browser-shell.ts preloads them, from browser-lazy-parts.ts). The app waits for them before it first renders a
@@ -16,6 +16,7 @@ import { TOAST_EVENT, type ToastAsk } from "./toast.js";
 
 const loaders = {
   views: () => import("./views/bundle.js"),
+  task: () => import("./views/task-view.js"),
   settings: () => import("./views/settings-view.js"),
   flows: () => import("./views/flows-extra-view.js"),
   pages: () => import("./views/pages-bundle.js"),
@@ -70,8 +71,8 @@ function lazily<P extends LazyPart, K extends keyof Modules[P]>(part: P, name: K
 
 export const WorkView = lazily("views", "WorkView");
 export const TasksView = lazily("views", "TasksView");
-export const TaskView = lazily("views", "TaskView");
-export const TaskDetails = lazily("views", "TaskDetails");
+export const TaskView = lazily("task", "TaskView");
+export const TaskDetails = lazily("task", "TaskDetails");
 export const ResultView = lazily("result", "ResultView");
 export const SelectedResult = lazily("result", "SelectedResult");
 export const WorkspaceResult = lazily("result", "WorkspaceResult");
