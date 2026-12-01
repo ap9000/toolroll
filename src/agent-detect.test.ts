@@ -210,12 +210,23 @@ describe("a cached sign-in never starts Codex after a sign-out", () => {
 
 describe("the other agents: looked at, never run", () => {
   test("ACP agents: found on PATH, signed in by their own login file, never executed", async () => {
-    for (const name of ["opencode", "cursor-agent", "cline", "qwen", "goose", "grok"]) stub(name, `: > '${join(dir, "executed")}'`);
+    for (const name of ["opencode", "cursor-agent", "cline", "qwen", "goose", "grok", "copilot", "kiro-cli", "amp-acp", "droid"]) stub(name, `: > '${join(dir, "executed")}'`);
     file(join(home, ".local", "share", "opencode", "auth.json"));
     file(join(home, ".qwen", "oauth_creds.json"));
     file(join(home, ".grok", "auth.json"));
     const detection = await detect();
-    expect(stateOf(detection)).toMatchObject({ opencode: "signed-in", qwen: "signed-in", grok: "signed-in", goose: "signed-out", cursor: "unknown", cline: "unknown" });
+    expect(stateOf(detection)).toMatchObject({
+      opencode: "signed-in",
+      qwen: "signed-in",
+      grok: "signed-in",
+      goose: "signed-out",
+      cursor: "unknown",
+      cline: "unknown",
+      copilot: "unknown",
+      kiro: "unknown",
+      amp: "unknown",
+      droid: "unknown",
+    });
     // An ACP agent runs only through the gateway after its check: never here.
     expect(existsSync(join(dir, "executed"))).toBe(false);
     expect(ran()).toEqual([]);

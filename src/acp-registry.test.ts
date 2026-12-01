@@ -71,23 +71,26 @@ describe("an ACP agent's sign-in is fenced from every other build", () => {
   test("each agent's home is denied to every build but that agent's own", () => {
     dir = mkdtempSync(join(tmpdir(), "so-acp-home-"));
     const home = join(dir, "home");
-    for (const folder of [".local/share/opencode", ".config/opencode", ".cursor", ".claude", ".grok"]) mkdirSync(join(home, folder), { recursive: true });
+    for (const folder of [".local/share/opencode", ".config/opencode", ".cursor", ".claude", ".grok", ".copilot", ".kiro", ".config/amp", ".factory"]) mkdirSync(join(home, folder), { recursive: true });
     writeFileSync(join(home, ".local/share/opencode/auth.json"), "{}");
     writeFileSync(join(home, ".grok/auth.json"), "{}");
     const worktree = join(dir, "work", "task");
     mkdirSync(worktree, { recursive: true });
     const shell = (provider: string) => taskBoundary({ worktree, provider, home }).shell;
     const at = (folder: string) => realpathSync(join(home, folder));
-    for (const provider of ["claude", "codex", "gemini", "cursor", "grok"]) {
+    for (const provider of ["claude", "codex", "gemini", "cursor", "grok", "copilot", "kiro", "amp", "droid"]) {
       expect(shell(provider)).toEqual(expect.arrayContaining([at(".local/share/opencode"), at(".config/opencode")]));
     }
-    expect(shell("claude")).toContain(at(".cursor"));
-    expect(shell("claude")).toContain(at(".grok"));
+    expect(shell("claude")).toEqual(expect.arrayContaining([at(".cursor"), at(".grok"), at(".copilot"), at(".kiro"), at(".config/amp"), at(".factory")]));
     expect(shell("grok")).not.toContain(at(".grok"));
     expect(shell("grok")).toContain(at(".claude"));
+    expect(shell("copilot")).not.toContain(at(".copilot"));
+    expect(shell("kiro")).not.toContain(at(".kiro"));
+    expect(shell("amp")).not.toContain(at(".config/amp"));
+    expect(shell("droid")).not.toContain(at(".factory"));
     expect(shell("opencode")).not.toContain(at(".local/share/opencode"));
     expect(shell("opencode")).not.toContain(at(".config/opencode"));
-    expect(shell("opencode")).toEqual(expect.arrayContaining([at(".cursor"), at(".claude"), at(".grok")]));
+    expect(shell("opencode")).toEqual(expect.arrayContaining([at(".cursor"), at(".claude"), at(".grok"), at(".copilot"), at(".kiro"), at(".config/amp"), at(".factory")]));
   });
 });
 

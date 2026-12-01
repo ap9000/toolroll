@@ -96,6 +96,10 @@ const ACP_LOGIN: Readonly<Record<AcpProviderId, LoginCheck>> = {
   cline: { kind: "none" },
   antigravity: { kind: "file", path: home => join(home, ".gemini", "oauth_creds.json"), how: "Google account" },
   grok: { kind: "file", path: (home, env) => join(xdg(env, "GROK_HOME", home, ".grok"), "auth.json"), how: "login file" },
+  copilot: { kind: "none" },
+  kiro: { kind: "none" },
+  amp: { kind: "none" },
+  droid: { kind: "none" },
 };
 
 /** Every agent Toolroll supports, in preference order. */
@@ -346,6 +350,13 @@ export const AGENT_SETUP: Readonly<Record<ProviderId, AgentSetup>> = Object.free
     signInRun: { binary: "agy", args: ["acp", "--login"] }, key: null, check: ACP_CHECK("antigravity"),
     note: "Uses your Google account through Antigravity ACP (`agy acp`). Run `agy install` if `agy` is not on PATH." },
   grok: { ...npm("@xai-official/grok"), signIn: ACP_AGENTS.grok.signIn, signInRun: { binary: "grok", args: ["login"] }, key: null, check: ACP_CHECK("grok"), note: null },
+  copilot: { ...npm("@github/copilot"), signIn: ACP_AGENTS.copilot.signIn, signInRun: { binary: "copilot", args: [] }, key: null, check: ACP_CHECK("copilot"),
+    note: "Its sign-in starts GitHub Copilot CLI: type /login and finish in the browser, then exit." },
+  kiro: { install: "curl -fsSL https://cli.kiro.dev/install | bash", installRun: null, signIn: ACP_AGENTS.kiro.signIn,
+    signInRun: { binary: "kiro-cli", args: ["login"] }, key: null, check: ACP_CHECK("kiro"), note: null },
+  amp: { ...npm("amp-acp"), signIn: ACP_AGENTS.amp.signIn, signInRun: { binary: "amp", args: ["login"] }, key: null, check: ACP_CHECK("amp"),
+    note: "Requires Amp CLI (`amp login`) alongside the `amp-acp` bridge." },
+  droid: { ...npm("droid"), signIn: ACP_AGENTS.droid.signIn, signInRun: { binary: "droid", args: [] }, key: null, check: ACP_CHECK("droid"), note: null },
 });
 
 /** An agent's setup, or null for an id Toolroll doesn't support. */
