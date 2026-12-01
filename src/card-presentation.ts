@@ -228,7 +228,7 @@ export function sanitizeCardCopy(text: string): string {
   for (const [pattern, replacement] of RAW_CLI_FLAG_PATTERNS) {
     out = out.replace(pattern, replacement);
   }
-  // Remove raw worktree / home filesystem paths like /Users/alice/.../worktree or /tmp/...
+  // Remove raw worktree / home filesystem paths like /Users/someone/.../worktree or /tmp/...
   out = out.replace(/\s*\bin\s+(?:\/(?:Users|home|private|tmp|var)\/[^\s.,;)]+)/gi, " in its project copy");
   out = out.replace(/(?:\/(?:Users|home|private|tmp|var)\/[^\s.,;)]+)/g, "its project copy");
   // Remove reverse-DNS macOS service IDs (e.g. com.apple.trustd.agent)

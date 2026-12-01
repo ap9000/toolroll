@@ -20,9 +20,9 @@ const OK_EXEC = { code: 0, stdout: "", stderr: "", timedOut: false, notFound: fa
 
 describe("enrichFirstRunPath", () => {
   test("appends Homebrew, /usr/local/bin, ~/.local/bin, ~/.grok/bin, and latest nvm node bin without duplicates", () => {
-    const home = "/Users/teammate";
+    const home = "/Users/sam";
     const enriched = enrichFirstRunPath(
-      { PATH: "/usr/bin:/usr/local/bin:relative/dir", NVM_BIN: "/Users/teammate/.nvm/versions/node/v22.14.0/bin" },
+      { PATH: "/usr/bin:/usr/local/bin:relative/dir", NVM_BIN: "/Users/sam/.nvm/versions/node/v22.14.0/bin" },
       home,
       dir => (dir === `${home}/.nvm/versions/node` ? ["v18.20.0", "v22.14.0", "v20.11.1", "v22.9.0"] : []),
     );
@@ -39,7 +39,7 @@ describe("enrichFirstRunPath", () => {
   });
 
   test("picks highest semver nvm directory when NVM_BIN is unset", () => {
-    const home = "/Users/teammate";
+    const home = "/Users/sam";
     const enriched = enrichFirstRunPath(
       { PATH: "/bin" },
       home,
@@ -55,12 +55,12 @@ describe("detectFirstRunAgents", () => {
       claude: "/opt/homebrew/bin/claude",
       codex: "/opt/homebrew/bin/codex",
       gemini: "/usr/local/bin/gemini",
-      grok: "/Users/dev/.grok/bin/grok",
+      grok: "/Users/someone/.grok/bin/grok",
       copilot: "/opt/homebrew/bin/copilot",
     };
     const files = new Set<string>([
-      "/Users/dev/.gemini/oauth_creds.json",
-      "/Users/dev/.grok/auth.json",
+      "/Users/someone/.gemini/oauth_creds.json",
+      "/Users/someone/.grok/auth.json",
     ]);
     const probe: FirstRunProbe = async file => {
       if (file === installed.claude) {
@@ -73,7 +73,7 @@ describe("detectFirstRunAgents", () => {
     };
 
     const result = await detectFirstRunAgents({
-      home: "/Users/dev",
+      home: "/Users/someone",
       env: { PATH: "/usr/bin" },
       resolveBinary: binary => installed[binary] ?? null,
       filePresent: file => files.has(file),
@@ -114,12 +114,12 @@ describe("detectFirstRunAgents", () => {
 
   test("falls through priority order deterministically: codex -> gemini -> grok -> copilot -> kiro -> amp -> droid", async () => {
     const installed: Record<string, string> = {
-      "kiro-cli": "/Users/dev/.local/bin/kiro-cli",
+      "kiro-cli": "/Users/someone/.local/bin/kiro-cli",
       amp: "/usr/local/bin/amp",
       droid: "/usr/local/bin/droid",
     };
     const result = await detectFirstRunAgents({
-      home: "/Users/dev",
+      home: "/Users/someone",
       env: { PATH: "/usr/bin", AMP_API_KEY: "amp-test", FACTORY_API_KEY: "fac-test" },
       resolveBinary: binary => installed[binary] ?? null,
       filePresent: () => false,
@@ -147,7 +147,7 @@ describe("detectFirstRunAgents", () => {
 
     const t0 = Date.now();
     const result = await detectFirstRunAgents({
-      home: "/Users/dev",
+      home: "/Users/someone",
       env: { PATH: "/usr/bin" },
       timeoutMs: 80,
       resolveBinary: binary => (binary === "claude" || binary === "codex" ? `/opt/homebrew/bin/${binary}` : null),
@@ -168,7 +168,7 @@ describe("detectFirstRunAgents", () => {
   test("recognizes API keys without invoking slow CLI probes", async () => {
     const probe = vi.fn<FirstRunProbe>(async () => ({ ...OK_EXEC, code: 1 }));
     const result = await detectFirstRunAgents({
-      home: "/Users/dev",
+      home: "/Users/someone",
       env: { PATH: "/usr/bin", ANTHROPIC_API_KEY: "test-key", OPENAI_API_KEY: "test-key", GEMINI_API_KEY: "test-key" },
       resolveBinary: binary => (["claude", "codex", "gemini"].includes(binary) ? `/opt/homebrew/bin/${binary}` : null),
       filePresent: () => false,
@@ -183,7 +183,7 @@ describe("detectFirstRunAgents", () => {
 
   test("produces plain-English summary with zero banned words when signed-out or none installed", async () => {
     const installedOnly = await detectFirstRunAgents({
-      home: "/Users/dev",
+      home: "/Users/someone",
       env: { PATH: "/usr/bin" },
       resolveBinary: binary => (binary === "codex" ? "/opt/homebrew/bin/codex" : null),
       filePresent: () => false,
@@ -196,7 +196,7 @@ describe("detectFirstRunAgents", () => {
     expect(firstHourWordsIn(installedOnly.readinessSummary)).toEqual([]);
 
     const none = await detectFirstRunAgents({
-      home: "/Users/dev",
+      home: "/Users/someone",
       env: { PATH: "/usr/bin" },
       resolveBinary: () => null,
       filePresent: () => false,
@@ -214,7 +214,7 @@ describe("detectFirstRunAgents", () => {
 
   test("formats crisp CLI detected-agents table", async () => {
     const result = await detectFirstRunAgents({
-      home: "/Users/dev",
+      home: "/Users/someone",
       env: { PATH: "/usr/bin", ANTHROPIC_API_KEY: "k" },
       resolveBinary: binary => (binary === "claude" || binary === "codex" ? `/opt/homebrew/bin/${binary}` : null),
       filePresent: () => false,

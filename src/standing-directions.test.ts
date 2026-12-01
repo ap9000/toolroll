@@ -120,7 +120,7 @@ describe("Standing Directions store & CRUD", () => {
       new Date(T0.getTime() + 22_000),
     );
 
-    const rendered = renderStandingDirectionsPrompt(store, { project: "/Users/dev/work/toolroll" });
+    const rendered = renderStandingDirectionsPrompt(store, { project: "/Users/someone/work/toolroll" });
     expect(rendered).toContain("STANDING DIRECTIONS");
     for (const rule of rules) {
       expect(rendered).toContain(rule);
@@ -171,7 +171,7 @@ describe("Standing Directions store & CRUD", () => {
   });
 
   test("Lead tool manage_standing_directions supports add, list, toggle, and remove immediately", () => {
-    const repoPath = "/Users/dev/projects/toolroll";
+    const repoPath = "/Users/someone/projects/toolroll";
     const who: VerifiedApprover = {
       name: "alex",
       role: "approver",
