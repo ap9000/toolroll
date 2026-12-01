@@ -20,7 +20,7 @@ import { presented, workListOf, workspaceOf, sealScopeFixture } from "../test/se
 import { handoffBytes } from "../test/handoff-fixture.js";
 import type { BrowserWorkspace } from "./browser-workspace.js";
 import { workIndexPage } from "./work-index.js";
-import { nativePage } from "../test/native-page.js";
+import { drawnPage } from "../test/native-page.js";
 
 describe("workspace package 1: one navigation shell, Work views, and one truthful status projection", () => {
   let store: Store;
@@ -38,8 +38,9 @@ describe("workspace package 1: one navigation shell, Work views, and one truthfu
     expect(response.status).toBe(303);
     return (response.headers.get("set-cookie") ?? "").split(";")[0] as string;
   };
-  // The native page: what a browser without script reads.
-  const page = async (cookie: string, path: string): Promise<string> => nativePage(await (await fetch(url(path), { headers: { cookie } })).text());
+  // The page as a browser with script first paints it: the server's drawing of the workspace (the React view every
+  // signed-in browser renders), beside its data. (M3 made the no-script copy the bare view, without the shell.)
+  const page = async (cookie: string, path: string): Promise<string> => drawnPage(await (await fetch(url(path), { headers: { cookie } })).text());
   const csrfOf = (html: string): string => /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(html)?.[1] ?? "";
   const openProject = async (cookie: string, path: string): Promise<void> => {
     const csrf = csrfOf(await page(cookie, "/projects"));
@@ -82,10 +83,35 @@ describe("workspace package 1: one navigation shell, Work views, and one truthfu
   const statusOf = (html: string): { token: string; label: string }[] =>
     [...html.matchAll(/<span class="status-line" data-work-status="([^"]+)" data-tone="[a-z]+"><i class="status-dot" aria-hidden="true"><\/i><span class="status-label">([^<]+)<\/span>|<h2 class="status-headline" data-work-status="([^"]+)"><i aria-hidden="true"><\/i>([^<]+)<\/h2>/g)]
       .map(m => ({ token: (m[1] ?? m[3]) as string, label: (m[2] ?? m[4]) as string }));
-  const rowsOf = (html: string): { id: string; token: string; views: string[]; label: string }[] =>
-    [...html.matchAll(/<article class="work-row" data-task="([^"]+)" data-work-status="([^"]+)" data-work-views="([^"]+)">[\s\S]*?<span class="status-label">([^<]+)<\/span>/g)].map(m => ({ id: m[1] as string, token: m[2] as string, views: (m[3] as string).split(" "), label: m[4] as string }));
-  const countsOf = (html: string): Record<string, number> =>
-    Object.fromEntries([...(/<nav class="work-views"[^>]*>(.*?)<\/nav>/s.exec(html)?.[1] ?? "").matchAll(/>([A-Za-z ]+)<span class="count">(\d+)<\/span>/g)].map(m => [m[1] as string, Number(m[2])]));
+  // Work's rows as drawn (work-view.tsx): each task's row and the word its chip says (the ask, under Needs you); its
+  // shared status token and headline (task-status.ts) are the page's own data for that row, the one projection both read.
+  const rowsOf = (html: string): { id: string; token: string; label: string; chip: string }[] => {
+    const data = new Map(workListOf(workspaceOf(html)).rows.map(row => [row.id, row]));
+    // (A first-run step left, `setup:…`, rides the list too: it is no task.)
+    return [...html.matchAll(/<div data-row="([^"]+)"[^>]*class="so-work-row[^"]*">[\s\S]*?<span class="k-chip[^"]*">([^<]+)<\/span>/g)]
+      .filter(m => !(m[1] as string).startsWith("setup:")).map(m => ({ id: m[1] as string, token: data.get(m[1] as string)?.status.token ?? "", label: data.get(m[1] as string)?.status.label ?? "", chip: m[2] as string }));
+  };
+  // Work's views as drawn (work-view.tsx: Needs you, All, Running, Queued, Done = the Complete view), with Ready (an
+  // address, its count the list's own) and, on the Complete view, Archived.
+  const countsOf = (html: string): Record<string, number> => {
+    const shown = Object.fromEntries([...(/<nav class="k-seg" aria-label="Show">(.*?)<\/nav>/s.exec(html)?.[1] ?? "").matchAll(/>([A-Za-z ]+)<span class="k-count[^"]*">(\d+)<\/span>/g)]
+      .map(m => [m[1] === "Done" ? "Complete" : m[1] as string, Number(m[2])]));
+    if (Object.keys(shown).length === 0) return shown;
+    const ready = workListOf(workspaceOf(html)).tabs.find(tab => tab.key === "ready");
+    const archived = /<a href="\/\?view=archived[^"]*">Archived tasks · (?:<!-- -->)?(\d+)<\/a>/.exec(html)?.[1];
+    return { ...shown, ...(ready === undefined ? {} : { Ready: ready.count }), ...(archived === undefined ? {} : { Archived: Number(archived) }) };
+  };
+  /** The Needs-you count the shell's rail wears on Work (shell.tsx), or null when it wears none. */
+  const railNeedsOf = (html: string): string | null =>
+    /<a class="so-nav" href="\/"[^>]*>(?:(?!<\/a>)[\s\S])*?<span class="so-nav-l">Work<\/span><span class="k-count[^"]*"[^>]*data-needs-count="true">(\d+)<\/span>/.exec(html)?.[1] ?? null;
+  /** Which views list each task (the old row's data-work-views): the Work views' own pages, read whole. */
+  const viewsOf = async (cookie: string, query = ""): Promise<Record<string, string[]>> => {
+    const out: Record<string, string[]> = {};
+    for (const view of ["all", "needs-you", "ready", "running", "queued", "completed"]) {
+      for (const row of rowsOf(await page(cookie, `/?view=${view}${query}`))) (out[row.id] ??= []).push(view);
+    }
+    return out;
+  };
 
   beforeEach(async () => {
     root = realpathSync(mkdtempSync(join(tmpdir(), "so-workspace-1-")));
@@ -128,12 +154,12 @@ describe("workspace package 1: one navigation shell, Work views, and one truthfu
     expect((workspaceOf(await page(cookie, "/")).view as { setup?: string | null }).setup).toBe("/welcome");
     const welcome = await page(cookie, "/welcome");
     expect(welcome).toContain('data-step="project" data-done="0"');
-    expect(welcome).toContain("Tasks can&#39;t start yet: this computer isn&#39;t taking work for them.");
+    expect(welcome).toContain("2 projects added. Tasks can&#x27;t start yet: this computer isn&#x27;t taking work for them.");
     // The task's link names it; the page reports beta whatever is open, and the selection stays alpha.
     await openProject(cookie, alpha);
     const task = await page(cookie, "/t/t-beta");
     // Settings → Computers' Connect a builder (settings plan F2); the old /start-builder?task= redirects there, task kept.
-    expect(task).toMatch(/<a [^>]*href="\/settings\/computers\?task=t-beta&amp;section=start"[^>]*>Connect a builder/);
+    expect(task).toMatch(/<a [^>]*href="\/settings\/computers\?task=t-beta&amp;section=start"[^>]*><span class="k-face">Connect a builder/);
     expect(await page(cookie, "/start-builder?task=t-beta")).toContain(`<strong>No builder is connected</strong> to <strong>${basename(beta)}</strong>`);
     expect(await page(cookie, "/start-builder")).toContain(`A builder is connected to <strong>${basename(alpha)}</strong>`);
     // Unknown, or outside what this person may see: 404.
@@ -157,8 +183,8 @@ describe("workspace package 1: one navigation shell, Work views, and one truthfu
     expect(asked?.action).toEqual({ label: "Answer the question", href: `/d/${decision}` });
     expect(asked?.status.token).toBe("assignment-needs-decision");
     const task = await page(cookie, "/t/t-question");
-    expect(task).toContain('data-work-diagnostic="no-worker-online"');
-    expect(task).toContain(`href="/d/${decision}" data-primary-action>Answer the question</a>`);
+    expect(task).toContain("Builder disconnected · The builder for this project has stopped checking in."); // no-worker-online's words (dispatch.ts)
+    expect(task).toContain(`href="/d/${decision}" data-primary-action=""><span class="k-face">Answer the question</span></a>`);
     expect(task).toContain('id="task-questions"');
   });
 
@@ -202,12 +228,14 @@ describe("workspace package 1: one navigation shell, Work views, and one truthfu
     expect(signIn.headers.get("location")).toBe(link);
     const response = await fetch(url(link), { headers: { cookie }, redirect: "manual" });
     expect(response.status).toBe(200);
-    const review = await response.text();
+    const review = drawnPage(await response.text());
     expect(review).toContain(`data-result-run="${run}"`);
-    // The project switch keeps the person's own choice (All projects), not the result's project.
-    expect(review).toContain('<span class="name">All projects');
+    // The project switch keeps the person's own choice (All projects), not the result's project: the shell's Needs-you
+    // dock names the session's scope (shell.tsx), and the page's own open project stays none.
+    expect(review).toContain('<span class="k-dock-needs-s">All projects</span>');
+    expect(workspaceOf(review).openProject).toBeNull();
     expect(review).toContain('Empty state is clear');
-    expect(await page(cookie, "/")).toContain('<span class="name">All projects');
+    expect(await page(cookie, "/")).toContain('<span class="k-dock-needs-s">All projects</span>');
     // Old task-only links lead to the same view, and resolve their authorized project without a switch.
     const old = await fetch(url("/review?result=t-navigation"), { headers: { cookie }, redirect: "manual" });
     expect(old.status).toBe(303);
@@ -216,7 +244,9 @@ describe("workspace package 1: one navigation shell, Work views, and one truthfu
     await openProject(cookie, alpha);
     const elsewhere = await fetch(url(link), { headers: { cookie }, redirect: "manual" });
     expect(elsewhere.status).toBe(200);
-    expect(await elsewhere.text()).toContain('<summary class="name">alpha');
+    const there = drawnPage(await elsewhere.text());
+    // The selection stays alpha: the shell's scope (its dock shows it once something there needs you) and the open project.
+    expect(workspaceOf(there)).toMatchObject({ openProject: alpha, needsYou: { scope: alpha, label: "0 need you in alpha" } });
     // (Work names its own scope: every project unless its address names one. The session's choice shows on the task page.)
     // A run that is no result of this task, or a mismatched project, must never silently select another result.
     expect((await fetch(url(link.replace(`run=${run}`, `run=${run + 1}`)), { headers: { cookie } })).status).toBe(404);
@@ -344,28 +374,30 @@ describe("workspace package 1: one navigation shell, Work views, and one truthfu
     const run = store.startRun({ taskRef: older, leaseId: claim.claim.leaseId, runner: "family-worker", branch: "fixture", worktree: join(root, "fixture"), now, ...presented(store, older) });
     store.setRunPhase(run, "verifying-proof");
     const cookie = await login(); await openProject(cookie, alpha);
+    // The open project's live and queued counts (its peek: projectFamilyPeek), as its own page says them.
+    const peek = async (): Promise<string> => (/<h3 id="p-now">Now<\/h3>([\s\S]*?)<\/section>/.exec(await page(cookie, `/projects/${basename(alpha)}`))?.[1] ?? "").replace(/<[^>]*>/g, "");
+    expect(await peek()).toContain("1 running · 0 queued");
     const live = await page(cookie, "/t/family-root");
-    expect(live).toContain('<a href="/runs">1 live</a><a href="/?view=order">0 queued</a>');
     expect(live).toContain('data-history-version="newest-sibling"');
     expect(live).toContain("1 earlier task version is still active");
     // The list says it in words; the project's own page links the counts (wave C: the list rows link to it).
     expect(await page(cookie, "/projects")).toContain("1 running");
-    expect(await page(cookie, `/projects/${basename(alpha)}`)).toContain('>1 running</a>');
+    expect(await page(cookie, `/projects/${basename(alpha)}`)).toMatch(/<a [^>]*>1(?:<!-- -->)? (?:<!-- -->)?running<\/a>/);
     expect(countsOf(await page(cookie, "/"))["Running"]).toBe(1);
     // A released or exactly expired lease cannot keep an orphaned run live.
     release(store, claim.claim.leaseId, now);
-    expect(await page(cookie, "/t/family-root")).toContain('<a href="/runs">0 live</a>');
+    expect(await peek()).toContain("0 running · 0 queued");
     store.raw().prepare("UPDATE claim SET released_at = NULL, expires_at = ? WHERE lease_id = ?").run(now.toISOString(), claim.claim.leaseId);
-    expect(await page(cookie, "/t/family-root")).toContain('<a href="/runs">0 live</a>');
+    expect(await peek()).toContain("0 running · 0 queued");
     // A live newest claim counts once even while an older open run survives.
     store.raw().prepare("UPDATE claim SET released_at = ? WHERE lease_id = ?").run(now.toISOString(), claim.claim.leaseId);
     const next = acquire(store, older, "family-worker", { token: "family-token", now });
     if (!next.ok) throw new Error(next.reason);
-    expect(await page(cookie, "/t/family-root")).toContain('<a href="/runs">1 live</a>');
+    expect(await peek()).toContain("1 running · 0 queued");
     release(store, next.claim.leaseId, now);
     // Resurrecting a stale lower-generation row cannot override the newest one.
     store.raw().prepare("UPDATE claim SET released_at = NULL, expires_at = ? WHERE lease_id = ?").run(new Date(now.getTime() + 60000).toISOString(), claim.claim.leaseId);
-    expect(await page(cookie, "/t/family-root")).toContain('<a href="/runs">0 live</a>');
+    expect(await peek()).toContain("0 running · 0 queued");
     expect(store.getTask("older-sibling")!.state).toBe("queued");
   });
 
@@ -402,32 +434,40 @@ describe("workspace package 1: one navigation shell, Work views, and one truthfu
     propose(store, { taskId: id, goal: scope.goal, touches: [allowed], acceptance: scope.acceptance, now });
     const cookie = await login();
     await openProject(cookie, alpha);
-    const readStanding = async (html: string, rowId?: string): Promise<{ label: string; token: string; action: string }> => {
+    // One standing as a page draws it: its status box (the shared token, and the list's own headline beside its own
+    // words), else, on a task page that draws no box (the plan waits for approval, or stopped at it), its current step,
+    // which says the headline; and at most one visible primary act, said once.
+    const readStanding = async (html: string): Promise<{ label: string; token: string | null; action: string | null; href: string | null }> => {
       const window = new Window();
       try {
         window.document.body.innerHTML = html;
-        const region = rowId === undefined ? window.document.querySelector('#task-chat-live') ?? window.document.querySelector('main')! : window.document.querySelector(`[data-task="${rowId}"].work-row`)!;
-        const status = region.querySelector('[data-task-status], .completion-receipt .status-line, .work-row-status .status-line')!;
+        const region = window.document.querySelector('#task-chat-live') ?? window.document.querySelector('[data-task-page]')!;
         const hidden = (el: Element): boolean => {
           let node = el;
           while (node.parentElement !== null) {
+            if (node.hasAttribute('hidden')) return true;
             if (node.parentElement.tagName === "DETAILS" && !node.parentElement.hasAttribute('open') && node.tagName !== "SUMMARY") return true;
             node = node.parentElement;
           }
           return false;
         };
-        const actions = [...region.querySelectorAll('[data-primary-action], .work-action')].filter(el => !hidden(el));
-        expect(actions).toHaveLength(1);
-        const label = status.querySelector('h2, .status-label')!.textContent!;
-        const headlines = [...region.querySelectorAll('h2, .status-label, .dispatch-copy > strong')].filter(el => !hidden(el) && el.textContent === label);
-        expect(headlines).toHaveLength(1);
-        return { token: status.getAttribute('data-work-status')!, label, action: actions[0]!.textContent!.replace(/ →$/, '') };
+        const actions = [...region.querySelectorAll('[data-primary-action], form[data-task-approval] [data-ink-approve].k-docked')].filter(el => !hidden(el));
+        expect(actions.length).toBeLessThanOrEqual(1);
+        const status = region.querySelector('[data-task-status]');
+        const step = status === null ? region.querySelector('li.k-steprow[aria-current="step"]') : null;
+        expect(status ?? step).not.toBeNull();
+        const label = status !== null ? status.getAttribute('data-headline') ?? status.querySelector('h2')!.textContent! : step!.querySelector('.k-steprow-say')!.textContent!;
+        // The headline is said at most once as a heading (a box's own heading may be its more exact words).
+        expect([...region.querySelectorAll('h2')].filter(el => !hidden(el) && el.textContent === label).length).toBeLessThanOrEqual(1);
+        const act = actions[0] ?? null;
+        return { token: status?.getAttribute('data-work-status') ?? null, label, action: act === null ? null : act.textContent!.replace(/ →$/, ''), href: act?.getAttribute('href') ?? null };
       } finally { await window.happyDOM.close(); }
     };
     // `act`: where the page itself resolves the wait (the approval sheet's
-    // Approve & start), the opened task and chat show that act; the list and
-    // the safe status fragment keep the navigation label.
-    const agree = async (taskId: string, token: string, action?: string, act?: string): Promise<void> => {
+    // Approve & start), the opened task and chat show that act; the safe
+    // status fragment keeps the navigation label. While the work only waits or
+    // runs, the task page, where it is shown, offers no act.
+    const agree = async (taskId: string, token: string, action: string, act?: string): Promise<void> => {
       // Work's row (its list, as the page's own snapshot carries it): the status, and the one act a row that waits on
       // the person offers (other rows open the task, beside the list).
       const listed = workListOf(workspaceOf(await page(cookie, "/"))).rows.find(row => row.id === taskId)!;
@@ -437,15 +477,15 @@ describe("workspace package 1: one navigation shell, Work views, and one truthfu
       // List metadata links to the exact result; opening it reads saved
       // checks and may name the particular failure or missing evidence.
       const recordedResult = ["checks-failed", "verification-needed"].includes(token);
-      if (action !== undefined && listed.action !== null) expect(listed.action.label).toBe(recordedResult ? "Open result" : action);
+      if (listed.action !== null) expect(listed.action.label).toBe(recordedResult ? "Open result" : action);
+      const fragment = await readStanding(await page(cookie, `/chat/task-status?task=${taskId}`));
+      expect([fragment.token, fragment.label, fragment.action], "fragment").toEqual([`assignment-${assignmentState}`, work.label, action]);
+      const chat = await readStanding(await page(cookie, `/chat?task=${taskId}`));
+      expect([chat.token, chat.label, chat.action], "chat").toEqual([`assignment-${assignmentState}`, work.label, act ?? action]);
       const task = await readStanding(await page(cookie, `/t/${taskId}`));
-      expect({ token: task.token, label: task.label }).toEqual(work);
-      expect(task.action).toBe(act ?? action ?? task.action);
-      for (const path of [`/chat?task=${taskId}`, `/chat/task-status?task=${taskId}`]) {
-        const exactTask = await readStanding(await page(cookie, path));
-        expect(exactTask.token, path).toBe(`assignment-${assignmentState}`);
-        expect(exactTask.action, path).toBe(act !== undefined && path.startsWith("/chat/task-status") ? action ?? task.action : task.action);
-      }
+      if (task.token === null) expect(task.label, "task: its current step").toBe(work.label);
+      else expect({ token: task.token, label: task.label }, "task").toEqual(work);
+      expect(task.action, "task").toBe(["ready", "waiting-dependency", "running"].includes(token) ? null : act ?? action);
     };
     await agree(id, "needs-approval", "Review plan", "Approve");
     approve(store, id, "alex", now, store.getScope(id)!.digest, approverToken);
@@ -454,7 +494,7 @@ describe("workspace package 1: one navigation shell, Work views, and one truthfu
     expect(workListOf(workspaceOf(await page(cookie, "/"))).rows.find(row => row.id === id)?.action).toEqual({ label: "Connect a builder", href: `/settings/computers?task=${id}&section=start` });
     for (const path of [`/t/${id}`]) {
       const shown = await page(cookie, path);
-      expect(shown, path).toMatch(new RegExp(`<a [^>]*href="/settings/computers\\?task=${id}&amp;section=start"[^>]*>Connect a builder`));
+      expect(shown, path).toMatch(new RegExp(`<a [^>]*href="/settings/computers\\?task=${id}&amp;section=start"[^>]*><span class="k-face">Connect a builder`));
       expect(shown, path).not.toMatch(/<a [^>]*href="[^"]*#run-status"[^>]*>Connect a builder/);
     }
     // System is part of Agents now (a 302 to its models); Start a builder keeps the command.
@@ -472,7 +512,7 @@ describe("workspace package 1: one navigation shell, Work views, and one truthfu
     const limitedInvite = store.mintInvite("approver", "alex", now, undefined, [alpha]);
     expect(store.consumeInviteAndCreateAccount({ tokenValue: limitedInvite.token, name: "limited", credentialHash: hashPassword(memberPassword) }, now).ok).toBe(true);
     const limited = await login("limited", memberPassword);
-    expect(await page(limited, `/t/${id}`)).toMatch(new RegExp(`<a [^>]*href="/settings/computers\\?task=${id}&amp;section=start"[^>]*>Connect a builder`));
+    expect(await page(limited, `/t/${id}`)).toMatch(new RegExp(`<a [^>]*href="/settings/computers\\?task=${id}&amp;section=start"[^>]*><span class="k-face">Connect a builder`));
     const limitedStart = await fetch(url("/start-builder"), { headers: { cookie: limited } });
     expect(limitedStart.status).toBe(200);
     const limitedPage = await limitedStart.text();
@@ -496,12 +536,12 @@ describe("workspace package 1: one navigation shell, Work views, and one truthfu
       await agree(id, "running", "Watch the build");
       // Build #1586: a native claim leaves the row queued, including final checks.
       expect(store.getTask(id)!.state).toBe("queued");
-      const taskPage = await page(cookie, `/t/${id}`);
-      expect(taskPage).toContain('<a href="/runs">1 live</a><a href="/?view=order">1 queued</a>');
       expect(await page(cookie, "/projects")).toContain("1 running");
+      // The open project's own page: its live and queued counts (projectFamilyPeek), each a link.
       const projects = await page(cookie, `/projects/${basename(alpha)}`);
-      expect(projects).toContain('>1 running</a>');
-      expect(projects).toContain('>1 queued</a>');
+      expect((/<h3 id="p-now">Now<\/h3>([\s\S]*?)<\/section>/.exec(projects)?.[1] ?? "").replace(/<[^>]*>/g, "")).toContain("1 running · 1 queued");
+      expect(projects).toMatch(/<a [^>]*>1(?:<!-- -->)? (?:<!-- -->)?running<\/a>/);
+      expect(projects).toMatch(/<a [^>]*>1(?:<!-- -->)? (?:<!-- -->)?queued<\/a>/);
     }
     expect(store.requestRunStop({ runId: run, taskRef: ref, by: "alex", via: "web" }, now).ok).toBe(true);
     await agree(id, "stopping", "View stop details");
@@ -619,9 +659,13 @@ describe("workspace package 1: one navigation shell, Work views, and one truthfu
     await openProject(cookie, alpha);
     // (A bare / before anything is filed is the first-run checklist in Chat; the view by name is the list.)
     const empty = await page(cookie, "/?view=all");
-    expect(empty).toContain('data-work-empty="all"');
-    expect(empty).toContain("Nothing is in progress.");
-    expect(countsOf(empty)).toEqual({ All: 0, "Needs you": 0, Ready: 0, Running: 0, Queued: 0, Complete: 0, Archived: 0 });
+    // The view's empty state is its own (the list's data); drawn, the list holds no task, only the first-run steps
+    // that are left (no builder yet), which take the empty line's place.
+    expect(workListOf(workspaceOf(empty)).empty?.text).toContain("Nothing is in progress.");
+    expect(rowsOf(empty)).toEqual([]);
+    expect(countsOf(empty)).toEqual({ All: 0, "Needs you": 0, Ready: 0, Running: 0, Queued: 0, Complete: 0 });
+    // Archived is counted where it is drawn, under the Complete view.
+    expect(countsOf(await page(cookie, "/?view=completed"))).toEqual({ All: 0, "Needs you": 0, Ready: 0, Running: 0, Queued: 0, Complete: 0, Archived: 0 });
 
     // Approved and waiting for a builder; chained behind it; on hold;
     // failed; cancelled; running under a live claim; and finished builds.
@@ -656,7 +700,8 @@ describe("workspace package 1: one navigation shell, Work views, and one truthfu
 
     const all = await page(cookie, "/");
     const rows = rowsOf(all);
-    const byId = Object.fromEntries(rows.map(row => [row.id, row]));
+    const views = await viewsOf(cookie);
+    const byId = Object.fromEntries(rows.map(row => [row.id, { ...row, views: views[row.id] }]));
     expect(byId).toMatchObject({
       // Each row's one shared headline (task-status.ts); views and tokens are unchanged.
       "t-builder": { token: "assignment-working", views: ["all", "queued"], label: "Queued" },
@@ -687,7 +732,8 @@ describe("workspace package 1: one navigation shell, Work views, and one truthfu
     }
     expect(paged).toEqual(tasks.rows.map(row => row.id));
     // Finished results are not Complete until the lead or user marks the exact result complete.
-    expect(countsOf(all)).toEqual({ All: 14, "Needs you": 10, Ready: 8, Running: 1, Queued: 2, Complete: 0, Archived: 0 });
+    expect(countsOf(all)).toEqual({ All: 14, "Needs you": 10, Ready: 8, Running: 1, Queued: 2, Complete: 0 });
+    expect(countsOf(await page(cookie, "/?view=completed"))).toMatchObject({ Complete: 0, Archived: 0 });
     // Each view lists exactly its members, and marks itself active.
     for (const [view, expected] of [
       ["needs-you", ["t-held", "t-failed", "t-checks", "t-mismatch", "t-missing", "t-attested", "t-accepted", "t-verified", "t-pr", "t-merged"]],
@@ -704,7 +750,7 @@ describe("workspace package 1: one navigation shell, Work views, and one truthfu
     expect(workListOf(workspaceOf(await page(cookie, "/?view=running"))).groups).toBeNull();
     // Summary rows keep exact task links; saved evidence and all attempts
     // are read on the task page, without asserting fresh checks here.
-    expect(all).toContain('data-task="t-checks"');
+    expect(all).toContain('data-row="t-checks"');
     expect(all).not.toContain('<details class="assignment-attempts">');
     expect(all).not.toContain('badge-done">done');
     expect(all).not.toMatch(/\bshipped\b/i);
@@ -717,7 +763,7 @@ describe("workspace package 1: one navigation shell, Work views, and one truthfu
     expect(listed.find(row => row.id === "t-accepted")?.action).toEqual({ label: "Open result", href: `/t/t-accepted?tab=result&run=${store.runsFor(store.lookupRef("t-accepted")!.id)[0]!.id}` });
     expect(await page(cookie, "/t/t-pr")).toContain('href="https://github.com/owner/repo/pull/482"');
     // Bad view values fall back to All; an unknown view is never an error.
-    expect(await page(cookie, "/?view=bogus")).toMatch(/<a href="\/" class="active" aria-current="page"[^>]*>All/);
+    expect(await page(cookie, "/?view=bogus")).toMatch(/<nav class="k-seg" aria-label="Show">.*?<a href="\/" aria-current="page">All</);
     // The old task list's stored-state filter lives here now: only that state, every view link keeps it, an unknown
     // state is refused as it was there.
     const cancelledOnly = workListOf(workspaceOf(await page(cookie, "/?state=cancelled")));
@@ -734,15 +780,15 @@ describe("workspace package 1: one navigation shell, Work views, and one truthfu
     // React view lists the states as links too, and every row shows its id.
     const none = workListOf(workspaceOf(await page(cookie, "/?view=running&state=cancelled")));
     expect(none.empty).toEqual({ text: "No tasks are cancelled in this view.", action: { label: "Show every state", href: "/?view=running" } });
-    // Without JavaScript, Work is a list of links: the filtered view lists its one task.
+    // Drawn, the filtered view lists its one task.
     const filteredHtml = await page(cookie, "/?state=cancelled");
-    expect(filteredHtml).toContain('data-task="t-cancelled"');
+    expect(rowsOf(filteredHtml).map(row => row.id)).toEqual(["t-cancelled"]);
     // Every shortcut view has its own honest empty state.
     store.cancelTask("t-live", now); // a live claim refuses; the row stays — so check the empty copy on a fresh project instead
     const B = `project=${encodeURIComponent(beta)}`;
     for (const view of ["needs-you", "running", "completed"] as const) {
       const html = await page(cookie, `/?${B}&view=${view}`);
-      expect(html, view).toContain(`data-work-empty="${view}"`);
+      expect([html.includes('<div class="k-empty">'), rowsOf(html)], view).toEqual([true, []]);
     }
     expect(await page(cookie, `/?${B}&view=running`)).toContain("Nothing is running right now.");
     expect(await page(cookie, `/?${B}&view=needs-you`)).toContain("Nothing needs you right now.");
@@ -827,7 +873,8 @@ describe("workspace package 1: one navigation shell, Work views, and one truthfu
     // never turns the acceptance into a claim about the checks.
     const accepted = await page(cookie, "/t/t-accepted");
     expect(accepted).toContain("The project check exited 2.");
-    expect(accepted).toContain("Accepted with an exception by alex. Check results are unchanged.");
+    // The result's Checks keep the failed check beside the acceptance (who, and their note), never in its place.
+    expect(accepted).toMatch(/At completion: The project check failed \(exit 2\)\.<\/span><\/p><p class="meta">Accepted with an exception(?:<!-- -->)? by <span class="mono">alex<\/span>[^<]*<time[^>]*>[^<]*<\/time> — checked by hand<\/p>/);
     expect(work).not.toContain("Checks passed");
     expect(accepted).not.toContain("not passed by the machine");
     expect(work).not.toContain("not passed by the machine");
@@ -841,7 +888,7 @@ describe("workspace package 1: one navigation shell, Work views, and one truthfu
     store.finishRun(outsideRun, { outcome: "built", committed: true, now });
     const cookie = await login();
     // A fresh session with two served projects has none open.
-    expect(/<span class="name">All projects/.test(await page(cookie, "/"))).toBe(true);
+    expect(workspaceOf(await page(cookie, "/")).openProject).toBeNull();
     // A builder's result opens on the one result view, its task page at this run; its run record stays at ?record=1.
     for (const [path, status, location] of [[`/r/${alphaRun}`, 303, `/t/t-alpha?tab=result&run=${alphaRun}`], [`/r/${betaRun}`, 303, `/t/t-beta?tab=result&run=${betaRun}`],
       [`/r/${alphaRun}?record=1`, 200, null], [`/r/${outsideRun}`, 404, null], [`/r/${outsideRun}?record=1`, 404, null], ["/r/999999", 404, null]] as const) {
@@ -876,7 +923,7 @@ describe("workspace package 1: one navigation shell, Work views, and one truthfu
   test("Work admits before it pages: exact counts, 40-row cursors reach older needs-you tasks, and excluded projects never consume a page", async () => {
     // Older needs-you tasks remain reachable, even beyond the old 200-row cap.
     // The same cursors must remain bound to the admitted project and view.
-    const nextOf = (html: string): string | null => /rel="next" href="([^"]+)"/.exec(html)?.[1]?.replaceAll("&amp;", "&") ?? null;
+    const nextOf = (html: string): string | null => /<a href="([^"]+)" rel="next">/.exec(html)?.[1]?.replaceAll("&amp;", "&") ?? null;
     const at = (minutes: number): Date => new Date(now.getTime() - 24 * 3_600_000 + minutes * 60_000);
     // Each batch is fixture setup; no request reads its intermediate rows.
     // One commit preserves the same records without hundreds of fsyncs.
@@ -898,10 +945,10 @@ describe("workspace package 1: one navigation shell, Work views, and one truthfu
     expect(scopedRows).not.toContain("alpha-000");
     expect(scopedRows).toContain("alpha-200");
     expect(scopedRows).not.toContain("beta-newest");
-    expect(countsOf(scoped)).toEqual({ All: 201, "Needs you": 201, Ready: 0, Running: 0, Queued: 0, Complete: 0, Archived: 0 });
+    expect(countsOf(scoped)).toEqual({ All: 201, "Needs you": 201, Ready: 0, Running: 0, Queued: 0, Complete: 0 });
     expect(scoped).not.toContain("200+");
     expect(scoped).not.toContain("data-work-bound");
-    expect(scoped).not.toContain('data-work-empty="all"');
+    expect(scoped).not.toContain('<div class="k-empty">');
     const firstNext = nextOf(scoped)!;
     expect(firstNext).toContain("cursor=");
     const seen = [...scopedRows];
@@ -910,7 +957,7 @@ describe("workspace package 1: one navigation shell, Work views, and one truthfu
       const html = await page(cookie, next);
       const rows = rowsOf(html).map(row => row.id);
       expect(rows.length).toBeLessThanOrEqual(40);
-      expect(countsOf(html)).toEqual({ All: 201, "Needs you": 201, Ready: 0, Running: 0, Queued: 0, Complete: 0, Archived: 0 });
+      expect(countsOf(html)).toEqual({ All: 201, "Needs you": 201, Ready: 0, Running: 0, Queued: 0, Complete: 0 });
       seen.push(...rows);
       expect(seen.length).toBeLessThanOrEqual(201);
       next = nextOf(html);
@@ -927,7 +974,7 @@ describe("workspace package 1: one navigation shell, Work views, and one truthfu
     expect((await fetch(wrongView, { headers: { cookie } })).status).toBe(400);
     // Shortcut views query their complete admitted set, independent of All's page.
     const running = await page(cookie, `/?${A}&view=running`);
-    expect(running).toContain('data-work-empty="running"');
+    expect([running.includes('<div class="k-empty">'), rowsOf(running)]).toEqual([true, []]);
     expect(running).toContain("Nothing is running right now.");
     expect(nextOf(running)).toBeNull();
     const completed = await page(cookie, `/?${A}&view=completed`);
@@ -941,7 +988,7 @@ describe("workspace package 1: one navigation shell, Work views, and one truthfu
     const small = await page(cookie, `/?${B}`);
     expect(rowsOf(small).map(row => row.id)).toEqual(["beta-newest"]);
     expect(nextOf(small)).toBeNull();
-    expect(countsOf(small)).toEqual({ All: 1, "Needs you": 1, Ready: 0, Running: 0, Queued: 0, Complete: 0, Archived: 0 });
+    expect(countsOf(small)).toEqual({ All: 1, "Needs you": 1, Ready: 0, Running: 0, Queued: 0, Complete: 0 });
     expect(await page(cookie, `/?${B}&view=completed`)).toContain("Nothing has finished in this view yet.");
 
     // 501 newer tasks in a repository outside the ceiling: the roll-up's
@@ -956,7 +1003,7 @@ describe("workspace package 1: one navigation shell, Work views, and one truthfu
       }
     });
     const all = await login();
-    expect(/<span class="name">All projects/.test(await page(all, "/"))).toBe(true);
+    expect(workspaceOf(await page(all, "/")).openProject).toBeNull();
     const rollup = await page(all, "/");
     const rollupRows = rowsOf(rollup).map(row => row.id);
     expect(rollupRows).toHaveLength(40);
@@ -964,13 +1011,13 @@ describe("workspace package 1: one navigation shell, Work views, and one truthfu
     expect(rollupRows).toContain("beta-newest");
     expect(rollupRows).toContain("alpha-200");
     expect(rollupRows).not.toContain("alpha-001");
-    expect(rollup).not.toContain('data-work-empty="all"');
-    expect(countsOf(rollup)).toEqual({ All: 202, "Needs you": 201, Ready: 0, Running: 0, Queued: 0, Complete: 0, Archived: 0 });
+    expect(rollup).not.toContain('<div class="k-empty">');
+    expect(countsOf(rollup)).toEqual({ All: 202, "Needs you": 201, Ready: 0, Running: 0, Queued: 0, Complete: 0 });
     expect(nextOf(rollup)).not.toBeNull();
     // The chrome badge uses the same exact admitted count, not only this page.
-    const waitingBadge = /<a href="\/"[^>]*data-waiting="([0-9]+)"/.exec(rollup);
+    const waitingBadge = railNeedsOf(rollup);
     expect(waitingBadge).not.toBeNull();
-    expect(Number(waitingBadge![1])).toBe(countsOf(rollup)['Needs you']);
+    expect(Number(waitingBadge)).toBe(countsOf(rollup)['Needs you']);
     expect(workspaceOf(rollup).crew.every(one => !one.id.startsWith('foreign-'))).toBe(true);
 
     // A project-scoped account admitted to alpha alone sees alpha's newest
@@ -991,11 +1038,11 @@ describe("workspace package 1: one navigation shell, Work views, and one truthfu
     const member2 = await login("member2", memberPassword);
     const memberWork = await fetch(url(`/?${A}`), { headers: { cookie: member2 }, redirect: "manual" });
     expect(memberWork.status).toBe(200);
-    const memberHtml = await memberWork.text();
+    const memberHtml = drawnPage(await memberWork.text());
     const memberWorkRows = rowsOf(memberHtml).map(row => row.id);
     expect(memberWorkRows).toHaveLength(40);
     expect(memberWorkRows.every(id => id.startsWith("alpha-"))).toBe(true);
-    expect(countsOf(memberHtml)).toEqual({ All: 201, "Needs you": 200, Ready: 0, Running: 0, Queued: 0, Complete: 0, Archived: 0 });
+    expect(countsOf(memberHtml)).toEqual({ All: 201, "Needs you": 200, Ready: 0, Running: 0, Queued: 0, Complete: 0 });
     expect(nextOf(memberHtml)).not.toBeNull();
     expect((await fetch(url(`/r/${run}?record=1`), { headers: { cookie: member2 }, redirect: "manual" })).status).toBe(200);
     expect(rowsOf(await page(member2, `/?${B}`)).map(row => row.id).sort()).toEqual(["beta-newest", "t-visible"]);
@@ -1012,7 +1059,7 @@ describe("workspace package 1: one navigation shell, Work views, and one truthfu
     const memberAlpha = await page(member2, `/?${A}`);
     expect(rowsOf(memberAlpha).map(row => row.id)).toHaveLength(40);
     expect(rowsOf(memberAlpha).some(row => row.id.startsWith("unplaced-"))).toBe(false);
-    expect(countsOf(memberAlpha)).toEqual({ All: 201, "Needs you": 200, Ready: 0, Running: 0, Queued: 0, Complete: 0, Archived: 0 });
+    expect(countsOf(memberAlpha)).toEqual({ All: 201, "Needs you": 200, Ready: 0, Running: 0, Queued: 0, Complete: 0 });
     expect(nextOf(memberAlpha)).not.toBeNull();
     // The unrestricted viewer still sees unplaced rows, newest first among
     // the admitted projects, with the honest bound.
@@ -1032,9 +1079,9 @@ describe("workspace package 1: one navigation shell, Work views, and one truthfu
     expect(hidden).not.toContain("data-work-bound");
     expect(hidden).not.toContain("unproven");
     expect(hidden).not.toContain("500-record");
-    expect(hidden).not.toContain('data-work-empty="all"');
+    expect(hidden).not.toContain('<div class="k-empty">');
     expect(countsOf(hidden)).toMatchObject({ Running: 0, Complete: 0 });
-    expect(hidden).toContain('<span class="count">2</span>');
+    expect(countsOf(hidden).All).toBe(2);
     // Work across every admitted project (no project named): the member's two projects, exact counts and a cursor,
     // without admitting any unplaced rows.
     const memberFirst = await page(member2, "/");
@@ -1109,7 +1156,7 @@ describe("workspace package 1: one navigation shell, Work views, and one truthfu
     expect(await page(cookie, "/t/t-rev?tab=result")).toContain('data-review-state="queued"');
     // The receipt's criteria label still reads from the stored verdict.
     expect(queuedTask).toContain("the agent's own word — not checked");
-    expect(rowsOf(await page(cookie, "/")).find(row => row.id === "t-rev")?.views).toEqual(["all", "needs-you", "ready"]);
+    expect((await viewsOf(cookie))["t-rev"]).toEqual(["all", "needs-you", "ready"]);
     // The older run keeps its own record: nothing masks a selected result. Its verdict recorded a pass, but it saved
     // no check this page can read, so it is never called passed (task-status.ts approvedCheckOf).
     const olderPage = await page(cookie, `/r/${older}?record=1`);
@@ -1120,7 +1167,7 @@ describe("workspace package 1: one navigation shell, Work views, and one truthfu
     const admitted = store.admitReview(first.id, { runner: "night-shift-1", token: "tok-night-1", provider: "claude", model: "sonnet" }, now);
     if (!admitted.ok) throw new Error(admitted.reason);
     agree(await surfaces(), "assignment-needs-decision", "Needs you");
-    expect(rowsOf(await page(cookie, "/")).find(row => row.id === "t-rev")?.views).toEqual(["all", "needs-you", "ready"]);
+    expect((await viewsOf(cookie))["t-rev"]).toEqual(["all", "needs-you", "ready"]);
     expect(rowsOf(await page(cookie, "/?view=running")).map(row => row.id)).not.toContain("t-rev");
     const liveTask = await page(cookie, "/t/t-rev");
     expect(liveTask).toContain('<a href="/runs">0 live</a>');
@@ -1150,7 +1197,7 @@ describe("workspace package 1: one navigation shell, Work views, and one truthfu
     const failedTask = await page(cookie, "/t/t-rev");
     expect(await page(cookie, "/t/t-rev?tab=result")).toContain("<summary>Previous assessments</summary>");
     expect(failedTask).not.toContain("/retry-review");
-    expect(rowsOf(await page(cookie, "/")).find(row => row.id === "t-rev")?.views).toEqual(["all", "needs-you", "ready"]);
+    expect((await viewsOf(cookie))["t-rev"]).toEqual(["all", "needs-you", "ready"]);
 
     // Historical exception acceptance never invents missing current candidate
     // bindings or marks the assignment Complete. Its exact record stays readable.
@@ -1210,7 +1257,7 @@ describe("workspace package 1: one navigation shell, Work views, and one truthfu
       const workspace = workspaceOf(html);
       const work = workspace.navigation.find(one => one.label === "Work");
       expect(workspace.needsYou?.count ?? 0, path).toBe(work?.count ?? 0);
-      return { sidebar: Number(/<a href="\/"[^>]*data-waiting="(\d+)"/.exec(html)?.[1]), navigation: work?.count, href: workspace.needsYou?.href };
+      return { sidebar: Number(railNeedsOf(html)), navigation: work?.count, href: workspace.needsYou?.href };
     };
     const surfaces = ["/flows/" + flow, "/t/t-b1", "/chat"];
     // All projects open: every surface counts Needs you across both projects; so does Work, which always shows all.
