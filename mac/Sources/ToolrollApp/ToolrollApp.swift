@@ -128,8 +128,10 @@ struct ToolrollMacApp: App {
                 .modifier(WindowOpenerRegistrar())
                 .onAppear {
                     ToolrollAppDelegate.activeStore = store
+                    CardOverlayController.shared.bind(store: store)
                 }
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
+                    CardOverlayController.shared.teardown()
                     store.previewServer.stopManagedServer()
                 }
         }
@@ -141,6 +143,11 @@ struct ToolrollMacApp: App {
                     ToolrollWindowCoordinator.shared.showMainWindow()
                 }
                 .keyboardShortcut("0", modifiers: [.command])
+
+                Button("Toggle Floating Card Overlay") {
+                    CardOverlayController.shared.toggle()
+                }
+                .keyboardShortcut("o", modifiers: [.control, .shift])
 
                 Button("New Thread") {
                     ToolrollWindowCoordinator.shared.showMainWindow()
@@ -331,6 +338,9 @@ private struct ToolrollMenuBarContent: View {
             }
             if !store.needsRows.isEmpty {
                 Divider()
+            }
+            Button("Toggle Floating Overlay (\(CardOverlayController.shared.settings.shortcut.displayLabel))") {
+                CardOverlayController.shared.toggle()
             }
             Button("Open Toolroll") { showMain() }
             Button("Refresh") {

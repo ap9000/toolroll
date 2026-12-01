@@ -1249,6 +1249,14 @@ public actor ToolrollClient {
         )
     }
 
+    public func stopLeadTurn(turnId: Int) async throws -> String {
+        return try await sendFormAct(
+            path: "/chat/mate/stop",
+            fields: [("return", "/chat"), ("turn", String(turnId))],
+            defaultDone: "Stopped."
+        )
+    }
+
     // MARK: - Native In-App Approvals, Reviews, Questions & Task Lifecycle
 
     public func approveTask(taskId: String, digest: String, nonce: String, password: String = "") async throws -> String {
@@ -1950,7 +1958,39 @@ public enum SSEParser {
         }
         let room = obj["room"] as? String ?? "home"
         if event == "change" { return .change(room: room) }
-        if event == "turn" { return .turn(room: room) }
+        if event == "turn" {
+            if let live = parseLiveLeadTurn(room: room, obj: obj) {
+                return .leadTurn(room: room, turn: live)
+            }
+            return .turn(room: room)
+        }
         return nil
+    }
+
+    private static func parseLiveLeadTurn(room: String, obj: [String: Any]) -> LiveLeadTurn? {
+        guard let rawSteps = obj["steps"] as? [[String: Any]] else { return nil }
+        var tools: [LiveLeadToolCall] = []
+        for (stepIndex, step) in rawSteps.enumerated() {
+            let labels = step["tools"] as? [String] ?? []
+            let calls = step["toolCalls"] as? [[String: Any]] ?? []
+            for (toolIndex, label) in labels.enumerated() {
+                if toolIndex < calls.count,
+                   let id = calls[toolIndex]["id"] as? String,
+                   let callLabel = calls[toolIndex]["label"] as? String,
+                   callLabel == label,
+                   let state = calls[toolIndex]["state"] as? String {
+                    let reason = calls[toolIndex]["reason"] as? String
+                    tools.append(LiveLeadToolCall(id: id, label: label, state: state, reason: reason))
+                } else {
+                    tools.append(LiveLeadToolCall(id: "step:\(stepIndex):\(toolIndex)", label: label, state: "unknown"))
+                }
+            }
+        }
+        let turnId: Int? = (obj["turn"] as? Int) ?? (obj["turnId"] as? Int)
+        let status = obj["status"] as? String ?? ""
+        let text = obj["text"] as? String ?? ""
+        let done = obj["done"] as? Bool ?? false
+        let ok = done && (obj["ok"] as? Bool ?? false)
+        return LiveLeadTurn(room: room, turnId: turnId, status: status, text: text, tools: tools, done: done, ok: ok)
     }
 }

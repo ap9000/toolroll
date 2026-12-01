@@ -144,6 +144,8 @@ struct AppearanceSheet: View {
                             .foregroundStyle(ToolrollPalette.muted)
                     }
 
+                    CardOverlaySettingsSection(controller: CardOverlayController.shared)
+
                     if !savedCustomThemes.isEmpty {
                         VStack(alignment: .leading, spacing: 8) {
                             sectionHeader("LEAD & CUSTOM SAVED THEMES (\(savedCustomThemes.count))")

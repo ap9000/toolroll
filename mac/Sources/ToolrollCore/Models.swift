@@ -1680,9 +1680,52 @@ public struct LiveRunWindowResponse: Codable, Sendable, Equatable {
     }
 }
 
+public struct LiveLeadToolCall: Sendable, Equatable, Identifiable {
+    public let id: String
+    public let label: String
+    public let state: String
+    public let reason: String?
+
+    public init(id: String, label: String, state: String, reason: String? = nil) {
+        self.id = id
+        self.label = label
+        self.state = state
+        self.reason = reason
+    }
+}
+
+public struct LiveLeadTurn: Sendable, Equatable {
+    public let room: String
+    public let turnId: Int?
+    public let status: String
+    public let text: String
+    public let tools: [LiveLeadToolCall]
+    public let done: Bool
+    public let ok: Bool
+
+    public init(
+        room: String,
+        turnId: Int? = nil,
+        status: String = "",
+        text: String = "",
+        tools: [LiveLeadToolCall] = [],
+        done: Bool = false,
+        ok: Bool = false
+    ) {
+        self.room = room
+        self.turnId = turnId
+        self.status = status
+        self.text = text
+        self.tools = tools
+        self.done = done
+        self.ok = ok
+    }
+}
+
 public enum LiveSignal: Sendable, Equatable {
     case change(room: String)
     case turn(room: String)
+    case leadTurn(room: String, turn: LiveLeadTurn)
     case reload
     case ended
 }
