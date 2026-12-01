@@ -146,6 +146,19 @@ struct AppearanceSheet: View {
 
                     CardOverlaySettingsSection(controller: CardOverlayController.shared)
 
+                    VStack(alignment: .leading, spacing: 6) {
+                        sectionHeader("APPROVAL SECURITY")
+                        Toggle("Require Touch ID or password for approvals", isOn: Binding(
+                            get: { store.requireApprovalConfirmation },
+                            set: { store.setRequireApprovalConfirmation($0) }
+                        ))
+                        .font(.system(size: 12.5, weight: .medium))
+                        Text("Off by default for fast 1-click approvals. Turn on to require Touch ID or password before approving plans, permissions, and merges.")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(ToolrollPalette.muted)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
                     if !savedCustomThemes.isEmpty {
                         VStack(alignment: .leading, spacing: 8) {
                             sectionHeader("LEAD & CUSTOM SAVED THEMES (\(savedCustomThemes.count))")

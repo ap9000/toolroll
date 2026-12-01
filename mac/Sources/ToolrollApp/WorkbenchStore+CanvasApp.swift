@@ -36,8 +36,12 @@ extension WorkbenchStore {
         var top = webBottom + Self.sectionGap
         var boards: [CanvasArtboard] = []
         for section in canvasAppSections {
-            let laid = AppSurfaceStorage.layoutAppArtboards(surface: section.surface, captures: section.captures,
-                                                            originY: top + Self.sectionHeaderBand)
+            let laid = AppSurfaceStorage.layoutAppArtboards(
+                surface: section.surface,
+                captures: section.captures,
+                originY: top + Self.sectionHeaderBand,
+                projectRoot: canvasProjectRoot
+            )
             boards.append(contentsOf: laid)
             top = (laid.map { $0.y + $0.height }.max() ?? top) + Self.sectionGap
         }
