@@ -4,9 +4,7 @@ import { KActs, KButton, KChip, KDisclose, KFacts, KLinkButton, KNote, KSettings
 import { KCode, KSettingsRecord, KSettingsSection, SettingsAnswer, SettingsSectionForm } from "./settings-form.js";
 import type { PeopleAuditData, SettingsBrowserView, SettingsFormSpec, SessionsViewData } from "./settings-types.js";
 
-function roleWords(approver: boolean): string {
-  return approver ? "Can manage and approve" : "Can view";
-}
+function roleWords(approver: boolean): string { return approver ? "Can manage and approve" : "Can view"; }
 
 function PeopleListView({ view }: { view: PeopleDataView }): React.ReactElement {
   return (
@@ -32,18 +30,10 @@ function PeopleListView({ view }: { view: PeopleDataView }): React.ReactElement 
                   label: "Projects",
                   hint: "With all projects, someone who can manage and approve also manages this Toolroll.",
                   current: person.projects === null ? "all" : "selected",
-                  items: [
-                    ["selected", "Only the projects ticked below"],
-                    ["all", "All projects"],
-                  ],
+                  items: [["selected", "Only the projects ticked below"], ["all", "All projects"]],
                 },
                 ...(view.projects.length === 0
-                  ? [
-                      {
-                        kind: "note" as const,
-                        text: "Add a project before giving access to some projects only.",
-                      },
-                    ]
+                  ? [{ kind: "note" as const, text: "Add a project before giving access to some projects only." }]
                   : [
                       {
                         kind: "checkboxes" as const,
@@ -158,11 +148,7 @@ function PeopleListView({ view }: { view: PeopleDataView }): React.ReactElement 
                     current: "viewer",
                     items: [
                       { value: "viewer", label: "Can view", text: "Read work in their projects." },
-                      {
-                        value: "approver",
-                        label: "Can manage and approve",
-                        text: "Create, manage and approve work in their projects.",
-                      },
+                      { value: "approver", label: "Can manage and approve", text: "Create, manage and approve work in their projects." },
                     ],
                   },
                   {
@@ -171,18 +157,10 @@ function PeopleListView({ view }: { view: PeopleDataView }): React.ReactElement 
                     label: "Projects",
                     hint: "With all projects, someone who can manage and approve also manages this Toolroll.",
                     current: view.openProject === null ? "all" : "selected",
-                    items: [
-                      ["selected", "Only the projects ticked below"],
-                      ["all", "All projects"],
-                    ],
+                    items: [["selected", "Only the projects ticked below"], ["all", "All projects"]],
                   },
                   ...(view.projects.length === 0
-                    ? [
-                        {
-                          kind: "note" as const,
-                          text: "Add a project before giving access to some projects only.",
-                        },
-                      ]
+                    ? [{ kind: "note" as const, text: "Add a project before giving access to some projects only." }]
                     : [
                         {
                           kind: "checkboxes" as const,
@@ -306,15 +284,9 @@ function PersonAuditView({ audit }: { audit: PeopleAuditData }): React.ReactElem
 }
 
 export function PeopleView({ view }: { view: Extract<SettingsBrowserView, { kind: "people" }> }): React.ReactElement {
-  if (view.mode === "own-access" && view.ownAccess) {
-    return <OwnAccessView ownAccess={view.ownAccess} />;
-  }
-  if (view.mode === "person-audit" && view.audit) {
-    return <PersonAuditView audit={view.audit} />;
-  }
-  if (view.list) {
-    return <PeopleListView view={view.list} />;
-  }
+  if (view.mode === "own-access" && view.ownAccess) { return <OwnAccessView ownAccess={view.ownAccess} />; }
+  if (view.mode === "person-audit" && view.audit) { return <PersonAuditView audit={view.audit} />; }
+  if (view.list) { return <PeopleListView view={view.list} />; }
   return (
     <KSettingsShell group="access" title="People">
       <KNote>No people data.</KNote>
@@ -356,16 +328,8 @@ export function SessionsView({ data, said, problem }: { data: SessionsViewData; 
                   <SettingsSectionForm
                     form={{
                       action: "/settings/sessions",
-                      hidden: {
-                        action: "end-session",
-                        session: sess.idHash,
-                        ...(data.everyone ? { everyone: "1" } : {}),
-                      },
-                      save: {
-                        label: sess.current ? "Sign out" : "Sign out browser",
-                        variant: "ghost",
-                        sm: true,
-                      },
+                      hidden: { action: "end-session", session: sess.idHash, ...(data.everyone ? { everyone: "1" } : {}) },
+                      save: { label: sess.current ? "Sign out" : "Sign out browser", variant: "ghost", sm: true },
                       fields: [],
                     }}
                   />
@@ -378,10 +342,7 @@ export function SessionsView({ data, said, problem }: { data: SessionsViewData; 
           <SettingsSectionForm
             form={{
               action: "/settings/sessions",
-              hidden: {
-                action: "end-others",
-                ...(data.everyone ? { everyone: "1" } : {}),
-              },
+              hidden: { action: "end-others", ...(data.everyone ? { everyone: "1" } : {}) },
               save: { label: "Sign out all other browsers", variant: "outline", sm: true },
               fields: [],
             }}
@@ -412,11 +373,7 @@ export function SessionsView({ data, said, problem }: { data: SessionsViewData; 
                     <SettingsSectionForm
                       form={{
                         action: "/settings/sessions",
-                        hidden: {
-                          action: "revoke-token",
-                          token: tok.id,
-                          ...(data.everyone ? { everyone: "1" } : {}),
-                        },
+                        hidden: { action: "revoke-token", token: tok.id, ...(data.everyone ? { everyone: "1" } : {}) },
                         save: { label: "Revoke", variant: "danger", sm: true },
                         fields: [],
                       }}
@@ -440,14 +397,7 @@ export function SessionsView({ data, said, problem }: { data: SessionsViewData; 
                 confirm: "Create API token",
                 note: "The secret is shown once after creation.",
                 fields: [
-                  {
-                    kind: "input",
-                    id: "token-name",
-                    name: "name",
-                    label: "Token name",
-                    placeholder: "CI or local script",
-                    required: true,
-                  },
+                  { kind: "input", id: "token-name", name: "name", label: "Token name", placeholder: "CI or local script", required: true },
                   ...(data.canAct
                     ? [
                         {

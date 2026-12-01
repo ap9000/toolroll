@@ -9,28 +9,17 @@ import type { EmailFacts, ProviderFacts, SettingsFacts, SettingsGroup } from "..
 import { KActs, KButton, KChip, KDisclose, KFormRow, KIcon, KLinkButton, KNeedsPanel, KNote, KSettingsShell } from "../ui/kit/index.js";
 import { HiddenPostForm, PostButton, KCode, KSettingsRecord, KSettingsSection, SettingsAnswer, SettingsSectionForm } from "./settings-form.js";
 
-const CHAT_APPS = [
-  ["telegram", "Telegram"],
-  ["slack", "Slack"],
-  ["discord", "Discord"],
-  ["teams", "Teams"],
-] as const;
+const CHAT_APPS = [["telegram", "Telegram"], ["slack", "Slack"], ["discord", "Discord"], ["teams", "Teams"]] as const;
 
 function andNames(names: readonly string[]): string {
   return names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : (names[0] ?? "");
 }
 
-function advancedOn(facts: SettingsFacts): boolean {
-  return facts.advanced === undefined || facts.advanced.on;
-}
+function advancedOn(facts: SettingsFacts): boolean { return facts.advanced === undefined || facts.advanced.on; }
 
-function passwordFree(facts: SettingsFacts): boolean {
-  return facts.local?.owner === true && !facts.local.passwordSet;
-}
+function passwordFree(facts: SettingsFacts): boolean { return facts.local?.owner === true && !facts.local.passwordSet; }
 
-function themeWords(theme: string): string {
-  return theme === "light" ? "Light" : theme === "dark" ? "Dark" : "Match this device";
-}
+function themeWords(theme: string): string { return theme === "light" ? "Light" : theme === "dark" ? "Dark" : "Match this device"; }
 
 function agentsWords(facts: SettingsFacts): string {
   const signed = facts.providers?.find((one) => one.connection !== null && one.tone === "ok") ?? facts.providers?.find((one) => one.tone === "ok");
@@ -256,14 +245,7 @@ function ProviderRecord({ one }: { one: ProviderFacts }): React.ReactElement {
             ],
             extraButtons:
               one.connection !== null
-                ? [
-                    {
-                      label: "Check again",
-                      formaction: "/settings/connection/check",
-                      variant: "ghost",
-                      sm: true,
-                    },
-                  ]
+                ? [{ label: "Check again", formaction: "/settings/connection/check", variant: "ghost", sm: true }]
                 : undefined,
           }}
         />
@@ -346,11 +328,7 @@ function usePushSubscription(available: boolean): string {
     const fill = async (form: HTMLFormElement): Promise<string | null> => {
       try {
         const granted = await Notification.requestPermission();
-        if (granted !== "granted") {
-          const msg = "Notifications are blocked for this site in the browser settings.";
-          setPushMessage(msg);
-          return msg;
-        }
+        if (granted !== "granted") { const msg = "Notifications are blocked for this site in the browser settings."; setPushMessage(msg); return msg; }
         const keyResp = await fetch("/push/key");
         const keyJson = (await keyResp.json()) as { key: string };
         const reg = await navigator.serviceWorker.ready;
@@ -386,10 +364,7 @@ function usePushSubscription(available: boolean): string {
       void fill(form).then((problem) => custom.detail.done(problem));
     };
     form.addEventListener("k-prepare", onPrepare);
-    return () => {
-      form.removeEventListener("k-prepare", onPrepare);
-      link.remove();
-    };
+    return () => { form.removeEventListener("k-prepare", onPrepare); link.remove(); };
   }, [available]);
   return pushMessage;
 }
@@ -426,19 +401,8 @@ function EmailSection({ email }: { email: EmailFacts }): React.ReactElement {
                 gate: true,
                 save: { label: "Save email" },
                 fields: [
-                  {
-                    kind: "note",
-                    text: "For Gmail: smtp.gmail.com, port 587, your address, and an app password. To read mail too, add imap.gmail.com.",
-                  },
-                  {
-                    kind: "input",
-                    id: "email-host",
-                    name: "host",
-                    label: "Mail server",
-                    value: email.host,
-                    placeholder: "smtp.gmail.com",
-                    required: true,
-                  },
+                  { kind: "note", text: "For Gmail: smtp.gmail.com, port 587, your address, and an app password. To read mail too, add imap.gmail.com." },
+                  { kind: "input", id: "email-host", name: "host", label: "Mail server", value: email.host, placeholder: "smtp.gmail.com", required: true },
                   {
                     kind: "input",
                     id: "email-port",
@@ -460,14 +424,7 @@ function EmailSection({ email }: { email: EmailFacts }): React.ReactElement {
                     placeholder: "you@example.com",
                     required: true,
                   },
-                  {
-                    kind: "input",
-                    id: "email-user",
-                    name: "user",
-                    label: "Username",
-                    hint: "Usually the same address.",
-                    value: email.user,
-                  },
+                  { kind: "input", id: "email-user", name: "user", label: "Username", hint: "Usually the same address.", value: email.user },
                   {
                     kind: "secret",
                     id: "email-password",
@@ -626,16 +583,8 @@ function AlertsGroupView({ facts, flags }: { facts: SettingsFacts; flags: Record
                   legend: "Chat messages",
                   current: facts.chat.mode,
                   items: [
-                    {
-                      value: "quiet",
-                      label: "Only when I’m needed",
-                      text: "One message per task, updated as it moves.",
-                    },
-                    {
-                      value: "all",
-                      label: "Every step",
-                      text: "A new message for each update.",
-                    },
+                    { value: "quiet", label: "Only when I’m needed", text: "One message per task, updated as it moves." },
+                    { value: "all", label: "Every step", text: "A new message for each update." },
                   ],
                 },
                 {

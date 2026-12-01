@@ -218,14 +218,7 @@ export function SpendPageView({
                   kind: "checkboxes",
                   name: "stop",
                   label: "At the limit",
-                  items: [
-                    {
-                      value: "1",
-                      label: "Pause new API work at the limit",
-                      sub: "Unchecked sends an alert only.",
-                      checked: view.edit.stop === true,
-                    },
-                  ],
+                  items: [{ value: "1", label: "Pause new API work at the limit", sub: "Unchecked sends an alert only.", checked: view.edit.stop === true }],
                 },
               ],
             }}
@@ -259,24 +252,8 @@ export function SpendPageView({
               hidden: { target: "*", action: "set" },
               save: { label: "Save request limits" },
               fields: [
-                {
-                  kind: "input",
-                  id: "per-minute",
-                  name: "per-minute",
-                  type: "number",
-                  label: "Max per minute",
-                  value: requestBudget.maxPerTaskUsd,
-                  min: 1,
-                },
-                {
-                  kind: "input",
-                  id: "per-day",
-                  name: "per-day",
-                  type: "number",
-                  label: "Max per day",
-                  value: requestBudget.maxPerDayUsd,
-                  min: 1,
-                },
+                { kind: "input", id: "per-minute", name: "per-minute", type: "number", label: "Max per minute", value: requestBudget.maxPerTaskUsd, min: 1 },
+                { kind: "input", id: "per-day", name: "per-day", type: "number", label: "Max per day", value: requestBudget.maxPerDayUsd, min: 1 },
               ],
             }}
           />
@@ -346,11 +323,7 @@ export function ModePageReactView({ view }: { view: ModePageView }): React.React
                 onChange={setPreset}
                 items={[
                   { value: "standard", label: "Standard", text: "Approvals stay with you." },
-                  {
-                    value: "hands-off",
-                    label: "Hands-off",
-                    text: "Tasks you file approve themselves and run with full permissions.",
-                  },
+                  { value: "hands-off", label: "Hands-off", text: "Tasks you file approve themselves and run with full permissions." },
                 ]}
               />
             </KFormRow>
@@ -1159,9 +1132,7 @@ function credentialModeView(
   secretsSet: readonly string[],
 ): { mode: "run-token" | "held-key" | "no-key"; words: string; detail: string | null } | null {
   const mints = (secretsSet.includes("OAUTH_REFRESH_TOKEN") || secretsSet.includes("OAUTH_ACCESS_TOKEN")) && secretsSet.includes("OAUTH_CLIENT_ID");
-  if (spec.secrets.every((one) => one.optional && !secretsSet.includes(one.name))) {
-    return { mode: "no-key", words: "No key needed", detail: null };
-  }
+  if (spec.secrets.every((one) => one.optional && !secretsSet.includes(one.name))) { return { mode: "no-key", words: "No key needed", detail: null }; }
   if (signedIn(spec) && mints) {
     return {
       mode: "run-token",
@@ -1342,9 +1313,7 @@ export function ToolsPageView({
           <div className="k-srecs">
             {ordered.map((conn) => {
               const connected = conn.state === "connected";
-              if (conn.state === "taken") {
-                return <KSettingsRecord key={conn.id} title={conn.label} sub="Added another way" />;
-              }
+              if (conn.state === "taken") { return <KSettingsRecord key={conn.id} title={conn.label} sub="Added another way" />; }
               const label = connected ? (conn.local ? "Connect again" : "Sign in again") : "Connect";
               const confirm = connected && !conn.local ? `Sign in to ${conn.label} again for ${view.project}` : `Connect ${conn.label}${to}`;
               return (
@@ -1457,10 +1426,7 @@ export function ToolsPageView({
                     name: "transport",
                     label: "It runs as",
                     current: "stdio",
-                    items: [
-                      ["stdio", "A program on this computer"],
-                      ["http", "A web address"],
-                    ],
+                    items: [["stdio", "A program on this computer"], ["http", "A web address"]],
                   },
                   {
                     kind: "input",
@@ -2488,16 +2454,8 @@ export function ApprovalPageView({
                       hint: "Publishing and deploying still need their own approval.",
                       current: facts.quality.mode,
                       items: [
-                        {
-                          value: "default",
-                          label: "Default",
-                          text: "Everyday agents and the repository check.",
-                        },
-                        {
-                          value: "strict",
-                          label: "Strict / release",
-                          text: "Strongest agents. Release approval stays separate.",
-                        },
+                        { value: "default", label: "Default", text: "Everyday agents and the repository check." },
+                        { value: "strict", label: "Strict / release", text: "Strongest agents. Release approval stays separate." },
                       ],
                     },
                   ],
@@ -2533,13 +2491,7 @@ export function ApprovalPageView({
                     kind: "checkboxes",
                     name: "not_requester",
                     label: "Two-person review",
-                    items: [
-                      {
-                        value: "1",
-                        label: "The person who filed a task can’t approve it",
-                        checked: rules.rules.notRequester,
-                      },
-                    ],
+                    items: [{ value: "1", label: "The person who filed a task can’t approve it", checked: rules.rules.notRequester }],
                   },
                   {
                     kind: "radios",
@@ -2646,10 +2598,7 @@ export function UpdatesPageView({
         })
         .catch(() => {});
     }, 1500);
-    return () => {
-      cancelled = true;
-      clearInterval(id);
-    };
+    return () => { cancelled = true; clearInterval(id); };
   }, [view.active, running]);
 
   const newerVersion = "version" in view.latest && view.latest.version !== view.current ? view.latest.version : null;
@@ -2725,11 +2674,7 @@ export function UpdatesPageView({
                   name: "when",
                   legend: "When to update",
                   current: "now",
-                  items: [
-                    { value: "now", label: "Now" },
-                    { value: "when-idle", label: "When idle" },
-                    { value: "tonight", label: "Tonight (03:00)" },
-                  ],
+                  items: [{ value: "now", label: "Now" }, { value: "when-idle", label: "When idle" }, { value: "tonight", label: "Tonight (03:00)" }],
                 },
               ],
               save: { label: "Update now", variant: "primary" },
@@ -3489,20 +3434,12 @@ export function PhonePageView({ data, said, problem }: { data: PhoneViewData; sa
         headers: { accept: "application/json" },
       })
         .then((r) => {
-          if (r.status === 404) {
-            window.location.replace("/settings/phone#phone-pair");
-            return null;
-          }
+          if (r.status === 404) { window.location.replace("/settings/phone#phone-pair"); return null; }
           return r.ok ? r.json() : null;
         })
         .then(
           (
-            v: {
-              status?: string;
-              confirmCode?: string | null;
-              deviceName?: string | null;
-              expiresAtMs?: number;
-            } | null,
+            v: { status?: string; confirmCode?: string | null; deviceName?: string | null; expiresAtMs?: number; } | null,
           ) => {
             if (cancelled || !v || !v.status) return;
             if (!["awaiting_scan", "awaiting_ready", "awaiting_confirm", "confirming", "finishing"].includes(v.status)) {
@@ -3511,22 +3448,14 @@ export function PhonePageView({ data, said, problem }: { data: PhoneViewData; sa
             }
             setLivePairing((prev) =>
               prev
-                ? {
-                    ...prev,
-                    status: v.status!,
-                    confirmCode: v.confirmCode ?? null,
-                    deviceName: v.deviceName ?? null,
-                  }
+                ? { ...prev, status: v.status!, confirmCode: v.confirmCode ?? null, deviceName: v.deviceName ?? null }
                 : null,
             );
           },
         )
         .catch(() => {});
     }, 1000);
-    return () => {
-      cancelled = true;
-      clearInterval(id);
-    };
+    return () => { cancelled = true; clearInterval(id); };
   }, [data.pair?.live?.pairSessionId]);
 
   useEffect(() => {

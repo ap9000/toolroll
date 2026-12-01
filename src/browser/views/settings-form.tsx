@@ -226,9 +226,7 @@ export function SettingsFieldView({ field }: { field: SettingsFieldSpec }): Reac
       </KNote>
     );
   }
-  if (field.kind === "facts") {
-    return <KFacts rows={field.rows.map((row) => [row.label, row.mono ? <KCode>{row.value}</KCode> : row.value] as const)} />;
-  }
+  if (field.kind === "facts") { return <KFacts rows={field.rows.map((row) => [row.label, row.mono ? <KCode>{row.value}</KCode> : row.value] as const)} />; }
   if (field.kind === "secret") {
     const control = (
       <input
@@ -333,9 +331,7 @@ export function SettingsFieldView({ field }: { field: SettingsFieldSpec }): Reac
  * - <div className="k-sproof" data-k-proof><StepUpField proof={proof} ... /></div>
  * - .k-ssave + button[data-k-save] + .k-ssave-err [role=alert]
  */
-function proofRowOf(proof: string): ProofRow | undefined {
-  return PROOF_INVENTORY.find((row) => row.id === proof);
-}
+function proofRowOf(proof: string): ProofRow | undefined { return PROOF_INVENTORY.find((row) => row.id === proof); }
 
 const cleanWords = (text: string | null | undefined): string => (text ?? "").replace(/\s+/g, " ").trim();
 const capSentence = (text: string): string => {
@@ -352,11 +348,7 @@ function groupedEntries(entries: readonly [string, string][]): Map<string, strin
 
 function snapshotForm(form: HTMLFormElement, skipField: string | null, submitter: HTMLElement | null = null): [string, string][] {
   let data: FormData;
-  try {
-    data = submitter ? new FormData(form, submitter) : new FormData(form);
-  } catch {
-    data = new FormData(form);
-  }
+  try { data = submitter ? new FormData(form, submitter) : new FormData(form); } catch { data = new FormData(form); }
   const out: [string, string][] = [];
   data.forEach((value, name) => {
     if (name !== skipField && typeof value === "string") out.push([name, value]);
@@ -424,23 +416,15 @@ export function SettingsSectionForm({ form, children }: { form: SettingsFormSpec
     const el = formRef.current;
     if (!el) return;
     initRef.current = groupedEntries(snapshotForm(el, skipField));
-    if (formId && new URLSearchParams(window.location.search).get("unconfirmed") === formId) {
-      setUnconfirmed(true);
-    }
-    const onPageShow = () => {
-      leavingRef.current = false;
-      pendingRef.current = false;
-      setBusy(false);
-    };
+    if (formId && new URLSearchParams(window.location.search).get("unconfirmed") === formId) { setUnconfirmed(true); }
+    const onPageShow = () => { leavingRef.current = false; pendingRef.current = false; setBusy(false); };
     window.addEventListener("pageshow", onPageShow);
     return () => window.removeEventListener("pageshow", onPageShow);
   }, [formId, skipField]);
 
   useEffect(() => {
     if (!form.gate || !dirty) return;
-    const onUnload = (event: BeforeUnloadEvent) => {
-      if (!leavingRef.current) event.preventDefault();
-    };
+    const onUnload = (event: BeforeUnloadEvent) => { if (!leavingRef.current) event.preventDefault(); };
     window.addEventListener("beforeunload", onUnload);
     return () => window.removeEventListener("beforeunload", onUnload);
   }, [form.gate, dirty]);
@@ -515,12 +499,7 @@ export function SettingsSectionForm({ form, children }: { form: SettingsFormSpec
     } finally {
       nativeSubmitRef.current = false;
     }
-    if (form.download) {
-      leavingRef.current = false;
-      pendingRef.current = false;
-      setBusy(false);
-      setStepUpValue("");
-    }
+    if (form.download) { leavingRef.current = false; pendingRef.current = false; setBusy(false); setStepUpValue(""); }
   };
 
   const postSnapshot = async (snapshot: readonly [string, string][], proof: readonly [string, string][], submitter: HTMLElement | null) => {
@@ -551,13 +530,7 @@ export function SettingsSectionForm({ form, children }: { form: SettingsFormSpec
       return;
     }
     const problem = landed.searchParams.get("problem");
-    if (problem) {
-      pendingRef.current = false;
-      setBusy(false);
-      setStepUpValue("");
-      setRefusal(keptWords(problem));
-      return;
-    }
+    if (problem) { pendingRef.current = false; setBusy(false); setStepUpValue(""); setRefusal(keptWords(problem)); return; }
     if (!response.redirected && response.status >= 400 && response.status < 500) {
       const words = problemFromHtml(await response.text().catch(() => ""));
       pendingRef.current = false;
@@ -566,11 +539,7 @@ export function SettingsSectionForm({ form, children }: { form: SettingsFormSpec
       setRefusal(keptWords(words ?? `Toolroll refused this (${response.status}). Nothing changed`));
       return;
     }
-    if (!response.ok) {
-      leavingRef.current = true;
-      window.location.assign(formId ? unconfirmedHref() : window.location.href);
-      return;
-    }
+    if (!response.ok) { leavingRef.current = true; window.location.assign(formId ? unconfirmedHref() : window.location.href); return; }
     const here = landed.pathname === window.location.pathname;
     const anchor = el.closest("section[id]")?.id;
     leavingRef.current = true;
@@ -594,12 +563,7 @@ export function SettingsSectionForm({ form, children }: { form: SettingsFormSpec
           if (answered) return;
           answered = true;
           if (problem === null) submitNative(submitter);
-          else {
-            pendingRef.current = false;
-            setBusy(false);
-            setStepUpValue("");
-            setRefusal(keptWords(problem));
-          }
+          else { pendingRef.current = false; setBusy(false); setStepUpValue(""); setRefusal(keptWords(problem)); }
         };
         el.dispatchEvent(new CustomEvent("k-prepare", { detail: { done } }));
         return;
@@ -613,10 +577,7 @@ export function SettingsSectionForm({ form, children }: { form: SettingsFormSpec
   const go = (snapshot: [string, string][], submitter: HTMLElement | null) => {
     setRefusal(null);
     setUnconfirmed(false);
-    if (submitter instanceof HTMLButtonElement && submitter.hasAttribute("formaction")) {
-      send(snapshot, [], submitter);
-      return;
-    }
+    if (submitter instanceof HTMLButtonElement && submitter.hasAttribute("formaction")) { send(snapshot, [], submitter); return; }
     if (proofApplies(snapshot) && needsPasswordPrompt()) {
       const trigger = submitter ?? formRef.current?.querySelector<HTMLElement>("[data-k-save]") ?? null;
       pendingRef.current = true;
@@ -654,12 +615,7 @@ export function SettingsSectionForm({ form, children }: { form: SettingsFormSpec
     if (!popover || popover.kind !== "proof") return;
     const popEl = document.getElementById(`${formId || "k-sform"}-pop`);
     const pwInput = popEl?.querySelector<HTMLInputElement>('input[type="password"]');
-    if (pwInput && pwInput.value === "") {
-      pwInput.setCustomValidity("Enter your password.");
-      pwInput.reportValidity();
-      pwInput.focus();
-      return;
-    }
+    if (pwInput && pwInput.value === "") { pwInput.setCustomValidity("Enter your password."); pwInput.reportValidity(); pwInput.focus(); return; }
     const { snapshot, submitter } = popover;
     setPopover(null);
     send(snapshot, proofRow.field ? [[proofRow.field, stepUpValue]] : [], submitter);
@@ -786,10 +742,7 @@ export function SettingsSectionForm({ form, children }: { form: SettingsFormSpec
           <div
             className="k-sproof"
             onKeyDown={(e) => {
-              if (e.key === "Enter") {
-                e.preventDefault();
-                confirmProof();
-              }
+              if (e.key === "Enter") { e.preventDefault(); confirmProof(); }
             }}
           >
             <StepUpField proof={form.proof} value={stepUpValue} onChange={setStepUpValue} autoFocus id={`${formId || "k-sform"}-pop-proof`} />
@@ -851,9 +804,7 @@ export function SettingsBlockItemsView({ items }: { items: readonly SettingsBloc
           return <KFacts key={idx} rows={item.rows.map((row) => [row.label, row.mono ? <KCode>{row.value}</KCode> : row.value] as const)} />;
         }
         if (item.type === "records") {
-          if (item.records.length === 0) {
-            return item.emptyText ? <KNote key={idx}>{item.emptyText}</KNote> : null;
-          }
+          if (item.records.length === 0) { return item.emptyText ? <KNote key={idx}>{item.emptyText}</KNote> : null; }
           return (
             <div key={idx} className="k-srecs">
               {item.records.map((rec, rIdx) => (
@@ -887,9 +838,7 @@ export function SettingsBlockItemsView({ items }: { items: readonly SettingsBloc
             </div>
           );
         }
-        if (item.type === "form") {
-          return <SettingsSectionForm key={idx} form={item.form} />;
-        }
+        if (item.type === "form") { return <SettingsSectionForm key={idx} form={item.form} />; }
         if (item.type === "disclose") {
           return (
             <KDisclose key={idx} summary={item.label} {...(item.open !== undefined ? { open: item.open } : {})}>
