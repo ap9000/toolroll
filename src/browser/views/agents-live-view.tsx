@@ -290,15 +290,19 @@ function nowLineOf(tile: Tile, stream: Stream, now: number): string {
   return stepNow(stream.main) ?? tile.now ?? "";
 }
 
+const ACT_BTN = "inline-flex h-7 items-center justify-center rounded-md border border-[var(--so-input-line)] bg-[var(--so-raised)] px-2.5 text-[12px] font-medium text-foreground transition-colors hover:border-[var(--so-field-line)] hover:bg-[var(--so-soft)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--so-signal)] disabled:opacity-50 phone:min-h-9 phone:px-3";
+const ACT_BTN_DANGER = "inline-flex h-7 items-center justify-center rounded-md border border-[var(--so-danger)]/35 bg-[var(--so-danger-soft)] px-2.5 text-[12px] font-medium text-[var(--so-danger)] transition-colors hover:border-[var(--so-danger)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--so-danger)] disabled:opacity-50 phone:min-h-9 phone:px-3";
+const ACT_BTN_PRIMARY = "inline-flex h-7 items-center justify-center rounded-md border border-[var(--so-signal)] bg-[var(--so-signal)] px-2.5 text-[12px] font-medium text-[var(--so-on-signal)] transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--so-signal)] disabled:opacity-50 phone:min-h-9 phone:px-3";
+
 function RunPills({ tile, stream, childrenCount }: { tile: Tile; stream: Stream; childrenCount: number }) {
   const helpers = Math.max(tile.subagentCount ?? 0, childrenCount);
   const touched = tile.changedFiles ?? stream.main.editedFiles.length;
   if (helpers <= 0 && touched <= 0) return null;
   return <div className="agents-live-pills">
-    {helpers > 0 && <span className="agents-live-pill agents-live-pill--signal" data-live-helpers={helpers}>
+    {helpers > 0 && <span className="agents-live-pill agents-live-pill--signal inline-flex items-center rounded-full border border-[var(--so-signal)]/40 bg-[var(--so-signal-soft)] px-2 py-0.5 text-[11px] font-medium tabular-nums text-[var(--so-signal)]" data-live-helpers={helpers}>
       {helpers} {helpers === 1 ? "helper" : "helpers"}
     </span>}
-    {touched > 0 && <span className="agents-live-pill" data-live-files={touched}>
+    {touched > 0 && <span className="agents-live-pill inline-flex items-center rounded-full border border-[var(--so-line)] bg-[var(--so-raised)] px-2 py-0.5 text-[11px] font-medium tabular-nums text-foreground" data-live-files={touched}>
       +{touched} {touched === 1 ? "file" : "files"}
     </span>}
   </div>;
@@ -308,23 +312,34 @@ function RunActionButtons({
   tile,
   actionState,
   onAction,
+  onInspect,
 }: {
   tile: Tile;
   actionState: RunActionState | undefined;
   onAction: (tile: Tile, kind: "pause" | "resume" | "stop") => void;
+  onInspect?: () => void;
 }) {
-  if (tile.endedAt !== null || tile.taskId === "") return null;
+  if (tile.endedAt !== null || tile.taskId === "") {
+    if (onInspect === undefined) return null;
+    return <div className="agents-live-tile-acts flex flex-wrap items-center gap-2 border-t border-border pt-2.5" data-live-actions={tile.runId}>
+      <button type="button" className={ACT_BTN} data-live-inspect={tile.runId} onClick={onInspect}>Inspect</button>
+    </div>;
+  }
   const paused = actionState?.paused ?? (tile.paused === true || tile.pauseState === "paused");
   const busy = actionState?.busy ?? null;
-  return <div className="agents-live-tile-acts" data-live-actions={tile.runId}>
-    {paused
-      ? <button type="button" className="agents-live-act-btn" data-live-action="resume" disabled={busy !== null}
-          onClick={() => onAction(tile, "resume")}>{busy === "resume" ? "Resuming…" : "Resume"}</button>
-      : <button type="button" className="agents-live-act-btn" data-live-action="pause" disabled={busy !== null}
-          onClick={() => onAction(tile, "pause")}>{busy === "pause" ? "Pausing…" : "Pause"}</button>}
-    <button type="button" className="agents-live-act-btn agents-live-act-btn--danger" data-live-action="stop" disabled={busy !== null}
-      onClick={() => onAction(tile, "stop")}>{busy === "stop" ? "Stopping…" : "Stop"}</button>
-    {actionState?.message && <p className="agents-live-act-msg" role="status" data-live-action-status>{actionState.message}</p>}
+  return <div className="agents-live-tile-acts flex flex-wrap items-center gap-2 border-t border-border pt-2.5" data-live-actions={tile.runId}>
+    {onInspect !== undefined && <button type="button" className={ACT_BTN_PRIMARY} data-live-inspect={tile.runId}
+      onClick={onInspect}>Inspect</button>}
+    <div className="flex flex-wrap items-center gap-2 ml-auto">
+      {paused
+        ? <button type="button" className={cn("agents-live-act-btn", ACT_BTN)} data-live-action="resume" disabled={busy !== null}
+            onClick={() => onAction(tile, "resume")}>{busy === "resume" ? "Resuming…" : "Resume"}</button>
+        : <button type="button" className={cn("agents-live-act-btn", ACT_BTN)} data-live-action="pause" disabled={busy !== null}
+            onClick={() => onAction(tile, "pause")}>{busy === "pause" ? "Pausing…" : "Pause"}</button>}
+      <button type="button" className={cn("agents-live-act-btn agents-live-act-btn--danger", ACT_BTN_DANGER)} data-live-action="stop" disabled={busy !== null}
+        onClick={() => onAction(tile, "stop")}>{busy === "stop" ? "Stopping…" : "Stop"}</button>
+    </div>
+    {actionState?.message && <p className="agents-live-act-msg w-full text-[11.5px] text-muted-foreground" role="status" data-live-action-status>{actionState.message}</p>}
   </div>;
 }
 
@@ -358,7 +373,7 @@ function LiveTile({ tile, stream, streamed, now, repairs, streams, streamedIds, 
         <span className="shrink-0 text-[12px] tabular-nums text-muted-foreground">{elapsedWords(tile.startedAt, tile.endedAt === null ? now : Date.parse(tile.endedAt))}</span></p>
       <RunPills tile={tile} stream={stream} childrenCount={children.length} />
       <Output tile={tile} stream={stream} streamed={streamed} showLive={() => showLive(tile.runId)} />
-      <RunActionButtons tile={tile} actionState={actionStates.get(tile.runId)} onAction={onAction} />
+      <RunActionButtons tile={tile} actionState={actionStates.get(tile.runId)} onAction={onAction} onInspect={() => openRun(tile.runId)} />
     </article>
     {repairs.length > 0 && <ul aria-label={`Repairs of ${tile.title}`} className="ml-4 flex flex-col gap-2">
       {repairs.map(repair => <LiveTile key={repair.runId} tile={repair} stream={streams.get(repair.runId) ?? EMPTY} streamed={streamedIds.has(repair.runId)} now={now} repairs={[]} streams={streams} streamedIds={streamedIds} showLive={showLive} openRun={openRun} actionStates={actionStates} onAction={onAction} />)}</ul>}
@@ -456,7 +471,7 @@ function LiveDiffPane({ runId, running, active }: { runId: number; running: bool
   const totalRemoved = data.totals?.removed ?? data.files.reduce((sum, one) => sum + one.removed, 0);
   return <div className="flex flex-col gap-3" data-live-diff>
     <div className="agents-diff-head">
-      <span className={cn("agents-diff-badge", isLiveWorktree && "agents-diff-badge--live")} data-live-diff-badge>
+      <span className={cn("agents-diff-badge inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11.5px] font-medium", isLiveWorktree ? "agents-diff-badge--live border-[var(--so-signal)]/40 bg-[var(--so-signal-soft)] text-[var(--so-signal)]" : "border-[var(--so-line)] bg-[var(--so-raised)] text-foreground")} data-live-diff-badge>
         {isLiveWorktree ? "Live worktree" : "Diff snapshot"}
       </span>
       <span className="agents-diff-totals">
@@ -475,7 +490,7 @@ function LiveDiffPane({ runId, running, active }: { runId: number; running: bool
               {file.binary ? <span className="text-muted-foreground">binary</span>
                 : <><span className="agents-add">+{file.added}</span><span className="agents-del">−{file.removed}</span></>}
             </span>
-            {!file.binary && <button type="button" className="agents-live-act-btn" aria-expanded={isOpen} data-live-diff-toggle={fileIndex}
+            {!file.binary && <button type="button" className={cn("agents-live-act-btn", ACT_BTN)} aria-expanded={isOpen} data-live-diff-toggle={fileIndex}
               onClick={() => setExpanded(isOpen ? null : fileIndex)}>{isOpen ? "Hide" : "Show"}</button>}
           </div>
           {isOpen && <LiveDiffFileHunks runId={runId} fileIndex={fileIndex} initialHunks={inlineHunks} />}
@@ -520,7 +535,7 @@ function InlineSteerComposer({ tile, csrf, onSent }: { tile: Tile; csrf: string;
   return <div className="agents-inspector-steer" data-inspector-steer>
     <div className="agents-inspector-steer-row">
       <textarea
-        className="agents-inspector-steer-input"
+        className="agents-inspector-steer-input min-h-[38px] max-h-[120px] min-w-0 flex-1 resize-y rounded-md border border-[var(--so-input-line)] bg-[var(--so-raised)] px-2.5 py-2 text-[13px] leading-[1.45] text-foreground placeholder:text-muted-foreground focus-visible:border-[var(--so-signal)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--so-signal)]"
         aria-label="Steer this agent"
         placeholder="Steer this agent…"
         rows={2}
@@ -535,7 +550,7 @@ function InlineSteerComposer({ tile, csrf, onSent }: { tile: Tile; csrf: string;
           }
         }}
       />
-      <button type="button" className="agents-inspector-steer-send" data-inspector-steer-send disabled={busy || note.trim() === ""}
+      <button type="button" className="agents-inspector-steer-send inline-flex h-[38px] shrink-0 items-center justify-center rounded-md border border-[var(--so-signal)] bg-[var(--so-signal)] px-3.5 text-[12.5px] font-medium text-[var(--so-on-signal)] transition-opacity hover:opacity-90 disabled:opacity-45" data-inspector-steer-send disabled={busy || note.trim() === ""}
         onClick={() => { void submit(); }}>{busy ? "Sending…" : "Steer"}</button>
     </div>
     {status !== null && <p className={cn("text-[12px]", status.ok ? "text-muted-foreground" : "text-destructive")} role="status" data-inspector-steer-status>{status.text}</p>}
@@ -580,7 +595,7 @@ function InspectorDrawer({ runId, tile, stream, streamed, now, lost, csrf, actio
             {tile !== null && <p className="truncate font-mono text-[11px] text-muted-foreground">{[tile.project?.split("/").pop(), tile.role, tile.agent, tile.model].filter(Boolean).join(" · ")}</p>}
           </div>
           {tile !== null && <Chip tone={tile.state === "needs-you" ? "needs" : TONE[tile.state] ?? "info"}>{STATE_WORDS[tile.state]}</Chip>}
-          <DialogPrimitive.Close ref={close} className="shrink-0 rounded-sm border border-border px-2.5 py-1 text-[12.5px] phone:min-h-11">Close</DialogPrimitive.Close>
+          <DialogPrimitive.Close ref={close} className={cn("shrink-0", ACT_BTN)}>Close</DialogPrimitive.Close>
         </header>
         <KTabs
           label="Inspector"
@@ -690,7 +705,7 @@ function LeadFull({ thread, lead, now, lost, onClose, filed }: { thread: number;
             {lead !== null && <p className="truncate font-mono text-[11px] text-muted-foreground">{leadMeta(lead)}</p>}
           </div>
           {lead !== null && <Chip tone={TONE[lead.state] ?? "info"}>{STATE_WORDS[lead.state]}</Chip>}
-          <DialogPrimitive.Close ref={close} className="shrink-0 rounded-sm border border-border px-2.5 py-1 text-[12.5px] phone:min-h-11">Close</DialogPrimitive.Close>
+          <DialogPrimitive.Close ref={close} className={cn("shrink-0", ACT_BTN)}>Close</DialogPrimitive.Close>
         </header>
         {lead !== null && <>
           <p className="flex items-center gap-3 text-[13px]">
