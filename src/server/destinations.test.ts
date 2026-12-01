@@ -24,8 +24,9 @@ type Entry = { kind: Kind; path: string; to?: string; why?: string; what?: strin
 type Manifest = { about: string[]; ceiling: { destinations: number; ceremonies: number }; routes: Record<string, Entry> };
 
 const manifest = JSON.parse(readFileSync(new URL("../../test/destinations.json", import.meta.url), "utf8")) as Manifest;
-/** Every address a cookie can land on: the console's GET rows that admit a browser session. */
-const landable = ROUTES.filter(route => route.stage === "console" && route.method !== "POST" && route.callers.includes("cookie"));
+/** Every address a cookie can land on: the console's GET rows that admit a browser session (POST, PATCH and DELETE
+ * rows are acts, never an address to land on). */
+const landable = ROUTES.filter(route => route.stage === "console" && (route.method === "GET" || route.method === "GET,HEAD") && route.callers.includes("cookie"));
 const entries = Object.entries(manifest.routes);
 const KINDS: readonly Kind[] = ["page", "alias", "ceremony", "data", "mixed"];
 const count = (kind: Kind) => entries.filter(([, entry]) => entry.kind === kind).length;
