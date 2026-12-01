@@ -293,15 +293,15 @@ html[data-mobile-keyboard] { --safe-bottom: 0px; }
 @media (hover: hover) and (pointer: fine) { .so-work-action:hover, .so-all-work:hover, .so-project-knowledge:hover, .so-team-room-list a:hover { color: var(--so-accent-text); } }
 .so-work-detail-content { padding: 22px; min-width: 0; }
 .so-task-context + .ui-artifact { margin-top: 22px; }
-.so-native-region { min-width: 0; overflow-wrap: anywhere; }
-.so-native-region > .ui-alert { margin-bottom: var(--so-space-md); }
+:is(.so-native-region, .so-task-fold, .so-task-plan, .so-task-approval, .so-task-cancel, .so-result-view, .so-result-request, .so-result-intent, .so-thread-card, .so-thread-mine, .so-thread-theirs, .lc-body, .lc-bubble) { min-width: 0; overflow-wrap: anywhere; }
+:is(.so-native-region, .so-task-fold, .so-task-plan, .so-task-approval, .so-task-cancel, .so-result-view, .so-result-request, .so-result-intent, .so-thread-card, .so-thread-mine, .so-thread-theirs, .lc-body, .lc-bubble) > .ui-alert { margin-bottom: var(--so-space-md); }
 .so-deferred { margin: 0 0 var(--so-space-md); background: var(--so-neutral-soft); color: var(--so-ink); border-radius: var(--so-radius-md); padding: 10px var(--so-space-md); font-size: 12px; }
-.so-native-region .eyebrow { text-transform: none; letter-spacing: normal; font-family: var(--so-font); font-size: 11px; }
-.so-native-region :where(.card, .pane) { box-shadow: none; border-radius: var(--so-radius); }
-.so-native-region .card { background: var(--so-paper); color: var(--so-ink); }
-.so-workspace .so-native-region .button-link { color: var(--primary-foreground); }
-.so-native-region :where(input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="file"], [type="submit"], [type="button"], [type="hidden"]), textarea, select) { color: var(--so-ink); background-color: var(--so-field); border-color: var(--so-field-line); }
-.so-native-region :where(input, textarea)::placeholder { color: var(--so-muted); }
+:is(.so-native-region, .so-task-fold, .so-task-plan, .so-task-approval, .so-task-cancel, .so-result-view, .so-result-request, .so-result-intent, .so-thread-card, .so-thread-mine, .so-thread-theirs, .lc-body, .lc-bubble) .eyebrow { text-transform: none; letter-spacing: normal; font-family: var(--so-font); font-size: 11px; }
+:is(.so-native-region, .so-task-fold, .so-task-plan, .so-task-approval, .so-task-cancel, .so-result-view, .so-result-request, .so-result-intent, .so-thread-card, .so-thread-mine, .so-thread-theirs, .lc-body, .lc-bubble) :where(.card, .pane) { box-shadow: none; border-radius: var(--so-radius); }
+:is(.so-native-region, .so-task-fold, .so-task-plan, .so-task-approval, .so-task-cancel, .so-result-view, .so-result-request, .so-result-intent, .so-thread-card, .so-thread-mine, .so-thread-theirs, .lc-body, .lc-bubble) .card { background: var(--so-paper); color: var(--so-ink); }
+.so-workspace :is(.so-native-region, .so-task-fold, .so-task-plan, .so-task-approval, .so-task-cancel, .so-result-view, .so-result-request, .so-result-intent, .so-thread-card, .so-thread-mine, .so-thread-theirs, .lc-body, .lc-bubble) .button-link { color: var(--so-on-accent); }
+:is(.so-native-region, .so-task-fold, .so-task-plan, .so-task-approval, .so-task-cancel, .so-result-view, .so-result-request, .so-result-intent, .so-thread-card, .so-thread-mine, .so-thread-theirs, .lc-body, .lc-bubble) :where(input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="file"], [type="submit"], [type="button"], [type="hidden"]), textarea, select) { color: var(--so-ink); background-color: var(--so-field); border-color: var(--so-field-line); }
+:is(.so-native-region, .so-task-fold, .so-task-plan, .so-task-approval, .so-task-cancel, .so-result-view, .so-result-request, .so-result-intent, .so-thread-card, .so-thread-mine, .so-thread-theirs, .lc-body, .lc-bubble) :where(input, textarea)::placeholder { color: var(--so-muted); }
 .so-page-content .chat-workspace, .so-page-content .chat-workspace.projects-hidden { display: block; grid-template-columns: minmax(0, 1fr); }
 .so-page-content :where(#chat-project-panel, .chat-project-toggle, .chat-head h1) { display: none; }
 .so-page-content .chat-workspace .chat-main { display: block; width: 100%; max-width: none; min-width: 0; }
@@ -309,31 +309,31 @@ html[data-mobile-keyboard] { --safe-bottom: 0px; }
 /* An open result in Chat is its own view: the task's title, then the result once. Back to chat returns to the conversation. */
 .so-page-content .chat-workspace.result-open .chat-main > :is(#task-chat-live, #latest, :not(.chat-head)), .so-page-content .chat-workspace.result-open .chat-task-back { display: none; }
 .so-page-content .chat-workspace.result-open .chat-head h1 { display: block; margin-bottom: var(--so-space-md); }
-.so-native-region .result-you-check { display: flex; flex-wrap: wrap; align-items: center; gap: 10px var(--so-space-md); margin: var(--so-space-md) 0; padding: 10px var(--so-space-md); border-radius: var(--so-radius-md); background: var(--so-raised); color: var(--so-ink); font-size: 13px; }
-.so-native-region .result-you-check ul { flex: 1 1 14rem; min-width: 0; margin: 0; padding: 0; list-style: none; }
-.so-native-region .result-you-check li + li { margin-top: var(--so-space-xs); }
-.so-native-region .result-you-check form { margin: 0; }
-.so-native-region .result-you-check button[type="submit"] { background: var(--so-attention); color: var(--so-on-attention); border-color: transparent; }
+:is(.so-native-region, .so-task-fold, .so-task-plan, .so-task-approval, .so-task-cancel, .so-result-view, .so-result-request, .so-result-intent, .so-thread-card, .so-thread-mine, .so-thread-theirs, .lc-body, .lc-bubble) .result-you-check { display: flex; flex-wrap: wrap; align-items: center; gap: 10px var(--so-space-md); margin: var(--so-space-md) 0; padding: 10px var(--so-space-md); border-radius: var(--so-radius-md); background: var(--so-raised); color: var(--so-ink); font-size: 13px; }
+:is(.so-native-region, .so-task-fold, .so-task-plan, .so-task-approval, .so-task-cancel, .so-result-view, .so-result-request, .so-result-intent, .so-thread-card, .so-thread-mine, .so-thread-theirs, .lc-body, .lc-bubble) .result-you-check ul { flex: 1 1 14rem; min-width: 0; margin: 0; padding: 0; list-style: none; }
+:is(.so-native-region, .so-task-fold, .so-task-plan, .so-task-approval, .so-task-cancel, .so-result-view, .so-result-request, .so-result-intent, .so-thread-card, .so-thread-mine, .so-thread-theirs, .lc-body, .lc-bubble) .result-you-check li + li { margin-top: var(--so-space-xs); }
+:is(.so-native-region, .so-task-fold, .so-task-plan, .so-task-approval, .so-task-cancel, .so-result-view, .so-result-request, .so-result-intent, .so-thread-card, .so-thread-mine, .so-thread-theirs, .lc-body, .lc-bubble) .result-you-check form { margin: 0; }
+:is(.so-native-region, .so-task-fold, .so-task-plan, .so-task-approval, .so-task-cancel, .so-result-view, .so-result-request, .so-result-intent, .so-thread-card, .so-thread-mine, .so-thread-theirs, .lc-body, .lc-bubble) .result-you-check button[type="submit"] { background: var(--so-attention); color: var(--so-on-attention); border-color: transparent; }
 .so-page-content .chat-head-actions:empty { display: none; }
 .so-page-content .chat-workspace .composer { position: static; width: 100%; }
 .so-page-content .work-head h1, .so-work-detail-content .result-back { display: none; }
 .so-result-task-details { margin: 0 0 var(--so-space-xl); }
-.so-native-region :where(.result-surface, .result-panel, .review-cockpit) { min-width: 0; max-width: 100%; }
-.so-native-region :where(.result-head, .result-heading, .result-topbar) { flex-wrap: wrap; }
-.so-native-region :where(.result-tabs, [role="tablist"]) { max-width: 100%; overflow-x: auto; scrollbar-width: thin; }
-.so-native-region :where(pre, .diff, .diff-table, .result-code, .result-diff) { max-width: 100%; overflow-x: auto; }
-.so-native-region :where(input, textarea, select) { max-width: 100%; }
-.so-native-region :where(h1) { font-size: 22px; font-weight: 600; line-height: 1.25; letter-spacing: -.03em; margin-top: 0; }
-.so-native-region :where(h2) { font-size: 15px; font-weight: 600; line-height: 1.4; letter-spacing: -.01em; color: var(--so-ink); }
-.so-native-region :where(h3) { font-size: 14px; font-weight: 600; line-height: 1.45; }
+:is(.so-native-region, .so-task-fold, .so-task-plan, .so-task-approval, .so-task-cancel, .so-result-view, .so-result-request, .so-result-intent, .so-thread-card, .so-thread-mine, .so-thread-theirs, .lc-body, .lc-bubble) :where(.result-surface, .result-panel, .review-cockpit) { min-width: 0; max-width: 100%; }
+:is(.so-native-region, .so-task-fold, .so-task-plan, .so-task-approval, .so-task-cancel, .so-result-view, .so-result-request, .so-result-intent, .so-thread-card, .so-thread-mine, .so-thread-theirs, .lc-body, .lc-bubble) :where(.result-head, .result-heading, .result-topbar) { flex-wrap: wrap; }
+:is(.so-native-region, .so-task-fold, .so-task-plan, .so-task-approval, .so-task-cancel, .so-result-view, .so-result-request, .so-result-intent, .so-thread-card, .so-thread-mine, .so-thread-theirs, .lc-body, .lc-bubble) :where(.result-tabs, [role="tablist"]) { max-width: 100%; overflow-x: auto; scrollbar-width: thin; }
+:is(.so-native-region, .so-task-fold, .so-task-plan, .so-task-approval, .so-task-cancel, .so-result-view, .so-result-request, .so-result-intent, .so-thread-card, .so-thread-mine, .so-thread-theirs, .lc-body, .lc-bubble) :where(pre, .diff, .diff-table, .result-code, .result-diff) { max-width: 100%; overflow-x: auto; }
+:is(.so-native-region, .so-task-fold, .so-task-plan, .so-task-approval, .so-task-cancel, .so-result-view, .so-result-request, .so-result-intent, .so-thread-card, .so-thread-mine, .so-thread-theirs, .lc-body, .lc-bubble) :where(input, textarea, select) { max-width: 100%; }
+:is(.so-native-region, .so-task-fold, .so-task-plan, .so-task-approval, .so-task-cancel, .so-result-view, .so-result-request, .so-result-intent, .so-thread-card, .so-thread-mine, .so-thread-theirs, .lc-body, .lc-bubble) :where(h1) { font-size: 22px; font-weight: 600; line-height: 1.25; letter-spacing: -.03em; margin-top: 0; }
+:is(.so-native-region, .so-task-fold, .so-task-plan, .so-task-approval, .so-task-cancel, .so-result-view, .so-result-request, .so-result-intent, .so-thread-card, .so-thread-mine, .so-thread-theirs, .lc-body, .lc-bubble) :where(h2) { font-size: 15px; font-weight: 600; line-height: 1.4; letter-spacing: -.01em; color: var(--so-ink); }
+:is(.so-native-region, .so-task-fold, .so-task-plan, .so-task-approval, .so-task-cancel, .so-result-view, .so-result-request, .so-result-intent, .so-thread-card, .so-thread-mine, .so-thread-theirs, .lc-body, .lc-bubble) :where(h3) { font-size: 14px; font-weight: 600; line-height: 1.45; }
 /* Sentence case everywhere in the workspace, without rewriting shared markup. */
-.so-native-region :where(h1, h2, h3, h4, legend)::first-letter { text-transform: uppercase; }
+:is(.so-native-region, .so-task-fold, .so-task-plan, .so-task-approval, .so-task-cancel, .so-result-view, .so-result-request, .so-result-intent, .so-thread-card, .so-thread-mine, .so-thread-theirs, .lc-body, .lc-bubble) :where(h1, h2, h3, h4, legend)::first-letter { text-transform: uppercase; }
 .so-task-context #task-chat-live { margin-bottom: 0; }
 .so-task-context .chat-action-card { margin: 0 0 var(--so-space-lg); }
-.so-native-region .sticky-actions { position: static; flex-wrap: wrap; }
-.so-native-region :where(button, .button-link) { white-space: normal; overflow-wrap: anywhere; }
-.so-native-region :where(button[type="submit"], .button-link) { min-height: 36px; }
-.so-native-region .result-tabs :where(a, button) { white-space: nowrap; }
+:is(.so-native-region, .so-task-fold, .so-task-plan, .so-task-approval, .so-task-cancel, .so-result-view, .so-result-request, .so-result-intent, .so-thread-card, .so-thread-mine, .so-thread-theirs, .lc-body, .lc-bubble) .sticky-actions { position: static; flex-wrap: wrap; }
+:is(.so-native-region, .so-task-fold, .so-task-plan, .so-task-approval, .so-task-cancel, .so-result-view, .so-result-request, .so-result-intent, .so-thread-card, .so-thread-mine, .so-thread-theirs, .lc-body, .lc-bubble) :where(button, .button-link) { white-space: normal; overflow-wrap: anywhere; }
+:is(.so-native-region, .so-task-fold, .so-task-plan, .so-task-approval, .so-task-cancel, .so-result-view, .so-result-request, .so-result-intent, .so-thread-card, .so-thread-mine, .so-thread-theirs, .lc-body, .lc-bubble) :where(button[type="submit"], .button-link) { min-height: 36px; }
+:is(.so-native-region, .so-task-fold, .so-task-plan, .so-task-approval, .so-task-cancel, .so-result-view, .so-result-request, .so-result-intent, .so-thread-card, .so-thread-mine, .so-thread-theirs, .lc-body, .lc-bubble) .result-tabs :where(a, button) { white-space: nowrap; }
 
 .so-mobile-menu, .so-phone-work-button, .so-phone-back { display: none; }
 .ui-dialog-overlay { position: fixed; inset: 0; background: var(--so-overlay); z-index: 100; }
@@ -410,11 +410,11 @@ html[data-mobile-keyboard] { --safe-bottom: 0px; }
   .so-workspace-header { padding-top: max(12px, env(safe-area-inset-top)); padding-left: max(8px, env(safe-area-inset-left)); padding-right: max(16px, env(safe-area-inset-right)); }
   .so-work-panel-header, .so-supporting-panel--detail .so-work-panel-header { padding-top: max(10px, env(safe-area-inset-top)); }
   .so-navigation-dialog .so-navigation-content { padding-top: max(32px, env(safe-area-inset-top)); }
-  .so-native-region summary { min-height: 44px; padding-block: 11px; box-sizing: border-box; }
+  :is(.so-native-region, .so-task-fold, .so-task-plan, .so-task-approval, .so-task-cancel, .so-result-view, .so-result-request, .so-result-intent, .so-thread-card, .so-thread-mine, .so-thread-theirs, .lc-body, .lc-bubble) summary { min-height: 44px; padding-block: 11px; box-sizing: border-box; }
   .so-header-title { font-size: 16px; }
   /* Standalone links get a thumb-sized target; inline links in prose stay inline. */
-  .so-native-region :where(a.work-title, .lead-brief > a, .team-entry a, .result-links a, .provider-connection a, p.meta > a:only-child) { display: inline-flex; align-items: center; min-height: 44px; }
-  .so-native-region :where(input[type="text"], input[type="password"], input[type="search"], input:not([type])) { min-height: 44px; }
+  :is(.so-native-region, .so-task-fold, .so-task-plan, .so-task-approval, .so-task-cancel, .so-result-view, .so-result-request, .so-result-intent, .so-thread-card, .so-thread-mine, .so-thread-theirs, .lc-body, .lc-bubble) :where(a.work-title, .lead-brief > a, .team-entry a, .result-links a, .provider-connection a, p.meta > a:only-child) { display: inline-flex; align-items: center; min-height: 44px; }
+  :is(.so-native-region, .so-task-fold, .so-task-plan, .so-task-approval, .so-task-cancel, .so-result-view, .so-result-request, .so-result-intent, .so-thread-card, .so-thread-mine, .so-thread-theirs, .lc-body, .lc-bubble) :where(input[type="text"], input[type="password"], input[type="search"], input:not([type])) { min-height: 44px; }
   .theme-switch .theme-choice { min-height: 44px; }
   .so-phone-work-button { margin-left: auto; flex-shrink: 0; }
   .so-command-trigger { margin-left: auto; min-height: 44px; }
@@ -442,9 +442,9 @@ html[data-mobile-keyboard] { --safe-bottom: 0px; }
   .so-work-title { font-size: 14px; }
   .so-work-project, .so-work-action, .so-section-heading > a { font-size: 12px; }
   .so-work-row { padding: 10px 0; }
-  .so-native-region :where(button, .button-link, input:not([type="hidden"]), select) { min-height: 44px; }
-  .so-native-region :where(input, textarea, select) { font-size: 16px; }
-  .so-native-region .result-tabs :where(a, button) { min-height: 44px; }
+  :is(.so-native-region, .so-task-fold, .so-task-plan, .so-task-approval, .so-task-cancel, .so-result-view, .so-result-request, .so-result-intent, .so-thread-card, .so-thread-mine, .so-thread-theirs, .lc-body, .lc-bubble) :where(button, .button-link, input:not([type="hidden"]), select) { min-height: 44px; }
+  :is(.so-native-region, .so-task-fold, .so-task-plan, .so-task-approval, .so-task-cancel, .so-result-view, .so-result-request, .so-result-intent, .so-thread-card, .so-thread-mine, .so-thread-theirs, .lc-body, .lc-bubble) :where(input, textarea, select) { font-size: 16px; }
+  :is(.so-native-region, .so-task-fold, .so-task-plan, .so-task-approval, .so-task-cancel, .so-result-view, .so-result-request, .so-result-intent, .so-thread-card, .so-thread-mine, .so-thread-theirs, .lc-body, .lc-bubble) .result-tabs :where(a, button) { min-height: 44px; }
   .so-connection { align-items: flex-start; }
   .so-primary-navigation a, .so-navigation-bottom > a { min-height: 44px; font-size: 14px; }
   .so-project-switch select { min-height: 44px; font-size: 16px; }
@@ -875,16 +875,16 @@ html[data-mobile-keyboard] { --safe-bottom: 0px; }
   .so-all-work { margin-top: 10px; }
   .so-crew-empty { margin-top: var(--so-space-xl); }
   .so-crew-finished { margin-top: 10px; }
-  .so-native-region > .ui-alert { margin-bottom: var(--so-phone-row); }
-  .so-native-region :where(h1) { font-size: 20px; margin-bottom: 2px; }
-  .so-native-region :where(h2) { margin-top: var(--so-phone-block); margin-bottom: var(--so-space-xs); }
-  .so-native-region :where(h3) { margin-top: var(--so-phone-gap); margin-bottom: var(--so-space-xs); }
-  .so-native-region :where(p) { margin-block: var(--so-space-xs); }
-  .so-native-region :where(.meta, .hint, .recap, small, dd) { line-height: 1.35; }
-  .so-native-region :where(.card) { padding: var(--so-phone-card); margin-block: var(--so-phone-row); }
-  .so-native-region :where(.problem) { padding: var(--so-space-sm) 10px; margin-block: var(--so-phone-row); line-height: 1.35; }
-  .so-native-region :where(details) { margin-block: var(--so-phone-row); }
-  .so-native-region :where(.row) { padding-block: 6px; }
+  :is(.so-native-region, .so-task-fold, .so-task-plan, .so-task-approval, .so-task-cancel, .so-result-view, .so-result-request, .so-result-intent, .so-thread-card, .so-thread-mine, .so-thread-theirs, .lc-body, .lc-bubble) > .ui-alert { margin-bottom: var(--so-phone-row); }
+  :is(.so-native-region, .so-task-fold, .so-task-plan, .so-task-approval, .so-task-cancel, .so-result-view, .so-result-request, .so-result-intent, .so-thread-card, .so-thread-mine, .so-thread-theirs, .lc-body, .lc-bubble) :where(h1) { font-size: 20px; margin-bottom: 2px; }
+  :is(.so-native-region, .so-task-fold, .so-task-plan, .so-task-approval, .so-task-cancel, .so-result-view, .so-result-request, .so-result-intent, .so-thread-card, .so-thread-mine, .so-thread-theirs, .lc-body, .lc-bubble) :where(h2) { margin-top: var(--so-phone-block); margin-bottom: var(--so-space-xs); }
+  :is(.so-native-region, .so-task-fold, .so-task-plan, .so-task-approval, .so-task-cancel, .so-result-view, .so-result-request, .so-result-intent, .so-thread-card, .so-thread-mine, .so-thread-theirs, .lc-body, .lc-bubble) :where(h3) { margin-top: var(--so-phone-gap); margin-bottom: var(--so-space-xs); }
+  :is(.so-native-region, .so-task-fold, .so-task-plan, .so-task-approval, .so-task-cancel, .so-result-view, .so-result-request, .so-result-intent, .so-thread-card, .so-thread-mine, .so-thread-theirs, .lc-body, .lc-bubble) :where(p) { margin-block: var(--so-space-xs); }
+  :is(.so-native-region, .so-task-fold, .so-task-plan, .so-task-approval, .so-task-cancel, .so-result-view, .so-result-request, .so-result-intent, .so-thread-card, .so-thread-mine, .so-thread-theirs, .lc-body, .lc-bubble) :where(.meta, .hint, .recap, small, dd) { line-height: 1.35; }
+  :is(.so-native-region, .so-task-fold, .so-task-plan, .so-task-approval, .so-task-cancel, .so-result-view, .so-result-request, .so-result-intent, .so-thread-card, .so-thread-mine, .so-thread-theirs, .lc-body, .lc-bubble) :where(.card) { padding: var(--so-phone-card); margin-block: var(--so-phone-row); }
+  :is(.so-native-region, .so-task-fold, .so-task-plan, .so-task-approval, .so-task-cancel, .so-result-view, .so-result-request, .so-result-intent, .so-thread-card, .so-thread-mine, .so-thread-theirs, .lc-body, .lc-bubble) :where(.problem) { padding: var(--so-space-sm) 10px; margin-block: var(--so-phone-row); line-height: 1.35; }
+  :is(.so-native-region, .so-task-fold, .so-task-plan, .so-task-approval, .so-task-cancel, .so-result-view, .so-result-request, .so-result-intent, .so-thread-card, .so-thread-mine, .so-thread-theirs, .lc-body, .lc-bubble) :where(details) { margin-block: var(--so-phone-row); }
+  :is(.so-native-region, .so-task-fold, .so-task-plan, .so-task-approval, .so-task-cancel, .so-result-view, .so-result-request, .so-result-intent, .so-thread-card, .so-thread-mine, .so-thread-theirs, .lc-body, .lc-bubble) :where(.row) { padding-block: 6px; }
   .so-task-context + .ui-artifact { margin-top: var(--so-phone-gap); }
   .so-result-task-details { margin-bottom: var(--so-phone-gap); }
   .so-first-run { gap: 10px; margin-bottom: 18px; }
@@ -906,12 +906,12 @@ html[data-mobile-keyboard] { --safe-bottom: 0px; }
   .so-workspace :where(summary) { min-height: 44px; padding-block: 11px; box-sizing: border-box; }
   /* A question inside the task page's card reads as its content, not a second card. */
   [data-slot="card"] .so-task-questions .decide-card { border: 0; border-radius: 0; padding: 0; margin: var(--so-space-xs) 0 0; background: none; }
-  .so-native-region .decide-card { padding: 10px var(--so-space-md); margin-block: var(--so-phone-row); }
-  .so-native-region .decide-option { padding: var(--so-space-sm) 10px; }
-  .so-native-region :where(p.row > a:first-child) { display: inline-flex; align-items: center; min-height: 44px; }
-  .so-native-region :where(p > a.new-task:only-child) { padding-block: var(--so-space-md); }
+  :is(.so-native-region, .so-task-fold, .so-task-plan, .so-task-approval, .so-task-cancel, .so-result-view, .so-result-request, .so-result-intent, .so-thread-card, .so-thread-mine, .so-thread-theirs, .lc-body, .lc-bubble) .decide-card { padding: 10px var(--so-space-md); margin-block: var(--so-phone-row); }
+  :is(.so-native-region, .so-task-fold, .so-task-plan, .so-task-approval, .so-task-cancel, .so-result-view, .so-result-request, .so-result-intent, .so-thread-card, .so-thread-mine, .so-thread-theirs, .lc-body, .lc-bubble) .decide-option { padding: var(--so-space-sm) 10px; }
+  :is(.so-native-region, .so-task-fold, .so-task-plan, .so-task-approval, .so-task-cancel, .so-result-view, .so-result-request, .so-result-intent, .so-thread-card, .so-thread-mine, .so-thread-theirs, .lc-body, .lc-bubble) :where(p.row > a:first-child) { display: inline-flex; align-items: center; min-height: 44px; }
+  :is(.so-native-region, .so-task-fold, .so-task-plan, .so-task-approval, .so-task-cancel, .so-result-view, .so-result-request, .so-result-intent, .so-thread-card, .so-thread-mine, .so-thread-theirs, .lc-body, .lc-bubble) :where(p > a.new-task:only-child) { padding-block: var(--so-space-md); }
   /* The "Settings" crumb over a settings page: a 44px target that overlaps the heading's slack, not a taller line. */
-  .so-native-region > div > p:first-child > a[href="/settings"]:only-child { position: relative; z-index: 1; display: inline-flex; align-items: center; min-height: 44px; margin-block: -8px -12px; }
+  :is(.so-native-region, .so-task-fold, .so-task-plan, .so-task-approval, .so-task-cancel, .so-result-view, .so-result-request, .so-result-intent, .so-thread-card, .so-thread-mine, .so-thread-theirs, .lc-body, .lc-bubble) > div > p:first-child > a[href="/settings"]:only-child { position: relative; z-index: 1; display: inline-flex; align-items: center; min-height: 44px; margin-block: -8px -12px; }
 }
 
 /* Console v2 — the task page: one thread (a hairline rail joining each

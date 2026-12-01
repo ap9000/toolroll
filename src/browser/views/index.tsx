@@ -64,6 +64,15 @@ import {
   WelcomeView,
   WorkView,
 } from "../lazy-views.js";
+// The console's base and the pages' own rules, restored after M3 (each sheet says which views draw it), first: they came
+// before every view's own sheet then.
+import "../ui/base.css";
+import "../ui/parts.css";
+import "./task.css";
+import "./pages.css";
+import "./flows.css";
+import "./coding.css";
+import "./settings.css";
 import "@xyflow/react/dist/style.css";
 import "./flow-view.css";
 import "./agents.css";
@@ -227,9 +236,14 @@ function renderView(
   }
 }
 
+/** The views that were React before M3. Every other view is a page the server used to draw, inside a
+ * `.so-native-region`: it keeps that class, so the scoped preflight (tailwind.css) leaves it alone and the native
+ * region's rules (workspace.css) still style it. */
+const REACT_VIEWS: ReadonlySet<BrowserView["kind"]> = new Set(["tasks", "task", "projects", "result", "flow", "agents", "work", "search", "home"]);
+
 /** `taskChat`: the task's conversation as thread entries and its composer; `taskDetails`: false when the shell shows Details beside the page. */
 export function ViewHost({ view, csrf, taskChat = null, taskDetails = true, workspace = null }: { view: BrowserView; csrf: string; taskChat?: ThreadChat | null; taskDetails?: boolean; workspace?: BrowserWorkspace | null }) {
-  return <div data-view={view.kind} className="w-full"><Suspense fallback={null}><HydrationMark />
+  return <div data-view={view.kind} className={REACT_VIEWS.has(view.kind) ? "w-full" : "w-full so-native-region"}><Suspense fallback={null}><HydrationMark />
     {renderView(view, csrf, taskChat, taskDetails, workspace)}
   </Suspense></div>;
 }
