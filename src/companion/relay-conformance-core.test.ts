@@ -79,9 +79,13 @@ describe("relay core: racing connects", () => {
       const epochs = [first, one!, two!].map(ws => r.sockets.get(ws)?.epoch);
       expect(new Set(epochs).size, timing).toBe(3);
       expect(r.row.epoch, timing).toBe(3);
-      expect([first, one!, two!].filter(ws => ws.open), timing).toEqual([two]);
-      expect(one!.closed?.code, timing).toBe(CLOSE.superseded);
-      expect(r.relay.daemon(), timing).toBe(two);
+      // Whichever was accepted last stands (with the hosted timing either decision may resolve first); the others were
+      // superseded.
+      const standing = [first, one!, two!].filter(ws => ws.open);
+      expect(standing, timing).toHaveLength(1);
+      expect(r.sockets.get(standing[0]!)?.epoch, timing).toBe(3);
+      expect([first, one!, two!].filter(ws => !ws.open).map(ws => ws.closed?.code), timing).toEqual([CLOSE.superseded, CLOSE.superseded]);
+      expect(r.relay.daemon(), timing).toBe(standing[0]);
     }
   });
 });
