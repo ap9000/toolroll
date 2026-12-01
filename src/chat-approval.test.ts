@@ -3,6 +3,7 @@
  * project's own row first, never lapsing by date but ending with the account's generation, and every change ledgered.
  * Turned on from Settings with the nonce and password; off in one step; and from the CLI with --as/--token.
  */
+import { listenLocal } from "../test/test-world.js";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -117,10 +118,7 @@ describe("turning it on and off", () => {
   let server: Server, base: string;
   beforeEach(async () => {
     server = createDecisionServer({ store, evidenceRoot: root, repos: [alpha, beta], clock: () => NOW });
-    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-    const address = server.address();
-    if (!address || typeof address === "string") throw new Error("no address");
-    base = `http://127.0.0.1:${address.port}`;
+    base = await listenLocal(server);
   });
   afterEach(async () => { await new Promise<void>(resolve => server.close(() => resolve())); });
 

@@ -1,4 +1,5 @@
 /** Settings → Project → Check access (check-access.ts): what the console shows, and who may change it how. */
+import { listenLocal } from "../test/test-world.js";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
@@ -34,10 +35,7 @@ beforeEach(async () => {
 async function serveAs(platform: NodeJS.Platform, fenceAvailable: () => boolean = () => true): Promise<void> {
   if (server !== undefined && server.listening) await new Promise<void>(resolve => server.close(() => resolve()));
   server = createDecisionServer({ store, evidenceRoot: join(dir, "evidence"), repo, platform, fenceAvailable });
-  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-  const address = server.address();
-  if (address === null || typeof address !== "object") throw new Error("listen");
-  base = `http://127.0.0.1:${address.port}`;
+  base = await listenLocal(server);
 }
 afterEach(async () => {
   if (server.listening) await new Promise<void>(resolve => server.close(() => resolve()));

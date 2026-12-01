@@ -4,6 +4,7 @@
  * plain-words.ts. A second rule: each sentinel renders byte-identical where it is shown (preserved content is never
  * rewritten). Real HTTP against an ephemeral port over a seeded throwaway store; the CLI and the chat cards read the
  * same store. */
+import { listenLocal } from "../test/test-world.js";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { appendFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -187,10 +188,7 @@ beforeAll(async () => {
   if (!done.ok) throw new Error(JSON.stringify(done));
 
   server = createDecisionServer({ store, evidenceRoot: dir, repo: REPO, clock: () => NOW });
-  await new Promise<void>(done => server.listen(0, "127.0.0.1", done));
-  const address = server.address();
-  if (address === null || typeof address !== "object") throw new Error("listen");
-  base = `http://127.0.0.1:${address.port}`;
+  base = await listenLocal(server);
   const login = await http("/login", { method: "POST", body: new URLSearchParams({ name: "sam", token: password }).toString() });
   cookie = login.setCookie.split(";")[0]!;
   if (!cookie) throw new Error(`login ${login.status} ${login.body.slice(0, 300)}`);

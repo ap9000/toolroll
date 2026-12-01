@@ -11,12 +11,7 @@ import { MARKER, WorktreePool, worktreePath, type Runner } from "./worktree.js";
 import { HANDOFF_PREFIX, MAILBOX_SUFFIX } from "./evidence.js";
 import { run } from "./exec.js";
 import { fakePid } from "../test/fake-pid.js";
-
-/** A task with no scope presents the bare word `legacy` for the exact pair
- * it spends as (atomic authority closure): nothing opens unstamped. */
-const bareLegacy = (phase: "build" | "plan" | "repair" | "review", provider: string = "claude", model: string | null = null) => ({
-  route: { routeDigest: "legacy", phase, provider, model, chosen: "legacy" as const },
-});
+import { bareLegacy } from "../test/route-fixture.js";
 
 const OK = { code: 0, stdout: "", stderr: "", timedOut: false, notFound: false };
 const T0 = new Date("2026-08-11T22:00:00.000Z");

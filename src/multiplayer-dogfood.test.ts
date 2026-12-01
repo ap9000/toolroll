@@ -1,3 +1,4 @@
+import { listenLocal } from "../test/test-world.js";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
@@ -58,10 +59,7 @@ afterEach(async () => {
 
 async function listen(server: http.Server): Promise<string> {
   servers.push(server);
-  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-  const addr = server.address();
-  if (addr === null || typeof addr === "string") throw new Error("unexpected address");
-  return `http://127.0.0.1:${addr.port}`;
+  return listenLocal(server);
 }
 
 function rawReq(

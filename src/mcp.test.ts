@@ -9,12 +9,7 @@ import { runAssignmentCommand } from "./assignment-adapters.js";
 import { register } from "./runner.js";
 import { acquire } from "./claim.js";
 import { PACKAGE_VERSION } from "./version.js";
-
-/** A task with no scope presents the bare word `legacy` for the exact pair
- * it spends as (atomic authority closure): nothing opens unstamped. */
-const bareLegacy = (phase: "build" | "plan" | "repair" | "review", provider: string = "claude", model: string | null = null) => ({
-  route: { routeDigest: "legacy", phase, provider, model, chosen: "legacy" as const },
-});
+import { bareLegacy } from "../test/route-fixture.js";
 
 const T0 = new Date("2026-08-30T12:00:00.000Z");
 const REPO = "/repo/mcp-server";

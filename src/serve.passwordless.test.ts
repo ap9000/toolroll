@@ -3,37 +3,23 @@
  * with it on, an ordinary step-up needs only the signed-in session and its form shows no password field; a credential
  * act still asks; and a session ended elsewhere signs nobody in.
  */
-import { afterEach, beforeEach, expect, test } from "vitest";
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { createTestWorld } from "../test/test-world.js";
+import { beforeEach, expect, test } from "vitest";
 import { join } from "node:path";
-import type { Server } from "node:http";
-import { openStore, type Store } from "./store.js";
-import { addApprover } from "./scope.js";
-import { createDecisionServer } from "./serve.js";
+import { type Store } from "./store.js";
 import { passwordlessOn } from "./passwordless.js";
 import { PersistentSessions } from "./server/session.js";
 import { T0 } from "../test/serve-kit.js";
 import { flowFromSteps } from "./flows.js";
 
-let home: string, store: Store, server: Server, base: string, password: string;
+const w = createTestWorld({ phases: false, serve: false });
+let home: string, store: Store, base: string, password: string;
 
 beforeEach(async () => {
-  home = realpathSync(mkdtempSync(join(tmpdir(), "so-passwordless-")));
-  store = openStore(":memory:");
-  const added = addApprover(store, "alex", T0);
-  if (!added.ok) throw new Error("bootstrap failed");
-  password = added.token;
-  server = createDecisionServer({ store, evidenceRoot: home, repos: [home], terminalHost: null, configDir: home } as Parameters<typeof createDecisionServer>[0]);
-  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-  const address = server.address();
-  if (typeof address !== "object" || address === null) throw new Error("no address");
-  base = `http://127.0.0.1:${address.port}`;
-});
-afterEach(async () => {
-  await new Promise<void>(resolve => server.close(() => resolve()));
-  store.close();
-  rmSync(home, { recursive: true, force: true });
+  ({ store, approverToken: password } = w);
+  home = w.dir("so-passwordless-", true);
+  await w.boot({ evidenceRoot: home, repos: [home], terminalHost: null, configDir: home } as Parameters<typeof w.boot>[0]);
+  base = w.base;
 });
 
 const login = async () => {
@@ -112,11 +98,9 @@ test("with it on, adding a webhook trigger (an address) still takes a typed pass
 });
 
 test("the three widening actions take a password (with Passwordless on, the session does for the ordinary two; Full access stays a credential act)", async () => {
-  await new Promise<void>(resolve => server.close(() => resolve()));
   // Settings → Unattended permissions answers only on a console with chat settings.
-  server = createDecisionServer({ store, evidenceRoot: home, repos: [home], terminalHost: null, configDir: home, telegramTokenFile: join(home, "telegram-token") } as Parameters<typeof createDecisionServer>[0]);
-  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-  base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  await w.boot({ evidenceRoot: home, repos: [home], terminalHost: null, configDir: home, telegramTokenFile: join(home, "telegram-token") } as Parameters<typeof w.boot>[0]);
+  base = w.base;
   const { setUpKit, kitOf, kitInstalled } = await import("./kits.js");
   const kit = kitOf("support-desk")!;
   expect(await setUpKit(store, kit, home, "alex", T0, home)).toMatchObject({ ok: true });

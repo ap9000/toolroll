@@ -4,6 +4,7 @@
  * one action, and never a secret. Telegram, GitHub and an MCP server are each
  * shown in every state; the page renders from saved checks without waiting.
  */
+import { listenLocal } from "../test/test-world.js";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, expect, test } from "vitest";
@@ -195,10 +196,7 @@ test("a render never waits on an integration check: the page answers while every
   const server = createDecisionServer({ store, evidenceRoot: join(dir, "evidence"), repo, configDir: dir, telegramTokenFile: join(dir, "telegram-token"), backgroundChecks: true,
     connectionProbe: async () => ({ code: 1, stdout: "", stderr: "", timedOut: false, notFound: true }),
     integrationIo: { fetch: hang, gh: hangGh, reach: () => new Promise<never>(() => {}), checkConnection: () => new Promise<never>(() => {}) } });
-  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-  const address = server.address();
-  if (address === null || typeof address !== "object") throw new Error("listen");
-  const base = `http://127.0.0.1:${address.port}`;
+  const base = await listenLocal(server);
   try {
       const cookie = (await fetch(`${base}/login`, { method: "POST", body: new URLSearchParams({ name: "alex", token: alex.token }), redirect: "manual" }))
         .headers.getSetCookie().map(one => one.split(";")[0]!).find(one => one.startsWith("standing-orders_session="))!;
@@ -309,10 +307,7 @@ test("youiyoux: Not set up until a project uses it, then Connected with its queu
   expect(renderIntegrations([broken]).join("\n")).toContain("Fix: 1 request file couldn't be read");
 
   const server = createDecisionServer({ store, evidenceRoot: join(dir, "evidence"), repo, configDir: dir, integrationIo: { gh: noGh, fetch: botOk, reach: async () => {} } });
-  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-  const address = server.address();
-  if (address === null || typeof address !== "object") throw new Error("listen");
-  const base = `http://127.0.0.1:${address.port}`;
+  const base = await listenLocal(server);
   try {
     const cookie = (await fetch(`${base}/login`, { method: "POST", body: new URLSearchParams({ name: "alex", token: alex.token }), redirect: "manual" }))
       .headers.getSetCookie().map(row => row.split(";")[0]!).find(row => row.startsWith("standing-orders_session="))!;

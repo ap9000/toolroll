@@ -8,6 +8,7 @@
  * was given and answers in the CLI's output envelope.
  */
 
+import { cliApprover } from "../test/cli-world.js";
 import { describe, test, expect, beforeEach, afterEach, vi } from "vitest";
 import { mkdtemp, rm, mkdir, writeFile } from "node:fs/promises";
 import { realpathSync } from "node:fs";
@@ -26,6 +27,7 @@ import { lastSweep } from "./storage-sweep.js";
 import { saveProjectConcurrency } from "./project-concurrency.js";
 import { presented, OK, T0, AGENT_SAID, registerRunner, concludeDone, proveChangedPath } from "../test/tick-kit.js";
 import { termsArgs } from "../test/approval-terms.js";
+import { initRepo } from "../test/git-identity.js";
 
 describe("watch — the loop, zero tokens idle", () => {
   let base: string;
@@ -78,13 +80,7 @@ describe("watch — the loop, zero tokens idle", () => {
     repo = join(base, "repo");
     db = join(base, "queue.db");
     pool = join(base, "pool");
-    await mkdir(repo, { recursive: true });
-    await git(["init", "-q", "-b", "main"]);
-    await git(["config", "user.email", "test@example.com"]);
-    await git(["config", "user.name", "Test"]);
-    await writeFile(join(repo, "README.md"), "hello\n");
-    await git(["add", "."]);
-    await git(["commit", "-qm", "first"]);
+    await initRepo(git, repo);
   });
 
   afterEach(async () => {
@@ -95,12 +91,7 @@ describe("watch — the loop, zero tokens idle", () => {
     // The watch loop runs on the real clock, so the registration heartbeat
     // does too — a T0 heartbeat would look long dead to the reaper.
     const runnerToken = registerRunner(db, "builder-1", repo, new Date());
-    await run(["approver", "add", "alex", "--json"]);
-    const approverToken = payload().token as string;
-    // v24: approvals bind exact routing — the install names its model once.
-    await run(["config", "set", "build", "--provider", "claude", "--model", "sonnet", "--as", "alex", "--token", approverToken, "--json"]);
-    await run(["config", "set", "plan", "--provider", "claude", "--model", "sonnet", "--as", "alex", "--token", approverToken, "--json"]); // v47: every phase names an exact model
-    await run(["config", "set", "review", "--provider", "claude", "--model", "sonnet", "--as", "alex", "--token", approverToken, "--json"]);
+    const approverToken = await cliApprover(run, payload);
     return { runnerToken, approverToken };
   };
 

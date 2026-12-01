@@ -11,55 +11,20 @@ import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, rea
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Server } from "node:http";
-import { openStore, type Store } from "./store.js";
+import { type Store } from "./store.js";
 import { register } from "./runner.js";
-import { addApprover, approve, propose } from "./scope.js";
+import { addApprover } from "./scope.js";
 import { createDecisionServer } from "./serve.js";
 import { previewProjectInstructions } from "./setup-guide.js";
 import { LEGACY_SKILL_DIR, SKILL_FILE } from "./skills.js";
-import { presented, T0, renderedHtmlOf, workspaceOf, sealScopeFixture } from "../test/serve-kit.js";
+import { createTestWorld } from "../test/test-world.js";
+import { presented, T0, renderedHtmlOf, workspaceOf } from "../test/serve-kit.js";
 
 describe("the web decision view", () => {
-  let store: Store;
-  let server: Server;
-  let base: string;
-  let evidenceRoot: string;
-  let approverToken: string;
   let decisionId: number;
   let artifactId: number;
   let taskRef: number;
-
-  const url = (path: string) => `${base}${path}`;
-
-  const login = async (): Promise<string> => {
-    const response = await fetch(url("/login"), {
-      method: "POST",
-      body: new URLSearchParams({ name: "alex", token: approverToken }),
-      redirect: "manual",
-    });
-    expect(response.status).toBe(303);
-    const cookie = response.headers.get("set-cookie") ?? "";
-    return cookie.split(";")[0] as string;
-  };
-
-  const csrfOf = async (cookie: string): Promise<string> => {
-    const html = await (await fetch(url(`/d/${decisionId}`), { headers: { cookie } })).text();
-    const match = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(html);
-    if (match === null) throw new Error("no csrf in the page");
-    return match[1] as string;
-  };
-
-  beforeEach(async () => {
-    store = openStore(":memory:");
-    store.setPhaseConfig("installation", "build", "claude", "sonnet", "test", new Date("2026-08-11T00:00:00.000Z")); // v24: approvals bind exact routing
-    store.setPhaseConfig("installation", "plan", "claude", "sonnet", "test", new Date("2026-08-11T00:00:00.000Z")); // v47: every phase names an exact model
-    store.setPhaseConfig("installation", "review", "claude", "sonnet", "test", new Date("2026-08-11T00:00:00.000Z"));
-    evidenceRoot = mkdtempSync(join(tmpdir(), "standing-orders-serve-ev-"));
-
-    const added = addApprover(store, "alex", T0);
-    if (!added.ok) throw new Error("bootstrap failed");
-    approverToken = added.token;
-
+  const w = createTestWorld({ serve: () => ({ clock: () => new Date() }), seed: ({ store, evidenceRoot }) => {
     store.createTask({ id: "t-1", title: "the work" }, T0);
     taskRef = store.refFor("built-in", "t-1").id;
     const runId = store.startRun({
@@ -109,19 +74,16 @@ describe("the web decision view", () => {
       T0,
     );
     store.linkEvidence(decisionId, artifactId);
+  } });
+  const { url, login } = w;
+  let store: Store;
+  let server: Server;
+  let base: string;
+  let evidenceRoot: string;
+  let approverToken: string;
+  beforeEach(() => { ({ store, server, base, evidenceRoot, approverToken } = w); });
 
-    server = createDecisionServer({ store, evidenceRoot, clock: () => new Date() });
-    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-    const address = server.address();
-    if (typeof address !== "object" || address === null) throw new Error("no address");
-    base = `http://127.0.0.1:${address.port}`;
-  });
-
-  afterEach(async () => {
-    await new Promise<void>(resolve => server.close(() => resolve()));
-    store.close();
-    rmSync(evidenceRoot, { recursive: true, force: true });
-  });
+  const csrfOf = async (cookie: string): Promise<string> => w.csrfFrom(cookie, `/d/${decisionId}`);
 
   test("the milestone sentence: one screen, answerable", async () => {
     const cookie = await login();
@@ -143,12 +105,7 @@ describe("the web decision view", () => {
 
     // Answerable: one POST, and the machine heard it.
     const csrf = await csrfOf(cookie);
-    const answered = await fetch(url(`/d/${decisionId}/answer`), {
-      method: "POST",
-      headers: { cookie, origin: base },
-      body: new URLSearchParams({ choice: "open", csrf, note: "ship it" }),
-      redirect: "manual",
-    });
+    const answered = await w.post(`/d/${decisionId}/answer`, cookie, { choice: "open", csrf, note: "ship it" });
     expect(answered.status).toBe(303);
 
     const decision = store.getDecision(decisionId);
@@ -273,12 +230,7 @@ describe("the web decision view", () => {
   });
 
   test("a bearer request answers without cookies, and without ceremony", async () => {
-    const response = await fetch(url(`/d/${decisionId}/answer`), {
-      method: "POST",
-      headers: { authorization: `Bearer alex:${approverToken}` },
-      body: new URLSearchParams({ choice: "open" }),
-      redirect: "manual",
-    });
+    const response = await w.postTo(`/d/${decisionId}/answer`, { authorization: `Bearer alex:${approverToken}` }, { choice: "open" });
     expect(response.status).toBe(303);
     expect(store.getDecision(decisionId)?.answeredVia).toBe("web");
   });
@@ -317,22 +269,12 @@ describe("the web decision view", () => {
     expect(refused).toMatch(/<input[^>]*type="radio"[^>]*(?:value="drop"[^>]*checked|checked[^>]*value="drop")/);
     expect(refused).toContain(">gone for good</textarea>");
 
-    const confirmed = await fetch(url(`/d/${decisionId}/answer`), {
-      method: "POST",
-      headers: { authorization: `Bearer alex:${approverToken}` },
-      body: new URLSearchParams({ choice: "drop", confirm: "yes" }),
-      redirect: "manual",
-    });
+    const confirmed = await w.postTo(`/d/${decisionId}/answer`, { authorization: `Bearer alex:${approverToken}` }, { choice: "drop", confirm: "yes" });
     expect(confirmed.status).toBe(303);
   });
 
   test("a different answer after the first is a conflict, not a change of mind", async () => {
-    await fetch(url(`/d/${decisionId}/answer`), {
-      method: "POST",
-      headers: { authorization: `Bearer alex:${approverToken}` },
-      body: new URLSearchParams({ choice: "open" }),
-      redirect: "manual",
-    });
+    await w.postTo(`/d/${decisionId}/answer`, { authorization: `Bearer alex:${approverToken}` }, { choice: "open" });
 
     const contradiction = await fetch(url(`/d/${decisionId}/answer`), {
       method: "POST",
@@ -430,52 +372,15 @@ describe("the web decision view", () => {
 });
 
 describe("the settings card", () => {
-  let store: Store;
-  let server: Server;
-  let base: string;
-  let evidenceRoot: string;
   let dir: string;
+  const w = createTestWorld({ serve: world => {
+    dir = world.dir("standing-orders-serve-settings-");
+    return { clock: () => new Date(), telegramTokenFile: join(dir, "telegram-token") };
+  } });
+  let base: string;
   let approverToken: string;
-
-  const login = async (): Promise<string> => {
-    const response = await fetch(`${base}/login`, {
-      method: "POST",
-      body: new URLSearchParams({ name: "alex", token: approverToken }),
-      redirect: "manual",
-    });
-    return (response.headers.get("set-cookie") ?? "").split(";")[0] as string;
-  };
-
-  beforeEach(async () => {
-    const { mkdtempSync } = await import("node:fs");
-    store = openStore(":memory:");
-    store.setPhaseConfig("installation", "build", "claude", "sonnet", "test", new Date("2026-08-11T00:00:00.000Z")); // v24: approvals bind exact routing
-    store.setPhaseConfig("installation", "plan", "claude", "sonnet", "test", new Date("2026-08-11T00:00:00.000Z")); // v47: every phase names an exact model
-    store.setPhaseConfig("installation", "review", "claude", "sonnet", "test", new Date("2026-08-11T00:00:00.000Z"));
-    dir = mkdtempSync(join(tmpdir(), "standing-orders-serve-settings-"));
-    evidenceRoot = join(dir, "evidence");
-    mkdirSync(evidenceRoot, { recursive: true });
-    const added = addApprover(store, "alex", T0);
-    if (!added.ok) throw new Error("bootstrap failed");
-    approverToken = added.token;
-
-    server = createDecisionServer({
-      store,
-      evidenceRoot,
-      clock: () => new Date(),
-      telegramTokenFile: join(dir, "telegram-token"),
-    });
-    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-    const address = server.address();
-    if (typeof address !== "object" || address === null) throw new Error("no address");
-    base = `http://127.0.0.1:${address.port}`;
-  });
-
-  afterEach(async () => {
-    await new Promise<void>(resolve => server.close(() => resolve()));
-    store.close();
-    rmSync(dir, { recursive: true, force: true });
-  });
+  beforeEach(() => { ({ base, approverToken } = w); });
+  const login = () => w.login();
 
   test("the bot token is settable from the phone, stored 0600, never echoed whole", async () => {
     const { statSync, readFileSync } = await import("node:fs");
@@ -529,48 +434,23 @@ describe("the settings card", () => {
 });
 
 describe("provider keys & auth mode, over HTTP", () => {
-  let store: Store;
-  let server: Server;
-  let base: string;
   let dir: string;
-  let approverToken: string;
   let priorHome: string | undefined;
-
-  const login = async (): Promise<string> => {
-    const response = await fetch(`${base}/login`, {
-      method: "POST",
-      body: new URLSearchParams({ name: "alex", token: approverToken }),
-      redirect: "manual",
-    });
-    return (response.headers.get("set-cookie") ?? "").split(";")[0] as string;
-  };
-  const csrfOf = async (cookie: string): Promise<string> => {
-    const page = await (await fetch(`${base}/settings`, { headers: { cookie } })).text();
-    return /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(page)?.[1] as string;
-  };
-
-  beforeEach(async () => {
-    // HOME is isolated so provider-key writes never touch the real store.
-    priorHome = process.env["HOME"];
-    dir = mkdtempSync(join(tmpdir(), "so-serve-keys-"));
-    process.env["HOME"] = dir;
-    store = openStore(":memory:");
-    const added = addApprover(store, "alex", T0);
-    if (!added.ok) throw new Error("bootstrap");
-    approverToken = added.token;
-    server = createDecisionServer({ store, evidenceRoot: join(dir, "ev"), clock: () => new Date(), telegramTokenFile: join(dir, "tok") });
-    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-    const address = server.address();
-    if (typeof address !== "object" || address === null) throw new Error("no address");
-    base = `http://127.0.0.1:${address.port}`;
-  });
-  afterEach(async () => {
-    await new Promise<void>(resolve => server.close(() => resolve()));
-    store.close();
+  // HOME is isolated so provider-key writes never touch the real store.
+  beforeEach(() => { priorHome = process.env["HOME"]; dir = mkdtempSync(join(tmpdir(), "so-serve-keys-")); process.env["HOME"] = dir; });
+  const w = createTestWorld({ phases: false, serve: () => ({ evidenceRoot: join(dir, "ev"), clock: () => new Date(), telegramTokenFile: join(dir, "tok") }) });
+  let store: Store;
+  let base: string;
+  let approverToken: string;
+  beforeEach(() => { ({ store, base, approverToken } = w); });
+  afterEach(() => {
     rmSync(dir, { recursive: true, force: true });
     if (priorHome === undefined) delete process.env["HOME"];
     else process.env["HOME"] = priorHome;
   });
+  const login = () => w.login();
+  const csrfOf = async (cookie: string): Promise<string> =>
+    /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(await w.page("/settings", cookie))?.[1] as string;
 
   const post = async (cookie: string, csrf: string, fields: Record<string, string>) =>
     fetch(`${base}/settings/provider-key`, {
@@ -617,100 +497,52 @@ describe("provider keys & auth mode, over HTTP", () => {
 });
 
 describe("mutations from browsers that omit Origin", () => {
+  const w = createTestWorld({ seed: ({ store }) => { store.createTask({ id: "t-o", title: "w" }, T0); }, serve: () => ({ clock: () => new Date(), repo: "/repo/main" }) });
   test("absent Origin + valid CSRF proceeds; a present wrong Origin still refuses", async () => {
-    const store = openStore(":memory:");
-    store.setPhaseConfig("installation", "build", "claude", "sonnet", "test", new Date("2026-08-11T00:00:00.000Z")); // v24: approvals bind exact routing
-    store.setPhaseConfig("installation", "plan", "claude", "sonnet", "test", new Date("2026-08-11T00:00:00.000Z")); // v47: every phase names an exact model
-    store.setPhaseConfig("installation", "review", "claude", "sonnet", "test", new Date("2026-08-11T00:00:00.000Z"));
-    const evidenceRoot = mkdtempSync(join(tmpdir(), "standing-orders-origin-ev-"));
-    const added = addApprover(store, "alex", T0);
-    if (!added.ok) throw new Error("bootstrap");
-    store.createTask({ id: "t-o", title: "w" }, T0);
-    const server = createDecisionServer({ store, evidenceRoot, clock: () => new Date(), repo: "/repo/main" });
-    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-    const address = server.address();
-    if (typeof address !== "object" || address === null) throw new Error("no address");
-    const base = `http://127.0.0.1:${address.port}`;
-    try {
-      const login = await fetch(`${base}/login`, {
-        method: "POST", body: new URLSearchParams({ name: "alex", token: added.token }), redirect: "manual",
-      });
-      const cookie = (login.headers.get("set-cookie") ?? "").split(";")[0] as string;
-      const page = await (await fetch(`${base}/t/t-o`, { headers: { cookie } })).text();
-      const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(page)?.[1] as string;
+    const base = w.base;
+    const cookie = await w.login();
+    const page = await (await fetch(`${base}/t/t-o`, { headers: { cookie } })).text();
+    const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(page)?.[1] as string;
 
-      // iOS Safari's shape: same-origin POST, no Origin header at all.
-      const noOrigin = await fetch(`${base}/t/t-o/hold`, {
-        method: "POST", headers: { cookie },
-        body: new URLSearchParams({ csrf, reason: "from the phone" }), redirect: "manual",
-      });
-      expect(noOrigin.status).toBe(303);
+    // iOS Safari's shape: same-origin POST, no Origin header at all.
+    const noOrigin = await fetch(`${base}/t/t-o/hold`, {
+      method: "POST", headers: { cookie },
+      body: new URLSearchParams({ csrf, reason: "from the phone" }), redirect: "manual",
+    });
+    expect(noOrigin.status).toBe(303);
 
-      // A hostile page still names itself, and is still refused.
-      const foreign = await fetch(`${base}/t/t-o/unhold`, {
-        method: "POST", headers: { cookie, origin: "http://evil.example" },
-        body: new URLSearchParams({ csrf }),
-      });
-      expect(foreign.status).toBe(403);
+    // A hostile page still names itself, and is still refused.
+    const foreign = await fetch(`${base}/t/t-o/unhold`, {
+      method: "POST", headers: { cookie, origin: "http://evil.example" },
+      body: new URLSearchParams({ csrf }),
+    });
+    expect(foreign.status).toBe(403);
 
-      // And CSRF stays the hard gate even with no Origin.
-      const noToken = await fetch(`${base}/t/t-o/unhold`, {
-        method: "POST", headers: { cookie },
-        body: new URLSearchParams({ csrf: "0".repeat(64) }),
-      });
-      expect(noToken.status).toBe(403);
-    } finally {
-      await new Promise<void>(resolve => server.close(() => resolve()));
-      store.close();
-      rmSync(evidenceRoot, { recursive: true, force: true });
-    }
+    // And CSRF stays the hard gate even with no Origin.
+    const noToken = await fetch(`${base}/t/t-o/unhold`, {
+      method: "POST", headers: { cookie },
+      body: new URLSearchParams({ csrf: "0".repeat(64) }),
+    });
+    expect(noToken.status).toBe(403);
   });
 });
 
 describe("the first run: three plain steps to a first result", () => {
+  const w = createTestWorld({ phases: false, serve: false });
+  const { url, login } = w;
   let store: Store;
-  let server: Server;
   let base: string;
-  let approverToken: string;
   let evidenceRoot: string;
-
-  const url = (path: string) => `${base}${path}`;
-
-  const login = async (): Promise<string> => {
-    const response = await fetch(url("/login"), {
-      method: "POST",
-      body: new URLSearchParams({ name: "alex", token: approverToken }),
-      redirect: "manual",
-    });
-    expect(response.status).toBe(303);
-    return (response.headers.get("set-cookie") ?? "").split(";")[0] as string;
-  };
+  beforeEach(() => { ({ store, evidenceRoot } = w); });
 
   // No agent is signed in and the project has no issues or TODOs unless a test says so.
   const signedOut = async (file: string) => ({ code: 1, stdout: file === "codex" ? "Not logged in\n" : JSON.stringify({ loggedIn: false }), stderr: "", timedOut: false, notFound: false });
   const quietRepo = async () => ({ code: 1, stdout: "", stderr: "", timedOut: false, notFound: false });
   const boot = async (options: Record<string, unknown> = {}) => {
     // The console's background checks ask this machine and the project (docs/plans/get-side-effects.md); pages only read.
-    server = createDecisionServer({ store, evidenceRoot, clock: () => new Date(), connectionProbe: signedOut, firstTaskRunner: quietRepo, backgroundChecks: true, ...options });
-    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-    const address = server.address();
-    if (typeof address !== "object" || address === null) throw new Error("no address");
-    base = `http://127.0.0.1:${address.port}`;
+    await w.boot({ clock: () => new Date(), connectionProbe: signedOut, firstTaskRunner: quietRepo, backgroundChecks: true, ...options });
+    base = w.base;
   };
-
-  beforeEach(() => {
-    store = openStore(":memory:");
-    evidenceRoot = mkdtempSync(join(tmpdir(), "standing-orders-wizard-ev-"));
-    const added = addApprover(store, "alex", T0);
-    if (!added.ok) throw new Error("bootstrap failed");
-    approverToken = added.token;
-  });
-
-  afterEach(async () => {
-    await new Promise<void>(resolve => server.close(() => resolve()));
-    store.close();
-    rmSync(evidenceRoot, { recursive: true, force: true });
-  });
 
   // The first run's agent step, as the chat's first-run checklist says it (the inbox that also said it retired, P1.4).
   const agentStep = async (cookie: string): Promise<string> => {
@@ -831,43 +663,29 @@ describe("the first run: three plain steps to a first result", () => {
 });
 
 describe("the onboarding ceremony over real HTTP, and root-mode placement proofs", () => {
+  const T0 = new Date("2026-08-14T12:00:00.000Z");
+  let root: string;
+  const w = createTestWorld({ approverAt: T0, serve: false, seed: world => { root = world.dir("standing-orders-onb-root-", true); } });
   let store: Store;
-  let server: Server;
   let base: string;
   let evidenceRoot: string;
   let approverToken: string;
-  let root: string;
-  const T0 = new Date("2026-08-14T12:00:00.000Z");
+  beforeEach(() => { ({ store, evidenceRoot, approverToken } = w); });
 
-  const url = (path: string) => `${base}${path}`;
-  const login = async (): Promise<string> => {
-    const response = await fetch(url("/login"), {
-      method: "POST",
-      body: new URLSearchParams({ name: "alex", token: approverToken }),
-      redirect: "manual",
-    });
-    expect(response.status).toBe(303);
-    return (response.headers.get("set-cookie") ?? "").split(";")[0] as string;
-  };
+  const { url, login } = w;
   const csrfFrom = async (cookie: string): Promise<string> => {
-    const html = await (await fetch(url("/projects"), { headers: { cookie } })).text();
+    const html = await w.page("/projects", cookie);
     return /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(html)?.[1] as string;
   };
   // Listing asks GitHub, so it is a POST (docs/plans/get-side-effects.md): opening the page alone lists nothing.
   const githubPage = async (cookie: string): Promise<string> => {
     expect(await (await fetch(url("/projects/github"), { headers: { cookie } })).text()).toContain("List repositories");
-    const listed = await fetch(url("/projects/github"), { method: "POST", headers: { cookie, origin: base }, body: new URLSearchParams({ csrf: await csrfFrom(cookie) }), redirect: "manual" });
+    const listed = await w.post("/projects/github", cookie, { csrf: await csrfFrom(cookie) });
     expect(listed.headers.get("location")).toBe("/projects/github");
     return (await fetch(url("/projects/github"), { headers: { cookie } })).text();
   };
 
-  const boot = async (options: Record<string, unknown>) => {
-    server = createDecisionServer({ store, evidenceRoot, clock: () => new Date(), ...options });
-    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-    const address = server.address();
-    if (typeof address !== "object" || address === null) throw new Error("no address");
-    base = `http://127.0.0.1:${address.port}`;
-  };
+  const boot = async (options: Record<string, unknown>) => { await w.boot({ clock: () => new Date(), ...options }); base = w.base; };
 
   /** A ghClone stand-in that actually creates a real git repository at the
    * claimed target — authorizedProject's proof runs REAL git afterwards. */
@@ -884,36 +702,13 @@ describe("the onboarding ceremony over real HTTP, and root-mode placement proofs
     preview: { nameWithOwner: `${owner}/${name}`, visibility: "public", diskUsageKib: 512, description: "a test repo" },
   });
 
-  beforeEach(() => {
-    store = openStore(":memory:");
-    store.setPhaseConfig("installation", "build", "claude", "sonnet", "test", new Date("2026-08-11T00:00:00.000Z")); // v24: approvals bind exact routing
-    store.setPhaseConfig("installation", "plan", "claude", "sonnet", "test", new Date("2026-08-11T00:00:00.000Z")); // v47: every phase names an exact model
-    store.setPhaseConfig("installation", "review", "claude", "sonnet", "test", new Date("2026-08-11T00:00:00.000Z"));
-    evidenceRoot = mkdtempSync(join(tmpdir(), "standing-orders-onb-ev-"));
-    root = realpathSync(mkdtempSync(join(tmpdir(), "standing-orders-onb-root-")));
-    const added = addApprover(store, "alex", T0);
-    if (!added.ok) throw new Error("bootstrap failed");
-    approverToken = added.token;
-  });
-
-  afterEach(async () => {
-    await new Promise<void>(resolve => server.close(() => resolve()));
-    store.close();
-    rmSync(evidenceRoot, { recursive: true, force: true });
-    rmSync(root, { recursive: true, force: true });
-  });
 
   test("the card gates on roots: absent ceremony refuses in words; present, the whole flow works once", async () => {
     await boot({ repos: ["/repo/elsewhere"] });
     const cookie = await login();
     // repo-list console: the ceremony refuses with the configuration named
     const csrf = await csrfFrom(cookie);
-    const refused = await fetch(url("/projects/onboard-preview"), {
-      method: "POST",
-      headers: { cookie, origin: base },
-      body: new URLSearchParams({ csrf, repo: "ap9000/thing", root: "0" }),
-      redirect: "manual",
-    });
+    const refused = await w.post("/projects/onboard-preview", cookie, { csrf, repo: "ap9000/thing", root: "0" });
     expect(await refused.text()).toContain("needs a projects folder");
   });
 
@@ -946,12 +741,7 @@ describe("the onboarding ceremony over real HTTP, and root-mode placement proofs
     const cookie = await login();
     const csrf = await csrfFrom(cookie);
 
-    const opened = await fetch(url("/projects/open"), {
-      method: "POST",
-      headers: { cookie, origin: base },
-      body: new URLSearchParams({ csrf, path: repo }),
-      redirect: "manual",
-    });
+    const opened = await w.post("/projects/open", cookie, { csrf, path: repo });
 
     expect(opened.status).toBe(303);
     const saved = JSON.parse(readFileSync(registry, "utf8")) as { repos: string[] };
@@ -1056,32 +846,17 @@ describe("the onboarding ceremony over real HTTP, and root-mode placement proofs
     const cookie = await login();
     const csrf = await csrfFrom(cookie);
 
-    const previewed = await fetch(url("/projects/onboard-preview"), {
-      method: "POST",
-      headers: { cookie, origin: base },
-      body: new URLSearchParams({ csrf, repo: "ap9000/fresh-thing", root: "0" }),
-      redirect: "manual",
-    });
+    const previewed = await w.post("/projects/onboard-preview", cookie, { csrf, repo: "ap9000/fresh-thing", root: "0" });
     const page = await previewed.text();
     expect(page).toContain("ap9000/fresh-thing");
     const nonce = /name="nonce" value="([0-9a-f]{32})"/.exec(page)?.[1] as string;
     expect(nonce).toBeTruthy();
 
     // wrong password refuses, record survives
-    const badPw = await fetch(url("/projects/onboard-confirm"), {
-      method: "POST",
-      headers: { cookie, origin: base },
-      body: new URLSearchParams({ csrf, nonce, token: "wrong" }),
-      redirect: "manual",
-    });
+    const badPw = await w.post("/projects/onboard-confirm", cookie, { csrf, nonce, token: "wrong" });
     expect(await badPw.text()).toContain("password");
 
-    const confirmed = await fetch(url("/projects/onboard-confirm"), {
-      method: "POST",
-      headers: { cookie, origin: base },
-      body: new URLSearchParams({ csrf, nonce, token: approverToken }),
-      redirect: "manual",
-    });
+    const confirmed = await w.post("/projects/onboard-confirm", cookie, { csrf, nonce, token: approverToken });
     const done = await confirmed.text();
     expect(done).toContain("is ready");
     // cloned for real, enrolled for real, opened for real
@@ -1090,12 +865,7 @@ describe("the onboarding ceremony over real HTTP, and root-mode placement proofs
     expect(store.listProjects().some(one => one.path.endsWith("fresh-thing"))).toBe(true);
 
     // the nonce is spent — replaying it refuses
-    const replayed = await fetch(url("/projects/onboard-confirm"), {
-      method: "POST",
-      headers: { cookie, origin: base },
-      body: new URLSearchParams({ csrf, nonce, token: approverToken }),
-      redirect: "manual",
-    });
+    const replayed = await w.post("/projects/onboard-confirm", cookie, { csrf, nonce, token: approverToken });
     expect(await replayed.text()).toContain("expired or was already used");
   });
 
@@ -1107,19 +877,9 @@ describe("the onboarding ceremony over real HTTP, and root-mode placement proofs
     await boot({ projectRoots: [root], registryPath: join(root, "repos.json"), ghPreview: bigPreview, ghClone: fakeClone });
     const cookie = await login();
     const csrf = await csrfFrom(cookie);
-    const previewed = await (await fetch(url("/projects/onboard-preview"), {
-      method: "POST",
-      headers: { cookie, origin: base },
-      body: new URLSearchParams({ csrf, repo: "ap9000/huge", root: "0" }),
-      redirect: "manual",
-    })).text();
+    const previewed = await (await w.post("/projects/onboard-preview", cookie, { csrf, repo: "ap9000/huge", root: "0" })).text();
     const nonce = /name="nonce" value="([0-9a-f]{32})"/.exec(previewed)?.[1] as string;
-    const withoutBox = await (await fetch(url("/projects/onboard-confirm"), {
-      method: "POST",
-      headers: { cookie, origin: base },
-      body: new URLSearchParams({ csrf, nonce, token: approverToken }),
-      redirect: "manual",
-    })).text();
+    const withoutBox = await (await w.post("/projects/onboard-confirm", cookie, { csrf, nonce, token: approverToken })).text();
     expect(withoutBox).toContain("tick the box");
     expect(existsSync(join(root, "huge"))).toBe(false);
   });
@@ -1135,12 +895,7 @@ describe("the onboarding ceremony over real HTTP, and root-mode placement proofs
     // NOT admitted anywhere yet — exactly the gap the finding names
     expect(store.knownRepos()).not.toContain(realpathSync(fresh));
     expect(store.listProjects().some(one => one.path === realpathSync(fresh))).toBe(false);
-    const filed = await fetch(url("/tasks/add"), {
-      method: "POST",
-      headers: { cookie, origin: base },
-      body: new URLSearchParams({ csrf, id: "first-task", title: "first work in the clone", repo: fresh }),
-      redirect: "manual",
-    });
+    const filed = await w.post("/tasks/add", cookie, { csrf, id: "first-task", title: "first work in the clone", repo: fresh });
     expect(filed.status).toBe(303);
     expect(store.getTask("first-task")).not.toBeNull();
     expect(store.knownRepos()).toContain(realpathSync(fresh));
@@ -1150,12 +905,7 @@ describe("the onboarding ceremony over real HTTP, and root-mode placement proofs
     const outside = realpathSync(mkdtempSync(join(tmpdir(), "standing-orders-outside-")));
     try {
       execSync("git init -q", { cwd: outside });
-      const refused = await fetch(url("/tasks/add"), {
-        method: "POST",
-        headers: { cookie, origin: base },
-        body: new URLSearchParams({ csrf, id: "smuggled", title: "outside work", repo: outside }),
-        redirect: "manual",
-      });
+      const refused = await w.post("/tasks/add", cookie, { csrf, id: "smuggled", title: "outside work", repo: outside });
       expect(await refused.text()).toContain("outside what this server was configured to show");
       expect(store.getTask("smuggled")).toBeNull();
       // A shipped template pre-fills the add page, as ?template= did on the old list.
@@ -1178,29 +928,14 @@ describe("the onboarding ceremony over real HTTP, and root-mode placement proofs
 
     // scoped console, NO project open, blank repo: refused server-side —
     // the form's `required` is a courtesy, not the guard (finding 1)
-    const blankRefused = await fetch(url("/tasks/add"), {
-      method: "POST",
-      headers: { cookie, origin: base },
-      body: new URLSearchParams({ csrf, id: "unplaced-smuggle", title: "no home" }),
-      redirect: "manual",
-    });
+    const blankRefused = await w.post("/tasks/add", cookie, { csrf, id: "unplaced-smuggle", title: "no home" });
     expect(await blankRefused.text()).toContain("no project is open");
     expect(store.getTask("unplaced-smuggle")).toBeNull();
 
     // open the project: a BLANK repo now falls into it
-    await fetch(url("/projects/open"), {
-      method: "POST",
-      headers: { cookie, origin: base },
-      body: new URLSearchParams({ csrf, path: home }),
-      redirect: "manual",
-    });
+    await w.post("/projects/open", cookie, { csrf, path: home });
     csrf = await csrfFrom(cookie);
-    const filed = await fetch(url("/tasks/add"), {
-      method: "POST",
-      headers: { cookie, origin: base },
-      body: new URLSearchParams({ csrf, id: "fell-home", title: "blank falls into the open project" }),
-      redirect: "manual",
-    });
+    const filed = await w.post("/tasks/add", cookie, { csrf, id: "fell-home", title: "blank falls into the open project" });
     expect(filed.status).toBe(303);
     expect(store.lookupRef("fell-home")?.repo).toBe(realpathSync(home));
   });
@@ -1209,19 +944,9 @@ describe("the onboarding ceremony over real HTTP, and root-mode placement proofs
     await boot({ repos: ["/repo/listed"] });
     const cookie = await login();
     const csrf = await csrfFrom(cookie);
-    const listed = await fetch(url("/tasks/add"), {
-      method: "POST",
-      headers: { cookie, origin: base },
-      body: new URLSearchParams({ csrf, id: "in-list", title: "listed work", repo: "/repo/listed" }),
-      redirect: "manual",
-    });
+    const listed = await w.post("/tasks/add", cookie, { csrf, id: "in-list", title: "listed work", repo: "/repo/listed" });
     expect(listed.status).toBe(303);
-    const unlisted = await fetch(url("/tasks/add"), {
-      method: "POST",
-      headers: { cookie, origin: base },
-      body: new URLSearchParams({ csrf, id: "off-list", title: "unlisted work", repo: "/repo/other" }),
-      redirect: "manual",
-    });
+    const unlisted = await w.post("/tasks/add", cookie, { csrf, id: "off-list", title: "unlisted work", repo: "/repo/other" });
     expect(unlisted.status).not.toBe(303);
     expect(store.getTask("off-list")).toBeNull();
   });
@@ -1230,28 +955,15 @@ describe("the onboarding ceremony over real HTTP, and root-mode placement proofs
     await boot({});
     const cookie = await login();
     const csrf = await csrfFrom(cookie);
-    const filed = await fetch(url("/tasks/add"), {
-      method: "POST",
-      headers: { cookie, origin: base },
-      body: new URLSearchParams({ csrf, id: "free-floating", title: "unplaced by design" }),
-      redirect: "manual",
-    });
+    const filed = await w.post("/tasks/add", cookie, { csrf, id: "free-floating", title: "unplaced by design" });
     expect(filed.status).toBe(303);
     expect(store.lookupRef("free-floating")?.repo).toBeNull();
   });
 });
 
 describe("the viewer role (v29, L2): reads everything, acts on nothing", () => {
-  let viewerEvidence: string;
-  let server: Server;
-  let port: number;
-  let store: Store;
   let approverToken: string;
-
-  const url = (path: string) => `http://127.0.0.1:${port}${path}`;
-
-  beforeEach(async () => {
-    store = openStore(":memory:");
+  const w = createTestWorld({ phases: false, approver: false, seed: ({ store }) => {
     const added = addApprover(store, "alex", new Date());
     if (!added.ok) throw new Error("bootstrap");
     approverToken = added.token;
@@ -1261,17 +973,10 @@ describe("the viewer role (v29, L2): reads everything, acts on nothing", () => {
     store.raw().prepare("UPDATE approver SET role = 'viewer' WHERE name = 'vera'").run();
     (globalThis as { __viewerToken?: string }).__viewerToken = viewer.token;
     store.createTask({ id: "t-v", title: "watched" }, new Date());
-    viewerEvidence = mkdtempSync(join(tmpdir(), "so-viewer-ev-"));
-    server = createDecisionServer({ store, evidenceRoot: viewerEvidence });
-    await new Promise<void>(pass => server.listen(0, "127.0.0.1", () => pass()));
-    port = (server.address() as { port: number }).port;
-  });
-
-  afterEach(async () => {
-    await new Promise<void>(pass => server.close(() => pass()));
-    store.close();
-    rmSync(viewerEvidence, { recursive: true, force: true });
-  });
+  } });
+  const { url } = w;
+  let store: Store;
+  beforeEach(() => { ({ store } = w); });
 
   const loginAs = async (name: string, token: string): Promise<string> => {
     const response = await fetch(url("/login"), {
@@ -1314,12 +1019,7 @@ describe("the viewer role (v29, L2): reads everything, acts on nothing", () => {
     const cookie = await loginAs("vera", viewerToken);
     const csrfPage = await (await fetch(url("/t/t-v"), { headers: { cookie } })).text();
     const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(csrfPage)?.[1] ?? "";
-    const select = await fetch(url("/projects/select"), {
-      method: "POST",
-      headers: { cookie },
-      redirect: "manual",
-      body: new URLSearchParams({ csrf, path: "" }),
-    });
+    const select = await w.postTo("/projects/select", { cookie }, { csrf, path: "" });
     expect(select.status).toBe(303);
     const open = await fetch(url("/projects/open"), {
       method: "POST",
@@ -1352,26 +1052,11 @@ describe("the viewer role (v29, L2): reads everything, acts on nothing", () => {
 });
 
 describe("the first account (setup review): sign up on the login page with the printed code", () => {
+  const w = createTestWorld({ phases: false, approver: false, serve: () => ({ clock: () => new Date(), setupCode: "424242" }) });
   let store: Store;
-  let server: Server;
   let base: string;
   let evidenceRoot: string;
-
-  beforeEach(async () => {
-    store = openStore(":memory:");
-    evidenceRoot = mkdtempSync(join(tmpdir(), "standing-orders-serve-signup-"));
-    server = createDecisionServer({ store, evidenceRoot, clock: () => new Date(), setupCode: "424242" });
-    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-    const address = server.address();
-    if (typeof address !== "object" || address === null) throw new Error("no address");
-    base = `http://127.0.0.1:${address.port}`;
-  });
-
-  afterEach(async () => {
-    await new Promise<void>(resolve => server.close(() => resolve()));
-    store.close();
-    rmSync(evidenceRoot, { recursive: true, force: true });
-  });
+  beforeEach(() => { ({ store, base, evidenceRoot } = w); });
 
   // The page that shows the form sets its same-site cookie; a post must carry it (signup-gate.ts).
   const gate = async () => ((await fetch(`${base}/login`)).headers.get("set-cookie") ?? "").split(";")[0] as string;

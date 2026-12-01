@@ -2,6 +2,7 @@
  * Two-person adversarial security checks for remote TUI reads, live streams,
  * and pinned workspace/recovery isolation (aligned with PR #484 CW1/CW3 gates).
  */
+import { listenLocal } from "../test/test-world.js";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import http from "node:http";
 import { tmpdir } from "node:os";
@@ -32,10 +33,7 @@ afterEach(async () => {
 
 async function listen(server: http.Server): Promise<string> {
   servers.push(server);
-  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-  const addr = server.address();
-  if (addr === null || typeof addr === "string") throw new Error("unexpected address");
-  return `http://127.0.0.1:${addr.port}`;
+  return listenLocal(server);
 }
 
 function rawGet(

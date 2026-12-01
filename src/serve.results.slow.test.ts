@@ -1,4 +1,5 @@
 import { readChatResult } from "./chat-review.js";
+import { createTestWorld } from "../test/test-world.js";
 import { dropFeedbackImage } from "./store.js";
 /**
  * The console server: the review cockpit — a ranked, verified projection of
@@ -8,13 +9,11 @@ import { dropFeedbackImage } from "./store.js";
 import type { PublishExec } from "./publish.js";
 import { savePublishing } from "./pull-request-flow.js";
 import { COMPLETION_ACTION as PR_COMPLETION_ACTION } from "./result-completion.js";
-import { describe, test, expect, beforeEach, afterEach, vi } from "vitest";
+import { describe, test, expect, beforeEach, vi } from "vitest";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { Server } from "node:http";
-import { openStore, verifiedAuthor, type Store } from "./store.js";
+import { verifiedAuthor, type Store } from "./store.js";
 import { acceptAndCompleteAsOperator, assignmentOf, owedAcceptance } from "./assignment.js";
 import { verifyApproverByPassword } from "./principal.js";
 import { acquire, release } from "./claim.js";
@@ -22,7 +21,7 @@ import { register } from "./runner.js";
 import { addApprover, approvalOf, approve, propose } from "./scope.js";
 import { storeEvidence } from "./evidence.js";
 import { sealVerificationReceipt } from "./verification-evidence.js";
-import { createDecisionServer, reviewPriorityOf, rankReviewQueue, withinSignedTouches, diffFileAnchor, reviewFilePriority, orderChangedFiles, type ReviewQueueFacts, type ReviewFileRow } from "./serve.js";
+import { reviewPriorityOf, rankReviewQueue, withinSignedTouches, diffFileAnchor, reviewFilePriority, orderChangedFiles, type ReviewQueueFacts, type ReviewFileRow } from "./serve.js";
 import type { LeadProviderAnswer } from "./converse.js";
 import { resultFactsFromHtml, resultReturnTarget } from "./result-review.js";
 import { Window } from "happy-dom";
@@ -33,34 +32,17 @@ import type { HandoffArtifact } from "./contracts/handoff.js";
 import { nativePage } from "../test/native-page.js";
 
 describe("the review cockpit (Priority 5): a ranked, verified projection of completed work", () => {
+  const T0 = new Date("2026-08-11T00:00:00.000Z");
+  const w = createTestWorld({ approverAt: T0, serve: false });
+  const { url, login } = w;
   let store: Store;
-  let server: Server | null = null;
   let base: string;
   let approverToken: string;
   let evidenceRoot: string;
 
-  const T0 = new Date("2026-08-11T00:00:00.000Z");
-  const url = (path: string) => `${base}${path}`;
   const at = (hoursAgo: number): Date => new Date(T0.getTime() - hoursAgo * 3_600_000);
 
-  const login = async (): Promise<string> => {
-    const response = await fetch(url("/login"), {
-      method: "POST",
-      body: new URLSearchParams({ name: "alex", token: approverToken }),
-      redirect: "manual",
-    });
-    expect(response.status).toBe(303);
-    return (response.headers.get("set-cookie") ?? "").split(";")[0] as string;
-  };
-
-  const boot = async (options: Record<string, unknown> = {}) => {
-    if (server !== null) await new Promise<void>(resolve => (server as Server).close(() => resolve()));
-    server = createDecisionServer({ store, evidenceRoot, clock: () => new Date(), repo: "/repo/main", ...options });
-    await new Promise<void>(resolve => (server as Server).listen(0, "127.0.0.1", resolve));
-    const address = (server as Server).address();
-    if (typeof address !== "object" || address === null) throw new Error("no address");
-    base = `http://127.0.0.1:${address.port}`;
-  };
+  const boot = async (options: Record<string, unknown> = {}) => { await w.boot({ clock: () => new Date(), repo: "/repo/main", ...options }); base = w.base; };
 
   const csrfOf = (html: string): string => {
     const match = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(html);
@@ -85,12 +67,7 @@ describe("the review cockpit (Priority 5): a ranked, verified projection of comp
   const resultView = async (cookie: string, task: string, run: number): Promise<import("./browser-workspace.js").BrowserResultView> =>
     ({ selected: ((await (await fetch(url(`/t/${task}?tab=result&run=${run}&format=workspace`), { headers: { cookie } })).json()) as import("./browser-workspace.js").BrowserWorkspace & { view: import("./browser-workspace.js").BrowserTaskView }).view.result?.selected ?? null } as import("./browser-workspace.js").BrowserResultView);
   const post = (cookie: string, path: string, fields: Record<string, string>) =>
-    fetch(url(path), {
-      method: "POST",
-      headers: { cookie, "content-type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams(fields),
-      redirect: "manual",
-    });
+    w.postForm(path, cookie, fields);
 
   /** A done task with a signed scope in the project (or elsewhere). */
   const seed = (id: string, title: string, repo = "/repo/main", scope: { goal?: string; outOfScope?: string | null; touches?: string[]; acceptance?: { id: string; statement: string; evidence: ("check" | "screenshot" | "changed-path" | "manual-review")[] }[] } | null = {}): number => {
@@ -170,22 +147,8 @@ describe("the review cockpit (Priority 5): a ranked, verified projection of comp
   });
 
   beforeEach(async () => {
-    store = openStore(":memory:");
-    store.setPhaseConfig("installation", "build", "claude", "sonnet", "test", T0);
-    store.setPhaseConfig("installation", "plan", "claude", "sonnet", "test", T0); // v47: every phase names an exact model
-    store.setPhaseConfig("installation", "review", "claude", "sonnet", "test", T0);
-    evidenceRoot = mkdtempSync(join(tmpdir(), "standing-orders-cockpit-"));
-    const added = addApprover(store, "alex", T0);
-    if (!added.ok) throw new Error("bootstrap failed");
-    approverToken = added.token;
+    ({ store, evidenceRoot, approverToken } = w);
     register(store, { name: "night-shift-1", host: "here", capacity: 4, repos: ["/repo/main"], now: T0, newToken: () => "tok-night-shift-1" });
-  });
-
-  afterEach(async () => {
-    if (server !== null) await new Promise<void>(resolve => (server as Server).close(() => resolve()));
-    server = null;
-    store.close();
-    rmSync(evidenceRoot, { recursive: true, force: true });
   });
 
   test("review priority is deterministic and labeled: every band, every reason, and a stable tie-break", () => {
@@ -1145,8 +1108,7 @@ describe("the review cockpit (Priority 5): a ranked, verified projection of comp
     // A receipt other than the one read refuses both: nothing is accepted or completed.
     expect((await post(cookie, "/t/t-look/complete", { csrf, run: String(run), receipt: "0".repeat(64), accept: "1" })).status).toBe(409);
     // Work's panel asks for the answer in place (S2a): the same refusal, as words; nothing is accepted.
-    const inPlace = (fields: Record<string, string>) => fetch(url("/t/t-look/complete"), { method: "POST", redirect: "manual", body: new URLSearchParams(fields),
-      headers: { cookie, "content-type": "application/x-www-form-urlencoded", "x-toolroll-act": "in-place", accept: "application/json" } });
+    const inPlace = (fields: Record<string, string>) => w.postTo("/t/t-look/complete", { cookie, "content-type": "application/x-www-form-urlencoded", "x-toolroll-act": "in-place", accept: "application/json" }, fields);
     const refusedInPlace = await inPlace({ csrf, run: String(run), receipt: "0".repeat(64), accept: "1" });
     expect(refusedInPlace.status).toBe(409);
     expect(await refusedInPlace.json()).toMatchObject({ outcome: "refused", words: expect.any(String) });
@@ -1549,8 +1511,7 @@ describe("the review cockpit (Priority 5): a ranked, verified projection of comp
     // A browser session types a note; another person types one; an API caller files one with the same words' shape.
     expect((await post(cookie, `/r/${run}/comment`, { csrf: csrfOf(await read(cookie)), note: "Don't change the public webhook payload.", request: "1".repeat(32) })).status).toBe(303);
     expect((await post(robinCookie, `/r/${run}/comment`, { csrf: csrfOf(await read(robinCookie)), note: "Keep the retry count at five.", request: "2".repeat(32) })).status).toBe(303);
-    const bearer = await fetch(url(`/r/${run}/comment`), { method: "POST", headers: { authorization: `Bearer alex:${approverToken}`, "content-type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({ note: "A token filed this.", request: "3".repeat(32) }), redirect: "manual" });
+    const bearer = await w.postTo(`/r/${run}/comment`, { authorization: `Bearer alex:${approverToken}`, "content-type": "application/x-www-form-urlencoded" }, { note: "A token filed this.", request: "3".repeat(32) });
     expect(bearer.status).toBe(303);
     expect(store.allDiffComments(run).map(one => one.note)).toContain("A token filed this.");
     // Text the page filled in and the person sent unchanged (a requirement marked Not right, a reviewer's note): it
@@ -1604,8 +1565,7 @@ describe("the review cockpit (Priority 5): a ranked, verified projection of comp
     // A failed combined action saves neither the note nor a task.
     expect((await send({ ...first, source: "stale" })).status).toBe(409);
     // Asked in place (Work's panel, S2a): the same refusal, as words.
-    const stale = await fetch(url(`/r/${run}/comment`), { method: "POST", redirect: "manual", body: new URLSearchParams({ csrf, ...first, source: "stale" }),
-      headers: { cookie, "content-type": "application/x-www-form-urlencoded", "x-toolroll-act": "in-place", accept: "application/json" } });
+    const stale = await w.postTo(`/r/${run}/comment`, { cookie, "content-type": "application/x-www-form-urlencoded", "x-toolroll-act": "in-place", accept: "application/json" }, { csrf, ...first, source: "stale" });
     expect(stale.status).toBe(409);
     expect(await stale.json()).toMatchObject({ outcome: "refused" });
     expect(store.allDiffComments(run)).toHaveLength(0);
@@ -1988,12 +1948,12 @@ describe("the review cockpit (Priority 5): a ranked, verified projection of comp
     const cards = read2.conversation!.messages.flatMap(one => one.cards ?? []);
     expect(cards.find(one => one.id === saved.id)).toMatchObject({ kind: "review", label: "Note for later", state: "pending", primary: { kind: "confirm", label: "Save for later", irreversible: false, native: false }, dismissable: true, said: null });
     // Confirmed in place: the same door, answered in JSON; the page stays.
-    const inPlace = await fetch(url(`/chat/proposal/${saved.id}/confirm`), { method: "POST", headers: { cookie, origin: base, accept: "application/json" }, body: new URLSearchParams({ csrf }), redirect: "manual" });
+    const inPlace = await w.postTo(`/chat/proposal/${saved.id}/confirm`, { cookie, origin: base, accept: "application/json" }, { csrf });
     expect(inPlace.status).toBe(200);
     expect(await inPlace.json()).toMatchObject({ ok: true, said: expect.any(String) });
-    const again = await fetch(url(`/chat/proposal/${saved.id}/confirm`), { method: "POST", headers: { cookie, origin: base, accept: "application/json" }, body: new URLSearchParams({ csrf }), redirect: "manual" });
+    const again = await w.postTo(`/chat/proposal/${saved.id}/confirm`, { cookie, origin: base, accept: "application/json" }, { csrf });
     expect(await again.json()).toMatchObject({ ok: false });
-    const late = await fetch(url(`/chat/proposal/${saved.id}/dismiss`), { method: "POST", headers: { cookie, origin: base, accept: "application/json" }, body: new URLSearchParams({ csrf }), redirect: "manual" });
+    const late = await w.postTo(`/chat/proposal/${saved.id}/dismiss`, { cookie, origin: base, accept: "application/json" }, { csrf });
     expect(late.status).toBe(409);
     expect(await late.json()).toEqual({ ok: false, said: "That card was already acted on.", taskId: null });
     const after = (await (await fetch(url(`/t/${root}?format=workspace`), { headers: { cookie } })).json() as import("./browser-workspace.js").BrowserWorkspace)

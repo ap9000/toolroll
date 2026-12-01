@@ -20,12 +20,7 @@ import { LEAD_CORE_TOOLS, LEAD_MAX_PROPOSALS_PER_TURN, LEAD_TOOLS, LEAD_TOOL_SCH
 import { TEXT_LIMITS } from "./text-limits.js";
 import * as leadProgress from "./lead-progress.js";
 import type { SubscriptionLeadRunner } from "./subscription-chat.js";
-
-/** A task with no scope presents the bare word `legacy` for the exact pair
- * it spends as (atomic authority closure): nothing opens unstamped. */
-const bareLegacy = (phase: "build" | "plan" | "repair" | "review", provider: string = "claude", model: string | null = null) => ({
-  route: { routeDigest: "legacy", phase, provider, model, chosen: "legacy" as const },
-});
+import { bareLegacy } from "../test/route-fixture.js";
 
 const T0 = new Date("2026-09-02T12:00:00.000Z");
 const INSIDE = "/repo/inside-PATH-CANARY";

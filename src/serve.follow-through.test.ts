@@ -1,5 +1,6 @@
 /** Follow-through through the console: the task page shows it, an approver's forms act on it, and a form can't reach
  * another task's finding. Starting a repair lands on its draft, whose plan still needs approving. */
+import { listenLocal } from "../test/test-world.js";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -35,10 +36,7 @@ beforeEach(async () => {
   if (!alex.ok) throw new Error("bootstrap failed");
   token = alex.token;
   server = createDecisionServer({ store, evidenceRoot, repos: [repo], clock: () => new Date() });
-  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-  const address = server.address();
-  if (typeof address !== "object" || address === null) throw new Error("no address");
-  base = `http://127.0.0.1:${address.port}`;
+  base = await listenLocal(server);
   cookie = await login();
   task("t-1");
   task("t-2");

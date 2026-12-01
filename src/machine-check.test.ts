@@ -3,6 +3,7 @@
  * line and no "doesn't read notes" (nothing to send); the release's panel reads Running while a machine step waits,
  * and Needs you only at its Approval; the generic Plan → Build stepper gives way to the release's own steps. An agent's
  * build keeps all of those. Quiet time on an agent's build is neutral words, never the needs-you mark. */
+import { listenLocal } from "../test/test-world.js";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -72,10 +73,7 @@ beforeAll(async () => {
   }
   running("agent-build", null);
   server = createDecisionServer({ store, evidenceRoot: dir, repo: REPO, clock: () => NOW });
-  await new Promise<void>(done => server.listen(0, "127.0.0.1", done));
-  const address = server.address();
-  if (address === null || typeof address !== "object") throw new Error("listen");
-  base = `http://127.0.0.1:${address.port}`;
+  base = await listenLocal(server);
   const login = await new Promise<{ setCookie: string }>((resolve, reject) => {
     const req = httpRequest(`${base}/login`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" } }, res => { res.resume(); res.on("end", () => resolve({ setCookie: String(res.headers["set-cookie"] ?? "") })); });
     req.on("error", reject); req.write(new URLSearchParams({ name: "sam", token: password }).toString()); req.end();

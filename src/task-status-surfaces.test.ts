@@ -3,6 +3,7 @@
  * card (Telegram, Slack, Discord and Teams send the same card) and `toolroll
  * status`. Red appears only when the headline is Failed. Real HTTP against an
  * ephemeral port over a seeded throwaway store; no GitHub, no model. */
+import { listenLocal } from "../test/test-world.js";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -141,10 +142,7 @@ beforeAll(async () => {
   filed("wishlist-share-link", "Share a wishlist by link", ago(5));
 
   server = createDecisionServer({ store, evidenceRoot: root, repo: REPO, clock: () => NOW, publishExec: async () => ({ code: 0, stdout: "", stderr: "", timedOut: false, notFound: false }) });
-  await new Promise<void>(done => server.listen(0, "127.0.0.1", done));
-  const address = server.address();
-  if (address === null || typeof address !== "object") throw new Error("listen");
-  base = `http://127.0.0.1:${address.port}`;
+  base = await listenLocal(server);
   const login = await fetch(`${base}/login`, { method: "POST", body: new URLSearchParams({ name: "sam", token: password }), redirect: "manual" });
   cookie = (login.headers.get("set-cookie") ?? "").split(";")[0]!;
 });

@@ -22,3 +22,16 @@ export function withGitIdentity(home: string = homedir()): string {
   writeFileSync(path, `[user]\n\tname = ${TEST_GIT_NAME}\n\temail = ${TEST_GIT_EMAIL}\n\tuseConfigOnly = true\n`);
   return path;
 }
+
+/** A fresh repository on main at `repo` with one commit of README.md ("hello"), committed as Test <test@example.com>
+ * through the caller's own git runner. */
+export async function initRepo(git: (args: string[]) => Promise<unknown>, repo: string, add = ".", message = "first"): Promise<void> {
+  const { mkdir, writeFile } = await import("node:fs/promises");
+  await mkdir(repo, { recursive: true });
+  await git(["init", "-q", "-b", "main"]);
+  await git(["config", "user.email", "test@example.com"]);
+  await git(["config", "user.name", "Test"]);
+  await writeFile(join(repo, "README.md"), "hello\n");
+  await git(["add", add]);
+  await git(["commit", "-qm", message]);
+}

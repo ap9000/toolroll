@@ -3,6 +3,7 @@
  * write, home folder, check access) are credential acts: their handlers take a password typed now, Passwordless or not.
  * So their forms always show the password field — with Passwordless on too, where ordinary step-ups hide it.
  */
+import { listenLocal } from "../test/test-world.js";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
@@ -31,10 +32,7 @@ beforeEach(async () => {
   const made = store.createConsoleTask({ title: "known", repo, filedVia: "console", filedBy: { name: "alex", kind: "person" } }, NOW);
   if (!made.ok) throw new Error(made.reason);
   server = createDecisionServer({ store, evidenceRoot: join(dir, "evidence"), repo, platform: "darwin", fenceAvailable: () => true });
-  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-  const address = server.address();
-  if (address === null || typeof address !== "object") throw new Error("listen");
-  base = `http://127.0.0.1:${address.port}`;
+  base = await listenLocal(server);
 });
 afterEach(async () => {
   if (server.listening) await new Promise<void>(resolve => server.close(() => resolve()));

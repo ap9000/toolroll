@@ -28,6 +28,7 @@ import { openStore } from "./store.js";
 import { register } from "./runner.js";
 import { assignmentOf, assignmentEvidenceIntact } from "./assignment.js";
 import { termsArgs } from "../test/approval-terms.js";
+import { initRepo } from "../test/git-identity.js";
 
 
 /** The exact route authority a fixture PRESENTS at admission (v48 authority repair): the
@@ -144,13 +145,7 @@ describe("the night: twelve tasks, one fake clock", () => {
     pool = join(base, "pool");
     spawns = 0;
     failuresSoFar.clear();
-    await mkdir(repo, { recursive: true });
-    await git(["init", "-q", "-b", "main"]);
-    await git(["config", "user.email", "test@example.com"]);
-    await git(["config", "user.name", "Test"]);
-    await writeFile(join(repo, "README.md"), "hello\n");
-    await git(["add", "."]);
-    await git(["commit", "-qm", "first"]);
+    await initRepo(git, repo);
   });
 
   afterEach(async () => {
@@ -313,13 +308,7 @@ describe("v40: a drafted, unapproved repair moves the idle-spend invariant not a
     pool = join(base, "pool");
     evidenceRoot = join(base, "evidence");
     spawns = 0;
-    await mkdir(repo, { recursive: true });
-    await git(["init", "-q", "-b", "main"]);
-    await git(["config", "user.email", "test@example.com"]);
-    await git(["config", "user.name", "Test"]);
-    await writeFile(join(repo, "README.md"), "hello\n");
-    await git(["add", "."]);
-    await git(["commit", "-qm", "first"]);
+    await initRepo(git, repo);
   });
 
   afterEach(async () => {

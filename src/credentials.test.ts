@@ -4,6 +4,7 @@
  * guessed one names no one; a browser session survives a restart and can be
  * ended from elsewhere; coordinator and runner credentials expire.
  */
+import { listenLocal } from "../test/test-world.js";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -18,10 +19,7 @@ import { authenticate, register, RUNNER_TOKEN_MS } from "./runner.js";
 let dir: string, store: Store, server: Server, base: string, password: string;
 async function listen(): Promise<void> {
   server = createDecisionServer({ store, evidenceRoot: join(dir, "evidence"), repo: "/repo/main" });
-  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-  const address = server.address();
-  if (address === null || typeof address !== "object") throw new Error("listen");
-  base = `http://127.0.0.1:${address.port}`;
+  base = await listenLocal(server);
 }
 beforeEach(async () => {
   dir = mkdtempSync(join(tmpdir(), "so-credentials-"));

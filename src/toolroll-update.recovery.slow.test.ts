@@ -1,4 +1,5 @@
 /** Toolroll update: provenance, restore and rollback recovery, watch daemons and the cancel lock. Fixtures: test/toolroll-update-kit.ts. */
+import { listenLocal } from "../test/test-world.js";
 import { test, expect } from "vitest";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -635,10 +636,7 @@ test("u2: toolroll status and every console page show a waiting update, what it 
     const json: string[] = [];
     await runOperate("status", ["--json"], line => json.push(line), { databaseFile: f.databaseFile, releaseIo: { fetch: async () => { throw new Error("offline"); } } } as never);
     expect(JSON.parse(json.join("\n")).updateWaiting).toMatchObject({ version: "0.7.0", stopped: true, run, action: `toolroll run settle ${run}` });
-    await new Promise<void>(done => server.listen(0, "127.0.0.1", done));
-    const address = server.address();
-    if (address === null || typeof address !== "object") throw new Error("listen");
-    const base = `http://127.0.0.1:${address.port}`;
+    const base = await listenLocal(server);
     const cookie = (await fetch(`${base}/login`, { method: "POST", body: new URLSearchParams({ name: "alex", token: alex.token }), redirect: "manual" }))
       .headers.getSetCookie().map(one => one.split(";")[0]!).find(one => one.startsWith("standing-orders_session="))!;
     const page = await (await fetch(`${base}/settings`, { headers: { cookie } })).text();
@@ -699,10 +697,7 @@ test("u1: Settings → Updates still opens when a stalled update cannot be relea
     // Its saved copy cannot be replaced: releasing the update fails.
     rmSync(join(stage(), "update.json")); mkdirSync(join(stage(), "update.json", "in-the-way"), { recursive: true });
     expect(() => releaseStalledUpdate(f.stateDir, new Date())).toThrow();
-    await new Promise<void>(done => server.listen(0, "127.0.0.1", done));
-    const address = server.address();
-    if (address === null || typeof address !== "object") throw new Error("listen");
-    const base = `http://127.0.0.1:${address.port}`;
+    const base = await listenLocal(server);
     const cookie = (await fetch(`${base}/login`, { method: "POST", body: new URLSearchParams({ name: "alex", token: alex.token }), redirect: "manual" }))
       .headers.getSetCookie().map(one => one.split(";")[0]!).find(one => one.startsWith("standing-orders_session="))!;
     const page = await fetch(`${base}/settings/updates`, { headers: { cookie } });

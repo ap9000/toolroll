@@ -3,6 +3,7 @@
  * ordinary `toolroll` commands from their own profile. The server is real; the shared command boundary is operate.ts's
  * `runOperateAs` when it is exported, otherwise the thin stand-in in test/remote-seam.ts.
  */
+import { listenLocal } from "../test/test-world.js";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -57,10 +58,7 @@ test("two people: attribution, project limits, refused approvals, revocation, an
   const seam = real ?? stubRunOperateAs(databaseFile);
   const cliRunner: RunOperateAs = async (argv, opts) => { seen.push({ argv, principal: opts.principal, source: opts.source }); return seam(argv, opts); };
   const server = createDecisionServer({ store, evidenceRoot: join(dir, "evidence"), configDir: dir, cliRunner, cliModeOf: modeOf });
-  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-  const address = server.address();
-  if (address === null || typeof address !== "object") throw new Error("listen");
-  const base = `http://127.0.0.1:${address.port}`;
+  const base = await listenLocal(server);
 
   /** One person's terminal: their own private profile, their own output. */
   const terminal = (who: string) => {

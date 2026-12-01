@@ -17,12 +17,7 @@ import { register } from "./runner.js";
 import { acquire, release } from "./claim.js";
 import type { RunOptions } from "./exec.js";
 import { fakePid } from "../test/fake-pid.js";
-
-/** A task with no scope presents the bare word `legacy` for the exact pair
- * it spends as (atomic authority closure): nothing opens unstamped. */
-const bareLegacy = (phase: "build" | "plan" | "repair" | "review", provider: string = "claude", model: string | null = null) => ({
-  route: { routeDigest: "legacy", phase, provider, model, chosen: "legacy" as const },
-});
+import { bareLegacy } from "../test/route-fixture.js";
 
 const T0 = new Date("2026-08-29T12:00:00.000Z");
 /** Long enough that the lease is unexpired at every clock a test uses. */

@@ -1,16 +1,13 @@
 /** One live stream per page through the server (GET /live): each room is admitted with its page's own checks, a write
  * reaches the rooms it touches at once, who else is here, the last-activity line on Task, Home and Crew, and the
  * stream's rooms: workspace, task, flow, team. */
-import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { createTestWorld } from "../test/test-world.js";
+import { beforeEach, describe, expect, test, vi } from "vitest";
 import { join } from "node:path";
-import type { Server } from "node:http";
 import { acquire } from "./claim.js";
 import { register } from "./runner.js";
 import { addApprover } from "./scope.js";
-import { createDecisionServer } from "./serve.js";
-import { openStore, type Store } from "./store.js";
+import { type Store } from "./store.js";
 import type { BrowserTaskView, BrowserWorkspace } from "./browser-workspace.js";
 import { presented, T0 } from "../test/serve-kit.js";
 import { mintApiToken } from "./api-tokens.js";
@@ -18,8 +15,9 @@ import { flowFromSteps } from "./flows.js";
 import { LIVE_FRAMES_HEADER } from "./browser/live-supervisor.js";
 import { PING_BUDGET, PingBudget } from "./server/live.js";
 
+const w = createTestWorld({ phases: false, approver: false, closeAll: true, serve: false });
+const { url } = w;
 let store: Store;
-let server: Server;
 let base: string;
 let evidenceRoot: string;
 let repoA: string;
@@ -29,7 +27,6 @@ let alexToken: string;
 const live = (...rooms: string[]) => `/live?${rooms.map(one => `room=${encodeURIComponent(one)}`).join("&")}`;
 const taskRoom = (task: string) => `task:${encodeURIComponent(task)}`;
 let robinToken: string;
-const url = (path: string) => `${base}${path}`;
 
 async function login(name: string, token: string): Promise<string> {
   const response = await fetch(url("/login"), { method: "POST", body: new URLSearchParams({ name, token }), redirect: "manual" });
@@ -73,11 +70,10 @@ async function stream(path: string, cookie: string, headers: Record<string, stri
 }
 
 beforeEach(async () => {
-  store = openStore(":memory:");
+  ({ store, evidenceRoot } = w);
   for (const phase of ["plan", "build", "review"]) store.setPhaseConfig("installation", phase, "claude", "sonnet", "test", T0);
-  evidenceRoot = mkdtempSync(join(tmpdir(), "standing-orders-live-tasks-ev-"));
-  repoA = realpathSync(mkdtempSync(join(tmpdir(), "standing-orders-live-tasks-a-")));
-  repoB = realpathSync(mkdtempSync(join(tmpdir(), "standing-orders-live-tasks-b-")));
+  repoA = w.dir("standing-orders-live-tasks-a-", true);
+  repoB = w.dir("standing-orders-live-tasks-b-", true);
   const alex = addApprover(store, "alex", T0);
   if (!alex.ok) throw new Error("bootstrap failed");
   alexToken = alex.token;
@@ -87,18 +83,9 @@ beforeEach(async () => {
   // Robin works in project B only.
   expect(store.setAccountProjects("robin", [repoB], "alex", T0)).toEqual({ ok: true });
   register(store, { name: "builder-1", host: "here", capacity: 4, repos: [repoA, repoB], now: new Date(), newToken: () => "tok-builder-1" });
-  server = createDecisionServer({ store, evidenceRoot, repos: [repoA, repoB], clock: () => new Date() });
-  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-  const address = server.address();
-  if (typeof address !== "object" || address === null) throw new Error("no address");
-  base = `http://127.0.0.1:${address.port}`;
-});
+  await w.boot({ repos: [repoA, repoB], clock: () => new Date() });
+  base = w.base;
 
-afterEach(async () => {
-  server.closeAllConnections?.();
-  await new Promise<void>(resolve => server.close(() => resolve()));
-  store.close();
-  for (const dir of [evidenceRoot, repoA, repoB]) rmSync(dir, { recursive: true, force: true });
 });
 
 describe("the task room", () => {
@@ -309,7 +296,7 @@ describe("one stream per page", () => {
     const cookie = await login("alex", alexToken);
     const page = await stream(live("workspace", taskRoom("t-a")), cookie);
     await page.until(all => all.some(one => one.event === "here"));
-    const out = await fetch(url("/logout"), { method: "POST", headers: { cookie, "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ csrf: await csrfOf(cookie) }), redirect: "manual" });
+    const out = await w.postForm("/logout", cookie, { csrf: await csrfOf(cookie) });
     expect(out.status).toBe(303);
     store.recordRunActivity(run, "command", new Date());
     await page.until(all => all.filter(one => one.event === "gone").length >= 2, 3_000);

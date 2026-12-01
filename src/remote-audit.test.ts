@@ -3,6 +3,7 @@
  * read from the remote lines the action history already holds — old words mapped as read, nothing rewritten — and
  * shown to each reader only as far as they may see.
  */
+import { listenLocal } from "../test/test-world.js";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -310,10 +311,7 @@ describe("People → a person", () => {
     let server: Server, base: string;
     beforeEach(async () => {
       server = createDecisionServer({ store, evidenceRoot: join(dir, "evidence"), clock: () => new Date() });
-      await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-      const address = server.address();
-      if (typeof address !== "object" || address === null) throw new Error("no address");
-      base = `http://127.0.0.1:${address.port}`;
+      base = await listenLocal(server);
       expect((await as(sam, ["task", "show", taskA, "--json"])).code).toBe(0);
       line("alex", "task list", "done", "token alex-ci", { repo: B });
       line("vic", "status", "done", "token laptop");

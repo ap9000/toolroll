@@ -3,6 +3,7 @@
  * clean-ups say no banned word, test names render unchanged, its one action is the ordinary task form, and a person's
  * accept works through the same writers as the CLI. Real HTTP on an ephemeral port over a throwaway store.
  */
+import { listenLocal } from "../test/test-world.js";
 import { request as httpRequest, type Server } from "node:http";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -82,10 +83,7 @@ beforeAll(async () => {
   f = memoryFixture();
   advancedOnForEveryone(f.store); // the flaky-tests link is an advanced entry point (W4)
   server = createDecisionServer({ store: f.store, evidenceRoot: join(f.root, "evidence"), repo: f.repo, clock: () => MEMORY_NOW });
-  await new Promise<void>(done => server.listen(0, "127.0.0.1", done));
-  const address = server.address();
-  if (address === null || typeof address !== "object") throw new Error("listen");
-  base = `http://127.0.0.1:${address.port}`;
+  base = await listenLocal(server);
   cookie = "";
   const login = await http("/login", { method: "POST", body: new URLSearchParams({ name: "alex", token: f.password }).toString() });
   cookie = login.setCookie.split(";")[0]!;

@@ -3,19 +3,20 @@
  * live peek and phase route.
  */
 
+import { createTestWorld } from "../test/test-world.js";
 import { describe, test, expect, beforeEach, afterEach } from "vitest";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { hostname, tmpdir } from "node:os";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { hostname } from "node:os";
 import { join } from "node:path";
 import type { Server } from "node:http";
-import { openStore, typedNotesFor, type Store } from "./store.js";
+import { typedNotesFor, type Store } from "./store.js";
 import { acquire, release } from "./claim.js";
 import { register, hashToken } from "./runner.js";
 import { addApprover, approvalOf, approve, propose } from "./scope.js";
 import { storeEvidence } from "./evidence.js";
 import { sealVerificationReceipt } from "./verification-evidence.js";
-import { createDecisionServer, SENSITIVE_INPUT } from "./serve.js";
+import { createDecisionServer } from "./serve.js";
 import { routeOfTask } from "./agentconfig.js";
 import { projectRoute } from "./phase-routing.js";
 import { Window } from "happy-dom";
@@ -32,8 +33,9 @@ import { createDemoSandbox } from "./demo.js";
 import { nativePage } from "../test/native-page.js";
 
 describe("A2 — the live peek over real HTTP: guards, fence, and the names-only fragment", () => {
+  const w = createTestWorld({ realEvidence: true, serve: false });
+  const { url, login } = w;
   let store: Store;
-  let server: Server;
   let base: string;
   let evidenceRoot: string;
   let poolRoot: string;
@@ -41,32 +43,14 @@ describe("A2 — the live peek over real HTTP: guards, fence, and the names-only
   let approverToken: string;
   let runId: number;
 
-  const url = (path: string) => `${base}${path}`;
-  const login = async (): Promise<string> => {
-    const response = await fetch(url("/login"), {
-      method: "POST",
-      body: new URLSearchParams({ name: "alex", token: approverToken }),
-      redirect: "manual",
-    });
-    expect(response.status).toBe(303);
-    return (response.headers.get("set-cookie") ?? "").split(";")[0] as string;
-  };
-
   beforeEach(async () => {
+    ({ store, evidenceRoot, approverToken } = w);
     const { gitBlobSha1, encodeBaseTreeSnapshot } = await import("./peek.js");
     const { storeEvidence } = await import("./evidence.js");
     const { mkdirSync } = await import("node:fs");
-    store = openStore(":memory:");
-    store.setPhaseConfig("installation", "build", "claude", "sonnet", "test", new Date("2026-08-11T00:00:00.000Z")); // v24: approvals bind exact routing
-    store.setPhaseConfig("installation", "plan", "claude", "sonnet", "test", new Date("2026-08-11T00:00:00.000Z")); // v47: every phase names an exact model
-    store.setPhaseConfig("installation", "review", "claude", "sonnet", "test", new Date("2026-08-11T00:00:00.000Z"));
-    evidenceRoot = realpathSync(mkdtempSync(join(tmpdir(), "peek-serve-ev-")));
-    poolRoot = realpathSync(mkdtempSync(join(tmpdir(), "peek-serve-pool-")));
+    poolRoot = w.dir("peek-serve-pool-", true);
     worktree = join(poolRoot, "wt-1");
     mkdirSync(worktree);
-    const added = addApprover(store, "alex", T0);
-    if (!added.ok) throw new Error("bootstrap");
-    approverToken = added.token;
 
     // The claiming runner carries a real credential and the repo binding the
     // runner gate proves (MCP spec v6).
@@ -121,25 +105,9 @@ describe("A2 — the live peek over real HTTP: guards, fence, and the names-only
     storeEvidence(store, evidenceRoot, runId, "base-tree", "base-tree.json", Buffer.from(snapshot), "git ls-tree (exit 0)", T0, {
       captureStatus: "ok",
     });
+    await w.boot({ clock: () => new Date(), localRunner: "night-shift-1", poolRoot });
+    base = w.base;
 
-    server = createDecisionServer({
-      store,
-      evidenceRoot,
-      clock: () => new Date(),
-      localRunner: "night-shift-1",
-      poolRoot,
-    });
-    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-    const address = server.address();
-    if (typeof address !== "object" || address === null) throw new Error("no address");
-    base = `http://127.0.0.1:${address.port}`;
-  });
-
-  afterEach(async () => {
-    await new Promise<void>(resolve => server.close(() => resolve()));
-    store.close();
-    rmSync(evidenceRoot, { recursive: true, force: true });
-    rmSync(poolRoot, { recursive: true, force: true });
   });
 
   test("names and counts render; content never does; a session is required", async () => {
@@ -371,32 +339,14 @@ describe("A2 — the live peek over real HTTP: guards, fence, and the names-only
 });
 
 describe("the portfolio and the scope bar (portfolio arc, slice 1a)", () => {
+  const T0 = new Date("2026-08-11T00:00:00.000Z");
+  const w = createTestWorld({ approverAt: T0, serve: false });
+  const { url, login } = w;
   let store: Store;
-  let server: Server;
   let base: string;
   let approverToken: string;
-  let evidenceRoot: string;
 
-  const T0 = new Date("2026-08-11T00:00:00.000Z");
-  const url = (path: string) => `${base}${path}`;
-
-  const login = async (): Promise<string> => {
-    const response = await fetch(url("/login"), {
-      method: "POST",
-      body: new URLSearchParams({ name: "alex", token: approverToken }),
-      redirect: "manual",
-    });
-    expect(response.status).toBe(303);
-    return (response.headers.get("set-cookie") ?? "").split(";")[0] as string;
-  };
-
-  const boot = async (options: Record<string, unknown> = {}) => {
-    server = createDecisionServer({ store, evidenceRoot, clock: () => new Date(), ...options });
-    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-    const address = server.address();
-    if (typeof address !== "object" || address === null) throw new Error("no address");
-    base = `http://127.0.0.1:${address.port}`;
-  };
+  const boot = async (options: Record<string, unknown> = {}) => { await w.boot({ clock: () => new Date(), ...options }); base = w.base; };
 
   const seedTaskIn = (id: string, title: string, repo: string): number => {
     store.createTask({ id, title }, T0);
@@ -454,22 +404,7 @@ describe("the portfolio and the scope bar (portfolio arc, slice 1a)", () => {
     return run;
   };
 
-  beforeEach(() => {
-    store = openStore(":memory:");
-    store.setPhaseConfig("installation", "build", "claude", "sonnet", "test", T0);
-    store.setPhaseConfig("installation", "plan", "claude", "sonnet", "test", T0); // v47: every phase names an exact model
-    store.setPhaseConfig("installation", "review", "claude", "sonnet", "test", T0);
-    evidenceRoot = mkdtempSync(join(tmpdir(), "standing-orders-portfolio-ev-"));
-    const added = addApprover(store, "alex", T0);
-    if (!added.ok) throw new Error("bootstrap failed");
-    approverToken = added.token;
-  });
-
-  afterEach(async () => {
-    await new Promise<void>(resolve => server.close(() => resolve()));
-    store.close();
-    rmSync(evidenceRoot, { recursive: true, force: true });
-  });
+  beforeEach(() => { ({ store, approverToken } = w); });
 
   const scopeBarOf = (html: string): string => {
     const start = html.indexOf('<aside class="so-sidebar">');
@@ -684,32 +619,13 @@ describe("the portfolio and the scope bar (portfolio arc, slice 1a)", () => {
 });
 
 describe("the queue (portfolio arc, slice 1b): move-to-front resolved server-side, refusals inline", () => {
-  let store: Store;
-  let server: Server;
-  let base: string;
-  let approverToken: string;
-  let evidenceRoot: string;
-
   const T0 = new Date("2026-08-11T00:00:00.000Z");
-  const url = (path: string) => `${base}${path}`;
+  const w = createTestWorld({ approverAt: T0, serve: false });
+  const { url, login } = w;
+  let store: Store;
+  let base: string;
 
-  const login = async (): Promise<string> => {
-    const response = await fetch(url("/login"), {
-      method: "POST",
-      body: new URLSearchParams({ name: "alex", token: approverToken }),
-      redirect: "manual",
-    });
-    expect(response.status).toBe(303);
-    return (response.headers.get("set-cookie") ?? "").split(";")[0] as string;
-  };
-
-  const boot = async (options: Record<string, unknown> = {}) => {
-    server = createDecisionServer({ store, evidenceRoot, clock: () => new Date(), repo: "/repo/main", ...options });
-    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-    const address = server.address();
-    if (typeof address !== "object" || address === null) throw new Error("no address");
-    base = `http://127.0.0.1:${address.port}`;
-  };
+  const boot = async (options: Record<string, unknown> = {}) => { await w.boot({ clock: () => new Date(), repo: "/repo/main", ...options }); base = w.base; };
 
   /** A queued task; placed in a repo when one is named, else repo-less. */
   const seed = (id: string, title: string, repo: string | null, at: Date): number => {
@@ -740,11 +656,7 @@ describe("the queue (portfolio arc, slice 1b): move-to-front resolved server-sid
 
   /** The exact no-script form the ▲ button submits (no `respond` field). */
   const frontForm = (cookie: string, token: string, task: string, column: string, revision: number) =>
-    fetch(url("/queue/move"), {
-      method: "POST", headers: { cookie },
-      body: new URLSearchParams({ csrf: token, projectRevision: "1", queueRevision: String(revision), task, column, before: "__TOP__" }),
-      redirect: "manual",
-    });
+    w.postTo("/queue/move", { cookie }, { csrf: token, projectRevision: "1", queueRevision: String(revision), task, column, before: "__TOP__" });
 
   /** The order of one partition — exact repo AND assignment — as the store keeps it. */
   const partition = (repo: string | null, runner: string | null): string[] =>
@@ -757,22 +669,7 @@ describe("the queue (portfolio arc, slice 1b): move-to-front resolved server-sid
     seed("t-c", "third of the project", "/repo/main", new Date(T0.getTime() + 3_000));
   };
 
-  beforeEach(() => {
-    store = openStore(":memory:");
-    store.setPhaseConfig("installation", "build", "claude", "sonnet", "test", T0);
-    store.setPhaseConfig("installation", "plan", "claude", "sonnet", "test", T0); // v47: every phase names an exact model
-    store.setPhaseConfig("installation", "review", "claude", "sonnet", "test", T0);
-    evidenceRoot = mkdtempSync(join(tmpdir(), "standing-orders-queue-1b-"));
-    const added = addApprover(store, "alex", T0);
-    if (!added.ok) throw new Error("bootstrap failed");
-    approverToken = added.token;
-  });
-
-  afterEach(async () => {
-    await new Promise<void>(resolve => server.close(() => resolve()));
-    store.close();
-    rmSync(evidenceRoot, { recursive: true, force: true });
-  });
+  beforeEach(() => { ({ store } = w); });
 
   test("the no-script ▲ moves a card to the front of ITS partition — not before a repo-less neighbour, never a 200 alone", async () => {
     await boot();
@@ -819,21 +716,13 @@ describe("the queue (portfolio arc, slice 1b): move-to-front resolved server-sid
     expect(store.queueRevision()).toBe(revision);
 
     // The same no-op over the fragment transport says so in plain text.
-    const inPlace = await fetch(url("/queue/move"), {
-      method: "POST", headers: { cookie },
-      body: new URLSearchParams({ respond: "fragment", csrf: token, projectRevision: "1", queueRevision: String(revision), task: "t-b", column: "anyone", before: "__TOP__" }),
-      redirect: "manual",
-    });
+    const inPlace = await w.postTo("/queue/move", { cookie }, { respond: "fragment", csrf: token, projectRevision: "1", queueRevision: String(revision), task: "t-b", column: "anyone", before: "__TOP__" });
     expect(inPlace.status).toBe(200);
     expect(await inPlace.text()).toBe("already at the front");
 
     // A stale revision on the no-op branch is refused — the branch never
     // reaches moveTask()'s CAS, so the handler makes the check itself.
-    const stale = await fetch(url("/queue/move"), {
-      method: "POST", headers: { cookie },
-      body: new URLSearchParams({ respond: "fragment", csrf: token, projectRevision: "1", queueRevision: String(revision + 9), task: "t-b", column: "anyone", before: "__TOP__" }),
-      redirect: "manual",
-    });
+    const stale = await w.postTo("/queue/move", { cookie }, { respond: "fragment", csrf: token, projectRevision: "1", queueRevision: String(revision + 9), task: "t-b", column: "anyone", before: "__TOP__" });
     expect(stale.status).toBe(409);
     expect(await stale.text()).toContain("moved underneath you");
     expect(partition("/repo/main", null)).toEqual(["t-b", "t-c"]);
@@ -845,11 +734,7 @@ describe("the queue (portfolio arc, slice 1b): move-to-front resolved server-sid
     mixedColumn();
     const cookie = await login();
     const page = await (await fetch(url("/queue"), { headers: { cookie } })).text();
-    const refused = await fetch(url("/queue/move"), {
-      method: "POST", headers: { cookie },
-      body: new URLSearchParams({ respond: "fragment", csrf: csrf(page), projectRevision: "1", queueRevision: String(store.queueRevision()), task: "t-c", column: "builder-1", before: "__TOP__" }),
-      redirect: "manual",
-    });
+    const refused = await w.postTo("/queue/move", { cookie }, { respond: "fragment", csrf: csrf(page), projectRevision: "1", queueRevision: String(store.queueRevision()), task: "t-c", column: "builder-1", before: "__TOP__" });
     expect(refused.status).toBe(409);
     expect(await refused.text()).toContain("own column");
     expect(store.assignedRunnerOf(store.refFor("built-in", "t-c").id)).toBeNull();
@@ -870,11 +755,7 @@ describe("the queue (portfolio arc, slice 1b): move-to-front resolved server-sid
     expect(store.queueRevision()).toBe(revision); // a claim is not a queue edit
 
     // The revision still matches, so only the fresh snapshot can catch it.
-    const refused = await fetch(url("/queue/move"), {
-      method: "POST", headers: { cookie },
-      body: new URLSearchParams({ respond: "fragment", csrf: csrf(page), projectRevision: "1", queueRevision: String(revision), task: "t-c", column: "anyone", before: "__TOP__" }),
-      redirect: "manual",
-    });
+    const refused = await w.postTo("/queue/move", { cookie }, { respond: "fragment", csrf: csrf(page), projectRevision: "1", queueRevision: String(revision), task: "t-c", column: "anyone", before: "__TOP__" });
     expect(refused.status).toBe(409);
     expect(await refused.text()).toContain("being taken");
     expect(store.queueRevision()).toBe(revision);
@@ -885,33 +766,15 @@ describe("the queue (portfolio arc, slice 1b): move-to-front resolved server-sid
 });
 
 describe("the task detail (portfolio arc, slice 1c): the attempt panel, the rail, the honest verbs", () => {
+  const T0 = new Date("2026-08-11T00:00:00.000Z");
+  const w = createTestWorld({ approverAt: T0, serve: false });
+  const { url, login } = w;
   let store: Store;
-  let server: Server | null = null;
   let base: string;
   let approverToken: string;
   let evidenceRoot: string;
 
-  const T0 = new Date("2026-08-11T00:00:00.000Z");
-  const url = (path: string) => `${base}${path}`;
-
-  const login = async (): Promise<string> => {
-    const response = await fetch(url("/login"), {
-      method: "POST",
-      body: new URLSearchParams({ name: "alex", token: approverToken }),
-      redirect: "manual",
-    });
-    expect(response.status).toBe(303);
-    return (response.headers.get("set-cookie") ?? "").split(";")[0] as string;
-  };
-
-  const boot = async (options: Record<string, unknown> = {}) => {
-    if (server !== null) await new Promise<void>(resolve => (server as Server).close(() => resolve()));
-    server = createDecisionServer({ store, evidenceRoot, clock: () => new Date(), repo: "/repo/main", ...options });
-    await new Promise<void>(resolve => (server as Server).listen(0, "127.0.0.1", resolve));
-    const address = (server as Server).address();
-    if (typeof address !== "object" || address === null) throw new Error("no address");
-    base = `http://127.0.0.1:${address.port}`;
-  };
+  const boot = async (options: Record<string, unknown> = {}) => { await w.boot({ clock: () => new Date(), repo: "/repo/main", ...options }); base = w.base; };
 
   /** A task in the project with a signed scope — the store recomputes
    * the digest at filing, so the yes goes through the real ceremony. */
@@ -983,22 +846,8 @@ describe("the task detail (portfolio arc, slice 1c): the attempt panel, the rail
   };
 
   beforeEach(async () => {
-    store = openStore(":memory:");
-    store.setPhaseConfig("installation", "build", "claude", "sonnet", "test", T0);
-    store.setPhaseConfig("installation", "plan", "claude", "sonnet", "test", T0); // v47: every phase names an exact model
-    store.setPhaseConfig("installation", "review", "claude", "sonnet", "test", T0);
-    evidenceRoot = mkdtempSync(join(tmpdir(), "standing-orders-task-1c-"));
-    const added = addApprover(store, "alex", T0);
-    if (!added.ok) throw new Error("bootstrap failed");
-    approverToken = added.token;
+    ({ store, evidenceRoot, approverToken } = w);
     register(store, { name: "night-shift-1", host: "here", capacity: 4, repos: ["/repo/main"], now: T0, newToken: () => "tok-night-shift-1" });
-  });
-
-  afterEach(async () => {
-    if (server !== null) await new Promise<void>(resolve => (server as Server).close(() => resolve()));
-    server = null;
-    store.close();
-    rmSync(evidenceRoot, { recursive: true, force: true });
   });
 
   test("a queued task says whether it can actually dispatch, including the exact worker repair", async () => {
@@ -1044,12 +893,7 @@ describe("the task detail (portfolio arc, slice 1c): the attempt panel, the rail
 
     const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(task)?.[1];
     if (csrf === undefined) throw new Error("no csrf on task");
-    const replaced = await fetch(url("/t/t-dependent/repair-dependency"), {
-      method: "POST",
-      headers: { cookie, origin: base },
-      body: new URLSearchParams({ csrf, blocker: "t-blocker", operation: "replace", replacement: "t-replacement" }),
-      redirect: "manual",
-    });
+    const replaced = await w.post("/t/t-dependent/repair-dependency", cookie, { csrf, blocker: "t-blocker", operation: "replace", replacement: "t-replacement" });
     expect(replaced.status).toBe(303);
     expect(store.blockers("t-dependent")).toEqual(["t-replacement"]);
 
@@ -1060,12 +904,7 @@ describe("the task detail (portfolio arc, slice 1c): the attempt panel, the rail
     const afterReplace = await (await fetch(url("/t/t-dependent"), { headers: { cookie } })).text();
     const csrfAgain = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(afterReplace)?.[1];
     if (csrfAgain === undefined) throw new Error("no csrf after replacement");
-    const unlinked = await fetch(url("/t/t-dependent/repair-dependency"), {
-      method: "POST",
-      headers: { cookie, origin: base },
-      body: new URLSearchParams({ csrf: csrfAgain, blocker: "t-replacement", operation: "unlink" }),
-      redirect: "manual",
-    });
+    const unlinked = await w.post("/t/t-dependent/repair-dependency", cookie, { csrf: csrfAgain, blocker: "t-replacement", operation: "unlink" });
     expect(unlinked.status).toBe(303);
     expect(store.blockers("t-dependent")).toEqual([]);
   });
@@ -1082,12 +921,7 @@ describe("the task detail (portfolio arc, slice 1c): the attempt panel, the rail
     const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(task)?.[1];
     if (csrf === undefined) throw new Error("no csrf on task");
 
-    const retried = await fetch(url("/t/t-after/repair-dependency"), {
-      method: "POST",
-      headers: { cookie, origin: base },
-      body: new URLSearchParams({ csrf, blocker: "t-failed-blocker", operation: "retry" }),
-      redirect: "manual",
-    });
+    const retried = await w.post("/t/t-after/repair-dependency", cookie, { csrf, blocker: "t-failed-blocker", operation: "retry" });
     expect(retried.status).toBe(303);
     expect(store.getTask("t-failed-blocker")?.state).toBe("queued");
     expect(store.blockers("t-after")).toEqual(["t-failed-blocker"]);
@@ -1149,11 +983,9 @@ describe("the task detail (portfolio arc, slice 1c): the attempt panel, the rail
     expect(verified).toContain("Needs you");
     expect(store.proofVerdictFor(run)?.verdict).toBe("verified");
 
-
     store.saveProofVerdict(run, "short", ["automatic recovery stopped because the project setup or check changed"], T0);
     const recoveryStopped = await (await fetch(url("/t/t-proof"), { headers: { cookie } })).text();
     expect(recoveryStopped).toContain("automatic recovery stopped because the project setup or check changed");
-
 
     store.saveProofVerdict(run, "refuted", ["claimed changed path not in the sealed diff: src/other.ts"], T0);
     const refuted = await (await fetch(url("/t/t-proof"), { headers: { cookie } })).text();
@@ -1837,8 +1669,7 @@ describe("the task detail (portfolio arc, slice 1c): the attempt panel, the rail
     // Retry with the suggestion as the page filled it in, unchanged: it reaches the next attempt as steering, and none of
     // it is ever quoted as the person's words (one-workspace S5).
     const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(html)?.[1] ?? "";
-    const retry = (fields: Record<string, string>) => fetch(url("/t/t-broke/requeue"), { method: "POST", headers: { cookie, "content-type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({ csrf, ...fields }), redirect: "manual" });
+    const retry = (fields: Record<string, string>) => w.postForm("/t/t-broke/requeue", cookie, { csrf, ...fields });
     // The build and plan the page showed are proved at the press for a full session too: stale ones refuse, unchanged.
     const pins = view.retry!.pins!;
     for (const stale of [{ run: String(earlier), digest: pins.digest }, { run: String(pins.run), digest: "0".repeat(32) }, { run: String(pins.run), digest: "" }]) {
@@ -1926,7 +1757,7 @@ describe("the task detail (portfolio arc, slice 1c): the attempt panel, the rail
     const html = await (await fetch(url("/t/t-silent"), { headers: { cookie } })).text();
     expect((workspaceOf(html).view as import("./browser-workspace.js").BrowserTaskView).failure?.line).toBe("No reason was recorded for this attempt.");
     const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(html)?.[1] ?? "";
-    const retried = await fetch(url("/t/t-silent/requeue"), { method: "POST", headers: { cookie, "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ csrf }), redirect: "manual" });
+    const retried = await w.postForm("/t/t-silent/requeue", cookie, { csrf });
     expect(retried.status).toBe(303);
     expect(store.getTask("t-silent")?.state).toBe("queued");
     expect(store.listSteerNotes(ref)).toEqual([]);
@@ -1934,15 +1765,14 @@ describe("the task detail (portfolio arc, slice 1c): the attempt panel, the rail
 });
 
 describe("the phase route on the console (v47): one projection on the task page, in the ceremony, and in the focused chat", () => {
+  const T0 = new Date("2026-09-10T00:00:00.000Z");
+  const w = createTestWorld({ phasesAt: T0, approverAt: T0, serve: false });
+  const { url } = w;
   let store: Store;
-  let server: Server | null = null;
   let base: string;
   let approverToken: string;
   let viewerToken: string;
   let evidenceRoot: string;
-
-  const T0 = new Date("2026-09-10T00:00:00.000Z");
-  const url = (path: string) => `${base}${path}`;
 
   const loginAs = async (name: string, token: string): Promise<string> => {
     const response = await fetch(url("/login"), { method: "POST", body: new URLSearchParams({ name, token }), redirect: "manual" });
@@ -1956,20 +1786,13 @@ describe("the phase route on the console (v47): one projection on the task page,
   };
   const page = async (cookie: string, path: string): Promise<string> => (await fetch(url(path), { headers: { cookie } })).text();
   const post = (cookie: string, path: string, fields: Record<string, string>) =>
-    fetch(url(path), { method: "POST", headers: { cookie, "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams(fields), redirect: "manual" });
+    w.postForm(path, cookie, fields);
   const agentsCardOf = (html: string): string => /<section class="card agents-card" id="agents"[^>]*>(.*?)<\/section>/s.exec(html)?.[1] ?? "";
 
   beforeEach(async () => {
-    store = openStore(":memory:");
-    evidenceRoot = mkdtempSync(join(tmpdir(), "standing-orders-route-"));
-    store.setPhaseConfig("installation", "build", "claude", "sonnet", "test", T0);
-    store.setPhaseConfig("installation", "plan", "claude", "sonnet", "test", T0); // v47: every phase names an exact model
-    store.setPhaseConfig("installation", "review", "claude", "sonnet", "test", T0);
+    ({ store, evidenceRoot, approverToken } = w);
     store.setPhaseTierConfig("installation", "build", "strong", "claude", "opus", "test", T0);
     store.setPhaseTierConfig("installation", "review", "strong", "codex", "gpt-5-codex", "test", T0);
-    const added = addApprover(store, "alex", T0);
-    if (!added.ok) throw new Error("bootstrap failed");
-    approverToken = added.token;
     const viewer = addApprover(store, "vera", T0, { name: "alex", token: approverToken });
     if (!viewer.ok) throw new Error("viewer add");
     store.raw().prepare("UPDATE approver SET role = 'viewer' WHERE name = 'vera'").run();
@@ -1986,18 +1809,8 @@ describe("the phase route on the console (v47): one projection on the task page,
       acceptance: [{ id: "pay", statement: "Payouts never double-send", how: null, evidence: ["check", "screenshot"] }],
       now: T0,
     });
-    server = createDecisionServer({ store, evidenceRoot, clock: () => new Date(T0.getTime() + 60_000), repo: "/repo/main" });
-    await new Promise<void>(resolve => (server as Server).listen(0, "127.0.0.1", resolve));
-    const address = (server as Server).address();
-    if (typeof address !== "object" || address === null) throw new Error("no address");
-    base = `http://127.0.0.1:${address.port}`;
-  });
-
-  afterEach(async () => {
-    if (server !== null) await new Promise<void>(resolve => (server as Server).close(() => resolve()));
-    server = null;
-    store.close();
-    rmSync(evidenceRoot, { recursive: true, force: true });
+    await w.boot({ clock: () => new Date(T0.getTime() + 60_000), repo: "/repo/main" });
+    base = w.base;
   });
 
   test("the task page leads with a compact plain-English Agents summary; reasons and availability are one tap away; the ceremony restates the agents without availability; the CLI projection is the same words", async () => {
@@ -2177,7 +1990,7 @@ describe("the phase route on the console (v47): one projection on the task page,
     const html = await page(cookie, "/t/payouts");
     // The form as a browser sends it: the hidden "no", then the ticked box.
     const form = (fields: [string, string][]) =>
-      fetch(url("/t/payouts/route"), { method: "POST", headers: { cookie, "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams([["csrf", csrfOf(html)], ["sawDigest", store.getScope("payouts")!.digest], ...fields]), redirect: "manual" });
+      w.postForm("/t/payouts/route", cookie, [["csrf", csrfOf(html)], ["sawDigest", store.getScope("payouts")!.digest], ...fields]);
     expect((await form([["size", "small"], ["risky", "no"], ["risky", "yes"]])).status).toBe(303);
     expect(store.refFor("built-in", "payouts").sizing).toMatchObject({ size: "small", risky: true, source: "person" });
     // A size alone (another client, no box) keeps the flag.
@@ -2281,35 +2094,13 @@ describe("the phase route on the console (v47): one projection on the task page,
 });
 
 describe("/peek: every live agent in the console, now the Agents board", () => {
+  const w = createTestWorld({ phases: false, serve: () => ({ clock: () => new Date(), localRunner: "night-shift-1" }) });
+  const { login } = w;
   let store: Store;
-  let server: Server;
   let base: string;
   let evidenceRoot: string;
-  let approverToken: string;
 
-  const login = async (): Promise<string> => {
-    const response = await fetch(`${base}/login`, { method: "POST", body: new URLSearchParams({ name: "alex", token: approverToken }), redirect: "manual" });
-    return (response.headers.get("set-cookie") ?? "").split(";")[0] as string;
-  };
-
-  beforeEach(async () => {
-    store = openStore(":memory:");
-    evidenceRoot = mkdtempSync(join(tmpdir(), "standing-orders-serve-peek-"));
-    const added = addApprover(store, "alex", T0);
-    if (!added.ok) throw new Error("bootstrap failed");
-    approverToken = added.token;
-    server = createDecisionServer({ store, evidenceRoot, clock: () => new Date(), localRunner: "night-shift-1" });
-    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-    const address = server.address();
-    if (typeof address !== "object" || address === null) throw new Error("no address");
-    base = `http://127.0.0.1:${address.port}`;
-  });
-
-  afterEach(async () => {
-    await new Promise<void>(resolve => server.close(() => resolve()));
-    store.close();
-    rmSync(evidenceRoot, { recursive: true, force: true });
-  });
+  beforeEach(() => { ({ store, base, evidenceRoot } = w); });
 
   test("Peek opens the Agents board, whose opened agent reads its sanitized live transcript; signed-out is a redirect", async () => {
     const { openLiveLog } = await import("./live.js");
@@ -2360,35 +2151,13 @@ describe("/peek: every live agent in the console, now the Agents board", () => {
 });
 
 describe("Home says when nothing will build (install review)", () => {
+  const w = createTestWorld({ phases: false, serve: () => ({ clock: () => new Date() }) });
+  const { login } = w;
   let store: Store;
-  let server: Server;
   let base: string;
-  let evidenceRoot: string;
   let approverToken: string;
 
-  const login = async (): Promise<string> => {
-    const response = await fetch(`${base}/login`, { method: "POST", body: new URLSearchParams({ name: "alex", token: approverToken }), redirect: "manual" });
-    return (response.headers.get("set-cookie") ?? "").split(";")[0] as string;
-  };
-
-  beforeEach(async () => {
-    store = openStore(":memory:");
-    evidenceRoot = mkdtempSync(join(tmpdir(), "standing-orders-serve-worker-"));
-    const added = addApprover(store, "alex", T0);
-    if (!added.ok) throw new Error("bootstrap failed");
-    approverToken = added.token;
-    server = createDecisionServer({ store, evidenceRoot, clock: () => new Date() });
-    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-    const address = server.address();
-    if (typeof address !== "object" || address === null) throw new Error("no address");
-    base = `http://127.0.0.1:${address.port}`;
-  });
-
-  afterEach(async () => {
-    await new Promise<void>(resolve => server.close(() => resolve()));
-    store.close();
-    rmSync(evidenceRoot, { recursive: true, force: true });
-  });
+  beforeEach(() => { ({ store, base, approverToken } = w); });
 
   test("no worker registered, a stale worker, and an answering worker each say the right thing", async () => {
     // The inbox's notice became the task's own need: approved work with no one to build it asks on Home, and every

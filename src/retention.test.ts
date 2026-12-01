@@ -5,6 +5,7 @@
  * the daily sweep that deletes what is older and says so in the ledger once,
  * and what is never deleted: the ledger, and anything a task still needs.
  */
+import { listenLocal } from "../test/test-world.js";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -268,10 +269,7 @@ test("Settings → Retention is an instance operator's; saving takes the passwor
   if (!sam.ok) throw new Error("sam");
   expect(store.setAccountProjects("sam", [REPO], "alex", NOW)).toEqual({ ok: true });
   const server = createDecisionServer({ store, evidenceRoot: root, repo: REPO });
-  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-  const address = server.address();
-  if (address === null || typeof address !== "object") throw new Error("listen");
-  const base = `http://127.0.0.1:${address.port}`;
+  const base = await listenLocal(server);
   try {
     const signIn = async (name: string, token: string) => (await fetch(`${base}/login`, { method: "POST", body: new URLSearchParams({ name, token }), redirect: "manual" }))
       .headers.getSetCookie().map(one => one.split(";")[0]!).find(one => one.startsWith("standing-orders_session="))!;

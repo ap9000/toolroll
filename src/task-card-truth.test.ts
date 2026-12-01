@@ -7,6 +7,7 @@
  * A table over the real records, through real HTTP on a seeded throwaway store: the machine verdict (verified, failed
  * check, attested, none) × the saved check (passing, failing, damaged on disk, missing, the approved command changed
  * since, a follow-up check running) × publication (none, PR open, merged). No GitHub, no model. */
+import { listenLocal } from "../test/test-world.js";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -191,10 +192,7 @@ beforeAll(async () => {
   store.setVerifyCommand({ repo: REPO_LATER, command: "npm test -- --ci", timeoutMs: 300_000, approvedBy: "sam" }, ago(30));
 
   server = createDecisionServer({ store, evidenceRoot: root, repos: [REPO, REPO_LATER, REPO_NONE], clock: () => NOW });
-  await new Promise<void>(done => server.listen(0, "127.0.0.1", done));
-  const address = server.address();
-  if (address === null || typeof address !== "object") throw new Error("listen");
-  base = `http://127.0.0.1:${address.port}`;
+  base = await listenLocal(server);
   const login = await fetch(`${base}/login`, { method: "POST", body: new URLSearchParams({ name: "sam", token: password }), redirect: "manual" });
   cookie = (login.headers.get("set-cookie") ?? "").split(";")[0]!;
 });

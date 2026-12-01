@@ -8,6 +8,7 @@
  * was given and answers in the CLI's output envelope.
  */
 
+import { cliApprover } from "../test/cli-world.js";
 import { saveRepos } from "./repos.js";
 import { describe, test, expect, beforeEach, afterEach } from "vitest";
 import { mkdtemp, rm, mkdir, writeFile } from "node:fs/promises";
@@ -21,6 +22,7 @@ import type { Runner } from "./builder.js";
 import { bridgePass, hashPairingCode, mintPairingCode, PAIRING_TTL_MS, type TelegramTransport } from "./telegram.js";
 import { OK, T0, AGENT_SAID, registerRunner, concludeDone } from "../test/tick-kit.js";
 import { termsArgs } from "../test/approval-terms.js";
+import { initRepo } from "../test/git-identity.js";
 
 describe("the outbox", () => {
   let base: string;
@@ -203,12 +205,7 @@ describe("the morning briefing", () => {
 
   const setup = async () => {
     const token = registerRunner(db, "builder-1", repo);
-    await run(["approver", "add", "alex", "--json"]);
-    const approver = payload().token as string;
-    // v24: approvals bind exact routing — the install names its model once.
-    await run(["config", "set", "build", "--provider", "claude", "--model", "sonnet", "--as", "alex", "--token", approver, "--json"]);
-    await run(["config", "set", "plan", "--provider", "claude", "--model", "sonnet", "--as", "alex", "--token", approver, "--json"]); // v47: every phase names an exact model
-    await run(["config", "set", "review", "--provider", "claude", "--model", "sonnet", "--as", "alex", "--token", approver, "--json"]);
+    const approver = await cliApprover(run, payload);
     return { token, approver };
   };
 
@@ -309,13 +306,7 @@ describe("the park, end to end — a judgement call survives the night", () => {
     repo = join(base, "repo");
     db = join(base, "queue.db");
     pool = join(base, "pool");
-    await mkdir(repo, { recursive: true });
-    await git(["init", "-q", "-b", "main"]);
-    await git(["config", "user.email", "test@example.com"]);
-    await git(["config", "user.name", "Test"]);
-    await writeFile(join(repo, "README.md"), "hello\n");
-    await git(["add", "."]);
-    await git(["commit", "-qm", "first"]);
+    await initRepo(git, repo);
   });
 
   afterEach(async () => {
@@ -324,12 +315,7 @@ describe("the park, end to end — a judgement call survives the night", () => {
 
   const setup = async () => {
     const runnerToken = registerRunner(db, "builder-1", repo);
-    await run(["approver", "add", "alex", "--json"]);
-    const approverToken = payload().token as string;
-    // v24: approvals bind exact routing — the install names its model once.
-    await run(["config", "set", "build", "--provider", "claude", "--model", "sonnet", "--as", "alex", "--token", approverToken, "--json"]);
-    await run(["config", "set", "plan", "--provider", "claude", "--model", "sonnet", "--as", "alex", "--token", approverToken, "--json"]); // v47: every phase names an exact model
-    await run(["config", "set", "review", "--provider", "claude", "--model", "sonnet", "--as", "alex", "--token", approverToken, "--json"]);
+    const approverToken = await cliApprover(run, payload);
     await run(["task", "add", "the work", "--id", "t-1", "--repo", repo]);
     await run(["task", "scope", "t-1", "--goal", "add a guard on the payout path", "--acceptance", "It is fixed and verified.|manual-review"]);
     await run(["task", "approve", "t-1", "--json"]);
@@ -498,13 +484,7 @@ describe("decide, end to end — the morning answers and the machine hears it", 
     repo = join(base, "repo");
     db = join(base, "queue.db");
     pool = join(base, "pool");
-    await mkdir(repo, { recursive: true });
-    await git(["init", "-q", "-b", "main"]);
-    await git(["config", "user.email", "test@example.com"]);
-    await git(["config", "user.name", "Test"]);
-    await writeFile(join(repo, "README.md"), "hello\n");
-    await git(["add", "."]);
-    await git(["commit", "-qm", "first"]);
+    await initRepo(git, repo);
   });
 
   afterEach(async () => {
@@ -513,12 +493,7 @@ describe("decide, end to end — the morning answers and the machine hears it", 
 
   const setup = async () => {
     const runnerToken = registerRunner(db, "builder-1", repo);
-    await run(["approver", "add", "alex", "--json"]);
-    const approverToken = payload().token as string;
-    // v24: approvals bind exact routing — the install names its model once.
-    await run(["config", "set", "build", "--provider", "claude", "--model", "sonnet", "--as", "alex", "--token", approverToken, "--json"]);
-    await run(["config", "set", "plan", "--provider", "claude", "--model", "sonnet", "--as", "alex", "--token", approverToken, "--json"]); // v47: every phase names an exact model
-    await run(["config", "set", "review", "--provider", "claude", "--model", "sonnet", "--as", "alex", "--token", approverToken, "--json"]);
+    const approverToken = await cliApprover(run, payload);
     await run(["task", "add", "the work", "--id", "t-1", "--repo", repo]);
     await run(["task", "scope", "t-1", "--goal", "add a guard on the payout path", "--acceptance", "It is fixed and verified.|manual-review"]);
     await run(["task", "approve", "t-1", "--json"]);
@@ -777,13 +752,7 @@ describe("the bridge, end to end — a tap on a phone resumes the night", () => 
     script.calls = [];
     script.updates = [];
     await saveRepos(join(base, "repos.json"), [repo]);
-    await mkdir(repo, { recursive: true });
-    await git(["init", "-q", "-b", "main"]);
-    await git(["config", "user.email", "test@example.com"]);
-    await git(["config", "user.name", "Test"]);
-    await writeFile(join(repo, "README.md"), "hello\n");
-    await git(["add", "."]);
-    await git(["commit", "-qm", "first"]);
+    await initRepo(git, repo);
   });
 
   afterEach(async () => {
@@ -793,12 +762,7 @@ describe("the bridge, end to end — a tap on a phone resumes the night", () => 
   test("token → pair → park → send → tap → the next tick builds", async () => {
     // Credentials and an approved task, exactly as a person would set up.
     const runnerToken = registerRunner(db, "builder-1", repo);
-    await run(["approver", "add", "alex", "--json"]);
-    const approverToken = payload().token as string;
-    // v24: approvals bind exact routing — the install names its model once.
-    await run(["config", "set", "build", "--provider", "claude", "--model", "sonnet", "--as", "alex", "--token", approverToken, "--json"]);
-    await run(["config", "set", "plan", "--provider", "claude", "--model", "sonnet", "--as", "alex", "--token", approverToken, "--json"]); // v47: every phase names an exact model
-    await run(["config", "set", "review", "--provider", "claude", "--model", "sonnet", "--as", "alex", "--token", approverToken, "--json"]);
+    const approverToken = await cliApprover(run, payload);
     await run(["task", "add", "the work", "--id", "t-1", "--repo", repo]);
     await run(["task", "scope", "t-1", "--goal", "add a guard on the payout path", "--acceptance", "It is fixed and verified.|manual-review"]);
     await run(["task", "approve", "t-1", "--json"]);
@@ -897,12 +861,7 @@ describe("the bridge, end to end — a tap on a phone resumes the night", () => 
     // Credentials, an approved task, a park, and a delivered keyboard —
     // the same road as the E2E above, compressed.
     const runnerToken = registerRunner(db, "builder-1", repo);
-    await run(["approver", "add", "alex", "--json"]);
-    const approverToken = payload().token as string;
-    // v24: approvals bind exact routing — the install names its model once.
-    await run(["config", "set", "build", "--provider", "claude", "--model", "sonnet", "--as", "alex", "--token", approverToken, "--json"]);
-    await run(["config", "set", "plan", "--provider", "claude", "--model", "sonnet", "--as", "alex", "--token", approverToken, "--json"]); // v47: every phase names an exact model
-    await run(["config", "set", "review", "--provider", "claude", "--model", "sonnet", "--as", "alex", "--token", approverToken, "--json"]);
+    const approverToken = await cliApprover(run, payload);
     await run(["task", "add", "the work", "--id", "t-1", "--repo", repo]);
     await run(["task", "scope", "t-1", "--goal", "add a guard on the payout path", "--acceptance", "It is fixed and verified.|manual-review"]);
     await run(["task", "approve", "t-1", "--json"]);
