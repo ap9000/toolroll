@@ -64,6 +64,15 @@ import {
   WelcomeView,
   WorkView,
 } from "../lazy-views.js";
+// The console's base and the pages' own rules, restored after M3 (each sheet says which views draw it), first: they came
+// before every view's own sheet then.
+import "../ui/base.css";
+import "../ui/parts.css";
+import "./task.css";
+import "./pages.css";
+import "./flows.css";
+import "./coding.css";
+import "./settings.css";
 import "@xyflow/react/dist/style.css";
 import "./flow-view.css";
 import "./agents.css";

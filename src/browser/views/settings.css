@@ -1,0 +1,53 @@
+/* Settings pages drawn by settings-pages-view.tsx: models, approvals.
+ * Restored from the pre-M3 console sheet (src/server/console.css and the page CSS beside it, fe1499c3^): the rules for
+ * markup this console still draws, in their old order, the old aliases (--border, --muted-foreground, ...) written as
+ * the --so-* tokens they named. Tokens only; phones are 760px and narrower. */
+.models { display: grid; gap: 24px; min-width: 0; overflow-wrap: anywhere; }
+.models .k-radios { grid-template-columns: minmax(0,1fr); padding-top: 12px; }
+.models .k-secthead small { font-weight: 400; color: var(--so-muted); font-size: 12.5px; }
+.models-presets { display: grid; gap: 12px; }
+.models-scope { display: flex; gap: 8px; width: 100%; max-width: 300px; margin: 0; }
+.models-scope .k-selw { flex: 1; min-width: 0; }
+.k-frow-c .models-scope .k-selw { max-width: none; }
+.models-presets .k-acts { padding-top: 4px; }
+.models-editor { display: grid; gap: 12px; padding-top: 4px; }
+.models-editor > .k-field { max-width: 300px; }
+.models .k-grp { padding: 16px 0 0; }
+.models .k-disclose[open]>summary { margin-bottom: 8px; }
+.models-diff dd .k-mono { overflow-wrap: anywhere; }
+.models-sizing { display: grid; gap: 8px; padding-top: 4px; }
+.models-sizing p { margin: 0; max-width: 66ch; }
+@media (max-width:760px) {
+  .models-scope { max-width: none; }
+  .models-editor > .k-field { max-width: none; }
+  .models .k-btn.k-btn-primary.k-docked { display: none; }
+}
+
+/* The settings pieces settings-form.tsx and settings-pages-view.tsx draw since M3, under the names M3 gave them, with
+   the look of the kit pieces they replaced (src/design/kit.css): a section's head (.k-secthead), a record's text and
+   time (.k-sl, .k-sl-t, .k-sl-h, .k-srec-when) and a row that opens a page (.k-slink). */
+/* The head holds the title, its action and the section's lead (the kit drew the lead under the head): title and action
+   on one ruled line, the lead below it. */
+.k-ssec-h { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: stretch; }
+.k-ssec-h > :not(.k-ssec-lead) { display: flex; align-items: center; gap: 8px; padding-bottom: 8px; border-bottom: 1px solid var(--so-line); }
+.k-ssec-h > :not(.k-ssec-lead) + :not(.k-ssec-lead) { justify-content: flex-end; padding-left: 8px; }
+.k-ssec-h > :only-child, .k-ssec-h > :first-child:nth-last-child(2):not(:has(+ :not(.k-ssec-lead))) { grid-column: 1 / -1; }
+.k-ssec-h > .k-ssec-lead { grid-column: 1 / -1; }
+.k-ssec-h > .k-ssec-t { flex: 1; margin: 0; font: 600 13px/1.3 var(--so-font-sans); }
+.k-srec-m, .k-slink-body { display: grid; gap: 3px; min-width: 0; }
+.k-srec-t, .k-slink-t { display: inline-flex; align-items: center; gap: 8px 10px; flex-wrap: wrap; font-weight: 500; font-size: 13px; min-width: 0; overflow-wrap: anywhere; }
+.k-srec-s, .k-slink-s { font-size: 12.5px; color: var(--so-muted); line-height: 1.45; overflow-wrap: anywhere; }
+.k-srec-w { font-size: 12px; color: var(--so-muted); white-space: nowrap; }
+/* The action keeps the kit's right-hand column; the time now rides under the title. */
+@media (min-width: 761px) { .k-srec-m + .k-srec-a { grid-column: 3; } }
+.k-slink:not(:has(> .k-slink-ico, > .k-i)) { grid-template-columns: minmax(0, 1fr) auto 16px; }
+.k-slink-ico { display: inline-flex; color: var(--so-muted); }
+.k-slink-arr { justify-self: center; color: var(--so-muted); }
+@media (hover: hover) and (pointer: fine) {
+  .k-slink:hover .k-slink-t { text-decoration: underline; text-decoration-color: var(--so-field-line); text-underline-offset: 3px; }
+}
+/* The section list at the top of a settings page (new in M3, nothing before it to restore): the sections' names on one
+   wrapping line, as the page's muted links. */
+.k-sjump { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 0 0 8px; font-size: 12.5px; }
+.k-sjump > .k-sjump-item { color: var(--so-muted); text-decoration: none; }
+.k-sjump > .k-sjump-item.is-active { color: var(--so-ink); }
