@@ -702,7 +702,7 @@ async function exercise(feature, context) {
       break;
     }
     case 'restore': {
-      const before = JSON.stringify(stableView()); term.send('L');
+      const before = JSON.stringify(stableView()); term.send('V');
       await seen(() => JSON.stringify(stableView()) !== before, 'changed layout saved');
       const saved = stableView(); await term.quit(); await context.relaunch();
       shown = await context.term.wait(/Toolroll/);
