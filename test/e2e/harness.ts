@@ -459,7 +459,13 @@ export function createMockCdp(initialUrl = "https://developer.apple.com/account"
   let url = initialUrl;
   let title = "Apple Developer";
   const calls: Array<{ method: string; params: Record<string, unknown> }> = [];
+  const listeners = new Set<(params: Record<string, unknown>) => void>();
+  let worlds = 0;
   const transport: CdpTransport = {
+    on(event, listener) {
+      if (event === "Runtime.executionContextCreated") listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
     async send(method, params = {}) {
       calls.push({ method, params });
       switch (method) {
@@ -467,14 +473,20 @@ export function createMockCdp(initialUrl = "https://developer.apple.com/account"
           url = String(params["url"]);
           title = `Page ${url}`;
           return {};
+        case "Runtime.enable": // reports the fill's isolated world
+          for (const one of listeners) one({ context: { id: worlds, uniqueId: `world-${worlds}`, name: "toolroll-credential-fill", auxData: { frameId: "main" } } });
+          return {};
+        case "DOM.describeNode":
+          return { node: { backendNodeId: 102 } };
         case "Page.getNavigationHistory":
           return { currentIndex: 0, entries: [{ id: 1, url, title }] };
         case "Page.getFrameTree":
           return { frameTree: { frame: { id: "main", url, securityOrigin: new URL(url).origin } } };
         case "Page.createIsolatedWorld":
-          return { executionContextId: 1 };
-        case "Runtime.callFunctionOn": // the focused field is a password field on the page's own origin
-          return { result: { value: true } };
+          worlds += 1;
+          return { executionContextId: worlds };
+        case "Runtime.callFunctionOn": // the focused field is a password field on the page's own origin: checked, then filled
+          return (params["arguments"] as Array<{ value: unknown }>)[2]?.value === null ? { result: { type: "boolean", value: true } } : { result: { type: "object", objectId: "field-1" } };
         case "Page.captureScreenshot":
           return { data: Buffer.from("fake-jpeg").toString("base64") };
         case "Accessibility.getFullAXTree":

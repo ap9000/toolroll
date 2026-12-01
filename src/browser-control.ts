@@ -90,6 +90,10 @@ export type BrowserHumanInput =
 export interface CdpTransport {
   send(method: string, params?: Record<string, unknown>): Promise<Record<string, unknown>>;
   close(): void;
+  /** CDP events of the page session; returns the unsubscribe. Without it a 1Password fill is refused. */
+  on?(event: string, listener: (params: Record<string, unknown>) => void): () => void;
+  /** Called once when the connection to the browser ends (closed, crashed or exited). */
+  onClose?(listener: () => void): void;
 }
 
 export interface BrowserControlDeps {
@@ -100,6 +104,8 @@ export interface BrowserControlDeps {
   onUpdated?: () => void;
   /** Test seam: provide a mock CDP session instead of spawning Chrome. */
   launchSession?: (profile: string, url: string) => Promise<{ transport: CdpTransport; closeProcess: () => void }>;
+  /** How long Chrome gets to exit after SIGTERM before its exact pid gets SIGKILL. */
+  killGraceMs?: number;
 }
 
 const PROFILE_SLUG = /^[a-z0-9][a-z0-9-]{0,31}$/;
@@ -109,12 +115,16 @@ const DEFAULT_IDLE_MS = 5 * 60_000;
 const CDP_CALL_TIMEOUT_MS = 20_000;
 const MAX_AX_NODES = 80;
 const MASK = "••••••";
+/** Any run this long of a remembered secret (or the whole of a shorter one) masks the text holding it. */
+const SECRET_RUN = 4;
+const FILL_WORLD = "toolroll-credential-fill";
 
 /**
  * Runs in an isolated world of the CDP-verified top frame, so page script can't patch the DOM bindings it uses. Finds the
  * focused element (through open shadow roots, never into a frame: a focused frame is its own <iframe> element) and
  * accepts only an enabled <input> of the field's kind on the expected origin. Given a value it fills that same element
- * in the same step, so no focus change or navigation can come between the check and the write.
+ * in the same step, so no focus change or navigation can come between the check and the write, and returns the element
+ * (its node is masked from then on).
  */
 const FOCUSED_FIELD_FILL = `function (field, origin, value) {
   let el = document.activeElement;
@@ -128,7 +138,7 @@ const FOCUSED_FIELD_FILL = `function (field, origin, value) {
   el.value = value;
   el.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertReplacementText" }));
   el.dispatchEvent(new Event("change", { bubbles: true }));
-  return true;
+  return el;
 }`;
 
 const DEFAULT_PROFILES: ReadonlyArray<{ id: string; label: string }> = [
@@ -175,6 +185,8 @@ export class PipeCdpClient implements CdpTransport {
   private nextId = 1;
   private partial = Buffer.alloc(0);
   private readonly pending = new Map<number, { resolve: (v: Record<string, unknown>) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> }>();
+  private readonly listeners = new Map<string, Set<(params: Record<string, unknown>) => void>>();
+  private closeListeners: Array<() => void> = [];
   private closed = false;
 
   constructor(private readonly toChrome: Writable, fromChrome: Readable) {
@@ -191,9 +203,24 @@ export class PipeCdpClient implements CdpTransport {
     toChrome.on("error", () => this.failAll("Browser connection error."));
   }
 
+  on(event: string, listener: (params: Record<string, unknown>) => void): () => void {
+    const set = this.listeners.get(event) ?? new Set();
+    this.listeners.set(event, set.add(listener));
+    return () => { set.delete(listener); };
+  }
+
+  onClose(listener: () => void): void {
+    if (this.closed) listener();
+    else this.closeListeners.push(listener);
+  }
+
   private receive(text: string): void {
-    let msg: { id?: number; result?: Record<string, unknown>; error?: { message?: string } };
+    let msg: { id?: number; method?: string; sessionId?: string; params?: Record<string, unknown>; result?: Record<string, unknown>; error?: { message?: string } };
     try { msg = JSON.parse(text) as typeof msg; } catch { return; }
+    if (msg.id === undefined && typeof msg.method === "string") {
+      if (msg.sessionId === (this.sessionId ?? undefined)) for (const one of this.listeners.get(msg.method) ?? []) one(msg.params ?? {});
+      return;
+    }
     const entry = typeof msg.id === "number" ? this.pending.get(msg.id) : undefined;
     if (!entry) return;
     this.pending.delete(msg.id!);
@@ -229,10 +256,13 @@ export class PipeCdpClient implements CdpTransport {
       entry.reject(new Error(message));
     }
     this.pending.clear();
+    const listeners = this.closeListeners;
+    this.closeListeners = [];
+    for (const one of listeners) one();
   }
 }
 
-async function launchChromeCdp(browserBin: string, profileDir: string, startUrl: string): Promise<{ transport: CdpTransport; closeProcess: () => void }> {
+async function launchChromeCdp(browserBin: string, profileDir: string, startUrl: string, killGraceMs: number): Promise<{ transport: CdpTransport; closeProcess: () => void }> {
   // The profile holds the session's cookies: this account's alone.
   mkdirSync(profileDir, { recursive: true, mode: 0o700 });
   chmodSync(profileDir, 0o700);
@@ -252,7 +282,15 @@ async function launchChromeCdp(browserBin: string, profileDir: string, startUrl:
   });
   const client = new PipeCdpClient(child.stdio[3] as Writable, child.stdio[4] as Readable);
   child.on("error", () => client.close());
+  child.on("exit", () => client.close());
+  // SIGTERM, then SIGKILL to this exact child if it hasn't exited by the deadline.
   const killChild = () => {
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    const deadline = setTimeout(() => {
+      if (child.exitCode === null && child.signalCode === null) try { child.kill("SIGKILL"); } catch { /* gone */ }
+    }, killGraceMs);
+    deadline.unref?.();
+    child.once("exit", () => clearTimeout(deadline));
     try { child.kill("SIGTERM"); } catch { /* ignore */ }
   };
 
@@ -296,10 +334,13 @@ interface ActiveSession {
   lastTitle: string;
   lastActivityMs: number;
   refToBackendNodeId: Map<string, number>;
-  /** Keyed digests of the secrets filled here and the text a person typed securely: snapshots mask any text holding
-   * one. The key is this session's own and only digests are kept, never the secret. */
+  /** Keyed digests, by run length, of every SECRET_RUN-long run of each secret filled here or text a person typed
+   * securely (a filled username: the whole of it). Any agent-visible text holding one is masked. The key is this
+   * session's own and only digests are kept, never the secret. Kept for the session's life. */
   secretKey: Buffer;
   secrets: Map<number, Set<string>>;
+  /** Elements a secret was filled into: their name and value are masked whatever they hold, for the session's life. */
+  maskedNodes: Set<number>;
 }
 
 interface StoredProfileConfig {
@@ -313,6 +354,7 @@ export class BrowserControlManager {
   private readonly nowMs: () => number;
   private readonly onUpdated: (() => void) | undefined;
   private readonly launchOverride: BrowserControlDeps["launchSession"] | undefined;
+  private readonly killGraceMs: number;
   private readonly sessions = new Map<string, ActiveSession>();
   private reaper: ReturnType<typeof setInterval> | null = null;
 
@@ -323,6 +365,7 @@ export class BrowserControlManager {
     this.nowMs = deps.nowMs ?? Date.now;
     this.onUpdated = deps.onUpdated;
     this.launchOverride = deps.launchSession;
+    this.killGraceMs = deps.killGraceMs ?? 5_000;
   }
 
   private profilesRoot(): string {
@@ -360,7 +403,7 @@ export class BrowserControlManager {
     writeFileSync(join(this.profilesRoot(), "profiles.json"), `${JSON.stringify({ profiles: list }, null, 2)}\n`, { mode: 0o600 });
   }
 
-  listProfiles(): BrowserProfileInfo[] {
+  listProfiles(viewer: BrowserActor = "agent"): BrowserProfileInfo[] {
     const configs = this.loadProfileConfigs();
     return configs.map(cfg => {
       const active = [...this.sessions.values()].find(s => s.profile === cfg.id) ?? null;
@@ -368,7 +411,7 @@ export class BrowserControlManager {
         id: cfg.id,
         label: cfg.label,
         allowedOrigins: cfg.allowedOrigins,
-        activeSession: active ? this.summaryOf(active) : null,
+        activeSession: active === null ? null : viewer === "agent" ? this.forAgent(active, this.summaryOf(active)) : this.summaryOf(active),
       };
     });
   }
@@ -420,24 +463,43 @@ export class BrowserControlManager {
     return createHmac("sha256", s.secretKey).update(text).digest("base64");
   }
 
-  /** Kept for the session's life (never evicted), by length. */
-  private remember(s: ActiveSession, secret: string): void {
-    if (secret.length === 0) return;
-    const macs = s.secrets.get(secret.length) ?? new Set<string>();
-    s.secrets.set(secret.length, macs.add(this.mac(s, secret)));
+  /** Remembers every `run`-long run of `secret` (the whole of it when shorter), never evicted. */
+  private remember(s: ActiveSession, secret: string, run = SECRET_RUN): void {
+    const len = Math.min(secret.length, run);
+    if (len === 0) return;
+    const macs = s.secrets.get(len) ?? new Set<string>();
+    for (let i = 0; i + len <= secret.length; i += 1) macs.add(this.mac(s, secret.slice(i, i + len)));
+    s.secrets.set(len, macs);
   }
 
-  /** `raw` cut to `limit`, or the mask when what is shown (or a secret running past the cut) holds a remembered secret. */
-  private redact(s: ActiveSession, raw: string, limit: number): string {
+  /** The mask when `text` holds any remembered run, else `text`. */
+  private redact(s: ActiveSession, text: string): string {
     for (const [len, macs] of s.secrets) {
-      for (let i = 0; i < limit && i + len <= raw.length; i += 1) if (macs.has(this.mac(s, raw.slice(i, i + len)))) return MASK;
+      for (let i = 0; i + len <= text.length; i += 1) if (macs.has(this.mac(s, text.slice(i, i + len)))) return MASK;
     }
-    return raw.slice(0, limit);
+    return text;
   }
 
-  /** What an agent gets back about the session: the page's own URL and title masked like any other text. */
-  private agentSummary(s: ActiveSession): BrowserSessionSummary {
-    return { ...this.summaryOf(s), url: this.redact(s, s.lastUrl, s.lastUrl.length), title: this.redact(s, s.lastTitle, s.lastTitle.length) };
+  /** The one road out to an agent: every string in a result (url, origin, title, names, values, messages) masked. */
+  private forAgent<T>(s: ActiveSession, value: T): T {
+    if (typeof value === "string") return this.redact(s, value) as T;
+    if (Array.isArray(value)) return value.map(one => this.forAgent(s, one)) as T;
+    if (value !== null && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, this.forAgent(s, v)])) as T;
+    return value;
+  }
+
+  /** Runs `work` for `actor`; an agent's result and any error message it gets pass through `forAgent`. */
+  private async answer<T>(s: ActiveSession, actor: BrowserActor, work: () => Promise<T>): Promise<T> {
+    if (actor !== "agent") return work();
+    try {
+      return this.forAgent(s, await work());
+    } catch (err) {
+      if (err instanceof Error) {
+        err.message = this.redact(s, err.message);
+        if (err.stack !== undefined) err.stack = this.redact(s, err.stack); // the stack repeats the message
+      }
+      throw err;
+    }
   }
 
   /** One CDP input step, refused the moment the actor no longer holds the session (a takeover or hand-back that
@@ -461,9 +523,29 @@ export class BrowserControlManager {
   }
 
   /** The tab's CDP-verified top-frame origin, or "" when no website is open. */
-  async verifiedOrigin(sessionId: string): Promise<string> {
+  async verifiedOrigin(sessionId: string, actor: BrowserActor = "agent"): Promise<string> {
     const s = this.requireSession(sessionId);
-    return this.verifiedTop(s).then(top => top.origin, () => "");
+    return this.answer(s, actor, () => this.verifiedTop(s).then(top => top.origin, () => ""));
+  }
+
+  /** A fresh isolated world in the top frame, by its system-unique id (a numeric context id can be reused by another
+   * process after a navigation; this one can't). */
+  private async isolatedWorld(s: ActiveSession, frameId: string): Promise<string> {
+    const unavailable = () => coded("unavailable", "Couldn't reach the page to fill the login.");
+    if (s.transport.on === undefined) throw unavailable();
+    const created: Array<Record<string, unknown>> = [];
+    const off = s.transport.on("Runtime.executionContextCreated", params => { created.push((params["context"] ?? {}) as Record<string, unknown>); });
+    try {
+      const world = await s.transport.send("Page.createIsolatedWorld", { frameId, worldName: FILL_WORLD });
+      await s.transport.send("Runtime.enable"); // reports every live context, this world included
+      await s.transport.send("Runtime.disable");
+      const context = created.find(one => one["id"] === world["executionContextId"] && one["name"] === FILL_WORLD
+        && (one["auxData"] as Record<string, unknown> | undefined)?.["frameId"] === frameId);
+      if (typeof context?.["uniqueId"] !== "string") throw unavailable();
+      return context["uniqueId"];
+    } finally {
+      off();
+    }
   }
 
   private checkOriginAllowed(profile: string, url: string): void {
@@ -497,13 +579,15 @@ export class BrowserControlManager {
     const existing = [...this.sessions.values()].find(s => s.profile === profile);
     if (existing) {
       existing.lastActivityMs = this.nowMs();
-      if (opts.url) {
-        this.requireActor(existing, actor);
-        await existing.transport.send("Page.navigate", { url: startUrl });
-        await this.refreshMeta(existing);
-      }
-      this.onUpdated?.();
-      return this.summaryOf(existing);
+      return this.answer(existing, actor, async () => {
+        if (opts.url) {
+          this.requireActor(existing, actor);
+          await existing.transport.send("Page.navigate", { url: startUrl });
+          await this.refreshMeta(existing);
+        }
+        this.onUpdated?.();
+        return this.summaryOf(existing);
+      });
     }
 
     const launched = this.launchOverride
@@ -511,7 +595,7 @@ export class BrowserControlManager {
       : await (() => {
         const bin = this.browserPath();
         if (!bin) throw Object.assign(new Error("No Chrome or Chromium browser was found on your Mac."), { code: "unavailable" });
-        return launchChromeCdp(bin, join(this.profilesRoot(), profile), startUrl);
+        return launchChromeCdp(bin, join(this.profilesRoot(), profile), startUrl, this.killGraceMs);
       })();
 
     const id = `br-${profile}`;
@@ -530,16 +614,19 @@ export class BrowserControlManager {
       refToBackendNodeId: new Map(),
       secretKey: randomBytes(32),
       secrets: new Map(),
+      maskedNodes: new Set(),
     };
     this.sessions.set(id, session);
+    // A browser that crashed or exited takes its session with it.
+    launched.transport.onClose?.(() => { if (this.sessions.get(id) === session) this.closeSession(id); });
     this.ensureReaper();
     try { await this.refreshMeta(session); } catch { /* initial blank page */ }
     this.onUpdated?.();
-    return this.summaryOf(session);
+    return this.answer(session, actor, async () => this.summaryOf(session));
   }
 
-  /** Antigravity-style accessibility tree snapshot: compact interactive refs, password values and remembered secrets
-   * masked. An agent reads none while a person has taken over. */
+  /** Antigravity-style accessibility tree snapshot: compact interactive refs; password values, filled elements and
+   * remembered secrets masked. An agent reads none while a person has taken over. */
   async snapshot(sessionId: string, actor: BrowserActor = "agent"): Promise<BrowserSnapshot> {
     const s = this.requireSession(sessionId);
     this.requireActor(s, actor);
@@ -550,26 +637,30 @@ export class BrowserControlManager {
     s.refToBackendNodeId.clear();
     const nodes: BrowserAxNode[] = [];
     let counter = 1;
+    // Kept a little past the cut so a secret running across it is still seen, masked, then cut.
+    const keep = (text: string, limit: number) => text.slice(0, limit + 256);
     for (const raw of rawNodes) {
       if (raw["ignored"] === true) continue;
       const roleObj = raw["role"] as Record<string, unknown> | undefined;
       const role = typeof roleObj?.["value"] === "string" ? roleObj["value"].toLowerCase() : "";
       if (!INTERACTIVE_ROLES.has(role)) continue;
       const nameObj = raw["name"] as Record<string, unknown> | undefined;
-      const name = typeof nameObj?.["value"] === "string" ? this.redact(s, nameObj["value"].trim(), 140) : "";
+      const name = typeof nameObj?.["value"] === "string" ? keep(nameObj["value"].trim(), 140) : "";
       const backendId = typeof raw["backendDOMNodeId"] === "number" ? raw["backendDOMNodeId"] : null;
       const props = Array.isArray(raw["properties"]) ? raw["properties"] as Array<Record<string, unknown>> : [];
       const isPassword = props.some(p => p["name"] === "isPassword" && (p["value"] as Record<string, unknown> | undefined)?.["value"] === true)
         || /password|passcode|secret|otp|token/i.test(name);
       const focused = props.some(p => p["name"] === "focused" && (p["value"] as Record<string, unknown> | undefined)?.["value"] === true);
       const valObj = raw["value"] as Record<string, unknown> | undefined;
-      const rawVal = typeof valObj?.["value"] === "string" ? this.redact(s, valObj["value"], 120) : null;
+      const rawVal = typeof valObj?.["value"] === "string" ? keep(valObj["value"], 120) : null;
       const ref = `e${counter++}`;
       if (backendId !== null) s.refToBackendNodeId.set(ref, backendId);
-      nodes.push({ ref, role, name, value: isPassword ? (rawVal ? MASK : null) : rawVal, focused });
+      const filled = backendId !== null && s.maskedNodes.has(backendId);
+      nodes.push({ ref, role, name: filled ? MASK : name, value: filled ? MASK : isPassword ? (rawVal ? MASK : null) : rawVal, focused });
       if (nodes.length >= MAX_AX_NODES) break;
     }
-    return { session: this.agentSummary(s), nodes };
+    const seen = this.forAgent(s, { session: this.summaryOf(s), nodes });
+    return { ...seen, nodes: seen.nodes.map(one => ({ ...one, name: one.name.slice(0, 140), value: one.value?.slice(0, 120) ?? null })) };
   }
 
   private async centerOfRef(s: ActiveSession, ref: string): Promise<{ x: number; y: number }> {
@@ -612,6 +703,10 @@ export class BrowserControlManager {
   /** Executes a batch of browser actions in one round-trip (Cua / Antigravity style). */
   async actBatch(sessionId: string, actions: readonly BrowserBatchAction[], actor: BrowserActor = "agent"): Promise<{ session: BrowserSessionSummary; stepsRun: number }> {
     const s = this.requireSession(sessionId);
+    return this.answer(s, actor, () => this.runBatch(s, actions, actor));
+  }
+
+  private async runBatch(s: ActiveSession, actions: readonly BrowserBatchAction[], actor: BrowserActor): Promise<{ session: BrowserSessionSummary; stepsRun: number }> {
     this.requireActor(s, actor);
     if (actions.length > 20) throw Object.assign(new Error("At most 20 actions per batch."), { code: "invalid_params" });
     let stepsRun = 0;
@@ -657,11 +752,13 @@ export class BrowserControlManager {
     }
     await this.refreshMeta(s);
     this.onUpdated?.();
-    return { session: this.agentSummary(s), stepsRun };
+    return { session: this.summaryOf(s), stepsRun };
   }
 
-  /** Captures a compressed JPEG frame of the live browser for Mac/Web/iPhone viewing. */
-  async frame(sessionId: string, quality = 62): Promise<BrowserFrame> {
+  /** Captures a compressed JPEG frame of the live browser for a person viewing on Mac/Web/iPhone. Never an agent's: a
+   * picture of a revealed field can't be masked. */
+  async frame(sessionId: string, quality = 62, viewer: BrowserActor = "agent"): Promise<BrowserFrame> {
+    if (viewer === "agent") throw coded("not_allowed", "Browser screenshots go only to people; use a snapshot.");
     const s = this.requireSession(sessionId);
     const nav = await this.refreshMeta(s);
     const q = Math.min(90, Math.max(25, Math.round(quality)));
@@ -756,25 +853,30 @@ export class BrowserControlManager {
     stillAllowed: () => void = () => {},
   ): Promise<{ ok: true; filled: CredentialField; origin: string }> {
     const s = this.requireSession(sessionId);
+    return this.answer(s, actor, () => this.fill(s, itemId, field, broker, actor, stillAllowed));
+  }
+
+  private async fill(s: ActiveSession, itemId: string, field: CredentialField, broker: CredentialBroker, actor: BrowserActor, stillAllowed: () => void): Promise<{ ok: true; filled: CredentialField; origin: string }> {
     this.requireActor(s, actor);
     const { frameId, origin } = await this.verifiedTop(s);
-    const world = await s.transport.send("Page.createIsolatedWorld", { frameId, worldName: "toolroll-credential-fill" });
-    const executionContextId = world["executionContextId"];
-    if (typeof executionContextId !== "number") throw coded("unavailable", "Couldn't reach the page to fill the login.");
-    const inFocusedField = async (value: string | null): Promise<boolean> => {
-      const res = await s.transport.send("Runtime.callFunctionOn", {
-        functionDeclaration: FOCUSED_FIELD_FILL, executionContextId, returnByValue: true, silent: true,
-        arguments: [{ value: field }, { value: origin }, { value }],
-      });
-      return res["exceptionDetails"] === undefined && (res["result"] as Record<string, unknown> | undefined)?.["value"] === true;
-    };
+    const uniqueContextId = await this.isolatedWorld(s, frameId);
+    const inFocusedField = (value: string | null) => s.transport.send("Runtime.callFunctionOn", {
+      functionDeclaration: FOCUSED_FIELD_FILL, uniqueContextId, returnByValue: false, silent: true,
+      arguments: [{ value: field }, { value: origin }, { value }],
+    }).then(res => res["exceptionDetails"] === undefined ? (res["result"] ?? {}) as Record<string, unknown> : {});
     const refused = () => coded("field_mismatch", `Refused: select the site's ${field === "otp" ? "one-time code" : field} field on ${origin} first (not a text box, a frame or another site).`);
-    if (!(await inFocusedField(null))) throw refused();
+    if ((await inFocusedField(null))["value"] !== true) throw refused();
     const secret = await broker.fetchFieldForOrigin(itemId, origin, field);
     this.requireActor(s, actor); // the lock or the caller's standing may have changed while 1Password answered
     stillAllowed();
-    this.remember(s, secret);
-    if (!(await inFocusedField(secret))) throw refused();
+    this.remember(s, secret, field === "username" ? secret.length : SECRET_RUN);
+    const filled = await inFocusedField(secret);
+    if (typeof filled["objectId"] !== "string") throw refused();
+    // The element now holds the secret: masked by identity from here on, whatever it shows later.
+    const node = await s.transport.send("DOM.describeNode", { objectId: filled["objectId"] }).catch(() => ({}) as Record<string, unknown>);
+    const backendNodeId = (node["node"] as Record<string, unknown> | undefined)?.["backendNodeId"];
+    if (typeof backendNodeId === "number") s.maskedNodes.add(backendNodeId);
+    await s.transport.send("Runtime.releaseObject", { objectId: filled["objectId"] }).catch(() => {});
     return { ok: true, filled: field, origin };
   }
 

@@ -15,21 +15,26 @@ import { openStore, type Store } from "./store.js";
 import { EngineWire, PairingPhone, PhoneSession } from "../test/companion-phone.js";
 
 const dirs: string[] = [];
+/** Stand-in browser pids this file started: killed by exact pid if a test left one running. */
+const strays: number[] = [];
 const stores: Store[] = [];
 afterEach(() => {
+  while (strays.length > 0) { const pid = strays.pop()!; try { process.kill(pid, "SIGKILL"); } catch { /* already gone */ } }
   while (stores.length > 0) stores.pop()!.close();
   while (dirs.length > 0) rmSync(dirs.pop()!, { recursive: true, force: true });
 });
 
 /** A page element as the in-page fill check sees it (`document.activeElement`, or a frame's own <iframe> element). */
 interface FakeElement {
+  backendNodeId?: number;
   tagName: string; type: string; disabled: boolean; readOnly: boolean; value: string; events: string[];
   shadowRoot: { activeElement: FakeElement | null } | null;
   getAttribute(name: string): string | null;
   dispatchEvent(event: Event): boolean;
 }
-function element(tagName: string, spec: { type?: string; autocomplete?: string; disabled?: boolean; readOnly?: boolean } = {}): FakeElement {
+function element(tagName: string, spec: { type?: string; autocomplete?: string; disabled?: boolean; readOnly?: boolean; node?: number } = {}): FakeElement {
   const el: FakeElement = {
+    ...(spec.node === undefined ? {} : { backendNodeId: spec.node }),
     tagName, type: spec.type ?? "text", disabled: spec.disabled ?? false, readOnly: spec.readOnly ?? false, value: "", events: [], shadowRoot: null,
     getAttribute: name => (name === "autocomplete" ? spec.autocomplete ?? null : null),
     dispatchEvent: event => { el.events.push(event.type); return true; },
@@ -44,16 +49,33 @@ function mockCdp(initialUrl = "https://developer.apple.com/account") {
   const calls: Array<{ method: string; params: Record<string, unknown> }> = [];
   /** The page: what has focus, whether the fill's world is the top frame, extra AX nodes, a hook on every call. */
   const page = {
-    focused: element("INPUT", { type: "password", autocomplete: "current-password" }) as FakeElement | null,
+    focused: element("INPUT", { type: "password", autocomplete: "current-password", node: 102 }) as FakeElement | null,
     topFrame: true,
     extraNodes: [] as Array<Record<string, unknown>>,
     onCall: (_method: string, _params: Record<string, unknown>) => {},
   };
+  const listeners = new Map<string, Set<(p: Record<string, unknown>) => void>>();
+  const contexts: Array<Record<string, unknown>> = [];
+  const objects = new Map<string, FakeElement>();
+  let closed: () => void = () => {};
   const transport: CdpTransport = {
+    on(event, listener) {
+      const set = listeners.get(event) ?? new Set();
+      listeners.set(event, set.add(listener));
+      return () => { set.delete(listener); };
+    },
+    onClose(listener) { closed = listener; },
     async send(method, params = {}) {
       calls.push({ method, params });
       page.onCall(method, params);
       switch (method) {
+        case "Runtime.enable":
+          for (const context of contexts) for (const one of listeners.get("Runtime.executionContextCreated") ?? []) one({ context });
+          return {};
+        case "DOM.describeNode": {
+          const node = objects.get(String(params["objectId"]))?.backendNodeId;
+          return node === undefined ? {} : { node: { backendNodeId: node } };
+        }
         case "Page.navigate":
           url = String(params["url"]);
           title = `Page ${url}`;
@@ -63,14 +85,22 @@ function mockCdp(initialUrl = "https://developer.apple.com/account") {
         case "Page.getFrameTree":
           return { frameTree: { frame: { id: "main", url, securityOrigin: new URL(url).origin } } };
         case "Page.createIsolatedWorld":
-          return { executionContextId: 7 };
+          contexts.push({ id: 7 + contexts.length, uniqueId: `unique-${contexts.length + 1}`, name: params["worldName"], auxData: { frameId: params["frameId"] } });
+          return { executionContextId: 7 + contexts.length - 1 };
         case "Runtime.callFunctionOn": {
           // The real in-page check, run against this fake page's DOM.
           const fn = new Function("document", "location", "window", "InputEvent", "Event", `return (${String(params["functionDeclaration"])});`);
           const win: Record<string, unknown> = {};
           win["top"] = page.topFrame ? win : {};
           const run = fn({ activeElement: page.focused }, { origin: new URL(url).origin }, win, FakeInputEvent, Event) as (...args: unknown[]) => unknown;
-          return { result: { value: run(...(params["arguments"] as Array<{ value: unknown }>).map(one => one.value)) } };
+          if (params["uniqueContextId"] !== contexts.at(-1)?.["uniqueId"] || "executionContextId" in params) return { exceptionDetails: { text: "no such context" } };
+          const out = run(...(params["arguments"] as Array<{ value: unknown }>).map(one => one.value));
+          if (out !== null && typeof out === "object") {
+            const objectId = `obj-${objects.size + 1}`;
+            objects.set(objectId, out as FakeElement);
+            return { result: { type: "object", objectId } };
+          }
+          return { result: { type: typeof out, value: out } };
         }
         case "Page.captureScreenshot":
           return { data: Buffer.from("fake-jpeg").toString("base64") };
@@ -91,7 +121,7 @@ function mockCdp(initialUrl = "https://developer.apple.com/account") {
     },
     close() {},
   };
-  return { transport, calls, page, setUrl: (next: string) => { url = next; } };
+  return { transport, calls, page, setUrl: (next: string) => { url = next; }, setTitle: (next: string) => { title = next; }, crash: () => closed() };
 }
 
 const SECRET = "s3cr3t-p@ss-never-leaves-host";
@@ -151,6 +181,11 @@ describe("1Password domain anti-phishing checks", () => {
     // A trailing dot is the same host on both sides, never a way around the list.
     expect(domainMatchesOrigin("https://apple.com.", ["apple.com"])).toBe(true);
     expect(domainMatchesOrigin("https://mallory.github.io.", ["alice.github.io."])).toBe(false);
+    // An IPv6 literal matches its exact host only.
+    expect(domainMatchesOrigin("https://[::1]:8443", ["https://[::1]:8443"])).toBe(true);
+    expect(domainMatchesOrigin("http://[::1]:3000", ["[::1]"])).toBe(true);
+    expect(domainMatchesOrigin("https://[2001:db8::2]", ["https://[2001:db8::1]"])).toBe(false);
+    expect(domainMatchesOrigin("https://[::1]", ["::1"])).toBe(false);
   });
 });
 
@@ -297,7 +332,7 @@ describe("1Password fill goes only into the focused field of its kind, in the ve
     ];
     const snap = await manager.snapshot(session.id);
     expect(JSON.stringify(snap)).not.toContain(SECRET);
-    expect(snap.nodes.slice(3).map(n => [n.name, n.value])).toEqual([["Your key", "••••••"], ["••••••", null], [`Hi ${SECRET.slice(0, 10)}`, null]]);
+    expect(snap.nodes.slice(3).map(n => [n.name, n.value])).toEqual([["Your key", "••••••"], ["••••••", null], ["••••••", null]]);
     // Every agent action is input-only: no script evaluation, no DOM read, and an unknown op is refused.
     const before = cdp.calls.length;
     await manager.actBatch(session.id, [
@@ -330,6 +365,106 @@ describe("1Password fill goes only into the focused field of its kind, in the ve
     expect(filledWith(cdp, SECRET)).toBe(false);
     await manager.fillCredential(session.id, "itemapple12345", "password", mockBroker(), "human");
     expect(cdp.page.focused?.value).toBe(SECRET);
+    manager.closeAll();
+  });
+});
+
+describe("everything an agent gets back is masked", () => {
+  const runsOf = (secret: string) => Array.from({ length: secret.length - 3 }, (_, i) => secret.slice(i, i + 4));
+
+  test("every agent-facing result and error masks any 4-character run of a remembered secret, url and origin included", async () => {
+    const cdp = mockCdp();
+    const manager = managerWith(cdp);
+    const session = await manager.openSession({ profile: "work", url: "https://developer.apple.com/account" });
+    await manager.fillCredential(session.id, "itemapple12345", "password", mockBroker());
+    const typed = "zq7wx9ab";
+    manager.setTakeover(session.id, true);
+    await manager.humanInput(session.id, { kind: "text", text: typed, secure: true });
+    manager.setTakeover(session.id, false);
+    // The page reflects runs of both in its address, origin and title.
+    cdp.setUrl(`https://${typed}.apple.com/?q=${SECRET.slice(0, 12)}`);
+    cdp.setTitle(`Welcome ${SECRET.slice(1)}`);
+    const responses: Record<string, unknown> = {};
+    const settle = async (name: string, call: () => unknown) => {
+      try { responses[name] = await call(); } catch (err) { responses[name] = { error: (err as Error & { code?: string }).code, message: (err as Error).message, stack: (err as Error).stack }; }
+    };
+    await settle("openSession (existing)", () => manager.openSession({ profile: "work" }));
+    await settle("snapshot", () => manager.snapshot(session.id));
+    await settle("actBatch", () => manager.actBatch(session.id, [{ op: "wait", ms: 0 }]));
+    await settle("verifiedOrigin", () => manager.verifiedOrigin(session.id));
+    await settle("listProfiles", () => manager.listProfiles());
+    await settle("fillCredential (result)", () => manager.fillCredential(session.id, "itemapple12345", "password", mockBroker()));
+    await settle("fillCredential (origin_mismatch)", () => manager.fillCredential(session.id, "itemstripe1234", "password", mockBroker()));
+    await settle("fillCredential (field_mismatch)", () => manager.fillCredential(session.id, "itemapple12345", "username", mockBroker()));
+    await settle("frame", () => manager.frame(session.id));
+    await settle("openSession (navigate)", () => manager.openSession({ profile: "work", url: `https://${typed}.apple.com/again` }));
+    expect(Object.keys(responses)).toHaveLength(10);
+    expect(responses["frame"]).toMatchObject({ error: "not_allowed" });
+    expect(responses["fillCredential (origin_mismatch)"]).toMatchObject({ error: "origin_mismatch", message: "••••••" });
+    expect(responses["snapshot"]).toMatchObject({ session: { url: "••••••", origin: "••••••", title: "••••••" } });
+    const text = JSON.stringify(responses);
+    expect(text).toContain("Sign In"); // ordinary text still comes through
+    for (const run of [...runsOf(SECRET), ...runsOf(typed)]) expect(text, run).not.toContain(run);
+    // A person's own views are unmasked: the phone shows the real address.
+    expect(manager.listProfiles("human").find(p => p.id === "work")?.activeSession?.url).toBe(`https://${typed}.apple.com/again`);
+    manager.closeAll();
+  });
+
+  test("partial read-back: halves, all but the first or last character, embedded runs, a secret split across two nodes", async () => {
+    const cdp = mockCdp();
+    const manager = managerWith(cdp);
+    const session = await manager.openSession({ profile: "work", url: "https://developer.apple.com/account" });
+    await manager.fillCredential(session.id, "itemapple12345", "password", mockBroker());
+    const half = Math.floor(SECRET.length / 2);
+    const shown = [SECRET.slice(0, half), SECRET.slice(half), SECRET.slice(0, -1), SECRET.slice(1), `see ${SECRET.slice(5, 9)} here`, `${"y".repeat(138)}${SECRET.slice(0, 6)}`];
+    cdp.page.extraNodes = shown.map((value, i) => ({ ignored: false, role: { value: "textbox" }, name: { value: i % 2 ? value : "Field" }, value: { value }, backendDOMNodeId: 200 + i, properties: [] }));
+    const snap = await manager.snapshot(session.id);
+    expect(snap.nodes.slice(3).map(n => n.value)).toEqual(shown.map(() => "••••••"));
+    expect(snap.nodes.slice(3).filter((_, i) => i % 2).map(n => n.name)).toEqual(["••••••", "••••••", "••••••"]);
+    const text = JSON.stringify(snap);
+    for (const run of runsOf(SECRET)) expect(text, run).not.toContain(run);
+    manager.closeAll();
+  });
+
+  test("the element a secret went into is masked by identity, name and value, even empty or showing something else", async () => {
+    const cdp = mockCdp();
+    const manager = managerWith(cdp);
+    const session = await manager.openSession({ profile: "work", url: "https://developer.apple.com/account" });
+    cdp.page.focused = element("INPUT", { type: "tel", autocomplete: "one-time-code", node: 130 });
+    await manager.fillCredential(session.id, "itemapple12345", "otp", mockBroker());
+    cdp.page.extraNodes = [
+      { ignored: false, role: { value: "textbox" }, name: { value: "Code from your phone" }, value: { value: "" }, backendDOMNodeId: 130, properties: [] },
+      { ignored: false, role: { value: "textbox" }, name: { value: "Nickname" }, value: { value: "" }, backendDOMNodeId: 131, properties: [] },
+    ];
+    let snap = await manager.snapshot(session.id);
+    expect(snap.nodes.slice(3).map(n => [n.name, n.value])).toEqual([["••••••", "••••••"], ["Nickname", ""]]);
+    cdp.page.extraNodes[0] = { ...cdp.page.extraNodes[0]!, value: { value: "something else entirely" } };
+    snap = await manager.snapshot(session.id);
+    expect(snap.nodes[3]).toMatchObject({ name: "••••••", value: "••••••" });
+    manager.closeAll();
+  });
+
+  test("the fill runs in a fresh isolated world named by its unique context id, never a reusable numeric id", async () => {
+    const cdp = mockCdp();
+    const manager = managerWith(cdp);
+    const session = await manager.openSession({ profile: "work", url: "https://developer.apple.com/account" });
+    await manager.fillCredential(session.id, "itemapple12345", "password", mockBroker());
+    const fills = cdp.calls.filter(c => c.method === "Runtime.callFunctionOn");
+    expect(fills).toHaveLength(2);
+    for (const one of fills) {
+      expect(one.params["uniqueContextId"]).toBe("unique-1");
+      expect("executionContextId" in one.params).toBe(false);
+    }
+    // A transport that can't report contexts can't fill: refused before 1Password is read.
+    let reads = 0;
+    const blind = mockCdp();
+    const blindHome = mkdtempSync(join(tmpdir(), "toolroll-browser-"));
+    dirs.push(blindHome);
+    const blindManager = new BrowserControlManager({ home: () => blindHome, launchSession: async () => ({ transport: { send: blind.transport.send, close() {} }, closeProcess: () => {} }) });
+    const other = await blindManager.openSession({ profile: "work", url: "https://developer.apple.com/account" });
+    await expect(blindManager.fillCredential(other.id, "itemapple12345", "password", mockBroker(() => { reads += 1; }))).rejects.toMatchObject({ code: "unavailable" });
+    expect(reads).toBe(0);
+    blindManager.closeAll();
     manager.closeAll();
   });
 });
@@ -413,16 +548,15 @@ describe("remote takeover lock", () => {
   });
 });
 
-describe("Chrome launch", () => {
-  test("drives Chrome over its own pipe: no debugging port, an isolated 0700 profile under Toolroll's folder", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "toolroll-browser-launch-"));
-    dirs.push(dir);
-    // A stand-in browser that records its arguments and answers CDP on fds 3 (in) and 4 (out).
-    const argsFile = join(dir, "args.json");
-    const fakeChrome = join(dir, "fake-chrome");
-    writeFileSync(fakeChrome, `#!${process.execPath}
+/** A stand-in browser that records its pid, arguments and environment (per profile) and answers CDP on fds 3 (in)
+ * and 4 (out); `stubborn` ignores SIGTERM. */
+function fakeChrome(dir: string, stubborn = false): string {
+  const bin = join(dir, stubborn ? "stubborn-chrome" : "fake-chrome");
+  writeFileSync(bin, `#!${process.execPath}
 const fs = require("node:fs");
-fs.writeFileSync(${JSON.stringify(argsFile)}, JSON.stringify({ args: process.argv.slice(2), env: Object.keys(process.env) }));
+${stubborn ? 'process.on("SIGTERM", () => {}); setInterval(() => {}, 1000);' : ""}
+const profile = process.argv.find(a => a.startsWith("--user-data-dir=")).split("/").pop();
+fs.writeFileSync(${JSON.stringify(dir)} + "/launch-" + profile + ".json", JSON.stringify({ pid: process.pid, args: process.argv.slice(2), env: Object.keys(process.env) }));
 const out = fs.createWriteStream(null, { fd: 4 });
 let buf = "";
 fs.createReadStream(null, { fd: 3 }).on("data", chunk => {
@@ -437,13 +571,27 @@ fs.createReadStream(null, { fd: 3 }).on("data", chunk => {
   }
 });
 `);
-    chmodSync(fakeChrome, 0o755);
-    const manager = new BrowserControlManager({ home: () => dir, browserPath: () => fakeChrome });
+  chmodSync(bin, 0o755);
+  return bin;
+}
+const launchOf = (dir: string, profile: string) => JSON.parse(readFileSync(join(dir, `launch-${profile}.json`), "utf8")) as { pid: number; args: string[]; env: string[] };
+const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+/** Waits for something outside this process (a browser exiting) up to a deadline. */
+async function until(check: () => boolean, ms = 5_000): Promise<boolean> {
+  for (const end = Date.now() + ms; Date.now() < end; await new Promise(r => setTimeout(r, 25))) if (check()) return true;
+  return check();
+}
+
+describe("Chrome launch", () => {
+  test("drives Chrome over its own pipe: no debugging port, an isolated 0700 profile under Toolroll's folder", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "toolroll-browser-launch-"));
+    dirs.push(dir);
+    const manager = new BrowserControlManager({ home: () => dir, browserPath: () => fakeChrome(dir) });
     vi.stubEnv("OP_SESSION_test", "op-session-token");
     vi.stubEnv("SLACK_BOT_TOKEN", "xoxb-test");
     const session = await manager.openSession({ profile: "work" }).finally(() => vi.unstubAllEnvs());
     expect(session).toMatchObject({ id: "br-work", url: "about:blank" });
-    const { args, env } = JSON.parse(readFileSync(argsFile, "utf8")) as { args: string[]; env: string[] };
+    const { args, env } = launchOf(dir, "work");
     expect(env.filter(name => /^(OP_|SLACK_)/.test(name))).toEqual([]);
     const profileDir = join(dir, ".local", "share", "toolroll", "browser-profiles", "work");
     expect(args).toContain("--remote-debugging-pipe");
@@ -456,7 +604,33 @@ fs.createReadStream(null, { fd: 3 }).on("data", chunk => {
       expect(protectedStorageNames(dir, {}, platform)).toContain(join(realpathSync(dir), ".local", "share", "toolroll", "browser-profiles"));
     }
     manager.closeAll();
-    expect(existsSync(argsFile)).toBe(true);
+  });
+
+  test("a browser that ignores SIGTERM is killed by its own pid after the grace; one that dies takes its session with it", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "toolroll-browser-kill-"));
+    dirs.push(dir);
+    const manager = new BrowserControlManager({ home: () => dir, browserPath: () => fakeChrome(dir, true), killGraceMs: 200 });
+    const work = await manager.openSession({ profile: "work" });
+    await manager.openSession({ profile: "personal" });
+    const workPid = launchOf(dir, "work").pid, personalPid = launchOf(dir, "personal").pid;
+    strays.push(workPid, personalPid);
+    expect(manager.closeSession(work.id)).toBe(true);
+    expect(alive(workPid)).toBe(true); // SIGTERM ignored
+    expect(await until(() => !alive(workPid))).toBe(true);
+    // The other browser dies on its own: its session is unregistered.
+    process.kill(personalPid, "SIGKILL");
+    expect(await until(() => manager.listProfiles().every(p => p.activeSession === null))).toBe(true);
+    await expect(manager.snapshot("br-personal")).rejects.toMatchObject({ code: "not_found" });
+    manager.closeAll();
+  });
+
+  test("a mock transport's failure unregisters its session too", async () => {
+    const cdp = mockCdp();
+    const manager = managerWith(cdp);
+    const session = await manager.openSession({ profile: "work", url: "https://developer.apple.com/account" });
+    cdp.crash();
+    await expect(manager.snapshot(session.id)).rejects.toMatchObject({ code: "not_found" });
+    manager.closeAll();
   });
 });
 
