@@ -23,6 +23,7 @@ const reducedMotion = (): boolean => window.matchMedia("(prefers-reduced-motion:
 export function composerSync(textarea: HTMLTextAreaElement): void {
   const box = textarea.closest<HTMLElement>(".k-composer");
   if (box === null) return;
+  sizedFor.set(textarea, textarea.value);
   const style = getComputedStyle(textarea);
   const line = parseFloat(style.lineHeight) || 21;
   const pad = (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0);
@@ -36,6 +37,38 @@ export function composerSync(textarea: HTMLTextAreaElement): void {
   for (const send of box.querySelectorAll<HTMLButtonElement>(".k-send[data-gate]:not(:disabled)")) send.setAttribute("aria-disabled", String(!on));
 }
 
+/** The value each composer was last sized for. */
+const sizedFor = new WeakMap<HTMLTextAreaElement, string>();
+/** Sizes a composer once the browser has laid the page out (its first observation comes after the frame's own layout),
+ * and again when its width changes the wrapping: measuring then reads a layout already done, where measuring at once
+ * would make the browser restyle and lay out the whole page on the spot (right after hydration, the costliest moment). */
+const composerSizer = typeof ResizeObserver === "function"
+  ? new ResizeObserver(entries => { for (const entry of entries) if (entry.target instanceof HTMLTextAreaElement) composerSync(entry.target); })
+  : null;
+const watched = new WeakSet<HTMLTextAreaElement>();
+/** Keep a composer sized without measuring now: its send gate and mark at once (no layout), its height from the sizer's
+ * next observation; a value changed since it was last sized (a draft put back, a sent message cleared) is sized now. */
+export function composerWatch(textarea: HTMLTextAreaElement): void {
+  const box = textarea.closest<HTMLElement>(".k-composer");
+  if (box === null) return;
+  if (composerSizer === null) { composerSync(textarea); return; }
+  if (!watched.has(textarea)) { watched.add(textarea); composerSizer.observe(textarea); }
+  else if (sizedFor.has(textarea) && sizedFor.get(textarea) !== textarea.value) { composerSync(textarea); return; }
+  const on = textarea.value.trim() !== "";
+  box.classList.toggle("has-text", on);
+  for (const send of box.querySelectorAll<HTMLButtonElement>(".k-send[data-gate]:not(:disabled)")) send.setAttribute("aria-disabled", String(!on));
+}
+
+/** Show or clear the composer's refusal under the whole box; the words stay in it. */
+export function composerError(id: string, message: string | null): void {
+  const slot = document.getElementById(`${id}-err`);
+  const textarea = document.getElementById(`${id}-text`);
+  if (slot) slot.textContent = message ?? "";
+  if (textarea) {
+    if (message) textarea.setAttribute("aria-invalid", "true");
+    else textarea.removeAttribute("aria-invalid");
+  }
+}
 
 /** Swap the send for Stop while the work runs (the icon morphs; nothing fades). */
 export function composerWorking(id: string, working: boolean): void {
@@ -281,7 +314,7 @@ export function installKitBehavior(): void {
   });
   document.addEventListener("keydown", trapTab, true);
   trackFocusModality();
-  const syncAll = (): void => { releaseRemoved(); for (const textarea of document.querySelectorAll<HTMLTextAreaElement>(".k-composer-ta")) composerSync(textarea); };
+  const syncAll = (): void => { releaseRemoved(); for (const textarea of document.querySelectorAll<HTMLTextAreaElement>(".k-composer-ta")) composerWatch(textarea); };
   window.addEventListener("standing-orders:workspace-rendered", syncAll);
   window.visualViewport?.addEventListener("resize", trackKeyboard);
   window.visualViewport?.addEventListener("scroll", trackKeyboard);

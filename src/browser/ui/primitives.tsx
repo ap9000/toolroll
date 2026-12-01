@@ -1,7 +1,3 @@
-/**
- * Dialog adapts shadcn/ui's Radix composition (MIT).
- * See THIRD_PARTY_NOTICES.md for the pinned upstream source and modifications.
- */
 import type { ComponentProps, ReactNode } from "react";
 import { cn } from "./utils.js";
 
@@ -15,4 +11,3 @@ export function Disclosure({ summary, className, children, ...props }: Disclosur
 export function Alert({ className, tone = "info", ...props }: ComponentProps<"div"> & { tone?: "info" | "error" }) {
   return <div role={tone === "error" ? "alert" : "status"} data-tone={tone} className={cn("ui-alert", `ui-alert--${tone}`, className)} {...props} />;
 }
-

@@ -247,7 +247,7 @@ limitations under the License.
 
 ## shadcn/ui — MIT
 
-Dialog composition in `src/browser/ui/primitives.tsx` adapts:
+The Live grid's dialog composition in `src/browser/views/agents-live-view.tsx` adapts:
 https://github.com/shadcn-ui/ui/tree/a87a63b2ca25143d26c8bd0903e4e9bc77b3f824/apps/v4/registry/new-york-v4/ui
 
 Source inspected 20 September 2026, revision

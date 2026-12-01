@@ -267,7 +267,9 @@ phone profile: 390x844, a 4x slower CPU, 10 Mbps down and a 60 ms round trip.
 
 Every page is drawn by the server (`src/workspace-ssr.ts` renders the same React workspace the browser bundle does,
 `src/browser/ssr.tsx`), so a first visit paints from the document and its stylesheets alone; the scripts are asked for
-once the stylesheets have arrived, and the app then hydrates the markup rather than drawing it again.
+(modulepreload, never run early) as the first stylesheet arrives, and the app then hydrates the markup rather than
+drawing it again. A page fetches the bundle, `chunk-core` (everything the bundle imports at once, joined into one file by
+`scripts/browser-build.mjs`) and its own view's chunks (`src/browser-lazy-parts.ts`).
 
 What it gates is deterministic: for each page's first visit (a cold cache), the bytes on its critical path as sent
 (the document, stylesheets and scripts fetched before the app has taken the page over) and how many requests that
@@ -288,7 +290,11 @@ so these numbers say how fast a page is, not whether a change may land. A fixed 
 and server times against the computer the timing ceilings were set on, before the pages and again after them; when the
 two differ by more than `calibrationTolerance` (20%), the run says its timings are unstable and never judges them.
 `--strict-timings`, for a quiet computer of your own, makes a timing over its ceiling and the 15% noise allowance fail
-too. `wire-budgets.yml` runs it after the wire budgets, with Playwright's Chromium installed as the journeys install it,
+too. Interactive (hydrated, and a task queued then has run: the main thread is free for the first tap) is reported
+beside each, against the same 500 ms bar. `--profiles slow,recent` times every page a second way, as a recent iPhone
+on good Wi-Fi (1.5x CPU, 50 Mbps, 30 ms), reported under each page's `recent` and never judged; `--pages "Work,Chat"`
+times only those pages (and refuses `--write-resource-ceilings`); `--trace` adds each first visit's waterfall and long
+tasks to the report. `wire-budgets.yml` runs it after the wire budgets, with Playwright's Chromium installed as the journeys install it,
 and uploads `speed-budget.json` with the `wire-budgets` artifact. Advisory, like the wire budgets.
 
 A hydration mismatch in production React only shows as a counted error (attributes that differ are kept as the server

@@ -3,85 +3,85 @@
   "about": [
     "The phone speed budget (scripts/speed-budget.mjs, npm run test:perf:speed): every console page at owner size on a phone profile.",
     "resources: the gate. Per page, on a first visit (cold cache): the bytes on the critical path as sent (document, stylesheets, scripts fetched before the app has taken the page over) and how many requests, and the bytes before its first paint (document and stylesheets: the server draws the page). Over a ceiling fails the run. Rewrite from a run with --write-resource-ceilings (measured + 3%); lower one when a page gets lighter, raise one only on purpose (a Gate-change trailer discloses it).",
-    "timings: reported, never gated in CI (wall-clock time on a shared runner moves with the machine). The bar every page is held to (first paint, repeat-visit and first-visit load to the page taken over by the app, server time, in ms), a page's own ceiling with its reason, and the noise allowance that --strict-timings judges against on a quiet computer.",
+    "timings: reported, never gated in CI (wall-clock time on a shared runner moves with the machine). The bar every page is held to (first paint, repeat-visit and first-visit load to the page taken over by the app, interactive: taken over and the main thread free for the first tap, server time, in ms), a page's own ceiling with its reason, and the noise allowance that --strict-timings judges against on a quiet computer.",
     "calibrationTolerance: the most the calibration workload may move between the start and the end of a run; past it the timings are marked unstable and never judged.",
     "reference: the calibration workload's timings on the computer the timing ceilings were set on (an Apple-silicon laptop): another computer's CPU slowdown and server wall times are scaled to it."
   ],
   "resources": {
     "Work": {
-      "criticalBytes": 338728,
-      "criticalRequests": 15,
-      "paintBytes": 114003
+      "criticalBytes": 257943,
+      "criticalRequests": 11,
+      "paintBytes": 60119
     },
     "Work (board)": {
-      "criticalBytes": 349335,
-      "criticalRequests": 15,
-      "paintBytes": 115500
+      "criticalBytes": 259192,
+      "criticalRequests": 11,
+      "paintBytes": 61367
     },
     "Task page": {
-      "criticalBytes": 365804,
-      "criticalRequests": 17,
-      "paintBytes": 121928
+      "criticalBytes": 302964,
+      "criticalRequests": 16,
+      "paintBytes": 65285
     },
     "Result tab": {
-      "criticalBytes": 389515,
-      "criticalRequests": 17,
-      "paintBytes": 145638
+      "criticalBytes": 323687,
+      "criticalRequests": 16,
+      "paintBytes": 86009
     },
     "Chat": {
-      "criticalBytes": 309023,
-      "criticalRequests": 10,
-      "paintBytes": 122438
+      "criticalBytes": 242621,
+      "criticalRequests": 8,
+      "paintBytes": 66138
     },
     "Agents": {
-      "criticalBytes": 336915,
-      "criticalRequests": 15,
-      "paintBytes": 112189
+      "criticalBytes": 248439,
+      "criticalRequests": 10,
+      "paintBytes": 59717
     },
     "Agents Live": {
-      "criticalBytes": 352883,
-      "criticalRequests": 16,
-      "paintBytes": 109059
+      "criticalBytes": 310213,
+      "criticalRequests": 13,
+      "paintBytes": 56174
     },
     "Settings": {
-      "criticalBytes": 296556,
-      "criticalRequests": 10,
-      "paintBytes": 109971
+      "criticalBytes": 293397,
+      "criticalRequests": 6,
+      "paintBytes": 91410
     },
     "Settings: models": {
-      "criticalBytes": 383462,
-      "criticalRequests": 10,
-      "paintBytes": 196877
+      "criticalBytes": 333390,
+      "criticalRequests": 7,
+      "paintBytes": 131403
     },
     "Settings: general": {
-      "criticalBytes": 299852,
-      "criticalRequests": 10,
-      "paintBytes": 113267
+      "criticalBytes": 260961,
+      "criticalRequests": 7,
+      "paintBytes": 58974
     },
     "Settings: sessions": {
-      "criticalBytes": 347373,
-      "criticalRequests": 10,
-      "paintBytes": 160788
+      "criticalBytes": 298711,
+      "criticalRequests": 7,
+      "paintBytes": 96724
     },
     "Spend": {
-      "criticalBytes": 297901,
-      "criticalRequests": 10,
-      "paintBytes": 111316
+      "criticalBytes": 297758,
+      "criticalRequests": 6,
+      "paintBytes": 95771
     },
     "Flows": {
-      "criticalBytes": 298127,
-      "criticalRequests": 10,
-      "paintBytes": 111541
+      "criticalBytes": 243170,
+      "criticalRequests": 6,
+      "paintBytes": 56299
     },
     "Projects": {
-      "criticalBytes": 337580,
-      "criticalRequests": 15,
-      "paintBytes": 112855
+      "criticalBytes": 246727,
+      "criticalRequests": 10,
+      "paintBytes": 58005
     },
     "Search": {
-      "criticalBytes": 334108,
-      "criticalRequests": 14,
-      "paintBytes": 109382
+      "criticalBytes": 245188,
+      "criticalRequests": 10,
+      "paintBytes": 56466
     }
   },
   "timings": {
@@ -89,15 +89,18 @@
       "firstPaintMs": 500,
       "phoneLoadMs": 500,
       "firstVisitMs": 500,
+      "interactiveMs": 500,
       "serverMs": 100
     },
     "noiseAllowance": 0.15,
     "pages": {
       "Result tab": {
         "phoneLoadMs": 650,
-        "firstVisitMs": 900,
+        "firstVisitMs": 800,
+        "repeatInteractiveMs": 760,
+        "firstInteractiveMs": 880,
         "serverMs": 150,
-        "why": "Lighter since 2026-11-29: only the first changed file's lines come with the page, the others are read when opened (perf plan S5); measured 564 ms repeat, 807 ms first visit. Still over the bar: about 100 ms of server time, mostly SQL (some 1,800 statements: perf plan Q3/S1), and the result view's own render. Lower these when that lands."
+        "why": "Re-based 2026-12-01 on the refactored console (chunk-core, split parts, the task views' reads answered once per request): measured 667-777 ms first visit hydrated, 732-802 ms interactive, 501-630 ms repeat. Over the bar: 80-115 ms of server time (some 750 SQL statements per document, down from 1,864), a 380 KB document (39 KB brotli) of ~2,000 elements, and the result view's own render. Lower these when that lands."
       }
     }
   },

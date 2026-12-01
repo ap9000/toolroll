@@ -40,31 +40,88 @@ const browserOptions = {
   banner: { js: "/*! Third-party notices: /assets/THIRD_PARTY_NOTICES.txt */" },
   logLevel: "info",
 };
-// The workspace splits (src/browser/lazy-views.tsx): the rebuilt views (one chunk), the Flows canvas, a result, the Live grid and
+// The workspace splits (src/browser/lazy-views.tsx): the workspace's views, Settings, the flow pages, the other pages, the Flows canvas, a result, the Live grid and
 // team chat are chunks of their own, imported by the page's own module script. Live mode's terminal stays one
 // file of its own.
 const result = await build({ ...browserOptions, entryPoints: { workspace: "src/browser/app.tsx" }, splitting: true, chunkNames: "chunk-[name]-[hash]", write: false });
 const terminalBuild = await build({ ...browserOptions, entryPoints: { terminal: "src/browser/terminal-app.tsx" } });
+// The server's schemas never reach a browser bundle: one Settings view importing a module that defines zod schemas put
+// 450 KB of zod on every page with a view. A browser module imports names and types, never a schema module.
+for (const built of [result, terminalBuild]) {
+  const zod = Object.keys(built.metafile.inputs).find(input => /node_modules[\\/]zod[\\/]/.test(input));
+  if (zod !== undefined) throw new Error(`browser build: a browser bundle imports zod (${zod}); import the names it needs from a module without schemas`);
+}
 
 // Each chunk is named by the full SHA-256 of its exact bytes (`chunk-<view>.<digest>.js`), as the bundles are below:
 // the server serves a file only under the name its bytes prove. A file's bytes name the chunks it imports, so a chunk is
 // named after every chunk it imports has its final name (the import graph has no cycles: esbuild's chunks never import
 // an entry point). The workspace entry keeps its plain name here and is hashed with the other bundles below.
-const LAZY_VIEWS = { "src/browser/views/bundle.ts": "views", "src/browser/views/flow-view.tsx": "flow", "src/browser/views/result-view.tsx": "result", "src/browser/views/agents-live-view.tsx": "agents-live", "src/browser/team-chat.tsx": "team-chat" };
+const LAZY_VIEWS = { "src/browser/views/bundle.ts": "views", "src/browser/views/task-view.tsx": "task", "src/browser/views/settings-view.tsx": "settings", "src/browser/views/flows-extra-view.tsx": "flows", "src/browser/views/pages-bundle.ts": "pages", "src/browser/views/flow-view.tsx": "flow", "src/browser/views/result-view.tsx": "result", "src/browser/views/agents-live-view.tsx": "agents-live", "src/browser/team-chat.tsx": "team-chat", "src/browser/chat-parts.tsx": "chat" };
 const chunks = {};
 const lazy = {};
 let workspaceImports = [];
+const BANNER = "/*! Third-party notices: /assets/THIRD_PARTY_NOTICES.txt */";
+const base = path => path.slice(path.lastIndexOf("/") + 1);
+
+/**
+ * The chunks the workspace bundle imports at once arrive together on every page, so they are one file, `chunk-core`.
+ * esbuild splits shared code by which entry points reach it, and the split views cut it into a dozen pieces, several
+ * under a kilobyte: over HTTP/1.1's six connections each is a round trip of its own (on the phone profile the last of
+ * them landed some 60-120 ms after the bytes could have). A second esbuild pass joins the pieces (each piece's exports
+ * kept, renamed `p<n>$<name>`, the pieces in the order the bundle imports them, so they run in the same order), and a
+ * third points every other file's imports of a piece at core's renamed exports. Returns each JS file's text and the
+ * chunks it imports (import-statement or dynamic-import), by pass-one name.
+ */
+async function joinAtOnce(built) {
+  const meta = new Map(Object.entries(built.metafile.outputs).map(([path, info]) => [base(path), info]));
+  const text = new Map(built.outputFiles.filter(file => file.path.endsWith(".js")).map(file => [base(file.path), file.text.startsWith(BANNER) ? file.text.slice(BANNER.length).trimStart() : file.text]));
+  const importsOf = name => (meta.get(name)?.imports ?? []).filter(one => !one.external).map(one => ({ path: base(one.path), kind: one.kind }));
+  const pieces = [];
+  const visit = name => { for (const one of importsOf(name)) if (one.kind === "import-statement" && !pieces.includes(one.path)) { pieces.push(one.path); visit(one.path); } };
+  visit("workspace.js");
+  const index = new Map(pieces.map((piece, at) => [piece, at]));
+  const exportsOf = piece => meta.get(piece)?.exports ?? [];
+  const CORE = "chunk-core-JOINED00.js";
+  const chunkPath = /^\.\/(chunk-[A-Za-z0-9-]+\.js)$/;
+  const outOf = async (contents, name, piece) => {
+    const out = await build({ ...browserOptions, outdir: undefined, banner: undefined, splitting: false, write: false, metafile: true, logLevel: "error",
+      stdin: { contents, sourcefile: name, resolveDir: outdir, loader: "js" },
+      plugins: [{
+        name: "join-at-once",
+        setup(builder) {
+          builder.onResolve({ filter: /^\.\/chunk-/ }, args => {
+            const target = chunkPath.exec(args.path)?.[1];
+            if (target === undefined || !index.has(target)) return { path: args.path, external: true };
+            if (args.kind === "dynamic-import") throw new Error(`browser build: ${name} imports ${target}, a piece of core, dynamically`);
+            return { path: target, namespace: "piece" };
+          });
+          builder.onLoad({ filter: /.*/, namespace: "piece" }, args => ({ contents: piece(args.path), loader: "js", resolveDir: outdir }));
+        },
+      }] });
+    const info = Object.values(out.metafile.outputs)[0];
+    return { text: out.outputFiles[0].text, imports: info.imports.filter(one => chunkPath.test(one.path)).map(one => ({ path: chunkPath.exec(one.path)[1], kind: one.kind })) };
+  };
+  // Core: every piece as pass one wrote it, its exports renamed by piece.
+  const coreSource = pieces.map((piece, at) => exportsOf(piece).length === 0 ? `import "./${piece}";`
+    : `export { ${exportsOf(piece).map(name => `${name} as p${at}$${name}`).join(", ")} } from "./${piece}";`).join("\n");
+  const joined = new Map([[CORE, await outOf(coreSource, CORE, piece => text.get(piece))]]);
+  // Everything else: a piece's import is core's renamed export.
+  const toCore = piece => exportsOf(piece).length === 0 ? `import "./${CORE}";`
+    : `export { ${exportsOf(piece).map(name => `p${index.get(piece)}$${name} as ${name}`).join(", ")} } from "./${CORE}";`;
+  for (const name of text.keys()) if (!index.has(name)) joined.set(name, await outOf(text.get(name), name, toCore));
+  return { joined, entryOf: name => meta.get(name)?.entryPoint };
+}
+
 {
   const digest = bytes => createHash("sha256").update(bytes).digest("hex");
-  const base = path => path.slice(path.lastIndexOf("/") + 1);
+  const { joined, entryOf } = await joinAtOnce(result);
   const files = new Map(result.outputFiles.map(file => [base(file.path), file]));
-  const meta = new Map(Object.entries(result.metafile.outputs).map(([path, info]) => [base(path), info]));
-  const outputsOf = name => (meta.get(name)?.imports ?? []).filter(one => !one.external).map(one => base(one.path)).filter(one => one.startsWith("chunk-"));
-  const staticOf = name => (meta.get(name)?.imports ?? []).filter(one => !one.external && one.kind === "import-statement").map(one => base(one.path)).filter(one => one.startsWith("chunk-"));
+  const outputsOf = name => (joined.get(name)?.imports ?? []).map(one => one.path);
+  const staticOf = name => (joined.get(name)?.imports ?? []).filter(one => one.kind === "import-statement").map(one => one.path);
   const finalName = new Map();
   const naming = new Set();
   const rewrite = name => {
-    let text = Buffer.from(files.get(name).contents).toString("utf8");
+    let text = `${BANNER}\n${joined.get(name).text}`;
     for (const target of outputsOf(name)) text = text.split(`./${target}`).join(`./${nameOf(target)}`);
     return text;
   };
@@ -82,21 +139,23 @@ let workspaceImports = [];
     chunks[file] = { name, bytes, sha256 };
     return file;
   };
-  for (const name of files.keys()) {
-    if (name.startsWith("chunk-") && name.endsWith(".css")) throw new Error(`browser build: a split chunk has its own stylesheet (${name}); import its CSS from a module the workspace loads at once`);
-    if (name.startsWith("chunk-") && name.endsWith(".js")) nameOf(name);
-  }
+  for (const name of files.keys()) if (name.startsWith("chunk-") && name.endsWith(".css")) throw new Error(`browser build: a split chunk has its own stylesheet (${name}); import its CSS from a module the workspace loads at once`);
+  for (const name of joined.keys()) if (name.startsWith("chunk-")) nameOf(name);
   // The workspace entry, its chunk names final.
   await writeFile(join(outdir, "workspace.js"), rewrite("workspace.js"));
   await writeFile(join(outdir, "workspace.css"), Buffer.from(files.get("workspace.css").contents));
   // What a page fetches beside the bundle: the chunks the entry imports at once, and each lazy view's chunk with the
   // chunks it imports at once.
   const closure = (start, seen = new Set()) => { for (const one of staticOf(start)) if (!seen.has(one)) { seen.add(one); closure(one, seen); } return seen; };
-  workspaceImports = [...closure("workspace.js")].map(one => finalName.get(one)).sort();
-  for (const [name, info] of meta) {
-    const view = info.entryPoint === undefined ? undefined : LAZY_VIEWS[info.entryPoint];
+  // Largest first: a page asks for them in this order, so over HTTP/1.1's six connections the big ones start in the
+  // first round trip and the line stays full while the small ones follow.
+  const largestFirst = (a, b) => chunks[b].bytes.length - chunks[a].bytes.length || a.localeCompare(b);
+  workspaceImports = [...closure("workspace.js")].map(one => finalName.get(one)).sort(largestFirst);
+  for (const name of joined.keys()) {
+    const entry = entryOf(name);
+    const view = entry === undefined ? undefined : LAZY_VIEWS[entry];
     if (view === undefined || !name.startsWith("chunk-")) continue;
-    lazy[view] = [name, ...closure(name)].map(one => finalName.get(one)).filter(one => !workspaceImports.includes(one)).sort();
+    lazy[view] = [name, ...closure(name)].map(one => finalName.get(one)).filter(one => !workspaceImports.includes(one)).sort(largestFirst);
   }
   for (const view of Object.values(LAZY_VIEWS)) if (lazy[view] === undefined) throw new Error(`browser build: the ${view} view is not a chunk of its own`);
 }

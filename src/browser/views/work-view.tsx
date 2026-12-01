@@ -24,7 +24,7 @@ import { HomeApproval, SELECTION_SETTLE_MS } from "./home-approval.js";
 import { AgentReport } from "./agent-report.js";
 import { ShellOverlay } from "../shell.js";
 import { RestoreAct, TaskBoard, ToolsMenu, usageSummary } from "./tasks-view.js";
-import { TaskVitals, WithCode } from "./task-view.js";
+import { TaskVitals, WithCode } from "./task-facts.js";
 import { keepNeedsOrder, NeedsOrderSelect, withNeedsOrder, workNeedGroups } from "../needs-order.js";
 import { ON_SERVER, renderMatches, searchOf, useBrowserState, usePagePath } from "../render-env.js";
 

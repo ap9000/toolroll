@@ -1,7 +1,7 @@
 /** The message box: auto-grow, + menu, project chip, send and Stop. Rules: src/design/KIT.md; same markup as src/server/kit.ts. */
 import { useEffect, useLayoutEffect, useRef } from "react";
 import type { KeyboardEvent, ReactNode, Ref } from "react";
-import { composerSync, composerWorking, installKitBehavior, isPhone, openMenu } from "./behavior.js";
+import { composerSync, composerWatch, composerWorking, installKitBehavior, isPhone, openMenu } from "./behavior.js";
 import { cn } from "./utils.js";
 import { KIcon } from "./k-icon.js";
 
@@ -33,7 +33,13 @@ export function KComposer({ id, label, placeholder, value, onChange, onSend, onS
   const chip = useRef<HTMLButtonElement>(null);
   const empty = value.trim() === "";
   useEffect(() => { installKitBehavior(); }, []);
-  useLayoutEffect(() => { if (textarea.current) composerSync(textarea.current); }, [value]);
+  // Its first size waits for the browser's own layout (behavior.ts composerWatch); a changed value is sized at once.
+  const sized = useRef(false);
+  useLayoutEffect(() => {
+    if (!textarea.current) return;
+    if (sized.current) composerSync(textarea.current); else composerWatch(textarea.current);
+    sized.current = true;
+  }, [value]);
   useEffect(() => { composerWorking(id, working); }, [id, working]);
   const insert = (text: string) => {
     const node = textarea.current;

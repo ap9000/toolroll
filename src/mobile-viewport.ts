@@ -49,5 +49,7 @@ export const MOBILE_VIEWPORT_SCRIPT = String.raw`
   if(composer&&window.ResizeObserver){
     new ResizeObserver(function(){root.style.setProperty('--composer-height',Math.ceil(composer.getBoundingClientRect().height)+'px');}).observe(composer);
   }
-  update();
+  // The first reading waits for the next frame: its writes on <html> restyle the whole page, which the frame then does
+  // once with everything else, rather than on the spot in the task that installs it (right after the app hydrates).
+  schedule();
 })();`;

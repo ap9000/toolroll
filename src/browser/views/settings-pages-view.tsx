@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import type { CheckAccess } from "../../check-access.js";
-import { signedIn } from "../../oauth-run-token.js";
+import { signedIn } from "../../oauth-names.js";
 import type { ProjectHoldings } from "../../project-delete.js";
 import type { ProjectTool, ToolSpec } from "../../project-tools.js";
 import { qualityModeTitle } from "../../quality.js";

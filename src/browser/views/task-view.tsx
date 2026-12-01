@@ -10,7 +10,7 @@ import { HEADLINE_TONE, HEADLINES, type Headline } from "../../task-status.js";
 import { FormToken, PlanEditor, PlanSheet, PostForm, StepUpContext } from "../ui/index.js";
 import { CheckProgressLine, CompletionReceiptCard, MilestoneProgressCard, TaskStatusFallbackCard } from "../ui/task-parts.js";
 import type { AssignmentCard } from "../../assignment-presentation.js";
-import type { BrowserPlanSheet, BrowserTaskApproval, BrowserTaskDetailGroup, BrowserTaskFact, BrowserTaskLeadBlock, BrowserTaskMore, BrowserTaskSection, BrowserTaskThreadItem, BrowserTaskView } from "../../browser-workspace.js";
+import type { BrowserPlanSheet, BrowserTaskApproval, BrowserTaskLeadBlock, BrowserTaskMore, BrowserTaskSection, BrowserTaskThreadItem, BrowserTaskView } from "../../browser-workspace.js";
 import { approvalAsk, termsOf, type StepItem } from "../../design/kit.js";
 import { mintedNonce, mintRead, postInPlace, sentence, snapshotOf } from "../act.js";
 import type { JourneyStep } from "../../first-run.js";
@@ -26,6 +26,7 @@ import { TEXT_LIMITS } from "../../text-limits.js";
 import { pausedWords } from "../../steer-status.js";
 import { fullWhen, shortWhen } from "../../when.js";
 import { threadWhen, whenTitle } from "./when.js";
+import { TaskDetails, TaskVitals, WithCode } from "./task-facts.js";
 import { ActivityLine, AlsoViewing, useLiveTask, WORKSPACE_NUDGE } from "../live-task.js";
 import { presenceSummary, useWorkspacePresence } from "../presence.js";
 import { TaskMultiplayerBar } from "../multiplayer-bar.js";
@@ -562,17 +563,6 @@ function Fold({ summary, flatten, children }: { summary: string; flatten?: boole
   } } : {})}><summary>{summary}</summary>{children}</details>;
 }
 
-function FactValue({ fact }: { fact: BrowserTaskFact }) {
-  return <>{fact.parts.map((part, index) => typeof part === "string"
-    ? <span key={index}>{part}</span>
-    : "at" in part
-      ? <time key={index} dateTime={part.at} title={whenTitle(part.at)} className="k-num">{threadWhen(part.at)}</time>
-    : "seal" in part
-      ? <code key={index} className="k-mono">{part.seal}</code>
-      : <a key={index} href={part.href}>{part.label}</a>)}</>;
-}
-
-export { threadWhen, whenTitle } from "./when.js";
 
 /** One server-side thread entry: when, who and what, then its words, link and card. */
 function ThreadEntry({ item }: { item: BrowserTaskThreadItem }) {
@@ -610,55 +600,6 @@ export function attemptGlyph(label: string): GlyphKind {
   const word = label.split(" · ").at(-1) ?? "";
   const headline = HEADLINES.find(one => one === word);
   return headline === undefined ? "idle" : HEADLINE_GLYPH[HEADLINE_TONE[headline]];
-}
-
-/** Highest-signal provenance facts surfaced above the fold (Graphite/Linear pattern): Agent, Base, PR, Blockers, Usage.
- * Purely read-only; full grouped facts stay in the Details drawer. */
-function taskVitalsOf(details: readonly BrowserTaskDetailGroup[] | undefined): { label: string; fact: BrowserTaskFact }[] {
-  if (!details || details.length === 0) return [];
-  const byGroup = (title: string) => details.find(one => one.title === title)?.facts ?? [];
-  const find = (title: string, label: string) => byGroup(title).find(one => one.label === label);
-  const vitals: { label: string; fact: BrowserTaskFact }[] = [];
-  const agent = find("Work", "Agent");
-  if (agent !== undefined) vitals.push({ label: "Agent", fact: agent });
-  const base = find("Work", "Base");
-  if (base !== undefined) vitals.push({ label: "Base", fact: base });
-  const pr = find("Links", "Pull request");
-  if (pr !== undefined) vitals.push({ label: "Pull request", fact: pr });
-  const blocked = find("Links", "Blocked by");
-  if (blocked !== undefined) vitals.push({ label: "Blocked by", fact: blocked });
-  const usage = find("About", "Usage, this attempt") ?? find("About", "Usage, all attempts");
-  if (usage !== undefined) vitals.push({ label: "Usage", fact: usage });
-  return vitals;
-}
-
-/** Compact inline provenance strip under the task title: eliminates opening Details or scrolling for agent/base/PR/cost. */
-export function TaskVitals({ details, extra, className, dataAttr = "data-task-vitals" }: { details: readonly BrowserTaskDetailGroup[] | undefined; extra?: readonly { label: string; value: ReactNode }[]; className?: string; dataAttr?: "data-task-vitals" | "data-work-vitals" }) {
-  const vitals = taskVitalsOf(details);
-  const extras = extra ?? [];
-  if (vitals.length === 0 && extras.length === 0) return null;
-  return <dl className={cn("so-task-vitals", className)} {...(dataAttr === "data-task-vitals" ? { "data-task-vitals": "" } : { "data-work-vitals": "" })}>
-    {vitals.map(one => <div key={one.label} className="so-task-vital" data-vital={one.label.toLowerCase().replace(/\s+/g, "-")}>
-      <dt>{one.label}</dt>
-      <dd><FactValue fact={one.fact} /></dd>
-    </div>)}
-    {extras.map(one => <div key={one.label} className="so-task-vital" data-vital={one.label.toLowerCase().replace(/\s+/g, "-")}>
-      <dt>{one.label}</dt>
-      <dd>{one.value}</dd>
-    </div>)}
-  </dl>;
-}
-
-/** The Details drawer: the task's properties grouped Work, Links, Review and About. Read-only facts: every form lives
- * in a tab (docs/plans/one-page-task-and-agent.md). */
-export function TaskDetails({ view }: { view: BrowserTaskView }) {
-  const groups: BrowserTaskDetailGroup[] = (view.details ?? []).filter(group => group.facts.length > 0);
-  return <div className="k-sec" data-task-details>
-    {groups.map(group => <section key={group.title} className="k-sec" aria-label={group.title} data-detail-group={group.title}>
-      <h3>{group.title}</h3>
-      <KFacts rows={group.facts.map(fact => [fact.label, <span key={fact.label} data-detail-fact={fact.label}><FactValue fact={fact} /></span>] as const)} />
-    </section>)}
-  </div>;
 }
 
 /** "More about this task": what the work is and what it waits on first, then its options, then the records. */
@@ -1198,9 +1139,4 @@ export const ResultStatusAct = createContext<HTMLElement | null>(null);
  * the status's one act, so nothing the result warns about is under the act that completes it. Null anywhere else. */
 export const ResultStatusWarnings = createContext<HTMLElement | null>(null);
 
-/** A sentence whose `backticked` parts are commands to type (a sign-in's `claude auth login`): those parts as code.
- * The Work screen's rows and panel use it too, so a command never shows its backticks. */
-export function WithCode({ text }: { text: string }) {
-  const parts = text.split(/`([^`\n]+)`/);
-  return <>{parts.map((part, index) => index % 2 === 1 ? <code key={index} className="k-mono">{part}</code> : part === "" ? null : <span key={index}>{part}</span>)}</>;
-}
+export { TaskDetails };

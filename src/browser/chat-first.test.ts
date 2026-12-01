@@ -4,7 +4,9 @@ import { createRoot } from "react-dom/client";
 import type { Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { BrowserHome, BrowserMessage, BrowserWorkspace } from "../browser-workspace.js";
-import { REPLACED_THREAD_DIVIDER, WorkspaceApp } from "./app.js";
+import { WorkspaceApp } from "./app.js";
+import { lazyPartsReady } from "./lazy-views.js";
+import { REPLACED_THREAD_DIVIDER } from "./lead-chat.js";
 
 const home: BrowserHome = {
   agents: [{ runId: 3, taskId: "t-1", title: "Fix the login button", phase: "Building", agent: "Claude", since: "2026-10-05T10:00:00.000Z", href: "/t/t-1" }],
@@ -35,6 +37,8 @@ const workspace = (over: Partial<BrowserWorkspace> = {}): BrowserWorkspace => ({
 
 let root: Root | null = null;
 const mount = async (initial: BrowserWorkspace) => {
+  // As the app's start does: the page's split parts (here the lead chat's chunk) first, then the render.
+  await lazyPartsReady(initial);
   const host = document.createElement("div"); document.body.append(host); root = createRoot(host);
   await act(async () => root!.render(createElement(WorkspaceApp, { initial })));
 };
