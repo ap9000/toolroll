@@ -167,7 +167,7 @@ export function createChatHandlers(
         operation: url.searchParams.has('conversation') ? 'show' : 'list',
         args: { ...(url.searchParams.has('conversation') ? { conversationId: url.searchParams.get('conversation') } : {}),
           ...(url.searchParams.has('lead') ? { leadId: url.searchParams.get('lead') } : {}) },
-      }), { name: who.name, generation: who.session.generation }, who.session.csrf);
+      }), { name: who.name, generation: who.session.generation });
       if (!reply.ok || !reply.snapshot) return refuse(response, who, 403, reply.message, '/chat?private=1');
       if (url.searchParams.has('proposal')) {
         const id = Number(url.searchParams.get('proposal')), selected = reply.snapshot.selected;

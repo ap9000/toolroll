@@ -112,7 +112,7 @@ export interface ServerRuntime {
   liveTurnStarted: (thread: number) => void;
   leadConversationRows: (who: Who, principal: VerifiedApprover, focusTask: TaskChatFocus | null, now: Date, chatProject?: string | null) => { messages: LeadMessage[]; proposals: LeadProposal[]; decisions: Map<number, Decision>; coordinatorProposals: CoordinatorProposal[]; pending: LeadTurn | null; recent: LeadTurn[]; ask: LeadAsk | null; staleAsk: number | null; asks: Map<number, LeadAsk>; queue: Map<number, import("../lead-queue.js").LeadQueueRow>; previous: ReplacedThread | null; failure: string | null; };
   demoLeadHere: () => DemoLead | null;
-  teamBrowserReply: (reply: TeamResponse, actor: { name: string; generation: number; }, csrf: string) => TeamResponse;
+  teamBrowserReply: (reply: TeamResponse, actor: { name: string; generation: number; }) => TeamResponse;
   team: ReturnType<typeof createTeamRuntime>;
   /** The personal lead queue (lead-queue-runtime.ts): a message sent while the person's lead is busy waits here. */
   personalQueue: ReturnType<typeof createPersonalQueueRuntime>;

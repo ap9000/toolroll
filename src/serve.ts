@@ -689,7 +689,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     ...(options.subscriptionChatRunner ? { subscriptionRunner: options.subscriptionChatRunner } : {}),
   });
   // Only browser sessions receive HTML cards. The CLI keeps its summary contract.
-  const teamBrowserReply = (reply: TeamResponse, actor: { name: string; generation: number }, _csrf: string): TeamResponse => {
+  const teamBrowserReply = (reply: TeamResponse, actor: { name: string; generation: number }): TeamResponse => {
     const snapshot = reply.snapshot;
     if (!snapshot?.selected || !snapshot.proposals) return reply;
     return { ...reply, snapshot: { ...snapshot, proposals: snapshot.proposals.map(summary => {

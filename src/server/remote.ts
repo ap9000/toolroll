@@ -32,7 +32,7 @@ export interface RemoteRuntime {
   admitBearer: (request: IncomingMessage, actor: { name: string; principal?: Principal; }) => Admission;
   allowedHost: (host: string | undefined) => boolean;
   team: { execute: import("../team-contract.js").TeamExecute; start: () => void; close: () => Promise<void>; pass: () => Promise<void>; cursor: (actor: import("../team-contract.js").TeamActor, conversationId?: string) => number | null; domain: import("../team-leads.js").TeamLeads; };
-  teamBrowserReply: (reply: TeamResponse, actor: { name: string; generation: number; }, csrf: string) => TeamResponse;
+  teamBrowserReply: (reply: TeamResponse, actor: { name: string; generation: number; }) => TeamResponse;
   requestBudget: RequestBudget;
   options: ServeOptions;
   coding: CodingWorkspace | null;
@@ -130,7 +130,7 @@ export function createRemoteHandlers(runtime: RemoteRuntime) {
       const reply = await team.execute(actor, input);
       if (actor.principal !== undefined) return reply;
       const who = identify(request, false);
-      return who?.via === 'cookie' ? teamBrowserReply(reply, actor, who.session.csrf) : reply;
+      return who?.via === 'cookie' ? teamBrowserReply(reply, actor) : reply;
     },
   });
   // Remote CLI: one live API token names the person; the shared command boundary decides everything else.

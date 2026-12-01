@@ -460,7 +460,7 @@ behind it. A project chosen without script is a native select drawn as the chip 
 
 The box's note and its refusal sit **under** it in small dim words (all inside `.k-composer-field`), never inside it:
 a toggle chip's longer words follow it there without script (`k-on-note`, `k-off-note`). A refused send keeps the
-words in the box with the reason under it (`composerError`). On a phone every control is a filled 44px target; with
+words in the box with the reason under it. On a phone every control is a filled 44px target; with
 the keyboard up (`visualViewport` → `html.kb-open`, `--kb`) a docked composer (`k-composer-dock`) rides just above it
 and the dock steps aside. A form whose send the phone dock carries (`k-dock-send`, as New task) hides the round send
 on a phone.

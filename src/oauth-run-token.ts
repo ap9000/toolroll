@@ -24,7 +24,7 @@ export const mintsRunTokens = (values: Readonly<Record<string, string>> | readon
 
 const loopback = (url: URL) => url.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname);
 /** A sign-in address Toolroll will send a token to: https, or a stand-in on this computer. */
-export const signInAddress = (value: unknown): value is string => {
+const signInAddress = (value: unknown): value is string => {
   if (typeof value !== "string") return false;
   try { const url = new URL(value); return url.protocol === "https:" || loopback(url); } catch { return false; }
 };

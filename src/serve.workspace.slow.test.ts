@@ -15,10 +15,9 @@ import { addApprover, approve, hashPassword, propose } from "./scope.js";
 import { storeEvidence } from "./evidence.js";
 import { createDecisionServer, earlierVersionsWords } from "./serve.js";
 import { assignmentOf } from "./assignment.js";
-import { Window, type Element, type HTMLAnchorElement, type HTMLFormElement } from "happy-dom";
+import { Window, type Element, type HTMLFormElement } from "happy-dom";
 import { presented, workListOf, workspaceOf, sealScopeFixture } from "../test/serve-kit.js";
 import { handoffBytes } from "../test/handoff-fixture.js";
-import type { BrowserWorkspace } from "./browser-workspace.js";
 import { workIndexPage } from "./work-index.js";
 import { drawnPage } from "../test/native-page.js";
 

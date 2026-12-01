@@ -416,6 +416,6 @@ function scriptFetcher(paths: readonly string[]): string {
 /** Set by the app once this build's bundle has run (app.tsx): its scripts are in this browser's cache, so a page asks for
  * them only after the stylesheets (FETCH_NOW), where compiling them from the cache can't hold up the first frame; the
  * early ask on the first stylesheet's load is for a first visit, whose scripts have a round trip to make. */
-export const SCRIPTS_CACHED_KEY = 'so-scripts';
+const SCRIPTS_CACHED_KEY = 'so-scripts';
 /** After the stylesheets (an inline script waits for them all): ask now, if no stylesheet's load asked already. */
 const FETCH_NOW = 'if(window.__soFetchScripts)window.__soFetchScripts();';

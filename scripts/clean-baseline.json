@@ -1,7 +1,7 @@
 {
   "oxlint": {
     "eslint(no-unneeded-ternary)": 1,
-    "eslint(no-unused-vars)": 191,
+    "eslint(no-unused-vars)": 190,
     "eslint(no-useless-computed-key)": 2,
     "eslint(no-useless-concat)": 10,
     "eslint(no-useless-escape)": 6,
@@ -23,7 +23,7 @@
     "typescript(no-useless-default-assignment)": 5,
     "typescript(only-throw-error)": 10,
     "typescript(prefer-promise-reject-errors)": 11,
-    "typescript(require-array-sort-compare)": 80,
+    "typescript(require-array-sort-compare)": 78,
     "typescript(switch-exhaustiveness-check)": 31,
     "typescript(unbound-method)": 191,
     "unicorn(no-new-array)": 2,
@@ -35,7 +35,7 @@
     "unicorn(prefer-string-starts-ends-with)": 10
   },
   "knip": {
-    "exports": 249,
+    "exports": 246,
     "types": 56
   },
   "tsc": {

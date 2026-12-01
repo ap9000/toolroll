@@ -59,16 +59,6 @@ export function composerWatch(textarea: HTMLTextAreaElement): void {
   for (const send of box.querySelectorAll<HTMLButtonElement>(".k-send[data-gate]:not(:disabled)")) send.setAttribute("aria-disabled", String(!on));
 }
 
-/** Show or clear the composer's refusal under the whole box; the words stay in it. */
-export function composerError(id: string, message: string | null): void {
-  const slot = document.getElementById(`${id}-err`);
-  const textarea = document.getElementById(`${id}-text`);
-  if (slot) slot.textContent = message ?? "";
-  if (textarea) {
-    if (message) textarea.setAttribute("aria-invalid", "true");
-    else textarea.removeAttribute("aria-invalid");
-  }
-}
 
 /** Swap the send for Stop while the work runs (the icon morphs; nothing fades). */
 export function composerWorking(id: string, working: boolean): void {
@@ -102,7 +92,7 @@ type Open = {
 const stack: Open[] = [];
 
 /** Place a popover beside its trigger at a desk (below, or above when there is no room). */
-export function anchor(panel: HTMLElement, trigger: HTMLElement | null): void {
+function anchor(panel: HTMLElement, trigger: HTMLElement | null): void {
   if (trigger === null || !trigger.isConnected) return;
   const at = trigger.getBoundingClientRect();
   const width = panel.offsetWidth || 336;

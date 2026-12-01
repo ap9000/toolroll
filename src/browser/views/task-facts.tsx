@@ -7,7 +7,7 @@ import { KFacts } from "../ui/kit/index.js";
 import { cn } from "../ui/kit/utils.js";
 import { threadWhen, whenTitle } from "./when.js";
 
-export function FactValue({ fact }: { fact: BrowserTaskFact }) {
+function FactValue({ fact }: { fact: BrowserTaskFact }) {
   return <>{fact.parts.map((part, index) => typeof part === "string"
     ? <span key={index}>{part}</span>
     : "at" in part
@@ -19,7 +19,7 @@ export function FactValue({ fact }: { fact: BrowserTaskFact }) {
 
 /** Highest-signal provenance facts surfaced above the fold (Graphite/Linear pattern): Agent, Base, PR, Blockers, Usage.
  * Purely read-only; full grouped facts stay in the Details drawer. */
-export function taskVitalsOf(details: readonly BrowserTaskDetailGroup[] | undefined): { label: string; fact: BrowserTaskFact }[] {
+function taskVitalsOf(details: readonly BrowserTaskDetailGroup[] | undefined): { label: string; fact: BrowserTaskFact }[] {
   if (!details || details.length === 0) return [];
   const byGroup = (title: string) => details.find(one => one.title === title)?.facts ?? [];
   const find = (title: string, label: string) => byGroup(title).find(one => one.label === label);
