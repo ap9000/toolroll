@@ -473,7 +473,9 @@ describe("workspace package 1: one navigation shell, Work views, and one truthfu
     // Approve & start), the opened task and chat show that act; the safe
     // status fragment keeps the navigation label. While the work only waits or
     // runs, the task page, where it is shown, offers no act.
-    const agree = async (taskId: string, token: string, action: string, act?: string): Promise<void> => {
+    // `here`: what the task page itself offers where the others link to it: a failed task's Retry (behind Review and
+    // retry), or nothing where the link opens what the page already shows (a result's failed check, under its status).
+    const agree = async (taskId: string, token: string, action: string, act?: string, here?: string | null): Promise<void> => {
       // Work's row (its list, as the page's own snapshot carries it): the status, and the one act a row that waits on
       // the person offers (other rows open the task, beside the list).
       const listed = workListOf(workspaceOf(await page(cookie, "/"))).rows.find(row => row.id === taskId)!;
@@ -491,7 +493,7 @@ describe("workspace package 1: one navigation shell, Work views, and one truthfu
       const task = await readStanding(await page(cookie, `/t/${taskId}`));
       if (task.token === null) expect(task.label, "task: its current step").toBe(work.label);
       else expect({ token: task.token, label: task.label }, "task").toEqual(work);
-      expect(task.action, "task").toBe(["ready", "waiting-dependency", "running"].includes(token) ? null : act ?? action);
+      expect(task.action, "task").toBe(["ready", "waiting-dependency", "running"].includes(token) ? null : here !== undefined ? here : act ?? action);
     };
     await agree(id, "needs-approval", "Review plan", "Approve");
     approve(store, id, "alex", now, store.getScope(id)!.digest, approverToken);
@@ -566,11 +568,14 @@ describe("workspace package 1: one navigation shell, Work views, and one truthfu
     await agree('t-scope-status', 'needs-approval', 'Review plan', 'Approve');
     expect(store.getScope('t-scope-status')!.approvedDigest).toBe(signed.approvedDigest);
     store.setTaskState('t-scope-status', 'failed', now);
-    await agree('t-scope-status', 'failed', 'Review and retry');
+    // Failed leads over the changed plan's approval (the shared status: a failure never yields to an approval).
+    await agree('t-scope-status', 'failed', 'Review and retry', undefined, 'Retry');
     finished('t-status-check', 'Failed check', alpha, { verdict: 'refuted', reasons: ["the repository's approved verification command exited 1"] });
-    await agree('t-status-check', 'checks-failed', 'Open the failed check');
+    await agree('t-status-check', 'checks-failed', 'Open the failed check', undefined, null);
+    expect(await page(cookie, '/t/t-status-check')).toMatch(/data-status-detail="checks"[^>]*>(?:<[^>]+>)*Failed/);
     finished('t-status-missing', 'Missing proof', alpha, null);
-    await agree('t-status-missing', 'verification-needed', 'Run checks');
+    await agree('t-status-missing', 'verification-needed', 'Run checks', undefined, null);
+    expect(await page(cookie, '/t/t-status-missing')).toMatch(/data-status-detail="checks"[^>]*>(?:<[^>]+>)*Didn&#x27;t run/);
     const oldResultScope = store.getScope('t-status-check')!;
     propose(store, { taskId: 't-status-check', goal: 'A new scope after the failed check', touches: oldResultScope.touches, acceptance: oldResultScope.acceptance, now });
     store.setTaskState('t-status-check', 'queued', now);

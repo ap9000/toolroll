@@ -1670,7 +1670,9 @@ export function buildTaskView(data: TaskViewInput): BrowserTaskView {
     earlier,
     approval: approvalView,
     approvalPlacement: approvalLeads ? "lead" : "plan",
-    approve: data.archived != null || sheetInput === null || dependencyChoiceNeeded || data.csrf === "" ? null : approveKitOf(sheetInput, data.approvalFresh ?? null),
+    // A failed task's one act is its retry, as the shared status says on every surface (workspace-projection.ts: a
+    // failure never yields to an approval); a plan that changed meanwhile is approved once the retry asks for it.
+    approve: data.archived != null || sheetInput === null || dependencyChoiceNeeded || data.csrf === "" || retry != null ? null : approveKitOf(sheetInput, data.approvalFresh ?? null),
     approved: scope !== null && approval.approved ? approvedKitOf(scope, approval, data.approvalProof ?? null) : null,
     more,
     audit: facts.some(one => one.label === "Audit") ? { label: "Full record", href: taskLinkOf({ task: rootOf, record: true }) } : null,
