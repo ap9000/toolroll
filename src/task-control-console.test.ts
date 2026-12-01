@@ -135,7 +135,8 @@ describe("the exact-run control on the console (v52)", () => {
     const paused = controlOf(await page(cookie, "/t/payouts"));
     expect(paused).toContain('data-task-control="paused"');
     expect(paused).toMatch(new RegExp(`<input type="hidden" name="run" value="${runId}"/?>`));
-    expect(paused).toContain("preserved");
+    // Clean cards (2026-12-01): the work is "saved in its project copy"; the folder itself sits under Details.
+    expect(paused).toContain("Any uncommitted work is saved in its project copy.");
     expect(controlOf(await (await fetch(url("/chat?task=payouts"), { headers: { cookie } })).text())).toContain('data-task-control="paused"');
   });
 
@@ -308,7 +309,8 @@ describe("the exact-run control on the console (v52)", () => {
     store.finishRun(reviewRun, { outcome: "failed", reason: "interrupted", now: new Date(), stopSettlement: "interrupted" });
     const after = await page(alex, "/t/payouts");
     expect(after).toContain('data-task-control="review-stopped"');
-    expect(after).toContain(`Run #${reviewRun} was stopped by alex.`);
+    // Clean cards (2026-12-01) name every attempt Build #, never Run # (card-presentation.test.ts).
+    expect(after).toContain(`Build #${reviewRun} was stopped by alex.`);
     expect(after).not.toMatch(/Review again|action="[^"]*retry-review|>Resume<\/button>/);
     expect(after).toContain(`href="/r/${runId}"`);
     expect((await fetch(url(`/r/${runId}`), { headers: { cookie: alex } })).status).toBe(200);
