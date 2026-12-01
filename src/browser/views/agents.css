@@ -63,15 +63,15 @@
 
 /* Live tile pills & quick actions (token-only, signal palette). */
 .agents-live-pills { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-.agents-live-pill { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border: 1px solid var(--so-line); border-radius: var(--so-radius-full); background: var(--so-raised); color: var(--so-ink); font: 500 11px/1.4 var(--so-font-sans); font-variant-numeric: tabular-nums; }
-.agents-live-pill--signal { border-color: var(--so-signal); background: var(--so-signal-soft); color: var(--so-signal); }
-.agents-live-tile-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding-top: 2px; border-top: 1px solid var(--so-line); }
-.agents-live-act-btn { display: inline-flex; align-items: center; justify-content: center; height: 26px; padding: 0 10px; border: 1px solid var(--so-line); border-radius: var(--so-radius-sm); background: var(--so-paper); color: var(--so-ink); font: 500 11.5px/1 var(--so-font-sans); cursor: pointer; }
-.agents-live-act-btn:hover:not(:disabled) { background: var(--so-raised); border-color: var(--so-field-line); }
-.agents-live-act-btn:focus-visible { outline: 2px solid var(--so-signal); outline-offset: 2px; }
-.agents-live-act-btn:disabled { opacity: .55; cursor: default; }
-.agents-live-act-btn--danger { color: var(--so-danger); }
-.agents-live-act-btn--danger:hover:not(:disabled) { background: var(--so-danger-soft); border-color: var(--so-danger); }
+[data-view] .agents-live-pill, .agents-live-pill { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border: 1px solid var(--so-line); border-radius: var(--so-radius-full); background: var(--so-raised); color: var(--so-ink); font: 500 11px/1.4 var(--so-font-sans); font-variant-numeric: tabular-nums; }
+[data-view] .agents-live-pill--signal, .agents-live-pill--signal { border-color: var(--so-signal); background: var(--so-signal-soft); color: var(--so-signal); }
+.agents-live-tile-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding-top: 8px; border-top: 1px solid var(--so-line); }
+[data-view] .agents-live-act-btn, .agents-live-act-btn { display: inline-flex; align-items: center; justify-content: center; height: 26px; padding: 0 10px; border: 1px solid var(--so-line); border-radius: var(--so-radius-sm); background: var(--so-paper); color: var(--so-ink); font: 500 11.5px/1 var(--so-font-sans); cursor: pointer; }
+[data-view] .agents-live-act-btn:hover:not(:disabled), .agents-live-act-btn:hover:not(:disabled) { background: var(--so-raised); border-color: var(--so-field-line); }
+[data-view] .agents-live-act-btn:focus-visible, .agents-live-act-btn:focus-visible { outline: 2px solid var(--so-signal); outline-offset: 2px; }
+[data-view] .agents-live-act-btn:disabled, .agents-live-act-btn:disabled { opacity: .55; cursor: default; }
+[data-view] .agents-live-act-btn--danger, .agents-live-act-btn--danger { color: var(--so-danger); }
+[data-view] .agents-live-act-btn--danger:hover:not(:disabled), .agents-live-act-btn--danger:hover:not(:disabled) { background: var(--so-danger-soft); border-color: var(--so-danger); }
 .agents-live-act-msg { margin: 0; font-size: 11.5px; color: var(--so-muted); }
 
 /* Slide-over Unified Inspector Drawer (desktop right sheet, phone bottom sheet). */
@@ -91,26 +91,26 @@
   flex-direction: column;
   gap: 12px;
   overflow: hidden;
-  animation: agents-drawer-in 180ms var(--so-ease-out) both;
 }
+.agents-inspector-drawer.ui-dialog-content[data-state="open"] { animation: agents-drawer-in 180ms var(--so-ease-out) both; }
 .agents-inspector-drawer.ui-dialog-content[data-state="closed"] { animation: agents-drawer-out 140ms ease-in both; }
 @keyframes agents-drawer-in { from { opacity: 0; transform: translateX(24px); } to { opacity: 1; transform: translateX(0); } }
 @keyframes agents-drawer-out { from { opacity: 1; transform: translateX(0); } to { opacity: 0; transform: translateX(24px); } }
 .agents-inspector-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; padding-right: 2px; }
 .agents-inspector-steer { display: flex; flex-direction: column; gap: 6px; padding-top: 10px; border-top: 1px solid var(--so-line); }
 .agents-inspector-steer-row { display: flex; align-items: flex-end; gap: 8px; }
-.agents-inspector-steer-input { flex: 1 1 auto; min-width: 0; min-height: 38px; max-height: 120px; resize: vertical; padding: 8px 10px; border: 1px solid var(--so-input-line); border-radius: var(--so-radius-md); background: var(--so-raised); color: var(--so-ink); font: 400 13px/1.45 var(--so-font-sans); }
-.agents-inspector-steer-input:focus-visible { outline: 2px solid var(--so-signal); outline-offset: 1px; border-color: var(--so-signal); }
-.agents-inspector-steer-send { height: 38px; padding: 0 14px; border: 1px solid var(--so-signal); border-radius: var(--so-radius-md); background: var(--so-signal); color: var(--so-on-signal); font: 500 12.5px/1 var(--so-font-sans); cursor: pointer; flex: none; }
-.agents-inspector-steer-send:disabled { opacity: .45; cursor: default; }
+[data-view] .agents-inspector-steer-input, .agents-inspector-steer-input { flex: 1 1 auto; min-width: 0; min-height: 38px; max-height: 120px; resize: vertical; padding: 8px 10px; border: 1px solid var(--so-input-line); border-radius: var(--so-radius-md); background: var(--so-raised); color: var(--so-ink); font: 400 13px/1.45 var(--so-font-sans); }
+[data-view] .agents-inspector-steer-input:focus-visible, .agents-inspector-steer-input:focus-visible { outline: 2px solid var(--so-signal); outline-offset: 1px; border-color: var(--so-signal); }
+[data-view] .agents-inspector-steer-send, .agents-inspector-steer-send { height: 38px; padding: 0 14px; border: 1px solid var(--so-signal); border-radius: var(--so-radius-md); background: var(--so-signal); color: var(--so-on-signal); font: 500 12.5px/1 var(--so-font-sans); cursor: pointer; flex: none; }
+[data-view] .agents-inspector-steer-send:disabled, .agents-inspector-steer-send:disabled { opacity: .45; cursor: default; }
 
 /* Live worktree diff tab inside the inspector drawer. */
 .agents-diff-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.agents-diff-badge { display: inline-flex; align-items: center; gap: 5px; padding: 2px 9px; border: 1px solid var(--so-line); border-radius: var(--so-radius-full); background: var(--so-raised); color: var(--so-ink); font: 500 11.5px/1.4 var(--so-font-sans); }
-.agents-diff-badge--live { border-color: var(--so-signal); background: var(--so-signal-soft); color: var(--so-signal); }
+[data-view] .agents-diff-badge, .agents-diff-badge { display: inline-flex; align-items: center; gap: 5px; padding: 2px 9px; border: 1px solid var(--so-line); border-radius: var(--so-radius-full); background: var(--so-raised); color: var(--so-ink); font: 500 11.5px/1.4 var(--so-font-sans); }
+[data-view] .agents-diff-badge--live, .agents-diff-badge--live { border-color: var(--so-signal); background: var(--so-signal-soft); color: var(--so-signal); }
 .agents-diff-totals { font-size: 12px; color: var(--so-muted); font-variant-numeric: tabular-nums; }
 .agents-diff-list { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 0; list-style: none; }
-.agents-diff-file { border: 1px solid var(--so-line); border-radius: var(--so-radius-md); background: var(--so-paper); overflow: hidden; }
+[data-view] .agents-diff-file, .agents-diff-file { border: 1px solid var(--so-line); border-radius: var(--so-radius-md); background: var(--so-paper); overflow: hidden; }
 .agents-diff-file-row { display: flex; align-items: center; gap: 8px; padding: 7px 10px; font-size: 12.5px; }
 .agents-diff-file-path { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--so-font-mono); color: var(--so-ink); }
 .agents-diff-file-stat { flex: none; font-size: 11.5px; font-variant-numeric: tabular-nums; display: inline-flex; gap: 6px; }
@@ -123,6 +123,8 @@
 .agents-diff-ln { color: var(--so-muted); text-align: right; padding-right: 6px; user-select: none; font-variant-numeric: tabular-nums; }
 .agents-diff-sigil { color: var(--so-muted); user-select: none; }
 .agents-diff-code { white-space: pre-wrap; word-break: break-word; color: var(--so-ink); }
+.agents-add { color: var(--so-success); }
+.agents-del { color: var(--so-danger); }
 
 /* Terminal tab inside the inspector drawer. */
 .agents-term-card { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; padding: 16px; border: 1px solid var(--so-line); border-radius: var(--so-radius-card); background: var(--so-raised); }
