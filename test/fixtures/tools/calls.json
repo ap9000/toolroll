@@ -75,7 +75,7 @@
       { "kind": "about-you", "text": "Keep copy terse.", "replaces": 2 }
     ],
     "manage_standing_directions": [
-      { "action": "add", "text": "Never use amber or yellow in UI." },
+      { "action": "add", "text": "Never use the warning colour in UI." },
       { "action": "add", "repo": "r1", "text": "Use Signal palette tokens for badges." },
       { "action": "add", "scope": "global", "text": "Keep commit subjects short.", "enabled": false },
       { "action": "list" },

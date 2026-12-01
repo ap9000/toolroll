@@ -1,7 +1,7 @@
 /**
  * Shared Browser Drawer & Panel (`browser.v1`, ADR 0007).
  *
- * Dark-mode Signal-token UI (zero amber/yellow):
+ * Dark-mode Signal-token UI (no warning colour, DESIGN.md):
  * - Live viewport screenshot with normalized click-to-interact & wheel coordinate forwarding.
  * - URL navigation bar (Open / Go / Back / Forward / Reload / Close).
  * - Explicit `Take over` / `Hand back to agent` toggle using `!important` Tailwind border utilities so
@@ -587,7 +587,7 @@ export function SharedBrowserPanel({
         </button>
       </form>
 
-      {/* Status / Reason banners (Signal or danger only — zero amber/yellow) */}
+      {/* Status / Reason banners (Signal or danger only — never the warning colour) */}
       {activeSession?.takeoverReason && activeSession.takeover && (
         <div
           className="rounded-md !border !border-[var(--so-signal)]/30 !bg-[var(--so-signal-soft)] px-3 py-2 text-[12px] text-foreground"

@@ -153,11 +153,12 @@ describe("SharedBrowserPanel Web UI", () => {
     expect(img).not.toBeNull();
     expect(img!.src).toContain("/api/browser/frame?session=br-work");
 
-    // Take over button uses !border Tailwind utility and zero amber/yellow classes
+    // Take over button uses !border Tailwind utility and no warning-colour or yellow classes (the design guard keeps
+    // the other name for that colour out of every source)
     const takeoverBtn = host.querySelector<HTMLButtonElement>("[data-shared-browser-takeover]")!;
     expect(takeoverBtn.textContent).toBe("Take over");
     expect(takeoverBtn.className).toContain("!border");
-    expect(host.innerHTML).not.toMatch(/\b(amber|yellow)\b/i);
+    expect(host.innerHTML).not.toMatch(/\byellow\b|--so-warning|\b(?:text|bg|border|ring|outline|fill|stroke)-warning\b/i);
 
     // Toggle takeover ON
     await act(async () => {
