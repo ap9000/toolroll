@@ -546,10 +546,14 @@ export class RelayRoom<S> {
     return { ok: { ok: true, devices: next.size } };
   }
 
-  /** WS /v1/connect — relay/PROTOCOL.md "Connect order". From the signature's await to `accept` nothing awaits: the
-   * checks and the slot reservation happen in one turn, and `accept` (called by the host with the new socket, in that
-   * same turn) takes the slot. */
-  async connect(parsed: ParsedToken | null): Promise<{ refusal: Refusal } | { role: Role; accept: (ws: S) => void }> {
+  /** Phone admissions decided but not yet accepted or cancelled: they hold their slot under the room's cap. */
+  private readonly pending = new Set<{ role: Role; peerId: string }>();
+
+  /** WS /v1/connect — relay/PROTOCOL.md "Connect order". After the signature's await nothing awaits until the decision:
+   * a phone's slot is reserved with its cap check, in that turn. The host then calls exactly one of `accept` (with the
+   * new socket) or `cancel` (the upgrade didn't happen); `accept` re-reads the room as it is then, all in one
+   * synchronous step — a daemon's epoch is the room's next one at that moment, so racing daemons never share one. */
+  async connect(parsed: ParsedToken | null): Promise<{ refusal: Refusal } | { role: Role; accept: (ws: S) => void; cancel: () => void }> {
     if (parsed === null) return { refusal: TOKEN_INVALID };
     const machine = this.host.machine();
     if (machine === null || machine.machineId !== parsed.machineId) return { refusal: MACHINE_UNKNOWN };
@@ -562,7 +566,7 @@ export class RelayRoom<S> {
       key = { pub: machine.pub, revoked: false };
     }
     const signed = await verifyEd25519(fromB64Url(key.pub), parsed.input, parsed.sig);
-    // ---- From here to the accept nothing awaits. ----
+    // ---- From here to the decision nothing awaits. ----
     const after = this.host.machine();
     if (after === null || after.pub !== machine.pub) return { refusal: MACHINE_UNKNOWN };
     if (parsed.role === "device") {
@@ -576,27 +580,40 @@ export class RelayRoom<S> {
     if (key.revoked) return { refusal: refusal(403, "device_revoked") };
     const replay = this.jti(parsed, claims.jti, claims.exp);
     if (replay !== null) return { refusal: replay };
-    const now = this.host.now();
-    if (parsed.role === "daemon") {
-      return { role: "daemon", accept: ws => {
+    if (parsed.role !== "daemon" && this.daemon(after.epoch) === null) return { refusal: refusal(503, "daemon_unavailable") };
+    const role = parsed.role, peerId = parsed.deviceId ?? parsed.pairSessionId ?? "daemon";
+    const sameDevice = (one: { role: Role; peerId: string }): boolean => role === "device" && one.role === "device" && one.peerId === peerId;
+    if (role !== "daemon" && [...this.phones().map(phone => phone.att), ...this.pending].filter(one => !sameDevice(one)).length >= LIMITS.socketsPerMachine) {
+      return { refusal: refusal(429, "too_many_peers", 5) };
+    }
+    if (role === "daemon") {
+      return { role, cancel: () => {}, accept: ws => {
+        const now = this.host.now(), current = this.host.machine();
+        if (current === null) { this.host.close(ws, CLOSE.normal, "machine_deleted"); return; }
         // A newer daemon proved the machine key: the old one gets 4409 and its phones go with it.
-        const old = this.daemon(after.epoch);
+        const old = this.daemon(current.epoch);
         this.retireDaemon(old, old === null ? null : this.stateOf(old, "daemon"), CLOSE.superseded, "superseded");
-        const epoch = after.epoch + 1;
+        const epoch = current.epoch + 1;
         this.host.daemonOpened(epoch);
         this.host.save(ws, { role: "daemon", connId: 0, epoch, peerId: "daemon", openedAt: now, firstAt: now, lastAt: now, closed: false }, true);
         this.host.log({ event: "open", leg: "daemon" });
       } };
     }
-    const daemon = this.daemon(after.epoch);
-    if (daemon === null) return { refusal: refusal(503, "daemon_unavailable") };
-    const role = parsed.role, peerId = parsed.deviceId ?? parsed.pairSessionId!;
-    const sameDevice = (att: SocketState): boolean => role === "device" && att.role === "device" && att.peerId === peerId;
-    if (this.phones().filter(phone => !sameDevice(phone.att)).length >= LIMITS.socketsPerMachine) return { refusal: refusal(429, "too_many_peers", 5) };
-    return { role, accept: ws => {
+    const slot = { role, peerId };
+    this.pending.add(slot);
+    return { role, cancel: () => { this.pending.delete(slot); }, accept: ws => {
+      if (!this.pending.delete(slot)) return;
+      const now = this.host.now(), epoch = this.host.machine()?.epoch ?? -1, daemon = this.daemon(epoch);
+      // The daemon left (or was replaced) before the socket existed: this phone's Noise session has nobody to reach.
+      if (daemon === null) {
+        const att: SocketState = { role, connId: 0, epoch, peerId, openedAt: now, firstAt: 0, lastAt: now, closed: true };
+        this.host.save(ws, att, true);
+        this.host.close(ws, CLOSE.daemonGone, "daemon_gone");
+        return;
+      }
       for (const phone of this.phones()) if (sameDevice(phone.att)) this.closePhone(phone.ws, phone.att, CLOSE.superseded, "superseded", true);
       const connId = this.host.takeConnId();
-      this.host.save(ws, { role, connId, epoch: after.epoch, peerId, openedAt: now, firstAt: 0, lastAt: now, closed: false, buckets: phoneBuckets(now) }, true);
+      this.host.save(ws, { role, connId, epoch, peerId, openedAt: now, firstAt: 0, lastAt: now, closed: false, buckets: phoneBuckets(now) }, true);
       this.host.send(daemon, encodeEnvelope(OP.PEER_OPEN, connId, jsonBytes({ role, id: peerId })));
       this.host.log({ event: "open", leg: role });
     } };

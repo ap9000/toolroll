@@ -367,7 +367,12 @@ export async function startReferenceRelay(opts: ReferenceRelayOptions = {}): Pro
     /** This upgrade's slot in its address's socket count, held from the cap check until the socket is attached (then
      * attach owns it) or the upgrade ends any other way (refused, failed, or the socket closed meanwhile). */
     let slot: { ip: string } | null = null;
-    const release = (): void => { if (slot !== null) { dropSocket(slot.ip); slot = null; } };
+    /** The room's reservation for a decided phone, given back the same way when no socket comes of it. */
+    let cancel: (() => void) | null = null;
+    const release = (): void => {
+      if (slot !== null) { dropSocket(slot.ip); slot = null; }
+      if (cancel !== null) { cancel(); cancel = null; }
+    };
     socket.once("close", release);
     const reject = (refusal: Refusal, extra: Record<string, unknown> = {}): void => { release(); rejectUpgrade(socket, refused("/v1/connect", refusal, extra)); };
     void (async () => {
@@ -390,10 +395,11 @@ export async function startReferenceRelay(opts: ReferenceRelayOptions = {}): Pro
       if (room === undefined) return reject(MACHINE_UNKNOWN, tag);
       const decided = await room.protocol.connect(parsed);
       if ("refusal" in decided) return reject(decided.refusal, tag);
+      cancel = decided.cancel;
       if (slot === null || socket.destroyed) return release(); // the client went away during the await
       // `ws` completes an upgrade without verifyClient synchronously, so the room's slot is taken in this same turn; a
       // handshake `ws` refuses destroys the socket, which releases the address's slot.
-      wss.handleUpgrade(req, socket, head, ws => { slot = null; attach(room, ws, ip, decided.accept); });
+      wss.handleUpgrade(req, socket, head, ws => { slot = null; cancel = null; attach(room, ws, ip, decided.accept); });
     })().catch(() => { release(); rejectUpgrade(socket, BAD_REQUEST); });
   });
 
