@@ -530,7 +530,9 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/operate.ts#continueTask@110": 1,
     "src/operate.ts#coordinatorCommand@23": 1,
     "src/operate.ts#decideCommand@32": 1,
-    "src/operate.ts#dispatch@14": 2,
+    // knowledge apply and models: the switch cases moved verbatim into their own handlers (the command table).
+    "src/operate.ts#knowledgeCommand@299": 1,
+    "src/operate.ts#modelsCommand@300": 1,
     "src/operate.ts#incidentCommand@39": 1,
     "src/operate.ts#intakeCommand@52": 1,
     "src/operate.ts#leadCommand@104": 1,
@@ -1028,7 +1030,8 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     // now); Approve checks it again with the exact terms in Build's own transaction.
     "src/operate.ts#newTaskCommand@224": 1,
     "src/operate.ts#agentsCommand@43": 1,
-    "src/operate.ts#dispatch@14": 1,
+    // memory: the switch case moved verbatim into its own handler (the command table).
+    "src/operate.ts#memoryCommand@301": 1,
     "src/operate.ts#proposalsCommand@121": 1,
     "src/operate.ts#taskAction@87>runTaskOutcomeCommand(action,rest,flags,_).operator@1": 1,
     "src/operate.ts#verifyApproverByPassword@127": 1,

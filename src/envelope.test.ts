@@ -1,15 +1,12 @@
 import { describe, test, expect, beforeEach, afterEach } from "vitest";
 import { mkdtemp, rm, readFile } from "node:fs/promises";
-import { readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, dirname } from "node:path";
-import { fileURLToPath } from "node:url";
+import { join } from "node:path";
 import { runOperate } from "./operate.js";
-import { main } from "./cli.js";
+import { main, OPERATE_COMMANDS } from "./cli.js";
 import { ENVELOPE_VERSION, CAPABILITIES, envelopeJson } from "./envelope.js";
 
 const T0 = new Date("2026-08-13T22:00:00.000Z");
-const here = dirname(fileURLToPath(import.meta.url));
 
 describe("the machine envelope", () => {
   let dir: string;
@@ -67,7 +64,7 @@ describe("the machine envelope", () => {
    * The FULL sweep (audit TG-3): every routed command answers --json with
    * exactly one envelope — successes, refusals, and usage failures alike,
    * because an agent's parser meets all three. The drift guard below reads
-   * OPERATE_COMMANDS from source: a new command cannot ship without either
+   * OPERATE_COMMANDS itself: a new command cannot ship without either
    * joining this table or being exempted BY NAME with its reason.
    */
   test("every routed command answers --json with exactly one envelope", async () => {
@@ -170,10 +167,8 @@ describe("the machine envelope", () => {
       mcp: ["--json"],
     };
 
-    // The drift guard: the routed set, read from source, must be covered.
-    const cliSource = readFileSync(join(here, "cli.ts"), "utf8");
-    const routed = /const OPERATE_COMMANDS = new Set\(\[([^\]]+)\]\)/.exec(cliSource)?.[1] ?? "";
-    const routedVerbs = [...routed.matchAll(/"([a-z-]+)"/g)].map(one => one[1] as string);
+    // The drift guard: the routed set must be covered.
+    const routedVerbs = [...OPERATE_COMMANDS];
     const missing = routedVerbs.filter(verb => operateTable[verb] === undefined);
     expect(missing, "every routed command joins the sweep or is exempted by name").toEqual([]);
 
