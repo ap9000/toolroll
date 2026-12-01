@@ -165,8 +165,17 @@ export function localUrl(href: string): string {
 
 /** Reject incomplete reads before accepting their session identity or receipt. */
 /** Chat's first run: steps with a link that stays on this console or an exact command, and drafts as plain words. */
+function isDetectedAgents(value: unknown): boolean {
+  return record(value) && typeof value.summary === "string"
+    && (value.recommendedDefault === null || typeof value.recommendedDefault === "string")
+    && Array.isArray(value.agents) && value.agents.every(one => record(one)
+      && typeof one.id === "string" && typeof one.name === "string" && typeof one.status === "string"
+      && typeof one.recommended === "boolean");
+}
+
 function isFirstRun(value: unknown): boolean {
   return record(value) && (value.sandbox === null || typeof value.sandbox === "string")
+    && (value.detectedAgents === undefined || value.detectedAgents === null || isDetectedAgents(value.detectedAgents))
     && Array.isArray(value.steps) && value.steps.every(step => record(step) && typeof step.key === "string" && typeof step.title === "string" && typeof step.done === "boolean"
       && (step.action === null || (record(step.action) && (step.action.kind === "command" ? typeof step.action.command === "string"
         : step.action.kind === "link" && typeof step.action.label === "string" && typeof step.action.href === "string" && step.action.href.startsWith("/")))))

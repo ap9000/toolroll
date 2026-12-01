@@ -54,6 +54,7 @@ import { liftAuthPause, openAuthPauses, signInGate, signInWords, startSignInProb
 import { createConnectionChecker } from "./provider-connection.js";
 import { agentsSignedOutLines, checkIntegrations, integrationsBrokenLine, integrationsNow, renderIntegrations, type Integration, type IntegrationIo } from "./integrations.js";
 import { buildHandoff, handoffLines, loginAccount, runOnboard, type HandoffLogin, type OnboardIo } from "./agent-onboard.js";
+import { autoSelectFirstRunDefault, detectFirstRunAgents, formatFirstRunAgentsTable, type FirstRunDetection } from "./first-run-detect.js";
 import { backupFiles, backupFolderOf, backupOwner, backupNow, restoreDatabase, startBackups } from "./backup.js";
 import { startLiveBackups } from "./live-backup.js";
 import { pushLimitSink } from "./provider-limits.js";
@@ -482,7 +483,7 @@ export type OperateOptions = {
   /** Injected by tests: `onboard`'s home folder, terminal and probes. */
   onboardSeams?: OnboardSeams;
   /** Injected by tests: whether `up` has a person at a terminal, and how it opens a browser. */
-  upSeams?: { terminal?: boolean; env?: Record<string, string | undefined>; /** The one-time sign-in link's opener (sign-in-page.ts): tests see exactly what it is started with. */ signInOpener?: import("./sign-in-page.js").SignInOpener; /** The platform that opener is chosen for (tests: one with none). */ signInPlatform?: NodeJS.Platform; home?: string; fenceAvailable?: () => boolean; laptopPorts?: readonly number[]; /** Tests: how long `up` waits without a word from its worker before restarting it (default WORKER_SILENCE_MS). */ watchdogSilenceMs?: number };
+  upSeams?: { terminal?: boolean; env?: Record<string, string | undefined>; /** The one-time sign-in link's opener (sign-in-page.ts): tests see exactly what it is started with. */ signInOpener?: import("./sign-in-page.js").SignInOpener; /** The platform that opener is chosen for (tests: one with none). */ signInPlatform?: NodeJS.Platform; home?: string; fenceAvailable?: () => boolean; laptopPorts?: readonly number[]; /** Tests: how long `up` waits without a word from its worker before restarting it (default WORKER_SILENCE_MS). */ watchdogSilenceMs?: number; /** Tests: stand-in for first-run-detect.ts detectFirstRunAgents. */ detectFirstRun?: () => Promise<FirstRunDetection> };
   /** Injected by tests: the background service handoff's supervisor, HOME, processes and console proof (laptop-background.ts). */
   laptopSeams?: LaptopSeams;
   /** Injected by tests: `open`, `welcome` and `password set` — the terminal, the easy start's seams, the prompts. */
@@ -8337,6 +8338,11 @@ async function upCommand(
     login: { account: approverPlan2.passwordFile === null ? approverPlan2.approver : loginAccount(approverPlan2.passwordFile) ?? approverPlan2.approver, file: approverPlan2.passwordFile },
   });
   recordUpConsoleUrl(dirname(context.databaseFile), url, clock());
+  let firstRunDetection: FirstRunDetection | null = null;
+  if (fatal === null && !stopping && store.firstSuccessAt(clock()) === null && !store.isDemo()) {
+    firstRunDetection = await (context.upSeams?.detectFirstRun ?? (() => detectFirstRunAgents({ env: context.upSeams?.env ?? process.env, home: context.upSeams?.home ?? homedir() })))().catch(() => null);
+    if (firstRunDetection !== null) autoSelectFirstRunDefault(store, firstRunDetection, clock());
+  }
   if (fatal === null && !stopping) {
     if (json) {
       write(
@@ -8351,6 +8357,7 @@ async function upCommand(
           approverVerified: approverPlan2.verified,
           ...(approverPlan2.passwordFile === null ? {} : { passwordFile: approverPlan2.passwordFile }),
           handoff: upHandoff,
+          ...(firstRunDetection === null ? {} : { detectedAgents: { recommendedDefault: firstRunDetection.recommendedDefault, readinessSummary: firstRunDetection.readinessSummary, ready: firstRunDetection.readyAgents.map(one => one.id) } }),
         }),
       );
     } else if (!terminal) {
@@ -8422,6 +8429,10 @@ async function upCommand(
       }
       if (showCommand !== null) write(`Your password: run \`${showCommand}\``);
       if (!opened) write("Ctrl-C stops it.");
+      if (firstRunDetection !== null) {
+        write("");
+        for (const line of formatFirstRunAgentsTable(firstRunDetection)) write(line);
+      }
     }
   }
   // A bounded run (--for) counts from readiness, so a slow start never eats the window it asked for.

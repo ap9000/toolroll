@@ -52,7 +52,8 @@ type DemoResultView = BrowserDemoResultView;
 import type { DemoExchange } from "../demo.js";
 import { builderReadyFor,firstRunBuilderRepo,withDispatchDiagnoses } from "../dispatch.js";
 import { readVerifiedArtifact,scanForSecrets } from "../evidence.js";
-import { firstTaskSuggestions,HOW_IT_WORKS,SANDBOX_COMMAND,START_COMMAND,withBuilderStep,type FirstTaskSuggestion } from "../first-run.js";
+import { firstTaskSuggestions,HOW_IT_WORKS,START_COMMAND,withBuilderStep,type FirstTaskSuggestion } from "../first-run.js";
+import { browserFirstRunAgentsFromCache } from "../first-run-detect.js";
 import { leadBriefData } from '../lead-context.js';
 import { configureLeadFollow,leadFollowStatus } from '../lead-follow.js';
 import { leadActivity } from "../lead-voice.js";
@@ -1471,14 +1472,16 @@ export function createChatHandlers(
     const taskFiled = steps.find(one => one.key === "task")?.done ?? true;
     const agent = steps.find(one => one.key === "agent");
     const lead = leadWords();
+    const detectedAgents = browserFirstRunAgentsFromCache(runtime.localAgents, runtime.localSignIn);
     return {
       steps,
       suggestions: taskFiled || repo === null ? [] : firstTasksFor(repo),
-      sandbox: agent !== undefined && !agent.done && !agent.checking ? SANDBOX_COMMAND : null,
+      sandbox: null,
       intro: HOW_IT_WORKS,
       lead: lead === null ? null : { words: `Chat uses ${lead}`, href: "/settings/lead" },
       // With no lead yet and no agent signed in, the page asks this computer again on its own.
       recheck: store.getChatConfig() === null && agent !== undefined && !agent.done ? "/lead/check" : null,
+      ...(detectedAgents === null ? {} : { detectedAgents }),
     };
   }
   /** After the first Ready result, once (onboarding): the phone, by a chat app or the console over Tailscale. */

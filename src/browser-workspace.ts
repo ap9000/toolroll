@@ -18,6 +18,7 @@ import type { AssignmentCard } from './assignment-presentation.js';
 import type { TaskStatus } from './task-status.js';
 import type { AcceptLabel, ResultActFacts, ResultActs } from './result-acts.js';
 import type { FirstRunStep, FirstTaskSuggestion, JourneyStep } from './first-run.js';
+import type { BrowserFirstRunAgentsSummary } from './first-run-detect.js';
 import type { SettingsBrowserView } from './browser/views/settings-types.js';
 import type { ExtraBrowserView } from './browser/views/extra-types.js';
 
@@ -1857,7 +1858,8 @@ export type BrowserHome = {
  * once, above the composer with the suggestions. `lead`: the one line saying what runs the lead, and where to change it.
  * `recheck`: while no agent is signed in, where the page asks again on its own. */
 export type BrowserFirstRun = { steps: FirstRunStep[]; suggestions: FirstTaskSuggestion[]; sandbox: string | null;
-  intro?: string; lead?: { words: string; href: string } | null; recheck?: string | null };
+  intro?: string; lead?: { words: string; href: string } | null; recheck?: string | null;
+  detectedAgents?: BrowserFirstRunAgentsSummary | null };
 
 /** After the first Ready result: the phone, through a chat app or the console over Tailscale. `tailnet.restart`: the
  * command that makes the console listen beyond this computer, when it doesn't yet. */
