@@ -3738,7 +3738,7 @@ public final class WorkbenchStore {
     }
 
     @discardableResult
-    public func sendLeadMessage(_ text: String, attachments: [ComposerAttachment] = []) async -> String? {
+    public func sendLeadMessage(_ text: String, attachments: [ComposerAttachment] = [], projectOverride: String? = nil) async -> String? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         busyLabel = "Sending to Lead…"
@@ -3753,11 +3753,12 @@ public final class WorkbenchStore {
             return nil
         }
         guard let client else { return "Not connected to Toolroll." }
+        let targetProject = projectOverride ?? selectedProject
         let imageUploads = encodeLeadImages(from: attachments)
         do {
             _ = try await client.sendLeadMessage(
                 message: trimmed,
-                project: selectedProject,
+                project: targetProject,
                 session: leadChat.session,
                 images: imageUploads
             )

@@ -76,6 +76,67 @@ struct CardOverlayTests {
         #expect(CardOverlayTargetPicker.resolvedIndex(currentId: "missing", in: stack) == 0)
     }
 
+    @Test("Target picker moves deferred cards to the back and respects project filters")
+    func targetPickerDeferAndFilter() {
+        let rowA = WorkRow(id: "t-1", title: "Alpha question", project: "alpha", status: .needs, word: "Question")
+        let rowB = WorkRow(id: "t-2", title: "Beta approval", project: "beta", status: .needs, word: "Needs approval")
+        let rowC = WorkRow(id: "t-3", title: "Alpha approval", project: "alpha", status: .needs, word: "Needs approval")
+
+        let deferred = CardOverlayTargetPicker.buildStack(
+            agentRequests: [],
+            rows: [rowA, rowB, rowC],
+            lastNotifiedTaskId: nil,
+            deferredIds: ["task:t-1", "task:t-2"]
+        )
+        #expect(deferred.map(\.id) == ["task:t-3", "task:t-1", "task:t-2"])
+
+        let filtered = CardOverlayTargetPicker.buildStack(
+            agentRequests: [],
+            rows: [rowA, rowB, rowC],
+            lastNotifiedTaskId: nil,
+            projectFilter: "alpha"
+        )
+        #expect(filtered.map(\.id) == ["task:t-1", "task:t-3"])
+    }
+
+    @Test("Context composer attaches card project and prefix unless overridden or dismissed")
+    func contextComposerRules() {
+        let row = WorkRow(id: "t-9", title: "Ship overlay", project: "toolroll", status: .needs, word: "Question")
+        let taskCard = CardOverlayItem(id: "task:t-9", kind: .waitingTask(row))
+        let req = AgentRequest(
+            id: "r-9",
+            kind: .network,
+            repo: "/tmp/repo",
+            projectName: "alpha",
+            requester: "builder",
+            summary: "Allow registry.npmjs.org",
+            why: "Install packages",
+            params: AgentRequestParams()
+        )
+        let reqCard = CardOverlayItem(id: "req:r-9", kind: .agentRequest(req))
+
+        #expect(CardOverlayContextComposer.targetProject(explicitProject: nil, activeCard: taskCard, attachCardContext: true) == "toolroll")
+        #expect(CardOverlayContextComposer.targetProject(explicitProject: "other", activeCard: taskCard, attachCardContext: true) == "other")
+        #expect(CardOverlayContextComposer.targetProject(explicitProject: nil, activeCard: taskCard, attachCardContext: false) == nil)
+
+        #expect(
+            CardOverlayContextComposer.messageBody(text: "Looks good", activeCard: taskCard, attachCardContext: true)
+                == "[Regarding t-9: Ship overlay]\nLooks good"
+        )
+        #expect(
+            CardOverlayContextComposer.messageBody(text: "Please close t-9", activeCard: taskCard, attachCardContext: true)
+                == "Please close t-9"
+        )
+        #expect(
+            CardOverlayContextComposer.messageBody(text: "Looks good", activeCard: taskCard, attachCardContext: false)
+                == "Looks good"
+        )
+        #expect(
+            CardOverlayContextComposer.messageBody(text: "Allow it", activeCard: reqCard, attachCardContext: true)
+                == "[Regarding request: Allow registry.npmjs.org]\nAllow it"
+        )
+    }
+
     @Test("Overlay geometry hugs trailing edge of visible display frame")
     func panelGeometryTrailingEdge() {
         let screen = CardOverlayRect(x: 0, y: 25, width: 1728, height: 1092)

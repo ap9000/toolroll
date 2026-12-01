@@ -169,13 +169,22 @@ public struct CardOverlayItem: Identifiable, Sendable, Equatable {
         case .waitingTask(let row), .finishedTask(let row): return row.id
         }
     }
+
+    public var title: String {
+        switch kind {
+        case .agentRequest(let req): return req.summary
+        case .waitingTask(let row), .finishedTask(let row): return row.title
+        }
+    }
 }
 
 public enum CardOverlayTargetPicker {
     public static func buildStack(
         agentRequests: [AgentRequest],
         rows: [WorkRow],
-        lastNotifiedTaskId: String?
+        lastNotifiedTaskId: String?,
+        deferredIds: [String] = [],
+        projectFilter: String? = nil
     ) -> [CardOverlayItem] {
         var items: [CardOverlayItem] = []
 
@@ -200,7 +209,20 @@ public enum CardOverlayTargetPicker {
             items.append(CardOverlayItem(id: "task:\(notifiedDone.id)", kind: .finishedTask(notifiedDone)))
         }
 
-        return items
+        if let projectFilter, !projectFilter.isEmpty {
+            items = items.filter { $0.project == projectFilter }
+        }
+
+        guard !deferredIds.isEmpty else { return items }
+        let deferredSet = Set(deferredIds)
+        let active = items.filter { !deferredSet.contains($0.id) }
+        var tail: [CardOverlayItem] = []
+        for id in deferredIds {
+            if let match = items.first(where: { $0.id == id }) {
+                tail.append(match)
+            }
+        }
+        return active + tail
     }
 
     public static func resolvedIndex(
@@ -212,6 +234,38 @@ public enum CardOverlayTargetPicker {
             return idx
         }
         return 0
+    }
+}
+
+public enum CardOverlayContextComposer {
+    public static func targetProject(
+        explicitProject: String?,
+        activeCard: CardOverlayItem?,
+        attachCardContext: Bool
+    ) -> String? {
+        if let explicitProject, !explicitProject.isEmpty {
+            return explicitProject
+        }
+        if attachCardContext, let cardProject = activeCard?.project, !cardProject.isEmpty {
+            return cardProject
+        }
+        return nil
+    }
+
+    public static func messageBody(
+        text: String,
+        activeCard: CardOverlayItem?,
+        attachCardContext: Bool
+    ) -> String {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard attachCardContext, let card = activeCard, !trimmed.isEmpty else {
+            return trimmed
+        }
+        if let taskId = card.taskId {
+            if trimmed.contains(taskId) { return trimmed }
+            return "[Regarding \(taskId): \(card.title)]\n\(trimmed)"
+        }
+        return "[Regarding request: \(card.title)]\n\(trimmed)"
     }
 }
 
