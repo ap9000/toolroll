@@ -129,7 +129,7 @@ import type { HandlerContext } from './handler-context.js';
 import type { ServerRuntime } from './runtime.js';
 import { requestContext } from "./request-context.js";
 import { oneLineOf } from "../plain-words.js";
-import { approvalFactsNow,QUEUE_VIEW,sentenceCase,whenTime,type Screen } from "./screen.js";
+import { approvalFactsNow,QUEUE_VIEW,sentenceCase,viewScreen,whenTime,type Screen } from "./screen.js";
 import { buildTasksView } from "./work-view-data.js";
 import { refuse } from "./refuse.js";
 import { retiredHandler, retiredRedirect, TASK_VIEW_REDIRECTS } from "./retired-routes.js";
@@ -178,21 +178,11 @@ export function createTasksHandlers(runtime: ServerRuntime) {
       if (selected && !codingProjectAllowed(selected.repo)) return refuse(response, who, 403, 'That project is outside your access.', '/projects');
       if (!posted && part === 'changes' && selected) return redirect(response, `/code/${selected.id}`);
       if (!posted && part === 'ship' && selected) {
-        return sendScreen(response, 200, {
-          title: 'Review for shipping',
-          body: html``,
-          chrome: chromeFor(selected.repo, 'code'),
-          workspace: { view: { kind: 'code-shipping', mode: 'confirm', sessionId: selected.id, title: selected.title } },
-        });
+        return sendScreen(response, 200, viewScreen('Review for shipping', { kind: 'code-shipping', mode: 'confirm', sessionId: selected.id, title: selected.title }, { chrome: chromeFor(selected.repo, 'code') }));
       }
       if (part === 'ship' && selected) {
         const preview = codingHandoffPreview(store, { sessionId: selected.id, actor: who.name });
-        return sendScreen(response, 200, {
-          title: 'Review for shipping',
-          body: html``,
-          chrome: chromeFor(selected.repo, 'code'),
-          workspace: { view: codeShippingFormData(preview) },
-        });
+        return sendScreen(response, 200, viewScreen('Review for shipping', codeShippingFormData(preview), { chrome: chromeFor(selected.repo, 'code') }));
       }
       if (part === 'ship' || read !== null) {
         if (!selected || !runtime.coding) throw Error('The coding session is unavailable.');
@@ -218,27 +208,17 @@ export function createTasksHandlers(runtime: ServerRuntime) {
         error: runtime.codingProblem ?? null,
       });
       const sensitive = snapshot === null || snapshot.requests.some(r => r.kind !== 'questions');
-      return sendScreen(response, 200, { title: 'Code', body: html``, chrome, ...(sensitive ? { sensitive: true } : {}), workspace: { view } });
+      return sendScreen(response, 200, viewScreen('Code', view, { chrome, ...(sensitive ? { sensitive: true } : {}) }));
     } catch (error) {
       if (!codingActorAllowed(actor)) return read !== null
         ? respond(response, 403, 'application/json', JSON.stringify({ ok: false, error: 'Your access changed. Sign in again.' }))
         : refuse(response, who, 403, 'Your access changed. Sign in again.', '/');
       const message = error instanceof Error ? error.message : 'The coding workspace is unavailable.';
       if (part === 'ship') {
-        return sendScreen(response, 409, {
-          title: 'Review for shipping',
-          body: html``,
-          chrome: chromeFor(project, 'code'),
-          workspace: { view: { kind: 'code-notice', heading: 'Prepare this result', message, backLabel: 'Back to coding', backHref: `/code/${sessionId}` } },
-        });
+        return sendScreen(response, 409, viewScreen('Review for shipping', { kind: 'code-notice', heading: 'Prepare this result', message, backLabel: 'Back to coding', backHref: `/code/${sessionId}` }, { chrome: chromeFor(project, 'code') }));
       }
       if (read !== null) return respond(response, 409, 'application/json', JSON.stringify({ ok: false, error: message }));
-      return sendScreen(response, 404, {
-        title: 'Coding session unavailable',
-        body: html``,
-        chrome: chromeFor(project, 'code'),
-        workspace: { view: { kind: 'code-notice', heading: 'Session unavailable', message, backLabel: 'Open coding workspace', backHref: '/code' } },
-      });
+      return sendScreen(response, 404, viewScreen('Coding session unavailable', { kind: 'code-notice', heading: 'Session unavailable', message, backLabel: 'Open coding workspace', backHref: '/code' }, { chrome: chromeFor(project, 'code') }));
     }
   };
 
@@ -436,20 +416,13 @@ export function createTasksHandlers(runtime: ServerRuntime) {
     // An exact link to a result this person can't see (or that never existed) reads the same either way.
     if (expectedRun !== null && wantedId !== null && chosen === null) return refuse(response, who, 404, "No such result in your projects.", "/");
     if (expectedRun !== null && (!/^[1-9]\d*$/.test(expectedRun) || selectedRow?.runId !== Number(expectedRun))) {
-      return sendScreen(response, 409, {
-        title: "Result changed",
-        body: html``,
-        chrome: chromeFor(project, "runs"),
-        workspace: {
-          view: {
-            kind: "notice-page",
-            heading: "Result changed",
-            body: "This acceptance link no longer matches the current result. Review the current task before accepting.",
-            backLabel: "Review results",
-            backHref: "/?view=ready",
-          },
-        },
-      });
+      return sendScreen(response, 409, viewScreen("Result changed", {
+        kind: "notice-page",
+        heading: "Result changed",
+        body: "This acceptance link no longer matches the current result. Review the current task before accepting.",
+        backLabel: "Review results",
+        backHref: "/?view=ready",
+      }, { chrome: chromeFor(project, "runs") }));
     }
     // One result view (one-workspace plan S1): a result this address shows lives on its task page now, at exactly the
     // run, section and feedback the address named (task-link.ts). The refusals above stay this address's own: a stale
@@ -597,20 +570,13 @@ export function createTasksHandlers(runtime: ServerRuntime) {
       const ran = store.getRun(named);
       const ours = ran !== null && runVisible(ran) && family.versions.some(one => one.refId === ran.taskRef) && runIsTaskResult(ran);
       if (ours) {
-        return sendScreen(response, 409, {
-          title: "Result changed",
-          body: html``,
-          chrome: chromeFor(family.root.repo, "tasks"),
-          workspace: {
-            view: {
-              kind: "notice-page",
-              heading: "Result changed",
-              body: "This link no longer matches the current result. Review the current result before accepting.",
-              backLabel: "Open the current result",
-              backHref: taskLinkOf({ task: family.root.id, result: true }),
-            },
-          },
-        });
+        return sendScreen(response, 409, viewScreen("Result changed", {
+          kind: "notice-page",
+          heading: "Result changed",
+          body: "This link no longer matches the current result. Review the current result before accepting.",
+          backLabel: "Open the current result",
+          backHref: taskLinkOf({ task: family.root.id, result: true }),
+        }, { chrome: chromeFor(family.root.repo, "tasks") }));
       }
       return refuse(response, who, 404, "No such result for this task.", taskHref(family.root.id));
     }
@@ -663,12 +629,7 @@ export function createTasksHandlers(runtime: ServerRuntime) {
         "cache-control": "no-store", "x-content-type-options": "nosniff" });
       return void response.end(JSON.stringify(checkResponse("evidencePack", pack), null, 2));
     }
-    return sendScreen(response, 200, {
-      title: `Full record · ${pack.task.title}`,
-      body: html``,
-      chrome: chromeFor(family.root.repo, "tasks"),
-      workspace: { view: { kind: "evidence", pack } },
-    });
+    return sendScreen(response, 200, viewScreen(`Full record · ${pack.task.title}`, { kind: "evidence", pack }, { chrome: chromeFor(family.root.repo, "tasks") }));
   }
 
   /** Build history lives on Agents now ("Finished in the last …"), and each task keeps its own attempts: the old address
@@ -1023,12 +984,7 @@ export function createTasksHandlers(runtime: ServerRuntime) {
       if (verb === 'ship' && !wantsJson) {
         try {
           const preview = codingHandoffPreview(store, { sessionId: sessionId!, actor: who.name });
-          return sendScreen(response, 409, {
-            title: 'Review for shipping',
-            body: html``,
-            chrome: chromeFor(preview.repo, 'code'),
-            workspace: { view: codeShippingFormData(preview, body.sent, message) },
-          });
+          return sendScreen(response, 409, viewScreen('Review for shipping', codeShippingFormData(preview, body.sent, message), { chrome: chromeFor(preview.repo, 'code') }));
         } catch {}
       }
       return fail(409, message, error instanceof CodingActionError ? error.delivery : 'rejected', error instanceof CodingActionError ? error.sessionId : undefined);
@@ -1116,22 +1072,15 @@ export function createTasksHandlers(runtime: ServerRuntime) {
         const read = await readGithubItem(store, { url: fromLink, repo });
         if (!read.ok) return newTaskScreen(ctx, 400, read.message, draft);
         const itemName = read.item.kind === "pull" ? `Pull request #${read.item.number}` : `Issue #${read.item.number}`;
-        return sendScreen(response, 200, {
-          title: itemName,
-          body: html``,
-          chrome: chromeFor(project ?? null, "tasks"),
-          workspace: {
-            view: {
-              kind: "import-task",
-              name: itemName,
-              repo,
-              url: read.item.url,
-              title: read.item.title,
-              body: read.item.body,
-              head: read.item.head,
-            },
-          },
-        });
+        return sendScreen(response, 200, viewScreen(itemName, {
+          kind: "import-task",
+          name: itemName,
+          repo,
+          url: read.item.url,
+          title: read.item.title,
+          body: read.item.body,
+          head: read.item.head,
+        }, { chrome: chromeFor(project ?? null, "tasks") }));
       }
       const filed = await fileGithubItem(store, { url: fromLink, repo, actor: who.name, shownHead: body.get("from-head") ?? null }, now);
       if (!filed.ok) return newTaskScreen(ctx, filed.reason === "head-moved" ? 409 : 400, filed.message, draft);
@@ -1151,21 +1100,14 @@ export function createTasksHandlers(runtime: ServerRuntime) {
       // The terminal workbench's New task asks for the same offer as data (http.ts refusedInPlace's terminal act).
       if (fast.eligible && requestContext.getStore()?.terminalAct === true) return answerTermsInPlace(response, { preview: fast.preview, digest: fast.digest, terms: fastTermsRows(store, fast.scope, repo) });
       if (fast.eligible) {
-        return sendScreen(response, 200, {
-          title: "Build this?",
-          body: html``,
-          chrome: chromeFor(project ?? null, "tasks"),
-          workspace: {
-            view: {
-              kind: "fast-start",
-              title: typed.trim(),
-              repo,
-              preview: fast.preview,
-              digest: fast.digest,
-              terms: fastTermsRows(store, fast.scope, repo).map(([k, v]) => [k, v]),
-            },
-          },
-        });
+        return sendScreen(response, 200, viewScreen("Build this?", {
+          kind: "fast-start",
+          title: typed.trim(),
+          repo,
+          preview: fast.preview,
+          digest: fast.digest,
+          terms: fastTermsRows(store, fast.scope, repo).map(([k, v]) => [k, v]),
+        }, { chrome: chromeFor(project ?? null, "tasks") }));
       }
     }
     let chainProblem: string | null = null;
@@ -3244,7 +3186,7 @@ export function createTasksHandlers(runtime: ServerRuntime) {
     const ref = taskId === "?" ? null : store.lookupRef(taskId);
     const place = { title: ref === null ? null : store.getTask(taskId)?.title ?? null, repo: ref?.repo ?? null, run: run === null ? null : { id: run.id, role: run.role } };
     const view = decisionViewData(decision, taskId, store.evidenceFor(decision.id), now, place, back, refusal, draft);
-    return sendScreen(response, code, { title: place.title ?? `Question · ${taskId}`, body: html``, chrome: chromeFor(project, "none"), workspace: { view } });
+    return sendScreen(response, code, viewScreen(place.title ?? `Question · ${taskId}`, view, { chrome: chromeFor(project, "none") }));
   }
 
   const registrations = handlersOf("tasks", {
@@ -3359,7 +3301,7 @@ export function createTasksHandlers(runtime: ServerRuntime) {
     const found = startsOn === null ? null : runtime.firstTasks.get(startsOn)?.found ?? null;
     const ideas = found ?? (runtime.firstRunStepsNow(ctx.now) !== null && !store.hasAnyWork() ? firstTaskSuggestions({ issues: [], todos: [] }) : []);
     const view = newTaskViewData(project, revision, problem, chainable, store.permissionDefault().mode, store.qualityDefault().mode, chrome.projects ?? [], draft, text, ideas, ctx.url.searchParams.get("from")?.slice(0, 300) ?? null, soloNow(store));
-    return sendScreen(response, status, { title: "New task", body: html``, chrome, workspace: { view } });
+    return sendScreen(response, status, viewScreen("New task", view, { chrome }));
   }
   /** What the password rule reads for this request (approval-password.ts), the same facts the approve forms read. */
   function fastPasswordFacts(who: Who): PasswordFacts {
@@ -3493,24 +3435,17 @@ export function createTasksHandlers(runtime: ServerRuntime) {
       // The terminal's Land (everyday-9 A4): the same lines and key as the page, for its own confirm; its Enter posts the key.
       if (answersInPlace(ctx.request)) return respond(response, 200, "application/json; charset=utf-8", JSON.stringify({ outcome: "land-terms", key: plan.key, lines: landingWords(plan) }));
       const title = undo ? "Undo landing" : `Land on ${plan.branch}`;
-      return sendScreen(response, 200, {
+      return sendScreen(response, 200, viewScreen(title, {
+        kind: "task-land",
         title,
-        body: html``,
-        chrome: chromeFor(ref.repo, "tasks"),
-        workspace: {
-          view: {
-            kind: "task-land",
-            title,
-            action: `${taskHref(act.taskId)}/land`,
-            cancelHref: taskHref(shown),
-            lines: landingWords(plan),
-            submitLabel: undo ? "Undo it" : "Land it",
-            key: plan.key,
-            into,
-            undo,
-          },
-        },
-      });
+        action: `${taskHref(act.taskId)}/land`,
+        cancelHref: taskHref(shown),
+        lines: landingWords(plan),
+        submitLabel: undo ? "Undo it" : "Land it",
+        key: plan.key,
+        into,
+        undo,
+      }, { chrome: chromeFor(ref.repo, "tasks") }));
     }
     const done = await land(store, act.taskId, { key, ...(into === "" ? {} : { into }), ...(undo ? { undo: true } : {}) }, principal !== null ? { kind: "person", who: principal } : { kind: "local" }, access, now, { root: evidenceRoot });
     if (!done.ok) return taskScreen(response, who, shown, done.message, done.reason === "authority" ? 403 : 409);
@@ -3605,32 +3540,24 @@ export function createTidyHandlers(runtime: ServerRuntime) {
     if (days === null) return refuse(response, who, 400, "Choose a number of days from 1 to 365.", "/tasks/archive");
     const releases = releaseFactsOf(store);
     const items = tidyPreview(store, now, { releases, days, access: workAccess() });
-    return sendScreen(response, 200, {
-      title: "Archive old tasks",
-      body: html``,
-      chrome: chromeFor(project, "work"),
-      ...(items.length > 0 ? { sensitive: true } : {}),
-      workspace: {
-        view: {
-          kind: "archive-tasks",
-          days,
-          digest: tidyDigest(items, days),
-          problem: url.searchParams.get("problem"),
-          releasesSkipped: releases.problem,
-          groups: tidyGroups(items, days).map(g => ({
-            rule: g.rule,
-            label: g.label,
-            items: g.items.map(item => ({
-              taskId: item.taskId,
-              title: item.title,
-              reason: item.reason,
-              repoName: item.repo === null ? null : projectName(item.repo),
-              versionsCount: item.members.length,
-            })),
-          })),
-        },
-      },
-    });
+    return sendScreen(response, 200, viewScreen("Archive old tasks", {
+      kind: "archive-tasks",
+      days,
+      digest: tidyDigest(items, days),
+      problem: url.searchParams.get("problem"),
+      releasesSkipped: releases.problem,
+      groups: tidyGroups(items, days).map(g => ({
+        rule: g.rule,
+        label: g.label,
+        items: g.items.map(item => ({
+          taskId: item.taskId,
+          title: item.title,
+          reason: item.reason,
+          repoName: item.repo === null ? null : projectName(item.repo),
+          versionsCount: item.members.length,
+        })),
+      })),
+    }, { chrome: chromeFor(project, "work"), ...(items.length > 0 ? { sensitive: true } : {}) }));
   }
 
   async function applyPutAway(ctx: HandlerContext): Promise<void> {
@@ -3745,13 +3672,7 @@ export function createReleaseSheetHandlers(runtime: ServerRuntime) {
     const held = who.role === "approver" ? autoPublishHeld(store, taskId) : null;
     const view = releaseSheetViewData({ card, nonce, facts: approvalFactsNow({ remembered }), local, problem, held });
     const sensitive = (open && local === null && !remembered) || held !== null;
-    return sendScreen(response, status, {
-      title: `Release ${card.seal.identity.packageVersion}`,
-      body: html``,
-      chrome: chromeFor(project ?? ref.repo, "work"),
-      ...(sensitive ? { sensitive: true } : {}),
-      workspace: { view },
-    });
+    return sendScreen(response, status, viewScreen(`Release ${card.seal.identity.packageVersion}`, view, { chrome: chromeFor(project ?? ref.repo, "work"), ...(sensitive ? { sensitive: true } : {}) }));
   }
 
   async function showSheet(ctx: HandlerContext): Promise<void> {
