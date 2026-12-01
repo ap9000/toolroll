@@ -4,7 +4,7 @@
 import { expect, test } from 'vitest';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { reachConsole } from '../scripts/console-probe.mjs';
+import { reachConsole } from '../scripts/deploy-console-probe.mjs';
 import { activeWorkRefusal } from '../scripts/deploy-phases.mjs';
 import { deployment } from '../test/deploy-phases-fixture.js';
 

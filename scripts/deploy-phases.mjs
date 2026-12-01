@@ -9,7 +9,7 @@ import { dirname, join, sep } from "node:path";
 import { observeCodingDeployment, backupCodingDeployment, verifyCodingDeploymentBackup, assertCodingDeploymentStopped, releaseStaleCodingDeployment, ledgerStaleCodingRelease } from "./deploy-coding.mjs";
 import { FORWARD_ONLY, NEEDS_NO_RECOVERY, assertDeployPhase, stoppedWhereNothingChanged } from "./deploy-phase-table.mjs";
 import { HEALTH_WAIT_MS, RUNNER_LIVENESS_MS, recoverFailedDeployment, waitUntilHealthy } from "./deploy-recovery.mjs";
-import { reachConsole } from "./console-probe.mjs";
+import { reachConsole } from "./deploy-console-probe.mjs";
 import { commandKind, listProcesses, recordedStillRunning, serviceProcesses } from "./deploy-stop.mjs";
 import { ABSENCE_MS, BOOTOUT_MS, CALL_MS, boundedRunner, mergeRecorded, ownStateFolder, parseLaunchdPrint, programArguments, recordedLeft, treeOf, uncertain } from "./deploy-launchd.mjs";
 
@@ -151,7 +151,7 @@ export function browserDeployment({
   database, stageDir, stateDir, journalFile, plist, livePlist, priorDist, nextDist, uid, label, servicePort, runId, candidateHead, publicUrl, script, oldRt, deploymentLock, signal,
   facts, reserve, quiet, service, proveStaged, verifyServiceStopped, leftFrom, load, loadCodingDeploymentRuntime, spawnSync, fetch, sleep, say, requireTrue, pruneStaged,
   processes, now = Date.now, home = homedir(),
-  // reach(url) → { response, note, cause }: the configured HTTPS console's answer (console-probe.mjs reachConsole by default).
+  // reach(url) → { response, note, cause }: the configured HTTPS console's answer (deploy-console-probe.mjs reachConsole by default).
   reach,
 }) {
   const short = candidateHead.slice(0, 7);
@@ -172,7 +172,7 @@ export function browserDeployment({
   // finish needs the configured HTTPS console. One already down stops the deployment before it pauses work or stops
   // the old service, never only after the new service started, where finishing forward is all that is left.
   // When this Mac can't resolve its own tailnet name, the console is asked at this Mac's own Tailscale address with its
-  // certificate verified for the configured host (console-probe.mjs), and the words name the true cause.
+  // certificate verified for the configured host (deploy-console-probe.mjs), and the words name the true cause.
   const reachRemote = async url => {
     const reached = await (reach ?? (target => reachConsole(target, { fetch })))(url);
     checkpoint();
