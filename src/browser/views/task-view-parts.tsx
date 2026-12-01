@@ -16,7 +16,7 @@ import type { EvidencePack } from "../../evidence-pack.js";
 import { fullWhen, shortWhen } from "../../when.js";
 import { cn } from "../ui/kit/utils.js";
 import { renderNow, renderZone } from "../render-env.js";
-import { PlanSheet, PostForm, ReauthProof } from "../ui/index.js";
+import { BeforeAfterProof, PlanSheet, PostForm, ReauthProof } from "../ui/index.js";
 import {
   CompletionReceiptCard,
   CoordinatorProposalCard,
@@ -105,7 +105,7 @@ export function TaskPlanCard({ plan, className }: { plan: NonNullable<BrowserTas
       </div>
       : card.kind === "requested" ? <div className="card plan-card">
         <span className="eyebrow">plan</span>
-        <p>{card.planAuto ? "Planning requested. Automatic approval is enabled for a verified plan that preserves your filed contract. Amendments and unanswered questions still pause." : "Planning requested — no execution plan written yet."}</p>
+        <p>{card.planAuto ? "Planning requested. Automatic approval is enabled for a verified plan that keeps your filed plan. Amendments and unanswered questions still pause." : "Planning requested — no execution plan written yet."}</p>
       </div>
       : <section className="card plan-card" id="plan">
           <div className="plan-card-head">
@@ -220,7 +220,7 @@ export function TaskLeadCard({ block }: { block: BrowserTaskLeadBlock }) {
           {view.needsAnyway ? <>
             <input type="hidden" name="anyway" value="1" />
             <button type="submit" className="secondary">Merge anyway</button>
-          </> : <button type="submit">Merge</button>}
+          </> : <button type="submit">Merge PR #{view.prNumber}</button>}
         </PostForm>}
       </section>;
     }
@@ -250,8 +250,8 @@ export function TaskLeadCard({ block }: { block: BrowserTaskLeadBlock }) {
     }
     case "needs-scope":
       return <div className={cn("card", wrapClass)}>
-        <strong>No scope signed yet</strong>
-        <p className="meta">{block.coordinatorLabel ? `Filed by ${block.coordinatorLabel}. ` : ""}Write the scope below before approving this task.</p>
+        <strong>No plan written yet</strong>
+        <p className="meta">{block.coordinatorLabel ? `Filed by ${block.coordinatorLabel}. ` : ""}Write the plan below before approving this task.</p>
       </div>;
     case "mirror": {
       const safeLink = safeWebUrl(block.linkHref);
@@ -592,12 +592,41 @@ export function TaskSectionBody({ section, className }: { section: BrowserTaskSe
       </div>;
     case "evidence":
       return <div className={className}>
-        {c.pairs.map((pair, idx) => <p key={idx} className="row">
-          <strong>{pair.reading}</strong>: {pair.words}{" "}
-          <a href={`/r/${pair.beforeRun}`}>Before #{pair.beforeRun}</a>
-          {pair.afterRun !== null && <> → <a href={`/r/${pair.afterRun}`}>After #{pair.afterRun}</a></>}
-          {pair.screenshots > 0 && ` (${pair.screenshots} screenshots)`}
-        </p>)}
+        {c.pairs.map((pair, idx) => {
+          const beforeId = pair.beforeScreenshots?.[0] ?? null;
+          const afterId = pair.afterRun !== null ? (pair.afterScreenshots?.[0] ?? null) : null;
+          if (beforeId !== null && afterId !== null && pair.afterRun !== null) {
+            return <div key={idx} className="evidence-pair-visual">
+              <BeforeAfterProof
+                label={pair.words}
+                before={{
+                  src: `/r/${pair.beforeRun}/evidence/${beforeId}`,
+                  href: `/r/${pair.beforeRun}/evidence/${beforeId}`,
+                  caption: `Build #${pair.beforeRun}`,
+                }}
+                after={{
+                  src: `/r/${pair.afterRun}/evidence/${afterId}`,
+                  href: `/r/${pair.afterRun}/evidence/${afterId}`,
+                  caption: `Build #${pair.afterRun}`,
+                }}
+              />
+              <details className="meta">
+                <summary>Details</summary>
+                <p>
+                  <strong>{pair.reading}</strong> ·{" "}
+                  <a href={`/r/${pair.beforeRun}`}>Build #{pair.beforeRun}</a> →{" "}
+                  <a href={`/r/${pair.afterRun}`}>Build #{pair.afterRun}</a>
+                </p>
+              </details>
+            </div>;
+          }
+          return <p key={idx} className="row">
+            <strong>{pair.reading}</strong>: {pair.words}{" "}
+            <a href={`/r/${pair.beforeRun}`}>Build #{pair.beforeRun}</a>
+            {pair.afterRun !== null && <> → <a href={`/r/${pair.afterRun}`}>Build #{pair.afterRun}</a></>}
+            {pair.screenshots > 0 && ` (${pair.screenshots} screenshot${pair.screenshots === 1 ? "" : "s"})`}
+          </p>;
+        })}
         {c.stepWords !== null && <div className="meta">
           <p>{c.stepWords}</p>
           {c.stepOutput !== null && <pre className="recap">{c.stepOutput}</pre>}
@@ -626,7 +655,7 @@ export function TaskSectionBody({ section, className }: { section: BrowserTaskSe
       return <div className={className}><pre className="recap">{c.text}</pre></div>;
     case "scope":
       return <div className={className}>
-        {c.noPlanNote && <p className="meta">No plan signed yet.</p>}
+        {c.noPlanNote && <p className="meta">No plan approved yet.</p>}
         {c.release !== null && <div className="card" id="release">
           {c.release.kind === "carried"
             ? <>

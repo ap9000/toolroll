@@ -139,16 +139,19 @@ export function PlanSheet({ sheet, className }: { sheet: BrowserPlanSheet; class
       <h3 className="plan-sheet-h">What it may do</h3>
       <dl className="approval-rows" data-terms-summary="">
         {mayDo.decisions.map((row, index) => <TermRow key={index} row={row} />)}
-        {mayDo.whyModel !== null && <div className="approval-row"><dt>Why this model</dt><dd><p>{mayDo.whyModel}</p></dd></div>}
       </dl>
-      {mayDo.usual.length > 0 && <details className="approval-details terms-usual" data-terms-usual="">
-        <summary>{mayDo.usualSummary}</summary>
-        <dl className="approval-rows">{mayDo.usual.map((one, index) => <div key={index} className="approval-row"><dt>{one.label}</dt><dd><p>{one.words}</p></dd></div>)}</dl>
+      {(mayDo.usual.length > 0 || mayDo.whyModel !== null || mayDo.versionShort !== "" || mayDo.record !== null) && <details className="approval-details terms-usual" data-terms-usual="">
+        <summary>{mayDo.usualSummary !== "" ? `Details · ${mayDo.usualSummary}` : "Details"}</summary>
+        {(mayDo.usual.length > 0 || mayDo.whyModel !== null) && <dl className="approval-rows">
+          {mayDo.whyModel !== null && <div className="approval-row"><dt>Why this model</dt><dd><p>{mayDo.whyModel}</p></dd></div>}
+          {mayDo.usual.map((one, index) => <div key={index} className="approval-row"><dt>{one.label}</dt><dd><p>{one.words}</p></dd></div>)}
+        </dl>}
+        {(mayDo.versionShort !== "" || mayDo.record !== null) && <p className="plan-sheet-foot" data-plan-version="">
+          {mayDo.record !== null && <>{mayDo.record.words} </>}
+          {mayDo.versionShort !== "" && <>Plan version <span className="mono">{mayDo.versionShort}</span></>}
+          {mayDo.record !== null && <> · <a href={`/r/${mayDo.record.run}`}>Planner’s record</a></>}
+        </p>}
       </details>}
-      <p className="plan-sheet-foot" data-plan-version="">
-        {mayDo.record !== null && <>{mayDo.record.words} </>}Plan version <span className="mono">{mayDo.versionShort}</span>
-        {mayDo.record !== null && <> · <a href={`/r/${mayDo.record.run}`}>Planner’s record</a></>}
-      </p>
     </section>
   </article>;
 }

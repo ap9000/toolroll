@@ -3,7 +3,8 @@
  * and `src/server/render-follow-through.ts`.
  */
 import { randomUUID } from "node:crypto";
-import { ACP_AGENTS, isAcpProfile } from "../acp-agents.js";
+import { plainPermissionSummary } from "../card-presentation.js";
+import { agentModelName } from "../model-names.js";
 import { coordinatorProposalData } from "./chat-projection.js";
 import type { RunActivity } from "../activity-line.js";
 import { gateWords } from "../approval-policy.js";
@@ -168,6 +169,8 @@ export function followThroughData(store: Store, root: string, taskId: string, hr
         beforeRun: one.before.run,
         afterRun: one.after?.run ?? null,
         screenshots: one.before.screenshots.length + (one.after?.screenshots.length ?? 0),
+        beforeScreenshots: [...one.before.screenshots],
+        afterScreenshots: [...(one.after?.screenshots ?? [])],
       })),
       stepWords,
       stepOutput: step?.output ?? null,
@@ -278,7 +281,7 @@ export function approvalSheetPartsData(input: ApprovalSheetInput): {
   const briefText = repairText === null ? null : scope.goal.slice(repairText.index).replace(/^\s*—\s*/, "");
   const briefShown = briefText === null ? null : briefText.replace(/\b(c\d+)\b/g, id => {
     const named = scope.acceptance.find(one => one.id === id);
-    return named === undefined ? id : `${id} (“${named.statement.replace(/[.\s]+$/, "")}”)`;
+    return named === undefined ? id : `“${named.statement.replace(/[.\s]+$/, "")}”`;
   });
   const riskyRows = [...summary.decisions.filter(one => one.risky === true && !one.fields.includes("releaseTerms") && !one.fields.includes("releaseCheck")), ...summary.differs];
   const termRowData = (one: SummaryRow): BrowserPlanTermRow => {
@@ -550,23 +553,7 @@ export function profileWordsPlain(scope: Pick<Scope, "profile" | "profileState" 
   if (profile === null) {
     return (scope.digestVersion ?? 1) < 2 ? "Approved before agents were chosen per task: it keeps the setup of that day" : "";
   }
-  const repair = profile.repairModel === "inherit" ? "same model" : profile.repairModel;
-  if (profile.provider === "claude") {
-    const perms = profile.permissionArgv === "bypassPermissions"
-      ? "FULL permissions; claude runs with --dangerously-skip-permissions and nothing asks"
-      : profile.permissionArgv === "auto"
-        ? "safe unattended permissions; routine project commands and edits proceed, risky acts stop"
-        : "legacy acceptEdits; edits proceed, commands that ask are denied unattended";
-    return `Runs on claude · ${profile.model} — ${perms}, stops after ${profile.maxTurns} turns, ${Math.round(profile.timeoutSeconds / 60)} min ${profile.timeoutKind === "idle" ? "without progress" : "per attempt"}; repairs on ${repair}, ${profile.repairMaxTurns} turns / ${Math.round(profile.repairTimeoutSeconds / 60)} min`;
-  }
-  if (profile.provider === "gemini") {
-    return `Runs on gemini · ${profile.model} — ${profile.approvalArgv === "yolo" ? "Full access via --approval-mode yolo; every tool auto-approved" : "Auto via --approval-mode auto_edit; edits auto-approved, other tools refused"}, no turn limit (${Math.round(profile.timeoutSeconds / 60)} min ${profile.timeoutKind === "idle" ? "without progress" : "per attempt"}), spend reported in tokens only; repairs on ${repair}, ${Math.round(profile.repairTimeoutSeconds / 60)} min`;
-  }
-  if (isAcpProfile(profile)) {
-    const tool = ACP_AGENTS[profile.provider]?.name ?? profile.provider;
-    return `Runs on ${tool} (${profile.provider}) · ${profile.model} — no turn limit (${Math.round(profile.timeoutSeconds / 60)} min, or ${Math.round(profile.idleTimeoutSeconds / 60)} min silent); repairs on ${repair}, ${Math.round(profile.repairTimeoutSeconds / 60)} min`;
-  }
-  return `Runs on ${profile.provider} · ${profile.model} — ${profile.sandboxMode === "danger-full-access" ? "full access (sandbox disabled)" : "workspace-write sandbox"}, no turn limit (${Math.round(profile.timeoutSeconds / 60)} min ${profile.timeoutKind === "idle" ? "without progress" : "per attempt"}), spend reported in tokens only; repairs on ${repair}, ${Math.round(profile.repairTimeoutSeconds / 60)} min`;
+  return `Runs on ${agentModelName(profile.provider, profile.model)} — ${plainPermissionSummary(profile)}.`;
 }
 
 function originWords(origin: TaskOrigin): string {

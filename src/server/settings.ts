@@ -759,7 +759,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     const linked = settings !== null && store.ssoIdentitiesOf(who.name).some(one => one.issuer.replace(/\/+$/, "") === settings.issuer);
     return areaScreen(ctx, "Sign-in", { group: "access", heading: "Sign-in with a provider", lead: "OpenID Connect sign-in for your team.", sections: buildSsoSections(settings, origin === null ? null : `${origin}${SSO_CALLBACK}`, projects, linked) });
   }
-  /** Passwordless (docs/plans/passwordless.md): the switch, and the trade in plain words. */
+  /** Passwordless (docs/plans/passwordless.md): lowest-friction one-click approvals by default on solo installs, with opt-in extra password confirmation whenever wanted. */
   async function passwordlessPage(ctx: HandlerContext): Promise<void> {
     const { url } = ctx;
     browserCaller(ctx.who);
@@ -767,18 +767,23 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     const said = url.searchParams.get("said"), problem = url.searchParams.get("problem");
     const since = setting.at === null ? null : `${setting.on ? "on" : "off"} since ${new Date(setting.at).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" })}, by ${setting.setBy ?? "someone"}`;
     const on = sessionStandsIn(store);
-    return areaScreen(ctx, "Passwordless", { group: "access", lead: "Sign in once; most approvals then need no password.", said, problem, sections: [{
+    const solo = soloNow(store);
+    return areaScreen(ctx, "Passwordless", { group: "access", heading: "Approval confirmation", lead: on
+      ? "One-click approvals are active (the default on solo installs). Turn on extra password confirmation below whenever you want a second check."
+      : "Extra password confirmation is on: routine approvals ask for your password again.", said, problem, sections: [{
         id: "passwordless",
-        title: `Passwordless is ${on ? "on" : "off"}`,
-        ...(since === null ? {} : { state: ` · ${since}` }),
-        lead: "When it’s on, approvals, settings, budgets, signing a mode and starting a terminal no longer ask for your password again, in the browser, on the phone, and in this computer’s toolroll command (through its remembered login).",
+        title: on ? "One-click approvals (lowest friction)" : "Extra password confirmation is on",
+        ...(since === null ? (solo && on ? { state: " · default on this solo install" } : {}) : { state: ` · ${since}` }),
+        lead: on
+          ? "Your active browser session approves plans, merges, settings, budgets and terminals in one click, with no inline password prompt on cards. Turn on extra security below if you want approvals to ask for your password each time."
+          : "Every routine approval, merge, setting and terminal asks for your password again (a typed password stays remembered on this computer for 15 minutes for standard approvals). Switch back below for one-click approvals.",
         items: [
-          { type: "bullets", title: "Still asks for your password", items: PASSWORDLESS_STILL_ASKS },
+          { type: "bullets", title: "Always asks for your password", items: PASSWORDLESS_STILL_ASKS },
           { type: "note", text: PASSWORDLESS_TRADE },
           { type: "note", text: PASSWORDLESS_OTHERS },
           on
-            ? { type: "form", form: { action: "/settings/passwordless", hidden: { action: "off" }, save: { label: "Turn Passwordless off" }, fields: [] } }
-            : { type: "form", form: { id: "passwordless-form", proof: "passwordless-on", action: "/settings/passwordless", hidden: { action: "on" }, save: { label: "Turn Passwordless on" }, confirm: "Turn Passwordless on", fields: [] } },
+            ? { type: "form", form: { action: "/settings/passwordless", hidden: { action: "off" }, save: { label: "Require password on approvals" }, fields: [] } }
+            : { type: "form", form: { id: "passwordless-form", proof: "passwordless-on", action: "/settings/passwordless", hidden: { action: "on" }, save: { label: "Use one-click approvals" }, confirm: "Use one-click approvals", fields: [] } },
         ],
       }] });
   }

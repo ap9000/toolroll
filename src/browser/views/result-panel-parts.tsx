@@ -16,9 +16,10 @@ import type {
   BrowserResultTab,
 } from "../../browser-workspace.js";
 import type { ReviewDiffHunk } from "../../result-projection.js";
+import { pairBeforeAfterShots } from "../../card-presentation.js";
 import { ACCEPT_NEEDS_REASON, SEND_BACK_PUBLISHED } from "../../result-acts.js";
 import { plural } from "../../design/kit.js";
-import { PostForm } from "../ui/index.js";
+import { BeforeAfterProof, PostForm } from "../ui/index.js";
 import { TaskFamilyHistory } from "../ui/task-parts.js";
 import { KButton, KLinkButton } from "../ui/kit/index.js";
 import { StatusDetails, statusWhyLines } from "./status-summary.js";
@@ -82,6 +83,40 @@ export function ResultIntentBody({ intent, className }: { intent: BrowserResultI
 
 export const FamilyHistory = ({ history }: { history: BrowserFamilyHistory | null }) => <TaskFamilyHistory history={history} tight />;
 
+function ResultScreenshotsBlock({ runId, shots, className }: { runId: number; shots: readonly BrowserResultShot[]; className?: string }) {
+  const { pairs, rest } = pairBeforeAfterShots(shots.map(shot => ({
+    ...shot,
+    src: `/r/${runId}/evidence/${shot.artifactId}`,
+    href: `/r/${runId}/evidence/${shot.artifactId}`,
+    ...(shot.commentable && shot.sha256 !== undefined
+      ? { commentPayload: JSON.stringify({ run: runId, artifact: shot.artifactId, sha256: shot.sha256 }) }
+      : {}),
+  })));
+  return <>
+    {pairs.map(pair => (
+      <BeforeAfterProof
+        key={pair.key}
+        label={pair.label}
+        before={{
+          src: pair.before.src,
+          href: pair.before.href,
+          caption: pair.before.caption,
+          ...(pair.before.commentPayload === undefined ? {} : { commentPayload: pair.before.commentPayload }),
+        }}
+        after={{
+          src: pair.after.src,
+          href: pair.after.href,
+          caption: pair.after.caption,
+          ...(pair.after.commentPayload === undefined ? {} : { commentPayload: pair.after.commentPayload }),
+        }}
+      />
+    ))}
+    {rest.length > 0 && <div className={className ?? "receipt-visuals"} aria-label="validated screenshots">
+      {rest.map(shot => <ResultPicture key={shot.artifactId} runId={runId} shot={shot} />)}
+    </div>}
+  </>;
+}
+
 export function SummaryView({ summary }: { summary: BrowserResultSummaryView }) {
   const { report, screenshots, unavailableShots, filesLead, noChangeNote, agentAccount, followUps, details } = summary;
   const runId = details.runId;
@@ -130,9 +165,7 @@ export function SummaryView({ summary }: { summary: BrowserResultSummaryView }) 
           </p>
         </article>
     )}
-    {summary.lead === "screenshots" && <div className="receipt-visuals result-visuals" aria-label="validated screenshots">
-      {screenshots.map(shot => <ResultPicture key={shot.artifactId} runId={runId} shot={shot} />)}
-    </div>}
+    {summary.lead === "screenshots" && <ResultScreenshotsBlock runId={runId} shots={screenshots} className="receipt-visuals result-visuals" />}
     {filesLead !== null && <p className="result-files-lead">
       {filesLead.paths.length > 0 && <>
         {filesLead.paths.map((p, idx) => <Fragment key={p}>{idx > 0 && ", "}<span className="mono">{p}</span></Fragment>)}
@@ -581,9 +614,7 @@ export function ChecksView({ checks, runId }: { checks: BrowserResultChecksView;
               </p>
             : <details className="cockpit-proof-group" data-cockpit-source="screenshots">
                 <summary>Screenshots · {checks.screenshots.shownCount}{checks.screenshots.unavailableCount > 0 ? ` (${checks.screenshots.unavailableCount} unavailable)` : ""}</summary>
-                <div className="receipt-visuals" aria-label="validated screenshots">
-                  {checks.screenshots.shown.map(shot => <ResultPicture key={shot.artifactId} runId={runId} shot={shot} />)}
-                </div>
+                <ResultScreenshotsBlock runId={runId} shots={checks.screenshots.shown} />
               </details>
       )}
       {checks.caveats !== null && (
@@ -633,7 +664,7 @@ export function ChecksView({ checks, runId }: { checks: BrowserResultChecksView;
       <p className="meta">Saved history; no separate review will be started.</p>
       {checks.reviewRetry.attempts.length > 0 && <ol aria-label="previous assessments">
         {checks.reviewRetry.attempts.map(one => <li key={one.runId} data-review-attempt={one.attempt} data-review-outcome={one.outcome ?? "open"}>
-          <a href={`/r/${one.runId}`}>Run #{one.runId}</a> · {one.outcome ?? "unfinished"}{one.reason !== null && ` · ${one.reason}`}
+          <a href={`/r/${one.runId}`}>Build #{one.runId}</a> · {one.outcome ?? "unfinished"}{one.reason !== null && ` · ${one.reason}`}
         </li>)}
       </ol>}
     </details>}

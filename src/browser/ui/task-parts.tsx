@@ -16,11 +16,13 @@ import type {
 } from "../../browser-workspace.js";
 import type { MilestoneProgressView } from "../../task-projection.js";
 import type { CheckProgress } from "../../store.js";
+import { pairBeforeAfterShots } from "../../card-presentation.js";
 import { STATUS_MORE, type TaskStatus } from "../../task-status.js";
 import { TEXT_LIMITS } from "../../text-limits.js";
 import { fullWhen, shortWhen } from "../../when.js";
 import { cn } from "./utils.js";
 import { renderNow, renderZone } from "../render-env.js";
+import { BeforeAfterProof } from "./before-after-proof.js";
 import { CardBody } from "./chat-card-view.js";
 import { PlanSheet } from "./plan-sheet.js";
 import { PostForm, ReauthProof } from "./post-form.js";
@@ -124,16 +126,31 @@ export function CompletionReceiptCard({ receipt, className }: { receipt: Browser
       receipt.report.state === "ok"
         ? <p className="receipt-report"><strong>{receipt.report.title}</strong> <span className="meta">{receipt.report.summary}</span></p>
         : <p className="receipt-report problem">The report cannot be shown: {receipt.report.problem}.</p>
-    ) : receipt.screenshots.length > 0 ? (
-      <div className="receipt-visuals" aria-label="validated screenshots">
-        {receipt.screenshots.map(shot => (
-          <a key={shot.artifactId} className="receipt-shot" href={`/r/${receipt.runId}/evidence/${shot.artifactId}`}>
-            <img src={`/r/${receipt.runId}/evidence/${shot.artifactId}`} alt={shot.caption} />
-            <span>{shot.caption}</span>
-          </a>
+    ) : receipt.screenshots.length > 0 ? (() => {
+      const { pairs, rest } = pairBeforeAfterShots(receipt.screenshots.map(shot => ({
+        ...shot,
+        src: `/r/${receipt.runId}/evidence/${shot.artifactId}`,
+        href: `/r/${receipt.runId}/evidence/${shot.artifactId}`,
+      })));
+      return <div className="receipt-visuals-stack">
+        {pairs.map(pair => (
+          <BeforeAfterProof
+            key={pair.key}
+            label={pair.label}
+            before={{ src: pair.before.src, href: pair.before.href, caption: pair.before.caption }}
+            after={{ src: pair.after.src, href: pair.after.href, caption: pair.after.caption }}
+          />
         ))}
-      </div>
-    ) : null}
+        {rest.length > 0 && <div className="receipt-visuals" aria-label="validated screenshots">
+          {rest.map(shot => (
+            <a key={shot.artifactId} className="receipt-shot" href={shot.href}>
+              <img src={shot.src} alt={shot.caption} />
+              <span>{shot.caption}</span>
+            </a>
+          ))}
+        </div>}
+      </div>;
+    })() : null}
     <p className="receipt-summary">{receipt.summary}</p>
     {receipt.headline && <div className="receipt-actions">
       <a className="button-link" href={receipt.primaryHref} data-open-result="" data-primary-action="">{receipt.primaryLabel}</a>
@@ -352,13 +369,19 @@ export function TaskControlCard({ data, className }: { data: BrowserTaskControl;
     body = <section className={cn("card task-control", className)} id="task-control" data-task-control="paused" data-control-run={control.run} aria-label="paused attempt">
       <div className="task-control-copy">
         <span className="eyebrow">paused</span>
-        <strong>{roleLabel} #{control.run} was stopped by <span className="mono">{control.stop.requestedBy}</span></strong>
+        <strong>This {roleLabel} was paused</strong>
         <span className="meta">
-          Asked <WhenTime iso={control.stop.requestedAt} />{settled}.{" "}
           {control.stop.settlement === "finished"
             ? `The attempt reached its own ending (${control.outcome ?? "?"}) before the stop took effect; that outcome stands.`
-            : <>{control.committed ? "Its commit is on the branch as a reviewable artifact; a" : "A"}ny uncommitted work is preserved{control.worktree === null ? "" : <> in <span className="mono">{control.worktree}</span></>}. Resuming checks the approved plan again and needs new checks — resuming approves nothing.</>}
+            : <>{control.committed ? "Its commit is saved on the branch; a" : "A"}ny uncommitted work is saved in its project copy. Resuming checks the approved plan again and needs new checks — resuming approves nothing.</>}
         </span>
+        <details className="task-control-meta">
+          <summary>Details</summary>
+          <p className="meta">
+            Build #{control.run} · stopped by <span className="mono">{control.stop.requestedBy}</span> · asked <WhenTime iso={control.stop.requestedAt} />{settled}
+            {control.worktree !== null && <> · folder <span className="mono">{control.worktree}</span></>}
+          </p>
+        </details>
       </div>
       {guarded
         ? <PostForm action={`${taskPath}/resume-arm`} className="inline task-control-form task-resume-form">
@@ -371,7 +394,7 @@ export function TaskControlCard({ data, className }: { data: BrowserTaskControl;
   } else {
     body = <details className={cn("card task-control", className)} id="task-control" data-task-control="review-stopped">
       <summary>Previous assessment stopped</summary>
-      <p>Run #{control.run} was stopped by {control.stop.requestedBy}. The saved result is unchanged.</p>
+      <p>Build #{control.run} was stopped by {control.stop.requestedBy}. The saved result is unchanged.</p>
     </details>;
   }
 
