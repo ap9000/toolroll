@@ -237,6 +237,12 @@ describe("argv dialects", () => {
     expect(adapterFor("openrouter").argv({ ...ASK, resumeSession: "thread-2" })).not.toContain("--sandbox");
   });
 
+  test("a claude build with no turn bound (no sealed profile, none asked for) carries no --max-turns; its clock bounds it", () => {
+    const { maxTurns: _unbounded, ...unbounded } = ASK;
+    expect(adapterFor("claude").argv(unbounded)).not.toContain("--max-turns");
+    expect(adapterFor("claude").argv(ASK)).toEqual(expect.arrayContaining(["--max-turns", "40"]));
+  });
+
   test("claude review phase keeps its resumable, cwd-confined isolation argv", () => {
     const build = adapterFor("claude").argv({ ...ASK, phase: "build" });
     expect(build).not.toContain("--safe-mode");

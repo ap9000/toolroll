@@ -420,9 +420,9 @@ export type BuildRefusal =
   // words say which program macOS may need to allow.
   | "protected-storage";
 
-/** Long enough for real work; short enough that a stuck build ends the same night. */
+/** Long enough for real work; short enough that a stuck build ends the same night. A build without a sealed profile has
+ * no turn cap (the reference harness bounds runaways by time, not turns): this clock is what bounds its spend. */
 export const DEFAULT_BUILD_TIMEOUT_MS = 30 * 60_000;
-export const DEFAULT_MAX_TURNS = 40;
 /**
  * Bounded repair (§6): a malformed park gets the same session back, twice,
  * with a compact error naming exactly what failed — then it is an incident.
@@ -739,7 +739,7 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
     permissionMode = "auto",
     skipPermissions = false,
     provider = "claude",
-    maxTurns = DEFAULT_MAX_TURNS,
+    maxTurns,
     timeoutMs = DEFAULT_BUILD_TIMEOUT_MS,
     agent,
     git: givenGit = run,
@@ -3287,7 +3287,7 @@ async function resumeUnhandedWork(captured: CapturedBuild, sessionId: string | u
       {
         phase: "build",
         brief: handoffResumePrompt(done),
-        maxTurns: effective.maxTurns ?? request.maxTurns ?? DEFAULT_MAX_TURNS,
+        maxTurns: effective.maxTurns ?? request.maxTurns,
         permissionMode:
           effective.profile.provider === "claude" && effective.profile.permissionArgv !== "bypassPermissions"
             ? effective.profile.permissionArgv

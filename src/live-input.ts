@@ -40,8 +40,8 @@ export type LiveCloseReason = "finished" | "settled" | "turn-budget" | "paused-i
 export const CONTINUE_TEXT = "continue";
 
 export type LiveInputOptions = {
-  /** Toolroll's total for the whole session: distinct assistant turns across every message. */
-  maxTurns: number;
+  /** Toolroll's total for the whole session: distinct assistant turns across every message. Absent: no total. */
+  maxTurns?: number | undefined;
   /** The agent wrote its handoff (done, park or a plan revision): a turn that ends now closes stdin. */
   finished?: () => boolean;
   /** stdin is attached and the brief was written. */
@@ -79,7 +79,7 @@ export class LiveInput {
 
   constructor(options: LiveInputOptions) {
     this.#options = options;
-    this.maxTurns = Math.max(1, Math.floor(options.maxTurns));
+    this.maxTurns = options.maxTurns === undefined ? Number.POSITIVE_INFINITY : Math.max(1, Math.floor(options.maxTurns));
   }
 
   /** Queue the brief as the first frame. Once, before the process is attached. */
