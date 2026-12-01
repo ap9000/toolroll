@@ -876,19 +876,66 @@ describe("the lead's turn", () => {
       expect(findLeadTools("qqqq")).toEqual([]);
       for (const query of ["task", "project", "memory", "decision", "result"]) for (const found of findLeadTools(query)) expect(LEAD_CORE_TOOLS.has(found.name), found.name).toBe(false);
     });
-    test("prompt caching (Anthropic): breakpoints after the core tools, on the system block and on DATA; found tools come after the first", async () => {
+    test("prompt caching (Anthropic): breakpoints after core tools, on system, before trailing DATA, and on growing tail; DATA follows prior turns and OpenRouter Anthropic models get cache_control", async () => {
       const script = scripted([answer([call("find_tools", { query: "make a flow" })]), text("ok")]);
-      expect(await turn("set up a flow", script.fetcher)).toMatchObject({ ok: true });
-      const bodies = script.bodies.map(one => JSON.parse(one) as { system: unknown; tools: { name: string; cache_control?: unknown }[]; messages: { content: unknown }[] });
+      const liveThread = thread();
+      expect(await turn("set up a flow", script.fetcher, { thread: liveThread })).toMatchObject({ ok: true });
+      type Block = { type: string; text?: string; cache_control?: unknown };
+      type Body = { system: unknown; tools: { name: string; cache_control?: unknown }[]; messages: { role: string; content: Block[] | string }[] };
+      const bodies = script.bodies.map(one => JSON.parse(one) as Body);
       const core = LEAD_TOOL_SCHEMAS.filter(one => LEAD_CORE_TOOLS.has(one.name)).length;
       for (const body of bodies) {
         expect(body.tools.flatMap((one, index) => one.cache_control === undefined ? [] : [index])).toEqual([core - 1]);
         expect(body.system).toEqual([expect.objectContaining({ type: "text", cache_control: { type: "ephemeral" } })]);
-        expect(body.messages[0]!.content).toEqual([expect.objectContaining({ type: "text", cache_control: { type: "ephemeral" } })]);
       }
+      // Step 1: operator text gets the history-boundary breakpoint, trailing DATA gets the tail breakpoint.
+      const step1Blocks = bodies[0]!.messages[0]!.content as Block[];
+      expect(step1Blocks).toEqual([
+        expect.objectContaining({ type: "text", text: "set up a flow", cache_control: { type: "ephemeral" } }),
+        expect.objectContaining({ type: "text", text: expect.stringContaining("DATA:\n"), cache_control: { type: "ephemeral" } }),
+      ]);
+      // Step 2: tail breakpoint moves onto the growing tool_result so steps 2-8 read history & tool results from cache.
+      const step2Tail = bodies[1]!.messages.at(-1)!.content as Block[];
+      expect(step2Tail).toEqual([expect.objectContaining({ type: "tool_result", cache_control: { type: "ephemeral" } })]);
       // The second request's prefix up to the first breakpoint is byte-identical to the first's; propose_flow follows it.
       expect(JSON.stringify(bodies[1]!.tools.slice(0, core))).toBe(JSON.stringify(bodies[0]!.tools.slice(0, core)));
       expect(bodies[1]!.tools.slice(core).map(one => one.name)).toContain("propose_flow");
+
+      // Next reply on the same thread: DATA rides AFTER prior turns so messages[0..1] stay a stable cacheable prefix.
+      const followUp = scripted([text("sure")]);
+      expect(await turn("what next?", followUp.fetcher, { thread: liveThread })).toMatchObject({ ok: true });
+      const turn2 = JSON.parse(followUp.bodies[0]!) as Body;
+      expect(turn2.messages[0]).toEqual({ role: "user", content: [{ type: "text", text: "set up a flow" }] });
+      expect(turn2.messages[1]).toEqual({ role: "assistant", content: [{ type: "text", text: "ok" }] });
+      expect(turn2.messages[2]!.content).toEqual([
+        expect.objectContaining({ type: "text", text: "what next?", cache_control: { type: "ephemeral" } }),
+        expect.objectContaining({ type: "text", text: expect.stringContaining("DATA:\n"), cache_control: { type: "ephemeral" } }),
+      ]);
+
+      // OpenRouter Anthropic models also receive cache_control on system, core tool boundary, history boundary, and tail.
+      const orBodies: string[] = [];
+      const orFetcher = (async (_url: unknown, init?: RequestInit) => {
+        orBodies.push(String(init?.body ?? ""));
+        return new Response(JSON.stringify({ choices: [{ message: { content: "hi" } }], usage: { prompt_tokens: 100, completion_tokens: 5 } }),
+          { status: 200, headers: { "content-type": "application/json" } });
+      }) as unknown as typeof fetch;
+      const orSession = session(10_000_000, "alex", credentialKeyOf("openrouter-api", "sk-or-cache"));
+      const orOutcome = await turn("hello", orFetcher, {
+        session: orSession,
+        config: { ...CONFIG, provider: "openrouter-api", model: "anthropic/claude-sonnet-5" },
+        key: "sk-or-cache",
+      });
+      expect(orOutcome).toMatchObject({ ok: true });
+      const orBody = JSON.parse(orBodies[0]!) as {
+        tools: { cache_control?: unknown }[];
+        messages: { role: string; content: Block[] }[];
+      };
+      expect(orBody.tools.flatMap((one, index) => one.cache_control === undefined ? [] : [index])).toEqual([core - 1]);
+      expect(orBody.messages[0]!.content).toEqual([expect.objectContaining({ type: "text", cache_control: { type: "ephemeral" } })]);
+      expect(orBody.messages.at(-1)!.content).toEqual([
+        expect.objectContaining({ type: "text", text: "hello", cache_control: { type: "ephemeral" } }),
+        expect.objectContaining({ type: "text", text: expect.stringContaining("DATA:\n"), cache_control: { type: "ephemeral" } }),
+      ]);
     });
     test("cache usage is read and settled per category; the reservation (at the cache-write rate) covers the worst settlement", async () => {
       const cached = { input_tokens: 10, cache_creation_input_tokens: 1_000, cache_read_input_tokens: 2_000, output_tokens: 20 };

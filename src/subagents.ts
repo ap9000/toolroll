@@ -21,7 +21,7 @@ import { Buffer } from "node:buffer";
 import { strictJsonParse } from "./converse.js";
 import { scanForSecrets } from "./evidence.js";
 import { run } from "./exec.js";
-import { CLAUDE_NO_TOOLS_ARGS, CLAUDE_SIGNED_OUT, claudeJsonBody, claudeModelArgs, inScratchDir, type CommandRunner } from "./claude-print.js";
+import { CLAUDE_NO_TOOLS_ARGS, CLAUDE_ONE_SHOT_CACHE_ENV, CLAUDE_SIGNED_OUT, claudeJsonBody, claudeModelArgs, inScratchDir, type CommandRunner } from "./claude-print.js";
 import { ALL_CREDENTIAL_ENV } from "./provider.js";
 import type { ContractResult } from "./contracts/contract.js";
 import { readTurnAnswer, TURN_MODEL_SCHEMA, type TurnAction, type TurnAnswer } from "./contracts/subagent-turn.js";
@@ -262,7 +262,7 @@ export function claudeTurnRunner(runner: CommandRunner = run): TurnRunner {
       const started = Date.now();
       const result = await runner("claude", [
         "-p", "--output-format", "json", "--json-schema", JSON.stringify(TURN_MODEL_SCHEMA), ...CLAUDE_NO_TOOLS_ARGS, ...claudeModelArgs(request.model),
-      ], { cwd: dir, stdin: request.prompt, timeoutMs: request.timeoutMs, maxBuffer: 512 * 1024, omitEnv: ALL_CREDENTIAL_ENV, processGroup: true });
+      ], { cwd: dir, stdin: request.prompt, timeoutMs: request.timeoutMs, maxBuffer: 512 * 1024, env: { ...CLAUDE_ONE_SHOT_CACHE_ENV }, omitEnv: ALL_CREDENTIAL_ENV, processGroup: true });
       if (result.notFound) return { ok: false, said: "Claude isn't installed on this computer.", backupReason: "unavailable" };
       if (result.timedOut) return { ok: false, said: "Claude took too long to decide." };
       const body = claudeJsonBody(result.stdout, 512 * 1024);

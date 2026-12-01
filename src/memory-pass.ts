@@ -21,7 +21,8 @@ import { changeKnowledge, knowledgeView } from './project-knowledge.js';
 import { listDecisions, recordDecision, refuseLeadMemoryWrite } from './project-memory.js';
 import { composeLeadRequest, performLeadRequest, isDirectChatProvider, CHAT_KEY_ENV } from './converse.js';
 import { performSubscriptionLeadRequest } from './subscription-chat.js';
-import type { DirectChatProviderId, SubscriptionChatProviderId } from './store.js';
+import { SIZING_CLAUDE_MODEL } from './task-sizing.js';
+import type { ChatProviderId, DirectChatProviderId, SubscriptionChatProviderId } from './store.js';
 import { TEXT_LIMITS } from './text-limits.js';
 import { lastIncludedWords, memoryUseOf } from './memory-use.js';
 import { lessonNoteOf, lessonNoteSourceRef, NOTE_SURFACE, watchNote } from './lesson-notes.js';
@@ -179,13 +180,26 @@ function analysisPrompt(surface: MemorySurface, openGaps: { key: string; mistake
   ].join('\n');
 }
 
-/** The production analyser: one call through the configured chat provider, no tools, no history. */
+/** Route memory-pass classification & contradiction checks to Haiku when policy allows (docs/plans/token-efficiency.md #8). */
+function memoryPassModel(store: Store, provider: ChatProviderId, fallback: string): string {
+  if (provider === 'claude-subscription' || provider === 'anthropic-api') {
+    return store.agentPolicyRefusal(provider, SIZING_CLAUDE_MODEL) === null ? SIZING_CLAUDE_MODEL : fallback;
+  }
+  if (provider === 'openrouter-api' && fallback.startsWith('anthropic/')) {
+    const haiku = `anthropic/${SIZING_CLAUDE_MODEL}`;
+    return store.agentPolicyRefusal(provider, haiku) === null ? haiku : fallback;
+  }
+  return fallback;
+}
+
+/** The production analyser: one call through the configured chat provider (Haiku when allowed), no tools, no history. */
 export function defaultAnalyzer(store: Store, options: { configDir?: string; env?: NodeJS.ProcessEnv; fetcher?: typeof fetch; timeoutMs?: number; runner?: Parameters<typeof performSubscriptionLeadRequest>[1] }): MemoryAnalyzer {
   return async input => {
     // An eval world makes no provider call it can't record (eval-gate.ts, Codex round 1 #3): the backward pass waits.
     if (inEvalWorld()) return { ok: false, problem: 'The backward pass makes no provider call in an eval world.' };
     const config = store.getChatConfig();
     if (config === null) return { ok: false, problem: 'Chat is not configured; the backward pass uses the chat model.' };
+    const model = memoryPassModel(store, config.provider, config.model);
     const system = analysisPrompt(input.surface, input.openGaps);
     const dataDocument = `TRACE (${input.kind} session):\n${input.trace}`;
     const history = [{ role: 'operator' as const, text: 'Audit the trace above and return the JSON object.' }];
@@ -194,33 +208,34 @@ export function defaultAnalyzer(store: Store, options: { configDir?: string; env
       let key = env[CHAT_KEY_ENV[config.provider as DirectChatProviderId]] ?? '';
       if (!key && options.configDir !== undefined) { try { key = readFileSync(join(options.configDir, `chat-key-${config.provider}`), 'utf8').trim(); } catch { key = ''; } }
       if (!key) return { ok: false, problem: `No ${config.provider} key is available for the backward pass.` };
-      const request = composeLeadRequest({ provider: config.provider as DirectChatProviderId, model: config.model, key, system, dataDocument, history, tools: [] });
+      const request = composeLeadRequest({ provider: config.provider as DirectChatProviderId, model, key, system, dataDocument, history, tools: [] });
       const answer = await performLeadRequest(request, config.provider as DirectChatProviderId, AbortSignal.timeout(options.timeoutMs ?? 120_000), options.fetcher);
       return answer.ok ? { ok: true, text: answer.answer.text } : { ok: false, problem: answer.problem };
     }
     // The verdict's own schema is the harness's structured output, so the answer is the verdict itself.
-    const answer = await performSubscriptionLeadRequest({ provider: config.provider as SubscriptionChatProviderId, model: config.model, system, dataDocument, history, tools: [], outputSchema: MEMORY_VERDICT_MODEL_SCHEMA, timeoutMs: options.timeoutMs ?? 180_000 }, options.runner);
+    const answer = await performSubscriptionLeadRequest({ provider: config.provider as SubscriptionChatProviderId, model, system, dataDocument, history, tools: [], outputSchema: MEMORY_VERDICT_MODEL_SCHEMA, effort: 'low', cacheTtl: '5m', timeoutMs: options.timeoutMs ?? 180_000 }, options.runner);
     return answer.ok ? { ok: true, text: answer.answer.text } : { ok: false, problem: answer.problem };
   };
 }
 
-/** The clean-up's question to the chat model, asked only on a person's request (memory-tidy.ts proposeTidy). */
+/** The clean-up's question to the chat model (Haiku when allowed), asked only on a person's request (memory-tidy.ts proposeTidy). */
 export function defaultTidyAnalyzer(store: Store, options: { env?: NodeJS.ProcessEnv; configDir?: string; fetcher?: typeof fetch; runner?: Parameters<typeof performSubscriptionLeadRequest>[1]; timeoutMs?: number } = {}): TidyAnalyzer {
   return async input => {
     if (inEvalWorld()) return { ok: false, problem: 'Clean up makes no provider call in an eval world.' };
     const config = store.getChatConfig();
     if (config === null) return { ok: false, problem: 'Chat is not configured, so contradictions were not looked for.' };
+    const model = memoryPassModel(store, config.provider, config.model);
     const history = [{ role: 'operator' as const, text: 'Read the decisions above and return the JSON object.' }];
     if (isDirectChatProvider(config.provider)) {
       const env = options.env ?? process.env;
       let key = env[CHAT_KEY_ENV[config.provider as DirectChatProviderId]] ?? '';
       if (!key && options.configDir !== undefined) { try { key = readFileSync(join(options.configDir, `chat-key-${config.provider}`), 'utf8').trim(); } catch { key = ''; } }
       if (!key) return { ok: false, problem: `No ${config.provider} key is available, so contradictions were not looked for.` };
-      const request = composeLeadRequest({ provider: config.provider as DirectChatProviderId, model: config.model, key, system: input.system, dataDocument: input.data, history, tools: [] });
+      const request = composeLeadRequest({ provider: config.provider as DirectChatProviderId, model, key, system: input.system, dataDocument: input.data, history, tools: [] });
       const answer = await performLeadRequest(request, config.provider as DirectChatProviderId, AbortSignal.timeout(options.timeoutMs ?? 120_000), options.fetcher);
       return answer.ok ? { ok: true, text: answer.answer.text } : { ok: false, problem: answer.problem };
     }
-    const answer = await performSubscriptionLeadRequest({ provider: config.provider as SubscriptionChatProviderId, model: config.model, system: input.system, dataDocument: input.data, history, tools: [], outputSchema: CONTRADICTION_SCHEMA, timeoutMs: options.timeoutMs ?? 180_000 }, options.runner);
+    const answer = await performSubscriptionLeadRequest({ provider: config.provider as SubscriptionChatProviderId, model, system: input.system, dataDocument: input.data, history, tools: [], outputSchema: CONTRADICTION_SCHEMA, effort: 'low', cacheTtl: '5m', timeoutMs: options.timeoutMs ?? 180_000 }, options.runner);
     return answer.ok ? { ok: true, text: answer.answer.text } : { ok: false, problem: answer.problem };
   };
 }

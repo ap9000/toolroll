@@ -19,7 +19,7 @@ import { addApprover, approve, propose } from "./scope.js";
 import { storeEvidence } from "./evidence.js";
 import { sealVerificationReceipt } from "./verification-evidence.js";
 import { maybeRequestAutoReview } from "./dispose.js";
-import { buildReviewOf, buildReviewPass, revisionNoteOf } from "./build-review.js";
+import { buildReviewOf, buildReviewPass, prepareReviewDiff, revisionNoteOf } from "./build-review.js";
 import { parseBuildFindings, type BuildFinding } from "./reviewer.js";
 import { assignmentOf } from "./assignment.js";
 import { register } from "./runner.js";
@@ -51,14 +51,14 @@ function reviewer(findings: BuildFinding[] | (() => Partial<typeof OK>), calls: 
 }
 
 /** A finished, committed build of `taskId` whose approved check exited `exit`. */
-function finishedBuild(taskId: string, exit = 0): number {
+function finishedBuild(taskId: string, exit = 0, patch = PATCH): number {
   const ref = store.lookupRef(taskId)!;
   const authority = store.routeAuthorityFor(ref.id, "builder");
   if (!authority?.ok) throw new Error("fixture route");
   const at = now();
   const run = store.startRun({ taskRef: ref.id, leaseId: `lease-${taskId}`, runner: "builder-1", branch: `so/${taskId}`, worktree: `/pool/${taskId}`, route: authority.stamp, now: at });
   store.stampRun(run, { scopeDigest: store.getScope(taskId)!.digest, baseRevision: BASE });
-  storeEvidence(store, root, run, "terminal-diff", "terminal-diff.patch", Buffer.from(PATCH), "git diff (exit 0)", at, { captureStatus: "ok" });
+  storeEvidence(store, root, run, "terminal-diff", "terminal-diff.patch", Buffer.from(patch), "git diff (exit 0)", at, { captureStatus: "ok" });
   storeEvidence(store, root, run, "check-log", "check.txt", Buffer.from(exit === 0 ? "1 passed" : "1 failed"), "npm test", at, { captureStatus: "ok" });
   store.recordOutcomeFacts(run, { headRevision: HEAD, handoff: "Added the payout limit." });
   store.finishRun(run, { outcome: "built", committed: true, now: at });
@@ -407,6 +407,73 @@ describe("the reply parser", () => {
       '{"version":1,"findings":[{"severity":"HIGH","file":"","line":1,"scenario":"x"}]}', '{"version":1,"findings":[{"severity":"HIGH","file":"a.ts","line":1,"scenario":""}]}']) {
       expect(parseBuildFindings(bad).ok).toBe(false);
     }
+  });
+});
+
+describe("reviewer diff hygiene (#9)", () => {
+  const fileDiff = (path: string, body: string) =>
+    [`diff --git a/${path} b/${path}`, `--- a/${path}`, `+++ b/${path}`, "@@ -1,1 +1,2 @@", body, ""].join("\n");
+
+  test("skips lockfiles, minified assets, and snapshots before applying the 256 KB cap and lists them by filename", () => {
+    const hugeLock = `+${"lock-entry ".repeat(30_000)}`;
+    const raw = [
+      fileDiff("package-lock.json", hugeLock),
+      fileDiff("pnpm-lock.yaml", "+packages:\n+  a: 1"),
+      fileDiff("yarn.lock", "+pkg@1.0.0:"),
+      fileDiff("Cargo.lock", "+name = \"demo\""),
+      fileDiff("ios/Toolroll.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved", "+{\"pins\":[]}"),
+      fileDiff("public/vendor.min.js", "+!function(){return 1}()"),
+      fileDiff("public/site.min.css", "+body{margin:0}"),
+      fileDiff("src/__snapshots__/card.test.ts.snap", "+exports[`card`] = `<div/>`;"),
+      fileDiff("src/payouts.ts", "+export const limit = 100;"),
+    ].join("");
+
+    const prepared = prepareReviewDiff(raw);
+    expect(prepared.cut).toBe(false);
+    expect(prepared.skipped).toEqual([
+      "package-lock.json",
+      "pnpm-lock.yaml",
+      "yarn.lock",
+      "Cargo.lock",
+      "ios/Toolroll.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved",
+      "public/vendor.min.js",
+      "public/site.min.css",
+      "src/__snapshots__/card.test.ts.snap",
+    ]);
+    expect(prepared.diff).toContain("+export const limit = 100;");
+    expect(prepared.diff).not.toContain("lock-entry");
+    expect(prepared.diff).not.toContain("!function()");
+    expect(prepared.diff).not.toContain("exports[`card`]");
+  });
+
+  test("buildReviewPass omits lockfiles from the inlined diff, names them in the brief, and sets 5m cache TTL for Claude", async () => {
+    store.setReviewSwitch(REPO, true, "alex", now());
+    fileTask("lock-heavy");
+    const mixed = [
+      fileDiff("package-lock.json", "+  \"lockfileVersion\": 3"),
+      fileDiff("public/app.min.css", "+.a{color:red}"),
+      PATCH,
+    ].join("");
+    const run = finishedBuild("lock-heavy", 0, mixed);
+    maybeRequestAutoReview(store, REPO, run, true, false, now(), root);
+
+    let seenBrief = "";
+    let seenEnv: Record<string, string> | undefined;
+    const reports = await pass(async (_file, args, options) => {
+      options?.onSpawn?.(fakePid(99));
+      seenBrief = args[args.indexOf("-p") + 1] ?? "";
+      seenEnv = options?.env;
+      return { ...OK, stdout: JSON.stringify({ structured_output: { version: 1, findings: [] }, session_id: "review-hygiene" }) };
+    });
+    expect(reports).toEqual([{ run, outcome: "reviewed", detail: "0 findings, 0 high" }]);
+    expect(seenBrief).toContain("Omitted from inlined diff");
+    expect(seenBrief).toContain("package-lock.json, public/app.min.css");
+    expect(seenBrief).not.toContain("lockfileVersion");
+    expect(seenBrief).not.toContain(".a{color:red}");
+    expect(seenBrief).toContain("+export const limit = 100;");
+    // Static review instructions appear before the per-task diff.
+    expect(seenBrief.indexOf("Find real defects")).toBeLessThan(seenBrief.indexOf("Task:"));
+    expect(seenEnv).toMatchObject({ CLAUDE_CODE_PROMPT_CACHE_TTL: "5m" });
   });
 });
 
