@@ -3135,7 +3135,8 @@ await journey("onboarding", SCRIPTED, "A fresh install with Claude Code signed i
   // b1c44d6a): an "Agents:" line and one indented line for each agent it checked. Claude Code is signed in here.
   const agentsAt = said.findIndex(one => one.startsWith("Agents: "));
   const rows = agentsAt === -1 ? [] : said.slice(agentsAt + 1);
-  const table = agentsAt === -1 ? [] : [said[agentsAt], ...rows.slice(0, rows.findIndex(one => !one.startsWith("  ")) === -1 ? rows.length : rows.findIndex(one => !one.startsWith("  ")))];
+  const end = rows.findIndex(one => !one.startsWith("  "));
+  const table = agentsAt === -1 ? [] : [said[agentsAt], ...rows.slice(0, end < 0 ? rows.length : end)];
   if (agentsAt !== -1 && !table.some(one => /✓ Claude Code \(ready/.test(one))) throw new Error(`the agents it found: ${table.join(" | ")}`);
   if (said.length - table.length > 5) throw new Error(`more than the greeting was printed: ${said.join(" | ")}`);
   if (install.terminal().includes(password) || install.terminal().includes("/login/once/")) throw new Error("the terminal shows the password or the sign-in link");
