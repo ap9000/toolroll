@@ -1036,25 +1036,56 @@ private struct LeadThreadView: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 14) {
                         ForEach(store.leadChat.messages) { msg in
-                            LeadMessageRow(
-                                message: msg,
-                                account: store.activeProfile.account,
-                                leadName: store.leadChat.leadName,
-                                wide: false,
-                                onSelectAskOption: { option in
-                                    Task { _ = await store.sendLeadMessage(option) }
-                                },
-                                onConfirmProposal: { card in
-                                    Task { await store.confirmLeadProposal(card) }
-                                },
-                                onDismissProposal: { card in
-                                    Task { await store.dismissLeadProposal(card) }
-                                },
-                                onOpenLink: { link in
-                                    Task { await store.openLeadLink(link) }
+                            if msg.id == store.newestOperatorLeadMessageId {
+                                TimelineView(.periodic(from: .now, by: 1.0)) { context in
+                                    let secondsLeft = msg.takeBackRemainingSeconds(now: context.date)
+                                    LeadMessageRow(
+                                        message: msg,
+                                        account: store.activeProfile.account,
+                                        leadName: store.leadChat.leadName,
+                                        wide: false,
+                                        canTakeBack: secondsLeft > 0,
+                                        takeBackSecondsLeft: secondsLeft,
+                                        isTakingBack: store.isTakingBackLeadMessage,
+                                        onTakeBack: {
+                                            Task { _ = await store.takeBackLeadMessage(messageId: msg.id) }
+                                        },
+                                        onSelectAskOption: { option in
+                                            Task { _ = await store.sendLeadMessage(option) }
+                                        },
+                                        onConfirmProposal: { card in
+                                            Task { await store.confirmLeadProposal(card) }
+                                        },
+                                        onDismissProposal: { card in
+                                            Task { await store.dismissLeadProposal(card) }
+                                        },
+                                        onOpenLink: { link in
+                                            Task { await store.openLeadLink(link) }
+                                        }
+                                    )
                                 }
-                            )
-                            .id(msg.id)
+                                .id(msg.id)
+                            } else {
+                                LeadMessageRow(
+                                    message: msg,
+                                    account: store.activeProfile.account,
+                                    leadName: store.leadChat.leadName,
+                                    wide: false,
+                                    onSelectAskOption: { option in
+                                        Task { _ = await store.sendLeadMessage(option) }
+                                    },
+                                    onConfirmProposal: { card in
+                                        Task { await store.confirmLeadProposal(card) }
+                                    },
+                                    onDismissProposal: { card in
+                                        Task { await store.dismissLeadProposal(card) }
+                                    },
+                                    onOpenLink: { link in
+                                        Task { await store.openLeadLink(link) }
+                                    }
+                                )
+                                .id(msg.id)
+                            }
                         }
                         if store.leadChat.busy {
                             KineticThinkingRow(

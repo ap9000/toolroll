@@ -304,6 +304,59 @@ export async function sendMessage(workspace: BrowserWorkspace, message: PendingM
   return { refused: false, message: null };
 }
 
+export type TakeBackClientResult =
+  | { ok: true; restoredText: string; attachmentIds: string[]; attachments: ChatAttachment[] }
+  | { ok: false; message: string };
+
+/** Retract the newest operator message within its 60-second window and restore its text + attachments. */
+export async function takeBackMessage(
+  workspace: BrowserWorkspace,
+  messageId: number,
+  fetcher: typeof fetch = fetch,
+): Promise<TakeBackClientResult> {
+  const chat = workspace.conversation;
+  if (!chat) return { ok: false, message: "Reconnect to the conversation first." };
+  const payload: Record<string, unknown> = {
+    csrf: workspace.csrf,
+    messageId: String(messageId),
+  };
+  if (chat.taskId) payload.task = chat.taskId;
+  else if (chat.project) payload.project = chat.project;
+  const headers: Record<string, string> = {
+    "content-type": "application/json",
+    accept: "application/json",
+  };
+  if (workspace.csrf !== "") headers["x-csrf-token"] = workspace.csrf;
+  try {
+    const response = await fetcher("/chat/mate/take-back", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: keyed(headers),
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(12_000),
+    });
+    const data: unknown = await response.json().catch(() => null);
+    if (!response.ok || !record(data) || data.ok !== true) {
+      const msg = record(data) && typeof data.said === "string"
+        ? data.said
+        : record(data) && typeof data.error === "string"
+          ? data.error
+          : "That message can no longer be taken back.";
+      return { ok: false, message: msg };
+    }
+    const restoredText = typeof data.restoredText === "string" ? data.restoredText : "";
+    const attachmentIds = Array.isArray(data.attachmentIds)
+      ? data.attachmentIds.filter((one): one is string => typeof one === "string")
+      : [];
+    const attachments = Array.isArray(data.attachments)
+      ? data.attachments.filter(validAttachment)
+      : [];
+    return { ok: true, restoredText, attachmentIds, attachments };
+  } catch {
+    return { ok: false, message: "Couldn't take that message back. Check your connection and try again." };
+  }
+}
+
 /** Whether a message the server answered without refusing or queuing it has its receipt yet: a non-refusal is not a
  * receipt (a native redirect, an error page and a 202 all look alike). Asks `refresh` until the draft no longer holds
  * that request as pending (only the receipt clears it there), at most `tries` times. */

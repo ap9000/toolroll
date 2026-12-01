@@ -1,0 +1,194 @@
+/**
+ * 60-second "Take Back" undo for personal Lead chat messages.
+ *
+ * Rules:
+ * - Only the newest operator message in an open, non-team Lead thread owned by the caller can be taken back.
+ * - Only within `TAKE_BACK_WINDOW_MS` (60 seconds) of when it was sent.
+ * - If a Lead turn is still running (or queued) for that message, cleanly aborts/stops it first, discards its
+ *   draft/pending proposals, asks, evidence, and any partial/completed assistant reply from that turn, and removes
+ *   the retracted message from thread history.
+ * - Restores console attachments bound to the retracted message back to `ready` so the client can immediately put
+ *   the exact text and attachments straight back into the composer.
+ */
+import type { Store } from "./store.js";
+
+export const TAKE_BACK_WINDOW_MS = 60_000;
+export const TAKE_BACK_EXPIRED_MESSAGE = "That message can no longer be taken back.";
+const RESTORED_ATTACHMENT_TTL_MS = 24 * 3_600_000;
+
+export type TakeBackAttachment = {
+  id: string;
+  filename: string;
+  mime: string;
+  bytes: number;
+};
+
+export type TakeBackSuccess = {
+  ok: true;
+  messageId: number;
+  threadId: number;
+  stoppedTurnId: number | null;
+  restoredText: string;
+  attachmentIds: string[];
+  attachments: TakeBackAttachment[];
+};
+
+export type TakeBackRefusal = {
+  ok: false;
+  status: 409;
+  reason: string;
+};
+
+export type TakeBackResult = TakeBackSuccess | TakeBackRefusal;
+
+export type TakeBackCandidate = {
+  id: number;
+  role: string;
+  createdAt: string;
+};
+
+/** Pure helper: whether `messageId` is the newest operator message in `messages` and within the 60s window. */
+export function canTakeBackMessage(
+  messages: readonly TakeBackCandidate[],
+  messageId: number,
+  nowMs: number = Date.now(),
+): boolean {
+  let newest: TakeBackCandidate | null = null;
+  for (const one of messages) {
+    if (one.role !== "operator") continue;
+    if (newest === null || one.id > newest.id) newest = one;
+  }
+  if (newest === null || newest.id !== messageId) return false;
+  return takeBackRemainingMs(newest.createdAt, nowMs) > 0;
+}
+
+/** Remaining milliseconds in the 60s take-back window (0 when expired or invalid). */
+export function takeBackRemainingMs(createdAt: string, nowMs: number = Date.now()): number {
+  const sentMs = Date.parse(createdAt);
+  if (!Number.isFinite(sentMs)) return 0;
+  const elapsed = nowMs - sentMs;
+  if (elapsed > TAKE_BACK_WINDOW_MS) return 0;
+  if (elapsed < 0) return TAKE_BACK_WINDOW_MS;
+  return TAKE_BACK_WINDOW_MS - elapsed;
+}
+
+/**
+ * Atomically take back the newest operator message in a personal Lead thread if sent within 60 seconds.
+ */
+export function takeBackLeadMessage(
+  store: Store,
+  input: {
+    approver: string;
+    threadId: number;
+    messageId?: number | null;
+    now: Date;
+  },
+): TakeBackResult {
+  const { approver, threadId, messageId = null, now } = input;
+  const stamp = now.toISOString();
+  const db = store.handle;
+
+  return store.transact<TakeBackResult>(() => {
+    const threadRow = db
+      .prepare("SELECT id, approver, closed_at FROM lead_thread WHERE id = ?")
+      .get(threadId) as { id?: unknown; approver?: unknown; closed_at?: unknown } | undefined;
+    if (threadRow === undefined || String(threadRow.approver) !== approver || threadRow.closed_at !== null) {
+      return { ok: false, status: 409, reason: TAKE_BACK_EXPIRED_MESSAGE };
+    }
+
+    const isTeam = db.prepare("SELECT 1 FROM team_conversation WHERE thread = ? LIMIT 1").get(threadId);
+    if (isTeam !== undefined) {
+      return { ok: false, status: 409, reason: TAKE_BACK_EXPIRED_MESSAGE };
+    }
+
+    const newest = db
+      .prepare("SELECT id, turn, text, created_at FROM lead_message WHERE thread = ? AND role = 'operator' ORDER BY id DESC LIMIT 1")
+      .get(threadId) as { id?: unknown; turn?: unknown; text?: unknown; created_at?: unknown } | undefined;
+    if (newest === undefined) {
+      return { ok: false, status: 409, reason: TAKE_BACK_EXPIRED_MESSAGE };
+    }
+
+    const newestId = Number(newest.id);
+    if (messageId !== null && messageId !== newestId) {
+      return { ok: false, status: 409, reason: TAKE_BACK_EXPIRED_MESSAGE };
+    }
+
+    const createdAt = String(newest.created_at ?? "");
+    const sentMs = Date.parse(createdAt);
+    if (!Number.isFinite(sentMs) || now.getTime() - sentMs > TAKE_BACK_WINDOW_MS) {
+      return { ok: false, status: 409, reason: TAKE_BACK_EXPIRED_MESSAGE };
+    }
+
+    const queueRow = db
+      .prepare("SELECT turn_id FROM lead_queue WHERE message = ?")
+      .get(newestId) as { turn_id?: unknown } | undefined;
+    const messageTurnId = newest.turn === null || newest.turn === undefined ? null : Number(newest.turn);
+    const queueTurnId = queueRow?.turn_id === null || queueRow?.turn_id === undefined ? null : Number(queueRow.turn_id);
+    const turnId = messageTurnId ?? queueTurnId;
+
+    let stoppedTurnId: number | null = null;
+    if (turnId !== null) {
+      const turnRow = db
+        .prepare("SELECT id, session, state, reserved_microusd FROM mate_turn WHERE id = ? AND thread = ? AND approver = ?")
+        .get(turnId, threadId, approver) as { id?: unknown; session?: unknown; state?: unknown; reserved_microusd?: unknown } | undefined;
+
+      if (turnRow !== undefined) {
+        const state = String(turnRow.state ?? "");
+        if (state === "queued" || state === "running") {
+          const reserved = Number(turnRow.reserved_microusd ?? 0);
+          db.prepare(
+            "UPDATE mate_turn SET state = 'failed', failure_reason = 'taken-back', generation = generation + 1, settled_microusd = ?, finished_at = ? WHERE id = ? AND state IN ('queued','running')",
+          ).run(reserved, stamp, turnId);
+          if (reserved > 0) {
+            db.prepare("UPDATE lead_session SET spent_microusd = spent_microusd + ? WHERE id = ?").run(reserved, Number(turnRow.session));
+          }
+          stoppedTurnId = turnId;
+        }
+        // Clean up proposals, asks, evidence, and any partial/completed assistant replies from this turn.
+        db.prepare("DELETE FROM lead_proposal WHERE turn = ? AND state IN ('drafting', 'pending')").run(turnId);
+        db.prepare("DELETE FROM lead_turn_evidence WHERE turn = ?").run(turnId);
+        db.prepare("DELETE FROM lead_ask WHERE turn = ?").run(turnId);
+        db.prepare("DELETE FROM lead_message WHERE thread = ? AND turn = ? AND role = 'assistant'").run(threadId, turnId);
+      }
+    }
+
+    // Restore console attachments bound to this message back to `ready` so the user can resend them immediately.
+    const attachmentRows = db
+      .prepare("SELECT id, filename, mime, bytes, origin, account FROM chat_attachment WHERE message = ? AND state = 'attached' ORDER BY rowid ASC")
+      .all(newestId) as Array<{ id: unknown; filename: unknown; mime: unknown; bytes: unknown; origin: unknown; account: unknown }>;
+    const restoredExpiry = new Date(now.getTime() + RESTORED_ATTACHMENT_TTL_MS).toISOString();
+    const attachmentIds: string[] = [];
+    const attachments: TakeBackAttachment[] = [];
+
+    for (const row of attachmentRows) {
+      const id = String(row.id);
+      if (String(row.origin) === "console" && String(row.account) === approver) {
+        db.prepare("UPDATE chat_attachment SET state = 'ready', message = NULL, thread = NULL, expires_at = ? WHERE id = ? AND state = 'attached'")
+          .run(restoredExpiry, id);
+        attachmentIds.push(id);
+        attachments.push({
+          id,
+          filename: String(row.filename),
+          mime: String(row.mime),
+          bytes: Number(row.bytes),
+        });
+      } else {
+        db.prepare("UPDATE chat_attachment SET state = 'retired', message = NULL, expires_at = NULL WHERE id = ? AND state = 'attached'")
+          .run(id);
+      }
+    }
+
+    // Remove the retracted operator message (cascades any waiting `lead_queue` row).
+    db.prepare("DELETE FROM lead_message WHERE id = ?").run(newestId);
+
+    return {
+      ok: true,
+      messageId: newestId,
+      threadId,
+      stoppedTurnId,
+      restoredText: String(newest.text ?? ""),
+      attachmentIds,
+      attachments,
+    };
+  });
+}

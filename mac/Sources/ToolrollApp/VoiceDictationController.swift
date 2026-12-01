@@ -1,0 +1,515 @@
+import AppKit
+import AVFoundation
+import Observation
+import Speech
+import SwiftUI
+import ToolrollCore
+
+@MainActor
+@Observable
+public final class VoiceDictationController {
+    public static let shared = VoiceDictationController()
+
+    public enum ListeningMode: Equatable, Sendable {
+        case idle
+        case holdToTalk
+        case handsFree
+    }
+
+    private static let rightOptionEnabledKey = "toolroll.voice.rightOptionEnabled.v1"
+    private static let rightOptionKeyCode: UInt16 = 61
+    private static let escapeKeyCode: UInt16 = 53
+    private static let holdThresholdNs: UInt64 = 280_000_000
+
+    public private(set) var isListening: Bool = false
+    public private(set) var mode: ListeningMode = .idle
+    public private(set) var audioLevel: Float = 0
+    public private(set) var liveTranscript: String = ""
+    public private(set) var errorMessage: String? = nil
+    public private(set) var isUsingOnDevice: Bool = false
+
+    public var rightOptionEnabled: Bool {
+        didSet {
+            UserDefaults.standard.set(rightOptionEnabled, forKey: Self.rightOptionEnabledKey)
+            if !rightOptionEnabled {
+                cancelPendingRightOption()
+                if isListening && mode != .idle {
+                    stopListening()
+                }
+            }
+        }
+    }
+
+    private weak var store: WorkbenchStore?
+    private var localFlagsMonitor: Any?
+    private var globalFlagsMonitor: Any?
+    private var localKeyDownMonitor: Any?
+
+    private var rightOptionPressed: Bool = false
+    private var rightOptionDownAt: Date? = nil
+    private var rightOptionInterfered: Bool = false
+    private var holdActivationTask: Task<Void, Never>? = nil
+
+    private var speechRecognizer: SFSpeechRecognizer?
+    private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
+    private var recognitionTask: SFSpeechRecognitionTask?
+    private var audioEngine: AVAudioEngine?
+    private var draftPrefix: String = ""
+    private var activeSessionToken: UUID = UUID()
+
+    private init() {
+        if UserDefaults.standard.object(forKey: Self.rightOptionEnabledKey) == nil {
+            self.rightOptionEnabled = true
+        } else {
+            self.rightOptionEnabled = UserDefaults.standard.bool(forKey: Self.rightOptionEnabledKey)
+        }
+        let recognizer = SFSpeechRecognizer(locale: Locale.current) ?? SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
+        self.speechRecognizer = recognizer
+        self.isUsingOnDevice = recognizer?.supportsOnDeviceRecognition ?? false
+    }
+
+    public var supportsOnDeviceRecognition: Bool {
+        speechRecognizer?.supportsOnDeviceRecognition ?? false
+    }
+
+    public func bind(store: WorkbenchStore) {
+        self.store = store
+        installMonitorsIfNeeded()
+    }
+
+    public func teardown() {
+        stopListening()
+        removeMonitors()
+    }
+
+    public func toggleHandsFree() {
+        if isListening {
+            stopListening()
+        } else {
+            startListening(mode: .handsFree)
+        }
+    }
+
+    public func startListening(mode targetMode: ListeningMode) {
+        guard !isListening else { return }
+        errorMessage = nil
+        let token = UUID()
+        activeSessionToken = token
+        mode = targetMode
+
+        Task { @MainActor [weak self] in
+            guard let self, self.activeSessionToken == token else { return }
+            let authorized = await self.requestPermissionsIfNeeded()
+            guard self.activeSessionToken == token else { return }
+            guard authorized else {
+                self.mode = .idle
+                return
+            }
+            self.beginRecognitionSession(token: token)
+        }
+    }
+
+    public func stopListening() {
+        cancelPendingRightOption()
+        activeSessionToken = UUID()
+        if let engine = audioEngine {
+            engine.inputNode.removeTap(onBus: 0)
+            if engine.isRunning {
+                engine.stop()
+            }
+        }
+        audioEngine = nil
+        recognitionRequest?.endAudio()
+        recognitionRequest = nil
+        recognitionTask?.cancel()
+        recognitionTask = nil
+        isListening = false
+        mode = .idle
+        audioLevel = 0
+        liveTranscript = ""
+    }
+
+    private func installMonitorsIfNeeded() {
+        guard localFlagsMonitor == nil else { return }
+
+        localFlagsMonitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
+            MainActor.assumeIsolated {
+                self?.handleFlagsChanged(event)
+            }
+            return event
+        }
+
+        globalFlagsMonitor = NSEvent.addGlobalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
+            let keyCode = event.keyCode
+            let flags = event.modifierFlags
+            Task { @MainActor in
+                self?.handleFlagsChangedValues(keyCode: keyCode, modifierFlags: flags)
+            }
+        }
+
+        localKeyDownMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            let consumed = MainActor.assumeIsolated { () -> Bool in
+                guard let self else { return false }
+                if self.rightOptionPressed && event.keyCode != Self.rightOptionKeyCode {
+                    self.rightOptionInterfered = true
+                    self.holdActivationTask?.cancel()
+                    self.holdActivationTask = nil
+                }
+                if self.isListening && self.mode == .handsFree && event.keyCode == Self.escapeKeyCode {
+                    self.stopListening()
+                    return true
+                }
+                return false
+            }
+            return consumed ? nil : event
+        }
+    }
+
+    private func removeMonitors() {
+        cancelPendingRightOption()
+        if let localFlagsMonitor {
+            NSEvent.removeMonitor(localFlagsMonitor)
+            self.localFlagsMonitor = nil
+        }
+        if let globalFlagsMonitor {
+            NSEvent.removeMonitor(globalFlagsMonitor)
+            self.globalFlagsMonitor = nil
+        }
+        if let localKeyDownMonitor {
+            NSEvent.removeMonitor(localKeyDownMonitor)
+            self.localKeyDownMonitor = nil
+        }
+    }
+
+    private func cancelPendingRightOption() {
+        holdActivationTask?.cancel()
+        holdActivationTask = nil
+        rightOptionPressed = false
+        rightOptionDownAt = nil
+        rightOptionInterfered = false
+    }
+
+    private func handleFlagsChanged(_ event: NSEvent) {
+        handleFlagsChangedValues(keyCode: event.keyCode, modifierFlags: event.modifierFlags)
+    }
+
+    private func handleFlagsChangedValues(keyCode: UInt16, modifierFlags: NSEvent.ModifierFlags) {
+        guard rightOptionEnabled else { return }
+        guard keyCode == Self.rightOptionKeyCode else { return }
+
+        let otherMods = modifierFlags.intersection([.command, .control, .shift])
+        let optionDown = modifierFlags.contains(.option)
+
+        if optionDown && !rightOptionPressed {
+            guard otherMods.isEmpty else { return }
+            rightOptionPressed = true
+            rightOptionDownAt = Date()
+            rightOptionInterfered = false
+
+            if isListening && mode == .handsFree {
+                stopListening()
+                rightOptionInterfered = true
+                return
+            }
+
+            holdActivationTask?.cancel()
+            holdActivationTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: Self.holdThresholdNs)
+                guard !Task.isCancelled, let self else { return }
+                guard self.rightOptionPressed, !self.rightOptionInterfered, !self.isListening else { return }
+                self.startListening(mode: .holdToTalk)
+            }
+        } else if !optionDown && rightOptionPressed {
+            let pressedAt = rightOptionDownAt
+            let interfered = rightOptionInterfered
+            holdActivationTask?.cancel()
+            holdActivationTask = nil
+            rightOptionPressed = false
+            rightOptionDownAt = nil
+            rightOptionInterfered = false
+
+            if isListening && mode == .holdToTalk {
+                stopListening()
+                return
+            }
+
+            if !interfered, !isListening, let pressedAt {
+                let elapsed = Date().timeIntervalSince(pressedAt)
+                if elapsed < 0.28 {
+                    startListening(mode: .handsFree)
+                }
+            }
+        }
+    }
+
+    private func requestPermissionsIfNeeded() async -> Bool {
+        let speechStatus = SFSpeechRecognizer.authorizationStatus()
+        let speechGranted: Bool
+        switch speechStatus {
+        case .authorized:
+            speechGranted = true
+        case .notDetermined:
+            speechGranted = await withCheckedContinuation { continuation in
+                SFSpeechRecognizer.requestAuthorization { status in
+                    continuation.resume(returning: status == .authorized)
+                }
+            }
+        default:
+            speechGranted = false
+        }
+        guard speechGranted else {
+            errorMessage = "Allow Speech Recognition in System Settings to dictate."
+            return false
+        }
+
+        let micStatus = AVCaptureDevice.authorizationStatus(for: .audio)
+        let micGranted: Bool
+        switch micStatus {
+        case .authorized:
+            micGranted = true
+        case .notDetermined:
+            micGranted = await withCheckedContinuation { continuation in
+                AVCaptureDevice.requestAccess(for: .audio) { granted in
+                    continuation.resume(returning: granted)
+                }
+            }
+        default:
+            micGranted = false
+        }
+        guard micGranted else {
+            errorMessage = "Allow Microphone access in System Settings to dictate."
+            return false
+        }
+        return true
+    }
+
+    private func beginRecognitionSession(token: UUID) {
+        let recognizer = speechRecognizer ?? SFSpeechRecognizer(locale: Locale.current) ?? SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
+        self.speechRecognizer = recognizer
+        guard let recognizer, recognizer.isAvailable else {
+            errorMessage = "Speech recognition is temporarily unavailable."
+            mode = .idle
+            return
+        }
+
+        let request = SFSpeechAudioBufferRecognitionRequest()
+        request.shouldReportPartialResults = true
+        if recognizer.supportsOnDeviceRecognition {
+            request.requiresOnDeviceRecognition = true
+            isUsingOnDevice = true
+        } else {
+            isUsingOnDevice = false
+        }
+        if #available(macOS 14.0, *) {
+            request.addsPunctuation = true
+        }
+
+        let engine = AVAudioEngine()
+        let inputNode = engine.inputNode
+        let recordingFormat = inputNode.outputFormat(forBus: 0)
+        guard recordingFormat.channelCount > 0, recordingFormat.sampleRate > 0 else {
+            errorMessage = "No microphone input device is available."
+            mode = .idle
+            return
+        }
+
+        draftPrefix = store?.leadDraft ?? ""
+        liveTranscript = ""
+        recognitionRequest = request
+        audioEngine = engine
+        isListening = true
+        store?.composerFocusTick += 1
+
+        inputNode.removeTap(onBus: 0)
+        inputNode.installTap(onBus: 0, bufferSize: 1024, format: recordingFormat) { [weak request, weak self] buffer, _ in
+            request?.append(buffer)
+            let level = Self.computeAudioLevel(from: buffer)
+            Task { @MainActor [weak self] in
+                guard let self, self.activeSessionToken == token, self.isListening else { return }
+                self.audioLevel = self.audioLevel * 0.55 + level * 0.45
+            }
+        }
+
+        do {
+            engine.prepare()
+            try engine.start()
+        } catch {
+            stopListening()
+            errorMessage = "Could not start the microphone."
+            return
+        }
+
+        recognitionTask = recognizer.recognitionTask(with: request) { [weak self] result, error in
+            let text = result?.bestTranscription.formattedString
+            let isFinal = result?.isFinal ?? false
+            let hasError = error != nil
+            Task { @MainActor [weak self] in
+                guard let self, self.activeSessionToken == token else { return }
+                if let text, !text.isEmpty {
+                    self.liveTranscript = text
+                    self.applyTranscriptToDraft(text)
+                }
+                if isFinal || hasError {
+                    if self.isListening {
+                        self.stopListening()
+                    }
+                }
+            }
+        }
+    }
+
+    private func applyTranscriptToDraft(_ transcript: String) {
+        guard let store else { return }
+        let trimmedPrefix = draftPrefix.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmedPrefix.isEmpty {
+            store.leadDraft = transcript
+        } else {
+            let needsSpace = !draftPrefix.hasSuffix(" ") && !draftPrefix.hasSuffix("\n")
+            store.leadDraft = draftPrefix + (needsSpace ? " " : "") + transcript
+        }
+    }
+
+    private nonisolated static func computeAudioLevel(from buffer: AVAudioPCMBuffer) -> Float {
+        guard let channelData = buffer.floatChannelData else { return 0 }
+        let frames = Int(buffer.frameLength)
+        guard frames > 0 else { return 0 }
+        let samples = channelData[0]
+        var sumSquares: Float = 0
+        let step = max(1, frames / 256)
+        var count = 0
+        var i = 0
+        while i < frames {
+            let s = samples[i]
+            sumSquares += s * s
+            count += 1
+            i += step
+        }
+        guard count > 0 else { return 0 }
+        let rms = sqrt(sumSquares / Float(count))
+        let normalized = min(1.0, max(0.0, rms * 14.0))
+        return normalized
+    }
+}
+
+public struct VoiceMicButton: View {
+    @Bindable var controller: VoiceDictationController
+    var compact: Bool = true
+
+    public init(controller: VoiceDictationController = .shared, compact: Bool = true) {
+        self.controller = controller
+        self.compact = compact
+    }
+
+    public var body: some View {
+        Button {
+            controller.toggleHandsFree()
+        } label: {
+            Image(systemName: controller.isListening ? "mic.fill" : "mic")
+                .font(.system(size: compact ? 11.5 : 12.5, weight: .semibold))
+                .foregroundStyle(controller.isListening ? ToolrollPalette.signal : ToolrollPalette.muted)
+                .frame(width: compact ? 24 : 26, height: compact ? 24 : 26)
+                .background(
+                    controller.isListening ? ToolrollPalette.signalSoft : Color.white.opacity(0.07),
+                    in: Circle()
+                )
+                .overlay(
+                    Circle().strokeBorder(
+                        controller.isListening ? ToolrollPalette.signal.opacity(0.65) : Color.white.opacity(0.10),
+                        lineWidth: 1
+                    )
+                )
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .help(controller.isListening ? "Stop voice dictation (Esc)" : "Dictate on-device (hold or tap Right ⌥)")
+        .accessibilityLabel(controller.isListening ? "Stop voice dictation" : "Start voice dictation")
+    }
+}
+
+public struct VoiceListeningPill: View {
+    @Bindable var controller: VoiceDictationController
+
+    public init(controller: VoiceDictationController = .shared) {
+        self.controller = controller
+    }
+
+    public var body: some View {
+        if controller.isListening {
+            HStack(spacing: 8) {
+                waveformBars
+                Text(controller.mode == .holdToTalk ? "Listening (release ⌥ to stop)" : "Listening on-device…")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(ToolrollPalette.ink)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                Button("Stop") {
+                    controller.stopListening()
+                }
+                .buttonStyle(KitButtonStyle(.ghost, compact: true))
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(ToolrollPalette.signalSoft, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(ToolrollPalette.signal.opacity(0.45), lineWidth: 1)
+            )
+        } else if let err = controller.errorMessage, !err.isEmpty {
+            HStack(spacing: 6) {
+                Image(systemName: "mic.slash")
+                    .font(.system(size: 11))
+                    .foregroundStyle(ToolrollPalette.danger)
+                Text(err)
+                    .font(.system(size: 11))
+                    .foregroundStyle(ToolrollPalette.danger)
+                    .lineLimit(2)
+                Spacer(minLength: 4)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+        }
+    }
+
+    private var waveformBars: some View {
+        let level = CGFloat(max(0.15, min(1.0, controller.audioLevel)))
+        let heights: [CGFloat] = [
+            max(4, 14 * level * 0.65),
+            max(6, 16 * level),
+            max(5, 14 * level * 0.8),
+            max(4, 12 * level * 0.55),
+        ]
+        return HStack(spacing: 2.5) {
+            ForEach(Array(heights.enumerated()), id: \.offset) { _, h in
+                Capsule()
+                    .fill(ToolrollPalette.signal)
+                    .frame(width: 2.5, height: h)
+            }
+        }
+        .frame(height: 16)
+        .animation(.linear(duration: 0.08), value: controller.audioLevel)
+    }
+}
+
+public struct VoiceDictationSettingsSection: View {
+    @Bindable var controller: VoiceDictationController
+
+    public init(controller: VoiceDictationController = .shared) {
+        self.controller = controller
+    }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("KEYBOARD & VOICE DICTATION")
+                .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                .tracking(0.7)
+                .foregroundStyle(ToolrollPalette.muted)
+            Toggle("Right ⌥ voice dictation", isOn: $controller.rightOptionEnabled)
+                .font(.system(size: 12.5, weight: .medium))
+            Text("Hold Right ⌥ (>280ms) to dictate while held, or quick-tap Right ⌥ to toggle hands-free listening (Esc stops). Runs 100% on-device with Apple Speech when available.")
+                .font(.system(size: 10.5))
+                .foregroundStyle(ToolrollPalette.muted)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}

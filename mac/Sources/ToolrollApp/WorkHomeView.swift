@@ -115,25 +115,56 @@ struct WorkHomeView: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 16) {
                         ForEach(store.leadChat.messages) { msg in
-                            LeadMessageRow(
-                                message: msg,
-                                account: store.activeProfile.account,
-                                leadName: store.leadChat.leadName,
-                                wide: true,
-                                onSelectAskOption: { option in
-                                    Task { _ = await store.sendLeadMessage(option) }
-                                },
-                                onConfirmProposal: { card in
-                                    Task { await store.confirmLeadProposal(card) }
-                                },
-                                onDismissProposal: { card in
-                                    Task { await store.dismissLeadProposal(card) }
-                                },
-                                onOpenLink: { link in
-                                    Task { await store.openLeadLink(link) }
+                            if msg.id == store.newestOperatorLeadMessageId {
+                                TimelineView(.periodic(from: .now, by: 1.0)) { context in
+                                    let secondsLeft = msg.takeBackRemainingSeconds(now: context.date)
+                                    LeadMessageRow(
+                                        message: msg,
+                                        account: store.activeProfile.account,
+                                        leadName: store.leadChat.leadName,
+                                        wide: true,
+                                        canTakeBack: secondsLeft > 0,
+                                        takeBackSecondsLeft: secondsLeft,
+                                        isTakingBack: store.isTakingBackLeadMessage,
+                                        onTakeBack: {
+                                            Task { _ = await store.takeBackLeadMessage(messageId: msg.id) }
+                                        },
+                                        onSelectAskOption: { option in
+                                            Task { _ = await store.sendLeadMessage(option) }
+                                        },
+                                        onConfirmProposal: { card in
+                                            Task { await store.confirmLeadProposal(card) }
+                                        },
+                                        onDismissProposal: { card in
+                                            Task { await store.dismissLeadProposal(card) }
+                                        },
+                                        onOpenLink: { link in
+                                            Task { await store.openLeadLink(link) }
+                                        }
+                                    )
                                 }
-                            )
-                            .id(msg.id)
+                                .id(msg.id)
+                            } else {
+                                LeadMessageRow(
+                                    message: msg,
+                                    account: store.activeProfile.account,
+                                    leadName: store.leadChat.leadName,
+                                    wide: true,
+                                    onSelectAskOption: { option in
+                                        Task { _ = await store.sendLeadMessage(option) }
+                                    },
+                                    onConfirmProposal: { card in
+                                        Task { await store.confirmLeadProposal(card) }
+                                    },
+                                    onDismissProposal: { card in
+                                        Task { await store.dismissLeadProposal(card) }
+                                    },
+                                    onOpenLink: { link in
+                                        Task { await store.openLeadLink(link) }
+                                    }
+                                )
+                                .id(msg.id)
+                            }
                         }
 
                         if store.leadChat.busy || store.liveLeadTurn != nil {
@@ -705,6 +736,24 @@ struct WorkHomeView: View {
 
     private var unifiedComposer: some View {
         VStack(alignment: .leading, spacing: 10) {
+            if let droppedFolder = store.pendingDroppedFolderURL {
+                DroppedFolderProjectBar(
+                    folderURL: droppedFolder,
+                    existingProjectName: store.registeredProjectName(forFolderURL: droppedFolder),
+                    onConfirm: {
+                        Task { await store.confirmDroppedProjectFolder(droppedFolder) }
+                    },
+                    onAttachAsContext: {
+                        store.attachDroppedFolderAsContext(droppedFolder)
+                    },
+                    onDismiss: {
+                        store.dismissDroppedProjectFolder()
+                    }
+                )
+            }
+
+            VoiceListeningPill(controller: VoiceDictationController.shared)
+
             if !store.workDraftAttachments.isEmpty {
                 ComposerAttachmentStrip(attachments: store.workDraftAttachments) { removedId in
                     store.workDraftAttachments.removeAll { $0.id == removedId }
@@ -743,6 +792,8 @@ struct WorkHomeView: View {
 
                 Spacer(minLength: 8)
 
+                VoiceMicButton(controller: VoiceDictationController.shared, compact: true)
+
                 Button {
                     submitQuickPrompt()
                 } label: {
@@ -773,9 +824,15 @@ struct WorkHomeView: View {
             appendUniqueAttachments(incoming, to: &store.workDraftAttachments)
         }
         .onDrop(of: ComposerDropHelper.acceptedTypes, isTargeted: $isComposerDropTargeted) { providers in
-            ComposerDropHelper.handleDrop(providers: providers) { incoming in
-                appendUniqueAttachments(incoming, to: &store.workDraftAttachments)
-            }
+            ComposerDropHelper.handleDrop(
+                providers: providers,
+                onFolderDropped: { folderURL in
+                    store.pendingDroppedFolderURL = folderURL
+                },
+                onAttachments: { incoming in
+                    appendUniqueAttachments(incoming, to: &store.workDraftAttachments)
+                }
+            )
         }
     }
 

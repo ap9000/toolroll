@@ -25,7 +25,15 @@ public enum ComposerClipboardHelper {
             || types.contains(NSPasteboard.PasteboardType("public.jpeg"))
             || types.contains(NSPasteboard.PasteboardType("public.heic"))
 
-        guard hasRawImage else { return [] }
+        guard hasRawImage else {
+            if !forceImageCheck,
+               let plainText = pasteboard.string(forType: .string),
+               ComposerAttachmentStore.shouldConvertLongPaste(plainText),
+               let snippet = try? ComposerAttachmentStore.savePastedTextSnippet(plainText) {
+                return [snippet]
+            }
+            return []
+        }
 
         if !forceImageCheck {
             let plainText = pasteboard.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -133,6 +141,7 @@ public enum ComposerDropHelper {
     @MainActor
     public static func handleDrop(
         providers: [NSItemProvider],
+        onFolderDropped: (@MainActor (URL) -> Void)? = nil,
         onAttachments: @escaping @MainActor ([ComposerAttachment]) -> Void
     ) -> Bool {
         var accepted = false
@@ -142,6 +151,10 @@ public enum ComposerDropHelper {
                 _ = provider.loadObject(ofClass: URL.self) { url, _ in
                     guard let url else { return }
                     Task { @MainActor in
+                        if let onFolderDropped, isDirectoryURL(url) {
+                            onFolderDropped(url.standardizedFileURL)
+                            return
+                        }
                         if let att = ComposerClipboardHelper.makeAttachmentWithImageMetrics(for: url) {
                             onAttachments([att])
                         }
@@ -163,6 +176,13 @@ public enum ComposerDropHelper {
             }
         }
         return accepted
+    }
+
+    public static func isDirectoryURL(_ url: URL) -> Bool {
+        guard url.isFileURL else { return false }
+        if url.hasDirectoryPath { return true }
+        var isDir: ObjCBool = false
+        return FileManager.default.fileExists(atPath: url.standardizedFileURL.path, isDirectory: &isDir) && isDir.boolValue
     }
 }
 
@@ -410,11 +430,19 @@ public struct ComposerAttachmentStrip: View {
                 .font(.system(size: 11.5))
                 .foregroundStyle(ToolrollPalette.muted)
 
-            Text(item.displayName)
-                .font(.system(size: 11.5, weight: .medium))
-                .foregroundStyle(ToolrollPalette.ink)
-                .lineLimit(1)
-                .frame(maxWidth: 150, alignment: .leading)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(item.displayName)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(ToolrollPalette.ink)
+                    .lineLimit(1)
+                    .frame(maxWidth: 160, alignment: .leading)
+                if let sub = item.subtitle, !sub.isEmpty {
+                    Text(sub)
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(ToolrollPalette.muted)
+                        .lineLimit(1)
+                }
+            }
 
             Button {
                 onRemove(item.id)
@@ -428,13 +456,79 @@ public struct ComposerAttachmentStrip: View {
             .help("Remove attachment")
         }
         .padding(.horizontal, 9)
-        .padding(.vertical, 7)
+        .padding(.vertical, 6)
         .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .strokeBorder(ToolrollPalette.inputLine, lineWidth: 1)
         )
-        .help(item.path)
+        .help(item.subtitle.map { "\(item.displayName) · \($0)" } ?? item.path)
+    }
+}
+
+public struct DroppedFolderProjectBar: View {
+    let folderURL: URL
+    let existingProjectName: String?
+    let onConfirm: () -> Void
+    let onAttachAsContext: () -> Void
+    let onDismiss: () -> Void
+
+    private var folderName: String {
+        let last = folderURL.lastPathComponent
+        return last.isEmpty ? folderURL.path : last
+    }
+
+    public var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "folder.badge.plus")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(ToolrollPalette.signal)
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text(existingProjectName != nil
+                    ? "Switch project to \(existingProjectName!)?"
+                    : "Add / switch project to \(folderName)?")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(ToolrollPalette.ink)
+                    .lineLimit(1)
+                Text(ComposerAttachmentStore.abbreviateHomePath(folderURL.path))
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(ToolrollPalette.muted)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+
+            Spacer(minLength: 4)
+
+            Button(existingProjectName != nil ? "Switch" : "Add & switch") {
+                onConfirm()
+            }
+            .buttonStyle(KitButtonStyle(.primary, compact: true))
+
+            Button("Attach") {
+                onAttachAsContext()
+            }
+            .buttonStyle(KitButtonStyle(.ghost, compact: true))
+            .help("Attach folder path as context instead")
+
+            Button {
+                onDismiss()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(ToolrollPalette.muted)
+                    .frame(width: 18, height: 18)
+            }
+            .buttonStyle(.plain)
+            .help("Dismiss")
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(ToolrollPalette.signalSoft, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .strokeBorder(ToolrollPalette.signal.opacity(0.45), lineWidth: 1)
+        )
     }
 }
 

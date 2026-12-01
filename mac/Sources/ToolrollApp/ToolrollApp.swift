@@ -129,8 +129,10 @@ struct ToolrollMacApp: App {
                 .onAppear {
                     ToolrollAppDelegate.activeStore = store
                     CardOverlayController.shared.bind(store: store)
+                    VoiceDictationController.shared.bind(store: store)
                 }
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
+                    VoiceDictationController.shared.teardown()
                     CardOverlayController.shared.teardown()
                     store.previewServer.stopManagedServer()
                 }

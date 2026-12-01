@@ -146,6 +146,8 @@ struct AppearanceSheet: View {
 
                     CardOverlaySettingsSection(controller: CardOverlayController.shared)
 
+                    VoiceDictationSettingsSection(controller: VoiceDictationController.shared)
+
                     VStack(alignment: .leading, spacing: 6) {
                         sectionHeader("APPROVAL SECURITY")
                         Toggle("Require Touch ID or password for approvals", isOn: Binding(

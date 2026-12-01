@@ -1095,6 +1095,24 @@ struct CardOverlayView: View {
                 .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
             }
 
+            if let droppedFolder = store.pendingDroppedFolderURL {
+                DroppedFolderProjectBar(
+                    folderURL: droppedFolder,
+                    existingProjectName: store.registeredProjectName(forFolderURL: droppedFolder),
+                    onConfirm: {
+                        Task { await store.confirmDroppedProjectFolder(droppedFolder) }
+                    },
+                    onAttachAsContext: {
+                        store.attachDroppedFolderAsContext(droppedFolder)
+                    },
+                    onDismiss: {
+                        store.dismissDroppedProjectFolder()
+                    }
+                )
+            }
+
+            VoiceListeningPill(controller: VoiceDictationController.shared)
+
             if !store.workDraftAttachments.isEmpty {
                 ComposerAttachmentStrip(attachments: store.workDraftAttachments) { removedId in
                     store.workDraftAttachments.removeAll { $0.id == removedId }
@@ -1117,6 +1135,8 @@ struct CardOverlayView: View {
                 projectMenuPill
 
                 Spacer()
+
+                VoiceMicButton(controller: VoiceDictationController.shared, compact: true)
 
                 Button {
                     sendOverlayMessage()
@@ -1150,9 +1170,15 @@ struct CardOverlayView: View {
             appendUniqueAttachments(incoming, to: &store.workDraftAttachments)
         }
         .onDrop(of: ComposerDropHelper.acceptedTypes, isTargeted: $isDropTargeted) { providers in
-            ComposerDropHelper.handleDrop(providers: providers) { incoming in
-                appendUniqueAttachments(incoming, to: &store.workDraftAttachments)
-            }
+            ComposerDropHelper.handleDrop(
+                providers: providers,
+                onFolderDropped: { folderURL in
+                    store.pendingDroppedFolderURL = folderURL
+                },
+                onAttachments: { incoming in
+                    appendUniqueAttachments(incoming, to: &store.workDraftAttachments)
+                }
+            )
         }
     }
 

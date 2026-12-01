@@ -17,7 +17,8 @@ import type { useWorkspace } from "./app.js";
 import { keyed } from "./mutation-key.js";
 import { renderNow, renderZone } from "./render-env.js";
 import { ATTACHMENT_ACCEPT, formatAttachmentBytes, uploadChatAttachment, validateAttachmentFile } from "./chat-attachments.js";
-import type { ChatAttachment } from "./workspace-client.js";
+import { makePastedSnippetFile, newestOperatorMessageId, takeBackRemainingMs } from "./smart-composer.js";
+import { takeBackMessage, type ChatAttachment } from "./workspace-client.js";
 
 type Controller = ReturnType<typeof useWorkspace>;
 
@@ -91,7 +92,19 @@ function FaceButton({ label, act, ariaLabel }: { label: string; act: () => Promi
   }} />;
 }
 
-function YourMessage({ message, onEdit, arrived = false }: { message: BrowserMessage; onEdit: (() => void) | null; arrived?: boolean }) {
+type TakeBackAction = {
+  remainingSeconds: number;
+  busy: boolean;
+  error: string | null;
+  onTakeBack: () => void;
+};
+
+function YourMessage({ message, onEdit, takeBack = null, arrived = false }: {
+  message: BrowserMessage;
+  onEdit: (() => void) | null;
+  takeBack?: TakeBackAction | null;
+  arrived?: boolean;
+}) {
   const attachments = (message as BrowserMessage & { attachments?: readonly ChatAttachment[] }).attachments ?? [];
   return <article className={arrived ? "lc-msg lc-you lc-new" : "lc-msg lc-you"} data-message-id={message.id} aria-label="You">
     {attachments.length > 0 && <ul className="lc-msg-files" aria-label="Attachments" data-message-attachments>
@@ -101,9 +114,16 @@ function YourMessage({ message, onEdit, arrived = false }: { message: BrowserMes
       </li>)}
     </ul>}
     <div className="lc-bubble"><ReplyBlocks blocks={message.blocks} /></div>
-    <div className="lc-meta"><When at={message.createdAt} />
+    <div className={takeBack ? "lc-meta lc-meta-undo" : "lc-meta"}><When at={message.createdAt} />
+      {takeBack && <KButton variant="ghost" sm className="lc-act lc-take-back" data-take-back=""
+        disabled={takeBack.busy}
+        label={takeBack.busy ? "Taking back…" : `Take back`}
+        title={`Take back this message (${takeBack.remainingSeconds}s left)`}
+        aria-label={`Take back message (${takeBack.remainingSeconds} seconds left)`}
+        onClick={takeBack.onTakeBack} />}
       {onEdit && <KButton variant="ghost" sm className="lc-act" label="Edit" aria-label="Edit: put these words back in the message box" onClick={onEdit} />}
     </div>
+    {takeBack?.error && <p className="lc-said k-err" role="alert">{takeBack.error}</p>}
   </article>;
 }
 
@@ -258,7 +278,32 @@ export function LeadChat({ controller, docked = null }: { controller: Controller
   const [uploading, setUploading] = useState<KComposerAttachment[]>([]);
   const [attachError, setAttachError] = useState<string | null>(null);
   const uploadSeq = useRef(0);
+  const snippetSeq = useRef(0);
+  const snippetLinesRef = useRef<Map<string, number>>(new Map());
   const cancelledUploads = useRef<Set<string>>(new Set());
+  // 60-second Take Back state for the newest operator message.
+  const [takeBackBusyId, setTakeBackBusyId] = useState<number | null>(null);
+  const [takeBackError, setTakeBackError] = useState<{ messageId: number; text: string } | null>(null);
+  const [clockMs, setClockMs] = useState(() => Date.now());
+  const newestYouId = newestOperatorMessageId(chat.messages);
+  const newestYou = newestYouId === null ? null : chat.messages.find(one => one.id === newestYouId) ?? null;
+  const newestRemainingMs = newestYou ? takeBackRemainingMs(newestYou.createdAt, clockMs) : 0;
+  useEffect(() => {
+    setClockMs(Date.now());
+  }, [newestYouId, newestYou?.createdAt]);
+  useEffect(() => {
+    if (newestYou === null) return;
+    const initial = takeBackRemainingMs(newestYou.createdAt, Date.now());
+    if (initial <= 0) return;
+    const timer = window.setInterval(() => {
+      const now = Date.now();
+      setClockMs(now);
+      if (takeBackRemainingMs(newestYou.createdAt, now) <= 0) {
+        window.clearInterval(timer);
+      }
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [newestYou?.id, newestYou?.createdAt]);
   // Stop: idle, on its way, or why it didn't go through.
   const [stopping, setStopping] = useState<string>("idle");
   const focusBox = () => requestAnimationFrame(() => { const node = box.current; if (node) { node.focus(); node.setSelectionRange(node.value.length, node.value.length); } });
@@ -269,31 +314,65 @@ export function LeadChat({ controller, docked = null }: { controller: Controller
   const live = useLiveReply(chat, busy || (draft.pending !== null && !sending), () => { void controller.check(); });
   const readyAttachments = draft.attachments ?? [];
   const attachmentChips: KComposerAttachment[] = [
-    ...readyAttachments.map(one => ({ id: one.id, filename: one.filename, mime: one.mime, bytes: one.bytes })),
+    ...readyAttachments.map(one => {
+      const lines = snippetLinesRef.current.get(one.id);
+      return { id: one.id, filename: one.filename, mime: one.mime, bytes: one.bytes, ...(lines !== undefined ? { lines } : {}) };
+    }),
     ...uploading,
   ];
   const attachmentIds = readyAttachments.map(one => one.id);
-  const attachFile = (file: File) => {
+  const attachFile = (file: File, snippetLines?: number) => {
     setAttachError(null);
     const problem = validateAttachmentFile(file);
     if (problem !== null) { setAttachError(problem); return; }
     const tempId = `uploading-${++uploadSeq.current}`;
-    setUploading(previous => [...previous, { id: tempId, filename: file.name || "attachment", mime: file.type, bytes: file.size, uploading: true }]);
+    setUploading(previous => [...previous, {
+      id: tempId,
+      filename: file.name || "attachment",
+      mime: file.type,
+      bytes: file.size,
+      ...(snippetLines !== undefined ? { lines: snippetLines } : {}),
+      uploading: true,
+    }]);
     void uploadChatAttachment(file, workspace.csrf).then(result => {
       setUploading(previous => previous.filter(one => one.id !== tempId));
       if (cancelledUploads.current.delete(tempId)) return;
       if (!result.ok) { setAttachError(result.error); return; }
+      if (snippetLines !== undefined) snippetLinesRef.current.set(result.attachment.id, snippetLines);
       controller.addAttachment(result.attachment);
     });
   };
+  const handleLongPaste = (text: string) => {
+    const nextIndex = ++snippetSeq.current;
+    const { file, lines } = makePastedSnippetFile(text, nextIndex);
+    attachFile(file, lines);
+  };
   const removeAttachment = (id: string) => {
     setAttachError(null);
+    snippetLinesRef.current.delete(id);
     if (id.startsWith("uploading-")) {
       cancelledUploads.current.add(id);
       setUploading(previous => previous.filter(one => one.id !== id));
       return;
     }
     controller.removeAttachment(id);
+  };
+  const performTakeBack = async (messageId: number) => {
+    if (takeBackBusyId !== null) return;
+    setTakeBackBusyId(messageId);
+    setTakeBackError(null);
+    const outcome = await takeBackMessage(workspace, messageId);
+    setTakeBackBusyId(null);
+    if (!outcome.ok) {
+      setTakeBackError({ messageId, text: outcome.message });
+      return;
+    }
+    edit(outcome.restoredText);
+    for (const att of outcome.attachments) {
+      controller.addAttachment(att);
+    }
+    focusBox();
+    void controller.check();
   };
   // A reply in progress doesn't block sending: the next message waits in the lead queue.
   const sendBlocked = sending || stale || offline || draft.pending !== null || uploading.length > 0;
@@ -372,7 +451,18 @@ export function LeadChat({ controller, docked = null }: { controller: Controller
               {!projectName && workspace.advanced !== false && <nav className="lc-kits" aria-label="Starter kits" data-kit-links><span>Or start from a kit:</span>{KIT_LINKS.map(([id, label]) => <a key={id} href={`/kits/${id}`}>{label}</a>)}</nav>}
             </ChatEmpty>)}
       <div id="chat-thread" className="lc-messages" data-chat-region="thread">{chat.messages.map((message, index) => {
-        if (message.role === "operator") return <YourMessage key={message.id} message={message} arrived={!opened.current.has(message.id)} onEdit={() => { edit(message.text); focusBox(); }} />;
+        if (message.role === "operator") {
+          const canUndo = message.id === newestYouId && newestRemainingMs > 0;
+          const takeBack = canUndo
+            ? {
+                remainingSeconds: Math.max(1, Math.ceil(newestRemainingMs / 1000)),
+                busy: takeBackBusyId === message.id,
+                error: takeBackError?.messageId === message.id ? takeBackError.text : null,
+                onTakeBack: () => { void performTakeBack(message.id); },
+              }
+            : null;
+          return <YourMessage key={message.id} message={message} arrived={!opened.current.has(message.id)} takeBack={takeBack} onEdit={() => { edit(message.text); focusBox(); }} />;
+        }
         const asked = questionBefore(chat.messages, index);
         return <LeadMessage key={message.id} message={message} workspace={workspace} arrived={!opened.current.has(message.id)} took={replyTook(message, chat.messages[index - 1])} onChanged={() => { void controller.check(); }}
           retry={asked === null ? null : () => controller.steer(asked)} />;
@@ -403,7 +493,7 @@ export function LeadChat({ controller, docked = null }: { controller: Controller
           onChange={value => { setCommandsClosed(false); edit(value); }} onSend={() => form.current?.requestSubmit()} submit
           sendDisabled={sendBlocked} sendLabel={busy ? "Queue message" : "Send message"}
           working={busy && draft.text.trim() === "" && readyAttachments.length === 0} onStop={() => { void stop(); }} stopLabel={stopping === "busy" ? "Stopping…" : "Stop"}
-          attach={attachFile} accept={ATTACHMENT_ACCEPT} attachments={attachmentChips} onRemoveAttachment={removeAttachment}
+          attach={file => attachFile(file)} onLongPaste={handleLongPaste} accept={ATTACHMENT_ACCEPT} attachments={attachmentChips} onRemoveAttachment={removeAttachment}
           {...(!dock && !chat.taskId ? { project: { current: projectName ?? ALL_PROJECTS, sub: leadName, items: [ALL_PROJECTS, ...workspace.projects.map(one => one.name)] }, onProject: (name: string) => {
             if (name === ALL_PROJECTS) { if (chat.project) window.location.assign("/chat"); return; }
             const chosen = workspace.projects.find(one => one.name === name);

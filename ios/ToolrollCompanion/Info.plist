@@ -56,6 +56,10 @@
 	</array>
 	<key>NSCameraUsageDescription</key>
 	<string>Toolroll uses the camera to scan the pairing QR code on your Mac and, when you choose, to take a photo to send to your lead.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Toolroll uses the microphone for on-device voice dictation into the Lead composer.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Toolroll uses Apple Speech on-device to transcribe your voice into the Lead composer.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

@@ -1511,7 +1511,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     // How this thread's last reply ended, read from its saved turn (never process memory, which a restart loses): a
     // failed turn that saved no message of its own says why in the thread, until the next reply starts.
     const lastTurn = thread === null ? null : latestLeadTurnOfThread(store, thread.id);
-    const failure = lastTurn !== null && lastTurn.state === "failed" && !messages.some(one => one.role === "assistant" && one.turn === lastTurn.id)
+    const failure = lastTurn !== null && lastTurn.state === "failed" && lastTurn.failureReason !== "taken-back" && !messages.some(one => one.role === "assistant" && one.turn === lastTurn.id)
       ? leadFailureText(lastTurn.failureReason, store.leadTurnCostUnconfirmed(lastTurn.id), lastTurn.failureDetail ?? null) : null;
     return {
       failure,

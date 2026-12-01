@@ -5,12 +5,14 @@ import { composerSync, composerWatch, composerWorking, installKitBehavior, isPho
 import { cn } from "./utils.js";
 import { KIcon } from "./k-icon.js";
 import { formatAttachmentBytes } from "../../chat-attachments.js";
+import { formatPastedSnippetMeta, makePastedSnippetFile, shouldConvertPasteToChip } from "../../smart-composer.js";
 
 export type KComposerAttachment = {
   id: string;
   filename: string;
   mime?: string;
   bytes: number;
+  lines?: number;
   uploading?: boolean;
 };
 
@@ -27,11 +29,11 @@ export type KComposerAttachment = {
  * `enterSends` decides whether a plain Enter sends here (default: not on a phone). `sendDisabled` keeps the send
  * aria-disabled while the box has words (a send still on its way, a lost connection).
  */
-export function KComposer({ id, label, placeholder, value, onChange, onSend, onStop, working = false, rows = 1, maxRows = 8, project, onProject, attach, accept, attachments, onRemoveAttachment, mentions, menu, before, note, error, disabled, line, gate = true, sendLabel = "Send", stopLabel = "Stop",
+export function KComposer({ id, label, placeholder, value, onChange, onSend, onStop, working = false, rows = 1, maxRows = 8, project, onProject, attach, onLongPaste, accept, attachments, onRemoveAttachment, mentions, menu, before, note, error, disabled, line, gate = true, sendLabel = "Send", stopLabel = "Stop",
   submit = false, sendDisabled = false, textareaId, name, maxLength, textareaRef, onKeyDown, enterSends, combobox = null }: {
   id: string; label: string; placeholder?: string; value: string; onChange: (value: string) => void; onSend: () => void; onStop?: () => void; working?: boolean;
   rows?: number; maxRows?: number; project?: { current: string; items: readonly string[]; sub?: string }; onProject?: (name: string) => void;
-  attach?: (file: File) => void; accept?: string; attachments?: ReadonlyArray<KComposerAttachment>; onRemoveAttachment?: (id: string) => void;
+  attach?: (file: File) => void; onLongPaste?: (text: string) => void; accept?: string; attachments?: ReadonlyArray<KComposerAttachment>; onRemoveAttachment?: (id: string) => void;
   mentions?: ReadonlyArray<{ label: string; text: string }>; menu?: ReadonlyArray<{ label: string; act: () => void }>; before?: ReactNode; note?: ReactNode; error?: string | null;
   disabled?: boolean; line?: boolean; gate?: boolean; sendLabel?: string; stopLabel?: string;
   submit?: boolean; sendDisabled?: boolean; textareaId?: string; name?: string; maxLength?: number; textareaRef?: Ref<HTMLTextAreaElement>;
@@ -131,10 +133,21 @@ export function KComposer({ id, label, placeholder, value, onChange, onSend, onS
         if (one.type.startsWith("image/")) pastedImages.push(one);
       }
     }
-    if (pastedImages.length === 0) return;
+    if (pastedImages.length > 0) {
+      const plain = event.clipboardData.getData("text/plain");
+      if (plain === "") event.preventDefault();
+      for (const image of pastedImages) attach(image);
+      return;
+    }
     const plain = event.clipboardData.getData("text/plain");
-    if (plain === "") event.preventDefault();
-    for (const image of pastedImages) attach(image);
+    if (plain !== "" && shouldConvertPasteToChip(plain)) {
+      event.preventDefault();
+      if (onLongPaste) {
+        onLongPaste(plain);
+      } else {
+        attach(makePastedSnippetFile(plain).file);
+      }
+    }
   };
   const onlyAttach = attach !== undefined && plusItems.length === 1;
   return <div className="k-composer-field"><div
@@ -151,7 +164,7 @@ export function KComposer({ id, label, placeholder, value, onChange, onSend, onS
     <div className="k-composer-files" data-k-files={id}>
       {(attachments ?? []).map(item => <span key={item.id} className={cn("k-composer-file", item.uploading && "is-uploading")} data-composer-attachment={item.id}>
         <span className="k-composer-file-name" title={item.filename}>{item.filename}</span>
-        <span className="k-composer-file-size">{item.uploading ? "Uploading…" : formatAttachmentBytes(item.bytes)}</span>
+        <span className="k-composer-file-size">{item.uploading ? "Uploading…" : item.lines !== undefined ? formatPastedSnippetMeta(item.lines, item.bytes) : formatAttachmentBytes(item.bytes)}</span>
         {onRemoveAttachment && <button type="button" aria-label={`Remove ${item.filename}`} data-remove-attachment={item.id} onClick={() => onRemoveAttachment(item.id)}>×</button>}
       </span>)}
     </div>

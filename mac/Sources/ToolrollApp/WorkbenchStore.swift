@@ -185,8 +185,14 @@ public final class WorkbenchStore {
     public private(set) var selectedCliThreadMessages: [LocalCliMessage] = []
     public var pendingComposerDraft: String? = nil
     public var workDraftText: String = ""
+    public var leadDraft: String {
+        get { workDraftText }
+        set { workDraftText = newValue }
+    }
     public var workDraftPlanFirst: Bool = true
     public var workDraftAttachments: [ComposerAttachment] = []
+    public var pendingDroppedFolderURL: URL? = nil
+    public private(set) var isTakingBackLeadMessage: Bool = false
     public var liveLeadTurn: LiveLeadTurn? = nil
     public var lastNotifiedTaskId: String? = nil
     public var chatReplyDrafts: [String: String] = [:]
@@ -2479,6 +2485,51 @@ public final class WorkbenchStore {
         }
     }
 
+    public func registeredProjectName(forFolderURL url: URL) -> String? {
+        let targetPath = url.standardizedFileURL.path.lowercased()
+        if let matched = (projectsRead?.projects ?? []).first(where: {
+            URL(fileURLWithPath: $0.path).standardizedFileURL.path.lowercased() == targetPath
+        }) {
+            return matched.name
+        }
+        let folderName = url.lastPathComponent
+        if !folderName.isEmpty,
+           let matchedByName = allProjects.first(where: { $0.caseInsensitiveCompare(folderName) == .orderedSame }),
+           let resolved = localFolderPath(for: matchedByName),
+           URL(fileURLWithPath: resolved).standardizedFileURL.path.lowercased() == targetPath {
+            return matchedByName
+        }
+        return nil
+    }
+
+    public func confirmDroppedProjectFolder(_ url: URL) async {
+        pendingDroppedFolderURL = nil
+        if let existing = registeredProjectName(forFolderURL: url) {
+            selectedProject = existing
+            activeProject = existing
+            notice = WorkbenchNotice(kind: .info, message: "Switched project to \(existing).")
+            await refreshLeadChat()
+            return
+        }
+        await addLocalProject(path: url.standardizedFileURL.path)
+        let folderName = url.lastPathComponent
+        if !folderName.isEmpty {
+            selectedProject = folderName
+            activeProject = folderName
+        }
+    }
+
+    public func attachDroppedFolderAsContext(_ url: URL) {
+        pendingDroppedFolderURL = nil
+        if let att = ComposerAttachmentStore.makeAttachment(for: url.standardizedFileURL) {
+            appendUniqueAttachments([att], to: &workDraftAttachments)
+        }
+    }
+
+    public func dismissDroppedProjectFolder() {
+        pendingDroppedFolderURL = nil
+    }
+
     public func selectModel(value: String, label: String, forRoleKey roleKey: String) async {
         var fields: [String: String] = [:]
         if roleKey == "all" {
@@ -4344,6 +4395,53 @@ public final class WorkbenchStore {
             }
         } catch {
             notice = WorkbenchNotice(kind: .refusal, message: error.localizedDescription)
+        }
+    }
+
+    public var newestOperatorLeadMessageId: Int? {
+        leadChat.messages.last(where: { $0.role == "operator" || $0.role == "user" })?.id
+    }
+
+    @discardableResult
+    public func takeBackLeadMessage(messageId: Int? = nil) async -> Bool {
+        guard !isTakingBackLeadMessage else { return false }
+        isTakingBackLeadMessage = true
+        defer { isTakingBackLeadMessage = false }
+
+        if activeProfile.isDemo {
+            var msgs = leadChat.messages
+            guard let idx = msgs.lastIndex(where: { $0.role == "operator" || $0.role == "user" }) else {
+                return false
+            }
+            if let targetId = messageId, msgs[idx].id != targetId {
+                return false
+            }
+            let restored = msgs[idx].text
+            msgs.removeSubrange(idx..<msgs.count)
+            liveLeadTurn = nil
+            leadChat = LeadChatResponse(leadName: leadChat.leadName, canSend: true, busy: false, messages: msgs)
+            leadDraft = restored
+            leadDraftSeed = restored
+            composerFocusTick += 1
+            return true
+        }
+
+        guard let client else { return false }
+        let projectScope: String? = leadChat.room.hasPrefix("chat?project=") ? selectedProject : nil
+        do {
+            let reply = try await client.takeBackLeadMessage(messageId: messageId, project: projectScope)
+            liveLeadTurn = nil
+            let restored = reply.restoredText ?? ""
+            leadDraft = restored
+            leadDraftSeed = restored
+            composerFocusTick += 1
+            if let refreshed = try? await client.fetchLeadChat(project: selectedProject) {
+                leadChat = refreshed
+            }
+            return true
+        } catch {
+            notice = WorkbenchNotice(kind: .refusal, message: error.localizedDescription)
+            return false
         }
     }
 

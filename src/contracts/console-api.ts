@@ -274,6 +274,7 @@ export const CONSOLE_FORMS = {
   leadFollow: formContract("POST /chat/mate/follow", ["enabled", "return"]),
   leadEnd: formContract("POST /chat/mate/end", ["return"]),
   leadStop: formContract("POST /chat/mate/stop", ["return", "turn"]),
+  leadTakeBack: formContract("POST /chat/mate/take-back", ["messageId", "task", "project", "return"]),
   leadQueuedRemove: formContract("POST /chat/queued/<message>/remove", ["return"]),
   // Easy-start C1 (N1): what a page load used to write, now a keyed POST from the shell.
   agentSeen: formContract("POST /agents/seen", ["run"]),
