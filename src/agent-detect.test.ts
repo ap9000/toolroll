@@ -210,20 +210,23 @@ describe("a cached sign-in never starts Codex after a sign-out", () => {
 
 describe("the other agents: looked at, never run", () => {
   test("ACP agents: found on PATH, signed in by their own login file, never executed", async () => {
-    for (const name of ["opencode", "cursor-agent", "cline", "qwen", "goose"]) stub(name, `: > '${join(dir, "executed")}'`);
+    for (const name of ["opencode", "cursor-agent", "cline", "qwen", "goose", "grok"]) stub(name, `: > '${join(dir, "executed")}'`);
     file(join(home, ".local", "share", "opencode", "auth.json"));
     file(join(home, ".qwen", "oauth_creds.json"));
+    file(join(home, ".grok", "auth.json"));
     const detection = await detect();
-    expect(stateOf(detection)).toMatchObject({ opencode: "signed-in", qwen: "signed-in", goose: "signed-out", cursor: "unknown", cline: "unknown" });
+    expect(stateOf(detection)).toMatchObject({ opencode: "signed-in", qwen: "signed-in", grok: "signed-in", goose: "signed-out", cursor: "unknown", cline: "unknown" });
     // An ACP agent runs only through the gateway after its check: never here.
     expect(existsSync(join(dir, "executed"))).toBe(false);
     expect(ran()).toEqual([]);
     // Signed in but not checked: it can't take the first task yet, and its line says what to do.
     expect(detection.firstTask).toBeNull();
     expect(detectionLines(detection)).toContain("OpenCode is signed in. To give it tasks, check it once: run `toolroll agents check opencode --model <model>`.");
+    expect(detectionLines(detection)).toContain("Grok Build is signed in. To give it tasks, check it once: run `toolroll agents check grok --model <model>`.");
     // An empty login file isn't a sign-in.
     writeFileSync(join(home, ".qwen", "oauth_creds.json"), "");
-    expect(stateOf(await detect()).qwen).toBe("signed-out");
+    writeFileSync(join(home, ".grok", "auth.json"), "");
+    expect(stateOf(await detect())).toMatchObject({ qwen: "signed-out", grok: "signed-out" });
   });
 
   test("Gemini CLI and OpenRouter: key presence (or Gemini's own login file), never run", async () => {

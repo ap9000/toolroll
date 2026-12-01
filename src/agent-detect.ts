@@ -95,6 +95,7 @@ const ACP_LOGIN: Readonly<Record<AcpProviderId, LoginCheck>> = {
   cursor: { kind: "none" },
   cline: { kind: "none" },
   antigravity: { kind: "file", path: home => join(home, ".gemini", "oauth_creds.json"), how: "Google account" },
+  grok: { kind: "file", path: (home, env) => join(xdg(env, "GROK_HOME", home, ".grok"), "auth.json"), how: "login file" },
 };
 
 /** Every agent Toolroll supports, in preference order. */
@@ -344,6 +345,7 @@ export const AGENT_SETUP: Readonly<Record<ProviderId, AgentSetup>> = Object.free
   antigravity: { install: null, installRun: null, signIn: ACP_AGENTS.antigravity.signIn,
     signInRun: { binary: "agy", args: ["acp", "--login"] }, key: null, check: ACP_CHECK("antigravity"),
     note: "Uses your Google account through Antigravity ACP (`agy acp`). Run `agy install` if `agy` is not on PATH." },
+  grok: { ...npm("@xai-official/grok"), signIn: ACP_AGENTS.grok.signIn, signInRun: { binary: "grok", args: ["login"] }, key: null, check: ACP_CHECK("grok"), note: null },
 });
 
 /** An agent's setup, or null for an id Toolroll doesn't support. */

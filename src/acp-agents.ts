@@ -13,7 +13,7 @@
  */
 import type { ProviderId } from "./contracts/provider.js";
 
-export const ACP_PROVIDER_IDS = ["opencode", "cursor", "cline", "qwen", "goose", "antigravity"] as const satisfies readonly ProviderId[];
+export const ACP_PROVIDER_IDS = ["opencode", "cursor", "cline", "qwen", "goose", "antigravity", "grok"] as const satisfies readonly ProviderId[];
 export type AcpProviderId = (typeof ACP_PROVIDER_IDS)[number];
 
 /** The providers with their own adapter and key: everything that is not an ACP agent. */
@@ -89,6 +89,18 @@ export const ACP_AGENTS: Readonly<Record<AcpProviderId, AcpAgent>> = {
       "~/.gemini (Antigravity login, rules, skills, MCP servers)",
       "repository GEMINI.md and AGENTS.md",
       "its own Google account sign-in (agy acp --login)",
+    ],
+  },
+  grok: {
+    name: "Grok Build",
+    binary: "grok",
+    argv: ["agent", "stdio"],
+    signIn: "grok login",
+    home: [".grok"],
+    configSurface: [
+      "~/.grok (config.toml, MCP servers, plugins, hooks, skills)",
+      "repository AGENTS.md",
+      "its own xAI sign-in (grok login)",
     ],
   },
 };
