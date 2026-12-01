@@ -45,3 +45,12 @@ export function createCliWorld(setup: { prefix?: string; now?: Date; options?: (
   });
   return cli;
 }
+
+/** `approver add alex`, then claude/sonnet for build, plan and review under alex's credential (v24/v47: approvals
+ * bind exact routing, so the install names its model once). Answers alex's token. */
+export async function cliApprover(run: (argv: string[]) => Promise<number>, payload: () => any): Promise<string> {
+  await run(["approver", "add", "alex", "--json"]);
+  const token = payload().token as string;
+  for (const phase of ["build", "plan", "review"]) await run(["config", "set", phase, "--provider", "claude", "--model", "sonnet", "--as", "alex", "--token", token, "--json"]);
+  return token;
+}

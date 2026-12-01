@@ -1,5 +1,5 @@
 import { mkdtempSync, rmSync } from "node:fs";
-import { createCliWorld } from "../test/cli-world.js";
+import { createCliWorld, cliApprover } from "../test/cli-world.js";
 import { liveBuild } from "../test/live-steer-fixture.js";
 import { openStore } from "./store.js";
 import { presetTerms, modeTermsJson, modeDigestOf } from "./modes.js";
@@ -933,12 +933,7 @@ describe("config — spend routing is authenticated authority", () => {
   const { run, out, payload } = cli;
 
   test("set requires the credential, records who, and show explains the layers", async () => {
-    await run(["approver", "add", "alex", "--json"]);
-    const token = payload().token as string;
-    // v24: approvals bind exact routing — the install names its model once.
-    await run(["config", "set", "build", "--provider", "claude", "--model", "sonnet", "--as", "alex", "--token", token, "--json"]);
-    await run(["config", "set", "plan", "--provider", "claude", "--model", "sonnet", "--as", "alex", "--token", token, "--json"]); // v47: every phase names an exact model
-    await run(["config", "set", "review", "--provider", "claude", "--model", "sonnet", "--as", "alex", "--token", token, "--json"]);
+    const token = await cliApprover(run, payload);
 
     // No credential, no routing change.
     const bare = await run(["config", "set", "build", "--provider", "codex", "--json"]);
@@ -977,12 +972,7 @@ describe("setup — the approved worktree setup is authenticated authority (M5.7
   const { run, out, payload } = cli;
 
   test("set restates the terms, takes the credential, lands with --yes; clear revokes", async () => {
-    await run(["approver", "add", "alex", "--json"]);
-    const token = payload().token as string;
-    // v24: approvals bind exact routing — the install names its model once.
-    await run(["config", "set", "build", "--provider", "claude", "--model", "sonnet", "--as", "alex", "--token", token, "--json"]);
-    await run(["config", "set", "plan", "--provider", "claude", "--model", "sonnet", "--as", "alex", "--token", token, "--json"]); // v47: every phase names an exact model
-    await run(["config", "set", "review", "--provider", "claude", "--model", "sonnet", "--as", "alex", "--token", token, "--json"]);
+    const token = await cliApprover(run, payload);
 
     // No credential: refused as usage — an approved command runs unattended forever.
     expect(await run(["setup", "set", "--repo", "/code/thing", "--command", "npm ci", "--json"])).toBe(EXIT.usage);
@@ -1385,12 +1375,7 @@ describe("intake — labeled issues become unapproved proposals, preview-first (
 
   test("grant is authenticated, restates terms, and gates every read", async () => {
     ghCalls = [];
-    await run(["approver", "add", "alex", "--json"]);
-    const token = payload().token as string;
-    // v24: approvals bind exact routing — the install names its model once.
-    await run(["config", "set", "build", "--provider", "claude", "--model", "sonnet", "--as", "alex", "--token", token, "--json"]);
-    await run(["config", "set", "plan", "--provider", "claude", "--model", "sonnet", "--as", "alex", "--token", token, "--json"]); // v47: every phase names an exact model
-    await run(["config", "set", "review", "--provider", "claude", "--model", "sonnet", "--as", "alex", "--token", token, "--json"]);
+    const token = await cliApprover(run, payload);
 
     // No grant: preview refuses — detection is not authorization.
     const ungated = await run(["intake", "preview", "--repo", "/code/thing", "--json"], ghAnswers([]));
@@ -1408,12 +1393,7 @@ describe("intake — labeled issues become unapproved proposals, preview-first (
   });
 
   test("preview lists candidates without creating; run creates deduped unapproved proposals; titles with control characters refuse", async () => {
-    await run(["approver", "add", "alex", "--json"]);
-    const token = payload().token as string;
-    // v24: approvals bind exact routing — the install names its model once.
-    await run(["config", "set", "build", "--provider", "claude", "--model", "sonnet", "--as", "alex", "--token", token, "--json"]);
-    await run(["config", "set", "plan", "--provider", "claude", "--model", "sonnet", "--as", "alex", "--token", token, "--json"]); // v47: every phase names an exact model
-    await run(["config", "set", "review", "--provider", "claude", "--model", "sonnet", "--as", "alex", "--token", token, "--json"]);
+    const token = await cliApprover(run, payload);
     await run(["intake", "grant", "--repo", "/code/thing", "--github", "ap9000/thing", "--label", "agent-ok", "--as", "alex", "--token", token, "--yes", "--json"]);
 
     const issues = [
@@ -1497,12 +1477,7 @@ describe("intake pr-comments — named reviewers only, idempotent by comment id 
     store.markPublicationOpened(pub, 55, "https://github.com/ap9000/thing/pull/55", T0);
     store.close();
 
-    await run(["approver", "add", "alex", "--json"]);
-    const token = payload().token as string;
-    // v24: approvals bind exact routing — the install names its model once.
-    await run(["config", "set", "build", "--provider", "claude", "--model", "sonnet", "--as", "alex", "--token", token, "--json"]);
-    await run(["config", "set", "plan", "--provider", "claude", "--model", "sonnet", "--as", "alex", "--token", token, "--json"]); // v47: every phase names an exact model
-    await run(["config", "set", "review", "--provider", "claude", "--model", "sonnet", "--as", "alex", "--token", token, "--json"]);
+    const token = await cliApprover(run, payload);
     await run(["intake", "grant", "--repo", "/code/thing", "--github", "ap9000/thing", "--label", "agent-ok", "--reviewers", "goodreviewer", "--as", "alex", "--token", token, "--yes", "--json"]);
 
     const gh = async (_file: string, args: readonly string[]) => ({
@@ -1536,12 +1511,7 @@ describe("intake pr-comments — named reviewers only, idempotent by comment id 
   });
 
   test("a grant without reviewers keeps PR-comment intake off", async () => {
-    await run(["approver", "add", "alex", "--json"]);
-    const token = payload().token as string;
-    // v24: approvals bind exact routing — the install names its model once.
-    await run(["config", "set", "build", "--provider", "claude", "--model", "sonnet", "--as", "alex", "--token", token, "--json"]);
-    await run(["config", "set", "plan", "--provider", "claude", "--model", "sonnet", "--as", "alex", "--token", token, "--json"]); // v47: every phase names an exact model
-    await run(["config", "set", "review", "--provider", "claude", "--model", "sonnet", "--as", "alex", "--token", token, "--json"]);
+    const token = await cliApprover(run, payload);
     await run(["intake", "grant", "--repo", "/code/thing", "--github", "ap9000/thing", "--label", "agent-ok", "--as", "alex", "--token", token, "--yes", "--json"]);
     const code = await run(["intake", "pr-comments", "--repo", "/code/thing", "--json"]);
     expect(code).toBe(EXIT.refused);
@@ -1752,11 +1722,7 @@ describe("task steer takes the operator's credential (v24, ruling 11)", () => {
   });
 
   test("anonymous refuses as usage; a wrong credential is not-an-approver; the verified name is the author", async () => {
-    await run(["approver", "add", "alex", "--json"]);
-    const token = payload().token as string;
-    await run(["config", "set", "build", "--provider", "claude", "--model", "sonnet", "--as", "alex", "--token", token, "--json"]);
-    await run(["config", "set", "plan", "--provider", "claude", "--model", "sonnet", "--as", "alex", "--token", token, "--json"]); // v47: every phase names an exact model
-    await run(["config", "set", "review", "--provider", "claude", "--model", "sonnet", "--as", "alex", "--token", token, "--json"]);
+    const token = await cliApprover(run, payload);
     await run(["task", "add", "steered work", "--id", "t-s", "--json"]);
 
     expect(await run(["task", "steer", "t-s", "--note", "check the guard", "--json"])).toBe(2);
