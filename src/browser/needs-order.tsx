@@ -3,7 +3,7 @@
  * is this browser's `so-needs-order` cookie, read by the server like `so-theme`, so the page is drawn in its order and
  * hydrates as drawn. Here only the asks that are no task's row are merged in by the same time. */
 import type { BrowserHomeRow, BrowserWorkView, WorkNeedsGroup } from "../browser-workspace.js";
-import { KSelect } from "./ui/kit/index.js";
+import { KIcon, KSelect } from "./ui/kit/index.js";
 
 export type NeedsOrder = "newest" | "oldest";
 
@@ -32,9 +32,17 @@ export function byRaised<T>(rows: readonly T[], at: (row: T) => string | undefin
       : (a.at < b.at ? -1 : a.at > b.at ? 1 : 0) * sign || a.index - b.index).map(one => one.row);
 }
 
-export function NeedsOrderSelect({ order, onChange }: { order: NeedsOrder; onChange: (next: NeedsOrder) => void }) {
-  return <KSelect sm className="so-needs-order" aria-label="Sort" value={order} onChange={event => onChange(event.target.value === "oldest" ? "oldest" : "newest")}
-    items={[["newest", "Newest first"], ["oldest", "Oldest first"]]} />;
+const ORDER_WORDS: Readonly<Record<NeedsOrder, string>> = { newest: "Newest first", oldest: "Oldest first" };
+
+/** The labelled select. `compact`: on a phone (CSS only, so the server's markup and the browser's agree) it is the
+ * arrows alone, with the same native select laid over them unseen, so a tap opens the system's own list, the current
+ * order ticked. */
+export function NeedsOrderSelect({ order, onChange, compact = false }: { order: NeedsOrder; onChange: (next: NeedsOrder) => void; compact?: boolean }) {
+  return <span className={compact ? "so-needs-order-c" : undefined}>
+    {compact && <span className="so-needs-order-i"><KIcon name="sort" /></span>}
+    <KSelect sm className="so-needs-order" aria-label={`Sort: ${ORDER_WORDS[order]}`} value={order} onChange={event => onChange(event.target.value === "oldest" ? "oldest" : "newest")}
+      items={[["newest", ORDER_WORDS.newest], ["oldest", ORDER_WORDS.oldest]]} />
+  </span>;
 }
 
 /** Work's Needs-you groups with every row they hold: the list's own waiting rows (in the server's order), with the asks

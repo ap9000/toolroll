@@ -237,7 +237,7 @@ export function WorkView({ view }: { view: BrowserWorkView }) {
     <header className="so-work-h">
       <div className="so-work-hl"><h1 className="so-work-t">Work</h1><span className="so-work-p">{view.projectName}</span></div>
       <div className="so-work-tools"><KLinkSeg label="Show" current={board ? "" : current} items={segments} />
-        {sortable && <span data-needs-order={order}><NeedsOrderSelect order={order} onChange={next => {
+        {sortable && <span data-needs-order={order}><NeedsOrderSelect compact order={order} onChange={next => {
           // The server sorts and pages it: read the list again in that order, from its first page.
           keepNeedsOrder(next); window.location.assign(withNeedsOrder(window.location.href, next));
         }} /></span>}

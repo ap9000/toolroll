@@ -323,7 +323,9 @@ test("the sort sits in the views' own row; choosing keeps it in this browser and
   await mount(many());
   const select = document.querySelector<HTMLSelectElement>(".so-work-h .so-work-tools [data-needs-order] select")!;
   expect([...select.options].map(one => one.textContent)).toEqual(["Newest first", "Oldest first"]);
-  expect(select.getAttribute("aria-label")).toBe("Sort");
+  expect(select.getAttribute("aria-label")).toBe("Sort: Newest first");
+  // On a phone the same select lies unseen over the arrows (CSS alone, so the markup is one): a tap opens the system's list.
+  expect(select.closest(".so-needs-order-c")?.querySelector(".so-needs-order-i svg")).not.toBeNull();
   // Never a line of its own above the groups.
   expect(document.querySelector(".so-work-list [data-needs-order]")).toBeNull();
   await act(async () => { select.value = "oldest"; select.dispatchEvent(new Event("change", { bubbles: true })); });

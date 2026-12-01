@@ -178,6 +178,7 @@ export const KIT_ICONS = {
   settings: [path("M21 4h-7"), path("M10 4H3"), path("M21 12h-9"), path("M8 12H3"), path("M21 20h-5"), path("M12 20H3"), path("M14 2v4"), path("M8 10v4"), path("M16 18v4")],
   pen: [path("M21.17 6.81a1 1 0 0 0-3.99-3.99L3.84 16.17a2 2 0 0 0-.5.83l-1.32 4.35a.5.5 0 0 0 .62.62l4.35-1.32a2 2 0 0 0 .83-.5z")],
   arrow: [path("M5 12h14"), path("m12 5 7 7-7 7")],
+  sort: [path("m21 16-4 4-4-4"), path("M17 20V4"), path("m3 8 4-4 4 4"), path("M7 4v16")],
   plus: [path("M12 5v14"), path("M5 12h14")],
   send: [path("M12 19V5"), path("m5 12 7-7 7 7")],
   stop: [["rect", { x: 6, y: 6, width: 12, height: 12, rx: 2 }]],
