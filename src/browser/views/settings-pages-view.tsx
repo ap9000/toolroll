@@ -863,25 +863,9 @@ export function ModelsPageView({
                   <KFacts
                     rows={[
                       ["Change", s.review.title],
-                      [
-                        "Evidence",
-                        s.review.evidence.map((line, i) => (
-                          <React.Fragment key={i}>
-                            {i > 0 ? <br /> : null}
-                            <span>{line}</span>
-                          </React.Fragment>
-                        )),
-                      ],
+                      ["Evidence", brLines(s.review.evidence)],
                       ["Prices", s.review.prices],
-                      [
-                        "Switches back",
-                        s.review.terms.map((line, i) => (
-                          <React.Fragment key={i}>
-                            {i > 0 ? <br /> : null}
-                            <span>{line}</span>
-                          </React.Fragment>
-                        )),
-                      ],
+                      ["Switches back", brLines(s.review.terms)],
                     ]}
                   />
                   {manage ? (
@@ -1108,6 +1092,8 @@ export function ModelsPageView({
   );
 }
 
+/** Lines one under another, each in its own span. */
+const brLines = (lines: readonly string[]) => lines.map((line, i) => <React.Fragment key={i}>{i > 0 ? <br /> : null}<span>{line}</span></React.Fragment>);
 const slugOf = (text: string): string =>
   text
     .toLowerCase()

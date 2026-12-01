@@ -32,6 +32,9 @@ const EVENT_KINDS: ReadonlyArray<readonly [string, string]> = [
 const sentenceCase = (s: string) => s === "" ? "" : s[0]!.toUpperCase() + s.slice(1);
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
+/** A kit field whose control is given whole (k-field markup). */
+const LabelField = ({ id, label, children }: { id: string; label: string; children: ReactElement }) => <div className="k-field"><label className="k-label" htmlFor={id}>{label}</label>{children}</div>;
+
 function humanBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
@@ -75,14 +78,8 @@ export function LedgerView({ view }: { view: BrowserLedgerView }) {
           )}
           <KDisclose summary="Audit export">
             <form method="get" action="/ledger/export" className="h-filters h-export" aria-label="Audit export">
-              <div className="k-field">
-                <label className="k-label" htmlFor="ledger-from">From</label>
-                <input className="k-input" id="ledger-from" type="date" name="from" defaultValue={view.chain.exportStart} required />
-              </div>
-              <div className="k-field">
-                <label className="k-label" htmlFor="ledger-to">To</label>
-                <input className="k-input" id="ledger-to" type="date" name="to" defaultValue={view.chain.exportEnd} required />
-              </div>
+              <LabelField id="ledger-from" label="From"><input className="k-input" id="ledger-from" type="date" name="from" defaultValue={view.chain.exportStart} required /></LabelField>
+              <LabelField id="ledger-to" label="To"><input className="k-input" id="ledger-to" type="date" name="to" defaultValue={view.chain.exportEnd} required /></LabelField>
               <div className="k-acts"><KButton sm type="submit" label="Download" /></div>
             </form>
             <KNote>Every entry in the range with its seal, and a full record for each task it names. JSON.</KNote>
@@ -91,26 +88,11 @@ export function LedgerView({ view }: { view: BrowserLedgerView }) {
 
         <KDisclose summary={`Filters · ${activeCount === 0 ? "all actions" : `${activeCount} active`}`} open={activeCount > 0}>
           <form method="get" action="/ledger" className="h-filters" aria-label="Filter the audit log">
-            <div className="k-field">
-              <label className="k-label" htmlFor="ledger-project">Project</label>
-              <KSelect id="ledger-project" name="project" wide defaultValue={view.filters.project} items={[["", "All your projects"], ...view.projects.map(p => [p.path, p.name] as const)]} />
-            </div>
-            <div className="k-field">
-              <label className="k-label" htmlFor="ledger-actor">Person or worker</label>
-              <input className="k-input" id="ledger-actor" type="text" name="actor" defaultValue={view.filters.actor} placeholder="Anyone" />
-            </div>
-            <div className="k-field">
-              <label className="k-label" htmlFor="ledger-source">Events</label>
-              <KSelect id="ledger-source" name="source" wide defaultValue={view.filters.source} items={EVENT_KINDS} />
-            </div>
-            <div className="k-field">
-              <label className="k-label" htmlFor="ledger-outcome">Outcome</label>
-              <input className="k-input" id="ledger-outcome" type="text" name="outcome" defaultValue={view.filters.outcome} placeholder="Any outcome" />
-            </div>
-            <div className="k-field">
-              <label className="k-label" htmlFor="ledger-task">Task</label>
-              <input className="k-input" id="ledger-task" type="text" name="task" defaultValue={view.filters.task} placeholder="Any task" />
-            </div>
+            <LabelField id="ledger-project" label="Project"><KSelect id="ledger-project" name="project" wide defaultValue={view.filters.project} items={[["", "All your projects"], ...view.projects.map(p => [p.path, p.name] as const)]} /></LabelField>
+            <LabelField id="ledger-actor" label="Person or worker"><input className="k-input" id="ledger-actor" type="text" name="actor" defaultValue={view.filters.actor} placeholder="Anyone" /></LabelField>
+            <LabelField id="ledger-source" label="Events"><KSelect id="ledger-source" name="source" wide defaultValue={view.filters.source} items={EVENT_KINDS} /></LabelField>
+            <LabelField id="ledger-outcome" label="Outcome"><input className="k-input" id="ledger-outcome" type="text" name="outcome" defaultValue={view.filters.outcome} placeholder="Any outcome" /></LabelField>
+            <LabelField id="ledger-task" label="Task"><input className="k-input" id="ledger-task" type="text" name="task" defaultValue={view.filters.task} placeholder="Any task" /></LabelField>
             <div className="k-acts">
               <KButton sm type="submit" label="Filter" />
               <KLinkButton sm variant="ghost" href="/ledger" label="Clear" />
