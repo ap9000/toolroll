@@ -49,8 +49,8 @@ describe("isolatedEnvironment", () => {
     for (const name of readdirSync(world.tools).filter(one => one !== ".approved.json")) expect(APPROVED_TOOLS, name).toContain(name);
     for (const agent of AGENT_CLIS) expect(onPath(agent, env["PATH"]), agent).toBeNull();
     for (const absent of ["security", "docker", "osascript"]) expect(onPath(absent, env["PATH"]), absent).toBeNull();
-    expect(realpathSync(onPath("node", env["PATH"]))).toBe(realpathSync(process.execPath));
-    expect(inside(onPath("gh", env["PATH"]), world.root)).toBe(true);
+    expect(realpathSync(onPath("node", env["PATH"])!)).toBe(realpathSync(process.execPath));
+    expect(inside(onPath("gh", env["PATH"])!, world.root)).toBe(true);
     expect(assertIsolated(env, { root: world.root })).toBe(true);
     // Docker only where a journey asks for it.
     expect(onPath("docker", isolatedEnvironment({ root: join(dir, "mail"), outer, tools: ["docker"] }).env["PATH"])).not.toBeNull();
@@ -158,7 +158,7 @@ describe("assertIsolated", () => {
   it("refuses credential-shaped names and startup hooks, whatever brought them; with `names`, any name not listed", () => {
     const made = world();
     for (const [name, value] of [["GH_TOKEN", "x"], ["MY_API_KEY", "x"], ["DB_PASSWORD", "x"], ["AWS_PROFILE", "x"], ["ANTHROPIC_BASE_URL", "x"], ["GITHUB_TOKEN", "x"],
-      ["BASH_ENV", "/x"], ["ENV", "/x"], ["NODE_OPTIONS", "--require /x.js"], ["PYTHONSTARTUP", "/x.py"], ["PERL5OPT", "-Mx"], ["LD_PRELOAD", "/x.so"], ["DYLD_INSERT_LIBRARIES", "/x.dylib"]]) {
+      ["BASH_ENV", "/x"], ["ENV", "/x"], ["NODE_OPTIONS", "--require /x.js"], ["PYTHONSTARTUP", "/x.py"], ["PERL5OPT", "-Mx"], ["LD_PRELOAD", "/x.so"], ["DYLD_INSERT_LIBRARIES", "/x.dylib"]] as const) {
       expect(() => assertIsolated({ ...made.env, [name]: value }, { root: made.root }), name).toThrow(new RegExp(name));
     }
     expect(assertIsolated({ ...made.env, NODE_OPTIONS: "" }, { root: made.root })).toBe(true);

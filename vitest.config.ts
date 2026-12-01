@@ -1,6 +1,5 @@
 import { availableParallelism } from "node:os";
 import { defineConfig } from "vitest/config";
-// @ts-expect-error plain ESM script without declarations
 import { laneFiles } from "./scripts/ci-shards.mjs";
 import TimedSequencer from "./test/shard-sequencer.js";
 
