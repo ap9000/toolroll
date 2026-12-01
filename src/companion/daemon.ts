@@ -1425,99 +1425,30 @@ export class CompanionDaemonEngine {
             : hello;
           break;
         }
-        case "work.rows":
-          result = await this.handlers.workRows(principal, params);
-          break;
-        case "task.steps":
-          result = await this.handlers.taskSteps(principal, params);
-          break;
-        case "task.diff":
-          result = await this.handlers.taskDiff(principal, params);
-          break;
-        case "task.approval.read":
-          result = await this.handlers.taskApprovalRead(principal, params);
-          break;
-        case "run.window.read":
-          result = await this.handlers.runWindowRead(principal, params);
-          break;
-        case "passkey.status":
-          result = await this.actions!.passkeyStatus(principal);
-          break;
-        case "passkey.lock":
-          result = await this.actions!.passkeyLock(principal);
-          break;
-        case "passkey.unlock":
-          result = await this.actions!.passkeyUnlock(principal, params);
-          break;
-        case "passkey.register.begin":
-          result = await this.actions!.passkeyRegisterBegin(principal, params);
-          break;
-        case "passkey.register.finish":
-          result = await this.actions!.passkeyRegisterFinish(principal, params);
-          break;
-        case "approval.challenge":
-          result = await this.actions!.approvalChallenge(principal, params);
-          break;
-        case "task.approve":
-          result = await this.actions!.taskApprove(principal, params);
-          break;
-        case "task.accept":
-          result = await this.actions!.taskAccept(principal, params);
-          break;
-        case "task.land":
-          result = await this.actions!.taskLand(principal, params);
-          break;
-        case "task.ship":
-          result = await this.actions!.taskShip(principal, params);
-          break;
-        case "task.resume":
-          result = await this.actions!.taskResume(principal, params);
-          break;
-        case "passkey.policy":
-          result = await this.actions!.passkeyPolicy(principal, params);
-          break;
-        case "chat.read":
-          result = await this.chat!.chatRead(principal, params);
-          break;
-        case "chat.send":
-          result = await this.chat!.chatSend(principal, params);
-          break;
-        case "chat.card.confirm":
-          result = await this.chat!.chatCardConfirm(principal, params);
-          break;
-        case "chat.card.dismiss":
-          result = await this.chat!.chatCardDismiss(principal, params);
-          break;
-        case "chat.upload.begin":
-          result = await this.chat!.attachments!.uploadBegin(principal, params);
-          break;
-        case "chat.upload.part":
-          result = await this.chat!.attachments!.uploadPart(principal, params);
-          break;
-        case "chat.upload.finish":
-          result = await this.chat!.attachments!.uploadFinish(principal, params);
-          break;
-        case "chat.upload.cancel":
-          result = await this.chat!.attachments!.uploadCancel(principal, params);
-          break;
-        case "chat.attachment.read":
-          result = await this.chat!.attachments!.attachmentRead(principal, params);
-          break;
-        default:
-          if (this.handlers.canvas !== undefined && PAIRED_DEVICE_CANVAS_ROUTES.has(method)) {
-            result = await this.handlers.canvas.call(principal, method, params);
-            break;
+        default: {
+          const r = this.handlers, a = this.actions!, c = this.chat!, p = principal;
+          const calls: Record<string, () => unknown> = {
+            "work.rows": () => r.workRows(p, params), "task.steps": () => r.taskSteps(p, params), "task.diff": () => r.taskDiff(p, params),
+            "task.approval.read": () => r.taskApprovalRead(p, params), "run.window.read": () => r.runWindowRead(p, params),
+            "passkey.status": () => a.passkeyStatus(p), "passkey.lock": () => a.passkeyLock(p), "passkey.unlock": () => a.passkeyUnlock(p, params),
+            "passkey.register.begin": () => a.passkeyRegisterBegin(p, params), "passkey.register.finish": () => a.passkeyRegisterFinish(p, params),
+            "approval.challenge": () => a.approvalChallenge(p, params), "task.approve": () => a.taskApprove(p, params), "task.accept": () => a.taskAccept(p, params),
+            "task.land": () => a.taskLand(p, params), "task.ship": () => a.taskShip(p, params), "task.resume": () => a.taskResume(p, params), "passkey.policy": () => a.passkeyPolicy(p, params),
+            "chat.read": () => c.chatRead(p, params), "chat.send": () => c.chatSend(p, params), "chat.card.confirm": () => c.chatCardConfirm(p, params),
+            "chat.card.dismiss": () => c.chatCardDismiss(p, params), "chat.upload.begin": () => c.attachments!.uploadBegin(p, params),
+            "chat.upload.part": () => c.attachments!.uploadPart(p, params), "chat.upload.finish": () => c.attachments!.uploadFinish(p, params),
+            "chat.upload.cancel": () => c.attachments!.uploadCancel(p, params), "chat.attachment.read": () => c.attachments!.attachmentRead(p, params),
+          };
+          const call = calls[method]
+            ?? (r.canvas !== undefined && PAIRED_DEVICE_CANVAS_ROUTES.has(method) ? () => r.canvas!.call(p, method, params)
+              : this.work !== null && PAIRED_DEVICE_WORK_ROUTES.has(method) ? () => this.work!.call(p, method, params)
+                : this.browser !== null && PAIRED_DEVICE_BROWSER_ROUTES.has(method) ? () => this.browser!.call(p, method, params) : null);
+          if (call === null) {
+            this.sendRpcError(peer, streamId, "route_not_allowed", "Not allowed");
+            return;
           }
-          if (this.work !== null && PAIRED_DEVICE_WORK_ROUTES.has(method)) {
-            result = await this.work.call(principal, method, params);
-            break;
-          }
-          if (this.browser !== null && PAIRED_DEVICE_BROWSER_ROUTES.has(method)) {
-            result = await this.browser.call(principal, method, params);
-            break;
-          }
-          this.sendRpcError(peer, streamId, "route_not_allowed", "Not allowed");
-          return;
+          result = await call();
+        }
       }
       this.sendRpcResult(peer, streamId, result);
     } catch (err) {

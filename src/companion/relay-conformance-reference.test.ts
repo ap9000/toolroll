@@ -1,13 +1,17 @@
 /** Reference-relay-only behaviour (knobs the hosted relay doesn't have) and the contract's numbers, held to the frozen
  * fixtures. The shared contract itself is relay/conformance/suite.ts. */
 import { readFileSync } from "node:fs";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
+import WebSocket from "ws";
 import {
   admin,
   admit,
   bounded,
+  closeOf,
+  connect,
   connectDaemon,
   connectOk,
+  daemonWsToken,
   deviceToken,
   newPhone,
   openPhone,
@@ -26,6 +30,7 @@ import {
   signRegistrationPop,
   signRelayToken,
 } from "./relay-auth.js";
+import { RelayRoom } from "./relay-core.js";
 import { RELAY_LIMITS, RelayClose, startReferenceRelay, type ReferenceRelayOptions, type RunningReferenceRelay } from "./relay-server.js";
 
 const wire = JSON.parse(readFileSync(new URL("../../test/fixtures/companion-wire.json", import.meta.url), "utf8"));
@@ -267,6 +272,78 @@ describe("reference relay only", () => {
     await openPhone(target, m, daemon, phone);
     expect(await refusedWith(target, deviceToken(target, m, newPhone()))).toMatchObject({ status: 429, code: "rate_limited" });
     daemon.ws.close();
+  });
+
+  test("the per-address socket cap holds for upgrades in flight together: the slot is taken with the check, before the room decides", async () => {
+    const { target } = await start({ maxSocketsPerIp: 3 });
+    const m = await register(target);
+    const daemon = await connectDaemon(target, m); // one of the address's three
+    const phones = [newPhone(), newPhone(), newPhone()];
+    await admit(target, m, phones);
+    let open!: () => void;
+    const gate = new Promise<void>(resolve => { open = resolve; });
+    const decide = RelayRoom.prototype.connect;
+    let held = 0, twoHeld!: () => void;
+    const twoInDecision = new Promise<void>(resolve => { twoHeld = resolve; });
+    const spy = vi.spyOn(RelayRoom.prototype, "connect").mockImplementation(async function (this: RelayRoom<unknown>, parsed) {
+      if (++held === 2) twoHeld();
+      await gate;
+      return decide.call(this, parsed);
+    });
+    try {
+      const attempts = phones.map(phone => connect(target, deviceToken(target, m, phone)));
+      // Two held in the room's decision, and the third already answered at the cap (unguarded, it would be held too and
+      // nothing would answer before the gate opens).
+      await bounded(Promise.all([twoInDecision, Promise.race(attempts)]), "two upgrades held and the third refused");
+      open();
+      const results = await bounded(Promise.all(attempts), "the three upgrades");
+      expect(held).toBe(2);
+      expect(results.filter(one => one.ws !== undefined)).toHaveLength(2);
+      expect(results.flatMap(one => one.refused === undefined ? [] : [{ status: one.refused.status, code: one.refused.code }])).toEqual([{ status: 429, code: "rate_limited" }]);
+      for (const one of results) one.ws?.terminate();
+    } finally {
+      spy.mockRestore();
+      daemon.ws.close();
+    }
+  });
+
+  test("a socket cap slot is given back when the upgrade is refused or its client leaves during the decision", async () => {
+    const { target } = await start({ maxSocketsPerIp: 1 });
+    const m = await register(target);
+    // Refused by the room (an unknown device): the address's one slot is free again for the daemon.
+    expect(await refusedWith(target, deviceToken(target, m, newPhone()))).toMatchObject({ status: 503, code: "daemon_unavailable" });
+    /** The daemon connects once the address's slot is back (a closed socket's slot returns when the relay sees it go). */
+    const daemonWhenFree = () => bounded((async () => {
+      for (;;) { const tried = await connect(target, daemonWsToken(target, m)); if (tried.ws !== undefined) return tried.ws; }
+    })(), "the address's slot back");
+    const daemon = await connectDaemon(target, m);
+    daemon.ws.close();
+    await closeOf(daemon.ws);
+    await daemonWhenFree().then(ws => { ws.close(); return closeOf(ws); }); // the slot the closed daemon held is back
+    // A client that leaves while the room decides gives its slot back too.
+    let open!: () => void;
+    const gate = new Promise<void>(resolve => { open = resolve; });
+    const decide = RelayRoom.prototype.connect;
+    let entered!: () => void, decided: Promise<unknown> = Promise.resolve();
+    const inDecision = new Promise<void>(resolve => { entered = resolve; });
+    const spy = vi.spyOn(RelayRoom.prototype, "connect").mockImplementation(function (this: RelayRoom<unknown>, parsed) {
+      entered();
+      const result = gate.then(() => decide.call(this, parsed));
+      decided = result;
+      return result;
+    });
+    try {
+      const leaving = new WebSocket(target.wsUrl, { headers: { authorization: `Bearer ${daemonWsToken(target, m)}` } });
+      leaving.on("error", () => {});
+      await bounded(inDecision, "the upgrade held in the room's decision");
+      leaving.terminate();
+      await closeOf(leaving);
+      open();
+      await decided;
+    } finally {
+      spy.mockRestore();
+    }
+    (await daemonWhenFree()).close();
   });
 
   test("sweep: tombstones expire after 30 days, rooms without a daemon for 90 days are deleted", async () => {

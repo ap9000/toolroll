@@ -14,10 +14,8 @@
 import { MAX_LOGICAL_UNARY_RESPONSE_BYTES } from "./framing.js";
 import { BrowserControlManager, type BrowserControlDeps, type BrowserHumanInput } from "../browser-control.js";
 import { CredentialBroker, type CredentialBrokerDeps, type CredentialField } from "../credential-broker.js";
-import { verifyApproverStanding } from "../principal.js";
 import type { ServerRuntime } from "../server/runtime.js";
-import { requestContext } from "../server/request-context.js";
-import { deviceAccountStands, getPairedDevice } from "./store.js";
+import { deviceActors, EngineError } from "../engine-service.js";
 import type { PairedDevicePrincipal } from "./daemon.js";
 
 export interface CompanionBrowserHandlers {
@@ -25,7 +23,7 @@ export interface CompanionBrowserHandlers {
   closeAll: () => void;
 }
 
-export type CompanionBrowserRuntime = Pick<ServerRuntime, "store" | "managedRepos" | "clock">;
+export type CompanionBrowserRuntime = Pick<ServerRuntime, "store" | "managedRepos" | "clock" | "visible">;
 
 export interface CompanionBrowserDeps {
   runtime: CompanionBrowserRuntime;
@@ -36,7 +34,7 @@ export interface CompanionBrowserDeps {
   onMutated?: () => void;
 }
 
-const err = (code: string, message: string): Error => Object.assign(new Error(message), { code });
+const err = (code: string, message: string): Error => new EngineError(code, message);
 
 export function createCompanionBrowser(deps: CompanionBrowserDeps): CompanionBrowserHandlers {
   const { runtime } = deps;
@@ -50,21 +48,10 @@ export function createCompanionBrowser(deps: CompanionBrowserDeps): CompanionBro
   });
   const broker = deps.credentials ?? new CredentialBroker(deps.credentialDeps);
 
-  function stands(principal: PairedDevicePrincipal): boolean {
-    const device = getPairedDevice(store.handle, principal.deviceId);
-    const identity = store.workspaceIdentity();
-    if (device === null || device.revokedAt !== null || device.activatedAt === null || device.recoveryGeneration !== identity.recoveryGeneration
-      || device.accountName !== principal.accountName || identity.recoveryGeneration !== principal.recoveryGeneration) return false;
-    return deviceAccountStands(device, store.accountOf(principal.accountName));
-  }
-
+  const gate = deviceActors(runtime);
   function requireApprover(principal: PairedDevicePrincipal): void {
-    if (!stands(principal)) throw err("standing_revoked", "This iPhone is no longer paired.");
-    const account = store.accountOf(principal.accountName);
-    if (account === null || account.revokedAt !== null) throw err("standing_revoked", "This iPhone is no longer paired.");
-    if (account.role !== "approver") throw err("not_approver", "Only approvers can control remote browser sessions.");
-    const verified = verifyApproverStanding(store, principal.accountName, account.generation, runtime.managedRepos());
-    if (!verified.ok) throw err("not_approver", "Only approvers can control remote browser sessions.");
+    gate.admit(principal);
+    gate.approver(principal, "Only approvers can control remote browser sessions.");
   }
 
   function parseHumanInput(params: Record<string, unknown>): BrowserHumanInput {
@@ -178,8 +165,8 @@ export function createCompanionBrowser(deps: CompanionBrowserDeps): CompanionBro
 
   return {
     call: async (principal, method, params) => {
-      const result = await requestContext.run({ csrf: "", returnTo: "/", actor: principal.accountName }, () => dispatch(principal, method, params));
-      if (!stands(principal)) throw err("standing_revoked", "This iPhone is no longer paired.");
+      const result = await gate.as(principal, () => dispatch(principal, method, params));
+      gate.admit(principal);
       if (Buffer.byteLength(JSON.stringify({ ok: true, result })) > MAX_LOGICAL_UNARY_RESPONSE_BYTES) {
         throw err("too_large", "That browser frame was too large to send at once.");
       }

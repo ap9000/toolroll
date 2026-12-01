@@ -26,35 +26,30 @@
  * tap: its key and the request's hash are claimed and settled in the same transaction as the filing, so a replay with
  * the same words returns the same task and the same key with other words is refused.
  */
-import { createHash } from "node:crypto";
 import { canvasProjectId } from "../canvas-reads.js";
 import { closedQuestionWords, hasForbiddenControls, validateNote } from "../decision.js";
 import { resultDiffOf, resultRunsOf } from "../engine-reads.js";
+import { ActLimits, deviceActors, deviceReceipts, EngineError, idempotencyKeyOf as keyOf, idOf, onlyKeys, refuse, sha256, stringOf, TASK_ID } from "../engine-service.js";
 import { readVerifiedArtifact, scanForSecrets } from "../evidence.js";
 import { fileReadGithubItem, parseGithubRef, readGithubItem, type ImportDeps } from "../github-import.js";
-import { verifyApproverStanding, type VerifiedApprover } from "../principal.js";
+import type { VerifiedApprover } from "../principal.js";
 import { projectName } from "../project.js";
 import { fileTaskProposal } from "../proposal.js";
 import { createResultRevision } from "../result-actions.js";
 import { commentSourceKey } from "../result-review.js";
-import { requestContext } from "../server/request-context.js";
 import type { ServerRuntime } from "../server/runtime.js";
 import { steerCapabilityOf } from "../steer-capabilities.js";
-import { PLAN_AGAIN_ACTIONS, planAgain, verifiedAuthor, type Store } from "../store.js";
+import { PLAN_AGAIN_ACTIONS, planAgain, verifiedAuthor, type Store, type TaskRef } from "../store.js";
 import { requestTaskStop } from "../task-control.js";
 import { TASK_TEXT_LIMITS, validateTaskText } from "../task-text.js";
 import { canvasIdKey } from "./canvas.js";
 import type { PairedDevicePrincipal } from "./daemon.js";
-import { TokenBucket } from "./framing.js";
 import { renewPasskeyLease, verifyPasskeyLease } from "./passkey-gate.js";
-import { claimDeviceIdempotency, deviceAccountStands, DURABLE_RECEIPTS_PER_DEVICE, durableReceiptsOf, getDeviceIdempotency, getPairedDevice, settleDeviceIdempotency } from "./store.js";
+import { DURABLE_RECEIPTS_PER_DEVICE } from "./store.js";
 
 /** A refusal the phone sees as an RPC error code (daemon.ts sends `{code, message}`). */
-export class CompanionWorkError extends Error {
-  constructor(readonly code: string, message: string) {
-    super(message);
-  }
-}
+export const CompanionWorkError = EngineError;
+export type CompanionWorkError = EngineError;
 
 export interface CompanionWorkHandlers {
   call: (principal: PairedDevicePrincipal, method: string, params: Record<string, unknown>) => Promise<unknown>;
@@ -83,32 +78,9 @@ export const PHONE_ACCEPTANCE = "What the description asks for is done.";
 /** The most of an issue's text the phone gets to show (the filing quotes it whole, as the console's import does). */
 const LINK_BODY_CHARS = 6_000;
 
-const IDEMPOTENCY_KEY = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
-const TASK_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/;
 const PROJECT_ID = /^p[0-9a-f]{16}$/;
 const SHA = /^[0-9a-f]{40}$/;
-
-const sha256 = (text: string): string => createHash("sha256").update(text, "utf8").digest("hex");
-function refuse(code: string, message: string): never {
-  throw new CompanionWorkError(code, message);
-}
-
-function onlyKeys(params: Record<string, unknown>, allowed: readonly string[]): void {
-  for (const key of Object.keys(params)) if (!allowed.includes(key)) refuse("invalid_params", `unknown parameter ${key}`);
-}
-
-function stringOf(params: Record<string, unknown>, key: string, required: boolean): string | null {
-  const value = params[key];
-  if (value === undefined || value === null) return required ? refuse("invalid_params", `${key} is required`) : null;
-  if (typeof value !== "string") return refuse("invalid_params", `${key} must be a string`);
-  return value;
-}
-
-function keyOf(params: Record<string, unknown>): string {
-  const key = params["idempotencyKey"];
-  if (typeof key !== "string" || !IDEMPOTENCY_KEY.test(key)) return refuse("invalid_params", "idempotencyKey must be a UUID");
-  return key.toLowerCase();
-}
+const NO_TASK = "No such task.";
 
 /** Words that look like a password or a key are refused before anything is written, as a phone chat message is. */
 function noSecrets(...texts: string[]): void {
@@ -117,45 +89,36 @@ function noSecrets(...texts: string[]): void {
   }
 }
 
-/** A minute and an hour bucket per device and per account, each its own; a take takes from all four or none. */
-class Limits {
-  private readonly buckets = new Map<string, TokenBucket>();
-  constructor(private readonly name: string) {}
-  private bucket(key: string, perMin: number, burst: number, nowMs: number): TokenBucket {
-    let bucket = this.buckets.get(key);
-    if (bucket === undefined) {
-      if (this.buckets.size > 4_096) this.buckets.clear();
-      bucket = new TokenBucket(perMin, burst, nowMs);
-      this.buckets.set(key, bucket);
-    }
-    return bucket;
-  }
-  take(deviceId: string, account: string, nowMs: number): void {
-    const { device, account: person } = WORK_LIMITS;
-    const minute = [this.bucket(`${this.name}:d:m:${deviceId}`, device.perMinute, device.perMinute, nowMs), this.bucket(`${this.name}:a:m:${account}`, person.perMinute, person.perMinute, nowMs)];
-    const hour = [this.bucket(`${this.name}:d:h:${deviceId}`, device.perHour / 60, device.perHour, nowMs), this.bucket(`${this.name}:a:h:${account}`, person.perHour / 60, person.perHour, nowMs)];
-    if (minute.some(one => one.available(nowMs) < 1)) refuse("rate_limited", "You're going quickly. Wait a moment, then try again.");
-    if (hour.some(one => one.available(nowMs) < 1)) refuse("rate_limited", "You've done a lot this hour. Try again later, or use Toolroll on your Mac.");
-    for (const one of [...minute, ...hour]) one.take(1, nowMs);
-  }
+/** An optional note, checked (null when absent or blank). */
+function noteOf(params: Record<string, unknown>): string | null {
+  const raw = stringOf(params, "note", false);
+  const checked = raw === null || raw.trim() === "" ? null : validateNote(raw);
+  if (checked !== null && !checked.ok) refuse("invalid_note", checked.problem);
+  const note = checked !== null && checked.ok ? checked.note : null;
+  if (note !== null) noSecrets(note);
+  return note;
 }
-
-type Stored = { kind: "ok"; value: Record<string, unknown> };
 
 export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandlers {
   const { runtime } = deps;
   const store: Store = runtime.store;
   const nowMs = deps.nowMs ?? (() => runtime.clock().getTime());
-  const writes = new Limits("write");
-  const links = new Limits("link");
-
-  function stands(principal: PairedDevicePrincipal): boolean {
-    const device = getPairedDevice(store.handle, principal.deviceId);
-    const identity = store.workspaceIdentity();
-    if (device === null || device.revokedAt !== null || device.activatedAt === null || device.recoveryGeneration !== identity.recoveryGeneration
-      || device.accountName !== principal.accountName || identity.recoveryGeneration !== principal.recoveryGeneration || identity.id !== principal.workspaceId) return false;
-    return deviceAccountStands(device, store.accountOf(principal.accountName));
-  }
+  const gate = deviceActors(runtime, { sameWorkspace: true });
+  const { admit, canSee } = gate;
+  const asAccount = gate.as;
+  const writeLimits = new ActLimits(WORK_LIMITS), linkLimits = new ActLimits(WORK_LIMITS);
+  const take = (limits: ActLimits, principal: PairedDevicePrincipal): void => {
+    const taken = limits.take(principal.deviceId, principal.accountName, nowMs());
+    if (taken === "minute") refuse("rate_limited", "You're going quickly. Wait a moment, then try again.");
+    if (taken === "hour") refuse("rate_limited", "You've done a lot this hour. Try again later, or use Toolroll on your Mac.");
+  };
+  const receipts = deviceReceipts(store, runtime.clock, admit, {
+    conflict: "This was already sent with different details. Check Work on your Mac.",
+    unknown: "An earlier try didn't finish cleanly. Check Work, then try again.",
+    full: `This iPhone has filed or sent back ${DURABLE_RECEIPTS_PER_DEVICE.toLocaleString("en-US")} times, as many as Toolroll keeps for one phone. Remove it in Settings → Phone on your Mac and pair it again to go on.`,
+  }, () => deps.onMutated?.());
+  const receiptOf = receipts.replay;
+  const claimAndFile = receipts.claim;
 
   /** This phone's approvals are unlocked now (its own setting, or the workspace's): the Mac's in-memory window, re-proved
    * with the account, device and project standing. Inside the write's transaction; anything else refuses. */
@@ -164,27 +127,8 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
     if (!leased.ok) refuse("passkey_step_up_required", "Unlock approvals with your passkey, then try again.");
   }
 
-  function admit(principal: PairedDevicePrincipal): void {
-    if (!stands(principal)) refuse("standing_revoked", "This iPhone is no longer paired.");
-  }
-
-  const asAccount = <T>(principal: PairedDevicePrincipal, work: () => T): T =>
-    requestContext.run({ csrf: "", returnTo: "/", actor: principal.accountName }, work);
-
   /** The account as an approver over the projects the console admits for it now (chat.ts's own check), or not_approver. */
-  function approverOf(principal: PairedDevicePrincipal): VerifiedApprover {
-    const account = store.accountOf(principal.accountName);
-    if (account === null || account.revokedAt !== null) return refuse("standing_revoked", "This iPhone is no longer paired.");
-    if (account.role !== "approver") return refuse("not_approver", WORK_NOT_APPROVER);
-    const repos = asAccount(principal, () => runtime.managedRepos());
-    const verified = verifyApproverStanding(store, principal.accountName, account.generation, repos);
-    if (!verified.ok) return refuse("not_approver", WORK_NOT_APPROVER);
-    return verified.who;
-  }
-
-  /** A project the account may see now: the console's guard for the account, and the account's own projects. */
-  const canSee = (principal: PairedDevicePrincipal, repo: string): boolean =>
-    asAccount(principal, () => runtime.visible(repo)) && store.accountCanAccess(principal.accountName, repo);
+  const approverOf = (principal: PairedDevicePrincipal): VerifiedApprover => gate.approver(principal, WORK_NOT_APPROVER);
 
   /** The account's projects, each with its id (the same id Canvas uses: keyed by this Mac's host key, never a path). */
   function projectsOf(principal: PairedDevicePrincipal): Array<{ id: string; name: string; repo: string }> {
@@ -203,39 +147,10 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
     return repo;
   }
 
-  /**
-   * A receipt for this device's key: null when it was never used; the stored answer (a replay) when it was used for this
-   * same request; refused when it was used for anything else.
-   */
-  function receiptOf(principal: PairedDevicePrincipal, key: string, method: string, hash: string): Record<string, unknown> | null {
-    const row = getDeviceIdempotency(store.handle, principal.deviceId, key);
-    if (row === null) return null;
-    if (row.method !== method || row.requestHash !== hash) return refuse("idempotency_key_conflict", "This was already sent with different details. Check Work on your Mac.");
-    if (row.state !== "completed" || row.outcomeJson === null) return refuse("outcome_unknown", "An earlier try didn't finish cleanly. Check Work, then try again.");
-    const stored = JSON.parse(row.outcomeJson) as Stored;
-    return { ...stored.value, replayed: true };
-  }
-
-  /** Inside the write's transaction: the device still stands, the key is claimed for this request and settled with what
-   * `file` made. Anything `file` refuses rolls the claim back with everything else. */
-  function claimAndFile(principal: PairedDevicePrincipal, key: string, method: string, hash: string, file: () => Record<string, unknown>): Record<string, unknown> {
-    const out = store.transact(() => {
-      admit(principal);
-      const now = runtime.clock();
-      // A new receipt only while the phone holds fewer than its cap (none is evicted, so replays keep their answer).
-      if (getDeviceIdempotency(store.handle, principal.deviceId, key) === null && durableReceiptsOf(store.handle, principal.deviceId) >= DURABLE_RECEIPTS_PER_DEVICE) {
-        refuse("receipts_full", `This iPhone has filed or sent back ${DURABLE_RECEIPTS_PER_DEVICE.toLocaleString("en-US")} times, as many as Toolroll keeps for one phone. Remove it in Settings → Phone on your Mac and pair it again to go on.`);
-      }
-      const claim = claimDeviceIdempotency(store.handle, { deviceId: principal.deviceId, idempotencyKey: key, method, requestHash: hash, now });
-      if (claim.status === "completed") return { ...(JSON.parse(claim.outcomeJson) as Stored).value, replayed: true };
-      if (claim.status !== "claimed") return refuse(claim.status === "conflict" ? "idempotency_key_conflict" : "outcome_unknown", "This was already sent with different details. Check Work on your Mac.");
-      const value = file();
-      settleDeviceIdempotency(store.handle, principal.deviceId, key, "completed", JSON.stringify({ kind: "ok", value } satisfies Stored), now);
-      return { ...value, replayed: false };
-    });
-    if (out["replayed"] !== true) deps.onMutated?.();
-    return out;
-  }
+  /** The approver again inside a write: the same person, or the phone no longer stands for them. */
+  const sameApprover = (principal: PairedDevicePrincipal, who: VerifiedApprover): void => {
+    if (approverOf(principal).name !== who.name) refuse("standing_revoked", "This iPhone is no longer paired.");
+  };
 
   const planningOf = (taskId: string): boolean => store.lookupRef(taskId)?.plan === "requested";
 
@@ -262,7 +177,7 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
     const repo = projectNamed(principal, stringOf(params, "project", true));
     const ref = parseGithubRef(url);
     if ("ok" in ref) refuse("bad_link", ref.message);
-    links.take(principal.deviceId, principal.accountName, nowMs());
+    take(linkLimits, principal);
     const read = await readGithubItem(store, { url, repo }, deps.github);
     if (!read.ok) return refuse("bad_link", read.message);
     // Outside words that look like a password or key are refused as typed ones are: never shown, never filed.
@@ -322,7 +237,7 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
     const replay = receiptOf(principal, key, "task.create", hash);
     if (replay !== null) return replay;
     // 4. Limits on new filings only.
-    writes.take(principal.deviceId, principal.accountName, nowMs());
+    take(writeLimits, principal);
     const actor = principal.accountName;
 
     if (link !== null) {
@@ -393,8 +308,7 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
     const key = keyOf(params);
     const task = stringOf(params, "task", true)!;
     if (!TASK_ID.test(task)) refuse("invalid_params", "task is required");
-    const run = params["run"];
-    if (typeof run !== "number" || !Number.isSafeInteger(run) || run < 1) refuse("invalid_params", "run must be a run id");
+    const run = idOf(params, "run", "run must be a run id");
     const source = stringOf(params, "source", true)!;
     if (!/^[A-Za-z0-9:._-]{1,200}$/.test(source)) refuse("invalid_params", "source must be the terms the diff was read against");
     const comments = commentsOf(params);
@@ -407,7 +321,7 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
     admit(principal);
     const who = approverOf(principal);
     const family = asAccount(principal, () => runtime.familyOf(task));
-    if (family === null || family.problem !== null || !canSee(principal, family.current.repo ?? "") || !canSee(principal, family.root.repo ?? "")) refuse("not_found", "No such task.");
+    if (family === null || family.problem !== null || !canSee(principal, family.current.repo) || !canSee(principal, family.root.repo)) refuse("not_found", NO_TASK);
     const results = resultRunsOf(store, family!).filter(one => runtime.runVisible(one));
     const result = results.find(one => one.id === run);
     if (result === undefined) return refuse("not_found", "No such result.");
@@ -419,7 +333,7 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
     // (read here to refuse early, and again inside the write).
     const currentProblem = (): void => {
       const now = asAccount(principal, () => runtime.familyOf(task));
-      if (now === null || now.problem !== null || !canSee(principal, now.current.repo ?? "") || !canSee(principal, now.root.repo ?? "")) refuse("not_found", "No such task.");
+      if (now === null || now.problem !== null || !canSee(principal, now.current.repo) || !canSee(principal, now.root.repo)) refuse("not_found", NO_TASK);
       const latest = resultRunsOf(store, now!).filter(one => runtime.runVisible(one))[0];
       const runTask = store.externalIdFor(result.taskRef);
       if (runTask === null || now!.current.id !== runTask || latest?.id !== run) {
@@ -431,14 +345,13 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
     const changed = new Set(resultDiffOf(store, runtime.evidenceRoot, family!.root.id, result).files.flatMap(one => [one.path, ...(one.oldPath === null ? [] : [one.oldPath])]));
     if (comments.some(one => one.path !== null && !changed.has(one.path))) refuse("invalid_params", "A comment names a file this result didn't change.");
     // 4. Limits on new sends only.
-    writes.take(principal.deviceId, principal.accountName, nowMs());
+    take(writeLimits, principal);
 
     return claimAndFile(principal, key, "task.revise", hash, () => {
       const now = runtime.clock();
-      const verified = approverOf(principal);
-      if (verified.name !== who.name) refuse("standing_revoked", "This iPhone is no longer paired.");
+      sameApprover(principal, who);
       currentProblem();
-      const terminal = store.artifactsFor(run as number).find(one => one.kind === "terminal-diff");
+      const terminal = store.artifactsFor(run).find(one => one.kind === "terminal-diff");
       if (terminal === undefined || !readVerifiedArtifact(runtime.evidenceRoot, terminal).ok) refuse("unverified", "The saved changes could not be verified. Open the result on your Mac.");
       // Each note under its own request key, made from this tap's key: a retry finds the same notes.
       const notes: Array<{ path: string | null; line: number | null; note: string }> = [
@@ -448,13 +361,13 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
       const ids: number[] = [];
       notes.forEach((one, index) => {
         const sourceKey = commentSourceKey(who.name, sha256(`phone-revise\0${principal.deviceId}\0${key}\0${index}`).slice(0, 32))!;
-        const inserted = store.addDiffComment({ artifactId: terminal!.id, runId: run as number, path: one.path, line: one.line, note: one.note, author: who.name, sourceKey, image: null }, now);
+        const inserted = store.addDiffComment({ artifactId: terminal!.id, runId: run, path: one.path, line: one.line, note: one.note, author: who.name, sourceKey, image: null }, now);
         const id = inserted ?? store.diffCommentBySourceKey(sourceKey)?.id ?? null;
         if (id === null) refuse("idempotency_key_conflict", "This was already sent with different details. Check the task on your Mac.");
         ids.push(id!);
       });
       const revised = createResultRevision(store, runtime.evidenceRoot, {
-        run: run as number, batch: [...new Set(ids)].sort((a, b) => a - b).join(","), source, actor: who.name,
+        run, batch: [...new Set(ids)].sort((a, b) => a - b).join(","), source, actor: who.name,
         repos: who.repos, includeUnplaced: false,
         // Never the mode's automatic approval, never an approval in the same act: the revision waits for its plan's yes.
         allowMode: false,
@@ -462,7 +375,7 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
         origin: "person",
       }, now);
       if (!revised.ok) return refuse(revised.status === 404 ? "not_found" : revised.status === 400 ? "invalid_params" : "stale_result", revised.message);
-      store.recordAction({ at: now.toISOString(), actor: who.name, repo: family!.current.repo, taskId: revised.id, runId: run as number, action: "sent back from iPhone", outcome: `${notes.length} note${notes.length === 1 ? "" : "s"}`, source: "work", detail: `device ${principal.deviceId}` });
+      store.recordAction({ at: now.toISOString(), actor: who.name, repo: family!.current.repo, taskId: revised.id, runId: run, action: "sent back from iPhone", outcome: `${notes.length} note${notes.length === 1 ? "" : "s"}`, source: "work", detail: `device ${principal.deviceId}` });
       return { task: revised.id, planning: planningOf(revised.id), notes: notes.length };
     });
   }
@@ -472,358 +385,197 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
   function answerDecision(principal: PairedDevicePrincipal, params: Record<string, unknown>): Record<string, unknown> {
     onlyKeys(params, ["decision", "choice", "note", "confirm", "idempotencyKey"]);
     const key = keyOf(params);
-    const decisionId = params["decision"];
-    if (typeof decisionId !== "number" || !Number.isSafeInteger(decisionId) || decisionId < 1) {
-      refuse("invalid_params", "decision must be a decision id");
-    }
+    const decisionId = idOf(params, "decision", "decision must be a decision id");
     const choice = stringOf(params, "choice", true)!.trim();
     if (choice === "" || choice.length > 120) refuse("invalid_params", "choice is required");
     const confirm = params["confirm"];
     if (confirm !== undefined && typeof confirm !== "boolean") refuse("invalid_params", "confirm must be true or false");
-    const noteRaw = stringOf(params, "note", false);
-    const noteCheck = noteRaw === null || noteRaw.trim() === "" ? null : validateNote(noteRaw);
-    if (noteCheck !== null && !noteCheck.ok) refuse("invalid_note", noteCheck.problem);
-    const cleanNote = noteCheck !== null && noteCheck.ok ? noteCheck.note : null;
-    if (cleanNote !== null) noSecrets(cleanNote);
+    const cleanNote = noteOf(params);
 
     admit(principal);
     const who = approverOf(principal);
     if (store.isDemo()) refuse("refused", "The demo authorizes nothing.");
-    const existing = store.getDecision(decisionId as number);
-    if (existing === null) refuse("not_found", "No such question.");
-    const answeringRun = store.getRun(existing!.run);
-    const ref = answeringRun === null ? null : store.refById(answeringRun.taskRef);
-    if (ref === null || ref.repo === null || !canSee(principal, ref.repo)) refuse("not_found", "No such question.");
-
+    /** The question, its task in view and the option chosen, as they stand now (read before, and again in the write). */
+    const asked = () => {
+      const live = store.getDecision(decisionId) ?? refuse("not_found", "No such question.");
+      const run = store.getRun(live.run);
+      const ref = run === null ? null : store.refById(run.taskRef);
+      if (ref === null || ref.repo === null || !canSee(principal, ref.repo)) refuse("not_found", "No such question.");
+      return { live, ref: ref! };
+    };
+    const { live: existing } = asked();
     const hash = sha256(JSON.stringify({ v: 1, method: "decision.answer", decision: decisionId, choice, note: cleanNote, confirm: confirm === true }));
     const replay = receiptOf(principal, key, "decision.answer", hash);
     if (replay !== null) return replay;
+    const optionOf = (decision: typeof existing) => {
+      const chosen = decision.options.find(one => one.id === choice) ?? refuse("bad_option", "Choose one of the offered options.");
+      if (!chosen.reversible && confirm !== true) refuse("needs_confirm", `“${chosen.label}” can't be undone. Confirm it explicitly before answering.`);
+      return chosen;
+    };
+    optionOf(existing);
 
-    const chosen = existing!.options.find(one => one.id === choice);
-    if (chosen === undefined) refuse("bad_option", "Choose one of the offered options.");
-    if (!chosen!.reversible && confirm !== true) {
-      refuse("needs_confirm", `“${chosen!.label}” can't be undone. Confirm it explicitly before answering.`);
-    }
-
-    writes.take(principal.deviceId, principal.accountName, nowMs());
+    take(writeLimits, principal);
     let rodeWindow = false;
     const answered = claimAndFile(principal, key, "decision.answer", hash, () => {
-      const verified = approverOf(principal);
-      if (verified.name !== who.name) refuse("standing_revoked", "This iPhone is no longer paired.");
-      const live = store.getDecision(decisionId as number);
-      if (live === null) refuse("not_found", "No such question.");
-      const run = store.getRun(live!.run);
-      const liveRef = run === null ? null : store.refById(run.taskRef);
-      if (liveRef === null || liveRef.repo === null || !canSee(principal, liveRef.repo)) refuse("not_found", "No such question.");
-      const liveOption = live!.options.find(one => one.id === choice);
-      if (liveOption === undefined) refuse("bad_option", "Choose one of the offered options.");
-      if (!liveOption!.reversible && confirm !== true) {
-        refuse("needs_confirm", `“${liveOption!.label}” can't be undone. Confirm it explicitly before answering.`);
-      }
+      sameApprover(principal, who);
+      const { live, ref } = asked();
+      const option = optionOf(live);
       const now = runtime.clock();
       // A choice that can't be undone: the phone's confirm:true is only its screen's word. The person's proof is this
       // phone's unlocked approvals, re-proved here, in the write (Codex Wave 2 #3; owner decision 2026-11-29).
-      if (!liveOption!.reversible) { unlockedOrRefuse(principal, who.name, liveRef!.repo, now); rodeWindow = true; }
-      const answered = store.answerDecisionLocked(
-        { id: decisionId as number, choice, by: who.name, via: "phone", ...(cleanNote === null ? {} : { note: cleanNote }) },
-        now,
-      );
-      if (!answered.ok) {
-        if (answered.reason === "closed") {
-          const closed = store.getDecision(decisionId as number)?.supersededReason ?? null;
+      if (!option.reversible) { unlockedOrRefuse(principal, who.name, ref.repo, now); rodeWindow = true; }
+      const done = store.answerDecisionLocked({ id: decisionId, choice, by: who.name, via: "phone", ...(cleanNote === null ? {} : { note: cleanNote }) }, now);
+      if (!done.ok) {
+        if (done.reason === "closed") {
+          const closed = store.getDecision(decisionId)?.supersededReason ?? null;
           refuse("closed", closed !== null ? closedQuestionWords(closed) : "This question was closed.");
         }
-        if (answered.reason === "already-answered") refuse("already_answered", "Already answered — somebody got there first.");
-        if (answered.reason === "bad-option") refuse("bad_option", "Choose one of the offered options.");
-        if (answered.reason === "bad-note") refuse("invalid_note", "That note couldn't be saved.");
+        if (done.reason === "already-answered") refuse("already_answered", "Already answered — somebody got there first.");
+        if (done.reason === "bad-option") refuse("bad_option", "Choose one of the offered options.");
+        if (done.reason === "bad-note") refuse("invalid_note", "That note couldn't be saved.");
         refuse("not_found", "No such question.");
       }
-      return { decision: decisionId as number, choice, label: liveOption!.label, task: liveRef!.externalId };
+      return { decision: decisionId, choice, label: option.label, task: ref.externalId };
     });
     // Committed: a use of the window renews it (its own setting only; Codex final #2: never before the act succeeded).
     if (rodeWindow && answered["replayed"] !== true) renewPasskeyLease(store, { deviceId: principal.deviceId, accountName: who.name, now: runtime.clock() });
     return answered;
   }
 
-  // ---- task.unhold (work.v2) ---------------------------------------------------------------------------------------
+  // ---- task controls (work.v2): unhold, requeue, plan, steer, stop -------------------------------------------------
 
-  function unholdTask(principal: PairedDevicePrincipal, params: Record<string, unknown>): Record<string, unknown> {
-    onlyKeys(params, ["task", "hold", "idempotencyKey"]);
+  /**
+   * One task control from the phone: its parameters first (`parse`, whose fields the request's identity hashes, in
+   * order); then the device, the approver, no demo, the task in view; the receipt; the write limits; then, in one
+   * transaction with the receipt, the same approver and the task in view again, and the act.
+   */
+  function taskControl(principal: PairedDevicePrincipal, params: Record<string, unknown>, method: string, keys: readonly string[],
+    parse: () => Record<string, unknown>, act: (done: { who: VerifiedApprover; task: string; ref: TaskRef & { repo: string }; now: Date; key: string; defer: (signal: () => void) => void }) => Record<string, unknown>): Record<string, unknown> {
+    onlyKeys(params, ["task", ...keys, "idempotencyKey"]);
     const key = keyOf(params);
     const task = stringOf(params, "task", true)!;
     if (!TASK_ID.test(task)) refuse("invalid_params", "task is required");
-    // The exact hold the person saw (Codex Wave 2 #2): never "whatever holds it now".
-    const holdRaw = params["hold"];
-    if (typeof holdRaw !== "number" || !Number.isSafeInteger(holdRaw) || holdRaw < 1) refuse("invalid_params", "hold must be the hold id you saw");
-    const holdId = holdRaw as number;
-
+    const fields = parse();
     admit(principal);
     const who = approverOf(principal);
     if (store.isDemo()) refuse("refused", "The demo authorizes nothing.");
-    const ref = store.lookupRef(task);
-    if (ref === null || ref.repo === null || !canSee(principal, ref.repo)) refuse("not_found", "No such task.");
-
-    const hash = sha256(JSON.stringify({ v: 1, method: "task.unhold", task, hold: holdId ?? null }));
-    const replay = receiptOf(principal, key, "task.unhold", hash);
+    const inView = (): TaskRef & { repo: string } => {
+      const ref = store.lookupRef(task);
+      return ref === null || ref.repo === null || !canSee(principal, ref.repo) ? refuse("not_found", NO_TASK) : ref as TaskRef & { repo: string };
+    };
+    inView();
+    const hash = sha256(JSON.stringify({ v: 1, method, task, ...fields }));
+    const replay = receiptOf(principal, key, method, hash);
     if (replay !== null) return replay;
-
-    writes.take(principal.deviceId, principal.accountName, nowMs());
-    const unheld = claimAndFile(principal, key, "task.unhold", hash, () => {
-      const verified = approverOf(principal);
-      if (verified.name !== who.name) refuse("standing_revoked", "This iPhone is no longer paired.");
-      const liveRef = store.lookupRef(task);
-      if (liveRef === null || liveRef.repo === null || !canSee(principal, liveRef.repo)) refuse("not_found", "No such task.");
-      const state = store.getTask(task)?.state;
-      if (state === "cancelled") refuse("refused", "This task was cancelled, so there is nothing to resume.");
-      if (state === "done") refuse("refused", "This task is finished, so there is nothing to resume.");
-      const now = runtime.clock();
-      // Lifting a hold lets work run again: only while this phone's approvals are unlocked, re-proved here, in the write.
-      unlockedOrRefuse(principal, who.name, liveRef!.repo, now);
-      const released = store.unhold(liveRef!.id, {}, now, holdId);
-      if (!released) {
-        refuse("stale_hold", "This task's hold changed since you read it. Refresh before resuming.");
-      }
-      store.recordAction({ at: now.toISOString(), actor: who.name, repo: liveRef!.repo, taskId: task, runId: null, action: "unheld from iPhone", outcome: released ? "released" : "no-hold", source: "work", detail: `device ${principal.deviceId}` });
-      return { task, released };
-    });
-    if (unheld["replayed"] !== true) renewPasskeyLease(store, { deviceId: principal.deviceId, accountName: who.name, now: runtime.clock() });
-    return unheld;
-  }
-
-  // ---- task.requeue (work.v2) --------------------------------------------------------------------------------------
-
-  const PLANNER_INCIDENT_KINDS = new Set(["malformed-plan", "malformed-decision", "plan-attempts-exhausted"]);
-
-  function requeueTask(principal: PairedDevicePrincipal, params: Record<string, unknown>): Record<string, unknown> {
-    onlyKeys(params, ["task", "run", "digest", "note", "idempotencyKey"]);
-    const key = keyOf(params);
-    const task = stringOf(params, "task", true)!;
-    if (!TASK_ID.test(task)) refuse("invalid_params", "task is required");
-    const runRaw = params["run"];
-    const digestRaw = stringOf(params, "digest", false);
-    // The exact build and plan the Retry was pressed on (Codex Wave 2 #4): never "whatever failed last".
-    if (typeof runRaw !== "number" || !Number.isSafeInteger(runRaw) || runRaw < 1 || digestRaw === null || !/^[a-f0-9]{32}$/.test(digestRaw)) {
-      refuse("invalid_params", "run and digest (the build and plan you saw) are required");
-    }
-    const pins: { run: number; digest: string } | undefined = { run: runRaw as number, digest: digestRaw! };
-    const noteRaw = stringOf(params, "note", false);
-    const noteCheck = noteRaw === null || noteRaw.trim() === "" ? null : validateNote(noteRaw);
-    if (noteCheck !== null && !noteCheck.ok) refuse("invalid_note", noteCheck.problem);
-    const cleanNote = noteCheck !== null && noteCheck.ok ? noteCheck.note : null;
-    if (cleanNote !== null) noSecrets(cleanNote);
-
-    admit(principal);
-    const who = approverOf(principal);
-    if (store.isDemo()) refuse("refused", "The demo authorizes nothing.");
-    const ref = store.lookupRef(task);
-    if (ref === null || ref.repo === null || !canSee(principal, ref.repo)) refuse("not_found", "No such task.");
-
-    const hash = sha256(JSON.stringify({ v: 1, method: "task.requeue", task, pins: pins ?? null, note: cleanNote }));
-    const replay = receiptOf(principal, key, "task.requeue", hash);
-    if (replay !== null) return replay;
-
-    writes.take(principal.deviceId, principal.accountName, nowMs());
-    return claimAndFile(principal, key, "task.requeue", hash, () => {
-      const verified = approverOf(principal);
-      if (verified.name !== who.name) refuse("standing_revoked", "This iPhone is no longer paired.");
-      const liveRef = store.lookupRef(task);
-      if (liveRef === null || liveRef.repo === null || !canSee(principal, liveRef.repo)) refuse("not_found", "No such task.");
-      if (pins === undefined) {
-        const open = store.handle.prepare(
-          "SELECT incident.kind, run.role FROM incident JOIN run ON run.id = incident.run WHERE run.task_ref = ? AND incident.resolved_at IS NULL ORDER BY incident.id DESC LIMIT 1",
-        ).get(liveRef!.id);
-        if (open !== undefined && open["role"] === "planner" && PLANNER_INCIDENT_KINDS.has(String(open["kind"]))) {
-          refuse("refused", "Planning stopped on this task. Use Plan again instead.");
-        }
-      }
-      const now = runtime.clock();
-      // A phone's retry is never a person's new act: it doesn't renew a fast start's window (only the person's own
-      // tap on their Mac or a linked chat does).
-      const requeued = store.requeueTask(task, who.name, now, undefined, pins, { renewsFastStart: false });
-      if (!requeued.ok) {
-        if (requeued.reason === "stale") refuse("stale_task", "This task changed since you read it. Refresh and try again.");
-        refuse("refused", `Couldn't retry this task (${requeued.reason}).`);
-      }
-      let noteFiled = false;
-      if (cleanNote !== null) {
-        const filed = store.fileSteerNote(task, verifiedAuthor(who.name), cleanNote, now);
-        noteFiled = filed.ok;
-      }
-      store.recordAction({ at: now.toISOString(), actor: who.name, repo: liveRef!.repo, taskId: task, runId: pins?.run ?? null, action: "retried from iPhone", outcome: "requeued", source: "work", detail: `device ${principal.deviceId}` });
-      return { task, requeued: true, noteFiled };
+    take(writeLimits, principal);
+    return claimAndFile(principal, key, method, hash, defer => {
+      sameApprover(principal, who);
+      const ref = inView();
+      return act({ who, task, ref, now: runtime.clock(), key, defer });
     });
   }
 
-  // ---- task.plan (work.v2 — Plan again after a planner incident) ---------------------------------------------------
-
-  function planTaskAgain(principal: PairedDevicePrincipal, params: Record<string, unknown>): Record<string, unknown> {
-    onlyKeys(params, ["task", "incident", "idempotencyKey"]);
-    const key = keyOf(params);
-    const task = stringOf(params, "task", true)!;
-    if (!TASK_ID.test(task)) refuse("invalid_params", "task is required");
-    const incident = params["incident"];
-    if (typeof incident !== "number" || !Number.isSafeInteger(incident) || incident < 1) {
-      refuse("invalid_params", "incident must be an incident id");
-    }
-
-    admit(principal);
-    const who = approverOf(principal);
-    if (store.isDemo()) refuse("refused", "The demo authorizes nothing.");
-    const ref = store.lookupRef(task);
-    if (ref === null || ref.repo === null || !canSee(principal, ref.repo)) refuse("not_found", "No such task.");
-
-    const hash = sha256(JSON.stringify({ v: 1, method: "task.plan", task, incident }));
-    const replay = receiptOf(principal, key, "task.plan", hash);
-    if (replay !== null) return replay;
-
-    writes.take(principal.deviceId, principal.accountName, nowMs());
-    return claimAndFile(principal, key, "task.plan", hash, () => {
-      const verified = approverOf(principal);
-      if (verified.name !== who.name) refuse("standing_revoked", "This iPhone is no longer paired.");
-      const liveRef = store.lookupRef(task);
-      if (liveRef === null || liveRef.repo === null || !canSee(principal, liveRef.repo)) refuse("not_found", "No such task.");
-      const now = runtime.clock();
-      const done = planAgain(store, {
-        taskId: task,
-        incident: incident as number,
-        by: who.name,
-        actor: `operator:${who.name}`,
-        action: PLAN_AGAIN_ACTIONS.person,
-        detail: { via: "phone", deviceId: principal.deviceId },
-        now,
+  const controls: Record<string, (principal: PairedDevicePrincipal, params: Record<string, unknown>) => Record<string, unknown>> = {
+    "task.unhold": (principal, params) => {
+      // The exact hold the person saw (Codex Wave 2 #2): never "whatever holds it now".
+      let hold = 0, who: string | null = null;
+      const unheld = taskControl(principal, params, "task.unhold", ["hold"], () => ({ hold: hold = idOf(params, "hold", "hold must be the hold id you saw") }), ({ who: approver, task, ref, now }) => {
+        who = approver.name;
+        const state = store.getTask(task)?.state;
+        if (state === "cancelled") refuse("refused", "This task was cancelled, so there is nothing to resume.");
+        if (state === "done") refuse("refused", "This task is finished, so there is nothing to resume.");
+        // Lifting a hold lets work run again: only while this phone's approvals are unlocked, re-proved here, in the write.
+        unlockedOrRefuse(principal, approver.name, ref.repo, now);
+        const released = store.unhold(ref.id, {}, now, hold);
+        if (!released) refuse("stale_hold", "This task's hold changed since you read it. Refresh before resuming.");
+        store.recordAction({ at: now.toISOString(), actor: approver.name, repo: ref.repo, taskId: task, runId: null, action: "unheld from iPhone", outcome: released ? "released" : "no-hold", source: "work", detail: `device ${principal.deviceId}` });
+        return { task, released };
       });
-      if (!done.ok) refuse(done.reason === "stale" ? "stale_task" : "refused", done.message);
-      return { task, planned: true };
-    });
-  }
-
-  // ---- task.steer (work.v2 — Mid-run guidance note) ----------------------------------------------------------------
-
-  function steerTask(principal: PairedDevicePrincipal, params: Record<string, unknown>): Record<string, unknown> {
-    onlyKeys(params, ["task", "run", "note", "idempotencyKey"]);
-    const key = keyOf(params);
-    const task = stringOf(params, "task", true)!;
-    if (!TASK_ID.test(task)) refuse("invalid_params", "task is required");
-    const runRaw = params["run"];
-    if (runRaw !== undefined && runRaw !== null && (typeof runRaw !== "number" || !Number.isSafeInteger(runRaw) || runRaw < 1)) {
-      refuse("invalid_params", "run must be a run id");
-    }
-    const runId = typeof runRaw === "number" ? runRaw : null;
-    const rawNote = stringOf(params, "note", true)!;
-    const checked = validateNote(rawNote);
-    if (!checked.ok) refuse("invalid_note", checked.problem);
-    const cleanNote = checked.note;
-    noSecrets(cleanNote);
-
-    admit(principal);
-    const who = approverOf(principal);
-    if (store.isDemo()) refuse("refused", "The demo authorizes nothing.");
-    const ref = store.lookupRef(task);
-    if (ref === null || ref.repo === null || !canSee(principal, ref.repo)) refuse("not_found", "No such task.");
-
-    const hash = sha256(JSON.stringify({ v: 1, method: "task.steer", task, run: runId, note: cleanNote }));
-    const replay = receiptOf(principal, key, "task.steer", hash);
-    if (replay !== null) return replay;
-
-    writes.take(principal.deviceId, principal.accountName, nowMs());
-    return claimAndFile(principal, key, "task.steer", hash, () => {
-      const verified = approverOf(principal);
-      if (verified.name !== who.name) refuse("standing_revoked", "This iPhone is no longer paired.");
-      const liveRef = store.lookupRef(task);
-      if (liveRef === null || liveRef.repo === null || !canSee(principal, liveRef.repo)) refuse("not_found", "No such task.");
-      const now = runtime.clock();
-      if (runId !== null) {
-        const run = store.getRun(runId);
-        if (run === null || run.taskRef !== liveRef!.id) refuse("not_found", "That run is not part of this task.");
-        const capability = steerCapabilityOf(store, runId, now);
-        if (capability !== null && capability.send === null) refuse("cannot_steer", capability.words);
-        const bound = store.fileSteerNoteForRun(task, verifiedAuthor(who.name), cleanNote, now, { run: runId, key });
-        if (!bound.ok) {
-          if (bound.reason === "attempt-ended" || bound.reason === "task-finished") {
-            refuse("attempt_ended", "That attempt ended before your note arrived. Refresh to check the task.");
-          }
-          if (bound.reason === "invalid-note") refuse("invalid_note", "That note couldn't be saved.");
-          refuse("refused", "Couldn't send that note.");
+      if (unheld["replayed"] !== true) renewPasskeyLease(store, { deviceId: principal.deviceId, accountName: who ?? principal.accountName, now: runtime.clock() });
+      return unheld;
+    },
+    "task.requeue": (principal, params) => {
+      let pins = { run: 0, digest: "" }, note: string | null = null;
+      return taskControl(principal, params, "task.requeue", ["run", "digest", "note"], () => {
+        const run = params["run"], digest = stringOf(params, "digest", false);
+        // The exact build and plan the Retry was pressed on (Codex Wave 2 #4): never "whatever failed last".
+        if (typeof run !== "number" || !Number.isSafeInteger(run) || run < 1 || digest === null || !/^[a-f0-9]{32}$/.test(digest)) {
+          refuse("invalid_params", "run and digest (the build and plan you saw) are required");
         }
-        return { task, run: runId, noteId: bound.id };
-      }
-      const filed = store.fileSteerNote(task, verifiedAuthor(who.name), cleanNote, now);
-      if (!filed.ok) {
-        if (filed.reason === "task-finished") refuse("attempt_ended", "This task is finished, so a note has no next attempt to reach.");
-        if (filed.reason === "invalid-note") refuse("invalid_note", filed.problem ?? "That note couldn't be saved.");
-        refuse("not_found", "No such task.");
-      }
-      return { task, run: null, noteId: filed.id };
-    });
-  }
-
-  // ---- task.stop (work.v2 — Stop a live running attempt) -----------------------------------------------------------
-
-  function stopTask(principal: PairedDevicePrincipal, params: Record<string, unknown>): Record<string, unknown> {
-    onlyKeys(params, ["task", "run", "idempotencyKey"]);
-    const key = keyOf(params);
-    const task = stringOf(params, "task", true)!;
-    if (!TASK_ID.test(task)) refuse("invalid_params", "task is required");
-    const runId = params["run"];
-    if (typeof runId !== "number" || !Number.isSafeInteger(runId) || runId < 1) {
-      refuse("invalid_params", "run must be a run id");
-    }
-
-    admit(principal);
-    const who = approverOf(principal);
-    if (store.isDemo()) refuse("refused", "The demo authorizes nothing.");
-    const ref = store.lookupRef(task);
-    if (ref === null || ref.repo === null || !canSee(principal, ref.repo)) refuse("not_found", "No such task.");
-
-    const hash = sha256(JSON.stringify({ v: 1, method: "task.stop", task, run: runId }));
-    const replay = receiptOf(principal, key, "task.stop", hash);
-    if (replay !== null) return replay;
-
-    writes.take(principal.deviceId, principal.accountName, nowMs());
-    const signals: (() => void)[] = [];
-    const out = claimAndFile(principal, key, "task.stop", hash, () => {
-      const verified = approverOf(principal);
-      if (verified.name !== who.name) refuse("standing_revoked", "This iPhone is no longer paired.");
-      const liveRef = store.lookupRef(task);
-      if (liveRef === null || liveRef.repo === null || !canSee(principal, liveRef.repo)) refuse("not_found", "No such task.");
-      const now = runtime.clock();
-      const asked = requestTaskStop(
-        store,
-        { taskId: task, runId: runId as number, by: verifiedAuthor(who.name), via: "phone", deferSignal: fn => signals.push(fn) },
-        now,
-      );
-      if (!asked.ok) {
-        const words: Record<string, string> = {
-          "no-run": `There is no run #${runId}.`,
-          "wrong-task": `Run #${runId} is not one of this task's attempts.`,
-          finished: `Run #${runId} already ended before the stop.`,
-          "not-live": `Run #${runId} is not the attempt running right now.`,
-          publication: `Run #${runId} already started publishing and can't be recalled by a stop.`,
-        };
-        refuse(asked.reason === "no-run" ? "not_found" : "refused", words[asked.reason] ?? asked.detail);
-      }
-      store.recordAction({ at: now.toISOString(), actor: who.name, repo: liveRef!.repo, taskId: task, runId: runId as number, action: "stop requested from iPhone", outcome: asked.repeated ? "repeated" : "stopping", source: "work", detail: `device ${principal.deviceId}` });
-      return { task, run: runId as number, stopping: true, repeated: asked.repeated };
-    });
-    for (const signal of signals) signal();
-    return out;
-  }
-
-  return {
-    call: async (principal, method, params) => {
-      switch (method) {
-        case "task.projects": return projects(principal, params);
-        case "task.link.read": return linkRead(principal, params);
-        case "task.create": return create(principal, params);
-        case "task.revise": return revise(principal, params);
-        case "decision.answer": return answerDecision(principal, params);
-        case "task.unhold": return unholdTask(principal, params);
-        case "task.requeue": return requeueTask(principal, params);
-        case "task.plan": return planTaskAgain(principal, params);
-        case "task.steer": return steerTask(principal, params);
-        case "task.stop": return stopTask(principal, params);
-        default: return refuse("route_not_allowed", "Not allowed");
-      }
+        pins = { run: run as number, digest: digest! };
+        note = noteOf(params);
+        return { pins, note };
+      }, ({ who, task, ref, now }) => {
+        // A phone's retry is never a person's new act: it doesn't renew a fast start's window (only the person's own
+        // tap on their Mac or a linked chat does).
+        const requeued = store.requeueTask(task, who.name, now, undefined, pins, { renewsFastStart: false });
+        if (!requeued.ok) refuse(requeued.reason === "stale" ? "stale_task" : "refused", requeued.reason === "stale" ? "This task changed since you read it. Refresh and try again." : `Couldn't retry this task (${requeued.reason}).`);
+        const noteFiled = note !== null && store.fileSteerNote(task, verifiedAuthor(who.name), note, now).ok;
+        store.recordAction({ at: now.toISOString(), actor: who.name, repo: ref.repo, taskId: task, runId: pins.run, action: "retried from iPhone", outcome: "requeued", source: "work", detail: `device ${principal.deviceId}` });
+        return { task, requeued: true, noteFiled };
+      });
+    },
+    "task.plan": (principal, params) => {
+      let incident = 0;
+      return taskControl(principal, params, "task.plan", ["incident"], () => ({ incident: incident = idOf(params, "incident", "incident must be an incident id") }), ({ who, task, now }) => {
+        const done = planAgain(store, { taskId: task, incident, by: who.name, actor: `operator:${who.name}`, action: PLAN_AGAIN_ACTIONS.person, detail: { via: "phone", deviceId: principal.deviceId }, now });
+        if (!done.ok) refuse(done.reason === "stale" ? "stale_task" : "refused", done.message);
+        return { task, planned: true };
+      });
+    },
+    "task.steer": (principal, params) => {
+      let runId: number | null = null, note = "";
+      return taskControl(principal, params, "task.steer", ["run", "note"], () => {
+        runId = params["run"] === undefined || params["run"] === null ? null : idOf(params, "run", "run must be a run id");
+        const checked = validateNote(stringOf(params, "note", true)!);
+        note = checked.ok ? checked.note : refuse("invalid_note", checked.problem);
+        noSecrets(note);
+        return { run: runId, note };
+      }, ({ who, task, ref, now, key }) => {
+        if (runId !== null) {
+          const run = store.getRun(runId);
+          if (run === null || run.taskRef !== ref.id) refuse("not_found", "That run is not part of this task.");
+          const capability = steerCapabilityOf(store, runId, now);
+          if (capability !== null && capability.send === null) refuse("cannot_steer", capability.words);
+          const bound = store.fileSteerNoteForRun(task, verifiedAuthor(who.name), note, now, { run: runId, key });
+          if (!bound.ok) {
+            if (bound.reason === "attempt-ended" || bound.reason === "task-finished") refuse("attempt_ended", "That attempt ended before your note arrived. Refresh to check the task.");
+            refuse(bound.reason === "invalid-note" ? "invalid_note" : "refused", bound.reason === "invalid-note" ? "That note couldn't be saved." : "Couldn't send that note.");
+          }
+          return { task, run: runId, noteId: (bound as { id: number }).id };
+        }
+        const filed = store.fileSteerNote(task, verifiedAuthor(who.name), note, now);
+        if (!filed.ok) {
+          if (filed.reason === "task-finished") refuse("attempt_ended", "This task is finished, so a note has no next attempt to reach.");
+          if (filed.reason === "invalid-note") refuse("invalid_note", filed.problem ?? "That note couldn't be saved.");
+          refuse("not_found", NO_TASK);
+        }
+        return { task, run: null, noteId: (filed as { id: number }).id };
+      });
+    },
+    "task.stop": (principal, params) => {
+      let runId = 0;
+      return taskControl(principal, params, "task.stop", ["run"], () => ({ run: runId = idOf(params, "run", "run must be a run id") }), ({ who, task, ref, now, defer }) => {
+        const asked = requestTaskStop(store, { taskId: task, runId, by: verifiedAuthor(who.name), via: "phone", deferSignal: defer }, now);
+        if (!asked.ok) {
+          const words: Record<string, string> = {
+            "no-run": `There is no run #${runId}.`,
+            "wrong-task": `Run #${runId} is not one of this task's attempts.`,
+            finished: `Run #${runId} already ended before the stop.`,
+            "not-live": `Run #${runId} is not the attempt running right now.`,
+            publication: `Run #${runId} already started publishing and can't be recalled by a stop.`,
+          };
+          refuse(asked.reason === "no-run" ? "not_found" : "refused", words[asked.reason] ?? asked.detail);
+        }
+        const repeated = (asked as { repeated: boolean }).repeated;
+        store.recordAction({ at: now.toISOString(), actor: who.name, repo: ref.repo, taskId: task, runId, action: "stop requested from iPhone", outcome: repeated ? "repeated" : "stopping", source: "work", detail: `device ${principal.deviceId}` });
+        return { task, run: runId, stopping: true, repeated };
+      });
     },
   };
+
+  const methods: Record<string, (principal: PairedDevicePrincipal, params: Record<string, unknown>) => unknown> = {
+    "task.projects": projects, "task.link.read": linkRead, "task.create": create, "task.revise": revise, "decision.answer": answerDecision, ...controls,
+  };
+  return { call: async (principal, method, params) => (methods[method] ?? (() => refuse("route_not_allowed", "Not allowed")))(principal, params) };
 }

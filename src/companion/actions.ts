@@ -24,6 +24,7 @@ import { verifiedAuthor, type Store } from "../store.js";
 import { resumeBindingOf, resumeTaskStop } from "../task-control.js";
 import { isPhoneApprovalWindow, PHONE_APPROVAL_WINDOWS } from "../phone-approvals-schema.js";
 import type { CompanionReadRuntime } from "./reads.js";
+import { deviceActors } from "../engine-service.js";
 import type { PairedDevicePrincipal } from "./daemon.js";
 import {
   claimDeviceIdempotency,
@@ -31,7 +32,6 @@ import {
   DURABLE_RECEIPTS_PER_DEVICE,
   durableReceiptsOf,
   getDeviceIdempotency,
-  deviceAccountStands,
   getAccountPasskey,
   getPairedDevice,
   getPasskeyChallenge,
@@ -226,6 +226,7 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
   const rpId = deps.rpId ?? PASSKEY_RP_ID;
   const expectedOrigin = deps.expectedOrigin ?? PASSKEY_ORIGIN;
   const windows = new Map<string, EnrollmentWindow>();
+  const gate = deviceActors(runtime);
 
   const clearFreshLeases = (accountName?: string, deviceId?: string): void => clearPasskeyLeases(store, accountName, deviceId);
   /** When this device's approvals window ends, or null (the gate's registry, re-checked now). */
@@ -271,20 +272,9 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
 
   function standsApprover(principal: PairedDevicePrincipal): { accountName: string; account: NonNullable<ReturnType<typeof store.accountOf>>; who: VerifiedApprover; deviceName: string } {
     const accountName = principal.accountName;
-    const identity = store.workspaceIdentity();
-    const device = getPairedDevice(store.handle, principal.deviceId);
+    if (!gate.stands(principal)) throw new CompanionActionError("standing_revoked", "This iPhone is no longer paired.");
+    const device = getPairedDevice(store.handle, principal.deviceId)!;
     const account = store.accountOf(accountName);
-    if (
-      device === null ||
-      device.revokedAt !== null ||
-      device.activatedAt === null ||
-      device.accountName !== accountName ||
-      device.recoveryGeneration !== identity.recoveryGeneration ||
-      identity.recoveryGeneration !== principal.recoveryGeneration ||
-      !deviceAccountStands(device, account)
-    ) {
-      throw new CompanionActionError("standing_revoked", "This iPhone is no longer paired.");
-    }
     if (account === null || account.role !== "approver") {
       throw new CompanionActionError("refused", "Only an approver account can authorize actions from iPhone.");
     }
@@ -566,10 +556,7 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
       if (verb === "approve") {
         const taskId = requireString(params, "task");
         if (!TASK_ID.test(taskId)) throw new CompanionActionError("invalid_params", "Invalid task id.");
-        const family = requestContext.run({ csrf: "", returnTo: "/", actor: accountName }, () => runtime.familyOf(taskId));
-        if (family === null || family.problem !== null || !runtime.visible(family.current.repo) || !store.accountCanAccess(accountName, family.current.repo)) {
-          throw new CompanionActionError("not_found", "No such task.");
-        }
+        const family = familyInView(runtime, accountName, taskId, false);
         const scope = store.getScope(family.current.id);
         if (scope === null) throw new CompanionActionError("refused", "This task has no plan waiting for approval.");
         const sawDigest = typeof params["digest"] === "string" && params["digest"].length > 0 ? params["digest"] : scope.digest;
@@ -650,10 +637,7 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
         if (!TASK_ID.test(taskId)) throw new CompanionActionError("invalid_params", "Invalid task id.");
         const runIdRaw = params["runId"];
         if (typeof runIdRaw !== "number" || !Number.isInteger(runIdRaw) || runIdRaw <= 0) throw new CompanionActionError("invalid_params", "runId is required");
-        const family = requestContext.run({ csrf: "", returnTo: "/", actor: accountName }, () => runtime.familyOf(taskId));
-        if (family === null || family.problem !== null || family.current.id !== taskId || !runtime.visible(family.current.repo) || !store.accountCanAccess(accountName, family.current.repo)) {
-          throw new CompanionActionError("not_found", "No such task.");
-        }
+        familyInView(runtime, accountName, taskId, true);
         const bound = resumeBindingOf(store, taskId, runIdRaw, t);
         if (bound === null) throw new CompanionActionError("changed", "This stop changed since you looked. Nothing was resumed.");
         binding = bound;
@@ -728,10 +712,7 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
       const sawDigest = requireString(params, "digest");
       const proof = proofOf(principal, params, true);
       return perform(principal, params, "task.approve", { taskId, sawDigest }, ({ accountName }) => {
-        const family = requestContext.run({ csrf: "", returnTo: "/", actor: accountName }, () => runtime.familyOf(taskId));
-        if (family === null || family.problem !== null || !runtime.visible(family.current.repo) || !store.accountCanAccess(accountName, family.current.repo)) {
-          throw new CompanionActionError("not_found", "No such task.");
-        }
+        const family = familyInView(runtime, accountName, taskId, false);
         const res = approve(store, family.current.id, accountName, now(), sawDigest, "", {}, undefined, undefined, proof);
         if (!res.ok) {
           if (res.reason === "password-now") throw new CompanionActionError("passkey_step_up_required", "Confirm with your passkey to approve this task.");
@@ -874,8 +855,8 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
           return { kind: "error", code: String(stored.code) as CompanionActionError["code"], message: String(stored.message) };
         }
         const done = ((): Outcome => {
-          const family = requestContext.run({ csrf: "", returnTo: "/", actor: accountName }, () => runtime.familyOf(taskId));
-          if (family === null || family.problem !== null || family.current.id !== taskId || !runtime.visible(family.current.repo) || !store.accountCanAccess(accountName, family.current.repo)) {
+          try { familyInView(runtime, accountName, taskId, true); } catch (error) {
+            if (!(error instanceof CompanionActionError)) throw error;
             return { kind: "error", code: "not_found", message: "No such task." };
           }
           const res = resumeTaskStop(store, { taskId, runId: runIdRaw, by: verifiedAuthor(accountName), via: "phone", passkey: { accountName, proof } }, t);
@@ -944,4 +925,14 @@ function mergeTerms(store: Store, runId: number, binding: Extract<VerbChallengeB
   return { kind: "merge", title: `Merge pull request #${binding.prNumber}`, pr: binding.prNumber, url: view?.prUrl ?? null, head: binding.headSha,
     method: binding.method, githubRepo: binding.githubRepo, base, checks: view?.label ?? null, checksDetail: view?.detail ?? null, anyway,
     lines: [`${how} PR #${binding.prNumber} into ${base ?? "the base branch"} and deletes its branch.`] };
+}
+
+/** The task's family, in view for the account (asked as its request actor) on a project it can still access; `exact`:
+ * the task is the family's current version. Else not_found. */
+function familyInView(runtime: CompanionReadRuntime, accountName: string, taskId: string, exact: boolean): NonNullable<ReturnType<CompanionReadRuntime["familyOf"]>> {
+  const family = requestContext.run({ csrf: "", returnTo: "/", actor: accountName }, () => runtime.familyOf(taskId));
+  if (family === null || family.problem !== null || (exact && family.current.id !== taskId) || !runtime.visible(family.current.repo) || !runtime.store.accountCanAccess(accountName, family.current.repo)) {
+    throw new CompanionActionError("not_found", "No such task.");
+  }
+  return family;
 }

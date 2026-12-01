@@ -375,31 +375,39 @@ export function resultDiffOf(store: Store, evidenceRoot: string, taskId: string,
   if (run === null) return empty("No result yet.");
   const source = diffSourceOf(store, evidenceRoot, run);
   if (!source.ok) return empty(source.problem);
-  const files = patchFiles(source.patch).map((text, index) => {
-    const parsed = parseReviewDiff(text).files[0];
-    let additions = 0, deletions = 0;
-    for (const line of text.split("\n")) {
-      if (line.startsWith("+") && !line.startsWith("+++")) additions += 1;
-      else if (line.startsWith("-") && !line.startsWith("---")) deletions += 1;
-    }
-    const binary = /^(?:Binary files .* differ|GIT binary patch)$/m.test(text);
-    return { file: index, path: parsed?.path ?? "changed file", oldPath: parsed?.oldPath ?? null, additions, deletions, binary, hunks: parsed?.hunks.length ?? 0 };
-  });
+  const files = patchFiles(source.patch).map((text, index) => changedFile(text, index, path => path));
   const stat = source.stat?.stat;
   const totals = stat == null || "problem" in stat ? null
     : { files: stat.fileCount, additions: stat.additions, deletions: stat.deletions, binary: stat.binaryCount, filesTruncated: stat.filesTruncated };
   return { version: ENGINE_API_VERSION, task: taskId, run: run.id, totals, files, patchTruncated: source.truncated, problem: null };
 }
 
+/** A patch's file as the list shows it: its counts read from its own lines, its names as `shown` says them. */
+function changedFile(text: string, index: number, shown: (path: string) => string): ResultDiff["files"][number] {
+  const parsed = parseReviewDiff(text).files[0];
+  let additions = 0, deletions = 0;
+  for (const line of text.split("\n")) {
+    if (line.startsWith("+") && !line.startsWith("+++")) additions += 1;
+    else if (line.startsWith("-") && !line.startsWith("---")) deletions += 1;
+  }
+  const binary = /^(?:Binary files .* differ|GIT binary patch)$/m.test(text);
+  return { file: index, path: shown(parsed?.path ?? "changed file"), oldPath: parsed?.oldPath == null ? null : shown(parsed.oldPath), additions, deletions, binary, hunks: parsed?.hunks.length ?? 0 };
+}
+
+/** File `file` of a patch, parsed (`clean` first), or null when there is no such file. */
+function patchFileOf(patch: string, file: number, clean: (text: string) => string = text => text) {
+  const text = patchFiles(patch)[file];
+  const parsed = text === undefined ? null : parseReviewDiff(clean(text));
+  const one = parsed?.files[0];
+  return parsed === null || one === undefined ? null : { text: text!, one, linesTruncated: parsed.linesTruncated };
+}
+
 /** One file's hunks from a result's sealed patch, or null when the result or the file isn't there. */
 export function resultDiffFileOf(store: Store, evidenceRoot: string, taskId: string, run: Run, file: number): ResultDiffFile | null {
   const source = diffSourceOf(store, evidenceRoot, run);
-  if (!source.ok) return null;
-  const text = patchFiles(source.patch)[file];
-  if (text === undefined) return null;
-  const parsed = parseReviewDiff(text);
-  const one = parsed.files[0];
-  if (one === undefined) return null;
+  const parsed = source.ok ? patchFileOf(source.patch, file) : null;
+  if (parsed === null) return null;
+  const one = parsed.one;
   return { version: ENGINE_API_VERSION, task: taskId, run: run.id, file: { file, path: one.path, oldPath: one.oldPath, meta: one.meta, hunks: one.hunks, lineCount: patchLineCount(one.hunks) }, linesTruncated: parsed.linesTruncated };
 }
 
@@ -446,11 +454,9 @@ function keyMaterialIn(content: string): boolean {
 export function resultDiffContextOf(store: Store, evidenceRoot: string, taskId: string, run: Run, file: number, from: number, count: number,
   repo: string | null): ResultDiffContext | null {
   const source = diffSourceOf(store, evidenceRoot, run);
-  if (!source.ok) return null;
-  const text = patchFiles(source.patch)[file];
-  if (text === undefined) return null;
-  const one = parseReviewDiff(text).files[0];
-  if (one === undefined) return null;
+  const parsed = source.ok ? patchFileOf(source.patch, file) : null;
+  if (parsed === null || !source.ok) return null;
+  const { text, one } = parsed;
   const answer = (lines: ResultDiffContext["lines"], lineCount: number | null, problem: string | null): ResultDiffContext =>
     ({ version: ENGINE_API_VERSION, task: taskId, run: run.id, file, from, lines, lineCount, problem });
   const unread = "The rest of this file can't be read here. Press w to see it in the browser.";
@@ -509,21 +515,7 @@ export function resultDiffContextOf(store: Store, evidenceRoot: string, taskId: 
 export function taskResultOf(store: Store, evidenceRoot: string, family: TaskFamily, run: Run | null): TaskResult {
   const ref = store.lookupRef(family.current.id);
   const deliverable: "code" | "report" = ref?.deliverable === "report" || run?.role === "scout" ? "report" : "code";
-  if (run === null) {
-    return {
-      version: ENGINE_API_VERSION,
-      task: family.root.id,
-      deliverable,
-      run: null,
-      role: null,
-      outcome: null,
-      verdict: null,
-      summary: null,
-      report: null,
-      handoff: null,
-      screenshots: [],
-    };
-  }
+  if (run === null) return { version: ENGINE_API_VERSION, task: family.root.id, deliverable, run: null, role: null, outcome: null, verdict: null, summary: null, report: null, handoff: null, screenshots: [] };
   const artifacts = store.artifactsFor(run.id);
   const reportArtifact = [...artifacts].reverse().find(one => one.kind === "report");
   let report: TaskResult["report"] = null;
@@ -587,19 +579,7 @@ export function taskResultOf(store: Store, evidenceRoot: string, family: TaskFam
     }));
   const verdictRow = store.proofVerdictFor(run.id);
   const summary = (report !== null && report.ok ? report.summary : null) ?? handoff?.conclusion ?? null;
-  return {
-    version: ENGINE_API_VERSION,
-    task: family.root.id,
-    deliverable,
-    run: run.id,
-    role: run.role,
-    outcome: run.outcome,
-    verdict: verdictRow?.verdict ?? null,
-    summary,
-    report,
-    handoff,
-    screenshots,
-  };
+  return { version: ENGINE_API_VERSION, task: family.root.id, deliverable, run: run.id, role: run.role, outcome: run.outcome, verdict: verdictRow?.verdict ?? null, summary, report, handoff, screenshots };
 }
 
 /** An agent's setup as the agents read says it: Toolroll's own commands (agent-detect.ts AGENT_SETUP). */
@@ -791,6 +771,8 @@ function shownPatch(text: string): string {
 const PRIVATE_KEY_MARK = /-----(?:BEGIN|END) [A-Z ]*PRIVATE KEY-----/;
 /** Said in place of a file name that looks like a key. */
 const HIDDEN_NAME = "[a name was hidden]";
+/** A thread's file name as shown: cleaned, or hidden when it looks like a key. */
+const shownName = (path: string): string => keyShaped(path) ? HIDDEN_NAME : cleanLiveText(path);
 
 /** A thread's changed files with their counts (`task` is the thread's id; `run` the number of its latest turn, which
  * the file reads name back), from its committed work against the commit it started from. `edited`: the agent's records
@@ -802,32 +784,18 @@ export function threadDiffOf(thread: string, turn: number, changes: ThreadChange
   // branch commits what the agent left once its agent has stopped (stranger 17).
   if ("none" in changes && seen.edited === true) return empty("The agent has uncommitted edits. Ask it to commit them, or end the thread and save it as a branch: that saves them too.");
   if ("none" in changes) return empty("No committed changes yet. Ask the agent to commit its work: Ship sends committed work only.");
-  const files = patchFiles(changes.patch).map((text, index) => {
-    const parsed = parseReviewDiff(text).files[0];
-    let additions = 0, deletions = 0;
-    for (const line of text.split("\n")) {
-      if (line.startsWith("+") && !line.startsWith("+++")) additions += 1;
-      else if (line.startsWith("-") && !line.startsWith("---")) deletions += 1;
-    }
-    const binary = /^(?:Binary files .* differ|GIT binary patch)$/m.test(text);
-    const shownPath = (path: string): string => keyShaped(path) ? HIDDEN_NAME : cleanLiveText(path);
-    return { file: index, path: shownPath(parsed?.path ?? "changed file"), oldPath: parsed?.oldPath == null ? null : shownPath(parsed.oldPath), additions, deletions, binary,
-      hunks: parsed?.hunks.length ?? 0 };
-  });
+  const files = patchFiles(changes.patch).map((text, index) => changedFile(text, index, shownName));
   if (files.length === 0) return empty("No committed changes yet. Ask the agent to commit its work: Ship sends committed work only.");
   return { version: ENGINE_API_VERSION, task: thread, run: turn, totals: null, files, patchTruncated: changes.truncated, problem: null };
 }
 
 /** One file's hunks of a thread's changes, cleaned and with key-shaped lines hidden; null when there is no such file. */
 export function threadDiffFileOf(thread: string, turn: number, changes: ThreadChanges, file: number): ResultDiffFile | null {
-  if (!changes.ok || "none" in changes) return null;
-  const text = patchFiles(changes.patch)[file];
-  if (text === undefined) return null;
-  const parsed = parseReviewDiff(shownPatch(text));
-  const one = parsed.files[0];
-  if (one === undefined) return null;
+  const parsed = !changes.ok || "none" in changes ? null : patchFileOf(changes.patch, file, shownPatch);
+  if (parsed === null) return null;
+  const one = parsed.one;
   return { version: ENGINE_API_VERSION, task: thread, run: turn,
-    file: { file, path: keyShaped(one.path) ? HIDDEN_NAME : cleanLiveText(one.path), oldPath: one.oldPath === null ? null : keyShaped(one.oldPath) ? HIDDEN_NAME : cleanLiveText(one.oldPath),
+    file: { file, path: shownName(one.path), oldPath: one.oldPath === null ? null : shownName(one.oldPath),
       meta: one.meta.map(cleanLiveText), hunks: one.hunks.map(hunk => ({ ...hunk, header: cleanLiveText(hunk.header) })),
       lineCount: patchLineCount(one.hunks) },
     linesTruncated: parsed.linesTruncated };

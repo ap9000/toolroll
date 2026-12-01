@@ -32,14 +32,15 @@ import { FLEXIBLE_NEXT_WORDS, FLEXIBLE_WAIT_MS, admitFlexibleThreadOwner, answer
 import { createFlexibleLauncher, type FlexibleLauncher } from "../agent-thread/fence.js";
 import { summaryLines, type ApprovalSummary } from "../approval-summary.js";
 import { termsOfLines } from "../fast-terms.js";
-import { localActNow } from "../local-owner.js";
+import { localActNow, type LocalOwnerAct } from "../local-owner.js";
 import { authenticateApprover, type AuthMethod } from "../scope.js";
 import { defaultChainOf, installModeNow } from "../install-mode.js";
 import { packageVersion } from "../monitoring.js";
 import { readChildWindow, type ChildWindow } from "../live-children-read.js";
 import { readMainWindow, type MainWindow } from "../live-main-read.js";
 import { runLiveCommands, typedNotesFor, type Run } from "../store.js";
-import { agentsReadOf, resultDiffContextOf, resultDiffFileOf, resultDiffOf, resultRunsOf, stepCardsOf, taskResultOf, threadDiffFileOf, threadDiffOf, type ThreadChanges } from "../engine-reads.js";
+import { agentsReadOf, resultDiffContextOf, resultDiffFileOf, resultDiffOf, stepCardsOf, taskResultOf, threadDiffFileOf, threadDiffOf, type ThreadChanges } from "../engine-reads.js";
+import { liveWindowOf, resultRunOf } from "../engine-service.js";
 import { leadChatOf } from "../engine-chat.js";
 import { remoteAllows } from "../operate-remote.js";
 import { verifyApproverStanding } from "../principal.js";
@@ -130,10 +131,7 @@ export function createEngineHandlers(runtime: ServerRuntime) {
     const { url, who, response } = ctx;
     if (who.via !== "cookie") return refusal(response, 403, "session");
     if ([...url.searchParams.keys()].length > 0) return refusal(response, 400, "request");
-    // The inventory policy /welcome shares (welcome.ts agentInventoryOf): each agent for an instance operator, who the
-    // first task goes to for anyone else's session.
-    const view = agentInventoryOf(who, store);
-    return sendChecked(response, 200, "agents", agentsReadOf(runtime.localAgents, view === "full" ? "full" : "summary", view === "full" ? process.env["HOME"] ?? homedir() : null, threadsStatusNote(store, who.name)));
+    return agentsAnswer(response, who);
   }
 
   /** POST /engine/agents/check (the Agents screen's Check again): this computer's agent CLIs asked again through the same
@@ -148,8 +146,7 @@ export function createEngineHandlers(runtime: ServerRuntime) {
       let timer: ReturnType<typeof setTimeout> | undefined;
       await Promise.race([runtime.checkLocalAgents(true), new Promise<void>(done => { timer = setTimeout(done, 8_000); timer.unref?.(); })]).finally(() => clearTimeout(timer));
     }
-    const view = agentInventoryOf(who, store);
-    return sendChecked(response, 200, "agents", agentsReadOf(runtime.localAgents, view === "full" ? "full" : "summary", view === "full" ? process.env["HOME"] ?? homedir() : null, threadsStatusNote(store, who.name)));
+    return agentsAnswer(response, who);
   }
 
   /** GET /agents/live/run/<id>: a run's LiveSession window (browser sessions or admitted terminal-remote API tokens). */
@@ -161,13 +158,7 @@ export function createEngineHandlers(runtime: ServerRuntime) {
     if (query === null) return refusal(response, 400, "request");
     const runId = Number(url.pathname.slice("/agents/live/run/".length));
     const read = readRunLive(runtime, request, who, runId, query.file, query.cursor, cursorKey);
-    if (!read.ok) {
-      if (remote && who.via === "bearer" && who.principal !== undefined) {
-        const check = admitRemoteTerminalRequest(request, store, who.principal, clock);
-        if (!check.ok) return sendTerminalConnectionRefusal(request, response, check.status, check.error);
-      }
-      return refusal(response, 404, "run");
-    }
+    if (!read.ok) return remoteStands(ctx) ? refusal(response, 404, "run") : undefined;
     const ref = store.refForId(read.run.taskRef);
     const body: LiveSessionWindow = {
       version: ENGINE_API_VERSION,
@@ -176,10 +167,7 @@ export function createEngineHandlers(runtime: ServerRuntime) {
       room: `agent:${boardRunOf(store, read.run.id)}`,
       live: read.run.finishedAt === null,
       file: query.file,
-      window: read.window === null ? { ok: false, reason: "off" } : read.window.ok
-        ? { ok: true, records: read.window.records, cursor: read.window.cursor, restarted: read.window.restarted, earlier: read.window.earlier,
-          quarantined: read.window.quarantined, skipped: read.window.skipped, more: read.window.more }
-        : { ok: false, reason: read.window.reason },
+      window: liveWindowOf(read.window),
     };
     return sendChecked(response, 200, "liveSessionWindow", body);
   }
@@ -408,12 +396,7 @@ export function createEngineHandlers(runtime: ServerRuntime) {
     const family = familyAt(url, "steps");
     if (family === null) return refusal(response, 404, "task");
     const payload = stepCardsOf({ store, family, now: clock(), access: runtime.workAccess(), evidenceRoot, viewer: who.name, withChoices });
-    if (who.via === "bearer" && who.principal !== undefined && isRemoteTerminalRequest(request)) {
-      const after = admitRemoteTerminalRequest(request, store, who.principal, clock);
-      if (!after.ok) return sendTerminalConnectionRefusal(request, response, after.status, after.error);
-      if (familyAt(url, "steps") === null) return refusal(response, 404, "task");
-    }
-    return sendChecked(response, 200, "stepCards", payload);
+    return remoteStillSees(ctx, "steps") ? sendChecked(response, 200, "stepCards", payload) : undefined;
   }
 
   /** GET /t/<task>/approval: the approval waiting on the task's current version, as its page's approval form carries it
@@ -484,16 +467,9 @@ export function createEngineHandlers(runtime: ServerRuntime) {
     const family = familyAt(url, "diff");
     if (family === null) return refusal(response, 404, "task");
     // Only the family's own results, each still in view from its current row.
-    const results = resultRunsOf(store, family).filter(run => runtime.runVisible(run));
-    const run = runParam === null ? results[0] ?? null : results.find(one => one.id === Number(runParam)) ?? null;
-    if (runParam !== null && run === null) return refusal(response, 404, "run");
-    const remoteRecheck = (): boolean => {
-      if (!(who.via === "bearer" && who.principal !== undefined && isRemoteTerminalRequest(request))) return true;
-      const after = admitRemoteTerminalRequest(request, store, who.principal, clock);
-      if (!after.ok) { sendTerminalConnectionRefusal(request, response, after.status, after.error); return false; }
-      if (familyAt(url, "diff") === null) { refusal(response, 404, "task"); return false; }
-      return true;
-    };
+    const run = resultRunOf(store, family, one => runtime.runVisible(one), runParam === null ? null : Number(runParam))?.run;
+    if (run === undefined) return refusal(response, 404, "run");
+    const remoteRecheck = (): boolean => remoteStillSees(ctx, "diff");
     if (fileParam === null) {
       const payload = resultDiffOf(store, evidenceRoot, family.root.id, run);
       return remoteRecheck() ? sendChecked(response, 200, "resultDiff", payload) : undefined;
@@ -520,16 +496,10 @@ export function createEngineHandlers(runtime: ServerRuntime) {
     }
     const family = familyAt(url, "result");
     if (family === null) return refusal(response, 404, "task");
-    const results = resultRunsOf(store, family).filter(run => runtime.runVisible(run));
-    const run = runParam === null ? results[0] ?? null : results.find(one => one.id === Number(runParam)) ?? null;
-    if (runParam !== null && run === null) return refusal(response, 404, "run");
+    const run = resultRunOf(store, family, one => runtime.runVisible(one), runParam === null ? null : Number(runParam))?.run;
+    if (run === undefined) return refusal(response, 404, "run");
     const payload = taskResultOf(store, evidenceRoot, family, run);
-    if (who.via === "bearer" && who.principal !== undefined && isRemoteTerminalRequest(request)) {
-      const after = admitRemoteTerminalRequest(request, store, who.principal, clock);
-      if (!after.ok) return sendTerminalConnectionRefusal(request, response, after.status, after.error);
-      if (familyAt(url, "result") === null) return refusal(response, 404, "task");
-    }
-    return sendChecked(response, 200, "taskResult", payload);
+    return remoteStillSees(ctx, "result") ? sendChecked(response, 200, "taskResult", payload) : undefined;
   }
 
   /**
@@ -640,15 +610,9 @@ export function createEngineHandlers(runtime: ServerRuntime) {
    * off too: turning them off never stops anyone stopping or ending a thread.
    */
   const threadClose = (act: "stop" | "end") => async (ctx: HandlerContext): Promise<void> => {
-    const { url, who, request, response } = ctx;
-    const flexible = threadsRead();
-    if (flexible === null) return acted(response, 404, "refused", "There's no such thread.");
-    if (who.via !== "cookie" || rereadBrowser(runtime, request, who) === null) return acted(response, 403, "refused", "Only a person signed in here can do that.");
-    const id = url.pathname.slice("/agents/live/thread/".length, -`/${act}`.length);
-    if (ownedThread(request, who, flexible, id) === null) return acted(response, 404, "refused", "There's no such thread.");
-    if (who.authority === "local-owner" && localActNow(store, act === "end" ? "end-thread" : "stop-thread") === null) return acted(response, 403, "refused", "Sign in with your password to do this.");
-    const held = sessionHeld(who, flexible, id);
-    if (held === null || !held()) return acted(response, 403, "refused", "Only a person signed in here can do that.");
+    const owned = ownThread(ctx, `/${act}`, "Only a person signed in here can do that.", act === "end" ? "end-thread" : "stop-thread", true);
+    if (owned === null) return;
+    const { response, who, flexible, id } = owned;
     const done = await closeFlexibleThread(store, flexible, { thread: id, by: { name: who.name, generation: who.session.generation }, act });
     if (!done.ok) return acted(response, 409, "refused", done.message);
     // Edits its agent left uncommitted are said, with the save that keeps them (stranger 17), once its agent has stopped.
@@ -672,12 +636,9 @@ export function createEngineHandlers(runtime: ServerRuntime) {
    * flexible-ship.ts shipFlexible, unchanged. Its terms and press never check the switch (arming does, inside).
    */
   async function threadShip(ctx: HandlerContext): Promise<void> {
-    const { url, who, request, response, posted } = ctx;
-    const flexible = threadsRead();
-    if (flexible === null) return acted(response, 404, "refused", "There's no such thread.");
-    if (who.via !== "cookie" || rereadBrowser(runtime, request, who) === null) return acted(response, 403, "refused", "Only a person signed in here can ship a thread's work.");
-    const id = url.pathname.slice("/agents/live/thread/".length, -"/ship".length);
-    if (ownedThread(request, who, flexible, id) === null) return acted(response, 404, "refused", "There's no such thread.");
+    const owned = ownThread(ctx, "/ship", "Only a person signed in here can ship a thread's work.");
+    if (owned === null) return;
+    const { response, who, flexible, id } = owned, { posted } = ctx;
     const by = { name: who.name, generation: who.session.generation };
     const shown = await flexibleThreadShipTerms(store, { thread: id, by });
     // A project that can't take a Ship: its words offer Save as branch, whose command goes with them.
@@ -702,13 +663,9 @@ export function createEngineHandlers(runtime: ServerRuntime) {
 
   /** POST /agents/live/thread/<id>/ship/cancel: the owner stops the thread's armed Ship for good (it only narrows). */
   async function threadShipCancel(ctx: HandlerContext): Promise<void> {
-    const { url, who, request, response } = ctx;
-    const flexible = threadsRead();
-    if (flexible === null) return acted(response, 404, "refused", "There's no such thread.");
-    if (who.via !== "cookie" || rereadBrowser(runtime, request, who) === null) return acted(response, 403, "refused", "Only a person signed in here can do that.");
-    const id = url.pathname.slice("/agents/live/thread/".length, -"/ship/cancel".length);
-    if (ownedThread(request, who, flexible, id) === null) return acted(response, 404, "refused", "There's no such thread.");
-    if (who.authority === "local-owner" && localActNow(store, "cancel-ship") === null) return acted(response, 403, "refused", "Sign in with your password to do this.");
+    const owned = ownThread(ctx, "/ship/cancel", "Only a person signed in here can do that.", "cancel-ship");
+    if (owned === null) return;
+    const { response, who, id } = owned;
     const done = cancelFlexibleThreadShip(store, { thread: id, by: { name: who.name, generation: who.session.generation }, now: new Date() });
     return done.ok ? acted(response, 200, "done", "Ship stopped for good. Nothing more is merged from it.") : acted(response, 409, "refused", done.message);
   }
@@ -745,19 +702,56 @@ export function createEngineHandlers(runtime: ServerRuntime) {
    * it grants nothing. Answered while interactive agent threads are off too, and after End.
    */
   async function threadSave(ctx: HandlerContext): Promise<void> {
-    const { url, who, request, response } = ctx;
-    const flexible = threadsRead();
-    if (flexible === null) return acted(response, 404, "refused", "There's no such thread.");
-    if (who.via !== "cookie" || rereadBrowser(runtime, request, who) === null) return acted(response, 403, "refused", "Only a person signed in here can save a thread's work.");
-    const id = url.pathname.slice("/agents/live/thread/".length, -"/save".length);
-    if (ownedThread(request, who, flexible, id) === null) return acted(response, 404, "refused", "There's no such thread.");
-    if (who.authority === "local-owner" && localActNow(store, "save-thread") === null) return acted(response, 403, "refused", "Sign in with your password to do this.");
-    const held = sessionHeld(who, flexible, id);
-    if (held === null || !held()) return acted(response, 403, "refused", "Only a person signed in here can save a thread's work.");
-    const saved = await saveFlexibleBranch(store, { thread: id, by: { name: who.name, generation: who.session.generation }, now: new Date(), prove: held });
+    const owned = ownThread(ctx, "/save", "Only a person signed in here can save a thread's work.", "save-thread", true);
+    if (owned === null) return;
+    const { response, who, id, held } = owned;
+    const saved = await saveFlexibleBranch(store, { thread: id, by: { name: who.name, generation: who.session.generation }, now: new Date(), prove: held! });
     if (!saved.ok) return acted(response, 409, "refused", saved.message);
     return acted(response, 200, "done", `${flexibleSavedWords(saved)} ${saved.next}`, undefined, saved.command);
   }
+
+  // ---- the web's actor, re-proved after a read (kept after the reviewed handlers above) ----
+
+  /** A thread act's road for its owner: the threads read (whatever the switch says), their own browser session read
+   * again, the thread theirs; `localAct`: a local owner's own act exactly this one; `held`: the session saved here and
+   * still the one admitted. Null once a refusal (in `words`) is sent. */
+  const ownThread = (ctx: HandlerContext, suffix: string, words: string, localAct?: LocalOwnerAct, needHeld = false) => {
+    const { url, who, request, response } = ctx;
+    const flexible = threadsRead();
+    if (flexible === null) { acted(response, 404, "refused", "There's no such thread."); return null; }
+    if (who.via !== "cookie" || rereadBrowser(runtime, request, who) === null) { acted(response, 403, "refused", words); return null; }
+    const id = url.pathname.slice("/agents/live/thread/".length, -suffix.length);
+    if (ownedThread(request, who, flexible, id) === null) { acted(response, 404, "refused", "There's no such thread."); return null; }
+    if (localAct !== undefined && who.authority === "local-owner" && localActNow(store, localAct) === null) { acted(response, 403, "refused", "Sign in with your password to do this."); return null; }
+    const held = needHeld ? sessionHeld(who, flexible, id) : null;
+    if (needHeld && (held === null || !held())) { acted(response, 403, "refused", words); return null; }
+    return { response, who, flexible, id, held };
+  };
+
+  /** GET /engine/agents' answer (the inventory policy /welcome shares, welcome.ts agentInventoryOf): each agent for an
+   * instance operator, who the first task goes to for anyone else's session. */
+  const agentsAnswer = (response: JsonResponse, who: Who): void => {
+    const view = agentInventoryOf(who, store);
+    return sendChecked(response, 200, "agents", agentsReadOf(runtime.localAgents, view === "full" ? "full" : "summary", view === "full" ? process.env["HOME"] ?? homedir() : null, threadsStatusNote(store, who.name)));
+  };
+  /** An admitted terminal-remote API token, admitted again after the read (anyone else: nothing to re-prove here). A
+   * refused one has its refusal sent, and the read sends nothing it read. */
+  const remote = ({ who, request }: HandlerContext): boolean => who.via === "bearer" && who.principal !== undefined && isRemoteTerminalRequest(request);
+  const remoteStands = (ctx: HandlerContext): boolean => {
+    const { who, request, response } = ctx;
+    if (!remote(ctx) || who.via !== "bearer" || who.principal === undefined) return true;
+    const after = admitRemoteTerminalRequest(request, store, who.principal, clock);
+    if (!after.ok) sendTerminalConnectionRefusal(request, response, after.status, after.error);
+    return after.ok;
+  };
+  /** remoteStands, and the task still in view for that token (else 404 task). */
+  const remoteStillSees = (ctx: HandlerContext, verb: string): boolean => {
+    if (!remote(ctx)) return true;
+    if (!remoteStands(ctx)) return false;
+    if (familyAt(ctx.url, verb) !== null) return true;
+    refusal(ctx.response, 404, "task");
+    return false;
+  };
 
   /** GET /engine/chat[?project=]: the person's central Lead conversation as structured data (never HTML), admitted as
    * `/chat` is (or for an admitted `terminal-remote` approver API token) and re-proved before and after reading. */
@@ -819,13 +813,7 @@ export function createEngineHandlers(runtime: ServerRuntime) {
     const canSend = !remote && session !== null;
     const rows = runtime.leadConversationRows(who, principal, null, now, chatProject);
     // Re-proved after reading: a revoked session/token or changed standing receives nothing read.
-    if (!proveCaller() || resolvePrincipal() === null) {
-      if (remote && who.via === "bearer" && who.principal !== undefined) {
-        const check = admitRemoteTerminalRequest(request, store, who.principal, clock);
-        if (!check.ok) return sendTerminalConnectionRefusal(request, response, check.status, check.error);
-      }
-      return refusal(response, 403, "session");
-    }
+    if (!proveCaller() || resolvePrincipal() === null) return remoteStands(ctx) ? refusal(response, 403, "session") : undefined;
     const problem = remote
       ? "Remote Lead chat is read-only here — press w to open Lead in the browser."
       : ceilingStale
