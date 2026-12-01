@@ -462,7 +462,7 @@ describe("everything an agent gets back is masked", () => {
     const blind = mockCdp();
     const blindHome = mkdtempSync(join(tmpdir(), "toolroll-browser-"));
     dirs.push(blindHome);
-    const blindManager = new BrowserControlManager({ home: () => blindHome, launchSession: async () => ({ transport: { send: blind.transport.send, close() {} }, closeProcess: () => {} }) });
+    const blindManager = new BrowserControlManager({ home: () => blindHome, launchSession: async () => ({ transport: { send: (method, params) => blind.transport.send(method, params), close() {} }, closeProcess: () => {} }) });
     const other = await blindManager.openSession({ profile: "work", url: "https://developer.apple.com/account" });
     await expect(blindManager.fillCredential(other.id, "itemapple12345", "password", mockBroker(() => { reads += 1; }))).rejects.toMatchObject({ code: "unavailable" });
     expect(reads).toBe(0);
@@ -587,7 +587,7 @@ async function exits(dir: string): Promise<{ exited: (pid: number) => Promise<vo
     sockets.push(socket);
     socket.once("data", chunk => {
       const pid = Number(chunk.toString());
-      waits.get(pid) ?? waits.set(pid, new Promise(r => pending.set(pid, r)));
+      if (!waits.has(pid)) waits.set(pid, new Promise(r => pending.set(pid, r)));
       socket.once("close", () => pending.get(pid)?.());
     });
   });
