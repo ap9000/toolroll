@@ -113,7 +113,7 @@ if (WINDOWS) {
   // As before: these names, set over the inherited environment.
   Object.assign(process.env, {
     TOOLROLL_DB: join(state, "orders.db"), STANDING_ORDERS_DB: join(state, "orders.db"), XDG_CONFIG_HOME: join(state, "config"),
-    TOOLROLL_NO_UPDATE_CHECK: "1", TOOLROLL_STORAGE_SWEEP: "off", HOME: home, USERPROFILE: home, TOOLROLL_SECRET_STORE: "files",
+    TOOLROLL_NO_UPDATE_CHECK: "1", TOOLROLL_STORAGE_SWEEP: "off", TOOLROLL_TAILNET: "off", HOME: home, USERPROFILE: home, TOOLROLL_SECRET_STORE: "files",
   });
   delete process.env.TOOLROLL_TEST_LANE;
   delete process.env.CODEX_HOME;
@@ -133,6 +133,8 @@ Object.assign(process.env, kept, {
   TOOLROLL_NO_UPDATE_CHECK: "1",
   // No worker pass a test runs sweeps the machine's temp folders or processes; the sweep's own tests turn it on.
   TOOLROLL_STORAGE_SWEEP: "off",
+  // No test reads this computer's own Tailscale (tailnet.ts); a test that needs a tailnet gives its own.
+  TOOLROLL_TAILNET: "off",
   // No test reads or writes the developer's own keychain: tool secrets stay in files unless a test picks a keychain of its own.
   TOOLROLL_SECRET_STORE: "files",
   ...(realClaudeLink === null ? {} : { TOOLROLL_TEST_REAL_CLAUDE: realClaudeLink }),
