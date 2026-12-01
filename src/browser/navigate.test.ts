@@ -451,7 +451,8 @@ test("a link the pointer rests on is read ahead, never minting or mounting; its 
   await open("/");
   rest(railLink("/projects"));
   await waitFor(() => prefetchedKeys().includes("/projects"));
-  expect(reads.filter(one => one.purpose === "prefetch").map(one => one.path)).toEqual(["/projects?format=workspace"]);
+  // The rested link is read ahead exactly once; the idle prefetch of another page (a task) may land beside it first.
+  expect(reads.filter(one => one.purpose === "prefetch" && one.path.startsWith("/projects")).map(one => one.path)).toEqual(["/projects?format=workspace"]);
   // Read ahead is data only: nothing of it is on screen.
   expect(document.querySelector("[data-work]")).not.toBeNull();
   const confirming = gate();
