@@ -32,13 +32,12 @@ import { storedTaskStatus } from "../flow-card-task.js";
 import { STATUS_OF_HEADLINE } from "../youiyoux-intake.js";
 import { REQUEST_ID } from "../contracts/youiyoux-request.js";
 import { fileTaskProposal } from "../proposal.js";
-import { verifyApproverStanding } from "../principal.js";
 import { scanForSecrets } from "../evidence.js";
 import { hasDisguisedText } from "../decision.js";
 import type { Store } from "../store.js";
 import type { ServerRuntime } from "../server/runtime.js";
-import { requestContext } from "../server/request-context.js";
-import { deviceAccountStands, getPairedDevice, readCompanionHostKeys } from "./store.js";
+import { deviceActors, EngineError } from "../engine-service.js";
+import { readCompanionHostKeys } from "./store.js";
 import type { CompanionReadHandlers, PairedDevicePrincipal } from "./daemon.js";
 
 export interface CompanionCanvasHandlers {
@@ -70,8 +69,7 @@ export interface CompanionCanvasDeps {
   capture?: CanvasCaptureRunnerDeps;
 }
 
-const standingRevoked = (): Error => Object.assign(new Error("This iPhone is no longer paired."), { code: "standing_revoked" });
-const canvasActionError = (code: string, message: string): Error => Object.assign(new Error(message), { code });
+const canvasActionError = (code: string, message: string): Error => new EngineError(code, message);
 const busy = (): CanvasReadError => new CanvasReadError("busy", "Your Mac is busy with Canvas reads. Try again in a moment.");
 
 /** Reads in flight per phone and in all, and a token bucket per phone, independent of the phone's streams. */
@@ -133,13 +131,11 @@ export function createCompanionCanvas(deps: CompanionCanvasDeps): CompanionCanva
     },
   });
 
-  function stands(principal: PairedDevicePrincipal): boolean {
-    const device = getPairedDevice(store.handle, principal.deviceId);
-    const identity = store.workspaceIdentity();
-    if (device === null || device.revokedAt !== null || device.activatedAt === null || device.recoveryGeneration !== identity.recoveryGeneration
-      || device.accountName !== principal.accountName || identity.recoveryGeneration !== principal.recoveryGeneration) return false;
-    return deviceAccountStands(device, store.accountOf(principal.accountName));
-  }
+  const gate = deviceActors(runtime);
+  const { admit } = gate;
+  /** Runs `work` as the device's account, refusing before and after. */
+  const asDevice = gate.guarded;
+  const approverOf = (principal: PairedDevicePrincipal): void => { gate.approver(principal, "Only approvers can edit Canvas pins or create tasks."); };
 
   /** The account's projects, asked inside its request context (the shared guards read the actor from it). */
   function scopeOf(principal: PairedDevicePrincipal): CanvasScope {
@@ -170,26 +166,10 @@ export function createCompanionCanvas(deps: CompanionCanvasDeps): CompanionCanva
     };
   }
 
-  /** Runs `work` as the device's account, refusing before and after. */
-  async function asDevice<T>(principal: PairedDevicePrincipal, work: () => T | Promise<T>): Promise<T> {
-    if (!stands(principal)) throw standingRevoked();
-    const result = await requestContext.run({ csrf: "", returnTo: "/", actor: principal.accountName }, work);
-    if (!stands(principal)) throw standingRevoked();
-    return result;
-  }
-
   const MAX_PIN_BODY = 4_000;
   const PIN_FILE_MAX_BYTES = 64 * 1024;
   const NOFOLLOW = constants.O_NOFOLLOW ?? 0;
   const NONBLOCK = constants.O_NONBLOCK ?? 0;
-
-  function approverOf(principal: PairedDevicePrincipal): void {
-    const account = store.accountOf(principal.accountName);
-    if (account === null || account.revokedAt !== null) throw standingRevoked();
-    if (account.role !== "approver") throw canvasActionError("not_approver", "Only approvers can edit Canvas pins or create tasks.");
-    const verified = verifyApproverStanding(store, principal.accountName, account.generation, runtime.managedRepos());
-    if (!verified.ok) throw canvasActionError("not_approver", "Only approvers can edit Canvas pins or create tasks.");
-  }
 
   /** Resolves `<repo>/.youi/requests` safely without following symlinks; creates missing real dirs when `create` is true. */
   function safeRequestsDir(repo: string, create: boolean): string {
@@ -289,7 +269,7 @@ export function createCompanionCanvas(deps: CompanionCanvasDeps): CompanionCanva
     const goal = `Canvas pin ${pinId} on ${component} (${route}):\n\n${body}`;
     const now = runtime.clock();
     const result = store.transact(() => {
-      if (!stands(principal)) throw standingRevoked();
+      admit(principal);
       approverOf(principal);
       if (!runtime.visible(repo) || !store.accountCanAccess(principal.accountName, repo)) throw new CanvasReadError("not_found", "No such project.");
       const existing = store.handle.prepare("SELECT task_id, status FROM youiyoux_request WHERE repo = ? AND request = ?").get(repo, pinId);

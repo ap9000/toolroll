@@ -35,26 +35,22 @@ import { leadNameOf } from "../lead-identity.js";
 import { CARD_SUPERSEDED, confirmLeadProposal, dismissLeadProposal, phoneCardActOf, phoneCardSuperseded, phoneConfirmable, provedCardOf, settleProvedCard, type PhoneCardAct } from "../lead-doors.js";
 import { LEAD_MESSAGE_MAX_CHARS } from "../lead.js";
 import type { LeadQueueContext, LeadQueueRow, PersonalQueue } from "../lead-queue.js";
-import { verifyApproverStanding, type VerifiedApprover } from "../principal.js";
+import type { VerifiedApprover } from "../principal.js";
+import { ActLimits, deviceActors, deviceReceipts, EngineError, idempotencyKeyOf, onlyKeys, refuse, TASK_ID } from "../engine-service.js";
 import { chatSnapshot } from "../server/live.js";
 import { decisionsFor, type LiveTurn } from "../server/chat-projection.js";
-import { requestContext } from "../server/request-context.js";
 import type { ServerRuntime } from "../server/runtime.js";
 import type { DemoLead } from "../demo.js";
 import { LEAD_THREAD, type LeadThreadScope, type Store, type TaskFamily } from "../store.js";
 import { chatKeysOf, chatReceiptOf } from "./chat-origin.js";
 import type { PairedDevicePrincipal } from "./daemon.js";
-import { TokenBucket } from "./framing.js";
-import { claimDeviceIdempotency, deviceAccountStands, DURABLE_RECEIPTS_PER_DEVICE, durableReceiptsOf, getDeviceIdempotency, getPairedDevice, settleDeviceIdempotency } from "./store.js";
+import { deviceAccountStands, getPairedDevice } from "./store.js";
 import { ATTACHMENT_CHUNK_BYTES, ATTACHMENT_LIMITS, AttachmentError, AttachmentFiles, attachmentRow, attachmentsOfMessages, createChatAttachments, isAttachmentId,
   phoneAttachmentOf, sanitizeAttachmentName, sweepChatAttachments, uploadPromiseOf, type ChatAttachments, type PhoneAttachment } from "./attachments.js";
 
 /** A refusal the phone sees as an RPC error code (daemon.ts sends `{code, message}`). */
-export class CompanionChatError extends Error {
-  constructor(readonly code: string, message: string) {
-    super(message);
-  }
-}
+export const CompanionChatError = EngineError;
+export type CompanionChatError = EngineError;
 
 export interface CompanionChatHandlers {
   chatRead: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => Promise<unknown> | unknown;
@@ -122,8 +118,6 @@ const WATCH_TOOLS = 12;
 const WATCH_LABEL_CHARS = 120;
 const WATCH_STATUS_CHARS = 160;
 const WATCH_TEXT_CHARS = 40_000;
-const TASK_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/;
-const IDEMPOTENCY_KEY = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
 
 type ThreadAsked = { kind: "lead" } | { kind: "task"; task: string };
 type ThreadResolved = { scope: LeadThreadScope; key: string; family: TaskFamily | null };
@@ -167,30 +161,6 @@ function deliveryOf(row: LeadQueueRow, ahead: boolean): Delivery {
     case "answered": return { state: "answered", detail: null };
     case "uncertain": return { state: "uncertain", detail: row.error ?? "Delivery could not be confirmed. Nothing was sent again." };
     default: return { state: "not_sent", detail: row.error ?? "It was not sent." };
-  }
-}
-
-/** One send's limits: a minute bucket and an hour bucket per device and per account, each its own; a send takes from all
- * four or from none. */
-class SendLimits {
-  private readonly buckets = new Map<string, TokenBucket>();
-  private bucket(key: string, perMin: number, burst: number, nowMs: number): TokenBucket {
-    let bucket = this.buckets.get(key);
-    if (bucket === undefined) {
-      if (this.buckets.size > 4_096) this.buckets.clear();
-      bucket = new TokenBucket(perMin, burst, nowMs);
-      this.buckets.set(key, bucket);
-    }
-    return bucket;
-  }
-  take(deviceId: string, account: string, nowMs: number): "ok" | "minute" | "hour" {
-    const { device, account: person } = CHAT_SEND_LIMITS;
-    const minute = [this.bucket(`d:m:${deviceId}`, device.perMinute, device.perMinute, nowMs), this.bucket(`a:m:${account}`, person.perMinute, person.perMinute, nowMs)];
-    const hour = [this.bucket(`d:h:${deviceId}`, device.perHour / 60, device.perHour, nowMs), this.bucket(`a:h:${account}`, person.perHour / 60, person.perHour, nowMs)];
-    if (minute.some(one => one.available(nowMs) < 1)) return "minute";
-    if (hour.some(one => one.available(nowMs) < 1)) return "hour";
-    for (const one of [...minute, ...hour]) one.take(1, nowMs);
-    return "ok";
   }
 }
 
@@ -328,7 +298,7 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
   const { runtime } = deps;
   const store: Store = runtime.store;
   const nowMs = deps.nowMs ?? (() => runtime.clock().getTime());
-  const limits = new SendLimits();
+  const limits = new ActLimits(CHAT_SEND_LIMITS);
   const watchers = new Set<() => void>();
   /** `toolroll demo`: the phone's own sends to the scripted lead, by device and key (a replay returns the same one). */
   const demoReceipts = new Map<string, { hash: string; message: number }>();
@@ -369,27 +339,16 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
   const sweeper = attachmentsRoot === null ? null : setInterval(() => sweep(), 10 * 60_000);
   sweeper?.unref?.();
 
-  function stands(principal: PairedDevicePrincipal): boolean {
-    const device = getPairedDevice(store.handle, principal.deviceId);
-    const identity = store.workspaceIdentity();
-    if (device === null || device.revokedAt !== null || device.activatedAt === null || device.recoveryGeneration !== identity.recoveryGeneration
-      || device.accountName !== principal.accountName || identity.recoveryGeneration !== principal.recoveryGeneration || identity.id !== principal.workspaceId) return false;
-    return deviceAccountStands(device, store.accountOf(principal.accountName));
-  }
-
-  const asAccount = <T>(principal: PairedDevicePrincipal, work: () => T): T =>
-    requestContext.run({ csrf: "", returnTo: "/", actor: principal.accountName }, work);
-
+  const gate = deviceActors(runtime, { sameWorkspace: true });
+  const { admit } = gate;
+  const asAccount = gate.as;
   /** The account as an approver over the projects the console admits for it now, or `not_approver`. */
-  function approverOf(principal: PairedDevicePrincipal): VerifiedApprover {
-    const account = store.accountOf(principal.accountName);
-    if (account === null || account.revokedAt !== null) throw new CompanionChatError("standing_revoked", "This iPhone is no longer paired.");
-    if (account.role !== "approver") throw new CompanionChatError("not_approver", CHAT_NOT_APPROVER);
-    const repos = asAccount(principal, () => runtime.managedRepos());
-    const verified = verifyApproverStanding(store, principal.accountName, account.generation, repos);
-    if (!verified.ok) throw new CompanionChatError("not_approver", CHAT_NOT_APPROVER);
-    return verified.who;
-  }
+  const approverOf = (principal: PairedDevicePrincipal): VerifiedApprover => gate.approver(principal, CHAT_NOT_APPROVER);
+  const receipts = deviceReceipts(store, runtime.clock, admit, {
+    conflict: "This action was already sent with different details.",
+    unknown: "An earlier attempt didn't finish cleanly. Refresh to check the card.",
+    full: "This iPhone has acted as many times as Toolroll keeps for one phone. Remove it in Settings → Phone on your Mac and pair it again.",
+  }, () => { deps.onMutated?.(); for (const watcher of watchers) watcher(); });
 
   /** The thread asked for, as the console keys it (task-views.ts taskChatFocus: the family's root). */
   function resolveThread(principal: PairedDevicePrincipal, asked: ThreadAsked): ThreadResolved {
@@ -398,10 +357,6 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
     const visible = family !== null && family.problem === null && asAccount(principal, () => runtime.visible(family.current.repo) && runtime.visible(family.root.repo));
     if (family === null || !visible) throw new CompanionChatError("not_found", "No such task.");
     return { scope: { kind: "task", key: family.root.id }, key: `task:${family.root.id}`, family };
-  }
-
-  function admit(principal: PairedDevicePrincipal): void {
-    if (!stands(principal)) throw new CompanionChatError("standing_revoked", "This iPhone is no longer paired.");
   }
 
   /** Why sending is off right now (plain words), or null. Phone chat is membership chat, as a paired chat app's is. */
@@ -508,10 +463,12 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
   function sendMessage(principal: PairedDevicePrincipal, params: Record<string, unknown>): Record<string, unknown> {
     // 1. Parameters.
     const asked = threadParam(params);
-    const key = params["idempotencyKey"], raw = params["text"];
-    if (typeof key !== "string" || !IDEMPOTENCY_KEY.test(key)) throw new CompanionChatError("invalid_params", "idempotencyKey must be a UUID");
+    const raw = params["text"];
+    idempotencyKeyOf(params);
+    // Kept as sent: its receipt and request id are keyed by it.
+    const key = params["idempotencyKey"] as string;
     if (typeof raw !== "string") throw new CompanionChatError("invalid_params", "text is required");
-    for (const extra of Object.keys(params)) if (!["thread", "text", "idempotencyKey", "attachments"].includes(extra)) throw new CompanionChatError("invalid_params", `unknown parameter ${extra}`);
+    onlyKeys(params, ["thread", "text", "idempotencyKey", "attachments"]);
     const attachmentIds = attachmentsParam(params);
     if (attachmentIds.length > 0 && attachmentsRoot === null && !store.isDemo()) throw new CompanionChatError("unsupported", "Attachments aren't kept on this Mac.");
     // 2. The words: up to 2,000 characters (none only beside an attachment), and nothing that looks like a password or
@@ -703,16 +660,6 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
     return { deviceId: principal.deviceId, account: principal.accountName };
   }
 
-  const keyParam = (params: Record<string, unknown>): string => {
-    const key = params["idempotencyKey"];
-    if (typeof key !== "string" || !IDEMPOTENCY_KEY.test(key)) throw new CompanionChatError("invalid_params", "idempotencyKey must be a UUID");
-    return key.toLowerCase();
-  };
-
-  function onlyParams(params: Record<string, unknown>, allowed: readonly string[]): void {
-    for (const name of Object.keys(params)) if (!allowed.includes(name)) throw new CompanionChatError("invalid_params", `unknown parameter ${name}`);
-  }
-
   /** Whether this account may see a lead thread now: its own, live, under its current ceiling — the central thread or a
    * task it can still see (a project's thread is not the phone's). */
   function threadReadable(principal: PairedDevicePrincipal, who: VerifiedApprover, threadId: number | null): boolean {
@@ -755,7 +702,7 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
   async function attachmentRead(principal: PairedDevicePrincipal, params: Record<string, unknown>): Promise<unknown> {
     admit(principal);
     const who = approverOf(principal);
-    onlyParams(params, ["id", "offset", "length", "variant"]);
+    onlyKeys(params, ["id", "offset", "length", "variant"]);
     const variant = params["variant"] ?? "full";
     if (variant !== "full" && variant !== "thumb") throw new CompanionChatError("invalid_params", "variant must be full or thumb");
     const offset = params["offset"] ?? 0, length = params["length"] ?? ATTACHMENT_CHUNK_BYTES;
@@ -789,26 +736,26 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
   const attachmentHandlers: CompanionChatHandlers["attachments"] = attachmentsRoot === null ? undefined : {
     uploadBegin: (principal, params) => {
       const who = uploader(principal);
-      onlyParams(params, ["idempotencyKey", "kind", "mime", "filename", "sha256", "bytes", "source", "page"]);
-      const key = keyParam(params);
+      onlyKeys(params, ["idempotencyKey", "kind", "mime", "filename", "sha256", "bytes", "source", "page"]);
+      const key = idempotencyKeyOf(params);
       sweep();
       return attempt(() => attachmentEngine().engine.begin(who, key, uploadPromiseOf(params)));
     },
     uploadPart: (principal, params) => {
       const who = uploader(principal);
-      onlyParams(params, ["uploadId", "offset", "data"]);
+      onlyKeys(params, ["uploadId", "offset", "data"]);
       return attempt(() => attachmentEngine().engine.part(who, params["uploadId"], params["offset"], params["data"]));
     },
     uploadFinish: (principal, params) => {
       const who = uploader(principal);
-      onlyParams(params, ["uploadId"]);
+      onlyKeys(params, ["uploadId"]);
       const done = attempt(() => attachmentEngine().engine.finish(who, params["uploadId"]));
       admit(principal);
       return done;
     },
     uploadCancel: (principal, params) => {
       const who = uploader(principal);
-      onlyParams(params, ["uploadId"]);
+      onlyKeys(params, ["uploadId"]);
       return attempt(() => attachmentEngine().engine.cancel(who, params["uploadId"]));
     },
     attachmentRead,
@@ -900,116 +847,62 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
   // ---- card confirm & dismiss (ADR 0006 Slice 3 / chat.cards.v1) ---------------------------------------------------
 
   function parseCardAct(params: Record<string, unknown>): { cardId: number; key: string } {
-    for (const k of Object.keys(params)) {
-      if (k !== "card" && k !== "idempotencyKey") throw new CompanionChatError("invalid_params", `unknown parameter ${k}`);
-    }
+    onlyKeys(params, ["card", "idempotencyKey"]);
     const cardId = params["card"];
-    if (typeof cardId !== "number" || !Number.isSafeInteger(cardId) || cardId < 1) {
-      throw new CompanionChatError("invalid_params", "card must be a card id");
-    }
-    const key = params["idempotencyKey"];
-    if (typeof key !== "string" || !IDEMPOTENCY_KEY.test(key)) {
-      throw new CompanionChatError("invalid_params", "idempotencyKey must be a UUID");
-    }
-    return { cardId, key: key.toLowerCase() };
+    if (typeof cardId !== "number" || !Number.isSafeInteger(cardId) || cardId < 1) refuse("invalid_params", "card must be a card id");
+    return { cardId: cardId as number, key: idempotencyKeyOf(params) };
   }
 
-  function cardReceipt(principal: PairedDevicePrincipal, key: string, method: string, hash: string): Record<string, unknown> | null {
-    const row = getDeviceIdempotency(store.handle, principal.deviceId, key);
-    if (row === null) return null;
-    if (row.method !== method || row.requestHash !== hash) {
-      throw new CompanionChatError("idempotency_key_conflict", "This action was already sent with different details.");
-    }
-    if (row.state !== "completed" || row.outcomeJson === null) {
-      throw new CompanionChatError("outcome_unknown", "An earlier attempt didn't finish cleanly. Refresh to check the card.");
-    }
-    const stored = JSON.parse(row.outcomeJson) as { kind: "ok"; value: Record<string, unknown> };
-    return { ...stored.value, replayed: true };
-  }
-
-  /** A receipt claimed, the act done and its answer settled in ONE transaction (Codex Wave 2 #5): a crash leaves all of
-   * them or none, and a refusal (thrown) rolls the claim back with everything else, so the same tap may be tried again. The
-   * paired-device principal is re-proved inside it, on every install (Codex Wave 2 #6). */
-  function oneCardAct(principal: PairedDevicePrincipal, key: string, method: string, hash: string, act: (defer: (signal: () => void) => void) => Record<string, unknown>): Record<string, unknown> {
-    const signals: (() => void)[] = [];
-    const out = store.transact(() => {
-      admit(principal);
-      const now = runtime.clock();
-      if (getDeviceIdempotency(store.handle, principal.deviceId, key) === null && durableReceiptsOf(store.handle, principal.deviceId) >= DURABLE_RECEIPTS_PER_DEVICE) {
-        throw new CompanionChatError("receipts_full", "This iPhone has acted as many times as Toolroll keeps for one phone. Remove it in Settings → Phone on your Mac and pair it again.");
-      }
-      const claim = claimDeviceIdempotency(store.handle, { deviceId: principal.deviceId, idempotencyKey: key, method, requestHash: hash, now });
-      if (claim.status === "completed") return { ...(JSON.parse(claim.outcomeJson) as { value: Record<string, unknown> }).value, replayed: true };
-      if (claim.status !== "claimed") throw new CompanionChatError(claim.status === "conflict" ? "idempotency_key_conflict" : "outcome_unknown", "This action was already sent with different details.");
-      const value = act(signal => signals.push(signal));
-      settleDeviceIdempotency(store.handle, principal.deviceId, key, "completed", JSON.stringify({ kind: "ok", value }), now);
-      return { ...value, replayed: false };
-    });
-    for (const signal of signals) signal();
-    if (out["replayed"] !== true) { deps.onMutated?.(); for (const watcher of watchers) watcher(); }
-    return out;
-  }
-
-  function cardConfirm(principal: PairedDevicePrincipal, params: Record<string, unknown>): Record<string, unknown> {
+  /** A card act's common road: the device and the approver, no demo, the receipt, the limits, then the act with its
+   * receipt in one transaction (Codex Wave 2 #5, #6). */
+  function cardAct(principal: PairedDevicePrincipal, params: Record<string, unknown>, method: string, act: (who: VerifiedApprover, cardId: number, defer: (signal: () => void) => void) => Record<string, unknown>): Record<string, unknown> {
     const { cardId, key } = parseCardAct(params);
     admit(principal);
     const who = approverOf(principal);
-    if (store.isDemo()) throw new CompanionChatError("refused", "The demo authorizes nothing.");
-    const hash = createHash("sha256").update(JSON.stringify({ v: 1, method: "chat.card.confirm", card: cardId })).digest("hex");
-    const replay = cardReceipt(principal, key, "chat.card.confirm", hash);
-    if (replay !== null) return replay;
-    const limited = limits.take(principal.deviceId, principal.accountName, nowMs());
-    if (limited !== "ok") throw new CompanionChatError("rate_limited", "You're acting quickly. Wait a moment, then try again.");
-
-    return oneCardAct(principal, key, "chat.card.confirm", hash, defer => {
-      const now = runtime.clock();
-      const proposal = store.getLeadProposal(cardId);
-      const act = proposal === null ? null : phoneCardActOf(proposal);
-      // An approval card is never confirmed by a tap: its passkey verb did it (bound to the card's own terms), and this
-      // only settles a card whose exact proof exists.
-      const outcome = act !== null && (act.kind === "approve" || act.kind === "accept" || act.kind === "resume")
-        ? settleProvedCard(store, who, cardId, now)
-        : confirmLeadProposal(store, who, cardId, now, {
-          authority: "full", via: "phone", deviceId: principal.deviceId, deferSignal: defer,
-          ...(deps.evidenceRoot === undefined ? {} : { evidenceRoot: deps.evidenceRoot }),
-        });
-      if (!outcome.ok) {
-        const code = outcome.reason === "not-yours" ? "not_found"
-          : outcome.reason === "standing" ? "standing_revoked"
-          : outcome.reason === "needs-unlock" ? "passkey_step_up_required"
-          : outcome.reason === "needs-confirm" && act !== null && act.kind !== "tap" && act.kind !== "mac" ? "needs_passkey"
-          : outcome.reason === "not-confirmable" || outcome.reason === "needs-confirm" ? "not_confirmable"
-          : outcome.reason === "not-pending" ? "already_acted"
-          : "refused";
-        throw new CompanionChatError(code, outcome.said);
-      }
-      return { card: cardId, ok: true, state: outcome.awaiting === true ? "pending" : "confirmed", said: outcome.said, task: outcome.taskId ?? null };
-    });
-  }
-
-  function cardDismiss(principal: PairedDevicePrincipal, params: Record<string, unknown>): Record<string, unknown> {
-    const { cardId, key } = parseCardAct(params);
-    admit(principal);
-    const who = approverOf(principal);
-    if (store.isDemo()) throw new CompanionChatError("refused", "The demo authorizes nothing.");
-    const hash = createHash("sha256").update(JSON.stringify({ v: 1, method: "chat.card.dismiss", card: cardId })).digest("hex");
-    const replay = cardReceipt(principal, key, "chat.card.dismiss", hash);
+    if (store.isDemo()) refuse("refused", "The demo authorizes nothing.");
+    const hash = createHash("sha256").update(JSON.stringify({ v: 1, method, card: cardId })).digest("hex");
+    const replay = receipts.replay(principal, key, method, hash);
     if (replay !== null) return replay;
     // Rate-limited like any other act from this iPhone (Codex Wave 2 #6).
-    const limited = limits.take(principal.deviceId, principal.accountName, nowMs());
-    if (limited !== "ok") throw new CompanionChatError("rate_limited", "You're acting quickly. Wait a moment, then try again.");
-
-    return oneCardAct(principal, key, "chat.card.dismiss", hash, () => {
-      const dismissed = dismissLeadProposal(store, who, cardId, runtime.clock());
-      if (!dismissed) {
-        const proposal = store.getLeadProposal(cardId);
-        const thread = proposal === null ? null : store.getLeadThread(proposal.thread);
-        if (proposal === null || thread === null || thread.approver !== who.name) throw new CompanionChatError("not_found", "No such card.");
-        throw new CompanionChatError("already_acted", "That card was already acted on.");
-      }
-      return { card: cardId, dismissed: true };
-    });
+    if (limits.take(principal.deviceId, principal.accountName, nowMs()) !== "ok") refuse("rate_limited", "You're acting quickly. Wait a moment, then try again.");
+    return receipts.claim(principal, key, method, hash, defer => act(who, cardId, defer));
   }
+
+  const cardConfirm = (principal: PairedDevicePrincipal, params: Record<string, unknown>): Record<string, unknown> => cardAct(principal, params, "chat.card.confirm", (who, cardId, defer) => {
+    const now = runtime.clock();
+    const proposal = store.getLeadProposal(cardId);
+    const act = proposal === null ? null : phoneCardActOf(proposal);
+    // An approval card is never confirmed by a tap: its passkey verb did it (bound to the card's own terms), and this
+    // only settles a card whose exact proof exists.
+    const outcome = act !== null && (act.kind === "approve" || act.kind === "accept" || act.kind === "resume")
+      ? settleProvedCard(store, who, cardId, now)
+      : confirmLeadProposal(store, who, cardId, now, {
+        authority: "full", via: "phone", deviceId: principal.deviceId, deferSignal: defer,
+        ...(deps.evidenceRoot === undefined ? {} : { evidenceRoot: deps.evidenceRoot }),
+      });
+    if (!outcome.ok) {
+      const code = outcome.reason === "not-yours" ? "not_found"
+        : outcome.reason === "standing" ? "standing_revoked"
+        : outcome.reason === "needs-unlock" ? "passkey_step_up_required"
+        : outcome.reason === "needs-confirm" && act !== null && act.kind !== "tap" && act.kind !== "mac" ? "needs_passkey"
+        : outcome.reason === "not-confirmable" || outcome.reason === "needs-confirm" ? "not_confirmable"
+        : outcome.reason === "not-pending" ? "already_acted"
+        : "refused";
+      refuse(code, outcome.said);
+    }
+    const done = outcome as Extract<typeof outcome, { ok: true }>;
+    return { card: cardId, ok: true, state: done.awaiting === true ? "pending" : "confirmed", said: done.said, task: done.taskId ?? null };
+  });
+
+  const cardDismiss = (principal: PairedDevicePrincipal, params: Record<string, unknown>): Record<string, unknown> => cardAct(principal, params, "chat.card.dismiss", (who, cardId) => {
+    if (!dismissLeadProposal(store, who, cardId, runtime.clock())) {
+      const proposal = store.getLeadProposal(cardId);
+      const thread = proposal === null ? null : store.getLeadThread(proposal.thread);
+      if (proposal === null || thread === null || thread.approver !== who.name) refuse("not_found", "No such card.");
+      refuse("already_acted", "That card was already acted on.");
+    }
+    return { card: cardId, dismissed: true };
+  });
 
   return {
     chatRead: (principal, params) => { admit(principal); const read = readThread(principal, threadParam(params)); admit(principal); return read; },

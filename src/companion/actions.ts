@@ -24,6 +24,7 @@ import { verifiedAuthor, type Store } from "../store.js";
 import { resumeBindingOf, resumeTaskStop } from "../task-control.js";
 import { isPhoneApprovalWindow, PHONE_APPROVAL_WINDOWS } from "../phone-approvals-schema.js";
 import type { CompanionReadRuntime } from "./reads.js";
+import { deviceActors } from "../engine-service.js";
 import type { PairedDevicePrincipal } from "./daemon.js";
 import {
   claimDeviceIdempotency,
@@ -31,7 +32,6 @@ import {
   DURABLE_RECEIPTS_PER_DEVICE,
   durableReceiptsOf,
   getDeviceIdempotency,
-  deviceAccountStands,
   getAccountPasskey,
   getPairedDevice,
   getPasskeyChallenge,
@@ -226,6 +226,7 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
   const rpId = deps.rpId ?? PASSKEY_RP_ID;
   const expectedOrigin = deps.expectedOrigin ?? PASSKEY_ORIGIN;
   const windows = new Map<string, EnrollmentWindow>();
+  const gate = deviceActors(runtime);
 
   const clearFreshLeases = (accountName?: string, deviceId?: string): void => clearPasskeyLeases(store, accountName, deviceId);
   /** When this device's approvals window ends, or null (the gate's registry, re-checked now). */
@@ -271,20 +272,9 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
 
   function standsApprover(principal: PairedDevicePrincipal): { accountName: string; account: NonNullable<ReturnType<typeof store.accountOf>>; who: VerifiedApprover; deviceName: string } {
     const accountName = principal.accountName;
-    const identity = store.workspaceIdentity();
-    const device = getPairedDevice(store.handle, principal.deviceId);
+    if (!gate.stands(principal)) throw new CompanionActionError("standing_revoked", "This iPhone is no longer paired.");
+    const device = getPairedDevice(store.handle, principal.deviceId)!;
     const account = store.accountOf(accountName);
-    if (
-      device === null ||
-      device.revokedAt !== null ||
-      device.activatedAt === null ||
-      device.accountName !== accountName ||
-      device.recoveryGeneration !== identity.recoveryGeneration ||
-      identity.recoveryGeneration !== principal.recoveryGeneration ||
-      !deviceAccountStands(device, account)
-    ) {
-      throw new CompanionActionError("standing_revoked", "This iPhone is no longer paired.");
-    }
     if (account === null || account.role !== "approver") {
       throw new CompanionActionError("refused", "Only an approver account can authorize actions from iPhone.");
     }

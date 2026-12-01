@@ -18,7 +18,8 @@ import { Socket } from "node:net";
 import type { WorkRows } from "../contracts/engine-api.js";
 import { checkEngineResponse, ENGINE_API_VERSION } from "../contracts/engine-api.js";
 import { isProtectedWork, protectedChanges } from "../approval-policy.js";
-import { resultDiffContextOf, resultDiffFileOf, resultDiffOf, resultRunsOf, stepCardsOf } from "../engine-reads.js";
+import { resultDiffContextOf, resultDiffFileOf, resultDiffOf, stepCardsOf } from "../engine-reads.js";
+import { deviceActors, EngineError, liveWindowOf, refuse, resultRunOf, stringOf, TASK_ID } from "../engine-service.js";
 import { DIFF_CONTEXT_MAX } from "../contracts/engine-api.js";
 import { revisionSourceOf } from "../result-review.js";
 import { boundedContext, phoneDiffPart } from "./diff-parts.js";
@@ -30,18 +31,14 @@ import { requestContext } from "../server/request-context.js";
 import { ROUTES } from "../server/route-table.js";
 import type { ServerRuntime } from "../server/runtime.js";
 import { recentGitReads } from "../task-base.js";
-import { deviceAccountStands, getPairedDevice } from "./store.js";
 import { phoneFinishOf } from "./finish.js";
 import type { CompanionReadHandlers, PairedDevicePrincipal } from "./daemon.js";
 
 /** A refusal the phone sees as an RPC error code (daemon.ts sends `{code, message}`). */
-export class CompanionReadError extends Error {
-  constructor(readonly code: "not_found" | "invalid_params" | "invalid_cursor" | "standing_revoked" | "unavailable", message: string) {
-    super(message);
-  }
-}
+export const CompanionReadError = EngineError;
+export type CompanionReadError = EngineError;
 
-export type CompanionReadRuntime = Pick<ServerRuntime, "store" | "clock" | "evidenceRoot" | "visible" | "familyOf" | "runVisible" | "taskRepoOf" | "workAccess" | "options" | "liveCeiling">;
+export type CompanionReadRuntime = Pick<ServerRuntime, "store" | "clock" | "evidenceRoot" | "visible" | "familyOf" | "runVisible" | "taskRepoOf" | "workAccess" | "options" | "liveCeiling" | "managedRepos">;
 
 export interface CompanionReadDeps {
   runtime: CompanionReadRuntime;
@@ -56,19 +53,13 @@ export interface CompanionReadDeps {
   watchPollMs?: number;
 }
 
-const TASK_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/;
 const RUN_ID = /^[1-9][0-9]{0,14}$/;
 /** The phone's view names: the web's own (workspace-ui.ts parseWorkView), and "done" as the web's Finished link says it. */
 const WORK_VIEWS = new Map([["all", "all"], ["needs-you", "needs-you"], ["running", "running"], ["queued", "queued"], ["ready", "ready"], ["completed", "completed"], ["done", "completed"]]);
 const MAX_CURSOR = 4_096;
 const WORK_ROUTE = ROUTES.find(route => route.id === "work.rows");
 
-const stringParam = (params: Record<string, unknown>, key: string): string | null => {
-  const value = params[key];
-  if (value === undefined || value === null) return null;
-  if (typeof value !== "string") throw new CompanionReadError("invalid_params", `${key} must be a string`);
-  return value;
-};
+const stringParam = (params: Record<string, unknown>, key: string): string | null => stringOf(params, key, false);
 
 export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHandlers {
   const { runtime } = deps;
@@ -79,14 +70,11 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
   /** Short-lived git reads for the finishing step's landing history (the task page's own cache, task-views.ts baseGit). */
   const finishGit = recentGitReads();
 
-  /** The device and its account still stand: the same facts the engine checks before dispatch, read again. */
-  function stands(principal: PairedDevicePrincipal): boolean {
-    const device = getPairedDevice(store.handle, principal.deviceId);
-    const identity = store.workspaceIdentity();
-    if (device === null || device.revokedAt !== null || device.activatedAt === null || device.recoveryGeneration !== identity.recoveryGeneration
-      || device.accountName !== principal.accountName || identity.recoveryGeneration !== principal.recoveryGeneration) return false;
-    return deviceAccountStands(device, store.accountOf(principal.accountName));
-  }
+  const gate = deviceActors(runtime);
+  const { stands } = gate;
+  /** Runs `work` as the device's account (the shared guards read this actor), refusing before and after. */
+  const asDevice = gate.guarded;
+  const inContext = gate.as;
 
   /** What the account may see right now (daemon.ts sends queued data only while this is unchanged): the device's
    * standing, the account's credential generation and projects, and the console's project ceiling. */
@@ -97,21 +85,13 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
       [...ceiling.repos].sort(), [...ceiling.roots].sort()]);
   }
 
-  /** Runs `work` as the device's account (the shared guards read this actor), refusing before and after. */
-  async function asDevice<T>(principal: PairedDevicePrincipal, work: () => T | Promise<T>): Promise<T> {
-    if (!stands(principal)) throw new CompanionReadError("standing_revoked", "This iPhone is no longer paired.");
-    const result = await requestContext.run({ csrf: "", returnTo: "/", actor: principal.accountName }, work);
-    if (!stands(principal)) throw new CompanionReadError("standing_revoked", "This iPhone is no longer paired.");
-    return result;
-  }
-
   /** The task's family, in view for the current actor, with its project proved again by name. */
   function familyInView(params: Record<string, unknown>): TaskFamily {
     const task = stringParam(params, "task");
-    if (task === null || !TASK_ID.test(task)) throw new CompanionReadError("invalid_params", "task is required");
+    if (task === null || !TASK_ID.test(task)) refuse("invalid_params", "task is required");
     const family = runtime.familyOf(task);
     if (family === null || family.problem !== null || !runtime.visible(family.current.repo) || !runtime.visible(family.root.repo)) {
-      throw new CompanionReadError("not_found", "No such task.");
+      refuse("not_found", "No such task.");
     }
     return family;
   }
@@ -133,17 +113,17 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
 
   /** The run named, if the actor can see it on its project (the Live grid's admission, without a browser session). */
   function runInView(runParam: string | null) {
-    if (runParam === null || !RUN_ID.test(runParam)) throw new CompanionReadError("invalid_params", "run is required");
+    if (runParam === null || !RUN_ID.test(runParam)) refuse("invalid_params", "run is required");
     const run = store.getRun(Number(runParam));
     const repo = run === null ? null : runtime.taskRepoOf(run.taskRef);
     const actor = requestContext.getStore()?.actor;
     if (run === null || repo === null || actor === undefined || !runtime.runVisible(run) || !runtime.visible(repo) || !store.accountCanAccess(actor, repo)) {
-      throw new CompanionReadError("not_found", "No such run.");
+      refuse("not_found", "No such run.");
     }
     return run;
   }
 
-  function liveWindowOf(runParam: string | null, cursor: string | null) {
+  function runWindowOf(runParam: string | null, cursor: string | null) {
     const run = runInView(runParam);
     const local = runtime.options.localRunner !== undefined && run.runner === runtime.options.localRunner;
     const window = local ? readMainWindow(runtime.evidenceRoot, run.id, cursor, { key: cursorKeyBuf, commands: runLiveCommands(store, run.id) }) : null;
@@ -164,12 +144,12 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
     })),
 
     workRows: (principal, params) => asDevice(principal, async () => {
-      if (WORK_ROUTE === undefined) throw new CompanionReadError("unavailable", "Work isn't available.");
+      if (WORK_ROUTE === undefined) refuse("unavailable", "Work isn't available.");
       const view = WORK_VIEWS.get(stringParam(params, "view") ?? "all");
       const cursor = stringParam(params, "cursor");
-      if (view === undefined) throw new CompanionReadError("invalid_params", "Unknown view.");
-      if (cursor !== null && (cursor.length === 0 || cursor.length > MAX_CURSOR)) throw new CompanionReadError("invalid_cursor", "Open the first page.");
-      if (params["project"] !== undefined) throw new CompanionReadError("invalid_params", "Project filters aren't available on the phone yet.");
+      if (view === undefined) refuse("invalid_params", "Unknown view.");
+      if (cursor !== null && (cursor.length === 0 || cursor.length > MAX_CURSOR)) refuse("invalid_cursor", "Open the first page.");
+      if (params["project"] !== undefined) refuse("invalid_params", "Project filters aren't available on the phone yet.");
       const url = new URL("http://companion.invalid/work/rows");
       if (view !== "all") url.searchParams.set("view", view);
       if (cursor !== null) url.searchParams.set("cursor", cursor);
@@ -187,8 +167,8 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
       };
       const rows = await deps.readWorkRows(ctx);
       if (rows === null) {
-        if (cursor !== null) throw new CompanionReadError("invalid_cursor", "This page has expired. Open the first page.");
-        throw new CompanionReadError("invalid_params", "Work refused that view.");
+        if (cursor !== null) refuse("invalid_cursor", "This page has expired. Open the first page.");
+        refuse("invalid_params", "Work refused that view.");
       }
       // The web's `next` is a link to the next page; the phone gets that page's cursor itself.
       const nextCursor = rows.next === null ? null : new URL(rows.next, "http://companion.invalid").searchParams.get("cursor");
@@ -231,23 +211,21 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
       const intParam = (key: string, min: number, max: number): number | null => {
         const value = params[key];
         if (value === undefined) return null;
-        if (typeof value !== "number" || !Number.isInteger(value) || value < min || value > max) throw new CompanionReadError("invalid_params", `${key} must be a whole number from ${min} to ${max}`);
+        if (typeof value !== "number" || !Number.isInteger(value) || value < min || value > max) refuse("invalid_params", `${key} must be a whole number from ${min} to ${max}`);
         return value;
       };
-      if (runParam !== null && !RUN_ID.test(runParam)) throw new CompanionReadError("invalid_params", "run must be a run id");
+      if (runParam !== null && !RUN_ID.test(runParam)) refuse("invalid_params", "run must be a run id");
       if (fileRaw !== undefined && (typeof fileRaw !== "number" || !Number.isInteger(fileRaw) || fileRaw < 0 || fileRaw > 999_999)) {
-        throw new CompanionReadError("invalid_params", "file must be a file index");
+        refuse("invalid_params", "file must be a file index");
       }
       // work.v1: one file in parts (`part`), or lines a hunk hides (`from`, `count`: the console's context read).
       const part = intParam("part", 0, 9_999);
       const from = intParam("from", 1, 1_000_000), count = intParam("count", 1, DIFF_CONTEXT_MAX);
-      if (fileRaw !== undefined && runParam === null) throw new CompanionReadError("invalid_params", "file needs run");
-      if ((part !== null || from !== null || count !== null) && fileRaw === undefined) throw new CompanionReadError("invalid_params", "part, from and count need file");
-      if ((from === null) !== (count === null) || (part !== null && from !== null)) throw new CompanionReadError("invalid_params", "Ask for a part, or for lines from and count.");
+      if (fileRaw !== undefined && runParam === null) refuse("invalid_params", "file needs run");
+      if ((part !== null || from !== null || count !== null) && fileRaw === undefined) refuse("invalid_params", "part, from and count need file");
+      if ((from === null) !== (count === null) || (part !== null && from !== null)) refuse("invalid_params", "Ask for a part, or for lines from and count.");
       const family = familyInView(params);
-      const results = resultRunsOf(store, family).filter(run => runtime.runVisible(run));
-      const run = runParam === null ? results[0] ?? null : results.find(one => one.id === Number(runParam)) ?? null;
-      if (runParam !== null && run === null) throw new CompanionReadError("not_found", "No such run.");
+      const { results, run } = resultRunOf(store, family, one => runtime.runVisible(one), runParam === null ? null : Number(runParam)) ?? refuse("not_found", "No such run.");
       if (fileRaw === undefined) {
         const list = resultDiffOf(store, runtime.evidenceRoot, family.root.id, run);
         // The phone's own addition (not the Engine API's): the terms this list was read against, which a send-back
@@ -261,14 +239,14 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
         // The project's repository as Toolroll records it for this run (never a path the checkout names).
         const context = resultDiffContextOf(store, runtime.evidenceRoot, family.root.id, run!, fileRaw as number, from, count, runtime.taskRepoOf(run!.taskRef));
         familyInView(params);
-        if (context === null) throw new CompanionReadError("not_found", "No such file.");
+        if (context === null) refuse("not_found", "No such file.");
         // The terminal's key hint ("Press w…") never reaches the phone: the phone says where to look instead.
         const problem = context.problem === null ? null : context.problem.replace(/\s*Press w to see it in the browser\.$/, " Open it on your Mac to see the rest.");
         return boundedContext(checkEngineResponse("resultDiffContext", { ...context, problem }));
       }
       const one = resultDiffFileOf(store, runtime.evidenceRoot, family.root.id, run!, fileRaw as number);
       familyInView(params);
-      if (one === null) throw new CompanionReadError("not_found", "No such file.");
+      if (one === null) refuse("not_found", "No such file.");
       // Always within the framing's unary limit: a file is sent in parts the phone asks for one by one; a phone that
       // asks for none (an older app) gets the first part, marked cut, never a response the frame can't carry.
       return phoneDiffPart(checkEngineResponse("resultDiffFile", one), part);
@@ -283,18 +261,15 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
 
     runWindowRead: (principal, params) => asDevice(principal, () => {
       const cursor = stringParam(params, "cursor");
-      if (cursor !== null && cursor.length > MAX_CURSOR) throw new CompanionReadError("invalid_cursor", "Start again.");
-      const { run, window } = liveWindowOf(stringParam(params, "run"), cursor);
+      if (cursor !== null && cursor.length > MAX_CURSOR) refuse("invalid_cursor", "Start again.");
+      const { run, window } = runWindowOf(stringParam(params, "run"), cursor);
       return checkEngineResponse("liveSessionWindow", {
         version: ENGINE_API_VERSION,
         session: { kind: "run", id: run.id, task: null },
         room: `run:${run.id}`,
         live: run.finishedAt === null,
         file: "main",
-        window: window === null ? { ok: false, reason: "off" } : window.ok
-          ? { ok: true, records: window.records, cursor: window.cursor, restarted: window.restarted, earlier: window.earlier,
-            quarantined: window.quarantined, skipped: window.skipped, more: window.more }
-          : { ok: false, reason: window.reason },
+        window: liveWindowOf(window),
       });
     }),
 
@@ -306,7 +281,7 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
         runParam = stringParam(params, "run");
         cursor = stringParam(params, "cursor");
         if (!stands(principal)) return { ok: false, code: "standing_revoked", message: "This iPhone is no longer paired." };
-        requestContext.run({ csrf: "", returnTo: "/", actor: principal.accountName }, () => runInView(runParam));
+        inContext(principal, () => runInView(runParam));
       } catch (error) {
         const code = error instanceof CompanionReadError ? error.code : "invalid_params";
         return { ok: false, code, message: error instanceof Error ? error.message : "Can't watch that run." };
@@ -319,8 +294,8 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
         try {
           // Lost standing or sight of the run: the watch ends as refused, and nothing it queued is sent.
           if (!stands(principal)) { stop(); end?.("denied"); return; }
-          const read = requestContext.run({ csrf: "", returnTo: "/", actor: principal.accountName }, () => {
-            try { return liveWindowOf(runParam, cursor); } catch { return null; }
+          const read = inContext(principal, () => {
+            try { return runWindowOf(runParam, cursor); } catch { return null; }
           });
           if (read === null) { stop(); end?.("denied"); return; }
           const window = read.window;
