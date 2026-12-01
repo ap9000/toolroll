@@ -178,6 +178,8 @@ public final class WorkbenchStore {
     public var workDraftText: String = ""
     public var workDraftPlanFirst: Bool = true
     public var workDraftAttachments: [ComposerAttachment] = []
+    public var liveLeadTurn: LiveLeadTurn? = nil
+    public var lastNotifiedTaskId: String? = nil
     public var chatReplyDrafts: [String: String] = [:]
     public var chatReplyAttachments: [String: [ComposerAttachment]] = [:]
     public var taskSteerDrafts: [String: String] = [:]
@@ -3512,6 +3514,7 @@ public final class WorkbenchStore {
             lastKnownTaskStatuses[row.id] = row.status
             guard hadBaseline, prev != row.status else { continue }
             if row.status == .needs {
+                lastNotifiedTaskId = row.id
                 let subtitle = row.need?.question != nil ? "Question waiting" : "Needs your approval"
                 DesktopNotifier.shared.notify(
                     taskId: row.id,
@@ -3520,6 +3523,7 @@ public final class WorkbenchStore {
                     body: row.title
                 )
             } else if row.status == .finished && prev == .running {
+                lastNotifiedTaskId = row.id
                 DesktopNotifier.shared.notify(
                     taskId: row.id,
                     title: row.project ?? "Toolroll",
@@ -3752,7 +3756,7 @@ public final class WorkbenchStore {
     }
 
     @discardableResult
-    public func sendLeadMessage(_ text: String, attachments: [ComposerAttachment] = []) async -> String? {
+    public func sendLeadMessage(_ text: String, attachments: [ComposerAttachment] = [], projectOverride: String? = nil) async -> String? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         busyLabel = "Sending to Lead…"
@@ -3767,16 +3771,20 @@ public final class WorkbenchStore {
             return nil
         }
         guard let client else { return "Not connected to Toolroll." }
+        let targetProject = projectOverride ?? selectedProject
         let imageUploads = encodeLeadImages(from: attachments)
         do {
             _ = try await client.sendLeadMessage(
                 message: trimmed,
-                project: selectedProject,
+                project: targetProject,
                 session: leadChat.session,
                 images: imageUploads
             )
             if let refreshed = try? await client.fetchLeadChat(project: selectedProject) {
                 leadChat = refreshed
+                if !refreshed.busy {
+                    liveLeadTurn = nil
+                }
             }
             startLeadBusyPollingIfNeeded()
             return nil
@@ -3784,6 +3792,25 @@ public final class WorkbenchStore {
             let words = error.localizedDescription
             notice = WorkbenchNotice(kind: .refusal, message: words)
             return words
+        }
+    }
+
+    public func stopLeadTurn() async {
+        if activeProfile.isDemo {
+            liveLeadTurn = nil
+            return
+        }
+        guard let client else { return }
+        guard let turnId = liveLeadTurn?.turnId else { return }
+        do {
+            let reply = try await client.stopLeadTurn(turnId: turnId)
+            liveLeadTurn = nil
+            notice = WorkbenchNotice(kind: .info, message: reply)
+            if let refreshed = try? await client.fetchLeadChat(project: selectedProject) {
+                leadChat = refreshed
+            }
+        } catch {
+            notice = WorkbenchNotice(kind: .refusal, message: error.localizedDescription)
         }
     }
 
@@ -4284,6 +4311,8 @@ public final class WorkbenchStore {
                     switch signal {
                     case .change(let room), .turn(let room):
                         await self.handleLiveSignal(room: room)
+                    case .leadTurn(let room, let turn):
+                        await self.handleLiveLeadTurn(room: room, turn: turn)
                     case .reload:
                         await self.refreshAll()
                     case .ended:
@@ -4297,6 +4326,24 @@ public final class WorkbenchStore {
         }
     }
 
+    private func handleLiveLeadTurn(room: String, turn: LiveLeadTurn) async {
+        guard room == "chat" || room.hasPrefix("chat?") else { return }
+        if turn.done && !turn.ok {
+            liveLeadTurn = nil
+        } else {
+            liveLeadTurn = turn
+        }
+        if turn.done, let client {
+            if let chat = try? await client.fetchLeadChat(project: selectedProject) {
+                leadChat = chat
+                if !chat.busy {
+                    leadBusyPollTask?.cancel()
+                    liveLeadTurn = nil
+                }
+            }
+        }
+    }
+
     private func handleLiveSignal(room: String) async {
         if room == "workspace" || room == "home" {
             await refreshAll()
@@ -4305,6 +4352,7 @@ public final class WorkbenchStore {
                 leadChat = chat
                 if !chat.busy {
                     leadBusyPollTask?.cancel()
+                    liveLeadTurn = nil
                 }
             }
         } else if room.hasPrefix("direct-chat:") {

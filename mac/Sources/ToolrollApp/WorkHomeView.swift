@@ -108,11 +108,49 @@ struct WorkHomeView: View {
                             .id(msg.id)
                         }
 
-                        if store.leadChat.busy {
-                            KineticThinkingRow(
-                                provider: "lead",
-                                label: "\(store.leadChat.leadName) is thinking…"
-                            )
+                        if store.leadChat.busy || store.liveLeadTurn != nil {
+                            VStack(alignment: .leading, spacing: 8) {
+                                HStack(spacing: 8) {
+                                    KineticThinkingRow(
+                                        provider: "lead",
+                                        label: (store.liveLeadTurn?.status.isEmpty == false ? store.liveLeadTurn!.status : "\(store.leadChat.leadName) is thinking…")
+                                    )
+                                    Spacer(minLength: 6)
+                                    if store.liveLeadTurn?.turnId != nil {
+                                        Button {
+                                            Task { await store.stopLeadTurn() }
+                                        } label: {
+                                            HStack(spacing: 4) {
+                                                Image(systemName: "stop.fill")
+                                                    .font(.system(size: 9))
+                                                Text("Stop")
+                                                    .font(.system(size: 11, weight: .semibold))
+                                            }
+                                            .foregroundStyle(ToolrollPalette.ink)
+                                            .padding(.horizontal, 8)
+                                            .padding(.vertical, 4)
+                                            .background(ToolrollPalette.raised, in: Capsule())
+                                            .overlay(Capsule().strokeBorder(ToolrollPalette.line, lineWidth: 1))
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+
+                                if let tools = store.liveLeadTurn?.tools, !tools.isEmpty {
+                                    FlowChipStrip(tools: tools)
+                                }
+
+                                if let partial = store.liveLeadTurn?.text, !partial.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                    Text(partial)
+                                        .font(.system(size: 13.5))
+                                        .foregroundStyle(ToolrollPalette.ink)
+                                        .textSelection(.enabled)
+                                        .padding(10)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(ToolrollPalette.line, lineWidth: 1))
+                                }
+                            }
                             .padding(.horizontal, 2)
                             .id(LeadMessageRow.thinkingId)
                         }
