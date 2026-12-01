@@ -51,8 +51,9 @@ afterAll(async () => {
 });
 
 async function send(route: RouteDeclaration, headers: Record<string, string>, csrf: string | null): Promise<{ status: number; type: string; body: string }> {
-  const post = route.method === 'POST';
-  const response = await fetch(base + route.sample, { method: post ? 'POST' : 'GET', redirect: 'manual', headers: { ...headers, ...(post ? { 'content-type': 'application/x-www-form-urlencoded' } : {}) },
+  // A write row (POST, PATCH, DELETE) is sent with its own method and a form; a read as GET.
+  const post = route.method === 'POST' || route.method === 'PATCH' || route.method === 'DELETE';
+  const response = await fetch(base + route.sample, { method: post ? route.method : 'GET', redirect: 'manual', headers: { ...headers, ...(post ? { 'content-type': 'application/x-www-form-urlencoded' } : {}) },
     ...(post ? { body: new URLSearchParams(csrf === null ? {} : { csrf }) } : {}) });
   const type = response.headers.get('content-type') ?? '';
   const body = type.includes('event-stream') ? (await response.body?.cancel(), '') : await response.text();
@@ -92,7 +93,7 @@ test('a caller without the role never gets past admission, and an admitted one w
 
 test('a viewer reading a role page hears the row refusal, in the console', async () => {
   // A page that first needs an open project sends a session with none to the opener.
-  const reads = roleRows.filter(route => route.method !== 'POST' && !route.needsProject);
+  const reads = roleRows.filter(route => (route.method === 'GET' || route.method === 'GET,HEAD') && !route.needsProject);
   expect(reads.length).toBeGreaterThan(15);
   for (const route of reads) {
     const answer = await send(route, { cookie: sessions.viewer.cookie }, null);

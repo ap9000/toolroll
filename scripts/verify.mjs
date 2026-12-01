@@ -533,6 +533,7 @@ async function exercise(feature, context) {
     }
     case 'palette': shown = await press(':', /Commands/); await normal(); break;
     case 'help': shown = await press('?', /Press s for settings/); await normal(); break;
+    case 'live-fleet': shown = await press('L', / Live fleet /); term.send(esc); await seen(() => !/ Live fleet /.test(term.text()), 'live fleet closed'); break;
     case 'settings': await press('?', /Press s for settings/); shown = await press('s', / Settings /); await normal(); break;
     case 'approval': await approval(); shown = term.text(); break;
     case 'approval-fold': {

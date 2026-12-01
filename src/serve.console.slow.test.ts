@@ -2439,8 +2439,8 @@ describe("the workbench (attended A1) and the live substrate", () => {
   test("a selected task opens as its own full page — forms and all — with no whole-page reload", async () => {
     const cookie = await login();
     const html = await (await fetch(url("/t/needs-scope"), { headers: { cookie } })).text();
-    expect(html).toContain("No scope signed yet");
-    expect(html).toContain("Write the scope below");
+    expect(html).toContain("No plan written yet");
+    expect(html).toContain("Write the plan below");
     expect(html).toContain('action="/t/needs-scope/plan"');
     expect(html).not.toContain('http-equiv="refresh"');
   });

@@ -979,7 +979,9 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
       response.setHeader("x-toolroll-refused", "local-owner-elsewhere");
       return respond(response, 403, "text/plain; charset=utf-8", LOCAL_OWNER_ELSEWHERE);
     }
-    const isWriteMethod = method === "POST" || method === "PATCH" || method === "DELETE";
+    // PATCH and DELETE are spoken only where a row declares them (Standing Directions); anywhere else they are refused
+    // outright as any other method is, never read as a form.
+    const isWriteMethod = method === "POST" || ((method === "PATCH" || method === "DELETE") && matchedRoute?.method === method);
     if (refusedToken.principal !== undefined) {
       if (refuseBudget(requestBudget.admit(refusedToken.principal.tokenId, "api"))) return;
       if (isWriteMethod) {

@@ -5,6 +5,8 @@
   <img src="docs/media/wordmark-light.svg" alt="Toolroll" width="360">
 </picture>
 
+### Your agents build. You decide.
+
 <p>Local-first workbench for running coding agents on your own machine.</p>
 
 <p>

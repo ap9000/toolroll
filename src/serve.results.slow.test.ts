@@ -441,7 +441,7 @@ describe("the review cockpit (Priority 5): a ranked, verified projection of comp
     expect(manual).toContain('data-task-page="t-manual"');
     expect(manual).toContain('data-work-status="assignment-needs-decision"');
     expect(manual).toContain("This task was accepted without a build record.");
-    expect(manual).toContain("No scope was filed for this task");
+    expect(manual).toContain("No plan was filed for this task");
     expect(manual).toContain("no finished build record");
     expect(manual).toContain('data-next-action="inspect-task"');
     expect(manual).toContain('href="/t/t-manual');

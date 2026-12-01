@@ -17,7 +17,7 @@ export type BrowserStandingDirection = {
 const MAX_CHARS = 500;
 
 /**
- * Standing directions Settings section (Signal palette only, zero amber/yellow).
+ * Standing directions Settings section (Signal palette only, never the warning colour).
  * Users can view, add, toggle, and delete global or project-scoped plain-English rules
  * backed by GET/POST /api/directions and PATCH/DELETE /api/directions/:id.
  */
@@ -202,7 +202,7 @@ export function StandingDirectionsSection({
             className="k-textarea"
             rows={2}
             maxLength={MAX_CHARS}
-            placeholder="e.g. Never use amber or yellow in any UI; follow Toolroll's Signal palette."
+            placeholder="e.g. Never push straight to main; follow Toolroll's Signal palette."
             value={text}
             onChange={e => setText(e.target.value)}
             disabled={submitting}

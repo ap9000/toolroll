@@ -45,7 +45,7 @@ describe("Standing Directions store & CRUD", () => {
 
     const g1 = addStandingDirection(
       store,
-      { scope: "global", text: "Never use amber or yellow in any UI.", source: "user" },
+      { scope: "global", text: "Never use the warning colour in any UI.", source: "user" },
       T0,
     );
     expect(g1.id).toMatch(/^dir_/);
@@ -67,7 +67,7 @@ describe("Standing Directions store & CRUD", () => {
     expect(raw.version).toBe(1);
     expect(raw.directions).toHaveLength(2);
     expect(listStandingDirections(store)).toHaveLength(2);
-    expect(getStandingDirection(store, g1.id)?.text).toBe("Never use amber or yellow in any UI.");
+    expect(getStandingDirection(store, g1.id)?.text).toBe("Never use the warning colour in any UI.");
 
     // Update text and enabled state
     const updated = updateStandingDirection(
@@ -131,7 +131,7 @@ describe("Standing Directions store & CRUD", () => {
   });
 
   test("injects Standing Directions into Lead prompts while keeping static system prompt cache-friendly", () => {
-    addStandingDirection(store, { scope: "global", text: "Never use amber or yellow in UI." }, T0);
+    addStandingDirection(store, { scope: "global", text: "Never use the warning colour in UI." }, T0);
     const standing = renderStandingDirectionsPrompt(store);
 
     // 1. Subscription chat keeps systemPrompt static and puts standingDirections right before DATA
@@ -150,7 +150,7 @@ describe("Standing Directions store & CRUD", () => {
     });
     expect(withDirs.systemPrompt).toBe(withoutDirs.systemPrompt);
     expect(withDirs.userMessage.startsWith("STANDING DIRECTIONS")).toBe(true);
-    expect(withDirs.userMessage).toContain("Never use amber or yellow in UI.");
+    expect(withDirs.userMessage).toContain("Never use the warning colour in UI.");
 
     // 2. Direct Anthropic API keeps block 0 (static system) with ephemeral cache_control and appends block 1
     const direct = composeLeadRequest({
@@ -167,7 +167,7 @@ describe("Standing Directions store & CRUD", () => {
     const parsed = JSON.parse(direct.body) as { system: Array<{ type: string; text: string; cache_control?: unknown }> };
     expect(parsed.system).toHaveLength(2);
     expect(parsed.system[0]).toEqual({ type: "text", text: "STATIC_LEAD_CONTRACT", cache_control: { type: "ephemeral" } });
-    expect(parsed.system[1]!.text).toContain("Never use amber or yellow in UI.");
+    expect(parsed.system[1]!.text).toContain("Never use the warning colour in UI.");
   });
 
   test("Lead tool manage_standing_directions supports add, list, toggle, and remove immediately", () => {
@@ -188,7 +188,7 @@ describe("Standing Directions store & CRUD", () => {
 
     const addedGlobal = executeLeadTool(ctx, "manage_standing_directions", {
       action: "add",
-      text: "Never use amber or yellow in UI.",
+      text: "Never use the warning colour in UI.",
     });
     expect(addedGlobal.ok).toBe(true);
     if (!addedGlobal.ok) throw new Error(addedGlobal.message);
@@ -301,11 +301,11 @@ describe("Standing Directions store & CRUD", () => {
       const createdRes = await fetch(`${base}/api/directions`, {
         method: "POST",
         headers: { authorization: `Bearer ${actMinted.token}`, "content-type": "application/json" },
-        body: JSON.stringify({ scope: "global", text: "Never use amber or yellow in UI." }),
+        body: JSON.stringify({ scope: "global", text: "Never use the warning colour in UI." }),
       });
       expect(createdRes.status).toBe(201);
       const createdJson = (await createdRes.json()) as { direction: { id: string; enabled: boolean; text: string } };
-      expect(createdJson.direction.text).toBe("Never use amber or yellow in UI.");
+      expect(createdJson.direction.text).toBe("Never use the warning colour in UI.");
       expect(createdJson.direction.enabled).toBe(true);
 
       const engineListRes = await fetch(`${base}/engine/directions`, {

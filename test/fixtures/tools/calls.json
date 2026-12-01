@@ -74,6 +74,14 @@
       { "repo": "r1", "kind": "instruction", "text": "Don't run full checks on this project.", "revision": 0 },
       { "kind": "about-you", "text": "Keep copy terse.", "replaces": 2 }
     ],
+    "manage_standing_directions": [
+      { "action": "add", "text": "Never use the warning colour in UI." },
+      { "action": "add", "repo": "r1", "text": "Use Signal palette tokens for badges." },
+      { "action": "add", "scope": "global", "text": "Keep commit subjects short.", "enabled": false },
+      { "action": "list" },
+      { "action": "toggle", "id": "sd-1" },
+      { "action": "remove", "id": "sd-2" }
+    ],
     "get_person": [{ "id": "p3fa91c2e" }, { "id": "t5" }, { "name": "Sam" }],
     "get_integrations": [{}],
     "get_capabilities": [{}, { "repo": "r1" }],
@@ -123,7 +131,14 @@
       { "operation": "promote", "chat": "dc-1234", "title": "Replace placeholder case studies", "goal": "Swap the sample case study with a real shipped project.", "planning": "auto" },
       { "operation": "ship", "chat": "dc-1234", "mode": "ship" }
     ],
-    "propose_report_followups": [{ "task": "t-42" }, { "task": "t-42", "indices": [1, 2], "planning": "skip" }]
+    "propose_report_followups": [{ "task": "t-42" }, { "task": "t-42", "indices": [1, 2], "planning": "skip" }],
+    "shared_browser": [
+      { "action": "status" },
+      { "action": "open", "profile": "work", "url": "https://developer.apple.com/account" },
+      { "action": "screenshot", "session": "br-work" },
+      { "action": "request_human_takeover", "session": "br-work", "reason": "2FA login required" },
+      { "action": "close", "session": "br-work" }
+    ]
   },
   "gateway": {
     "get_project_context": [{ "repo": "/repo/demo", "query": "footer" }, { "repo": "/repo/demo", "query": "src/serve.ts", "mode": "impact" }],

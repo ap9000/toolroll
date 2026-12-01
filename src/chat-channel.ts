@@ -819,6 +819,7 @@ export const CHAT_ACTION_PARITY: Record<
   commit_to: { support: "direct", how: "Records what the lead promised to follow up on (a task, attempt, check or time; 7 days at most). The follow pass says one line when it is met, in the shared conversation and on the chat the promise was made on.", gap: null },
   release_commitment: { support: "direct", how: "Stops following up on one of the person's open promises, with the reason.", gap: null },
   remember: { support: "direct", how: "Proposes a correction or lasting preference as a decision, project instruction or about-you card, through the shared confirm door; an about-you card shows the line it replaces.", gap: null },
+  manage_standing_directions: { support: "direct", how: "Runs during a turn: lists, adds, turns on or off, or removes a Standing Direction at once, in the same store Settings → Standing directions edits; a project direction names one of the person's admitted projects.", gap: null },
   get_person: { support: "direct", how: "Read during a turn: one person, subagent or team chat in full, with their open tasks.", gap: null },
   get_integrations: { support: "direct", how: "Read during a turn: which chat apps, email, GitHub, project tools and monitoring are Connected, Not set up or Broken, as Settings → Integrations shows them.", gap: null },
   get_capabilities: { support: "direct", how: "Read during a turn: which agents are signed in, which workers are online, which tools and skills work, which integrations are connected and what checks the project runs, each with its next step and settings link.", gap: null },
@@ -1001,6 +1002,10 @@ export const CHAT_ACTION_PARITY: Record<
     support: "direct",
     how: "Batch-drafts standard Task confirmation cards from a verified Scout Report's follow-up recommendations through the shared door.",
     gap: null,
+  },  shared_browser: {
+    support: "missing",
+    how: "Refused on the phone by design: the Shared Browser is driven only from the person's own conversation in the console on this computer; a phone turn has no browser to drive, so the tool answers in words and nothing opens.",
+    gap: "No phone path by design: open the Shared Browser from the Mac app (⌘⇧B) or the console on this computer, and sign in there when it asks for a takeover.",
   },
 };
 

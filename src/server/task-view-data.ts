@@ -281,7 +281,8 @@ export function approvalSheetPartsData(input: ApprovalSheetInput): {
   const briefText = repairText === null ? null : scope.goal.slice(repairText.index).replace(/^\s*—\s*/, "");
   const briefShown = briefText === null ? null : briefText.replace(/\b(c\d+)\b/g, id => {
     const named = scope.acceptance.find(one => one.id === id);
-    return named === undefined ? id : `“${named.statement.replace(/[.\s]+$/, "")}”`;
+    // The signed brief stays whole (a yes never sees less than it signs): each id keeps its place, its words beside it.
+    return named === undefined ? id : `${id} (“${named.statement.replace(/[.\s]+$/, "")}”)`;
   });
   const riskyRows = [...summary.decisions.filter(one => one.risky === true && !one.fields.includes("releaseTerms") && !one.fields.includes("releaseCheck")), ...summary.differs];
   const termRowData = (one: SummaryRow): BrowserPlanTermRow => {
