@@ -183,7 +183,8 @@ This is a local layout action; use the terminal palette to reach it from chat.
 | `a` | Inspect and accept the result |
 | `r` | Send back with a note; on a failed task, review and retry |
 | `t` | Open build shell (separate copy of the latest build) |
-| `L` | Cycle one panel, two side by side, or a grid of four |
+| `V` | Cycle one panel, two side by side, or a grid of four |
+| `L` | Live fleet overview: every running agent, its helpers and files |
 | `o` / `O` | Focus the next / previous pane |
 | `<` / `>` | Narrow / widen the list with one panel, or the focused panel in a split |
 | `=` | Even the splits and restore the usual list width |

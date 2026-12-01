@@ -118,7 +118,8 @@ impl App {
                         self.diff_is_live = false;
                         fx.push(self.ask_diff(task.clone()));
                     } else if waiting.is_none() && live_run.is_some() {
-                        if (!self.diff_is_live || self.diff.as_ref().map(|d| d.run) != Some(live_run))
+                        if (!self.diff_is_live
+                            || self.diff.as_ref().map(|d| d.run) != Some(live_run))
                             && self.diff_wanted.as_ref().map(|a| a.run) != Some(live_run)
                         {
                             fx.push(self.ask_diff(task.clone()));
@@ -1262,7 +1263,9 @@ impl App {
         if self.ticks.is_multiple_of(16)
             && self.tab == Tab::Diff
             && self.diff_wanted.is_none()
-            && self.steps_here().is_some_and(|s| s.live_run.is_some() && s.review.is_none())
+            && self
+                .steps_here()
+                .is_some_and(|s| s.live_run.is_some() && s.review.is_none())
         {
             if let Some(id) = self.selected_id() {
                 fx.push(self.ask_diff(id));

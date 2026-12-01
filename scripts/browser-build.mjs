@@ -4,7 +4,7 @@ import { build } from "esbuild";
 import { createHash } from "node:crypto";
 import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { brotliCompressSync, constants as zlib, gzipSync } from "node:zlib";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -61,7 +61,9 @@ const chunks = {};
 const lazy = {};
 let workspaceImports = [];
 const BANNER = "/*! Third-party notices: /assets/THIRD_PARTY_NOTICES.txt */";
-const base = path => path.slice(path.lastIndexOf("/") + 1);
+// A file's name: metafile paths are relative with "/", outputFiles' are absolute with the platform's separator (a
+// backslash on Windows), so both go through the platform's basename, which on Windows splits on either.
+const base = path => basename(path);
 
 /**
  * The chunks the workspace bundle imports at once arrive together on every page, so they are one file, `chunk-core`.
@@ -95,7 +97,11 @@ async function joinAtOnce(built) {
             if (args.kind === "dynamic-import") throw new Error(`browser build: ${name} imports ${target}, a piece of core, dynamically`);
             return { path: target, namespace: "piece" };
           });
-          builder.onLoad({ filter: /.*/, namespace: "piece" }, args => ({ contents: piece(args.path), loader: "js", resolveDir: outdir }));
+          builder.onLoad({ filter: /.*/, namespace: "piece" }, args => {
+            const contents = piece(args.path);
+            if (contents === undefined) throw new Error(`browser build: ${name} imports ${args.path}, which pass one did not write`);
+            return { contents, loader: "js", resolveDir: outdir };
+          });
         },
       }] });
     const info = Object.values(out.metafile.outputs)[0];

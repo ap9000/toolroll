@@ -114,11 +114,15 @@ fn live_diff_fetches_live_worktree_shows_indicator_and_falls_back_on_error() {
         .unwrap();
     let fallback_fx = app2.update(Msg::LiveRunDiff(
         ask2,
-        Err(ApiError::Refused("Couldn't read the live worktree changes (status 404).".into())),
+        Err(ApiError::Refused(
+            "Couldn't read the live worktree changes (status 404).".into(),
+        )),
     ));
     assert!(!app2.diff_is_live);
     assert!(
-        fallback_fx.iter().any(|e| matches!(e, Effect::FetchDiff(_))),
+        fallback_fx
+            .iter()
+            .any(|e| matches!(e, Effect::FetchDiff(_))),
         "404 on live diff should fall back cleanly to sealed FetchDiff: {fallback_fx:?}"
     );
 }
@@ -164,7 +168,10 @@ fn unfocused_split_pane_tracks_and_renders_subagent_activity() {
     let (count, latest) = subagent_summary(&watch.transcript).expect("two active helpers");
     assert_eq!(count, 2);
     assert_eq!(latest, "Ran cargo test");
-    assert_eq!(subagent_header_text(count, &latest), "2 helpers · Ran cargo test");
+    assert_eq!(
+        subagent_header_text(count, &latest),
+        "2 helpers · Ran cargo test"
+    );
 
     let shown = screen_no_amber(&mut app, 160, 34);
     assert!(
@@ -225,8 +232,14 @@ fn live_fleet_overview_navigation_rendering_and_actions() {
 
     let shown = screen_no_amber(&mut app, 140, 32);
     assert!(shown.contains("Live fleet"), "{shown}");
-    assert!(shown.contains("Role") && shown.contains("Project") && shown.contains("Elapsed"), "{shown}");
-    assert!(shown.contains("Upgrade the test runner") || shown.contains("Upgrade"), "{shown}");
+    assert!(
+        shown.contains("Role") && shown.contains("Project") && shown.contains("Elapsed"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("Upgrade the test runner") || shown.contains("Upgrade"),
+        "{shown}"
+    );
 
     // j selects t-live, k goes back, j selects t-live again.
     app.key(key('j'));

@@ -127,47 +127,47 @@ pub fn subagent_summary(t: &Transcript) -> Option<(usize, String)> {
                 ended.insert(*s);
             }
             LiveRecord::Step {
-                kind, target, s, ..
+                kind,
+                target,
+                s: Some(st),
+                ..
             } => {
-                if let Some(st) = s {
-                    if !streams.contains(st) {
-                        streams.push(*st);
-                    }
-                    let line = format!(
-                        "{} {}",
-                        crate::transcript::verb(kind),
-                        clean(target.as_deref().unwrap_or(""))
-                    )
-                    .trim()
-                    .to_string();
-                    if !line.is_empty() {
-                        latest_by_stream.insert(*st, line);
-                    }
+                if !streams.contains(st) {
+                    streams.push(*st);
+                }
+                let line = format!(
+                    "{} {}",
+                    crate::transcript::verb(kind),
+                    clean(target.as_deref().unwrap_or(""))
+                )
+                .trim()
+                .to_string();
+                if !line.is_empty() {
+                    latest_by_stream.insert(*st, line);
                 }
             }
-            LiveRecord::Say { t: lines, s, .. } => {
-                if let Some(st) = s {
-                    if !streams.contains(st) {
-                        streams.push(*st);
-                    }
-                    if let Some(line) = lines
-                        .iter()
-                        .rev()
-                        .map(|l| clean(l))
-                        .find(|l| !l.trim().is_empty())
-                    {
-                        latest_by_stream.insert(*st, line);
-                    }
+            LiveRecord::Say {
+                t: lines,
+                s: Some(st),
+                ..
+            } => {
+                if !streams.contains(st) {
+                    streams.push(*st);
+                }
+                if let Some(line) = lines
+                    .iter()
+                    .rev()
+                    .map(|l| clean(l))
+                    .find(|l| !l.trim().is_empty())
+                {
+                    latest_by_stream.insert(*st, line);
                 }
             }
             _ => {}
         }
     }
 
-    let active: Vec<i64> = streams
-        .into_iter()
-        .filter(|s| !ended.contains(s))
-        .collect();
+    let active: Vec<i64> = streams.into_iter().filter(|s| !ended.contains(s)).collect();
     if active.is_empty() {
         return None;
     }

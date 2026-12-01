@@ -102,7 +102,9 @@ const CRASH = /Unhandled 'error' event|node:events:\d+|at ChildProcess\._handle\
 /** `toolroll` at a pseudo-terminal in the project; resolves when it exits, or once the screen opened and it was stopped. */
 function start(project) {
   return new Promise(resolve => {
-    const child = spawn("script", ["-qfec", "toolroll", "/dev/null"], { cwd: project, env: { ...process.env, TERM: "xterm-256color", COLUMNS: "120", LINES: "40" }, stdio: ["pipe", "pipe", "pipe"] });
+    // `script` gives its pseudo-terminal the size of its own stdin's terminal, and a pipe has none (0x0): sized first,
+    // as a person's terminal window is, or the workbench has no screen to draw on.
+    const child = spawn("script", ["-qfec", "stty cols 120 rows 40 && exec toolroll", "/dev/null"], { cwd: project, env: { ...process.env, TERM: "xterm-256color", COLUMNS: "120", LINES: "40" }, stdio: ["pipe", "pipe", "pipe"] });
     let out = "";
     let opened = false;
     let settled = false;
