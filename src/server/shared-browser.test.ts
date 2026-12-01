@@ -552,5 +552,11 @@ describe("Deferred Lead tool: shared_browser", () => {
     // Unknown/credential actions are rejected by strict contract
     const badAction = executeLeadTool(ctx, "shared_browser", { action: "fill_password" });
     expect(badAction.ok).toBe(false);
+
+    // A phone or chat-app turn carries no browser runner: the tool answers in words and nothing opens.
+    const { sharedBrowser: _runner, ...phoneCtx } = ctx;
+    for (const action of ["status", "open", "screenshot", "request_human_takeover", "close"] as const) {
+      expect(executeLeadTool(phoneCtx, "shared_browser", { action, session: "br-work" })).toEqual({ ok: false, message: "Shared browser isn't available in this conversation." });
+    }
   });
 });
