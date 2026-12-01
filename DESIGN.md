@@ -362,10 +362,10 @@ The palette is a true neutral grey ramp with one ink accent and three quiet stat
 
 ## Typography
 
-**Body Font:** Geist (with ui-sans-serif, system-ui, -apple-system, Segoe UI)
-**Label/Mono Font:** Geist Mono (with ui-monospace, SF Mono, Menlo, Consolas)
+**Body Font:** Geist (with Geist Fallback, ui-sans-serif, system-ui, -apple-system, Segoe UI)
+**Label/Mono Font:** Geist Mono (with Geist Mono Fallback, ui-monospace, SF Mono, Menlo, Consolas)
 
-Both families are self-hosted as latin woff2 at weights 400, 500 and 600 from `/fonts`, with `font-display: swap`. No CDN is used.
+Both families are self-hosted as latin woff2 at weights 400, 500 and 600 from `/fonts`, with `font-display: swap`. No CDN is used. Geist Fallback and Geist Mono Fallback are not typefaces of their own: they are local Arial and Menlo sized and spaced to Geist's metrics (`src/late-fonts.ts`), so text drawn while Geist loads takes the same room and the swap moves nothing. A phone's first visit draws in the system face and fetches Geist once the page answers; Geist shows from the next page on.
 
 **Character:** Geist is a neutral, slightly engineered grotesque, set tight at display sizes and plain at 13px. Geist Mono sits beside it as a second voice kept for what a machine said.
 
