@@ -50,6 +50,7 @@ import type {
   ProviderKeyRow,
   SettingsBlockItem,
   SettingsFieldSpec,
+  SettingsBrowserView,
   SettingsSectionBlock,
   SkillLibraryViewData,
   SpendViewData,
@@ -205,6 +206,15 @@ import { proposeNetworkChanges } from "../route-change.js";
 type ChatAppAction = "connect" | "pair" | "unpair" | "disconnect" | "alerts";
 export function createSettingsHandlers(runtime: ServerRuntime) {
   const { identities, store, providerHome, managedRepos, consoleProjects, sendScreen, chromeFor, connectionCheck, connectionKnown, lastChecks, checkRelease, clock, modelCatalog, modelSeams, toolsViewOf, codexServers, projectViewOf, sessions, restricted, options, integrations, consoleOrigin, evidenceRoot, storagePool, visible, ssoSettings, checkLocalAgents, chatKeyFor, chatCatalog, chatCatalogKnown, leadWords, agentSignInCommand, settingsUpdates, phoneSetup, authenticateApprover, authenticateCredential, deletedRepos, projectOf, providerFor, admissionList, toolHome, connectVisits, mintApprovalNonce, consumeApprovalNonce, googleVisits } = runtime;
+
+  /** A Settings page drawn from section blocks (settings-form.tsx SettingsSectionBlockView): its notices from the address
+   * unless given, and Back to its group's page unless it is a group's page itself (`back: null`). */
+  type AreaPage = { group: Extract<SettingsBrowserView, { kind: "settings-area" }>["group"]; heading?: string; lead: string; back?: null; said?: string | null; problem?: string | null; jump?: Extract<SettingsBrowserView, { kind: "settings-area" }>["jump"]; askedSection?: string | null; sections: SettingsSectionBlock[] };
+  const areaScreen = (ctx: HandlerContext, title: string, page: AreaPage, chrome: "settings" | "projects" = "settings", sensitive = true) => sendScreen(ctx.response, 200, settingsViewScreen(title, {
+    kind: "settings-area", group: page.group, title: page.heading ?? title, lead: page.lead, ...(page.back === null ? {} : { back: `/settings/${page.group}` }),
+    said: page.said !== undefined ? page.said : ctx.url.searchParams.get("said"), problem: page.problem !== undefined ? page.problem : ctx.url.searchParams.get("problem"),
+    jump: page.jump ?? [], askedSection: page.askedSection ?? null, sections: page.sections,
+  }, { chrome: chromeFor(ctx.project, chrome), sensitive }));
 
   // What agent work cost, by month: API dollars, plan usage and unknown cost apart (spend-report.ts), with this
   // month's limits first. An instance operator's page. A limit opens its form in place (?edit=<scope:key>) and saves
@@ -562,24 +572,13 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
   }
   // Sprint 8: Settings → Policy, the organisation policy and its history. Anyone signed in reads it; an instance operator changes it.
   async function policyPage(ctx: HandlerContext): Promise<void> {
-    const { url, who, response, project } = ctx;
+    const { who } = ctx;
     const repos = consoleProjects();
     const toolNames = [...new Set(repos.flatMap(repo => store.projectTools(repo).map(one => one.name)))].sort();
     const policy = store.orgPolicy();
     const canChange = who.via === "cookie" && store.isInstanceOperator(who.name);
     const history = store.policyHistory(50);
-    return sendScreen(response, 200, settingsViewScreen("Policy", {
-      kind: "settings-area",
-      group: "approval",
-      title: "Policy",
-      lead: "Limits no task can go past, whatever its mode or approver.",
-      back: "/settings/approval",
-      said: url.searchParams.get("said"),
-      problem: url.searchParams.get("problem"),
-      jump: [],
-      askedSection: null,
-      sections: buildPolicySections(policy, history, canChange, toolNames),
-    }, { chrome: chromeFor(project, "settings"), sensitive: true }));
+    return areaScreen(ctx, "Policy", { group: "approval", lead: "Limits no task can go past, whatever its mode or approver.", sections: buildPolicySections(policy, history, canChange, toolNames) });
   }
   // Settings → Flows: the starter flows live under New flow → Starter flows now. This address (and a task's "Do this
   // every time…", ?starter=) lands there with the project, the starter asked about and how a switch went.
@@ -595,44 +594,22 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
   }
   // Settings → Integrations: which integrations work. The list is the last checks; a render never waits on one.
   async function integrationsPage(ctx: HandlerContext): Promise<void> {
-    const { url, response, project } = ctx;
+    const { response } = ctx;
     const who = browserCaller(ctx.who);
     if (!options.configDir) return refuse(response, who, 403, "An installation approver sees integrations.", "/settings");
     const list = integrations.list();
-    return sendScreen(response, 200, settingsViewScreen("Integrations", {
-      kind: "settings-area",
-      group: "system",
-      title: "Integrations",
-      lead: "Which connected services work.",
-      back: "/settings/system",
-      said: url.searchParams.get("said"),
-      problem: url.searchParams.get("problem"),
-      jump: [],
-      askedSection: null,
-      sections: buildIntegrationsSections(list, integrations.checking, toolSecretStorage()),
-    }, { chrome: chromeFor(project, "settings") }));
+    return areaScreen(ctx, "Integrations", { group: "system", lead: "Which connected services work.", sections: buildIntegrationsSections(list, integrations.checking, toolSecretStorage()) }, "settings", false);
   }
   // v104: Settings → Monitoring, where the audit stream and traces go. An instance operator's page.
   async function monitoringPage(ctx: HandlerContext): Promise<void> {
-    const { url, request, response, project } = ctx;
+    const { request, response } = ctx;
     const who = browserCaller(ctx.who);
     if (!options.configDir) return refuse(response, who, 403, "An instance operator sets up monitoring.", "/settings");
     const m = readMonitoring(options.configDir);
     const statusList = store.monitoringStatus();
     const head = store.ledgerHeadId();
     const origin = consoleOrigin(request.headers.host);
-    return sendScreen(response, 200, settingsViewScreen("Monitoring", {
-      kind: "settings-area",
-      group: "system",
-      title: "Monitoring",
-      lead: "Send the audit stream and traces to your own systems.",
-      back: "/settings/system",
-      said: url.searchParams.get("said"),
-      problem: url.searchParams.get("problem"),
-      jump: [],
-      askedSection: null,
-      sections: buildMonitoringSections(m, statusList, head, origin),
-    }, { chrome: chromeFor(project, "settings"), sensitive: true }));
+    return areaScreen(ctx, "Monitoring", { group: "system", lead: "Send the audit stream and traces to your own systems.", sections: buildMonitoringSections(m, statusList, head, origin) });
   }
   // Settings → Updates: the installed version, three ways to update, the update's steps live, then What's new. An instance operator's page.
   async function updatesPage(ctx: HandlerContext): Promise<void> {
@@ -694,93 +671,49 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
   }
   // v105: Settings → Retention, how long each kind of data is kept. An instance operator's page.
   async function retentionPage(ctx: HandlerContext): Promise<void> {
-    const { url, response, now, project } = ctx;
+    const { now } = ctx;
     browserCaller(ctx.who);
     const periods = store.retentionPeriods();
     const chosen = Object.keys(store.retentionChosen()) as RetentionKind[];
     const plan = retentionPlan(store, evidenceRoot, now);
     const lastSweep = lastSweepAt(store);
-    return sendScreen(response, 200, settingsViewScreen("Retention", {
-      kind: "settings-area",
-      group: "system",
-      title: "Retention",
-      lead: "How long each kind of data is kept.",
-      back: "/settings/system",
-      said: url.searchParams.get("said"),
-      problem: url.searchParams.get("problem"),
-      jump: [],
-      askedSection: null,
-      sections: buildRetentionSections(periods, chosen, plan.counts, lastSweep),
-    }, { chrome: chromeFor(project, "settings"), sensitive: true }));
+    return areaScreen(ctx, "Retention", { group: "system", lead: "How long each kind of data is kept.", sections: buildRetentionSections(periods, chosen, plan.counts, lastSweep) });
   }
   // Settings → Storage: what task checkouts use, cleaning up now (the preview behind the password), and when a
   // finished task's clean checkout goes by itself. An instance operator's page.
   async function storagePage(ctx: HandlerContext): Promise<void> {
-    const { url, response, now, project } = ctx;
+    const { response, now } = ctx;
     const who = browserCaller(ctx.who);
     const databaseFile = store.databaseFile();
     if (databaseFile === null) return refuse(response, who, 403, "An instance operator looks after storage.", "/settings");
     const measured = lastChecks.known<CheckoutPlan>("storage");
     if (measured === null) {
-      return sendScreen(response, 200, settingsViewScreen("Storage", {
-        kind: "settings-area",
-        group: "system",
-        title: "Storage",
-        lead: "Task folders on this computer, and cleaning them up.",
-        back: "/settings/system",
-        said: null,
-        problem: null,
-        jump: [],
-        askedSection: null,
-        sections: [{
+      return areaScreen(ctx, "Storage", { group: "system", lead: "Task folders on this computer, and cleaning them up.", said: null, problem: null, sections: [{
           id: "storage",
           title: "Task folders not measured yet",
           lead: "Toolroll measures the task folders in the background. Check now measures them at once.",
           items: [{ type: "form", form: { action: "/settings/storage/check", save: { label: "Check now", sm: true }, fields: [] } }],
-        }],
-      }, { chrome: chromeFor(project, "settings") }));
+        }] }, "settings", false);
     }
     const plan = { ...measured.value, cleanup: store.checkoutCleanup(), idle: checkoutIdle(store) };
     const sweep = { last: lastSweep(store), off: storageSweepOff(), schedule: sweepSchedule(store, now) };
     const measuredTime = new Date(measured.at).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
-    return sendScreen(response, 200, settingsViewScreen("Storage", {
-      kind: "settings-area",
-      group: "system",
-      title: "Storage",
-      lead: "Task folders on this computer, and cleaning them up.",
-      back: "/settings/system",
-      said: url.searchParams.get("said"),
-      problem: url.searchParams.get("problem"),
-      jump: [],
-      askedSection: null,
-      sections: buildStorageSections(plan, sweep, landedSummary(store), measuredTime),
-    }, { chrome: chromeFor(project, "settings"), sensitive: true }));
+    return areaScreen(ctx, "Storage", { group: "system", lead: "Task folders on this computer, and cleaning them up.", sections: buildStorageSections(plan, sweep, landedSummary(store), measuredTime) });
   }
   // Settings → Projects → Pull requests: one project's setup.
   async function pullRequestsPage(ctx: HandlerContext): Promise<void> {
-    const { url, who, response, project } = ctx;
+    const { who } = ctx;
     const known = [...new Set([...managedRepos(), ...store.knownRepos(), ...store.listProjects().map(one => one.path)])];
     const repo = projectForPage(ctx, "/settings/pull-requests", "Pull requests", known);
     if (repo === null || who.via !== "cookie") return;
     const publishing = publishingOf(store, repo);
     const canChange = who.role === "approver" && !store.isDemo();
     const check = publishing.on || !canChange ? null : lastChecks.known<Awaited<ReturnType<typeof checkPublishing>>>(`publishing:${repo}`)?.value ?? "unchecked";
-    return sendScreen(response, 200, settingsViewScreen("Pull requests", {
-      kind: "settings-area",
-      group: "projects",
-      title: "Pull requests",
-      lead: `How finished work in ${projectName(repo)} reaches GitHub.`,
-      back: "/settings/projects",
-      said: url.searchParams.get("said"),
-      problem: url.searchParams.get("problem"),
-      jump: [],
-      askedSection: null,
-      sections: buildPullRequestsSections(repo, projectName(repo), canChange, publishing, check),
-    }, { chrome: chromeFor(project, "projects"), sensitive: true }));
+    return areaScreen(ctx, "Pull requests", { group: "projects", lead: `How finished work in ${projectName(repo)} reaches GitHub.`, sections: buildPullRequestsSections(repo, projectName(repo), canChange, publishing, check) }, "projects");
   }
   // Settings → Projects → Checks: how much checks after each build, and the quick command beside the full one.
   async function checksPage(ctx: HandlerContext): Promise<void> {
-    const { url, who, response, project } = ctx;
+    const { who } = ctx;
     const known = [...new Set([...managedRepos(), ...store.knownRepos(), ...store.listProjects().map(one => one.path)])];
     const repo = projectForPage(ctx, "/settings/checks", "Checks", known);
     if (repo === null || who.via !== "cookie") return;
@@ -793,22 +726,11 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     const batch = projectBatchChecks(store, repo).on;
     const fast = fastStartOn(store, repo);
     const needsPassword = who.authority === "local-owner" && store.accountOf(who.name)?.passwordSet !== true;
-    return sendScreen(response, 200, settingsViewScreen("Checks", {
-      kind: "settings-area",
-      group: "projects",
-      title: "Checks",
-      lead: `What runs after each build in ${projectName(repo)}.`,
-      back: "/settings/projects",
-      said: url.searchParams.get("said"),
-      problem: url.searchParams.get("problem"),
-      jump: [],
-      askedSection: null,
-      sections: buildChecksSections(repo, canChange, level, full, quick, suggestion, review.on, batch, fast, needsPassword),
-    }, { chrome: chromeFor(project, "projects"), sensitive: true }));
+    return areaScreen(ctx, "Checks", { group: "projects", lead: `What runs after each build in ${projectName(repo)}.`, sections: buildChecksSections(repo, canChange, level, full, quick, suggestion, review.on, batch, fast, needsPassword) }, "projects");
   }
   // Sprint 8: Settings → Backups, how the last backup went and the schedule. An instance operator's page.
   async function backupsPage(ctx: HandlerContext): Promise<void> {
-    const { url, response, now, project } = ctx;
+    const { response, now } = ctx;
     const who = browserCaller(ctx.who);
     const databaseFile = store.databaseFile();
     if (databaseFile === null) return refuse(response, who, 403, "An instance operator looks after backups.", "/settings");
@@ -818,34 +740,12 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     const runs = store.backupRuns(20);
     const liveFolder = liveFolderOf(live.settings, databaseFile);
     const newest = liveCopies(liveFolder, databaseTag(databaseFile))[0] ?? null;
-    return sendScreen(response, 200, settingsViewScreen("Backups", {
-      kind: "settings-area",
-      group: "system",
-      title: "Backups",
-      lead: "When and where the database is copied.",
-      back: "/settings/system",
-      said: url.searchParams.get("said"),
-      problem: url.searchParams.get("problem"),
-      jump: [],
-      askedSection: null,
-      sections: buildBackupSections(settings, folder, defaultBackupFolder(databaseFile), runs, live, liveFolder, newest?.name ?? null, now),
-    }, { chrome: chromeFor(project, "settings"), sensitive: true }));
+    return areaScreen(ctx, "Backups", { group: "system", lead: "When and where the database is copied.", sections: buildBackupSections(settings, folder, defaultBackupFolder(databaseFile), runs, live, liveFolder, newest?.name ?? null, now) });
   }
   // v105: Settings → Data, where an instance operator downloads everything. The download is a POST with the password.
   async function dataPage(ctx: HandlerContext): Promise<void> {
-    const { url, response, project } = ctx;
     browserCaller(ctx.who);
-    return sendScreen(response, 200, settingsViewScreen("Data", {
-      kind: "settings-area",
-      group: "system",
-      title: "Data export",
-      lead: "Everything except secrets, as one download.",
-      back: "/settings/system",
-      said: null,
-      problem: url.searchParams.get("problem"),
-      jump: [],
-      askedSection: null,
-      sections: [{
+    return areaScreen(ctx, "Data", { group: "system", heading: "Data export", lead: "Everything except secrets, as one download.", said: null, sections: [{
         id: "data-export",
         title: "Download data export",
         items: [
@@ -864,50 +764,28 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
             },
           },
         ],
-      }],
-    }, { chrome: chromeFor(project, "settings"), sensitive: true }));
+      }] });
   }
   // v100: Settings → Sign-in, the identity provider people sign in with. An instance operator's page.
   async function signInPage(ctx: HandlerContext): Promise<void> {
-    const { url, request, response, project } = ctx;
+    const { request, response } = ctx;
     const who = browserCaller(ctx.who);
     if (!options.configDir) return refuse(response, who, 403, "An instance operator sets up sign-in.", "/settings");
     const origin = consoleOrigin(request.headers.host);
     const projects = consoleProjects().map(path => ({ path, name: projectName(path) }));
     const settings = ssoSettings();
     const linked = settings !== null && store.ssoIdentitiesOf(who.name).some(one => one.issuer.replace(/\/+$/, "") === settings.issuer);
-    return sendScreen(response, 200, settingsViewScreen("Sign-in", {
-      kind: "settings-area",
-      group: "access",
-      title: "Sign-in with a provider",
-      lead: "OpenID Connect sign-in for your team.",
-      back: "/settings/access",
-      said: url.searchParams.get("said"),
-      problem: url.searchParams.get("problem"),
-      jump: [],
-      askedSection: null,
-      sections: buildSsoSections(settings, origin === null ? null : `${origin}${SSO_CALLBACK}`, projects, linked),
-    }, { chrome: chromeFor(project, "settings"), sensitive: true }));
+    return areaScreen(ctx, "Sign-in", { group: "access", heading: "Sign-in with a provider", lead: "OpenID Connect sign-in for your team.", sections: buildSsoSections(settings, origin === null ? null : `${origin}${SSO_CALLBACK}`, projects, linked) });
   }
   /** Passwordless (docs/plans/passwordless.md): the switch, and the trade in plain words. */
   async function passwordlessPage(ctx: HandlerContext): Promise<void> {
-    const { url, response, project } = ctx;
+    const { url } = ctx;
     browserCaller(ctx.who);
     const setting = passwordlessSetting(store);
     const said = url.searchParams.get("said"), problem = url.searchParams.get("problem");
     const since = setting.at === null ? null : `${setting.on ? "on" : "off"} since ${new Date(setting.at).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" })}, by ${setting.setBy ?? "someone"}`;
     const on = sessionStandsIn(store);
-    return sendScreen(response, 200, settingsViewScreen("Passwordless", {
-      kind: "settings-area",
-      group: "access",
-      title: "Passwordless",
-      lead: "Sign in once; most approvals then need no password.",
-      back: "/settings/access",
-      said,
-      problem,
-      jump: [],
-      askedSection: null,
-      sections: [{
+    return areaScreen(ctx, "Passwordless", { group: "access", lead: "Sign in once; most approvals then need no password.", said, problem, sections: [{
         id: "passwordless",
         title: `Passwordless is ${on ? "on" : "off"}`,
         ...(since === null ? {} : { state: ` · ${since}` }),
@@ -920,8 +798,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
             ? { type: "form", form: { action: "/settings/passwordless", hidden: { action: "off" }, save: { label: "Turn Passwordless off" }, fields: [] } }
             : { type: "form", form: { id: "passwordless-form", proof: "passwordless-on", action: "/settings/passwordless", hidden: { action: "on" }, save: { label: "Turn Passwordless on" }, confirm: "Turn Passwordless on", fields: [] } },
         ],
-      }],
-    }, { chrome: chromeFor(project, "settings"), sensitive: true }));
+      }] });
   }
   async function passwordlessSave(ctx: HandlerContext): Promise<void> {
     const { response, now, posted } = ctx;
@@ -3695,17 +3572,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     if (!resolved.ok) return refuse(response, who, resolved.status, resolved.message, "/settings");
     const asked = askedSection(url);
     const drawn = renderAreaData("general", sectionImplsFor(NO_SUBJECT), sectionBase(who, resolved.project, now), asked);
-    return sendScreen(response, 200, settingsViewScreen("General", {
-      kind: "settings-area",
-      group: "general",
-      title: "General",
-      lead: "How Toolroll looks and behaves in this browser.",
-      said: url.searchParams.get("said"),
-      problem: url.searchParams.get("problem"),
-      jump: drawn.jump,
-      askedSection: asked.section,
-      sections: drawn.sections,
-    }, { chrome: chromeFor(project, "settings") }));
+    return areaScreen(ctx, "General", { group: "general", lead: "How Toolroll looks and behaves in this browser.", back: null, jump: drawn.jump, askedSection: asked.section, sections: drawn.sections }, "settings", false);
   }
   async function computersPage(ctx: HandlerContext): Promise<void> {
     const { url, who, response, now, project } = ctx;
@@ -3715,17 +3582,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     if (!subject.ok) return refuse(response, who, subject.status, subject.message, "/settings/computers");
     const asked = askedSection(url);
     const drawn = renderAreaData("computers", sectionImplsFor(subject.subject), sectionBase(who, resolved.project, now), asked);
-    return sendScreen(response, 200, settingsViewScreen("Computers", {
-      kind: "settings-area",
-      group: "computers",
-      title: "Computers",
-      lead: "The computers that build approved work.",
-      said: url.searchParams.get("said"),
-      problem: url.searchParams.get("problem"),
-      jump: drawn.jump,
-      askedSection: asked.section,
-      sections: drawn.sections,
-    }, { chrome: chromeFor(project, "settings") }));
+    return areaScreen(ctx, "Computers", { group: "computers", lead: "The computers that build approved work.", back: null, jump: drawn.jump, askedSection: asked.section, sections: drawn.sections }, "settings", false);
   }
   // Settings → Advanced is General's Advanced section now: a permanent redirect (retired-routes.ts SETTINGS_RETIRED).
   async function advancedRetired(ctx: HandlerContext): Promise<void> {
