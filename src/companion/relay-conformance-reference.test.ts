@@ -283,16 +283,18 @@ describe("reference relay only", () => {
     let open!: () => void;
     const gate = new Promise<void>(resolve => { open = resolve; });
     const decide = RelayRoom.prototype.connect;
-    let held = 0;
+    let held = 0, twoHeld!: () => void;
+    const twoInDecision = new Promise<void>(resolve => { twoHeld = resolve; });
     const spy = vi.spyOn(RelayRoom.prototype, "connect").mockImplementation(async function (this: RelayRoom<unknown>, parsed) {
-      held += 1;
+      if (++held === 2) twoHeld();
       await gate;
       return decide.call(this, parsed);
     });
     try {
       const attempts = phones.map(phone => connect(target, deviceToken(target, m, phone)));
-      await bounded((async () => { while (held < 2) await new Promise(resolve => setTimeout(resolve, 10)); })(), "two upgrades held in the room's decision");
-      await new Promise(resolve => setTimeout(resolve, 150)); // room for a third to get past the cap, were it unguarded
+      // Two held in the room's decision, and the third already answered at the cap (unguarded, it would be held too and
+      // nothing would answer before the gate opens).
+      await bounded(Promise.all([twoInDecision, Promise.race(attempts)]), "two upgrades held and the third refused");
       open();
       const results = await bounded(Promise.all(attempts), "the three upgrades");
       expect(held).toBe(2);
@@ -310,26 +312,38 @@ describe("reference relay only", () => {
     const m = await register(target);
     // Refused by the room (an unknown device): the address's one slot is free again for the daemon.
     expect(await refusedWith(target, deviceToken(target, m, newPhone()))).toMatchObject({ status: 503, code: "daemon_unavailable" });
+    /** The daemon connects once the address's slot is back (a closed socket's slot returns when the relay sees it go). */
+    const daemonWhenFree = () => bounded((async () => {
+      for (;;) { const tried = await connect(target, daemonWsToken(target, m)); if (tried.ws !== undefined) return tried.ws; }
+    })(), "the address's slot back");
     const daemon = await connectDaemon(target, m);
     daemon.ws.close();
     await closeOf(daemon.ws);
+    await daemonWhenFree().then(ws => { ws.close(); return closeOf(ws); }); // the slot the closed daemon held is back
     // A client that leaves while the room decides gives its slot back too.
     let open!: () => void;
     const gate = new Promise<void>(resolve => { open = resolve; });
     const decide = RelayRoom.prototype.connect;
-    const spy = vi.spyOn(RelayRoom.prototype, "connect").mockImplementation(async function (this: RelayRoom<unknown>, parsed) { await gate; return decide.call(this, parsed); });
+    let entered!: () => void, decided: Promise<unknown> = Promise.resolve();
+    const inDecision = new Promise<void>(resolve => { entered = resolve; });
+    const spy = vi.spyOn(RelayRoom.prototype, "connect").mockImplementation(function (this: RelayRoom<unknown>, parsed) {
+      entered();
+      const result = gate.then(() => decide.call(this, parsed));
+      decided = result;
+      return result;
+    });
     try {
       const leaving = new WebSocket(target.wsUrl, { headers: { authorization: `Bearer ${daemonWsToken(target, m)}` } });
       leaving.on("error", () => {});
-      await new Promise(resolve => setTimeout(resolve, 100));
+      await bounded(inDecision, "the upgrade held in the room's decision");
       leaving.terminate();
-      await new Promise(resolve => setTimeout(resolve, 100));
+      await closeOf(leaving);
       open();
+      await decided;
     } finally {
       spy.mockRestore();
     }
-    const again = await connectDaemon(target, m);
-    again.ws.close();
+    (await daemonWhenFree()).close();
   });
 
   test("sweep: tombstones expire after 30 days, rooms without a daemon for 90 days are deleted", async () => {
