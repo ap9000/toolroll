@@ -165,6 +165,13 @@ public final class WorkbenchStore {
     public var projectSettingsTargetName: String? = nil
     public private(set) var projectSettingsSnapshot: ToolrollClient.ProjectSettingsSnapshot? = nil
     public private(set) var standingDirections: [ToolrollClient.StandingDirectionDTO] = []
+    public var isSharedBrowserSheetOpen: Bool = false
+    public private(set) var sharedBrowserState: ToolrollClient.SharedBrowserStateDTO? = nil
+    public private(set) var sharedBrowserFrameData: Data? = nil
+    public private(set) var sharedBrowserCredentials: ToolrollClient.SharedBrowserCredentialsDTO? = nil
+    public private(set) var sharedBrowserBusy: Bool = false
+    public private(set) var sharedBrowserStatus: String? = nil
+    public private(set) var sharedBrowserError: String? = nil
     public var taskViewMode: TaskViewMode = .activity
     public var terminalIsScratch: Bool = false
     private var lastKnownTaskStatuses: [String: TaskStatusTone] = [:]
@@ -4584,6 +4591,150 @@ public final class WorkbenchStore {
             return (true, "Standing direction removed.")
         } catch {
             return (false, error.localizedDescription)
+        }
+    }
+
+    public func refreshSharedBrowser(silent: Bool = false) async {
+        guard !activeProfile.isDemo, let client else { return }
+        if !silent { sharedBrowserError = nil }
+        do {
+            let next = try await client.fetchSharedBrowserState()
+            sharedBrowserState = next
+            if let active = next.activeSession {
+                if let frame = try? await client.fetchSharedBrowserFrame(session: active.id) {
+                    sharedBrowserFrameData = frame
+                }
+            } else {
+                sharedBrowserFrameData = nil
+                sharedBrowserCredentials = nil
+            }
+        } catch {
+            if !silent {
+                sharedBrowserError = error.localizedDescription
+            }
+        }
+    }
+
+    public func openSharedBrowser(profile: String, url: String) async {
+        let trimmed = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let client else { return }
+        sharedBrowserBusy = true
+        sharedBrowserError = nil
+        sharedBrowserStatus = nil
+        defer { sharedBrowserBusy = false }
+        do {
+            _ = try await client.openSharedBrowser(profile: profile, url: trimmed, takeover: true)
+            sharedBrowserStatus = "Opened page in shared browser."
+            await refreshSharedBrowser(silent: true)
+        } catch {
+            sharedBrowserError = error.localizedDescription
+        }
+    }
+
+    public func toggleSharedBrowserTakeover() async {
+        guard let client, let active = sharedBrowserState?.activeSession else { return }
+        let nextTakeover = !active.takeover
+        sharedBrowserBusy = true
+        sharedBrowserError = nil
+        sharedBrowserStatus = nil
+        defer { sharedBrowserBusy = false }
+        do {
+            _ = try await client.setSharedBrowserTakeover(
+                session: active.id,
+                active: nextTakeover,
+                reason: nextTakeover ? "Human took over from Mac" : nil
+            )
+            sharedBrowserStatus = nextTakeover
+                ? "You have control. Agents are paused on this browser."
+                : "Handed back to agent."
+            await refreshSharedBrowser(silent: true)
+            if nextTakeover {
+                await loadSharedBrowserCredentials()
+            } else {
+                sharedBrowserCredentials = nil
+            }
+        } catch {
+            sharedBrowserError = error.localizedDescription
+        }
+    }
+
+    public func sendSharedBrowserInput(
+        kind: String,
+        x: Double? = nil,
+        y: Double? = nil,
+        deltaY: Double? = nil,
+        text: String? = nil,
+        secure: Bool = false,
+        key: String? = nil,
+        url: String? = nil
+    ) async {
+        guard let client, let active = sharedBrowserState?.activeSession else { return }
+        guard active.takeover else {
+            sharedBrowserError = "Take over the browser first before interacting."
+            return
+        }
+        sharedBrowserBusy = true
+        sharedBrowserError = nil
+        defer { sharedBrowserBusy = false }
+        do {
+            _ = try await client.sendSharedBrowserInput(
+                session: active.id,
+                kind: kind,
+                x: x,
+                y: y,
+                deltaY: deltaY,
+                text: text,
+                secure: secure,
+                key: key,
+                url: url
+            )
+            await refreshSharedBrowser(silent: true)
+        } catch {
+            sharedBrowserError = error.localizedDescription
+        }
+    }
+
+    public func loadSharedBrowserCredentials() async {
+        guard let client, let active = sharedBrowserState?.activeSession else {
+            sharedBrowserCredentials = nil
+            return
+        }
+        do {
+            sharedBrowserCredentials = try await client.fetchSharedBrowserCredentials(session: active.id)
+        } catch {
+            sharedBrowserError = error.localizedDescription
+        }
+    }
+
+    public func fillSharedBrowserCredential(itemId: String, itemTitle: String, field: String) async {
+        guard let client, let active = sharedBrowserState?.activeSession else { return }
+        sharedBrowserBusy = true
+        sharedBrowserError = nil
+        sharedBrowserStatus = nil
+        defer { sharedBrowserBusy = false }
+        do {
+            let res = try await client.fillSharedBrowserCredential(session: active.id, itemId: itemId, field: field)
+            sharedBrowserStatus = "Filled \(res.filled) from \(itemTitle) on \(res.origin)."
+            await refreshSharedBrowser(silent: true)
+        } catch {
+            sharedBrowserError = error.localizedDescription
+        }
+    }
+
+    public func closeSharedBrowserSession() async {
+        guard let client, let active = sharedBrowserState?.activeSession else { return }
+        sharedBrowserBusy = true
+        sharedBrowserError = nil
+        sharedBrowserStatus = nil
+        defer { sharedBrowserBusy = false }
+        do {
+            _ = try await client.closeSharedBrowser(session: active.id)
+            sharedBrowserFrameData = nil
+            sharedBrowserCredentials = nil
+            sharedBrowserStatus = "Closed shared browser session."
+            await refreshSharedBrowser(silent: true)
+        } catch {
+            sharedBrowserError = error.localizedDescription
         }
     }
 

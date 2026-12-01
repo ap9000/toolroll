@@ -15,6 +15,7 @@ import { Excerpt } from "./result-view.js";
 import { FormToken } from "../ui/post-form.js";
 import { keyed } from "../mutation-key.js";
 import { useBrowserState } from "../render-env.js";
+import { SharedBrowserDrawer } from "./shared-browser-panel.js";
 
 type Tile = { runId: number; role: string; taskId: string; title: string; project: string | null; agent: string; model: string | null; startedAt: string; endedAt: string | null;
   state: "working" | "needs-you" | "done" | "failed" | "stopped" | "parked"; why: "quiet" | "question" | null; quietSince: string | null; local: boolean; parentRun: number | null;
@@ -906,6 +907,7 @@ export function LiveGrid() {
   const [loaded, setLoaded] = useState<"loading" | "ready" | "error">("loading");
   const [lost, setLost] = useState(false);
   const [terminals, setTerminals] = useState(0);
+  const [browserOpen, setBrowserOpen] = useState(false);
   const pointerIn = useRef(false), focusIn = useRef(false);
   const [holding, setHolding] = useState(false);
   const now = useNow(1_000);
@@ -1109,6 +1111,16 @@ export function LiveGrid() {
       <Headline working={working} needsYou={needsYou} shownLive={streamedIds.size} local={tiles.filter(tile => tile.local).length} />
       {waiting && holding && <p className="text-[12px] text-muted-foreground">Changes wait while you look.</p>}
       {lost && <p className="text-[12px] text-muted-foreground" role="status">Reconnecting…</p>}
+      <div className="ml-auto flex items-center gap-2">
+        <button
+          type="button"
+          data-open-shared-browser=""
+          onClick={() => setBrowserOpen(true)}
+          className="inline-flex h-7 items-center gap-1.5 rounded-md !border !border-[var(--so-input-line)] !bg-[var(--so-raised)] px-2.5 text-[12px] font-medium text-foreground transition-colors hover:!border-[var(--so-field-line)] hover:!bg-[var(--so-soft)]"
+        >
+          Shared browser
+        </button>
+      </div>
     </div>
     {loaded === "error" ? <p className="text-[13px] text-muted-foreground" role="status">Couldn't load the agents. Retrying.</p>
       : loaded === "ready" && parents.length === 0 && leads.length === 0 ? <p className="text-[13px] text-muted-foreground">No agents running.</p>
@@ -1128,6 +1140,7 @@ export function LiveGrid() {
     {openRunId !== null && <InspectorDrawer key={openRunId} runId={openRunId} tile={[...tiles, ...shown].find(tile => tile.runId === openRunId) ?? null} stream={streams.get(openRunId) ?? EMPTY}
       streamed={streamedIds.has(openRunId)} now={now} lost={lost} csrf={csrf} actionState={actionStates.get(openRunId)} onAction={onAction} onSent={refresh} onClose={closeRun} showLive={() => showLive(openRunId)} />}
     {openLeadId !== null && <LeadFull key={`lead-${openLeadId}`} thread={openLeadId} lead={leads.find(lead => lead.thread === openLeadId) ?? null} now={now} lost={lost} onClose={closeLead} filed={shown.filter(tile => tile.filedBy?.thread === openLeadId)} />}
+    <SharedBrowserDrawer open={browserOpen} onOpenChange={setBrowserOpen} />
     <Threads refreshKey={tiles.length + leads.length} />
     {terminals > 0 && <p className="border-t border-border pt-3 text-[12px] text-muted-foreground">
       <a href="/term" className="inline-block underline decoration-border underline-offset-4 hover:text-foreground hover:decoration-current phone:min-h-11 phone:py-3"><span className="tabular-nums">{terminals}</span> {terminals === 1 ? "terminal" : "terminals"} you're driving</a></p>}

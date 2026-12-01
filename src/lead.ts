@@ -52,7 +52,7 @@ import { redactSecretLines, scanForSecrets } from "./evidence.js";
 import { redactSecretAssignments } from "./builder.js";
 import { LEAD_CONTRACT } from "./lead-contract.js";
 import { renderStandingDirectionsPrompt } from "./standing-directions.js";
-import { LEAD_CORE_TOOLS, LEAD_MAX_PROPOSALS_PER_TURN, LEAD_TOOL_SCHEMAS, executeLeadTool, isLeadTool, leadViewContextFor, projectLabelForLead, redactForLead, startInputOf, toolResultBytes, type LeadToolContext } from "./lead-tools.js";
+import { LEAD_CORE_TOOLS, LEAD_MAX_PROPOSALS_PER_TURN, LEAD_TOOL_SCHEMAS, executeLeadTool, isLeadTool, leadViewContextFor, projectLabelForLead, redactForLead, sharedBrowserInputOf, startInputOf, toolResultBytes, type LeadToolContext, type LeadToolResult } from "./lead-tools.js";
 import { prepareChatStart, type FastPreview } from "./fast-start.js";
 import type { ReviewSnapshot } from "./chat-review.js";
 import { composeSubscriptionLeadPrompt, performSubscriptionLeadRequest, type SubscriptionLeadEffort, type SubscriptionLeadRunner } from "./subscription-chat.js";
@@ -138,6 +138,8 @@ export type LeadTurnInput = {
   directChatDiff?: (owner: string, threadId: string) => { ok: true; diff: { changedFiles: string[]; diffText: string; dirty: boolean }; running: boolean } | { ok: false; status: number; error: string };
   /** Notify SSE subscribers when Lead updates a Direct Chat thread. */
   publishDirectChat?: (threadId: string) => void;
+  /** Agent-scoped Shared Browser runner for the deferred `shared_browser` tool. */
+  sharedBrowser?: import("./server/shared-browser.js").SharedBrowserLeadRunner;
   /** Validated user-attached images for this turn (sent directly to multimodal Lead models). */
   images?: readonly LeadImageAttachment[];
   /** A queued message sent with attachments and no words: what its row holds (""), when `message` is the words the lead
@@ -784,7 +786,7 @@ export async function runLeadTurn(input: LeadTurnInput): Promise<LeadTurnOutcome
       progress({ kind: "tool", turn: turnId, step: steps, id: progressId, label: leadToolLabel(call.name) });
       // A registered tool this request did not advertise is refused before it is read or run (the only production
       // caller of executeLeadTool): the model learns the road (find_tools, then the next step) and the reply goes on.
-      const toolContext = (): LeadToolContext => ({ store, who, now: clock(), draft, selectEvidence, ...(input.replyImage === undefined ? {} : { replyImage: input.replyImage }), step: steps, readDecisions, readResults, searchedMemory, checkedCapabilities, ask, findTools, ...(input.integrations === undefined ? {} : { integrations: input.integrations }), thread: thread.id, turn: turnId, ...(promiseChannelOfTurn(input.channel) === undefined ? {} : { channel: promiseChannelOfTurn(input.channel)! }), ...(input.evidenceRoot === undefined ? {} : { evidenceRoot: input.evidenceRoot }), ...(input.attachments === undefined ? {} : { attachments: input.attachments }), ...(input.mediaDelivery === undefined ? {} : { mediaDelivery: input.mediaDelivery }), ...(input.view === undefined ? {} : { view: input.view }), ...(input.directChatStop === undefined ? {} : { directChatStop: input.directChatStop }), ...(input.directChatDiff === undefined ? {} : { directChatDiff: input.directChatDiff }), ...(input.publishDirectChat === undefined ? {} : { publishDirectChat: input.publishDirectChat }) });
+      const toolContext = (): LeadToolContext => ({ store, who, now: clock(), draft, selectEvidence, ...(input.replyImage === undefined ? {} : { replyImage: input.replyImage }), step: steps, readDecisions, readResults, searchedMemory, checkedCapabilities, ask, findTools, ...(input.integrations === undefined ? {} : { integrations: input.integrations }), thread: thread.id, turn: turnId, ...(promiseChannelOfTurn(input.channel) === undefined ? {} : { channel: promiseChannelOfTurn(input.channel)! }), ...(input.evidenceRoot === undefined ? {} : { evidenceRoot: input.evidenceRoot }), ...(input.attachments === undefined ? {} : { attachments: input.attachments }), ...(input.mediaDelivery === undefined ? {} : { mediaDelivery: input.mediaDelivery }), ...(input.view === undefined ? {} : { view: input.view }), ...(input.directChatStop === undefined ? {} : { directChatStop: input.directChatStop }), ...(input.directChatDiff === undefined ? {} : { directChatDiff: input.directChatDiff }), ...(input.publishDirectChat === undefined ? {} : { publishDirectChat: input.publishDirectChat }), ...(input.sharedBrowser === undefined ? {} : { sharedBrowser: input.sharedBrowser }) });
       // propose_start (docs/plans/one-step-chat.md C3), after the advertisement gate: its input is validated first (so
       // invalid input never reaches the classifier), then Toolroll prepares this call's own preview in this turn (up to
       // the classifier's budget), then the person's standing and the thread are re-proved after that wait, and only then
@@ -798,9 +800,31 @@ export async function runLeadTurn(input: LeadTurnInput): Promise<LeadTurnOutcome
           if (changed !== null) return changed;
         }
       }
+      let sharedBrowserResult: LeadToolResult | undefined;
+      if (call.name === "shared_browser" && advertisedNames.has(call.name) && input.sharedBrowser !== undefined) {
+        const checked = sharedBrowserInputOf(toolContext(), call.args);
+        if (checked.ok && (checked.input.action === "open" || checked.input.action === "screenshot")) {
+          try {
+            if (checked.input.action === "open") {
+              const opened = await input.sharedBrowser.open({
+                ...(checked.input.profile ? { profile: checked.input.profile } : {}),
+                ...(checked.input.url ? { url: checked.input.url } : {}),
+              });
+              sharedBrowserResult = { ok: true, body: { action: "open", ...opened } };
+            } else {
+              const snap = await input.sharedBrowser.screenshot(checked.input.session);
+              sharedBrowserResult = { ok: true, body: { action: "screenshot", ...snap } };
+            }
+          } catch (err) {
+            sharedBrowserResult = { ok: false, message: err instanceof Error ? err.message : "Shared browser action failed." };
+          }
+          const changed = guard(await revalidated());
+          if (changed !== null) return changed;
+        }
+      }
       const outcome = !advertisedNames.has(call.name)
         ? { ok: false as const, message: `${call.name} isn't available in this step. Call find_tools with what you want to do; tools it finds can be called from your next step.` }
-        : executeLeadTool({ ...toolContext(), ...(startPrepared === undefined ? {} : { startPrepared }) }, call.name, call.args, view);
+        : executeLeadTool({ ...toolContext(), ...(startPrepared === undefined ? {} : { startPrepared }), ...(sharedBrowserResult === undefined ? {} : { sharedBrowserResult }) }, call.name, call.args, view);
       let toolPayload: unknown = outcome.ok ? outcome.body : { ok: false, message: outcome.message };
       if (
         outcome.ok

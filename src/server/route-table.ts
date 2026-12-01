@@ -255,6 +255,15 @@ const LOCAL_POSTS: Readonly<Record<string, LocalOwnerAct>> = Object.freeze({
   "engine.directions.add": "manage-directions",
   "engine.directions.update": "manage-directions",
   "engine.directions.remove": "manage-directions",
+  // Shared Browser (`browser.v1`): open, human takeover/input, host-side 1Password fill, and close.
+  "api.browser.open": "shared-browser",
+  "api.browser.takeover": "shared-browser",
+  "api.browser.fill": "shared-browser",
+  "api.browser.close": "shared-browser",
+  "engine.browser.open": "shared-browser",
+  "engine.browser.takeover": "shared-browser",
+  "engine.browser.fill": "shared-browser",
+  "engine.browser.close": "shared-browser",
   "task.act.archive": "archive-task",
   "task.act.restore": "archive-task",
   "projects.open": "add-project",
@@ -523,6 +532,22 @@ get("settings", "engine.directions.list", "/engine/directions", { callers: ["coo
 post("settings", "engine.directions.add", "/engine/directions", { callers: ["cookie", "bearer"], project: "none", limited: "unscoped", jsonBody: true, ...anyApprover("Sign in as an approver to change standing directions.", "/settings") });
 patch("settings", "engine.directions.update", `^\\/engine\\/directions\\/${DIR_ID}$`, { callers: ["cookie", "bearer"], project: "none", limited: "unscoped", jsonBody: true, sample: "/engine/directions/dir_1", ...anyApprover("Sign in as an approver to change standing directions.", "/settings") });
 del("settings", "engine.directions.remove", `^\\/engine\\/directions\\/${DIR_ID}$`, { callers: ["cookie", "bearer"], project: "none", limited: "unscoped", jsonBody: true, sample: "/engine/directions/dir_1", ...anyApprover("Sign in as an approver to change standing directions.", "/settings") });
+// Shared Browser (`browser.v1`) HTTP + Engine API (approver-only, instance-wide, zero-leak 1Password broker).
+const SHARED_BROWSER = { callers: ["cookie", "bearer"], project: "none", limited: "deny", ...free, ...anyApprover("Sign in as an approver to use the shared browser.", "/agents") } as const;
+get("pages", "api.browser.state", "/api/browser/state", SHARED_BROWSER);
+get("pages", "api.browser.frame", "/api/browser/frame", SHARED_BROWSER);
+post("pages", "api.browser.open", "/api/browser/open", { ...SHARED_BROWSER, jsonBody: true });
+post("pages", "api.browser.takeover", "/api/browser/takeover", { ...SHARED_BROWSER, jsonBody: true });
+get("pages", "api.browser.credentials", "/api/browser/credentials", SHARED_BROWSER);
+post("pages", "api.browser.fill", "/api/browser/fill", { ...SHARED_BROWSER, jsonBody: true });
+post("pages", "api.browser.close", "/api/browser/close", { ...SHARED_BROWSER, jsonBody: true });
+get("pages", "engine.browser.state", "/engine/browser/state", SHARED_BROWSER);
+get("pages", "engine.browser.frame", "/engine/browser/frame", SHARED_BROWSER);
+post("pages", "engine.browser.open", "/engine/browser/open", { ...SHARED_BROWSER, jsonBody: true });
+post("pages", "engine.browser.takeover", "/engine/browser/takeover", { ...SHARED_BROWSER, jsonBody: true });
+get("pages", "engine.browser.credentials", "/engine/browser/credentials", SHARED_BROWSER);
+post("pages", "engine.browser.fill", "/engine/browser/fill", { ...SHARED_BROWSER, jsonBody: true });
+post("pages", "engine.browser.close", "/engine/browser/close", { ...SHARED_BROWSER, jsonBody: true });
 // The engine API's Lead chat read: the person's central Lead conversation as structured data (no HTML), admitted as /chat is.
 // The engine API's Automations read: the flows the web /flows list shows, as data, admitted as /flows is.
 get("flows", "engine.automations", "/engine/automations", { limited: "resource", ...free });

@@ -275,6 +275,13 @@ export const LEAD_TOOL_INPUTS = {
     indices: z.array(z.int().min(1).max(20)).min(1).max(5).optional(),
     planning: planning.optional(),
   }),
+  shared_browser: z.strictObject({
+    action: z.enum(["status", "open", "screenshot", "request_human_takeover", "close"]),
+    profile: z.string().regex(/^[a-z0-9][a-z0-9-]{0,31}$/).optional(),
+    session: z.string().min(1).max(48).optional(),
+    url: z.string().min(1).max(2_000).optional(),
+    reason: z.string().min(1).max(120).optional(),
+  }),
 } as const;
 
 export type LeadToolName = keyof typeof LEAD_TOOL_INPUTS;
@@ -429,6 +436,7 @@ export const LEAD_TOOL_OUTPUTS = {
   get_attachment: z.looseObject({ file: str, name: str, type: str, offset: int, total: int, text: str, nextOffset: nullable(int), notice: str }),
   propose_direct_chat: cardDrafted,
   propose_report_followups: z.looseObject({ task: str, reportTitle: str, drafted: rows({ index: int, proposal: int, title: str }), awaiting: str }),
+  shared_browser: z.looseObject({ action: z.enum(["status", "open", "screenshot", "request_human_takeover", "close"]) }),
 } as const satisfies Record<LeadToolName, z.ZodType>;
 
 /**

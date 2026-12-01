@@ -237,6 +237,9 @@ export type ServeOptions = {
   ghList?: typeof listGithubRepos;
   /** Injected by tests: the git and gh calls pull-request setup and Merge make. */
   publishExec?: PublishExec;
+  /** Injected by tests: shared browser controller and 1Password credential broker. */
+  browserManager?: import("../browser-control.js").BrowserControlManager;
+  credentialBroker?: import("../credential-broker.js").CredentialBroker;
 };
 // A note is at most NOTE_BYTE_CAP (16,000) UTF-8 bytes, which URL encoding
 // can triple: room for one whole, before canonical text validation.

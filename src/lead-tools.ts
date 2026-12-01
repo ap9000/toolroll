@@ -142,6 +142,10 @@ export type LeadToolContext = {
   directChatDiff?: (owner: string, threadId: string) => { ok: true; diff: { changedFiles: string[]; diffText: string; dirty: boolean }; running: boolean } | { ok: false; status: number; error: string };
   /** Notify SSE subscribers when Lead updates a Direct Chat thread. */
   publishDirectChat?: (threadId: string) => void;
+  /** Agent-scoped Shared Browser runner (only in the owner's local conversation). Never exposes raw credentials. */
+  sharedBrowser?: import("./server/shared-browser.js").SharedBrowserLeadRunner;
+  /** Pre-executed async result for shared_browser open/screenshot actions prepared inside runLeadTurn. */
+  sharedBrowserResult?: LeadToolResult;
 };
 
 export type LeadToolResult = { ok: true; body: unknown } | { ok: false; message: string };
@@ -587,6 +591,7 @@ const LEAD_TOOL_KEYWORDS: Partial<Record<LeadToolName, readonly string[]>> = {
   get_attachment: ["attachment", "attached", "file", "log", "pdf", "document", "read more", "rest of the file"],
   release_commitment: ["promise", "commitment", "release", "forget"],
   get_person: ["person", "people", "who", "member", "teammate"],
+  shared_browser: ["browser", "shared browser", "login", "sign in", "1password", "screenshot", "takeover", "human takeover", "before after", "before-after", "2fa", "mfa", "visual proof", "web page", "navigate"],
 };
 
 /** At most this many find_tools searches per reply, results per search, and bytes of found tool schemas per reply. */
@@ -2727,6 +2732,40 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
       };
     },
   },
+  shared_browser: {
+    description:
+      "Inspect or drive Toolroll's isolated Shared Browser (status, open, screenshot, request_human_takeover, close) for web verification and Before/After proof. Never reads raw passwords or auto-fills 1Password; when login or 2FA is needed, call request_human_takeover so the human signs in from Mac (⌘⇧B), Web, or iPhone.",
+    handle: (ctx, args) => {
+      if (teamRoomOf(ctx.store, ctx.thread) !== null) {
+        return { ok: false, message: "Shared browser control is only available in your own conversation on this computer, not in a team chat." };
+      }
+      if (ctx.sharedBrowserResult !== undefined) {
+        return ctx.sharedBrowserResult;
+      }
+      const runner = ctx.sharedBrowser;
+      if (runner === undefined) {
+        return { ok: false, message: "Shared browser isn't available in this conversation." };
+      }
+      try {
+        if (args.action === "status") {
+          return { ok: true, body: { action: "status", ...runner.status() } };
+        }
+        if (args.action === "request_human_takeover") {
+          const res = runner.requestHumanTakeover({
+            ...(args.session ? { session: args.session } : {}),
+            ...(args.reason ? { reason: args.reason } : {}),
+          });
+          return { ok: true, body: { action: "request_human_takeover", ...res } };
+        }
+        if (args.action === "close") {
+          return { ok: true, body: { action: "close", ...runner.close(args.session) } };
+        }
+        return { ok: false, message: `shared_browser action "${args.action}" must run inside an active Lead turn.` };
+      } catch (err) {
+        return { ok: false, message: err instanceof Error ? err.message : "Shared browser action failed." };
+      }
+    },
+  },
 };
 
 /** The lead's tools, in the order the model is shown them: each one's inputSchema is its contract, derived. */
@@ -2965,4 +3004,19 @@ export function startInputOf(ctx: LeadToolContext, args: Record<string, unknown>
   if (badText !== null) return { ok: false, message: badText.message };
   if (scanForSecrets(title).length > 0) return { ok: false, message: "Task text cannot contain credentials." };
   return { ok: true, input: { repo, repoId: String(read.value["repo"]), title } };
+}
+
+/** Validates `shared_browser` input before running an async browser step inside `runLeadTurn`. */
+export function sharedBrowserInputOf(
+  ctx: LeadToolContext,
+  args: Record<string, unknown>,
+): { ok: true; input: LeadToolInput<"shared_browser"> } | { ok: false; message: string } {
+  const tool = LEAD_TOOLS.find(one => one.name === "shared_browser");
+  if (tool === undefined) return { ok: false, message: "shared_browser isn't available." };
+  const read = tool.read(ctx, args);
+  if (!read.ok) return { ok: false, message: read.issues.map(one => one.line).join("\n") };
+  if (teamRoomOf(ctx.store, ctx.thread) !== null) {
+    return { ok: false, message: "Shared browser control is only available in your own conversation on this computer, not in a team chat." };
+  }
+  return { ok: true, input: read.value as LeadToolInput<"shared_browser"> };
 }

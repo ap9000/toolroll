@@ -137,6 +137,10 @@ public struct MainWorkbenchView: View {
             DirectChatShipSheet(store: store)
                 .dismissSheetOnOutsideClick()
         }
+        .sheet(isPresented: $store.isSharedBrowserSheetOpen) {
+            SharedBrowserSheet(store: store)
+                .dismissSheetOnOutsideClick()
+        }
         .confirmationDialog(
             "Unmerged changes in \(store.chatDeleteConfirmationThread?.title ?? "this chat")",
             isPresented: Binding(
@@ -260,6 +264,14 @@ public struct MainWorkbenchView: View {
 
             if let chatThread = store.selectedChatThread {
                 chatTopBarTrailing(chatThread)
+            }
+
+            ChromeIconButton(
+                systemName: "globe",
+                isOn: store.isSharedBrowserSheetOpen || (store.sharedBrowserState?.activeSession != nil),
+                help: "Shared Browser (⌘⇧B)"
+            ) {
+                store.isSharedBrowserSheetOpen.toggle()
             }
 
             Button {

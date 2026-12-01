@@ -210,6 +210,11 @@ struct ToolrollMacApp: App {
                 }
                 .keyboardShortcut("b", modifiers: [.command])
 
+                Button("Shared Browser") {
+                    store.isSharedBrowserSheetOpen.toggle()
+                }
+                .keyboardShortcut("b", modifiers: [.command, .shift])
+
                 Button("Toggle Drawer") {
                     store.isInspectorVisible.toggle()
                 }

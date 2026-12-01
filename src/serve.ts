@@ -60,6 +60,9 @@ import { isEdgeAddress,refuseEdge } from "./server/edge-refusal.js";
 import { announcePasswordBearer, isPasswordBearer, PASSWORD_BEARER_REFUSED, passwordBearerAccepted } from "./password-bearer.js";
 import { createSharedGuards } from "./server/guards.js";
 import { createDirectionHandlers } from "./server/directions.js";
+import { createSharedBrowserHandlers, createSharedBrowserLeadRunner } from "./server/shared-browser.js";
+import { BrowserControlManager } from "./browser-control.js";
+import { CredentialBroker } from "./credential-broker.js";
 import { createHandlerRegistry } from "./server/handler-registry.js";
 import { type RemoteHookContext } from "./server/remote-hooks.js";
 import { createRemoteHandlers,type RemoteRuntime } from "./server/remote.js";
@@ -2366,6 +2369,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   });
   /** Phone access, once made below (the close override runs later, after it exists). */
   let phoneAccessRef: import('./companion/access.js').PhoneAccess | null = null;
+  let sharedBrowserManagerRef: BrowserControlManager | null = null;
   const closeServer = server.close.bind(server);
   server.close = ((callback?: (error?: Error) => void) => {
     leadClosing = true;
@@ -2374,6 +2378,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     taskRooms.close();
     liveHandlers.close();
     directChatHandlers.close();
+    sharedBrowserManagerRef?.closeAll();
     detachReads();
     liveFollower.close();
     void Promise.all([closeCoding(), terminalClosing.close?.().then(problem => { terminalClosing.problem = problem; }), bounded(team.close()), bounded(personalQueue.close()), bounded(leadMaintenance?.stop()), bounded(backgroundChecks?.stop()), bounded((snapshots?.close(), reads?.close())), bounded(engineHandlers.close()), bounded(phoneAccessRef?.stop())])
@@ -2438,8 +2443,22 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   // New task, send-back, and Wave 2 task controls from the iPhone (companion/work.ts).
   const companionWork = createCompanionWork({ runtime: handlerRuntime,
     onMutated: () => liveBus.publish({ revision: `phone:${Date.now()}` }) });
-  const companionBrowser = createCompanionBrowser({ runtime: handlerRuntime,
-    onMutated: () => liveBus.publish({ revision: `phone:${Date.now()}` }) });
+  const sharedBrowserManager = options.browserManager ?? new BrowserControlManager({
+    onUpdated: () => liveBus.publish({ revision: `browser:${Date.now()}` }),
+  });
+  sharedBrowserManagerRef = sharedBrowserManager;
+  const sharedCredentialBroker = options.credentialBroker ?? new CredentialBroker();
+  const sharedBrowserHandlers = createSharedBrowserHandlers(handlerRuntime, {
+    manager: sharedBrowserManager,
+    broker: sharedCredentialBroker,
+    onMutated: () => liveBus.publish({ revision: `browser:${Date.now()}` }),
+  });
+  const companionBrowser = createCompanionBrowser({
+    runtime: handlerRuntime,
+    manager: sharedBrowserManager,
+    credentials: sharedCredentialBroker,
+    onMutated: () => liveBus.publish({ revision: `phone:${Date.now()}` }),
+  });
   const companionPush = createCompanionPush({ store });
   phoneWorkByServer.set(server, companionWork);
   const phoneAccess = createPhoneAccess({
@@ -2471,6 +2490,11 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
       ? { ok: false, status: 503, error: "Direct Chat host is not ready." }
       : directChatHandlersRef.host.inspectThreadDiff(owner, threadId),
     publishDirectChat: threadId => liveBus.publish({ revision: `dc:${threadId}:lead:${Date.now()}` }),
+    sharedBrowser: createSharedBrowserLeadRunner({
+      manager: sharedBrowserManager,
+      broker: sharedCredentialBroker,
+      onMutated: () => liveBus.publish({ revision: `browser:${Date.now()}` }),
+    }),
   });
   const settingsHandlers = createSettingsHandlers(handlerRuntime);
   const peopleHandlers = createPeopleHandlers(handlerRuntime);
@@ -2501,6 +2525,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     ...remoteHandlers.registrations, ...phoneSettingsHandlers.registrations, ...liveHandlers.registrations, ...terminalHandlers.registrations, ...directChatHandlers.registrations, ...createSweepHandlers(handlerRuntime).registrations,
     ...createWelcomeHandlers(handlerRuntime).registrations, ...engineHandlers.registrations,
     ...createDirectionHandlers(handlerRuntime).registrations,
+    ...sharedBrowserHandlers.registrations,
   ]);
   /** The row's role, after admission and before its one handler. */
   function dispatchConsole(route: RouteDeclaration, ctx: HandlerContext): Promise<void> {

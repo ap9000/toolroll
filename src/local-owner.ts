@@ -154,6 +154,8 @@ export const LOCAL_OWNER_ACTS = Object.freeze([
   "direct-chat-ship",
   // Standing Directions: plain-English global or project rules managed from Web Settings, Mac Settings, or Lead chat.
   "manage-directions",
+  // Shared Browser (`browser.v1`): open, take over, forward human input, trigger host-side 1Password fill, and close.
+  "shared-browser",
 ] as const);
 export type LocalOwnerAct = (typeof LOCAL_OWNER_ACTS)[number];
 /**

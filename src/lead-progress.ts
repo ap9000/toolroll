@@ -73,6 +73,7 @@ const TOOL_LABELS: Record<string, string> = {
   get_recent_updates: "Catching up on what changed while you were away",
   propose_direct_chat: "Preparing Direct Chat card",
   propose_report_followups: "Drafting tasks from Scout Report follow-ups",
+  shared_browser: "Checking the shared browser",
 };
 
 export function leadToolLabel(name: string): string {

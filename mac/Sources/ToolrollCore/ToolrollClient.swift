@@ -1172,6 +1172,227 @@ public actor ToolrollClient {
         _ = try await send(req, as: StandingDirectionRemovedResponse.self)
     }
 
+    public struct SharedBrowserSessionDTO: Codable, Sendable, Equatable, Identifiable {
+        public let id: String
+        public let profile: String
+        public let url: String
+        public let origin: String
+        public let title: String
+        public let width: Int
+        public let height: Int
+        public let takeover: Bool
+        public let takeoverReason: String?
+        public let updatedAt: String
+    }
+
+    public struct SharedBrowserProfileDTO: Codable, Sendable, Equatable, Identifiable {
+        public let id: String
+        public let label: String
+        public let allowedOrigins: [String]
+        public let activeSession: SharedBrowserSessionDTO?
+
+        public init(
+            id: String,
+            label: String,
+            allowedOrigins: [String],
+            activeSession: SharedBrowserSessionDTO?
+        ) {
+            self.id = id
+            self.label = label
+            self.allowedOrigins = allowedOrigins
+            self.activeSession = activeSession
+        }
+    }
+
+    public struct SharedBrowserFrameMetaDTO: Codable, Sendable, Equatable {
+        public let url: String
+        public let mime: String
+        public let width: Int
+        public let height: Int
+        public let updatedAt: String
+    }
+
+    public struct SharedBrowserStateDTO: Codable, Sendable, Equatable {
+        public let profiles: [SharedBrowserProfileDTO]
+        public let activeSession: SharedBrowserSessionDTO?
+        public let takeoverOwner: String?
+        public let onePasswordAvailable: Bool
+        public let latestFrame: SharedBrowserFrameMetaDTO?
+    }
+
+    public struct SharedBrowserCredentialItemDTO: Codable, Sendable, Equatable, Identifiable {
+        public let id: String
+        public let title: String
+        public let vault: String
+        public let domains: [String]
+        public let hasOtp: Bool
+    }
+
+    public struct SharedBrowserCredentialsDTO: Codable, Sendable, Equatable {
+        public let sessionId: String?
+        public let origin: String
+        public let available: Bool
+        public let items: [SharedBrowserCredentialItemDTO]
+    }
+
+    public struct SharedBrowserFillResponseDTO: Codable, Sendable, Equatable {
+        public let ok: Bool
+        public let filled: String
+        public let origin: String
+    }
+
+    public struct SharedBrowserCloseResponseDTO: Codable, Sendable, Equatable {
+        public let closed: Bool
+        public let sessionId: String?
+    }
+
+    private struct SharedBrowserSessionResponse: Decodable {
+        let session: SharedBrowserSessionDTO
+    }
+
+    public func fetchSharedBrowserState(session: String? = nil) async throws -> SharedBrowserStateDTO {
+        let path: String
+        if let session, !session.isEmpty,
+           let enc = session.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
+            path = "/engine/browser/state?session=\(enc)"
+        } else {
+            path = "/engine/browser/state"
+        }
+        return try await send(try makeRequest(path: path), as: SharedBrowserStateDTO.self)
+    }
+
+    public func fetchSharedBrowserFrame(session: String? = nil, quality: Int = 68) async throws -> Data {
+        var query: [String] = ["quality=\(quality)"]
+        if let session, !session.isEmpty,
+           let enc = session.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
+            query.append("session=\(enc)")
+        }
+        let path = "/engine/browser/frame?\(query.joined(separator: "&"))"
+        let req = try makeRequest(path: path, method: "GET", accept: "image/jpeg")
+        let (data, resp) = try await self.session.data(for: req)
+        let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        guard status >= 200 && status < 300 else {
+            throw ToolrollClientError.refused("Could not load browser frame (HTTP \(status)).")
+        }
+        return data
+    }
+
+    public func openSharedBrowser(profile: String = "default", url: String, takeover: Bool = true) async throws -> SharedBrowserSessionDTO {
+        var payload: [String: Any] = ["profile": profile, "url": url, "takeover": takeover]
+        if case .localSession(let s) = transport {
+            payload["csrf"] = s.csrf
+        }
+        let body = try JSONSerialization.data(withJSONObject: payload)
+        let req = try makeRequest(
+            path: "/engine/browser/open",
+            method: "POST",
+            body: body,
+            contentType: "application/json",
+            accept: "application/json",
+            includeMutationKey: true
+        )
+        let resp = try await send(req, as: SharedBrowserSessionResponse.self)
+        return resp.session
+    }
+
+    public func setSharedBrowserTakeover(session: String, active: Bool, reason: String? = nil) async throws -> SharedBrowserSessionDTO {
+        var payload: [String: Any] = ["session": session, "active": active]
+        if let reason, !reason.isEmpty {
+            payload["reason"] = reason
+        }
+        if case .localSession(let s) = transport {
+            payload["csrf"] = s.csrf
+        }
+        let body = try JSONSerialization.data(withJSONObject: payload)
+        let req = try makeRequest(
+            path: "/engine/browser/takeover",
+            method: "POST",
+            body: body,
+            contentType: "application/json",
+            accept: "application/json",
+            includeMutationKey: true
+        )
+        let resp = try await send(req, as: SharedBrowserSessionResponse.self)
+        return resp.session
+    }
+
+    public func sendSharedBrowserInput(
+        session: String,
+        kind: String,
+        x: Double? = nil,
+        y: Double? = nil,
+        deltaY: Double? = nil,
+        text: String? = nil,
+        secure: Bool = false,
+        key: String? = nil,
+        url: String? = nil
+    ) async throws -> SharedBrowserSessionDTO {
+        var payload: [String: Any] = ["session": session, "kind": kind]
+        if let x { payload["x"] = x }
+        if let y { payload["y"] = y }
+        if let deltaY { payload["deltaY"] = deltaY }
+        if let text { payload["text"] = text }
+        if secure { payload["secure"] = true }
+        if let key { payload["key"] = key }
+        if let url { payload["url"] = url }
+        if case .localSession(let s) = transport {
+            payload["csrf"] = s.csrf
+        }
+        let body = try JSONSerialization.data(withJSONObject: payload)
+        let req = try makeRequest(
+            path: "/engine/browser/takeover",
+            method: "POST",
+            body: body,
+            contentType: "application/json",
+            accept: "application/json",
+            includeMutationKey: true
+        )
+        let resp = try await send(req, as: SharedBrowserSessionResponse.self)
+        return resp.session
+    }
+
+    public func fetchSharedBrowserCredentials(session: String) async throws -> SharedBrowserCredentialsDTO {
+        let enc = session.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? session
+        return try await send(try makeRequest(path: "/engine/browser/credentials?session=\(enc)"), as: SharedBrowserCredentialsDTO.self)
+    }
+
+    public func fillSharedBrowserCredential(session: String, itemId: String, field: String) async throws -> SharedBrowserFillResponseDTO {
+        var payload: [String: Any] = ["session": session, "itemId": itemId, "field": field]
+        if case .localSession(let s) = transport {
+            payload["csrf"] = s.csrf
+        }
+        let body = try JSONSerialization.data(withJSONObject: payload)
+        let req = try makeRequest(
+            path: "/engine/browser/fill",
+            method: "POST",
+            body: body,
+            contentType: "application/json",
+            accept: "application/json",
+            includeMutationKey: true
+        )
+        return try await send(req, as: SharedBrowserFillResponseDTO.self)
+    }
+
+    public func closeSharedBrowser(session: String? = nil) async throws -> SharedBrowserCloseResponseDTO {
+        var payload: [String: Any] = [:]
+        if let session, !session.isEmpty {
+            payload["session"] = session
+        }
+        if case .localSession(let s) = transport {
+            payload["csrf"] = s.csrf
+        }
+        let body = try JSONSerialization.data(withJSONObject: payload)
+        let req = try makeRequest(
+            path: "/engine/browser/close",
+            method: "POST",
+            body: body,
+            contentType: "application/json",
+            accept: "application/json",
+            includeMutationKey: true
+        )
+        return try await send(req, as: SharedBrowserCloseResponseDTO.self)
+    }
+
     public func fetchProjectSettings(repo: String) async throws -> ProjectSettingsSnapshot {
         let encoded = repo.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? repo
         let req = try makeRequest(path: "/settings/project?repo=\(encoded)", method: "GET", accept: "text/html")
