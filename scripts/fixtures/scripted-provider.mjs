@@ -272,7 +272,11 @@ export function roleOf(call, prompt) {
 export function leadTurn(prompt) {
   const at = prompt.lastIndexOf("CONVERSATION:\n");
   let history = [];
-  try { history = at === -1 ? [] : JSON.parse(prompt.slice(at + "CONVERSATION:\n".length)); } catch { history = []; }
+  // The tools a step found ride after the conversation (subscription-chat.ts composeSubscriptionLeadParts: the cached
+  // prefix stays the same from step to step), so the conversation ends where they begin.
+  const rest = at === -1 ? "" : prompt.slice(at + "CONVERSATION:\n".length);
+  const found = rest.indexOf("\n\nADDITIONAL HOST TOOLS:\n");
+  try { history = at === -1 ? [] : JSON.parse(found === -1 ? rest : rest.slice(0, found)); } catch { history = []; }
   const lastOperator = history.map(one => one.role).lastIndexOf("operator");
   const lastAssistant = history.map(one => one.role).lastIndexOf("assistant");
   return { said: lastOperator === -1 ? "" : String(history[lastOperator].text ?? ""), step: history.slice(lastOperator + 1).filter(one => one.role === "assistant").length,

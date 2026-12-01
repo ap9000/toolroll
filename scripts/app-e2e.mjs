@@ -1270,8 +1270,10 @@ await journey("console", SCRIPTED, "Network: a project's page says what its buil
   // Saving, with the refusal it answered (or null when it saved, once the page it answered with has loaded).
   const save = async password => {
     const loaded = page.waitForEvent("load", { timeout: 30_000 });
+    // Handled now: a save that fails another way rejects here, never later as an unhandled rejection that ends the run.
+    loaded.catch(() => undefined);
     const refusal = await kitSave(page, form, { password }).then(() => null, error => { if (!/was refused/.test(error.message)) throw error; return error.message; });
-    if (refusal === null) await loaded; else loaded.catch(() => undefined);
+    if (refusal === null) await loaded;
     return refusal;
   };
   // A wrong password changes nothing.
@@ -3120,7 +3122,9 @@ await journey("onboarding", SCRIPTED, "A fresh install with Claude Code signed i
   const install = fresh.claude = await freshInstall("claude", { claude: true, crewModels: true });
   // 1. Three lines: where it is, that it opens signed in, and what to do if it doesn't. No password, no link.
   await until("the three-line greeting", async () => /Opening it in your browser now/.test(install.terminal()), { timeoutMs: 30_000, seen: install.terminal });
-  const said = install.terminal().split("\n").filter(one => one.trim() !== "");
+  // On Linux without a delegated cgroup the first start also says, once, that agents run without process containment
+  // (containment.ts containmentNotice, #383): that sentence is the install's own news, not part of the greeting.
+  const said = install.terminal().split("\n").filter(one => one.trim() !== "" && !one.startsWith("Agents run without Linux process containment on this machine"));
   const [account, password] = readFileSync(savedLoginOf(install.state), "utf8").trim().split(" ");
   // Four lines (#276): the password line is an exact, quoted command to read the saved file, never the password.
   const greeting = said.slice(said.findIndex(one => one.startsWith("Toolroll is on ")), said.findIndex(one => one.startsWith("Toolroll is on ")) + 4);
