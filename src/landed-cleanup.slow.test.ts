@@ -134,7 +134,7 @@ async function cli(command: string, argv: string[]): Promise<{ code: number; tex
   store.close();
   out = [];
   try {
-    const code = await runOperate(command, argv, line => { out.push(line); }, { databaseFile: file, evidenceRoot: root, now: NOW, gitRunner: recording });
+    const code = await runOperate(command, argv, line => { out.push(line); }, { databaseFile: file, now: NOW, gitRunner: recording });
     return { code, text: out.join("\n") };
   } finally { store = openStore(file); pool = new WorktreePool(store, { root: poolRoot }); }
 }

@@ -137,7 +137,7 @@ describe("round 1 of the implementation review", () => {
     const { store, password } = setup();
     setPasswordless(store, true, "alex", T0);
     const first = { login: { name: "alex", token: password } as { name: string; token: string } | null };
-    rememberedLogin.run(first, () => expect(proveAccountNow(store, "alex", password).method).toBe("cli-login"));
+    rememberedLogin.run(first, () => expect(proveAccountNow(store, "alex", password)).toMatchObject({ ok: true, method: "cli-login" }));
     rememberedLogin.run({ login: null }, () => expect(proveAccountNow(store, "alex", password)).toMatchObject({ ok: true, method: "password-now" }));
   });
 });

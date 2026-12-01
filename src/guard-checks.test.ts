@@ -26,9 +26,9 @@ describe("guard rules and root-cause fixes", () => {
     const bad = check(file(row.path, row.bad, before));
     const hits = bad.findings.filter((one: { rule: number }) => one.rule === row.rule);
     expect(hits).toHaveLength(1);
-    expect(hits[0].message).toContain(row.fix);
-    expect(hits[0].message).toContain(FIXES[row.rule]);
-    expect(hits[0].severity).toBe(row.rule === 8 ? "warning" : "error");
+    expect(hits[0]!.message).toContain(row.fix);
+    expect(hits[0]!.message).toContain(FIXES[row.rule]);
+    expect(hits[0]!.severity).toBe(row.rule === 8 ? "warning" : "error");
     expect(bad.ok).toBe(row.rule === 8);
     expect(check(file(row.path, row.good, before)).findings).toEqual([]);
   });
@@ -119,10 +119,10 @@ describe("guard rules and root-cause fixes", () => {
   });
   test("rule 8 accepts literal output and wrapper calls; warns on dynamic multiline output", () => {
     expect(check(file("scripts/ci-example.mjs", 'console.log("fixed words");')).findings).toEqual([]);
-    expect(check(file("scripts/gate-changes.mjs", "console.log(\ncandidate\n);")).findings[0].severity).toBe("warning");
+    expect(check(file("scripts/gate-changes.mjs", "console.log(\ncandidate\n);")).findings[0]!.severity).toBe("warning");
     expect(check(file("scripts/ordinary.mjs", "console.log(candidate);")).findings).toEqual([]);
-    expect(check(file("scripts/ci-example.mjs", "echo(candidate);")).findings[0].severity).toBe("warning");
-    expect(check(file("scripts/ci-example.mjs", 'run(`echo ${candidate}`);')).findings[0].severity).toBe("warning");
+    expect(check(file("scripts/ci-example.mjs", "echo(candidate);")).findings[0]!.severity).toBe("warning");
+    expect(check(file("scripts/ci-example.mjs", 'run(`echo ${candidate}`);')).findings[0]!.severity).toBe("warning");
     expect(check(file("scripts/ci-example.mjs", 'console.log(printed({ text: "echo $VALUE" }));')).findings).toEqual([]);
   });
 });
@@ -165,7 +165,7 @@ describe("diff, bounded matching, and trusted rule loading", () => {
   test("cap bytes before matching and refuse oversized added lines rather than hiding their suffix", () => {
     const long = "x".repeat(LINE_MAX) + "debugger;";
     expect(lex(long).tokens).toEqual([]);
-    expect(check(file("src/example.ts", long)).findings[0].message).toContain("split this source line to at most 4 KiB");
+    expect(check(file("src/example.ts", long)).findings[0]!.message).toContain("split this source line to at most 4 KiB");
     expect(check(file("src/example.ts", "é".repeat(LINE_MAX))).ok).toBe(false);
     expect(check(file("src/example.ts", long), [], true).ok).toBe(true);
     expect([...addedLines(`@@ -0,0 +1 @@\n+${long}\n`)]).toEqual([1]);

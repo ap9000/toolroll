@@ -6,13 +6,13 @@
 import { afterEach, describe, expect, test } from "vitest";
 import { join } from "node:path";
 import { builtRun, releaseFixture, RELEASE_NOW, reportOf, sealedCheck, type ReleaseFixture } from "../test/release-fixture.js";
-import { CHECK_STAMP_VERSION, unfencedStamp } from "./check-stamp.js";
+import { CHECK_STAMP_VERSION, unfencedStamp, type CheckStamp } from "./check-stamp.js";
 import { storeReleaseAdapter } from "./release-adapters.js";
 import { recordCheckStamp } from "./store.js";
 
 let fixture: ReleaseFixture | null = null;
 afterEach(() => { fixture?.close(); fixture = null; });
-const stamp = { version: CHECK_STAMP_VERSION, level: "sandboxed", policyDigest: "a".repeat(32), writable: ["/w"], readable: [], network: { mode: "machine" } } as const;
+const stamp: CheckStamp = { version: CHECK_STAMP_VERSION, level: "sandboxed", policyDigest: "a".repeat(32), writable: ["/w"], readable: [], network: { mode: "machine" } };
 const CASE = "unit:src/index.test.ts::needs a sandbox";
 
 function adapter(f: ReleaseFixture, macosCases: (sha: string) => Promise<ReadonlyMap<string, boolean> | null>) {

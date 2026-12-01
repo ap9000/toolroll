@@ -102,6 +102,7 @@ describe("arc 4 — the chrome layer, sensitivity, and motion contracts", () => 
   test("sensitivity is judged per response: a task page with a step-up is sensitive, all-clear is not", async () => {
     store.createTask({ id: "t-a", title: "needs a yes" }, T0);
     store.saveScope({
+      budgetMicrousd: null,
       taskId: "t-a", goal: "do the thing", outOfScope: null, touches: [], acceptance: [],
       proposedAt: T0.toISOString(), digest: "d".repeat(32),
       approvedAt: null, approvedBy: null, approvedDigest: null,
@@ -126,6 +127,7 @@ describe("arc 4 — the chrome layer, sensitivity, and motion contracts", () => 
   test("the signed rubric restates above the seal on the ceremony, the read-only card, and a second task's page — never a second waiting form (v39)", async () => {
     store.createTask({ id: "t-rubric", title: "needs a yes with a rubric" }, T0);
     store.saveScope({
+      budgetMicrousd: null,
       taskId: "t-rubric", goal: "guard the payout path", outOfScope: null, touches: ["src/payout.ts"],
       acceptance: [
         { id: "c1", statement: "The payout guard rejects a negative amount.", how: "unit test it", evidence: ["check"] },
@@ -165,6 +167,7 @@ describe("arc 4 — the chrome layer, sensitivity, and motion contracts", () => 
     // A second, unapproved task's page restates it the same way (the old /next is Home now, P1.4).
     store.createTask({ id: "t-rubric-2", title: "another" }, T0);
     store.saveScope({
+      budgetMicrousd: null,
       taskId: "t-rubric-2", goal: "g", outOfScope: null, touches: [],
       acceptance: [{ id: "c1", statement: "It works.", how: null, evidence: ["manual-review"] }],
       proposedAt: T0.toISOString(), digest: "f".repeat(32),
@@ -586,6 +589,7 @@ describe("the project switcher (board pass): one tap from any screen, forms with
     store.createTask({ id: "t-sign", title: "needs the yes" }, T0);
     store.placeTask(store.refFor("built-in", "t-sign").id, repoA);
     store.saveScope({
+      budgetMicrousd: null,
       taskId: "t-sign", goal: "the goal", outOfScope: null, touches: [], acceptance: [],
       proposedAt: T0.toISOString(), digest: "", approvedAt: null, approvedBy: null, approvedDigest: null,
     });

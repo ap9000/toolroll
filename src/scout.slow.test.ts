@@ -1132,7 +1132,7 @@ describe("scout tasks, against real git", () => {
     const { acquireIfReady } = await import("./claim.js");
     const refused = acquireIfReady(store, ref.id, "builder-1", { now: T0, ttlMs: 60_000, dispatchRole: "builder", token: runnerToken });
     expect(refused.ok).toBe(false);
-    if (!refused.ok) expect(refused.message).toContain("delivers a report");
+    expect(refused).toMatchObject({ message: expect.stringContaining("delivers a report") });
     store.close();
   });
 });

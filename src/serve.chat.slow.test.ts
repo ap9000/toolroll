@@ -543,7 +543,10 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
 
     // Provider terms changed after rendering: inline, Review and direct POST agree.
     const config = store.getChatConfig()!;
-    store.setChatConfig({ ...config, dailyTurns: config.dailyTurns + 1 }, 'alex', T0);
+    const { priceInMicrousd, priceOutMicrousd } = config;
+    if (priceInMicrousd === null || priceOutMicrousd === null) throw Error('priced');
+    const terms = { ...config, priceInMicrousd, priceOutMicrousd };
+    store.setChatConfig({ ...terms, dailyTurns: config.dailyTurns + 1 }, 'alex', T0);
     snapshot = await read();
     expect(snapshot.proposals![0]!.card).toMatchObject({ primary: null, dismissable: false, note: 'Enable chat in this conversation before acting on a proposal.' });
     expect(await review()).toContain(snapshot.proposals![0]!.card!.note!);
@@ -554,7 +557,7 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     expect(await stale.json()).toEqual({ ok: false, said: snapshot.proposals![0]!.card!.note, taskId: null });
     expect(store.getLeadProposal(held)).toEqual(before);
     expect(store.handle.prepare('SELECT 1 FROM hold').get()).toBeUndefined();
-    store.setChatConfig(config, 'alex', T0);
+    store.setChatConfig(terms, 'alex', T0);
 
     store.handle.prepare("UPDATE team_participant SET role='viewer' WHERE conversation=? AND account='alex'").run(conversationId);
     snapshot = await read();

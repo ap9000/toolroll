@@ -218,7 +218,7 @@ describe("the invocation gateway", () => {
     await invokeRan(store, runId, CLAUDE, ASK, {
       env: { STANDING_ORDERS_DB: "/operator/live/orders.db" },
       runner: async (_file, _args, options) => {
-        childDb = options.env?.["STANDING_ORDERS_DB"];
+        childDb = options?.env?.["STANDING_ORDERS_DB"];
         expect(childDb).toBeDefined();
         expect(childDb).not.toBe("/operator/live/orders.db");
         expect(existsSync(dirname(childDb!))).toBe(true);
@@ -1117,7 +1117,7 @@ describe("checkout Git preflight", () => {
       registerBuilder(store);
       if (!addApprover(store, "alex", T0).ok) throw new Error("bootstrap");
       store.setAccountProjects("alex", [repo], "alex", T0);
-      store.setProjectSandbox(repo, { readDeny: ["~/.aws"], machLookup: [], writeUnlock: [] }, "alex", T0);
+      store.setProjectSandbox(repo, { readDeny: ["~/.aws"], machLookup: [] }, "alex", T0);
       store.createTask({ id: "probe", title: "probe" }, T0);
       const runId = store.startRun({ taskRef: claimTask(store, "probe", "probe-lease"), leaseId: "probe-lease", runner: RUNNER,
         branch: "probe", worktree: tree, ...bareLegacy("build"), now: T0 });

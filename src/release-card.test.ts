@@ -11,7 +11,8 @@ import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openStore, releaseAuthorityOfTask, type Store } from "./store.js";
-import { addApprover, deployGateScope, digestOf, personApprovalOf, propose, type ExecutionProfile, type QualityMode } from "./scope.js";
+import { addApprover, deployGateScope, digestOf, personApprovalOf, propose, type ExecutionProfile } from "./scope.js";
+import type { QualityMode } from "./quality.js";
 import { releaseTermsFor, setUnsandboxedCarry } from "./release-carry.js";
 import { setChatApproval } from "./chat-approval.js";
 import { verifyApproverStanding } from "./principal.js";

@@ -180,7 +180,7 @@ describe("each row reads its one source", () => {
   test("review comments: a saved note not sent back yet is in the way, and only that row changes", () => {
     const before = listOf("noted").rows.map(one => [one.key, one.mark]);
     const diff = store.artifactsFor(runs["noted"]!).find(one => one.kind === "terminal-diff")!;
-    store.addDiffComment({ artifactId: diff.id, runId: runs["noted"]!, path: "src/footer.ts", line: 1, note: "Keep the old label.", author: "sam", sourceKey: null, image: null }, NOW);
+    store.addDiffComment({ artifactId: diff.id, runId: runs["noted"]!, path: "src/footer.ts", line: 1, note: "Keep the old label.", author: "sam", image: null }, NOW);
     const after = listOf("noted").rows.map(one => [one.key, one.mark]);
     expect(after.filter((one, index) => one[1] !== before[index]![1])).toEqual([["comments", "no"]]);
     expect(rowOf("noted", "comments")).toMatchObject({ say: "1 note not sent back yet.", act: { kind: "fix", note: "" } });

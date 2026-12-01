@@ -130,10 +130,10 @@ describe("deliverables", () => {
 describe("warm touches", () => {
   test("an app that refuses (no permission, no reactions) is skipped silently and never breaks the turn", async () => {
     const touches = warmTurn({ react: async () => { throw new Error("missing_scope"); }, typing: () => { throw new Error("boom"); } });
-    expect(() => touches.onProgress({ kind: "tool", turn: 1, step: 1, label: "Listing tasks" })).not.toThrow();
+    expect(() => touches.onProgress({ kind: "tool", turn: 1, step: 1, id: "t1", label: "Listing tasks" })).not.toThrow();
     touches.stop();
     const none = warmTurn({});
-    expect(() => none.onProgress({ kind: "tool", turn: 1, step: 1, label: "Listing tasks" })).not.toThrow();
+    expect(() => none.onProgress({ kind: "tool", turn: 1, step: 1, id: "t1", label: "Listing tasks" })).not.toThrow();
     none.stop();
   });
 });

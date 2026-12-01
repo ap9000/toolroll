@@ -7,7 +7,7 @@ import { afterEach, describe, expect, test } from "vitest";
 import { chmodSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { builtRun, releaseFixture, RELEASE_NOW, type ReleaseFixture } from "../test/release-fixture.js";
-import { CHECK_STAMP_VERSION, unfencedStamp } from "./check-stamp.js";
+import { CHECK_STAMP_VERSION, unfencedStamp, type CheckStamp } from "./check-stamp.js";
 import { storeEvidence } from "./evidence.js";
 import { recordCheckStamp } from "./store.js";
 import { changeRefusal, effectivePolicy, preflightCarry, stricterOf } from "./release-carry.js";
@@ -24,7 +24,7 @@ describe("a carry leans on the check that ran (H2)", () => {
     storeEvidence(f.store, join(f.dir, "evidence"), run, "check-log", "check-log.txt", Buffer.from("ok"), "check", RELEASE_NOW);
     return run;
   };
-  const stamp = { version: CHECK_STAMP_VERSION, level: "sandboxed", policyDigest: "a".repeat(32), writable: ["/w"], readable: [], network: { mode: "machine" } } as const;
+  const stamp: CheckStamp = { version: CHECK_STAMP_VERSION, level: "sandboxed", policyDigest: "a".repeat(32), writable: ["/w"], readable: [], network: { mode: "machine" } };
   test("no check yet: nothing to lean on, and it carries", () => {
     const f = open();
     expect(preflight(f, f.commit({ "docs/guide.md": "# More\n" }))).toMatchObject({ ok: true });

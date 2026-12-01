@@ -595,7 +595,7 @@ describe("managed project skills", () => {
           projects: [{ repo, name: "shop" }],
           library: {
             ...libData,
-            skills: (libData.skills.length > 0 ? libData.skills : [{ sha: "x", name: "test", description: "<script>alert(1)</script>", source: "paste", enabled: true }])
+            skills: (libData.skills.length > 0 ? libData.skills : [{ sha: "x", name: "test", description: "<script>alert(1)</script>", source: "paste", enabled: true, projectOptedOut: false, content: "" }])
               .map((s, i) => i === 0 ? { ...s, description: "<script>alert(1)</script>" } : s),
           },
           said: null,

@@ -130,7 +130,7 @@ describe("parallel builds from the service's builder", () => {
   /** The watch stops the moment every named task is done (or on its own signal): the
    * test waits for that event, and `--for` is only a safety cap a loaded machine never meets. */
   const watch = async (runnerToken: string, forMs: number, agent: Runner, done: string[] = []) => {
-    let observer: ReturnType<typeof openStore> | null = null;
+    let observer = null as ReturnType<typeof openStore> | null;
     const stop = done.length === 0 ? undefined : () => {
       observer ??= openStore(db);
       return done.every(id => observer!.getTask(id)?.state === "done");

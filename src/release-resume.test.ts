@@ -127,7 +127,7 @@ describe("nothing is continued past a person's stop, beside a live coordinator, 
   test("its budget, kept in the journal across restarts: a spent reason, the total, or the deadline ends it", async () => {
     const kept = (extra: Record<string, unknown>) => ({ journal: "j-1", candidate: "a".repeat(40), since: ago(3_600_000), deadline: new Date(NOW.getTime() + 3_600_000).toISOString(), counts: {}, total: 0, last: null, ...extra });
     for (const heal of [kept({ counts: { network: HEAL_MAX["network"] } }), kept({ total: 30 }), kept({ since: ago(HEAL_DEADLINE_MS), deadline: ago(1) })]) {
-      const { file } = journal({ heal: heal as ReleaseJournal["heal"] });
+      const { file } = journal({ heal: heal as Exclude<ReleaseJournal["heal"], undefined> });
       const before = readFileSync(file, "utf8");
       expect((await resumeOrphanedReleases(world()))[0]).toMatchObject({ resumed: false, why: expect.stringMatching(/^its budget is spent/) });
       untouched(file, before);

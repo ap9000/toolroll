@@ -24,7 +24,7 @@ function sources(dir: string): string[] {
 describe("page names", () => {
   test("the not-found page says where things are: Work", () => {
     expect(NOT_FOUND.text).toBe("It may have moved. Work has every task and what needs you.");
-    const page = renderToStaticMarkup(createElement(KNotFound, { what: "/somewhere" })).replace(/<[^>]*>/g, " ");
+    const page = renderToStaticMarkup(createElement(KNotFound, { path: "/somewhere" })).replace(/<[^>]*>/g, " ");
     expect(page).toContain("Work has every task and what needs you.");
     expect(page).toContain("Go to Work");
     expect(page).not.toMatch(/\bHome\b|\bTasks\b/);

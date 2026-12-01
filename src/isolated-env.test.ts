@@ -4,7 +4,6 @@ import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
-// @ts-expect-error plain ESM script without declarations
 import { AGENT_CLIS, APPROVED_TOOLS, assertIsolated, claudeSlug, isolatedEnvironment, onPath, openedLines, passes, residueCheck, validOverrides } from "../scripts/isolated-env.mjs";
 
 // The journeys' throwaway computer (scripts/isolated-env.mjs). 2026-11-14: a journey spread `{ ...process.env }` after

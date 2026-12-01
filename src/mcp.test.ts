@@ -371,7 +371,7 @@ describe("the MCP stdio server", () => {
     store.setPhaseConfig("installation", "build", "claude", "sonnet", "test", T0);
     store.setPhaseConfig("installation", "review", "claude", "sonnet", "test", T0);
     store.saveScope({
-      taskId, goal: "e2e work", outOfScope: null, touches: [], acceptance: [],
+      taskId, goal: "e2e work", outOfScope: null, touches: [], acceptance: [], budgetMicrousd: null,
       proposedAt: T0.toISOString(), digest: `dg-${taskId}`,
       approvedAt: null, approvedBy: null, approvedDigest: null,
     });

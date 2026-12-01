@@ -187,7 +187,7 @@ test.each([
   if (state === "old") clock += 3 * 60_000;
   const gate = consoleFolderGate(identities, [own, undefined]);
   const path = where === "inside" ? join(project, "src") : where === "beside" ? join(base, "elsewhere") : join(own, "state.db");
-  expect(gate(path)).toBe(reads);
+  expect(gate(path, false)).toBe(reads);
 });
 
 test("the gate decides on real paths: an alias to \"/\" reaches neither a folder that didn't answer nor anything \"/\" would vouch for", async () => {

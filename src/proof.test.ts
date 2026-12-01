@@ -114,7 +114,7 @@ describe("parseProof", () => {
       const atCap = "h".repeat(PROOF_LIMITS.criterionHow);
       const atCapResult = parse({ ...sound, criteria: [{ id: "c1", statement: "s", verdict: "met", how: atCap }] });
       expect(atCapResult.ok).toBe(true);
-      if (atCapResult.ok) expect(atCapResult.proof.criteria[0].how).toBe(atCap);
+      if (atCapResult.ok) expect(atCapResult.proof.criteria[0]!.how).toBe(atCap);
 
       const overCap = "h".repeat(PROOF_LIMITS.criterionHow + 1);
       expect(problemsOf({ ...sound, criteria: [{ id: "c1", statement: "s", verdict: "met", how: overCap }] })).toContain(
@@ -235,8 +235,8 @@ describe("machine-owned final check", () => {
 
   test.each([
     { configured: false } as const,
-    { configured: true, ran: false } as const,
-    { configured: true, ran: false, failure: "custody-lost" } as const,
+    { configured: true, ran: false, attemptFailed: true } as const,
+    { configured: true, ran: false, attemptFailed: true, failure: "custody-lost" } as const,
   ])("missing final check remains pending: %j", verifyCommand => {
     expect(adjudicate({ ...facts(), verifyCommand })).toMatchObject({ verdict: "short", matrix: [{ state: "missing" }] });
   });

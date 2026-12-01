@@ -303,7 +303,7 @@ test("the command line previews, then deletes with --yes for an instance operato
   populate(repo);
   store.close();
   let lines: string[] = [];
-  const run = async (argv: string[]) => { lines = []; const code = await runOperate("project", argv, line => { lines.push(line); }, { databaseFile: file, evidenceRoot: evidence }); return { code, out: lines.join("\n") }; };
+  const run = async (argv: string[]) => { lines = []; const code = await runOperate("project", argv, line => { lines.push(line); }, { databaseFile: file }); return { code, out: lines.join("\n") }; };
   try {
     expect((await run(["delete", "--repo", repo])).code).toBe(3);
     const preview = await run(["delete", "--repo", repo, "--as", "alex", "--token", alex.token]);

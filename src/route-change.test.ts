@@ -144,15 +144,15 @@ describe("a project network change", () => {
     expect(proposeNetworkChanges(store, REPO, later(2))).toBe(1);
     const scope = store.getScope("t")!;
     expect(scope.goal).toBe("Fix it.");
-    expect(scope.profile?.network.loopback).toBe("any");
-    expect(scope.approvedProfile?.network.loopback).toBe("proxy-only");
+    expect(scope.profile?.network?.loopback).toBe("any");
+    expect(scope.approvedProfile?.network?.loopback).toBe("proxy-only");
     expect(approvalOf(scope).approved).toBe(false);
     expect(scopeApprovedForDispatch(store, ref, later(3))).toBe(false);
     expect(routeChangeOf(store, "t")).toBe("Builds may now reach this Mac's local services. Approve to continue.");
     // The one Approve seals exactly the proposed network.
     const yes = approve(store, "t", "owner", later(4), scope.digest, password);
     expect(yes.ok).toBe(true);
-    expect(store.getScope("t")!.approvedProfile?.network.loopback).toBe("any");
+    expect(store.getScope("t")!.approvedProfile?.network?.loopback).toBe("any");
     // Turning it off again proposes the narrower network the same way.
     store.setProjectNetwork(REPO, { mode: "allowlist", hosts: [], loopback: "proxy-only" }, "owner", later(5));
     expect(proposeNetworkChanges(store, REPO, later(6))).toBe(1);

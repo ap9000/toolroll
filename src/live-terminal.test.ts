@@ -380,7 +380,7 @@ describe.skipIf(process.platform === "win32")("a terminal host", () => {
   test.skipIf(INSIDE_FENCE)("a start is reserved first, refused while an update owns admission, and released after its sweep (round 2, finding 7)", async () => {
     const calls: string[] = [];
     let paused = true;
-    const ledger: TerminalLedger = { reserve: id => { if (paused) throw new Error("Toolroll is updating."); calls.push(`reserve:${id.length}`); }, running: () => { calls.push("running"); }, release: (_id, cleanup) => { calls.push(`release:${cleanup}`); } };
+    const ledger: TerminalLedger = { reserve: id => { if (paused) throw new Error("Toolroll is updating."); calls.push(`reserve:${id.length}`); }, running: () => { calls.push("running"); }, release: (_id, cleanup) => { calls.push(`release:${cleanup}`); }, forget: () => { calls.push("forget"); } };
     const led = new TerminalHost({ spawn: spawn!, worktreeRoot: join(dir, "led"), closeGraceMs: 200, processes: ownProcesses, programs: { shell: { file: "/bin/sh", args: [] } }, env: () => ({ PATH: process.env["PATH"] ?? "" }), ledger });
     await expect(led.start(ALEX, repo, "shell")).rejects.toThrow(/updating/);
     expect(execFileSync("git", ["-C", repo, "worktree", "list"]).toString().trim().split("\n")).toHaveLength(1);

@@ -196,8 +196,11 @@ describe("the lead's confirm doors (mate arc, ruling 7; slice-2 review)", () => 
   test('changed team provider terms refuse every confirmation surface without changing the proposal or action', () => {
     const { proposal, conversation } = teamProposal();
     const config = store.getChatConfig()!;
+    const { priceInMicrousd, priceOutMicrousd } = config;
+    if (priceInMicrousd === null || priceOutMicrousd === null) throw Error('priced');
+    const terms = { ...config, priceInMicrousd, priceOutMicrousd };
     expect(proposalActGate(store, who, conversation.threadId, clock())).toEqual({ ok: true });
-    store.setChatConfig({ ...config, dailyTurns: config.dailyTurns + 1 }, 'alex', clock());
+    store.setChatConfig({ ...terms, dailyTurns: config.dailyTurns + 1 }, 'alex', clock());
     expect(proposalActGate(store, who, conversation.threadId, clock())).toEqual({ ok: false, reason: 'session-ended', said: PROPOSAL_CHAT_REASON });
     const before = store.getLeadProposal(proposal);
     for (const via of ['web', 'cli', 'telegram', 'slack', 'discord', 'teams'] as const) {
@@ -205,7 +208,7 @@ describe("the lead's confirm doors (mate arc, ruling 7; slice-2 review)", () => 
       expect(store.getLeadProposal(proposal)).toEqual(before);
       expect(store.handle.prepare('SELECT 1 FROM hold').get()).toBeUndefined();
     }
-    store.setChatConfig(config, 'alex', clock());
+    store.setChatConfig(terms, 'alex', clock());
     expect(confirmLeadProposal(store, who, proposal, clock(), { authority: "full", via: 'cli' })).toMatchObject({ ok: true });
     expect(store.getLeadProposal(proposal)?.state).toBe('confirmed');
   });
@@ -440,7 +443,7 @@ describe("the lead's confirm doors (mate arc, ruling 7; slice-2 review)", () => 
     expect(choices["planner"]).toEqual([{ provider: "claude", model: "sonnet", current: true }, { provider: "codex", model: "gpt-5", current: false }]);
     expect(choices["repair"]).toEqual([{ provider: "claude", model: "sonnet", current: true }]);
     // The planner's strong agent is the planner's — never offered to build.
-    expect(choices["builder"].some(one => one.model === "gpt-5")).toBe(false);
+    expect(choices["builder"]!.some(one => one.model === "gpt-5")).toBe(false);
     // An unlisted agent is refused, naming the choices; so is a no-op.
     expect(executeLeadTool(ctx, "propose_agents", { task: "a", role: "builder", agent: { provider: "claude", model: "opus" } })).toMatchObject({ ok: false, message: expect.stringContaining("one of the builder choices") });
     expect(executeLeadTool(ctx, "propose_agents", { task: "a", role: "builder", agent: { provider: "codex", model: "gpt-5-codex" } })).toMatchObject({ ok: false });

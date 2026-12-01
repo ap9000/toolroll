@@ -148,7 +148,7 @@ async function consolePage(path: string): Promise<string> {
   const workspace = workspaceOf(html);
   // A view reads the page's address while it renders.
   (globalThis as Record<string, unknown>)["window"] ??= { location: new URL(base) };
-  const app = workspace.view === null ? "" : renderToStaticMarkup(createElement((await browserApp()).ViewHost, { view: workspace.view, csrf: "c", workspace }));
+  const app = workspace.view === null ? "" : renderToStaticMarkup(createElement((await browserApp()).ViewHost, { view: workspace.view!, csrf: "c", workspace }));
   if (process.env["PLAIN_WORDS_DUMP"]) appendFileSync(process.env["PLAIN_WORDS_DUMP"], `==== ${path}\n${html}\n==== app\n${app}\n`);
   return visibleText(`${html.replace(/<script type="application\/json"[\s\S]*?<\/script>/, "")} ${app}`);
 }

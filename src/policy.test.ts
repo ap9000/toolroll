@@ -99,7 +99,7 @@ describe("the rules", () => {
     expect(chosenProviders(["claude", "codex", "gemini", "openrouter"])).toEqual(["claude", "codex", "gemini", "openrouter"]);
     expect(chosenProviders([...POLICY_PROVIDERS])).toBeNull();
     // Repeats and variants count once; order doesn't matter.
-    expect(chosenProviders([...POLICY_PROVIDERS].reverse().concat("claude-subscription"))).toBeNull();
+    expect(chosenProviders([...[...POLICY_PROVIDERS].reverse(), "claude-subscription"])).toBeNull();
     expect(chosenProviders(POLICY_PROVIDERS.slice(1))).toEqual(POLICY_PROVIDERS.slice(1));
     // All of them plus an unknown one: never "any", and the check refuses it.
     const withUnknown = chosenProviders([...POLICY_PROVIDERS, "mistral"]);
@@ -327,11 +327,12 @@ describe("the page and the command line", () => {
       const readOnly = renderToStaticMarkup(createElement(SettingsAreaPageView, {
         view: {
           kind: "settings-area",
-          group: "policy",
+          group: "approval",
           title: "Policy",
           said: null,
           problem: null,
           jump: [],
+          askedSection: null,
           sections: buildPolicySections(store.orgPolicy(), store.policyHistory(), false, []),
         },
       }));

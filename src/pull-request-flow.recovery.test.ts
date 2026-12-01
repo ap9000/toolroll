@@ -13,6 +13,7 @@ let dir:string|undefined,s:Store|undefined;
 afterEach(()=>{s?.close();s=undefined;if(dir)rmSync(dir,{recursive:true,force:true});dir=undefined;});
 function world(level:'full'|'off'|null='full',repoPresent=true) {
  dir=realpathSync(mkdtempSync(join(tmpdir(),'pr-recovery-')));s=openStore(join(dir,'store.db'));const store=s,now=new Date('2026-11-20T00:00:00.000Z'),repo=join(dir,'project'),head='a'.repeat(40);mkdirSync(repo);
+ // @ts-expect-error a task with no project (repoPresent false) is placed with a null repo on purpose: its evidence can't be read
  store.createTask({id:'synthetic',title:'Synthetic saved result'},now);const ref=store.refFor('built-in','synthetic').id;store.placeTask(ref,repoPresent?repo:null,{},now);
  const run=store.startRun({taskRef:ref,leaseId:'synthetic',runner:'synthetic',branch:'toolroll/synthetic',worktree:join(dir,'checkout'),route:{routeDigest:'legacy',phase:'build',provider:'codex',model:null,chosen:'legacy'},now});
  store.recordOutcomeFacts(run,{headRevision:head,handoff:'Actual saved output'});store.finishRun(run,{outcome:'built',committed:true,now});

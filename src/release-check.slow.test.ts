@@ -428,7 +428,7 @@ describe("the provider gate", () => {
     let leases = 0;
     const gate = openGate({ dir: at, env, owner, everyMs: 1, sessions: () => others + leases, alive: pid => pid !== DEAD_RUNNER, log });
     // Our running turns are sessions too, as pgrep would count them.
-    return { ...gate, hold: <T>(label: string, body: (seen: { waitedMs: number }) => Promise<T>) => gate.hold(label, async seen => { leases++; try { return await body(seen); } finally { leases--; } }) };
+    return { ...gate, hold: <T>(label: string, body: (seen: { waitedMs: number }) => Promise<T>) => gate.hold(label, async (seen: { waitedMs: number }) => { leases++; try { return await body(seen); } finally { leases--; } }) };
   };
 
   test("the cap: 4 by default, or TOOLROLL_CHECK_PROVIDERS, a whole number 1 or more", () => {
@@ -592,8 +592,8 @@ describe("release check speed without weakening checks", () => {
     };
     const git = (...args: string[]) => args[0] === "status" ? "" : sha;
     expect(passedCandidateCI({ git, exec, workflow }).passed).toBe(true);
-    expect(requests[0].at(-1)).toContain(`head_sha=${sha}`);
-    expect(requests[1].at(-1)).toContain("/runs/7/attempts/2/jobs");
+    expect(requests[0]!.at(-1)).toContain(`head_sha=${sha}`);
+    expect(requests[1]!.at(-1)).toContain("/runs/7/attempts/2/jobs");
     run.event = "pull_request";
     expect(passedCandidateCI({ git, exec, workflow }).passed).toBe(false);
     run.event = "push";

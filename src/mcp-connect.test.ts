@@ -84,7 +84,7 @@ test("a tool of the same name set up another way is never overwritten", async ()
   const { label: _label, ...sentry } = catalogTool("sentry")!;
   expect(addToolTo(store, repo, sentry, "the common tools list", "alex", T0, { home: dir })).toMatchObject({ ok: true });
   expect(connectionsOf(store, repo).find(one => one.id === "sentry")?.state).toBe("taken");
-  const visit = { service: "sentry", repo, by: "alex", kit: null, verifier: "v", clientId: "c", clientSecret: null, token: "https://mcp.sentry.dev/oauth/token", resource: "https://mcp.sentry.dev/mcp", redirect: "http://127.0.0.1:4180/x", expires: T0.getTime() + 60_000 };
+  const visit = { service: "sentry", repo, by: "alex", kit: null, template: null, verifier: "v", clientId: "c", clientSecret: null, token: "https://mcp.sentry.dev/oauth/token", resource: "https://mcp.sentry.dev/mcp", redirect: "http://127.0.0.1:4180/x", expires: T0.getTime() + 60_000 };
   let asked = 0;
   const said = await finishConnect(store, visit, "code", T0, { fetcher: (async () => { asked++; return new Response("{}"); }) as typeof fetch, home: dir, test: false });
   expect(said).toEqual({ ok: false, said: "This project already has a tool called sentry, set up another way. Remove it on this page to connect Sentry by signing in." });
