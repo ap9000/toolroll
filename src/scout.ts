@@ -174,7 +174,6 @@ export type ScoutOutcome =
 
 /** One line of untrusted text made inert for the brief (audit IV-4). */
 function inert(text: string, cap = 300): string {
-  // eslint-disable-next-line no-control-regex
   return text
     .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " ")
     .replace(/STANDING-ORDERS/g, "STANDING[quoted]-ORDERS")

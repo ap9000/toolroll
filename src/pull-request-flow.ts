@@ -247,9 +247,7 @@ export function owePullRequest(store: Store, runId: number, actor: string, flowC
 
 export type FollowReport = { revisions: number; asked: number; ready: number; merged: number; problems: string[] };
 
-// eslint-disable-next-line no-control-regex
 const ANSI = new RegExp("\\u001b\\[[0-9;?]*[A-Za-z]", "g");
-// eslint-disable-next-line no-control-regex
 const UNSAFE = new RegExp("[\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\u061c\\u200e\\u200f\\u202a-\\u202e\\u2066-\\u2069\\u00ad\\u200b-\\u200d\\ufeff]+", "g");
 
 /** Plain, single-line text with no control or direction characters, at most `max` characters. */

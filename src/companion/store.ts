@@ -60,7 +60,6 @@ export const TOMBSTONE_MS = 30 * 24 * 60 * 60 * 1000;
 export const MAX_PHONES_PER_MAC = 32;
 
 /** Strip C0/C1 controls, DEL, line/para separators, bidi overrides, and zero-width marks. */
-// eslint-disable-next-line no-control-regex
 const UNSAFE_DEVICE_NAME = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u061c\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g;
 export const MAX_DEVICE_NAME = 48;
 

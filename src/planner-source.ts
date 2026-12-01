@@ -435,7 +435,6 @@ export function decodePlanContractRecord(content: Buffer): PlanContractRecord | 
 export function fenceSourceLine(text: string): string {
   return `| ${text
     // Preserve the JSON value while removing delimiter-shaped raw bytes.
-    // eslint-disable-next-line no-control-regex
     .replace(/[\u0000-\u001F\u007F-\u009F\u2028\u2029`]/g, one => `\\u${one.charCodeAt(0).toString(16).padStart(4, "0")}`)
     .replace(/STANDING-ORDERS-/g, "\\u0053TANDING-ORDERS-")}`;
 }

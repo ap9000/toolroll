@@ -79,7 +79,6 @@ export const isAttachmentId = (value: unknown): value is string => typeof value 
 export function sanitizeAttachmentName(raw: unknown, fallback = "attachment"): string {
   if (typeof raw !== "string") return fallback;
   const last = raw.split(/[\\/]/).pop() ?? "";
-  // eslint-disable-next-line no-control-regex
   let name = last.normalize("NFC").replace(/[\u0000-\u001f\u007f-\u009f​-‏‪-‮⁦-⁩]/g, "").replace(/[<>:"|?*]/g, "").replace(/\s+/g, " ").trim();
   name = name.replace(/^\.+/, "").trim();
   if (name === "") return fallback;

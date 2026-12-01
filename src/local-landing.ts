@@ -401,7 +401,6 @@ async function destinationOf(store: Store, project: { repo: string; common: stri
   return { ok: true, ref, recorded: false };
 }
 
-// eslint-disable-next-line no-control-regex
 const UNSAFE_MESSAGE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u061c\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]+/g;
 /** The one landed commit's message: "<task title> (Toolroll task <id>)", one plain line. */
 function squashMessage(title: string | null, taskId: string): string {
@@ -519,7 +518,6 @@ function commitIdOf(body: string): string {
 
 /** Characters that could restyle, reorder or rewrite what a person reads before saying yes (terminal escapes, C0/C1
  * controls, DEL, line and paragraph separators, bidi and zero-width marks). */
-// eslint-disable-next-line no-control-regex
 const UNSAFE_SHOWN = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u061c\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff\\]/g;
 /** A file name or folder as the yes shows it: every such character (and the backslash) written as a visible escape, so
  * nothing in an agent-written name can spoof the screen. Display only: the key binds the raw names. */
@@ -840,7 +838,6 @@ function oidOrThrow(oid: string): string {
 // bidi marks, overrides and isolates, and zero-width and invisible characters. The workbench refuses exactly the same
 // set (tui/crates/toolroll-api/src/client.rs hidden_or_control; test/attacks/local-landing.slow.test.ts holds the two
 // together), so a command Toolroll writes is always one the workbench shows whole (everyday-9 C2).
-// eslint-disable-next-line no-control-regex
 const UNSAFE_IN_COMMAND = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/;
 /** Whether `text` holds a character no command a person copies may hold (UNSAFE_IN_COMMAND). */
 export const unsafeInCommand = (text: string): boolean => UNSAFE_IN_COMMAND.test(text);

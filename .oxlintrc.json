@@ -1,0 +1,53 @@
+{
+  // Oxlint: every correctness rule (including the type-aware ones, through oxlint-tsgolint), plus the TypeScript,
+  // unicorn and oxc rules below that catch bugs or real noise. `npm run check:clean` holds each rule's count to
+  // scripts/clean-baseline.json, so a count only ever falls.
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "plugins": ["eslint", "typescript", "unicorn", "oxc"],
+  "categories": { "correctness": "error" },
+  "options": { "typeAware": true, "reportUnusedDisableDirectives": "error" },
+  // relay/cloudflare types come from its own install (`npm run relay:install`); the relay lane checks it.
+  "ignorePatterns": ["dist/**", "evals/cases/**", "src/design/**", "relay/cloudflare/**", "tui/**", "ios/**", "mac/**"],
+  "rules": {
+    // Off: every match is deliberate. Toolroll rejects control characters in untrusted text and strips terminal
+    // escapes in about 190 places (input validation, log and ANSI cleaning); the rule's bug class, an invisible control
+    // character typed into a pattern, never appears.
+    "eslint/no-control-regex": "off",
+    // Off: SQLite rows are `Record<string, SQLOutputValue>` (which includes Uint8Array), and the store reads text
+    // columns with String() on purpose; these two rules flag every such read (about 650) without finding a bug.
+    "typescript/no-base-to-string": "off",
+    "typescript/restrict-template-expressions": "off",
+
+    "eslint/no-var": "error",
+    "eslint/prefer-const": "error",
+    "eslint/no-useless-concat": "error",
+    "eslint/no-useless-return": "error",
+    "eslint/no-useless-rename": "error",
+    "eslint/no-useless-computed-key": "error",
+    "eslint/no-unneeded-ternary": "error",
+    "typescript/ban-ts-comment": "error",
+    "typescript/no-explicit-any": "error",
+    "typescript/no-empty-object-type": "error",
+    "typescript/prefer-as-const": "error",
+    "typescript/no-unnecessary-type-constraint": "error",
+    "unicorn/no-instanceof-array": "error",
+    "unicorn/no-typeof-undefined": "error",
+    "unicorn/prefer-array-flat-map": "error",
+    "unicorn/prefer-array-some": "error",
+    "unicorn/prefer-date-now": "error",
+    "unicorn/prefer-includes": "error",
+    "unicorn/prefer-node-protocol": "error",
+    "unicorn/prefer-optional-catch-binding": "error",
+    "unicorn/prefer-regexp-test": "error",
+    "unicorn/prefer-string-slice": "error",
+    "oxc/no-accumulating-spread": "error",
+
+    // Type-aware (oxlint-tsgolint) beyond the correctness set.
+    "typescript/only-throw-error": "error",
+    "typescript/no-misused-promises": "error",
+    "typescript/no-array-delete": "error",
+    "typescript/no-for-in-array": "error",
+    "typescript/prefer-promise-reject-errors": "error",
+    "typescript/switch-exhaustiveness-check": "error"
+  }
+}

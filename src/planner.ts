@@ -149,7 +149,6 @@ export type PlanOutcome =
  * data whoever wrote it.
  */
 function inert(text: string): string {
-  // eslint-disable-next-line no-control-regex
   return text
     .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " ")
     .replace(/STANDING-ORDERS/g, "STANDING[quoted]-ORDERS")

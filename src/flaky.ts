@@ -264,7 +264,6 @@ export function flakyShow(store: Store, repo: string, key: string, now: Date, da
 
 /** The ordinary task "Make a task to fix it" files; a person approves it as usual. Never to skip or delete the test. */
 export function fixTaskOf(row: Pick<FlakyRow, "key" | "name" | "observations" | "conditions" | "kind">): { title: string; goal: string } {
-  // eslint-disable-next-line no-control-regex
   const name = row.name.replace(/[\u0000-\u001f\u007f]+/g, " ").slice(0, 300);
   const short = name.length > 72 ? `${name.slice(0, 71)}…` : name;
   return { title: `Make this test reliable: ${short}`, goal: [

@@ -139,9 +139,7 @@ export class Screen {
 
 /** Text with every escape sequence and control character taken out (a whole transcript, for words and stack traces). */
 export function plainText(text) {
-  // eslint-disable-next-line no-control-regex
   return String(text).replace(/\u001b\[[0-9;?:>=!]*[ -/]*[@-~]/g, "").replace(/\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g, "").replace(/\u001b[()*+#]./g, "").replace(/\u001b./g, "")
-    // eslint-disable-next-line no-control-regex
     .replace(/\r/g, "").replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, "");
 }
 

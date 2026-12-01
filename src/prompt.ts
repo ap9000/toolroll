@@ -72,7 +72,6 @@ export function ask(question: string): Promise<string> {
  * hidden prompt refused every pasted password on iTerm and Terminal.app).
  */
 export function sanitizeHiddenInput(text: string): string {
-  // eslint-disable-next-line no-control-regex
   return text.replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, "").replace(/\u001bO[@-~]/g, "").replace(/\u001b/g, "");
 }
 

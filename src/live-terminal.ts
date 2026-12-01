@@ -394,7 +394,6 @@ export function onPath(name: string, env: NodeJS.ProcessEnv = process.env): stri
 
 function sanitizePrompt(prompt: string | undefined): string | null {
   if (prompt === undefined) return null;
-  // eslint-disable-next-line no-control-regex
   const cleaned = prompt.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, "").trim().slice(0, 1200);
   if (cleaned === "") return null;
   return cleaned.startsWith("-") ? `Task: ${cleaned}` : cleaned;

@@ -313,7 +313,6 @@ const ITEM_ID = /^ctx-[1-9][0-9]{0,3}$/;
  * relative, no `..` or `.` segments, no leading dash, no control bytes. */
 export function safeContextPath(path: string): boolean {
   if (path.length === 0 || path.length > 300 || path.startsWith("-") || path.startsWith("/") || path.includes("\\")) return false;
-  // eslint-disable-next-line no-control-regex
   if (/[\u0000-\u001f\u007f]/.test(path)) return false;
   return path.split("/").every(segment => segment.length > 0 && segment !== "." && segment !== "..");
 }

@@ -180,7 +180,6 @@ export function parseContradictions(text: string, active: readonly number[]): { 
   for (const one of list) {
     const { a, b, why } = (one ?? {}) as { a?: unknown; b?: unknown; why?: unknown };
     if (typeof a !== "number" || typeof b !== "number" || a === b || !known.has(a) || !known.has(b) || typeof why !== "string") continue;
-    // eslint-disable-next-line no-control-regex
     const reason = why.replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, 300);
     const key = [a, b].sort((x, y) => x - y).join(",");
     if (reason === "" || scanForSecrets(reason).length > 0 || seen.has(key)) continue;
