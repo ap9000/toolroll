@@ -337,7 +337,8 @@ function LazyDiffFile({ file, defaultOpen, commentable }: {
     className="diff-file"
     id={file.anchor ?? undefined}
     open={open}
-    {...(file.lazyHref !== null && loaded === null ? { "data-diff-lazy": file.lazyHref } : {})}
+    {...(file.lazyHref !== null ? { "data-diff-lazy": file.lazyHref } : {})}
+    {...(file.lazyHref !== null && loaded !== null ? { "data-diff-loaded": "" } : {})}
     onToggle={event => {
       const nextOpen = event.currentTarget.open;
       setOpen(nextOpen);
@@ -349,7 +350,8 @@ function LazyDiffFile({ file, defaultOpen, commentable }: {
       ? <DiffFileBody path={file.path} oldPath={file.oldPath} hunks={file.hunks} anchor={file.anchor} commentable={commentable} />
       : loaded !== null
         ? <DiffFileBody path={file.path} oldPath={loaded.oldPath} hunks={loaded.hunks} anchor={loaded.anchor} commentable={loaded.commentable} />
-        : <div data-diff-body="">
+        // No data-diff-body: the document's own loader (lazy-diff.ts) is for a result the server drew; this file reads itself.
+        : <div>
             <p className="meta diff-lazy">
               {status === "loading" ? "Loading this file's changes…"
                 : status === "error" ? <a href={file.lazyHref} data-full-load="">Could not load changes. Open directly</a>
