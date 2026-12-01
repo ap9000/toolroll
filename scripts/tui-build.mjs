@@ -11,7 +11,7 @@
  *   node scripts/tui-build.mjs --bundle <dir> [--reports <dir>] [--targets <list>] [--profile release-s]
  *       Build each target into <dir>/<platform>-<arch>/toolroll-tui (mode 0755). A macOS binary is ad-hoc signed and
  *       its signature checked (`codesign -v --strict`), so only on a Mac. A target that is this machine's own runs its
- *       self-check, which must name the contract this tree was written against (test/fixtures/engine-api/schemas.json).
+ *       self-check, which must name the contract this tree was written against (tui/crates/toolroll-api/src/contract-digest.txt).
  *       --reports <dir>: one <platform>-<arch>.json per target (its sha256, size, self-check line), kept OUT of <dir> so
  *       nothing but the binaries is packed.
  *   node scripts/tui-build.mjs --adopt <dir> --reports <dir> [--targets <list>]

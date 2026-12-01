@@ -32,8 +32,8 @@
  *   POST /term/start                 start one (termStarted); a take-over names its task and build (solo-workbench T4)
  *                                    and attaches through the console's one WebSocket, GET /term/<id>/socket
  *
- * test/fixtures/engine-api/schemas.json is every schema here as JSON Schema with their digest (engineJsonSchemas), the
- * file a client generates its models from; engine-api.test.ts keeps it current.
+ * engineJsonSchemas is every schema here as JSON Schema; scripts/gen-client-models.mjs generates the Rust and Swift
+ * models and their contract-digest.txt from it, and engine-api.test.ts holds them to this contract's digest.
  */
 
 import { createHash } from "node:crypto";
