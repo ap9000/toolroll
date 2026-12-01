@@ -805,7 +805,7 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     // Reviewed UI-only stepUp.fresh / remembered-display attribute in ApprovalBox (mirrors StepUp/StepUpField; server re-verifies).
     "src/browser/views/task-view.tsx#ApprovalBox@20": 5,
     "src/flow-steps.ts#claimStep@2>store.transact(_)@1": 7,
-    "src/flow-triggers.ts#checkTrigger@53": 3,
+    "src/flow-triggers.ts#checkTrigger@52": 3,
     "src/flow-unattended.ts#nodeModuleGraphOf@26": 3,
     "src/flow-unattended.ts#scriptProvenanceOf@27": 2,
     "src/landed-cleanup.ts#reconcileLanded@33": 4,

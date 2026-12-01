@@ -58,17 +58,13 @@ export function draftPrompt(stage: FlowStage, card: DraftCard, definition: FlowD
   ].join("\n");
 }
 
-/** A draft as Claude wrote it, kept whole: trimmed, and never holding a key-shaped line. */
+/** A draft as kept, whether Claude wrote it or a person edited it: trimmed, whole (one over DRAFT_CHARS is refused where
+ * it is written, never cut), and never holding a key-shaped line. */
 export function wholeDraft(text: string): string {
   const trimmed = text.trim();
   return redactSecretLines(trimmed, scanForSecrets(trimmed));
 }
-
-/** A draft a person edited, as kept: trimmed, whole (one over DRAFT_CHARS is refused where it is written, never cut), and never holding a key-shaped line. */
-export function keptDraft(text: string): string {
-  const trimmed = text.trim();
-  return redactSecretLines(trimmed, scanForSecrets(trimmed));
-}
+export const keptDraft = wholeDraft;
 
 /** The production runner: Claude through the sign-in on this computer, with no tools, no MCP servers and no repository. */
 export function claudeDraftRunner(runner: CommandRunner = run): DraftRunner {

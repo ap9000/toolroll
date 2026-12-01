@@ -128,63 +128,37 @@ export async function runFlowSteps(store: Store, repo: string, now: Date, io: St
       continue;
     }
     if (!(["check", "update", "sort", "draft", "request", "email", "tool"] as const).includes(stage.kind as "check")) continue;
+    // Each wait below says why on the card (written only when it changes) and the card is looked at again next pass.
+    const wait = (waiting: string): true => { if (card.waiting !== waiting) store.updateFlowCard(card.id, { waiting }, now); return true; };
     // Email and tools wait, saying why, until what they need is set up.
     const setup = stage.kind === "email" && !sendingReady(io.dir) ? "Email isn't set up yet. Add your mail server or a Google account in Settings → Email."
       : stage.kind === "tool" ? toolWaiting(store, stage, repo) : null;
-    if (setup !== null) {
-      if (card.waiting !== setup) store.updateFlowCard(card.id, { waiting: setup }, now);
-      continue;
-    }
+    if (setup !== null && wait(setup)) continue;
     const key = stage.kind === "sort" ? (io.openRouterKey ?? (() => readProviderKey("openrouter")))() : null;
-    if (stage.kind === "sort" && key === null) {
-      const waiting = "Sorting needs an OpenRouter key. Add one in Settings → AI providers.";
-      if (card.waiting !== waiting) store.updateFlowCard(card.id, { waiting }, now);
-      continue;
-    }
+    if (stage.kind === "sort" && key === null && wait("Sorting needs an OpenRouter key. Add one in Settings → AI providers.")) continue;
     // v105: sorting spends the key's credit, and a draft whatever this computer's Claude bills: a budget for this project
     // (or everything) that holds key work holds them.
     const agents = stage.kind === "sort" ? [{ provider: "openrouter", billing: "api-key" as const }]
       : stage.kind === "draft" ? [{ provider: "claude", billing: claudeMachineBilling(store.handle) }] : null;
     const held = agents === null ? null : budgetGate({ project: repo, person: null, subagent: null, agents });
-    if (held !== null && held.over !== null) {
-      const waiting = `${budgetHoldWords(held, monthOf(now).name)}. Raise it on Spend to go on.`;
-      if (card.waiting !== waiting) store.updateFlowCard(card.id, { waiting }, now);
-      continue;
-    }
+    if (held !== null && held.over !== null && wait(`${budgetHoldWords(held, monthOf(now).name)}. Raise it on Spend to go on.`)) continue;
     // Sprint 8: a sort, a draft or a tool call the organisation policy doesn't allow waits, saying which rule.
     const disallowed = stage.kind === "sort" ? store.agentPolicyRefusal("openrouter", JEV_MODEL)
       : stage.kind === "draft" ? store.agentPolicyRefusal("claude", draftModel(store))
         : stage.kind === "tool" && stage.tool !== undefined && stage.tool !== null ? toolRefusal(store.orgPolicy(), stage.tool.server) : null;
-    if (disallowed !== null) {
-      if (card.waiting !== disallowed) store.updateFlowCard(card.id, { waiting: disallowed }, now);
-      continue;
-    }
+    if (disallowed !== null && wait(disallowed)) continue;
     const script = stage.kind === "check" && stage.script !== null ? store.flowScript(repo, stage.script) : null;
-    if (stage.kind === "check" && script === null) {
-      const waiting = `There's no script called ${stage.script ?? "(none)"} in this project. Make it on the flow's Scripts panel.`;
-      if (card.waiting !== waiting) store.updateFlowCard(card.id, { waiting }, now);
-      continue;
-    }
+    if (stage.kind === "check" && script === null && wait(`There's no script called ${stage.script ?? "(none)"} in this project. Make it on the flow's Scripts panel.`)) continue;
     // A script an imported flow brought waits until a person approves it, like any change to what runs here.
-    if (script !== null && script.held !== null) {
-      const waiting = `The ${script.name} script came with an imported flow. Approve it on the Scripts panel to run it.`;
-      if (card.waiting !== waiting) store.updateFlowCard(card.id, { waiting }, now);
-      continue;
-    }
+    if (script !== null && script.held !== null && wait(`The ${script.name} script came with an imported flow. Approve it on the Scripts panel to run it.`)) continue;
     // A script waits for the secrets it names (v90), and runs on its own once they're saved.
-    const missing = stage.kind === "check" ? (stage.secrets ?? []).filter(name => readFlowSecrets(io.dir, repo)[name] === undefined) : [];
-    if (missing.length > 0) {
-      const waiting = `${stage.script} needs the secret${missing.length === 1 ? "" : "s"} ${missing.join(", ")}. Save ${missing.length === 1 ? "it" : "them"} on the zone.`;
-      if (card.waiting !== waiting) store.updateFlowCard(card.id, { waiting }, now);
-      continue;
-    }
+    const saved = stage.kind === "check" && (stage.secrets ?? []).length > 0 ? readFlowSecrets(io.dir, repo) : {};
+    const missing = stage.kind === "check" ? (stage.secrets ?? []).filter(name => saved[name] === undefined) : [];
+    if (missing.length > 0 && wait(`${stage.script} needs the secret${missing.length === 1 ? "" : "s"} ${missing.join(", ")}. Save ${missing.length === 1 ? "it" : "them"} on the zone.`)) continue;
     // A script that starts a browser waits, saying so, until a person approves browser use for the flow (flow-browser.ts),
     // rather than run and crash inside the sandbox; it runs on its own once approved.
     const browser = stage.kind === "check" && stage.browser === true ? (script === null || known.definition === null ? { allowed: false as const, said: "This zone's script can't be read." } : browserStanding(store, known.flow.id, stage.id, { definition: known.definition, script })) : null;
-    if (browser !== null && !browser.allowed) {
-      if (card.waiting !== browser.said) store.updateFlowCard(card.id, { waiting: browser.said }, now);
-      continue;
-    }
+    if (browser !== null && !browser.allowed && wait(browser.said)) continue;
     if (!claimStep(store, card, { stage: stage.id, kind: stage.kind as FlowStepKind, script: script?.name ?? null, scriptVersion: script?.version ?? null }, now)) continue;
     pass.ran++;
     store.updateFlowCard(card.id, { waiting: { check: "Running its check…", sort: "Sorting…", draft: "Writing the draft…", request: "Calling the address…", email: "Sending the email…", tool: "Using the tool…" }[stage.kind as string] ?? "Updating the issue…" }, now);
