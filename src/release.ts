@@ -182,6 +182,7 @@ export type CheckRun = { name: string; status: string; conclusion: string | null
  * incident and twice per candidate — for a release check and for a GitHub CI job alike. A failing test, a typecheck, an
  * attack test, a migration: none tolerated. An unexplained failure blocks, and a person decides.
  */
+export const INFRA_RERUNS_PER_INCIDENT = 1;
 export const INFRA_RERUNS_PER_CANDIDATE = 2;
 /** One failed attempt that a later attempt of the same job passed. */
 export type CheckFailure = { id: number; name: string; conclusion: string | null };
