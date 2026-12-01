@@ -11,6 +11,7 @@ import {
   connect,
   connectDaemon,
   connectOk,
+  Daemon,
   daemonWsToken,
   deviceToken,
   newPhone,
@@ -151,6 +152,21 @@ describe("contract numbers", () => {
 });
 
 describe("reference relay only", () => {
+  test("the Docker image copies every source file the reference relay's entry point imports", () => {
+    const repo = new URL("../../", import.meta.url);
+    const copied = new Set([...readFileSync(new URL("relay/reference/Dockerfile", repo), "utf8").matchAll(/^COPY (.+) \.\/\S+$/gm)].flatMap(line => line[1]!.split(/\s+/)));
+    const needed = new Set<string>();
+    const walk = (file: string): void => {
+      if (needed.has(file)) return;
+      needed.add(file);
+      for (const [, spec] of readFileSync(new URL(file, repo), "utf8").matchAll(/^import [^;]*? from "(\.{1,2}\/[^"]+)"/gm)) {
+        walk(new URL(spec!.replace(/\.js$/, ".ts"), new URL(file, repo)).pathname.slice(new URL(repo).pathname.length));
+      }
+    };
+    walk("relay/reference/server.ts");
+    expect([...needed].filter(file => !copied.has(file))).toEqual([]);
+  });
+
   test("the public host is the token audience and the registration host; it defaults to host:port", async () => {
     const { relay, target } = await start({ publicHost: "Relay.Example.Test" });
     expect(relay.publicHost).toBe("relay.example.test");
@@ -305,6 +321,66 @@ describe("reference relay only", () => {
       spy.mockRestore();
       daemon.ws.close();
     }
+  });
+
+  /** Holds each RelayRoom.connect decision until `count` have been made, then hands them all to the shell: the worst
+   * case, every decision taken before any socket is accepted. */
+  const raceConnects = (count: number) => {
+    const decide = RelayRoom.prototype.connect;
+    let waiting = 0, go!: () => void;
+    const gate = new Promise<void>(resolve => { go = resolve; });
+    const spy = vi.spyOn(RelayRoom.prototype, "connect").mockImplementation(async function (this: RelayRoom<unknown>, parsed) {
+      const decided = await decide.call(this, parsed);
+      if (++waiting === count) go();
+      await gate;
+      return decided;
+    });
+    return () => spy.mockRestore();
+  };
+
+  test("two phones racing for the room's last slot: one is admitted, one hears too_many_peers", async () => {
+    const { target } = await start();
+    const m = await register(target);
+    const daemon = await connectDaemon(target, m);
+    const phones = Array.from({ length: RELAY_LIMITS.socketsPerMachine + 1 }, () => newPhone());
+    await admit(target, m, phones);
+    for (const phone of phones.slice(0, RELAY_LIMITS.socketsPerMachine - 1)) await openPhone(target, m, daemon, phone);
+    const restore = raceConnects(2);
+    try {
+      const raced = await bounded(Promise.all(phones.slice(-2).map(phone => connect(target, deviceToken(target, m, phone)))), "the racing phones");
+      expect(raced.map(one => one.ws !== undefined ? "admitted" : one.refused.code).sort()).toEqual(["admitted", "too_many_peers"]);
+      for (const one of raced) one.ws?.terminate();
+    } finally {
+      restore();
+      daemon.ws.close();
+    }
+  });
+
+  test("two daemons racing: each gets its own epoch, the later supersedes the earlier, one stands", async () => {
+    const { target } = await start();
+    const m = await register(target);
+    const first = await connectDaemon(target, m);
+    const restore = raceConnects(2);
+    let raced: WebSocket[];
+    try {
+      // Each close is recorded from the moment its socket opens (closeOf), so a supersede that lands first isn't missed.
+      const opened = () => connectOk(target, daemonWsToken(target, m)).then(ws => { void closeOf(ws); return ws; });
+      raced = await bounded(Promise.all([opened(), opened()]), "the racing daemons");
+    } finally {
+      restore();
+    }
+    expect((await first.closed).code).toBe(RelayClose.superseded);
+    // Exactly one of the two is superseded (with one shared epoch, neither would be: both would stand).
+    const closed = await bounded(Promise.race(raced.map((ws, index) => closeOf(ws).then(close => ({ index, close })))), "one racing daemon superseded");
+    expect(closed.close.code).toBe(RelayClose.superseded);
+    const standing = raced[1 - closed.index]!;
+    expect(standing.readyState).toBe(WebSocket.OPEN);
+    // The one standing is the room's daemon: a phone opens through it.
+    const phone = newPhone();
+    await admit(target, m, [phone]);
+    const daemonSide = new Daemon(standing);
+    await openPhone(target, m, daemonSide, phone);
+    standing.close();
   });
 
   test("a socket cap slot is given back when the upgrade is refused or its client leaves during the decision", async () => {

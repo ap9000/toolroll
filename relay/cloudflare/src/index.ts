@@ -366,10 +366,15 @@ export class MachineRoomDO extends DurableObject<Env> {
     const parsed = bearerToken(request.headers.get("authorization"));
     const decided = await this.room.connect(parsed);
     if ("refusal" in decided) return refuse("/v1/connect", decided.refusal, parsed === null ? {} : { role: parsed.role, machine: machineTag(parsed.machineId) });
-    // ---- From the decision to the 101 nothing awaits: the slot is taken in this turn. ----
+    // The room reserved a phone's slot with its decision; accept takes it, re-reading the room as it is now.
     const pair = new WebSocketPair();
     const [client, server] = [pair[0], pair[1]];
-    this.state.acceptWebSocket(server, [decided.role === "daemon" ? "daemon" : "phone"]);
+    try {
+      this.state.acceptWebSocket(server, [decided.role === "daemon" ? "daemon" : "phone"]);
+    } catch (error) {
+      decided.cancel(); // no socket came of it: the room's reservation goes back
+      throw error;
+    }
     decided.accept(server);
     const response = new Response(null, { status: 101, webSocket: client });
     await this.armBy(Date.now() + (decided.role === "daemon" ? this.timing.daemonSilenceMs : this.timing.phoneFirstFrameMs));
