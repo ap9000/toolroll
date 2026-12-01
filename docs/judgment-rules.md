@@ -20,9 +20,13 @@ Columns: file:line — what it decides — class — kept / removed.
   - Before: the claim was refused with `attention-budget`, and the task page said "Decision queue is full".
   - After: open decisions and park rate never block a claim. Decisions themselves are unchanged. The flag is still accepted, so installed services keep parsing, but it does nothing and daemon install no longer forwards it.
 
+- `src/planner-source.ts:61` (was) — more than 5 earlier answers refused planning ("file a follow-up task with the consolidated decisions"), and the dispatch diagnosis said so — CANDIDATE — **removed by Alex's ruling against the reference harness** (Infinitary has no such limit).
+  - Before: a task with 6+ answered decisions could not be planned. A recorded source with more than 5 answers failed to decode.
+  - After: every answered decision of the current planning generation is quoted to the planner, newest first. The source format and its digest are unchanged; only the length check is gone, so every stored source still decodes. The byte cap on the whole source still applies.
+  - Where the intent went: the planner brief (`src/planner.ts`) now says to consolidate many answers: the newest answer to a question stands, carry each settled decision once, and never re-ask.
+
 ## Kept — CANDIDATE, but not confident enough to remove
 
-- `src/planner-source.ts:61` — more than 5 earlier answers refuses planning ("file a follow-up with consolidated decisions") — CANDIDATE — kept. The planner could consolidate them itself, but the bound is part of the sealed planner-source format (`decodePlannerSource` checks it), so loosening it is a format change.
 - `src/builder.ts:425` — `DEFAULT_MAX_TURNS = 40` on profile-less builds (a sealed profile's own bound wins) — CANDIDATE — kept. It is a spend rail on a road a person drives by hand, not a call an agent can make about itself.
 - `src/builder.ts:4325` — the commit subject is the goal's first sentence, cut at 68 characters on a word boundary — CANDIDATE — kept. The machine commits, never the agent; the 68-character subject is a git convention.
 - `src/invoke.ts:301` and `src/builder.ts:424` — the default 30-minute clock when no sealed timeout exists — CANDIDATE — kept. It is a stop rail on unattended spend.

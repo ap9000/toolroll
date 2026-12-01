@@ -1442,7 +1442,7 @@ function sealPlan(store: Store, leaseId: string, args: PlanSeal): PlanFinalize {
   if (args.source !== undefined) {
     const current = plannerContractOf(store, taskId);
     const currentDigest = current.ok ? plannerSourceDigest(current.contract) : null;
-    const currentAnswers = store.answeredDecisionsFor(taskId, PLANNER_SOURCE_LIMITS.answers + 1).map(one => ({ question: one.question, choice: one.choice ?? "", note: one.note }));
+    const currentAnswers = store.answeredDecisionsFor(taskId).map(one => ({ question: one.question, choice: one.choice ?? "", note: one.note }));
     if (currentDigest !== args.source.sourceDigest || canonicalContractJson(currentAnswers) !== canonicalContractJson(args.source.answers)) {
       const detail = current.ok
         ? describeSourceDrift(args.source, current.contract)

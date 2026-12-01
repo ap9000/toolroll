@@ -3065,7 +3065,7 @@ async function tickCommand(
       // that cannot be read, is a refusal in words here: nothing trims a
       // criterion silently, and nothing plans against half a contract.
       const answers = store
-        .answeredDecisionsFor(id, 6)
+        .answeredDecisionsFor(id)
         .map(one => ({ question: one.question, choice: one.choice ?? "", note: one.note }));
       const sourced = plannerSourceOf(store, context.evidenceRoot, id, answers);
       if (!sourced.ok) {
