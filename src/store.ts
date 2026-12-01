@@ -281,10 +281,6 @@ const REGISTERED_AT_FILING = "again, as it was filed";
 export type SealedLedgerEntry = LedgerEntry & { seal: { prev: string; hash: string } | null };
 export const SCHEMA_VERSION = 195;
 export const MIN_COMPAT_SCHEMA_VERSION = 190;
-/** The providers provider_readiness's CHECK admits (the v193 baseline). Grok, Copilot, Kiro, Amp and Droid joined
- * PROVIDER_ID_VALUES on 2026-12-01 without a schema change; storing their readiness waits for a migration that widens
- * the CHECK. */
-const READINESS_STORED_PROVIDERS: ReadonlySet<ProviderId> = new Set<ProviderId>(["claude", "codex", "openrouter", "gemini", "opencode", "cursor", "cline", "qwen", "goose", "antigravity"]);
 export const UPDATE_SAFE_MIGRATIONS: readonly number[] = Object.freeze([191, 192, 193, 194, 195]);
 export { V190_STEPS, V191_STEPS, V192_STEPS, V193_STEPS, V194_STEPS, V195_STEPS };
 export type MigrationStep = "epoch" | (typeof V191_STEPS)[number] | (typeof V192_STEPS)[number] | (typeof V193_STEPS)[number] | (typeof V194_STEPS)[number] | (typeof V195_STEPS)[number];
@@ -7379,13 +7375,11 @@ export class Store {
   }
 
   /** A runner's own non-spending observations, replacing its previous ones
-   * per provider. Callers authenticate the runner first (runner.ts). A provider the schema's readiness table cannot
-   * hold yet (READINESS_STORED_PROVIDERS) is left out, so one newer agent never fails the whole report. */
+   * per provider. Callers authenticate the runner first (runner.ts). */
   recordProviderReadiness(runner: string, observations: readonly Omit<ReadinessObservation, "runner" | "observedAt">[], now: Date): void {
     this.transact(() => {
       let changed = false;
       for (const one of observations) {
-        if (!READINESS_STORED_PROVIDERS.has(one.provider)) continue;
         // The same observation again only renews its time: a quiet write that moves no workspace revision.
         const renewed = this.runSql("UPDATE provider_readiness SET observed_at = ? WHERE runner = ? AND provider = ? AND state = ? AND reason = ? AND probe IS ?", now.toISOString(), runner, one.provider, one.state, one.reason, one.probe);
         if (Number(renewed.changes) > 0) continue;

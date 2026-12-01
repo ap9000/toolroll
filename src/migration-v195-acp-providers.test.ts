@@ -233,7 +233,7 @@ describe("v195: the newer ACP agents in the provider CHECKs", () => {
     expect(readFileSync(file).equals(bytes)).toBe(true);
   });
 
-  test("end to end: `config set build --provider grok`, a tier and a candidate on the newer agents, billing and an ACP check request", async () => {
+  test("end to end: `config set build --provider grok`, a tier and a candidate on grok, its readiness, billing and an ACP check request", async () => {
     const file = fileIn("orders.db");
     const lines: string[] = [];
     const run = (argv: string[]) => { lines.length = 0; const [command = "", ...rest] = argv; return runOperate(command, rest, line => lines.push(line), { databaseFile: file, now: new Date(T0) }); };
@@ -248,6 +248,8 @@ describe("v195: the newer ACP agents in the provider CHECKs", () => {
       const now = new Date(T0);
       store.setPhaseTierAlternate("installation", "build", "strong", "kiro", "k1", "alex", now);
       store.handle.exec(`INSERT INTO runner (name, host, credential_hash, capacity, registered_at, heartbeat_at) VALUES ('r1', 'h', 'x', 1, '${T0}', '${T0}')`);
+      store.recordProviderReadiness("r1", NEW_AGENTS.map(provider => ({ provider, state: "ready" as const, reason: "installed", probe: "version" })), now);
+      expect(store.handle.prepare("SELECT provider FROM provider_readiness WHERE runner = 'r1' ORDER BY provider").all().map(row => row["provider"])).toEqual([...NEW_AGENTS].sort());
       expect(store.declareAcpBilling({ provider: "copilot", runner: "r1", model: "c1", kind: "plan", by: "alex" }, now)).toBeGreaterThan(0);
       const check = store.requestAcpCheck({ provider: "grok", runner: "r1", model: "grok-code", by: "alex" }, now);
       expect(store.acpCheck(check)).toMatchObject({ provider: "grok", runner: "r1", model: "grok-code" });
