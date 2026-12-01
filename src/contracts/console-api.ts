@@ -274,14 +274,25 @@ export const CONSOLE_FORMS = {
   leadFollow: formContract("POST /chat/mate/follow", ["enabled", "return"]),
   leadEnd: formContract("POST /chat/mate/end", ["return"]),
   leadStop: formContract("POST /chat/mate/stop", ["return", "turn"]),
-  leadTakeBack: formContract("POST /chat/mate/take-back", ["messageId", "task", "project", "return"]),
+  // The engine API's take-back is the same act, read the same way (a JSON body becomes these fields).
+  leadTakeBack: formContract("POST /chat/mate/take-back, /engine/chat/take-back", ["messageId", "task", "project", "return"]),
   leadQueuedRemove: formContract("POST /chat/queued/<message>/remove", ["return"]),
+  // Standing Directions (a form or a JSON body; the shared mutation guard runs either way). Update and remove are
+  // PATCH and DELETE rows, outside this POST inventory.
+  directionsAdd: formContract("POST /api/directions, /engine/directions", ["text", "scope", "enabled", "source"]),
+  // The Shared Browser (browser.v1): an approver's, instance-wide. A takeover may carry one human input; a fill names a
+  // 1Password item and field, never a secret.
+  browserOpen: formContract("POST /api/browser/open, /engine/browser/open", ["profile", "url", "takeover"]),
+  browserTakeover: formContract("POST /api/browser/takeover, /engine/browser/takeover", ["session", "profile", "active", "reason", "kind", "x", "y", "deltaY", "text", "secure", "key", "url"]),
+  browserFill: formContract("POST /api/browser/fill, /engine/browser/fill", ["session", "profile", "itemId", "field"]),
+  browserClose: formContract("POST /api/browser/close, /engine/browser/close", ["all", "session", "profile"]),
   // Easy-start C1 (N1): what a page load used to write, now a keyed POST from the shell.
   agentSeen: formContract("POST /agents/seen", ["run"]),
   agentWatch: formContract("POST /agents/watch", ["run", "view", "op"]),
   leadProposal: formContract("POST /chat/proposal/<id>/confirm|dismiss", ["return", "nonce", "confirm", "token"]),
   coordinatorProposal: formContract("POST /proposals/<id>/confirm|dismiss", ["return", "confirm"]),
-  chat: formContract("POST /chat", ["task", "project", "result", "mode", "request", "request-session", "message", "images", "attachmentIds", "attachments", "instant", "token"]),
+  // The engine API's send is the same message, read the same way (a JSON body becomes these fields).
+  chat: formContract("POST /chat, /engine/chat/send", ["task", "project", "result", "mode", "request", "request-session", "message", "images", "attachmentIds", "attachments", "instant", "token"]),
   chatAttachment: formContract("POST /chat/attachments", ["filename", "mime", "dataBase64"]),
   chatFile: formContract("POST /chat/file/<id>", ["token"]),
   chatAck: formContract("POST /chat/ack/<id>", ["token", "nonce"]),
