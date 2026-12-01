@@ -367,6 +367,7 @@ export function approvalSheetPartsData(input: ApprovalSheetInput): {
     mayDo: {
       decisions: summary.decisions.filter(one => one.risky !== true && !one.fields.some(field => field === "goal" || field === "acceptance" || field === "releaseTerms" || field === "releaseCheck")).map(termRowData),
       whyModel: summary.why,
+      ...(summary.routingReason ? { routingReason: summary.routingReason } : {}),
       usualSummary: usualSummaryText,
       usual: summary.usual.map(one => ({ label: one.label, words: one.words })),
       versionShort: scope.digest.slice(0, 8),

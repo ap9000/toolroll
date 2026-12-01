@@ -125,7 +125,7 @@ public actor ToolrollClient {
             req.setValue(s.cookieHeader, forHTTPHeaderField: "Cookie")
             req.setValue(s.origin, forHTTPHeaderField: "Origin")
             req.setValue(s.csrf, forHTTPHeaderField: "x-csrf-token")
-            if includeMutationKey || method == "POST" {
+            if includeMutationKey || method == "POST" || method == "PATCH" || method == "DELETE" {
                 req.setValue(s.key, forHTTPHeaderField: "x-toolroll-key")
                 req.setValue("in-place", forHTTPHeaderField: "x-toolroll-act")
             }
@@ -1059,6 +1059,117 @@ public actor ToolrollClient {
             self.suggestedSetupCommand = suggestedSetupCommand
             self.networkRequests = networkRequests
         }
+    }
+
+    public struct StandingDirectionDTO: Codable, Identifiable, Equatable, Sendable {
+        public let id: String
+        public let scope: String
+        public let text: String
+        public let enabled: Bool
+        public let source: String
+        public let createdAt: String
+        public let updatedAt: String
+
+        public init(
+            id: String,
+            scope: String,
+            text: String,
+            enabled: Bool,
+            source: String,
+            createdAt: String,
+            updatedAt: String
+        ) {
+            self.id = id
+            self.scope = scope
+            self.text = text
+            self.enabled = enabled
+            self.source = source
+            self.createdAt = createdAt
+            self.updatedAt = updatedAt
+        }
+    }
+
+    private struct StandingDirectionsListResponse: Decodable {
+        let directions: [StandingDirectionDTO]
+    }
+
+    private struct StandingDirectionSingleResponse: Decodable {
+        let direction: StandingDirectionDTO
+    }
+
+    private struct StandingDirectionRemovedResponse: Decodable {
+        let removed: Bool
+        let id: String
+    }
+
+    public func fetchStandingDirections(project: String? = nil) async throws -> [StandingDirectionDTO] {
+        let path: String
+        if let project, !project.isEmpty,
+           let enc = project.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
+            path = "/engine/directions?project=\(enc)"
+        } else {
+            path = "/engine/directions"
+        }
+        let resp = try await send(try makeRequest(path: path), as: StandingDirectionsListResponse.self)
+        return resp.directions
+    }
+
+    public func addStandingDirection(scope: String, text: String) async throws -> StandingDirectionDTO {
+        var payload: [String: Any] = ["scope": scope, "text": text]
+        if case .localSession(let s) = transport {
+            payload["csrf"] = s.csrf
+        }
+        let body = try JSONSerialization.data(withJSONObject: payload)
+        let req = try makeRequest(
+            path: "/engine/directions",
+            method: "POST",
+            body: body,
+            contentType: "application/json",
+            accept: "application/json",
+            includeMutationKey: true
+        )
+        let resp = try await send(req, as: StandingDirectionSingleResponse.self)
+        return resp.direction
+    }
+
+    public func updateStandingDirection(id: String, enabled: Bool? = nil, text: String? = nil, scope: String? = nil) async throws -> StandingDirectionDTO {
+        let enc = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
+        var payload: [String: Any] = [:]
+        if let enabled { payload["enabled"] = enabled }
+        if let text { payload["text"] = text }
+        if let scope { payload["scope"] = scope }
+        if case .localSession(let s) = transport {
+            payload["csrf"] = s.csrf
+        }
+        let body = try JSONSerialization.data(withJSONObject: payload)
+        let req = try makeRequest(
+            path: "/engine/directions/\(enc)",
+            method: "PATCH",
+            body: body,
+            contentType: "application/json",
+            accept: "application/json",
+            includeMutationKey: true
+        )
+        let resp = try await send(req, as: StandingDirectionSingleResponse.self)
+        return resp.direction
+    }
+
+    public func removeStandingDirection(id: String) async throws {
+        let enc = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
+        var payload: [String: Any] = [:]
+        if case .localSession(let s) = transport {
+            payload["csrf"] = s.csrf
+        }
+        let body = try JSONSerialization.data(withJSONObject: payload)
+        let req = try makeRequest(
+            path: "/engine/directions/\(enc)",
+            method: "DELETE",
+            body: body,
+            contentType: "application/json",
+            accept: "application/json",
+            includeMutationKey: true
+        )
+        _ = try await send(req, as: StandingDirectionRemovedResponse.self)
     }
 
     public func fetchProjectSettings(repo: String) async throws -> ProjectSettingsSnapshot {

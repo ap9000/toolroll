@@ -23,8 +23,9 @@ import {
   UpdatesPageView,
 } from "./settings-pages-view.js";
 import type { SettingsBrowserView } from "./settings-types.js";
+import { StandingDirectionsSection } from "./standing-directions-section.js";
 
-export { CapsView, PeopleView, SessionsView };
+export { CapsView, PeopleView, SessionsView, StandingDirectionsSection };
 
 /** Top-level Settings / People / Phone / Sessions / Caps React view dispatcher. */
 export function SettingsView({ view }: { view: SettingsBrowserView }): React.ReactElement {

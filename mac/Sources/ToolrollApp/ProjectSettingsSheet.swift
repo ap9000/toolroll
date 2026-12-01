@@ -23,6 +23,9 @@ public struct ProjectSettingsSheet: View {
     @State private var concurrency: Int = 1
 
     @State private var touchIDPasswordDraft: String = ""
+    @State private var newDirectionScope: String = "global"
+    @State private var newDirectionText: String = ""
+    @State private var isSavingDirection: Bool = false
 
     public init(store: WorkbenchStore) {
         self.store = store
@@ -148,6 +151,10 @@ public struct ProjectSettingsSheet: View {
 
                     HairlineDivider()
 
+                    standingDirectionsSection
+
+                    HairlineDivider()
+
                     touchIDSection
                     backgroundServiceSection
                 }
@@ -166,6 +173,7 @@ public struct ProjectSettingsSheet: View {
             store.refreshTouchIDState()
             Task {
                 await loadSettings()
+                await store.loadStandingDirections()
                 await store.refreshBackgroundServiceStatus()
             }
         }
@@ -493,6 +501,158 @@ public struct ProjectSettingsSheet: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(ToolrollPalette.line, lineWidth: 1))
+    }
+
+    private var standingDirectionsSection: some View {
+        let activeCount = store.standingDirections.filter { $0.enabled }.count
+        return settingsCard(
+            title: "Standing directions",
+            badge: activeCount == 0 ? "None" : "\(activeCount) active",
+            badgeActive: activeCount > 0,
+            subtitle: "Plain-English rules injected whole into Lead chat and every worker build, plan, and review — never truncated."
+        ) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 8) {
+                    Menu {
+                        Button {
+                            newDirectionScope = "global"
+                        } label: {
+                            HStack {
+                                Text("Global (all projects)")
+                                if newDirectionScope == "global" { Image(systemName: "checkmark") }
+                            }
+                        }
+                        ForEach(store.allProjects, id: \.self) { proj in
+                            Button {
+                                newDirectionScope = proj
+                            } label: {
+                                HStack {
+                                    Text(proj)
+                                    if newDirectionScope == proj { Image(systemName: "checkmark") }
+                                }
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(newDirectionScope == "global" ? "Global" : newDirectionScope)
+                                .font(.system(size: 11.5, weight: .medium))
+                            Image(systemName: "chevron.up.chevron.down")
+                                .font(.system(size: 8.5, weight: .semibold))
+                        }
+                        .foregroundStyle(ToolrollPalette.ink)
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .padding(.horizontal, 9)
+                    .frame(height: 26)
+                    .background(ToolrollPalette.paper, in: RoundedRectangle(cornerRadius: 5))
+                    .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(ToolrollPalette.inputLine, lineWidth: 1))
+
+                    TextField("Add a standing rule (max 500 chars)…", text: $newDirectionText)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 12))
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 6)
+                        .background(ToolrollPalette.paper, in: RoundedRectangle(cornerRadius: 5))
+                        .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(ToolrollPalette.inputLine, lineWidth: 1))
+                        .onSubmit {
+                            Task { await addDirection() }
+                        }
+
+                    Button("Add") {
+                        Task { await addDirection() }
+                    }
+                    .buttonStyle(KitButtonStyle(.primary, compact: true))
+                    .disabled(isSavingDirection || newDirectionText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+
+                if store.standingDirections.isEmpty {
+                    Text("No standing directions yet. Add one above or tell Lead \"Always remember: ...\" in chat.")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(ToolrollPalette.muted)
+                } else {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(store.standingDirections, id: \.id) { (dir: ToolrollClient.StandingDirectionDTO) in
+                            standingDirectionRow(dir)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func standingDirectionRow(_ dir: ToolrollClient.StandingDirectionDTO) -> some View {
+        HStack(alignment: .center, spacing: 8) {
+            Toggle(isOn: Binding(
+                get: { dir.enabled },
+                set: { _ in Task { await toggleDirection(dir) } }
+            )) {
+                EmptyView()
+            }
+            .toggleStyle(.switch)
+            .controlSize(.mini)
+            .labelsHidden()
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(dir.text)
+                    .font(.system(size: 12))
+                    .foregroundStyle(dir.enabled ? ToolrollPalette.ink : ToolrollPalette.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 6) {
+                    Text(dir.scope == "global" ? "Global" : dir.scope)
+                        .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                        .foregroundStyle(ToolrollPalette.signal)
+                    Text(dir.source == "lead" ? "· Saved by Lead" : "· Saved by you")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(ToolrollPalette.muted)
+                }
+            }
+
+            Spacer(minLength: 8)
+
+            Button {
+                Task { await deleteDirection(dir) }
+            } label: {
+                Image(systemName: "trash")
+                    .font(.system(size: 11))
+                    .foregroundStyle(ToolrollPalette.danger)
+                    .frame(width: 22, height: 22)
+            }
+            .buttonStyle(.plain)
+            .help("Delete standing direction")
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(ToolrollPalette.paper, in: RoundedRectangle(cornerRadius: 6))
+        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(ToolrollPalette.line, lineWidth: 1))
+    }
+
+    private func addDirection() async {
+        let trimmed = newDirectionText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        if trimmed.count > 500 {
+            feedback = (true, "Keep each standing direction to 500 characters or fewer.")
+            return
+        }
+        isSavingDirection = true
+        defer { isSavingDirection = false }
+        let res = await store.addStandingDirection(scope: newDirectionScope, text: trimmed)
+        feedback = (!res.ok, res.message)
+        if res.ok {
+            newDirectionText = ""
+        }
+    }
+
+    private func toggleDirection(_ dir: ToolrollClient.StandingDirectionDTO) async {
+        let res = await store.toggleStandingDirection(dir)
+        if !res.ok {
+            feedback = (true, res.message)
+        }
+    }
+
+    private func deleteDirection(_ dir: ToolrollClient.StandingDirectionDTO) async {
+        let res = await store.removeStandingDirection(dir)
+        feedback = (!res.ok, res.message)
     }
 
     private func loadSettings() async {

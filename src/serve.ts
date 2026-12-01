@@ -59,6 +59,7 @@ import { toolRefusal } from "./policy.js";
 import { isEdgeAddress,refuseEdge } from "./server/edge-refusal.js";
 import { announcePasswordBearer, isPasswordBearer, PASSWORD_BEARER_REFUSED, passwordBearerAccepted } from "./password-bearer.js";
 import { createSharedGuards } from "./server/guards.js";
+import { createDirectionHandlers } from "./server/directions.js";
 import { createHandlerRegistry } from "./server/handler-registry.js";
 import { type RemoteHookContext } from "./server/remote-hooks.js";
 import { createRemoteHandlers,type RemoteRuntime } from "./server/remote.js";
@@ -975,9 +976,10 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
       response.setHeader("x-toolroll-refused", "local-owner-elsewhere");
       return respond(response, 403, "text/plain; charset=utf-8", LOCAL_OWNER_ELSEWHERE);
     }
+    const isWriteMethod = method === "POST" || method === "PATCH" || method === "DELETE";
     if (refusedToken.principal !== undefined) {
       if (refuseBudget(requestBudget.admit(refusedToken.principal.tokenId, "api"))) return;
-      if (method === "POST") {
+      if (isWriteMethod) {
         request.resume();
         return respond(response, 403, "text/plain; charset=utf-8", REMOTE_MESSAGES["step-up"]);
       }
@@ -1060,9 +1062,9 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     };
     // A read ahead writes nothing, not even a slow request's record.
     if (purpose !== 'prefetch') response.once("finish", () => keepSlowRequest(store, timeline, matchedRoute?.id ?? "unmatched", response.statusCode, clock()));
-    if (method === "GET" || method === "POST") return freshFacts.run(fresh, () => provenPasswordAccount.run(passwordProof, () => requestContext.run(requestFacts, async () => {
+    if (method === "GET" || isWriteMethod) return freshFacts.run(fresh, () => provenPasswordAccount.run(passwordProof, () => requestContext.run(requestFacts, async () => {
       if (edgeRoute?.domain === 'live') return dispatchEdge(edgeRoute, { url, who, request, response, method });
-      const body = method === "POST" ? await form(request, (matchedRoute?.stage === "console" ? matchedRoute.bodyCap : undefined) ?? BODY_CAP, matchedRoute?.stage === "console" && matchedRoute.jsonBody === true) : null;
+      const body = isWriteMethod ? await form(request, (matchedRoute?.stage === "console" ? matchedRoute.bodyCap : undefined) ?? BODY_CAP, matchedRoute?.stage === "console" && matchedRoute.jsonBody === true) : null;
       const target = actionTarget(url, who, request, body === null ? null : readForm(body, CONSOLE_FORMS.ledgerTarget));
       const execute = async () => {
         // THE ROUTE TABLE (server/route-table.ts): nothing reaches a handler unless a row declares this method and
@@ -1083,10 +1085,10 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
         if (!policy.ok) {
           if (policy.reason === "project") return;
           request.resume();
-          if (method === "POST" && who.via === "bearer" && who.principal?.scope === "read") return refuse(response, who, 403, REMOTE_MESSAGES.read);
+          if (isWriteMethod && who.via === "bearer" && who.principal?.scope === "read") return refuse(response, who, 403, REMOTE_MESSAGES.read);
           // A viewer's act stays refused even when the table rejects their caller first (for example a
           // password bearer at a step-up route). Preserve the viewer wording and explicit protocol refusals.
-          if (policy.reason === "scope" || (method === "POST" && who.role === "viewer" && !route.viewer && route.callerRefusal === undefined)) {
+          if (policy.reason === "scope" || (isWriteMethod && who.role === "viewer" && !route.viewer && route.callerRefusal === undefined)) {
             return refuse(response, who, 403, route.scopeRefusal ?? "your login can watch, not act — ask an approver to upgrade you");
           }
           return route.callerRefusal === undefined
@@ -2498,6 +2500,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     ...settingsHandlers.registrations, ...peopleHandlers.registrations, ...pagesHandlers.registrations,
     ...remoteHandlers.registrations, ...phoneSettingsHandlers.registrations, ...liveHandlers.registrations, ...terminalHandlers.registrations, ...directChatHandlers.registrations, ...createSweepHandlers(handlerRuntime).registrations,
     ...createWelcomeHandlers(handlerRuntime).registrations, ...engineHandlers.registrations,
+    ...createDirectionHandlers(handlerRuntime).registrations,
   ]);
   /** The row's role, after admission and before its one handler. */
   function dispatchConsole(route: RouteDeclaration, ctx: HandlerContext): Promise<void> {

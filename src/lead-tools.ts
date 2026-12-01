@@ -154,6 +154,7 @@ import { deskOf, routinesOf } from "./subagent-desk.js";
 import { undoFor, weekOf, weekWords } from "./subagent-week.js";
 import { PERSON_ID, personEntry, teamRoomOf } from "./lead-people.js";
 import { aboutYouOf, checkAboutYouLine } from "./lead-about.js";
+import { addStandingDirection, getStandingDirection, listStandingDirections, normalizeDirectionScope, removeStandingDirection, updateStandingDirection } from "./standing-directions.js";
 import { steerStandingWords } from "./steer-status.js";
 import { agentQuestion, openAgentQuestions } from "./agent-board.js";
 import { utcMinute } from "./when.js";
@@ -578,6 +579,7 @@ const LEAD_TOOL_KEYWORDS: Partial<Record<LeadToolName, readonly string[]>> = {
   get_integrations: ["integration", "slack", "telegram", "discord", "teams", "email", "connected"],
   get_skills: ["skill", "skills", "guide"],
   get_project_knowledge: ["knowledge", "docs", "notes", "memory"],
+  manage_standing_directions: ["standing", "direction", "directions", "rule", "rules", "always", "remember", "never", "policy", "instruction", "preference", "palette"],
   get_code_map: ["code map", "map", "areas", "files", "exports", "structure", "where is"],
   refresh_code_map: ["code map", "refresh", "check main"],
   get_flaky_tests: ["flaky", "flake", "unreliable", "intermittent", "mixed outcomes"],
@@ -1645,6 +1647,65 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
         awaiting: "confirmation",
         extra: { next: "Once confirmed it is in your next catch-up. Then re-check the open proposals and promises it affects and say what you changed." },
       });
+    },
+  },
+  manage_standing_directions: {
+    description: "List, add, toggle, or remove persistent Standing Directions (global or project rules injected whole into Lead and workers). Use immediately when the user says 'always remember...' or states a standing rule.",
+    handle: (ctx, args) => {
+      const action = args["action"];
+      const resolveScope = (): string | null => {
+        if (typeof args["repo"] === "string" && args["repo"].trim() !== "") {
+          const repoPath = repoPathOf(ctx.who, args["repo"]);
+          if (repoPath === null) return null;
+          return projectName(repoPath);
+        }
+        if (typeof args["scope"] === "string" && args["scope"].trim() !== "") {
+          const rawScope = args["scope"].trim();
+          if (/^r\d+$/.test(rawScope)) {
+            const repoPath = repoPathOf(ctx.who, rawScope);
+            return repoPath === null ? null : projectName(repoPath);
+          }
+          return normalizeDirectionScope(rawScope);
+        }
+        return "global";
+      };
+      try {
+        if (action === "list") {
+          const hasFilter = (typeof args["repo"] === "string" && args["repo"].trim() !== "") || (typeof args["scope"] === "string" && args["scope"].trim() !== "");
+          const scope = hasFilter ? resolveScope() : undefined;
+          if (scope === null) return { ok: false, message: "Choose a project from list_repos or use scope 'global'." };
+          const directions = listStandingDirections(ctx.store, scope === undefined ? {} : { scope });
+          return { ok: true, body: { action: "list", directions } };
+        }
+        if (action === "add") {
+          const scope = resolveScope();
+          if (scope === null) return { ok: false, message: "Choose a project from list_repos or use scope 'global'." };
+          const text = typeof args["text"] === "string" ? args["text"] : "";
+          const enabled = typeof args["enabled"] === "boolean" ? args["enabled"] : true;
+          const direction = addStandingDirection(ctx.store, { scope, text, enabled, source: "lead" }, ctx.now);
+          return { ok: true, body: { action: "add", direction } };
+        }
+        if (action === "toggle") {
+          const id = typeof args["id"] === "string" ? args["id"].trim() : "";
+          if (id === "") return { ok: false, message: "Provide the direction id to toggle." };
+          const existing = getStandingDirection(ctx.store, id);
+          if (existing === null) return { ok: false, message: "That standing direction was not found." };
+          const nextEnabled = typeof args["enabled"] === "boolean" ? args["enabled"] : !existing.enabled;
+          const updated = updateStandingDirection(ctx.store, id, { enabled: nextEnabled }, ctx.now);
+          if (updated === null) return { ok: false, message: "That standing direction was not found." };
+          return { ok: true, body: { action: "toggle", direction: updated } };
+        }
+        if (action === "remove") {
+          const id = typeof args["id"] === "string" ? args["id"].trim() : "";
+          if (id === "") return { ok: false, message: "Provide the direction id to remove." };
+          const removed = removeStandingDirection(ctx.store, id);
+          if (!removed) return { ok: false, message: "That standing direction was not found." };
+          return { ok: true, body: { action: "remove", removed: true, id } };
+        }
+        return { ok: false, message: "action must be list, add, toggle, or remove." };
+      } catch (error) {
+        return { ok: false, message: error instanceof Error ? error.message : "Could not update standing directions." };
+      }
     },
   },
   get_person: {

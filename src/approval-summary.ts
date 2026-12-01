@@ -25,6 +25,7 @@ import { sandboxTermsWords } from "./project-sandbox.js";
 import { qualityModeTitle, type QualityMode } from "./quality.js";
 import { approvalOf, chainTermsLines, describeApproval, liveChainFromJson, releaseAsksAgainWords, releaseCheckSentence, releaseTermsSentence, type ExecutionProfile, type Scope } from "./scope.js";
 import { writesWords } from "./writes-mode.js";
+import { quotaRoutingReasonForRoute } from "./model-routing.js";
 import type { RevisionLineage, Store } from "./store.js";
 
 /** What a yes binds, field by field: the digest's own inputs, and each key of the sealed profile. */
@@ -52,6 +53,8 @@ export type ApprovalSummary = {
   decisions: SummaryRow[];
   /** Why an earned rule chose this model ("so far" counts: explanation, not a term, and so outside `key`), or null. */
   why: string | null;
+  /** Plain-English 4-bucket quota-aware routing explanation (outside `key`, shown inside folded Details on PlanSheet). */
+  routingReason?: string | null;
   /** Settings that differ from the project's usual ones, always shown. */
   differs: SummaryRow[];
   /** Risks and rules a person must see before saying yes: never folded. */
@@ -89,6 +92,8 @@ export type SummaryContext = {
   rules: ApprovalRules | null;
   /** Results routing: "Why this model: …" when an earned rule chose the builder. */
   evidence?: string | null;
+  /** Plain-English 4-bucket quota-aware routing reason when headroom floor stepped down a non-Lead worker. */
+  routingReason?: string | null;
 };
 
 const NO_CONTEXT: SummaryContext = { usual: null, revision: null, rules: null };
@@ -385,7 +390,8 @@ export function approvalSummaryOf(scope: Scope, context: SummaryContext = NO_CON
   // where no row's words move.
   const key = createHash("sha256").update(JSON.stringify({ v: 3, digest: scope.digest, revision, revisionChanges, decisions, differs, warnings, usual, usualLabel, usualSummary, baseline: context.usual }), "utf8").digest("hex").slice(0, 32);
   const why = context.evidence == null || context.evidence === "" ? null : context.evidence.replace(/^Why this model: /, "");
-  return { revision, revisionNotes, revisionChanges, decisions, why, differs, warnings, usual, usualLabel, usualSummary, key };
+  const routingReason = context.routingReason == null || context.routingReason === "" ? null : context.routingReason;
+  return { revision, revisionNotes, revisionChanges, decisions, why, ...(routingReason === null ? {} : { routingReason }), differs, warnings, usual, usualLabel, usualSummary, key };
 }
 
 /** Every bound field the summary states, in a row or a note. */
@@ -516,11 +522,13 @@ export function summaryContextOf(store: Store, taskId: string, scope: Scope, now
   const ref = store.lookupRef(taskId);
   const repo = ref?.repo ?? project;
   const lineage = ref !== null && ref.revisionBriefArtifact !== null ? store.revisionLineageOf(taskId, now) : null;
+  const routingReason = quotaRoutingReasonForRoute(store, routeFromJson(scope.proposedRouteJson ?? null), now);
   return {
     usual: usualSettingsOf(store, repo, scope),
     revision: revisionFactsOf(store, lineage, scope),
     rules: repo === null ? null : store.approvalRules(repo),
     evidence,
+    ...(routingReason === null ? {} : { routingReason }),
   };
 }
 

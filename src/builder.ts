@@ -26,6 +26,7 @@ import { planTargetedRecheck, settleCoverage } from "./release-recheck.js";
 import { coveragePasses, effectiveCheckFacts, type ReleaseCheckFacts } from "./verification-evidence.js";
 import { learningContext } from "./project-learning.js";
 import { knowledgeContext } from "./project-knowledge.js";
+import { renderStandingDirectionsPrompt } from "./standing-directions.js";
 import { flowGoalCuts } from "./flow-engine.js";
 import { readCodingHandoff, verifyCodingHandoffBase } from "./agent-thread/coding-compat.js";
 import { PREPARED_EVIDENCE_FILE, preparedEvidenceGit, preparedScreenshotMatches, readPreparedEvidence, writePreparedEvidence, type PreparedEvidence } from "./prepared-evidence.js";
@@ -1612,7 +1613,9 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
   const retryBase = pinnedBase !== null && pinnedBase !== baseRevision ? pinnedBase : null;
   const contextBase = codingHandoff !== null ? baseRevision : undefined;
   const lessonContext = learningContext(store, root, request.runId, "build", clock(), contextBase);
-  const briefText = projectSkillContext + knowledgeContext(store, request.runId, join(root, '..', 'repository-context'), contextBase, clock()) + deliverCodeMap(store, request.runId, clock()) + lessonContext + brief(
+  const standingDirectionsText = renderStandingDirectionsPrompt(store, { project: leased.repo });
+  const standingDirectionsContext = standingDirectionsText === "" ? "" : `${standingDirectionsText}\n\n`;
+  const briefText = standingDirectionsContext + projectSkillContext + knowledgeContext(store, request.runId, join(root, '..', 'repository-context'), contextBase, clock()) + deliverCodeMap(store, request.runId, clock()) + lessonContext + brief(
     scope as Scope,
     branch,
     mailbox,
