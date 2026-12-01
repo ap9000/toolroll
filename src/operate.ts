@@ -1474,7 +1474,7 @@ type Context = Pick<OperateOptions, Seam> & {
   shouldPauseAdmission?: () => boolean;
   /** In-memory seams a child process can't receive: `up` runs its console and worker in this one process. */
   upOneProcess?: boolean;
-  /** Test seam: this computer's tailnet names (production asks `tailscale status`). */
+  /** Test seam: this computer's tailnet names (production reads them in tailnet.ts). */
   tailnetNames?: () => Promise<readonly string[]>;
 };
 
