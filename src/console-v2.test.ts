@@ -3,17 +3,16 @@
  * fields and its step-up. These tests read the page the browser gets and
  * hold the rebuilt view to the server's own forms, then prove the composer's
  * mode grants nothing and the home shows only admitted work. */
-import { listenLocal } from "../test/test-world.js";
-import { describe, test, expect, beforeEach, afterEach } from "vitest";
+import { createTestWorld } from "../test/test-world.js";
+import { describe, test, expect, beforeEach } from "vitest";
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Server } from "node:http";
-import { openStore, type Store } from "./store.js";
+import { type Store } from "./store.js";
 import { acquire } from "./claim.js";
 import { register } from "./runner.js";
 import { addApprover, approve, hashPassword, propose } from "./scope.js";
-import { createDecisionServer, TASK_COMPOSER_MODES } from "./serve.js";
+import { TASK_COMPOSER_MODES } from "./serve.js";
 import type { BrowserTaskView, BrowserWorkspace } from "./browser-workspace.js";
 import type { LeadProviderAnswer } from "./converse.js";
 import { createElement } from "react";
@@ -27,8 +26,9 @@ import { nativePage } from "../test/native-page.js";
 const T0 = new Date("2026-10-01T12:00:00.000Z");
 
 describe("console v2: the thread, Details, the home and the Inbox tabs keep every action as it was", () => {
+  const w = createTestWorld({ phases: false, approver: false, serve: false });
+  const { url } = w;
   let store: Store;
-  let server: Server;
   let base: string;
   let token: string;
   let evidenceRoot: string;
@@ -36,7 +36,6 @@ describe("console v2: the thread, Details, the home and the Inbox tabs keep ever
   let other: string;
   let requests: { history: { role: string; text?: string }[] }[];
   let answers: LeadProviderAnswer[];
-  const url = (path: string) => `${base}${path}`;
 
   const login = async (name = "alex", password = token): Promise<string> => {
     const response = await fetch(url("/login"), { method: "POST", body: new URLSearchParams({ name, token: password }), redirect: "manual" });
@@ -73,11 +72,10 @@ describe("console v2: the thread, Details, the home and the Inbox tabs keep ever
   };
 
   beforeEach(async () => {
-    store = openStore(":memory:");
+    ({ store, evidenceRoot } = w);
     for (const phase of ["build", "plan", "review"] as const) store.setPhaseConfig("installation", phase, "claude", "sonnet", "test", T0);
-    evidenceRoot = mkdtempSync(join(tmpdir(), "console-v2-ev-"));
-    repo = realpathSync(mkdtempSync(join(tmpdir(), "console-v2-repo-")));
-    other = realpathSync(mkdtempSync(join(tmpdir(), "console-v2-other-")));
+    repo = w.dir("console-v2-repo-", true);
+    other = w.dir("console-v2-other-", true);
     requests = [];
     answers = [];
     const added = addApprover(store, "alex", T0);
@@ -85,20 +83,15 @@ describe("console v2: the thread, Details, the home and the Inbox tabs keep ever
     token = added.token;
     store.setChatConfig({ provider: "claude-subscription", model: "default", dailyTurns: 50, weeklyCeilingMicrousd: 0, priceInMicrousd: 0, priceOutMicrousd: 0 }, "alex", T0);
     for (const name of ["builder-1", "builder-2"]) register(store, { name, host: "test", capacity: 2, repos: [repo, other], now: T0, newToken: () => `tok-${name}` });
-    server = createDecisionServer({
-      store, evidenceRoot, repos: [repo, other], clock: () => T0, chatEnv: {},
+    await w.boot({
+repos: [repo, other], clock: () => T0, chatEnv: {},
       subscriptionChatRunner: async request => {
         requests.push(request as unknown as { history: { role: string; text?: string }[] });
         return { ok: true, answer: answers.shift() ?? { text: "Here.", calls: [], tokensIn: 1, tokensOut: 1, reportedCostMicrousd: null } };
       },
     });
-    base = await listenLocal(server);
-  });
+    base = w.base;
 
-  afterEach(async () => {
-    await new Promise<void>(resolve => server.close(() => resolve()));
-    store.close();
-    for (const dir of [evidenceRoot, repo, other]) rmSync(dir, { recursive: true, force: true });
   });
 
   /** Every form in the rebuilt view body (excluding KDocHeader's overflow menu & WorkPanel sidebar; including interactive Pause-and-steer when live), rendered natively by TaskView. */
@@ -245,7 +238,7 @@ describe("console v2: the thread, Details, the home and the Inbox tabs keep ever
     const cookie = await login();
     const data = await workspace(cookie, "/t/t1");
     const chat = data.conversation!;
-    const send = (fields: Record<string, string>) => fetch(url("/chat"), { method: "POST", headers: { cookie, origin: base, accept: "application/json" }, body: new URLSearchParams({ csrf: data.csrf, request: "a".repeat(32), "request-session": String(chat.sessionId), ...fields }), redirect: "manual" });
+    const send = (fields: Record<string, string>) => w.postTo("/chat", { cookie, origin: base, accept: "application/json" }, { csrf: data.csrf, request: "a".repeat(32), "request-session": String(chat.sessionId), ...fields });
     // An unknown mode, a repeated mode, or a mode outside a task is refused before anything starts.
     expect((await send({ task: "t1", message: "hi", mode: "merge" })).status).toBe(400);
     const twice = new URLSearchParams({ csrf: data.csrf, task: "t1", message: "hi", request: "b".repeat(32), "request-session": String(chat.sessionId), mode: "plan" });
