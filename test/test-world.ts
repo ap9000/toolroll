@@ -16,11 +16,13 @@ import type { DecisionServer } from "../src/server/session.js";
 import { T0 } from "./serve-kit.js";
 
 const PHASE_AT = new Date("2026-08-11T00:00:00.000Z");
+type Fields = ConstructorParameters<typeof URLSearchParams>[0];
 const CSRF = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/;
 
 export type WorldSetup = {
-  /** Configure claude/sonnet for build, plan and review before anything else (default true). */
+  /** Configure claude/sonnet for build, plan and review before anything else (default true), at `phasesAt`. */
   phases?: boolean;
+  phasesAt?: Date;
   /** Add `alex` as the bootstrap approver (default true); `approverAt` is its instant (default serve-kit T0). */
   approver?: boolean;
   approverAt?: Date;
@@ -49,11 +51,11 @@ export type TestWorld = {
   csrfFrom(cookie: string, path?: string): Promise<string>;
   page(path: string, cookie: string): Promise<string>;
   /** A form POST with exactly these headers, redirects not followed. */
-  postTo(path: string, headers: Record<string, string>, fields: Record<string, string>): Promise<Response>;
+  postTo(path: string, headers: Record<string, string>, fields: Fields): Promise<Response>;
   /** A form POST carrying the session and the console's own origin. */
-  post(path: string, cookie: string, fields: Record<string, string>): Promise<Response>;
+  post(path: string, cookie: string, fields: Fields): Promise<Response>;
   /** A form POST carrying the session and an explicit urlencoded content type. */
-  postForm(path: string, cookie: string, fields: Record<string, string>): Promise<Response>;
+  postForm(path: string, cookie: string, fields: Fields): Promise<Response>;
 };
 
 export function createTestWorld(setup: WorldSetup = {}): TestWorld {
@@ -91,17 +93,17 @@ export function createTestWorld(setup: WorldSetup = {}): TestWorld {
     async page(path: string, cookie: string) {
       return (await fetch(world.url(path), { headers: { cookie } })).text();
     },
-    postTo: (path: string, headers: Record<string, string>, fields: Record<string, string>) =>
+    postTo: (path: string, headers: Record<string, string>, fields: Fields) =>
       fetch(world.url(path), { method: "POST", headers, body: new URLSearchParams(fields), redirect: "manual" }),
-    post: (path: string, cookie: string, fields: Record<string, string>) => world.postTo(path, { cookie, origin: world.base }, fields),
-    postForm: (path: string, cookie: string, fields: Record<string, string>) =>
+    post: (path: string, cookie: string, fields: Fields) => world.postTo(path, { cookie, origin: world.base }, fields),
+    postForm: (path: string, cookie: string, fields: Fields) =>
       world.postTo(path, { cookie, "content-type": "application/x-www-form-urlencoded" }, fields),
   } as TestWorld;
 
   beforeEach(async () => {
     world.store = openStore(":memory:");
     if (setup.phases !== false) {
-      for (const phase of ["build", "plan", "review"]) world.store.setPhaseConfig("installation", phase, "claude", "sonnet", "test", PHASE_AT);
+      for (const phase of ["build", "plan", "review"]) world.store.setPhaseConfig("installation", phase, "claude", "sonnet", "test", setup.phasesAt ?? PHASE_AT);
     }
     world.evidenceRoot = world.dir("so-world-ev-", setup.realEvidence === true);
     if (setup.approver !== false) {
