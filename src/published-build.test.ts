@@ -1,6 +1,8 @@
 import { describe, test, expect } from "vitest";
 import { readFileSync, readdirSync } from "node:fs";
+import { builtinModules } from "node:module";
 import { join, resolve } from "node:path";
+import { build } from "esbuild";
 
 /** The published build (tsconfig.build.json, scripts/postbuild.mjs): dist JavaScript only. The suite's global setup
  * builds dist before any test runs (test/ensure-build.ts). */
@@ -35,5 +37,17 @@ describe("the published build", () => {
       expect(/^[ \t]+(?:const|let|return|if)\b/m.test(text), `${name} is minified`).toBe(false);
       if (name === "bin.js" || name === "cli.js") expect(text.startsWith("#!/usr/bin/env node\n"), name).toBe(true);
     }
+  });
+
+  test("reaches no package outside dependencies: an installed package has no devDependency (React ships inside the SSR bundle)", async () => {
+    const manifest = JSON.parse(readFileSync(resolve("package.json"), "utf8")) as { files: string[]; dependencies: Record<string, string>; optionalDependencies?: Record<string, string> };
+    const installed = new Set([...Object.keys(manifest.dependencies), ...Object.keys(manifest.optionalDependencies ?? {})]);
+    const unpacked = manifest.files.filter(one => one.startsWith("!")).map(one => one.slice(1));
+    // Every module the package ships, each an entry: the CLI, the console, the child scripts it starts and the SSR bundle.
+    const entryPoints = files.filter(name => name.endsWith(".js") && !/^(browser|tui)\//.test(name) && !unpacked.includes(`dist/${name}`)).map(name => join(DIST, name));
+    const { metafile } = await build({ entryPoints, bundle: true, write: false, outdir: "reach", platform: "node", format: "esm", packages: "external", metafile: true, logLevel: "silent" });
+    const packageOf = (path: string) => path.split("/").slice(0, path.startsWith("@") ? 2 : 1).join("/");
+    const reached = new Set(Object.values(metafile.inputs).flatMap(input => input.imports.filter(one => one.external).map(one => packageOf(one.path))));
+    expect([...reached].filter(name => !name.startsWith("node:") && !builtinModules.includes(name) && !installed.has(name)).sort()).toEqual([]);
   });
 });

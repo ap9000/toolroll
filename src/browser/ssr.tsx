@@ -69,3 +69,7 @@ export function renderFocusTaskMarkup(
     </FormToken.Provider>,
   ));
 }
+
+// The server's own static pages (src/server/one-time-secret.ts) draw with this bundle's React: the package has none.
+export { createElement } from "react";
+export { renderToStaticMarkup };
