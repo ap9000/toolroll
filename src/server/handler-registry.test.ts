@@ -63,12 +63,15 @@ describe('the server', () => {
 
   function send(path: string, method: string, headers: Record<string, string> = {}, body = ''): Promise<{ status: number; body: string; headers: Record<string, unknown> }> {
     return new Promise((resolve, reject) => {
-      const request = httpRequest({ host: '127.0.0.1', port, path, method, headers: { host: `127.0.0.1:${port}`, connection: 'close', 'content-type': 'application/x-www-form-urlencoded', ...headers } }, response => {
+      const sendsBody = method === 'POST' || method === 'PATCH' || method === 'DELETE';
+      // Node frames a DELETE body only when told its length.
+      const length = sendsBody ? { 'content-length': String(Buffer.byteLength(body)) } : {};
+      const request = httpRequest({ host: '127.0.0.1', port, path, method, headers: { host: `127.0.0.1:${port}`, connection: 'close', 'content-type': 'application/x-www-form-urlencoded', ...length, ...headers } }, response => {
         let text = '';
         response.setEncoding('utf8'); response.on('data', chunk => { text += chunk; });
         response.on('end', () => resolve({ status: response.statusCode!, body: text, headers: response.headers }));
       });
-      request.on('error', reject); request.end(method === 'POST' ? body : undefined);
+      request.on('error', reject); request.end(sendsBody ? body : undefined);
     });
   }
   async function signIn(): Promise<{ cookie: string; csrf: string }> {
@@ -88,7 +91,8 @@ describe('the server', () => {
     const missed: string[] = [];
     for (const row of ROUTES) {
       reached = [];
-      const method = row.method === 'POST' ? 'POST' : 'GET';
+      // A row's own method: GET (and GET,HEAD) as GET; POST, PATCH and DELETE as themselves.
+      const method = row.method === 'GET,HEAD' ? 'GET' : row.method;
       // Console rows as the signed-in browser; edge rows as the anonymous caller their own proof starts from.
       const answer = (row.stage === 'console' || row.domain === 'live')
         ? await send(row.sample, method, { cookie, origin: `http://127.0.0.1:${port}`, 'sec-fetch-site': 'same-origin' }, new URLSearchParams({ csrf }).toString())
