@@ -303,7 +303,7 @@ describe("A2 — the live peek over real HTTP: guards, fence, and the names-only
     expect(font.status).toBe(200);
     expect(font.headers.get("content-type")).toBe("font/woff2");
     expect(font.headers.get("x-content-type-options")).toBe("nosniff");
-    expect(font.headers.get("cache-control")).toBe("public, max-age=3600");
+    expect(font.headers.get("cache-control")).toBe("public, max-age=31536000, immutable");
     const bytes = Buffer.from(await font.arrayBuffer());
     expect(bytes.subarray(0, 4).toString("latin1")).toBe("wOF2");
     expect((await fetch(url("/fonts/geist-mono-600.woff2"))).status).toBe(200);
