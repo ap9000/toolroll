@@ -56,7 +56,8 @@ export function StatusMarkIcon({ mark }: { mark: "ok" | "running" | "note" | "fa
   }
 }
 
-export function TaskFamilyHistory({ history }: { history: BrowserFamilyHistory | null }) {
+/** A task family's versions and their builds; `tight` (the result panel) sets the build links without spaces. */
+export function TaskFamilyHistory({ history, tight = false }: { history: BrowserFamilyHistory | null; tight?: boolean }) {
   if (history === null) return null;
   return <>
     {history.problem !== null && <p className="problem" data-history-problem="">{history.problem}</p>}
@@ -70,9 +71,10 @@ export function TaskFamilyHistory({ history }: { history: BrowserFamilyHistory |
           {history.versions.map(version => <li key={version.id} data-history-version={version.id}>
             <a href={version.href}>{version.label}</a>
             {version.current ? " · Current" : ""} · {version.statusLabel}
-            {version.runs.map(run => <Fragment key={run.id}>{" "}<a href={run.href}>
-              Build #{run.id}{run.outcomeLabel === null ? "" : ` · ${run.outcomeLabel}`}
-            </a></Fragment>)}
+            {version.runs.map(run => {
+              const link = <a key={run.id} href={run.href}>Build #{run.id}{run.outcomeLabel === null ? "" : ` · ${run.outcomeLabel}`}</a>;
+              return tight ? link : <Fragment key={run.id}>{" "}{link}</Fragment>;
+            })}
           </li>)}
         </ol>
       </details>
