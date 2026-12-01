@@ -621,17 +621,13 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     const status = runtimeUpdateStatus(dirname(databaseFile));
     if (url.searchParams.get("fragment") === "steps") return respond(response, 200, "text/html; charset=utf-8", status.journal ? updateStepsFragment(status.journal, status.running) : html`<div id="update-live" data-done="1"></div>`);
     const active = status.journal !== null && !runtimeUpdateTerminal(status.journal.phase);
+    const journal = status.journal === null ? null : { phase: status.journal.phase, targetVersion: status.journal.to.version, startedAt: status.journal.at ?? "",
+      steps: status.journal.steps.map(s => ({ name: s.phase, state: "done" as const, detail: s.at })), error: status.journal.error ?? status.journal.detail ?? null };
     if (url.searchParams.get("format") === "status") {
       return respond(response, 200, "application/json; charset=utf-8", JSON.stringify({
         done: !active,
         running: status.running,
-        journal: status.journal === null ? null : {
-          phase: status.journal.phase,
-          targetVersion: status.journal.to.version,
-          startedAt: status.journal.at ?? "",
-          steps: status.journal.steps.map(s => ({ name: s.phase, state: "done", detail: s.at })),
-          error: status.journal.error ?? status.journal.detail ?? null,
-        },
+        journal,
       }));
     }
     const current = options.updates?.current ?? PACKAGE_VERSION;
@@ -651,13 +647,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
         updateCommand: "",
         check: { on: !checksOff, canManage: true, byEnv: checksOff },
         workers: [],
-        journal: status.journal === null ? null : {
-          phase: status.journal.phase,
-          targetVersion: status.journal.to.version,
-          startedAt: status.journal.at ?? "",
-          steps: status.journal.steps.map(s => ({ name: s.phase, state: "done", detail: s.at })),
-          error: status.journal.error ?? status.journal.detail ?? null,
-        },
+        journal,
         running: status.running,
         whatsNew: status.whatsNew,
         rollbackTo: status.lastUpdate?.to === current ? status.lastUpdate.from : null,
@@ -949,50 +939,16 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
       problem: url.searchParams.get("problem"),
     }, { chrome: chromeFor(project, "settings"), sensitive: true }));
   }
-  async function telegramPage(ctx: HandlerContext): Promise<void> {
-    const { response, now, project } = ctx;
+  /** A chat app's own page (ChatAppPageView); Teams, Discord and Slack keep their settings in the config folder. */
+  const chatAppPage = (title: string, data: (ctx: HandlerContext, name: string, dir: string) => ChatAppViewData, needsDir = true) => async (ctx: HandlerContext): Promise<void> => {
     const who = browserCaller(ctx.who);
-    const botId = options.telegramTokenFile === undefined ? null : loadBotToken(process.env, options.telegramTokenFile)?.botId ?? null;
-    return sendScreen(response, 200, settingsViewScreen("Telegram", {
-      kind: "settings-chat-app",
-      data: buildTelegramViewData(store, botId, who.name, now),
-      said: null,
-      problem: null,
-    }, { chrome: chromeFor(project, "settings"), sensitive: true }));
-  }
-  async function teamsPage(ctx: HandlerContext): Promise<void> {
-    const { response, project } = ctx;
-    const who = browserCaller(ctx.who);
-    if (!options.configDir) return refuse(response, who, 403, "An installation approver can connect Teams.", "/settings");
-    return sendScreen(response, 200, settingsViewScreen("Teams", {
-      kind: "settings-chat-app",
-      data: buildTeamsViewData(store, options.configDir, who.name, options.publicUrl ?? null),
-      said: null,
-      problem: null,
-    }, { chrome: chromeFor(project, "settings"), sensitive: true }));
-  }
-  async function discordPage(ctx: HandlerContext): Promise<void> {
-    const { response, project } = ctx;
-    const who = browserCaller(ctx.who);
-    if(!options.configDir) return refuse(response,who,403,"An installation approver can connect Discord.","/settings");
-    return sendScreen(response, 200, settingsViewScreen("Discord", {
-      kind: "settings-chat-app",
-      data: buildDiscordViewData(store, options.configDir, who.name),
-      said: null,
-      problem: null,
-    }, { chrome: chromeFor(project, "settings"), sensitive: true }));
-  }
-  async function slackPage(ctx: HandlerContext): Promise<void> {
-    const { response, project } = ctx;
-    const who = browserCaller(ctx.who);
-    if (!options.configDir) return refuse(response,who,403,"An installation approver can connect Slack.","/settings");
-    return sendScreen(response, 200, settingsViewScreen("Slack", {
-      kind: "settings-chat-app",
-      data: buildSlackViewData(store, options.configDir, who.name),
-      said: null,
-      problem: null,
-    }, { chrome: chromeFor(project, "settings"), sensitive: true }));
-  }
+    if (needsDir && !options.configDir) return refuse(ctx.response, who, 403, `An installation approver can connect ${title}.`, "/settings");
+    return sendScreen(ctx.response, 200, settingsViewScreen(title, { kind: "settings-chat-app", data: data(ctx, who.name, options.configDir ?? ""), said: null, problem: null }, { chrome: chromeFor(ctx.project, "settings"), sensitive: true }));
+  };
+  const telegramPage = chatAppPage("Telegram", (ctx, name) => buildTelegramViewData(store, options.telegramTokenFile === undefined ? null : loadBotToken(process.env, options.telegramTokenFile)?.botId ?? null, name, ctx.now), false);
+  const teamsPage = chatAppPage("Teams", (_, name, dir) => buildTeamsViewData(store, dir, name, options.publicUrl ?? null));
+  const discordPage = chatAppPage("Discord", (_, name, dir) => buildDiscordViewData(store, dir, name));
+  const slackPage = chatAppPage("Slack", (_, name, dir) => buildSlackViewData(store, dir, name));
   async function slackManifest(ctx: HandlerContext): Promise<void> {
     const { who, response } = ctx;
     if (!options.configDir) return refuse(response,who,403,"An installation approver can connect Slack.","/settings");
@@ -1919,6 +1875,21 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     }
     return refuse(response, who, 404, "No such models action.", "/settings/models");
   };
+  /** A knowledge save that failed: the page again (or `unavailable` in its place) with the draft kept and the reason said. */
+  function knowledgeRefused(response: HandlerContext["response"], actor: string, repo: string, draft: object, error: unknown, unavailable: string): void {
+    let viewData: KnowledgeViewData | undefined;
+    try { viewData = buildKnowledgeViewData(store, repo, actor, projectName(repo), dirname(evidenceRoot)); } catch { /* unavailable */ }
+    return sendScreen(response, 409, settingsViewScreen('Knowledge', {
+      kind: 'settings-knowledge',
+      mode: viewData ? 'main' : 'result',
+      projects: consoleProjects().map(r => ({ repo: r, name: projectName(r) })),
+      ...(viewData ? { view: viewData } : { result: { title: 'Knowledge', text: unavailable, backHref: `/settings/knowledge?repo=${encodeURIComponent(repo)}`, backLabel: 'Back to Knowledge' } }),
+      draft: Object.fromEntries(Object.entries(draft).filter((entry): entry is [string, string] => typeof entry[1] === "string")),
+      errorMessage: error instanceof Error ? error.message : 'Save failed. Your draft is below.',
+      said: null,
+      problem: null,
+    }, { chrome: chromeFor(repo, 'settings') }));
+  }
   async function knowledgeRefresh(ctx: HandlerContext): Promise<void> {
     const { who, response, posted } = ctx;
     const body = readForm(posted, CONSOLE_FORMS.knowledgeRefresh);
@@ -2028,18 +1999,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
       else retireDecision(store, { repo, actor: who.name, id: Number(body.get('decision')), reason: body.get('reason') ?? '' }, now);
     } catch (error) {
       const draft = { claim: body.get('claim') ?? '', why: body.get('why') ?? '' };
-      let viewData: KnowledgeViewData | undefined;
-      try { viewData = buildKnowledgeViewData(store, repo, who.name, projectName(repo), dirname(evidenceRoot)); } catch { /* unavailable */ }
-      return sendScreen(response, 409, settingsViewScreen('Knowledge', {
-        kind: 'settings-knowledge',
-        mode: viewData ? 'main' : 'result',
-        projects: consoleProjects().map(r => ({ repo: r, name: projectName(r) })),
-        ...(viewData ? { view: viewData } : { result: { title: 'Knowledge', text: 'Project decisions are unavailable.', backHref: `/settings/knowledge?repo=${encodeURIComponent(repo)}`, backLabel: 'Back to Knowledge' } }),
-        draft: Object.fromEntries(Object.entries(draft).filter((entry): entry is [string, string] => typeof entry[1] === "string")),
-        errorMessage: error instanceof Error ? error.message : 'Save failed. Your draft is below.',
-        said: null,
-        problem: null,
-      }, { chrome: chromeFor(repo, 'settings') }));
+      return knowledgeRefused(response, who.name, repo, draft, error, 'Project decisions are unavailable.');
     }
     return redirect(response, `/settings/knowledge?repo=${encodeURIComponent(repo)}&saved=1`);
   }
@@ -2055,18 +2015,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
       if (action === 'apply') applySavedKnowledge(store,repo,who.name,clock());
       else changeKnowledge(store,{repo,actor:who.name,identity:body.get('identity')??'',revision:Number(body.get('revision')),action:action as 'instructions'|'save'|'remove'|'restore',draft,restore:Number(body.get('restore'))},clock());
     } catch (error) {
-      let viewData: KnowledgeViewData | undefined;
-      try { viewData = buildKnowledgeViewData(store, repo, who.name, projectName(repo), dirname(evidenceRoot)); } catch { /* unavailable */ }
-      return sendScreen(response, 409, settingsViewScreen('Knowledge', {
-        kind: 'settings-knowledge',
-        mode: viewData ? 'main' : 'result',
-        projects: consoleProjects().map(r => ({ repo: r, name: projectName(r) })),
-        ...(viewData ? { view: viewData } : { result: { title: 'Knowledge', text: 'Project knowledge is unavailable.', backHref: `/settings/knowledge?repo=${encodeURIComponent(repo)}`, backLabel: 'Back to Knowledge' } }),
-        draft: Object.fromEntries(Object.entries(draft).filter((entry): entry is [string, string] => typeof entry[1] === "string")),
-        errorMessage: error instanceof Error ? error.message : 'Save failed. Your draft is below.',
-        said: null,
-        problem: null,
-      }, { chrome: chromeFor(repo, 'settings') }));
+      return knowledgeRefused(response, who.name, repo, draft, error, 'Project knowledge is unavailable.');
     }
     return redirect(response,`/settings/knowledge?repo=${encodeURIComponent(repo)}&saved=1`);
   }
