@@ -27,6 +27,7 @@ const at = (ms: number) => new Date(T0.getTime() + ms);
 
 beforeEach(async () => {
   dir = mkdtempSync(join(tmpdir(), "so-cleanup-"));
+  // The CLI derives its evidence directory beside databaseFile; seed and read that same directory.
   file = join(dir, "orders.db");
   repo = join(dir, "repo");
   mkdirSync(repo);
@@ -178,7 +179,7 @@ test("toolroll storage clean previews without removing anything, and --yes remov
     if (name !== "no-wt-fresh1") { utimesSync(join(temp, name, "file"), old, old); utimesSync(join(temp, name), old, old); }
   }
   let lines: string[] = [];
-  const cli = async (argv: string[]) => { lines = []; const code = await runOperate("storage", argv, line => { lines.push(line); }, { databaseFile: file, evidenceRoot: join(dir, "evidence"), tempRoots: [temp] }); return { code, out: lines.join("\n") }; };
+  const cli = async (argv: string[]) => { lines = []; const code = await runOperate("storage", argv, line => { lines.push(line); }, { databaseFile: file, tempRoots: [temp] }); return { code, out: lines.join("\n") }; };
   try {
     const preview = await cli(["clean"]);
     expect(preview.code).toBe(0);
@@ -233,7 +234,7 @@ test("toolroll storage lists shared dependencies and how many checkouts use each
   for (const key of ["1", "2"]) utimesSync(join(deps, key.repeat(24), "ready.json"), new Date(0), new Date(0));
   store.close();
   let lines: string[] = [];
-  const cli = async (argv: string[]) => { lines = []; const code = await runOperate("storage", argv, line => { lines.push(line); }, { databaseFile: file, evidenceRoot: join(dir, "evidence") }); return { code, out: lines.join("\n") }; };
+  const cli = async (argv: string[]) => { lines = []; const code = await runOperate("storage", argv, line => { lines.push(line); }, { databaseFile: file }); return { code, out: lines.join("\n") }; };
   try {
     expect(JSON.parse((await cli(["--json"])).out).shared).toMatchObject([{ checkouts: 1 }, { checkouts: 1 }]);
     // The finished checkout goes, and with it the only use of the copy it linked.

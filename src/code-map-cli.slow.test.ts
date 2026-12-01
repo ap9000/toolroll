@@ -9,7 +9,7 @@ beforeEach(() => { world = mapWorld({ "src/a/one.ts": "export const one = 1;\nim
 afterEach(() => { world.close(); });
 const map = async (...args: string[]) => {
   const out: string[] = [];
-  const code = await runOperate("map", [...args], line => out.push(line), { databaseFile: `${world.dir}/orders.db`, clock: () => world.now.at });
+  const code = await runOperate("map", [...args], line => out.push(line), { databaseFile: `${world.dir}/orders.db`, now: world.now.at });
   return { code, text: out.join("\n") };
 };
 const json = async (...args: string[]) => JSON.parse((await map(...args, "--json")).text) as Record<string, any>;

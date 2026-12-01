@@ -305,7 +305,7 @@ describe("Gate 2: WebAuthn verifier, Passkey enrollment, per-verb transactions, 
       remote: "origin",
       headPrefix: "toolroll/",
       base: "main",
-      capabilities: ["push", "pr"],
+      capabilities: ["push-branch", "open-pr"],
       selector: "ours",
       draft: false,
       grantedBy: "alex",
@@ -1410,7 +1410,7 @@ describe("Gate 2: WebAuthn verifier, Passkey enrollment, per-verb transactions, 
       expect(ch.terms).toMatchObject({ kind: "merge", title: "Merge pull request #42", pr: 42, head: headSha, method: "squash", base: "main",
         lines: ["Squash-merges PR #42 into main and deletes its branch."] });
       // The project's merge method changes after the phone read it: the signed method is no longer the one that would run.
-      store.savePublicationGrant({ repo: REPO, githubRepo: "ap9000/toolroll", remote: "origin", headPrefix: "toolroll/", base: "main", capabilities: ["push", "pr"],
+      store.savePublicationGrant({ repo: REPO, githubRepo: "ap9000/toolroll", remote: "origin", headPrefix: "toolroll/", base: "main", capabilities: ["push-branch", "open-pr"],
         selector: "ours", draft: false, grantedBy: "alex", merge: true, mergeMethod: "merge", mergeDeleteBranch: false }, now);
       await expect(ship.taskShip(principal, { runId, challenge: ch.challenge, idempotencyKey: randomUUID(), assertion: buildAssertionPayload(key, ch.challenge, userHandle()) }))
         .rejects.toMatchObject({ code: "changed" });
@@ -1716,10 +1716,10 @@ describe("Gate 2: WebAuthn verifier, Passkey enrollment, per-verb transactions, 
       const other = pairDevice(DEVICE_2, "alex");
       actions.openEnrollmentWindow("alex", null);
       expect(await status(other)).toMatchObject({ enrollmentOpen: true });
-      openPasskeySetupForPairedPhone(service(), store, "alex", generation("alex"), DEVICE_1);
+      const setup = openPasskeySetupForPairedPhone(service(), store, "alex", generation("alex"), DEVICE_1)!;
       expect(await status(other)).toMatchObject({ enrollmentOpen: false });
       expect(await status(principal)).toMatchObject({ enrollmentOpen: true });
-      closePasskeySetup(service(), "alex");
+      closePasskeySetup(service(), "alex", setup.windowId);
       expect(await status(principal)).toMatchObject({ enrollmentOpen: false });
       // The window's own span: it ends after 5 minutes.
       openPasskeySetupForPairedPhone(service(), store, "alex", generation("alex"), DEVICE_1);

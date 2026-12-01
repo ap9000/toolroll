@@ -53,8 +53,9 @@ function attempt(ref: number, when: Date): { run: number; lease: string } {
   const sealed = store.sealedRouteOf(store.refForId(ref)!.externalId);
   if (!sealed.ok) throw new Error(JSON.stringify(sealed));
   const run = store.startRun({ taskRef: ref, runner: "worker", leaseId: claim.claim.leaseId, worktree: REPO, branch: "b", now: when, model: "sonnet",
-    scopeDigest: store.getScope(store.refForId(ref)!.externalId)!.digest,
     route: { routeDigest: routeDigestOf(sealed.route), phase: "build", provider: "claude", model: "sonnet", chosen: "recommended" } });
+  store.stampRun(run, { scopeDigest: store.getScope(store.refForId(ref)!.externalId)!.digest });
+  expect(store.getRun(run)?.scopeDigest).toBe(store.getScope(store.refForId(ref)!.externalId)!.digest);
   return { run, lease: claim.claim.leaseId };
 }
 const strikes = (ref: number) => store.refForId(ref)?.strikes;

@@ -906,7 +906,7 @@ test("a task with an open question opens in place, and its answer acts in place:
   expect(posts[0]).toMatch(new RegExp(`^/d/${decision}/answer `));
   expect(posts[0]).toContain("choice=keep");
   expect(answerForm(decision)).toBeNull();
-  expect(store.getDecision(decision)?.answer).not.toBeNull();
+  expect(store.getDecision(decision)).toMatchObject({ state: "answered", choice: "keep", answeredVia: "web", supersededReason: null });
   expect(loads).toEqual([]);
 
   // Another page, in place: the task's listener ended with it, so a form of that shape there is the browser's own.

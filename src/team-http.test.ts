@@ -1,16 +1,16 @@
 import { afterEach, describe, expect, test, vi } from 'vitest';
-import { createServer, type Server, type ServerResponse } from 'node:http';
+import { createServer, type Server } from 'node:http';
 import { handleTeamHttp, TEAM_REQUEST_BYTES, type TeamHttpOptions } from './team-http.js';
 import type { TeamSnapshot } from './team-contract.js';
 import { matchRoute } from './server/route-table.js';
 import { withEdgePolicy } from './server/route-policy.js';
 const snapshot: TeamSnapshot = { leads: [], conversations: [], selected: null, participants: [], messages: [], canManage: false, canSend: false, cursor: 1, truncated: false, projects: [], accounts: [] };
-const servers: Server[] = []; const streams = new Set<ServerResponse>();
-afterEach(async () => { for (const stream of streams) stream.end(); streams.clear(); for (const server of servers.splice(0)) await new Promise<void>(resolve => server.close(() => resolve())); });
+const servers: Server[] = [];
+afterEach(async () => { for (const server of servers.splice(0)) await new Promise<void>(resolve => server.close(() => resolve())); });
 async function fixture(overrides: Partial<TeamHttpOptions> = {}, routePolicy = false) {
   const execute = vi.fn(async () => ({ version: 1 as const, ok: true, code: 'ok', message: 'Saved', snapshot }));
   const options: TeamHttpOptions = { authenticate: request => request.headers.authorization === 'Bearer alex:private' ? { name: 'alex', generation: 2 } : null,
-    revalidate: () => true, authorizeMutation: request => request.headers['x-csrf-token'] === 'csrf', execute, streamIntervalMs: 10, streams, ...overrides };
+    revalidate: () => true, authorizeMutation: request => request.headers['x-csrf-token'] === 'csrf', execute, ...overrides };
   const server = createServer((request, response) => {
     const handle = () => handleTeamHttp(request, response, options);
     const result = routePolicy ? withEdgePolicy(matchRoute(request.method!, new URL(request.url!, 'http://local').pathname)!, handle) : handle();
@@ -122,6 +122,7 @@ describe('shared team transport', () => {
   test('conversation updates are not answered here: a page follows GET /live?room=team instead', async () => {
     const { url, execute } = await fixture({});
     const response = await fetch(url + '/api/team/events?conversation=room', { headers });
+    expect(response.status).toBe(404);
     expect(response.headers.get('content-type') ?? '').not.toContain('text/event-stream');
     expect(execute).not.toHaveBeenCalled();
   });

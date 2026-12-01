@@ -62,7 +62,7 @@ describe("a claim on a closed task", () => {
       const ref = task("t-1");
       close("t-1", state);
       const before = { task: rowOf("t-1"), claims: count("SELECT COUNT(*) AS n FROM claim"), mutations: count("SELECT COUNT(*) AS n FROM mutation") };
-      expect(acquire(store, ref, "runner-a", { token: tok("runner-a"), now: later(1_000), mutation: { key: "k-1" } })).toEqual({ ok: false, reason: "closed", state });
+      expect(acquire(store, ref, "runner-a", { token: tok("runner-a"), now: later(1_000), mutation: { idempotencyKey: "k-1" } })).toEqual({ ok: false, reason: "closed", state });
       expect({ task: rowOf("t-1"), claims: count("SELECT COUNT(*) AS n FROM claim"), mutations: count("SELECT COUNT(*) AS n FROM mutation") }).toEqual(before);
     });
   }

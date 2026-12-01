@@ -428,9 +428,11 @@ describe("safe task stop and resume (v52)", () => {
     store.createTask({ id: "t-plan", title: "plan me" }, T0);
     const planRef = store.refFor("built-in", "t-plan").id;
     store.placeTask(planRef, REPO);
-    const claimed = acquire(store, planRef, "runner-a", { token: tok("runner-a"), now: T0, newLeaseId: () => "lease-plan", role: "planner" });
+    // Claims are role-neutral; startRun below admits the planner with its own route.
+    const claimed = acquire(store, planRef, "runner-a", { token: tok("runner-a"), now: T0, newLeaseId: () => "lease-plan" });
     if (!claimed.ok) throw new Error(`planner claim refused: ${claimed.reason}`);
     const planRun = store.startRun({ taskRef: planRef, leaseId: "lease-plan", runner: "runner-a", role: "planner", branch: "standing-orders-plan/t-plan", worktree: "/pool/t-plan", now: T0, ...presented(store, planRef, "planner") });
+    expect(store.getRun(planRun)?.role).toBe("planner");
     expect(requestTaskStop(store, { taskId: "t-plan", runId: planRun, by: "alex", via: "cli" }, later(1_000))).toMatchObject({ ok: true });
     const plan = {
       goal: "do the thing",
