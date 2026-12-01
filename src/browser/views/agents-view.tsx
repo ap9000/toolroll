@@ -415,7 +415,7 @@ function AgentTabs({ detail }: { detail: BrowserAgentDetail }) {
   return <div className="agents-tabs" data-agent-tabs>
     <KTabs label="Agent" current={tab} onChange={key => setTab(key === "changes" ? "changes" : "conversation")}
       items={[{ key: "conversation", label: "Conversation" }, { key: "changes", label: detail.diff === null ? "Changes" : `Changes · ${detail.diff}` }]} />
-    <div role="tabpanel" aria-label="Conversation" hidden={tab !== "conversation"}><KWorkConversation url={detail.transcript} live={detail.live} paused={paused} /></div>
+    <div role="tabpanel" aria-label="Conversation" hidden={tab !== "conversation"}><KWorkConversation url={detail.transcript} live={detail.live} paused={paused} runId={detail.runId} /></div>
     <div role="tabpanel" aria-label="Changes" hidden={tab !== "changes"}>
       <div className="agents-changes-wrap">
         <ChangesPane detail={detail} open={tab === "changes"} />
@@ -457,7 +457,7 @@ function AgentPage({ detail }: { detail: BrowserAgentDetail }) {
  * never imports the loader (lazy-views.tsx), so no chunk imports back into the one that loads it. */
 function LivePage({ LiveGrid }: { LiveGrid: ComponentType }) {
   return <div className="agents-page" id="agents-view" data-agents-board>
-    <KPageHeader title="Live" back="/agents" ctx="Every running agent's output, watching only" right={<KLinkButton sm variant="ghost" href="/agents" label="Back to Agents" />} />
+    <KPageHeader title="Live" back="/agents" ctx="Every running agent — inspect, steer, and view live diffs" right={<KLinkButton sm variant="ghost" href="/agents" label="Back to Agents" />} />
     <div className="agents-live"><Suspense fallback={null}><HydrationMark /><LiveGrid /></Suspense></div>
   </div>;
 }

@@ -32,9 +32,10 @@ export function composerSync(textarea: HTMLTextAreaElement): void {
   textarea.style.height = "auto";
   textarea.style.height = `${Math.max(min, Math.min(textarea.scrollHeight, max))}px`;
   textarea.style.overflowY = textarea.scrollHeight > max + 1 ? "auto" : "hidden";
-  const on = textarea.value.trim() !== "";
+  const on = textarea.value.trim() !== "" || box.dataset["hasFiles"] === "1";
+  const blocked = box.dataset["sendDisabled"] === "1";
   box.classList.toggle("has-text", on);
-  for (const send of box.querySelectorAll<HTMLButtonElement>(".k-send[data-gate]:not(:disabled)")) send.setAttribute("aria-disabled", String(!on));
+  for (const send of box.querySelectorAll<HTMLButtonElement>(".k-send[data-gate]:not(:disabled)")) send.setAttribute("aria-disabled", String(!on || blocked));
 }
 
 /** The value each composer was last sized for. */
@@ -54,9 +55,10 @@ export function composerWatch(textarea: HTMLTextAreaElement): void {
   if (composerSizer === null) { composerSync(textarea); return; }
   if (!watched.has(textarea)) { watched.add(textarea); composerSizer.observe(textarea); }
   else if (sizedFor.has(textarea) && sizedFor.get(textarea) !== textarea.value) { composerSync(textarea); return; }
-  const on = textarea.value.trim() !== "";
+  const on = textarea.value.trim() !== "" || box.dataset["hasFiles"] === "1";
+  const blocked = box.dataset["sendDisabled"] === "1";
   box.classList.toggle("has-text", on);
-  for (const send of box.querySelectorAll<HTMLButtonElement>(".k-send[data-gate]:not(:disabled)")) send.setAttribute("aria-disabled", String(!on));
+  for (const send of box.querySelectorAll<HTMLButtonElement>(".k-send[data-gate]:not(:disabled)")) send.setAttribute("aria-disabled", String(!on || blocked));
 }
 
 

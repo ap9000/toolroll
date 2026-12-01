@@ -394,7 +394,7 @@ function savedView(): "conversation" | "terminal" {
 
 /** One run's work, followed and drawn, with the Conversation / Terminal choice (kept in this browser). The Agents page's
  * view; a panel follows the conversation itself (`useConversation`) and draws it with `KWorkRecords`. */
-export function KWorkConversation({ url, live, paused = false }: { url: string | null; live: boolean; paused?: boolean }) {
+export function KWorkConversation({ url, live, paused = false, runId = null }: { url: string | null; live: boolean; paused?: boolean; runId?: number | null }) {
   const conversation = useConversation(url, live, paused);
   const [view, setView] = useBrowserState<"conversation" | "terminal">(() => "conversation", savedView);
   const choose = (next: "conversation" | "terminal") => { setView(next); try { window.localStorage.setItem(VIEW_SETTING, next); } catch { /* this browser keeps no settings */ } };
@@ -406,8 +406,195 @@ export function KWorkConversation({ url, live, paused = false }: { url: string |
           items={[{ key: "conversation", label: "Conversation" }, { key: "terminal", label: "Terminal" }]} />
       </span>
     </div>
+    <KWorkSubagents runId={runId} live={live} paused={paused} />
     <KWorkRecords conversation={conversation} live={live} paused={paused} view={view} />
   </section>;
+}
+
+// ---- Nested subagent helper activity (GET /agents/live/run/<id>?file=sub) ------------------------------------------
+
+type SubWireRecord = {
+  k: string;
+  at?: string;
+  s?: number;
+  via?: number;
+  desc?: string;
+  t?: string[];
+  id?: string;
+  kind?: string;
+  target?: string;
+  once?: boolean;
+  ok?: boolean | null;
+  out?: string[];
+};
+
+export type WorkSubagent = {
+  s: number;
+  via?: number;
+  desc: string;
+  open: [string, string][];
+  lines: string[];
+  ended: boolean;
+  ok: boolean | null;
+};
+
+type SubWindowAnswer = {
+  records?: SubWireRecord[];
+  cursor?: string;
+  more?: boolean;
+  restarted?: boolean;
+  error?: string;
+};
+
+const SUB_STEP_WORDS: Record<string, string> = {
+  edit: "Editing", command: "Running", read: "Reading", search: "Searching for",
+  lookup: "Looking up", plan: "Planning", delegate: "Handing off", tool: "Using a tool", session: "Starting",
+};
+const SUB_KEEP_LINES = 40;
+
+function subStepLabel(one: SubWireRecord): string {
+  const verb = SUB_STEP_WORDS[one.kind ?? "tool"] ?? "Working";
+  return one.target ? `${verb} ${one.target}` : verb;
+}
+
+/** Fold one cursor window of `file=sub` records into the helper map. */
+export function applySubagentWindow(previous: Map<number, WorkSubagent>, answer: SubWindowAnswer): Map<number, WorkSubagent> {
+  if (answer.error !== undefined) return previous;
+  const next = answer.restarted === true ? new Map<number, WorkSubagent>() : new Map(previous);
+  for (const one of answer.records ?? []) {
+    if (one.s === undefined) continue;
+    if (one.k === "child") {
+      next.set(one.s, {
+        s: one.s,
+        ...(one.via === undefined ? {} : { via: one.via }),
+        desc: one.desc ?? "Subagent",
+        open: [],
+        lines: [],
+        ended: false,
+        ok: null,
+      });
+      continue;
+    }
+    const child = next.get(one.s);
+    if (child === undefined) continue;
+    if (one.k === "end") {
+      next.set(one.s, { ...child, open: [], ended: true, ok: one.ok ?? null });
+    } else if (one.k === "say") {
+      next.set(one.s, { ...child, lines: [...child.lines, ...(one.t ?? [])].slice(-SUB_KEEP_LINES) });
+    } else if (one.k === "step") {
+      const words = subStepLabel(one);
+      const open: [string, string][] = one.once !== true && one.id !== undefined
+        ? [...child.open.filter(([id]) => id !== one.id), [one.id, words]]
+        : child.open;
+      next.set(one.s, { ...child, open, lines: [...child.lines, `→ ${words}`].slice(-SUB_KEEP_LINES) });
+    } else if (one.k === "done") {
+      const open = child.open.filter(([id]) => id !== one.id);
+      const out = (one.out ?? []).map(line => `  ${line}`);
+      const lines = [...child.lines, ...out, ...(one.ok === false ? ["✗ failed"] : [])].slice(-SUB_KEEP_LINES);
+      next.set(one.s, { ...child, open, lines });
+    }
+  }
+  return next;
+}
+
+/** Poll `GET /agents/live/run/<id>?file=sub` with cursor pagination while a run is live and not paused for password entry. */
+function useRunSubagents(runId: number | null, live: boolean, paused = false): WorkSubagent[] {
+  const [map, setMap] = useState<Map<number, WorkSubagent>>(() => new Map());
+  const hold = useRef(paused);
+  hold.current = paused;
+  const held = (): boolean => hold.current || passwordShown();
+  const resume = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    setMap(new Map());
+    resume.current = null;
+    if (runId === null || !live) return;
+    let stopped = false;
+    let timer = 0;
+    let cursor: string | undefined;
+    let current = new Map<number, WorkSubagent>();
+    const wait = (): void => {
+      window.clearTimeout(timer);
+      const again = () => {
+        resume.current = null;
+        window.clearTimeout(timer);
+        if (!stopped) timer = window.setTimeout(() => void turn(), 50);
+      };
+      resume.current = again;
+      if (!hold.current) timer = window.setTimeout(again, 500);
+    };
+    const turn = async (): Promise<void> => {
+      if (stopped) return;
+      if (held()) { wait(); return; }
+      let nextDelay = 3_000;
+      try {
+        const query = cursor === undefined ? "file=sub" : `file=sub&cursor=${encodeURIComponent(cursor)}`;
+        const response = await fetch(`/agents/live/run/${runId}?${query}`, { cache: "no-store", credentials: "same-origin", redirect: "manual" });
+        if (stopped) return;
+        if (response.status === 404) return;
+        if (response.ok) {
+          const data = await response.json() as SubWindowAnswer;
+          if (stopped) return;
+          if (data.error === "off" || data.error === "gone" || data.error === "unavailable") return;
+          if (typeof data.cursor === "string") cursor = data.cursor;
+          if (data.error === undefined && (data.restarted === true || (data.records?.length ?? 0) > 0)) {
+            current = applySubagentWindow(current, data);
+            setMap(current);
+          }
+          if (data.more === true) nextDelay = 50;
+        }
+      } catch {
+        nextDelay = 6_000;
+      }
+      if (!stopped) timer = window.setTimeout(() => void turn(), nextDelay);
+    };
+    // Stagger by 50 ms so the primary transcript read always goes first.
+    timer = window.setTimeout(() => void turn(), 50);
+    return () => { stopped = true; resume.current = null; window.clearTimeout(timer); };
+  }, [runId, live]);
+
+  useEffect(() => { if (!paused) resume.current?.(); }, [paused]);
+  return [...map.values()].sort((a, b) => a.s - b.s);
+}
+
+function SubagentNode({ child, all }: { child: WorkSubagent; all: readonly WorkSubagent[] }) {
+  const nested = all.filter(one => one.via === child.s);
+  const state = !child.ended ? "working" : child.ok === false ? "failed" : child.ok === true ? "done" : "ended";
+  const label = !child.ended ? "Working" : child.ok === false ? "Failed" : child.ok === true ? "Done" : "Ended";
+  const now = !child.ended ? child.open.at(-1)?.[1] ?? null : null;
+  const tail = child.lines.slice(-4);
+  return <li className="k-work-sub-item" data-work-subagent={child.s} data-subagent-state={state}>
+    <div className="k-work-sub-head">
+      <span className={cn("k-work-sub-dot", state)} aria-hidden="true" />
+      <span className="k-work-sub-desc" title={child.desc}>{child.desc}</span>
+      <span className="k-work-sub-state">{label}</span>
+    </div>
+    {now !== null && <p className="k-work-sub-now">{now}</p>}
+    {tail.length > 0 && <pre className="k-work-sub-out">{tail.join("\n")}</pre>}
+    {nested.length > 0 && <ul className="k-work-subs-nested" aria-label={`Subagents of ${child.desc}`}>
+      {nested.map(one => <SubagentNode key={one.s} child={one} all={all} />)}
+    </ul>}
+  </li>;
+}
+
+/** Nested Claude subagent helper tree for TaskView Activity and /agents?run=N. Renders nothing when no helpers exist. */
+export function KWorkSubagents({ runId, live, paused = false }: { runId: number | null; live: boolean; paused?: boolean }) {
+  const subagents = useRunSubagents(runId, live, paused);
+  if (subagents.length === 0) return null;
+  const active = subagents.filter(one => !one.ended).length;
+  const top = subagents.filter(one => one.via === undefined || !subagents.some(other => other.s === one.via));
+  const summaryCount = active > 0
+    ? `${active} active${subagents.length > active ? ` · ${subagents.length} total` : ""}`
+    : `${subagents.length} ${subagents.length === 1 ? "helper" : "helpers"}`;
+  return <details className="k-work-subs" data-work-subagents open={active > 0}>
+    <summary>
+      <span>Helpers</span>
+      <span className="k-work-subs-count">{summaryCount}</span>
+    </summary>
+    <ul className="k-work-subs-list" aria-label="Helper subagents">
+      {top.map(child => <SubagentNode key={child.s} child={child} all={subagents} />)}
+    </ul>
+  </details>;
 }
 
 /**

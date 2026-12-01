@@ -1131,3 +1131,31 @@ details.result-request-open > summary::marker { content: ""; }
 .so-ba-lightbox-canvas { flex: 1 1 auto; min-height: 220px; max-height: 75dvh; overflow: auto; display: flex; align-items: center; justify-content: center; border: 1px solid var(--so-line); border-radius: var(--so-radius-md); background: var(--so-raised); padding: 12px; }
 .so-ba-lightbox-canvas img { max-width: 100%; max-height: 70dvh; object-fit: contain; transform-origin: center center; transition: transform 120ms var(--so-ease-out); }
 .so-ba-lightbox-caption { margin: 0; font-size: 12px; color: var(--so-muted); }
+
+/* Composer attachment chips & drag-and-drop highlight (token-only, signal palette). */
+.k-composer.is-dragging { border-color: var(--so-signal); background: var(--so-raised); box-shadow: 0 0 0 2px var(--so-signal-soft); }
+.k-composer-file { border: 1px solid var(--so-line); background: var(--so-raised); color: var(--so-ink); }
+.k-composer-file.is-uploading { border-style: dashed; border-color: var(--so-signal); }
+.k-composer-file-name { max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; color: var(--so-ink); }
+.k-composer-file-size { font-size: 11px; color: var(--so-muted); font-variant-numeric: tabular-nums; }
+.k-composer-file button { cursor: pointer; font-size: 14px; line-height: 1; }
+.k-composer-file button:hover { background: var(--so-signal-soft); color: var(--so-signal); }
+.k-composer-file button:focus-visible { outline: 2px solid var(--so-signal); outline-offset: 1px; }
+
+/* Nested subagent tree inside TaskView Activity & Agent conversation (k-work.tsx). */
+.k-work-subs { margin: 0 0 12px; border: 1px solid var(--so-line); border-radius: var(--so-radius-card); background: var(--so-raised); padding: 8px 12px; font-size: 12.5px; color: var(--so-ink); }
+.k-work-subs > summary { display: flex; align-items: center; gap: 8px; cursor: pointer; font-weight: 600; color: var(--so-ink); list-style: none; }
+.k-work-subs > summary::-webkit-details-marker { display: none; }
+.k-work-subs-count { margin-left: auto; padding: 1px 7px; border-radius: var(--so-radius-full); background: var(--so-paper); border: 1px solid var(--so-line); font-size: 11px; font-weight: 500; color: var(--so-muted); font-variant-numeric: tabular-nums; }
+.k-work-subs-list { margin: 8px 0 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 6px; }
+.k-work-sub-item { border-left: 2px solid var(--so-line); padding-left: 10px; display: flex; flex-direction: column; gap: 3px; }
+.k-work-sub-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.k-work-sub-dot { width: 6px; height: 6px; border-radius: 50%; flex: none; background: var(--so-muted); }
+.k-work-sub-dot.working { background: var(--so-live); }
+.k-work-sub-dot.done { background: var(--so-success); }
+.k-work-sub-dot.failed { background: var(--so-danger); }
+.k-work-sub-desc { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; color: var(--so-ink); }
+.k-work-sub-state { flex: none; font-size: 11px; color: var(--so-muted); }
+.k-work-sub-now { margin: 0; font-size: 11.5px; color: var(--so-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.k-work-sub-out { margin: 4px 0 0; padding: 6px 8px; border-radius: var(--so-radius-sm); border: 1px solid var(--so-line); background: var(--so-code-bg); font: 11.5px/1.45 var(--so-font-mono); white-space: pre-wrap; word-break: break-word; max-height: 160px; overflow-y: auto; }
+.k-work-subs-nested { margin: 6px 0 0 8px; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 6px; }

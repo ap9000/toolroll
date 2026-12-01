@@ -189,3 +189,9 @@ a.lc-card-row:focus-visible { outline: 2px solid var(--so-ring); outline-offset:
 /* A Toolroll card in the lead chat. */
 .lc .lc-data { display: grid; gap: var(--so-space-sm); padding: var(--so-space-sm) var(--so-space-md) var(--so-space-md); }
 .lc .lc-data-title { margin: 0; font: 600 13px/1.35 var(--so-font-sans); color: var(--so-ink); }
+
+/* Attachments rendered on operator messages. */
+.lc .lc-msg-files { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; margin: 0; padding: 0; list-style: none; max-width: min(80%, 560px); }
+.lc .lc-msg-file { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border: 1px solid var(--so-line); border-radius: var(--so-radius-full); background: var(--so-raised); color: var(--so-ink); font-size: 12px; line-height: 1.3; }
+.lc .lc-msg-file-name { max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.lc .lc-msg-file-size { color: var(--so-muted); font-variant-numeric: tabular-nums; }

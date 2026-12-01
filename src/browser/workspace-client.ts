@@ -8,13 +8,15 @@ const CARRY_PREFIX = "standing-orders:workspace-carry:";
 const REQUEST = /^[a-f0-9]{32}$/;
 
 export type DraftScope = { user: string; session: number; task: string | null };
-export type PendingMessage = { request: string; text: string };
+export type ChatAttachment = { id: string; filename: string; mime: string; bytes: number };
+export type PendingMessage = { request: string; text: string; attachmentIds?: string[] };
 export type ChatDraft = {
   text: string;
   request: string;
   submitted: boolean;
   pending: PendingMessage | null;
   at: number;
+  attachments?: ChatAttachment[];
 };
 export type DraftStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 
@@ -34,9 +36,17 @@ function record(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
+function validAttachment(value: unknown): value is ChatAttachment {
+  return record(value) && typeof value.id === "string" && value.id.length > 0 && value.id.length <= 128
+    && typeof value.filename === "string" && value.filename.length > 0 && value.filename.length <= 400
+    && typeof value.mime === "string" && value.mime.length > 0 && value.mime.length <= 200
+    && typeof value.bytes === "number" && Number.isFinite(value.bytes) && value.bytes >= 0;
+}
+
 function validPending(value: unknown, maxChars: number): value is PendingMessage {
   return record(value) && typeof value.request === "string" && REQUEST.test(value.request)
-    && typeof value.text === "string" && value.text.length <= maxChars;
+    && typeof value.text === "string" && value.text.length <= maxChars
+    && (value.attachmentIds === undefined || (Array.isArray(value.attachmentIds) && value.attachmentIds.every(one => typeof one === "string" && one.length > 0 && one.length <= 128)));
 }
 
 export function restoreDraft(storage: DraftStorage, scope: DraftScope, request: string, maxChars: number, now = Date.now()): ChatDraft {
@@ -48,8 +58,12 @@ export function restoreDraft(storage: DraftStorage, scope: DraftScope, request: 
       && typeof saved.at === "number" && saved.at > now - DRAFT_TTL && saved.at <= now
       && typeof saved.text === "string" && saved.text.length <= maxChars
       && typeof saved.request === "string" && REQUEST.test(saved.request)
-      && typeof saved.submitted === "boolean" && (saved.pending === null || validPending(saved.pending, maxChars))) {
-      return { text: saved.text, request: saved.request, submitted: saved.submitted, pending: saved.pending, at: saved.at };
+      && typeof saved.submitted === "boolean" && (saved.pending === null || validPending(saved.pending, maxChars))
+      && (saved.attachments === undefined || (Array.isArray(saved.attachments) && saved.attachments.every(validAttachment)))) {
+      return {
+        text: saved.text, request: saved.request, submitted: saved.submitted, pending: saved.pending, at: saved.at,
+        ...(saved.attachments && saved.attachments.length > 0 ? { attachments: saved.attachments } : {}),
+      };
     }
     storage.removeItem(key);
     // Only an explicit reconnect creates this account- and task-bound carry.
@@ -68,7 +82,7 @@ export function restoreDraft(storage: DraftStorage, scope: DraftScope, request: 
 export function saveDraft(storage: DraftStorage, scope: DraftScope, draft: ChatDraft): boolean {
   try {
     const key = storageKey(DRAFT_PREFIX, scope);
-    if (draft.text || draft.pending) storage.setItem(key, JSON.stringify({ ...scope, ...draft }));
+    if (draft.text || draft.pending || (draft.attachments && draft.attachments.length > 0)) storage.setItem(key, JSON.stringify({ ...scope, ...draft }));
     else storage.removeItem(key);
     return true;
   } catch { return false; }
@@ -85,21 +99,43 @@ export function editDraft(draft: ChatDraft, text: string, request: () => string 
   return { ...draft, text, request: draft.submitted ? request() : draft.request, submitted: false, at: now };
 }
 
+export function setDraftAttachments(draft: ChatDraft, attachments: readonly ChatAttachment[], request: () => string = freshRequest, now = Date.now()): ChatDraft {
+  const next: ChatDraft = {
+    text: draft.text,
+    request: draft.submitted ? request() : draft.request,
+    submitted: false,
+    pending: draft.pending,
+    at: now,
+    ...(attachments.length > 0 ? { attachments: [...attachments] } : {}),
+  };
+  return next;
+}
+
 export function submitDraft(draft: ChatDraft, now = Date.now()): ChatDraft {
-  if (draft.pending || !draft.text.trim()) return draft;
-  return { ...draft, submitted: true, pending: { request: draft.request, text: draft.text }, at: now };
+  const attachmentIds = (draft.attachments ?? []).map(one => one.id);
+  if (draft.pending || (!draft.text.trim() && attachmentIds.length === 0)) return draft;
+  const pending: PendingMessage = attachmentIds.length > 0
+    ? { request: draft.request, text: draft.text, attachmentIds }
+    : { request: draft.request, text: draft.text };
+  return { ...draft, submitted: true, pending, at: now };
+}
+
+function sameAttachmentIds(draft: ChatDraft, pending: PendingMessage): boolean {
+  const current = (draft.attachments ?? []).map(one => one.id);
+  const sent = pending.attachmentIds ?? [];
+  return current.length === sent.length && current.every((id, idx) => id === sent[idx]);
 }
 
 export function receiveDraft(draft: ChatDraft, asked: string | null, receipt: BrowserWorkspace["receipt"], request: () => string = freshRequest, now = Date.now()): ChatDraft {
   if (!asked || !receipt?.received || receipt.request !== asked || draft.pending?.request !== asked) return draft;
-  if (draft.submitted && draft.request === asked && draft.text === draft.pending.text) return emptyDraft(request(), now);
+  if (draft.submitted && draft.request === asked && draft.text === draft.pending.text && sameAttachmentIds(draft, draft.pending)) return emptyDraft(request(), now);
   return { ...draft, pending: null, at: now };
 }
 
 /** The message was saved in the lead queue: exactly that request is accepted, so its draft is released for the next one. */
 export function queuedDraft(draft: ChatDraft, asked: string, request: () => string = freshRequest, now = Date.now()): ChatDraft {
   if (draft.pending?.request !== asked) return draft;
-  if (draft.submitted && draft.request === asked && draft.text === draft.pending.text) return emptyDraft(request(), now);
+  if (draft.submitted && draft.request === asked && draft.text === draft.pending.text && sameAttachmentIds(draft, draft.pending)) return emptyDraft(request(), now);
   return { ...draft, pending: null, at: now };
 }
 
@@ -245,6 +281,7 @@ export async function sendMessage(workspace: BrowserWorkspace, message: PendingM
   const chat = workspace.conversation;
   if (!chat) throw new WorkspaceAuthError("Reconnect to the conversation before sending.");
   const body = new URLSearchParams({ csrf: workspace.csrf, message: message.text, request: message.request, "request-session": String(chat.sessionId) });
+  if (message.attachmentIds && message.attachmentIds.length > 0) body.set("attachmentIds", JSON.stringify(message.attachmentIds));
   if (mode !== null && chat.taskId) body.set("mode", mode);
   if (chat.taskId) body.set("task", chat.taskId);
   else if (chat.project) body.set("project", chat.project);
