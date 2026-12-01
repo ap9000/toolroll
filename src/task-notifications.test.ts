@@ -27,6 +27,7 @@ import { telegramProgressCard } from "./telegram-progress.js";
 import { acquire } from "./claim.js";
 import { presetTerms, modeTermsJson, modeDigestOf } from "./modes.js";
 import { bridgePass, hashPairingCode, mintPairingCode, PAIRING_TTL_MS, type TelegramTransport } from "./telegram.js";
+import { bareLegacy } from "../test/route-fixture.js";
 
 const T0 = new Date("2026-09-16T09:00:00.000Z");
 const later = (ms: number) => new Date(T0.getTime() + ms);
@@ -39,11 +40,6 @@ const EXCLUDED = "/projects/excluded";
 const ORIGIN = "https://console.example";
 const RUNNER = "worker-1";
 const TOKEN = "tok-worker-1";
-
-/** A task with no scope presents the bare word `legacy` for the pair it spends as. */
-const bareLegacy = (phase: "build" | "plan" | "repair" | "review", provider = "claude", model: string | null = null) => ({
-  route: { routeDigest: "legacy", phase, provider, model, chosen: "legacy" as const },
-});
 
 const RUBRIC = [{ id: "c1", statement: "The guard holds under load.", evidence: ["manual-review"] }];
 

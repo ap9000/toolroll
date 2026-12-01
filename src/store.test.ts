@@ -2,12 +2,7 @@ import { describe, test, expect, beforeEach, afterEach } from "vitest";
 import { databasePath, isLifecycleNotification, openStore, BUILT_IN, type Capability, type Store } from "./store.js";
 import { acquire } from "./claim.js";
 import { register } from "./runner.js";
-
-/** A task with no scope presents the bare word `legacy` for the exact pair
- * it spends as (atomic authority closure): nothing opens unstamped. */
-const bareLegacy = (phase: "build" | "plan" | "repair" | "review", provider: string = "claude", model: string | null = null) => ({
-  route: { routeDigest: "legacy", phase, provider, model, chosen: "legacy" as const },
-});
+import { bareLegacy } from "../test/route-fixture.js";
 
 test("notification provenance comes from trusted records and a duplicate cannot rebind its identity", () => {
   const store = openStore(":memory:");
@@ -131,7 +126,6 @@ describe("same task revision identity (read projection)", () => {
     } finally { store.close(); }
   });
 });
-
 
 /** The exact route authority a fixture PRESENTS at admission (v48 authority repair): the
  * store dictates nothing, so a routed row presents the leg it holds, exactly
