@@ -231,6 +231,8 @@ export type BrowserTasksView = {
   kind: 'tasks';
   /** List (rows under group headings) or Board (the same index as columns). */
   layout: 'list' | 'board';
+  /** What waits on a person, newest or oldest raised first (the server sorted and paged it so; absent: newest). */
+  order?: 'newest' | 'oldest';
   /** The status filters (All, Needs you, Running, Queued, Finished), as addresses with their counts. */
   tabs: (BrowserLink & { key?: string; count: number; active: boolean })[];
   /** The project filter: All and each project in view (null with one project). */
@@ -1800,6 +1802,8 @@ export type BrowserHomeAsk = 'release' | 'approve' | 'answer' | 'flow' | 'wrong'
 export type BrowserHomeRow = {
   /** A task row's family id; a row that isn't a task is namespaced (`release:<task>`, `flow:<card>`, `setup:<step>`). */
   id: string; title: string; href: string; project: string | null; age: string;
+  /** When it began waiting, as ISO time (the moment `age` counts from); absent when unknown. Newest / Oldest first sorts by it. */
+  at?: string;
   /** Which list it is in: it needs you, it runs, it waits its turn, or it finished. */
   state: 'needs' | 'running' | 'queued' | 'done';
   /** What it asks of you (its group), or null when it doesn't wait on you. */

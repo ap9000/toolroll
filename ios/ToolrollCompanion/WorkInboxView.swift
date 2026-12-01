@@ -344,12 +344,24 @@ struct WorkInboxView: View {
     // MARK: Filter pills
 
     @ViewBuilder
+    /// Needs you lists two or more: the sort is offered.
+    private var sortable: Bool {
+        guard filter == .needsYou, let value = page.value else { return false }
+        return value.rows.filter { $0.kind.isNeedsYou }.count + value.otherNeeds.count > 1
+    }
+
+    @ViewBuilder
     private var filterControl: some View {
         if dynamicTypeSize.isAccessibilitySize {
             Menu {
                 Picker("Show", selection: $filter) {
                     ForEach(WorkFilter.allCases) { item in
                         Text(label(for: item)).tag(item)
+                    }
+                }
+                if sortable {
+                    Picker("Sort", selection: $appState.needsOrder) {
+                        ForEach(NeedsOrder.allCases) { one in Text(one.title).tag(one) }
                     }
                 }
             } label: {
@@ -366,12 +378,16 @@ struct WorkInboxView: View {
             }
             .accessibilityLabel("Show \(label(for: filter))")
         } else {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(WorkFilter.allCases) { item in pill(item) }
+            // Newest / Oldest first ends the same row, always in view, while two or more wait (never a row of its own).
+            HStack(spacing: 8) {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(WorkFilter.allCases) { item in pill(item) }
+                    }
                 }
+                .scrollClipDisabled(!sortable)
+                if sortable { NeedsOrderMenu(order: $appState.needsOrder, compact: true) }
             }
-            .scrollClipDisabled()
         }
     }
 
@@ -441,14 +457,19 @@ struct WorkInboxView: View {
                 }
                 let rows = filter == .needsYou ? value.rows.filter { $0.kind.isNeedsYou } : value.rows
                 Group {
-                    ForEach(rows) { row in
-                        NavigationLink(value: Route.task(row.id)) {
-                            WorkRowCard(row: row, steps: appState.steps(row.id).value, diff: appState.diff(row.id).value, offline: appState.isOffline)
+                    if filter == .needsYou {
+                        // Every waiting task and ask in one list, in the order this device keeps.
+                        ForEach(NeedsEntry.sorted(tasks: rows, asks: value.otherNeeds, order: appState.needsOrder)) { entry in
+                            switch entry {
+                            case .task(let row): rowLink(row)
+                            case .ask(let need): NeedOnlyRow(need: need)
+                            }
                         }
-                        .buttonStyle(.plain)
-                    }
-                    ForEach(value.otherNeeds) { need in
-                        NeedOnlyRow(need: need)
+                    } else {
+                        ForEach(rows) { row in rowLink(row) }
+                        ForEach(value.otherNeeds) { need in
+                            NeedOnlyRow(need: need)
+                        }
                     }
                 }
                 .opacity(appState.isOffline ? 0.72 : 1)
@@ -488,6 +509,13 @@ struct WorkInboxView: View {
         } else {
             loadingState
         }
+    }
+
+    private func rowLink(_ row: WorkRow) -> some View {
+        NavigationLink(value: Route.task(row.id)) {
+            WorkRowCard(row: row, steps: appState.steps(row.id).value, diff: appState.diff(row.id).value, offline: appState.isOffline)
+        }
+        .buttonStyle(.plain)
     }
 
     private var runningRows: [WorkRow] {
@@ -960,6 +988,37 @@ struct OfflineCard: View {
         default:
             return [CompanionConnectionPolicy.hintMessage(hint)]
         }
+    }
+}
+
+/// Needs you's sort: Newest first or Oldest first, by when each was raised (the Mac sorts and pages it; kept on this
+/// device). A pill like the filters beside it; `compact`: the arrows alone, for a narrow sidebar.
+struct NeedsOrderMenu: View {
+    @Binding var order: NeedsOrder
+    var compact = false
+
+    var body: some View {
+        Menu {
+            Picker("Sort", selection: $order) {
+                ForEach(NeedsOrder.allCases) { one in Text(one.title).tag(one) }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                if !compact { Text(order.title) }
+                Image(systemName: compact ? "arrow.up.arrow.down" : "chevron.up.chevron.down")
+                    .font(compact ? .subheadline.weight(.medium) : .caption2.weight(.semibold))
+                    .accessibilityHidden(true)
+            }
+            .font(.subheadline.weight(.medium))
+            .foregroundStyle(ToolrollTheme.ink)
+            .padding(.horizontal, compact ? 10 : 14)
+            .frame(minHeight: 36)
+            .background(Capsule().fill(ToolrollTheme.surface))
+            .overlay { Capsule().strokeBorder(ToolrollTheme.border, lineWidth: 1) }
+            .contentShape(Capsule())
+        }
+        .accessibilityLabel("Sort")
+        .accessibilityValue(order.title)
     }
 }
 

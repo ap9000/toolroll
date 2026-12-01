@@ -29,6 +29,12 @@ struct WorkHomeView: View {
     private var queued: [WorkRow] { rows.filter { $0.rank == 2 } }
     private var asks: [NeedRow] { store.workRowsResponse.needs.flatMap(\.rows) }
     private var needsTotal: Int { waiting.count + asks.count }
+    private enum NeedItem: Identifiable {
+        case task(WorkRow), ask(NeedRow)
+        var id: String { switch self { case .task(let row): "task:\(row.id)"; case .ask(let need): "ask:\(need.id)" } }
+        var at: String? { switch self { case .task(let row): row.need?.at; case .ask(let need): need.at } }
+    }
+    private var needItems: [NeedItem] { store.needsOrder.sorted(waiting.map(NeedItem.task) + asks.map(NeedItem.ask)) { $0.at } }
     private var inFlightTotal: Int { running.count + queued.count + store.runningChatThreadIds.count }
     private var hasActiveWork: Bool { needsTotal > 0 || inFlightTotal > 0 }
     private var hasLeadConversation: Bool { !store.leadChat.messages.isEmpty || store.leadChat.busy }
@@ -211,6 +217,7 @@ struct WorkHomeView: View {
                     )
                 }
                 Spacer(minLength: 8)
+                if expandedFleetSection == "needs" && needsTotal > 1 { NeedsOrderMenu(order: $store.needsOrder) }
             }
             .padding(.horizontal, 24)
             .padding(.vertical, 8)
@@ -225,13 +232,12 @@ struct WorkHomeView: View {
                     .frame(maxWidth: .infinity)
             } else if expandedFleetSection == "needs" && needsTotal > 0 {
                 VStack(alignment: .leading, spacing: 0) {
-                    ForEach(Array(waiting.enumerated()), id: \.element.id) { idx, row in
+                    ForEach(Array(needItems.enumerated()), id: \.element.id) { idx, item in
                         if idx > 0 { HairlineDivider() }
-                        taskRow(row)
-                    }
-                    ForEach(Array(asks.enumerated()), id: \.element.id) { idx, need in
-                        if idx > 0 || !waiting.isEmpty { HairlineDivider() }
-                        askRow(need)
+                        switch item {
+                        case .task(let row): taskRow(row)
+                        case .ask(let need): askRow(need)
+                        }
                     }
                 }
                 .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 10, style: .continuous))

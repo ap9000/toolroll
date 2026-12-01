@@ -8,7 +8,7 @@ import { projectName } from "../project.js";
 import type { TaskState } from "../store.js";
 import { TASK_GROUP_LABEL, TASK_STATES, workRowChip } from "../task-projection.js";
 import { archivedWords } from "../tidy.js";
-import type { WorkIndexItem, WorkIndexPage } from "../work-index.js";
+import type { WorkIndexItem, WorkIndexPage, WorkOrder } from "../work-index.js";
 import { WORK_VIEWS, type WorkView } from "../workspace-projection.js";
 import { relativeAge } from "./chrome-helpers.js";
 import { taskHref } from "./http.js";
@@ -37,6 +37,8 @@ export function buildTasksView(
     lens?: string | null;
     all?: boolean;
     board?: WorkBoard | null;
+    /** What waits on a person, newest or oldest raised first: carried on every link so a page's cursor keeps its order. */
+    order?: WorkOrder;
   },
 ): BrowserTasksView {
   const layout = data.board != null ? ("board" as const) : ("list" as const);
@@ -52,6 +54,7 @@ export function buildTasksView(
       view: board ? "board" : over.view ?? data.view,
       state: board ? null : state,
       cursor: over.cursor ?? null,
+      order: data.order ?? null,
     });
   };
   const href = (view: WorkView, cursor?: string, state: TaskState | null = data.state ?? null): string =>
@@ -121,7 +124,7 @@ export function buildTasksView(
       title: row.title,
       href: taskHref(row.rootId),
       project: projectOf(row),
-      age: relativeAge(row.updatedAt, data.now),
+      age: relativeAge(row.listedAt, data.now),
       status: { label: row.status.label, tone: row.status.tone, token: row.status.token },
       chip: row.chip,
       word: chip,
@@ -180,6 +183,7 @@ export function buildTasksView(
   return {
     kind: "tasks",
     layout,
+    order: data.order ?? "newest",
     tabs,
     projects,
     layouts: { list: query({ layout: "list" }), board: query({ layout: "board", view: "all" }) },

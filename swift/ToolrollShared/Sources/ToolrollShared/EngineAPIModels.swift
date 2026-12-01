@@ -17,7 +17,7 @@ extension OpenWireEnum {
 }
 
 public enum EngineContractDigest {
-    public static let engineContractDigest = "8cc6268ed5948e436240b7dd0a68ef1ef03d70a27a7915311b9b0b5d64aa144b"
+    public static let engineContractDigest = "e494a45c594181bfcf01e66f50cc12a44c29cf54381c914189054376e052cf57"
     public static let engineAPIVersion = 1
 }
 
@@ -840,6 +840,7 @@ public struct NeedRow: Codable, Equatable, Sendable, Identifiable {
     public let href: String
     public let project: String?
     public let age: String
+    public let at: String?
     public let state: NeedState
     public let ask: WorkAsk?
     public let group: NeedGroupKey?
@@ -848,12 +849,13 @@ public struct NeedRow: Codable, Equatable, Sendable, Identifiable {
     public let action: NeedAction?
     public let question: NeedQuestion?
 
-    public init(id: String, title: String, href: String, project: String? = nil, age: String, state: NeedState, ask: WorkAsk? = nil, group: NeedGroupKey? = nil, reason: String? = nil, line: String? = nil, action: NeedAction? = nil, question: NeedQuestion? = nil) {
+    public init(id: String, title: String, href: String, project: String? = nil, age: String, at: String? = nil, state: NeedState, ask: WorkAsk? = nil, group: NeedGroupKey? = nil, reason: String? = nil, line: String? = nil, action: NeedAction? = nil, question: NeedQuestion? = nil) {
         self.id = id
         self.title = title
         self.href = href
         self.project = project
         self.age = age
+        self.at = at
         self.state = state
         self.ask = ask
         self.group = group

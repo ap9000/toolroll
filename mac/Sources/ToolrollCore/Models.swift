@@ -131,6 +131,7 @@ public struct TaskQuestion: Codable, Sendable, Equatable, Identifiable {
 
 public struct NeedRow: Codable, Sendable, Equatable {
     public let id: String
+    public var at: String? = nil
     public let state: String
     public let ask: String?
     public let reason: String?
@@ -1693,5 +1694,16 @@ extension NamedPath: @retroactive Identifiable, @retroactive Hashable {
     public func hash(into hasher: inout Hasher) {
         hasher.combine(name)
         hasher.combine(path)
+    }
+}
+
+extension WorkRowsResponse {
+    public func withRows(_ rows: [WorkRow]) -> WorkRowsResponse {
+        var copy = WorkRowsResponse(version: version, project: project, projectName: projectName, needsCount: needsCount, rows: rows, room: room, spend: spend)
+        copy.groups = groups
+        copy.needs = needs
+        copy.next = next
+        copy.limits = limits
+        return copy
     }
 }

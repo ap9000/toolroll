@@ -120,7 +120,7 @@ import { requestTaskStop,resumeTaskStop } from "../task-control.js";
 import { templateByName } from "../templates.js";
 import { TEXT_LIMITS } from "../text-limits.js";
 import { AGENT_VIEW_ID,agentQuestion,answerAgentQuestion,holdOwnAgentView,markAgentSeen,releaseOwnAgentView } from "../agent-board.js";
-import { WorkIndexCursorError,workIndexPage,type WorkIndexItem,type WorkIndexPage } from "../work-index.js";
+import { WorkIndexCursorError,workIndexPage,workOrderOf,type WorkIndexItem,type WorkIndexPage } from "../work-index.js";
 import {
 buildProgressOf,
 parseWorkView
@@ -239,9 +239,10 @@ export function createTasksHandlers(runtime: ServerRuntime) {
     if (wantedState !== null && !TASK_STATES.includes(wantedState as TaskState)) { refuse(response, who, 400, "no such state", "/"); return null; }
     const state = wantedState as TaskState | null;
     const rollup = project === null && !unscopedMode;
+    const order = workOrderOf(url, ctx.request.headers.cookie);
     let work: WorkIndexPage;
     try {
-      work = workIndexPage(store, now, workAccess(), { view, limit: 40, cursor: url.searchParams.get('cursor'), project, root: evidenceRoot, ...(state === null ? {} : { state }) });
+      work = workIndexPage(store, now, workAccess(), { view, limit: 40, cursor: url.searchParams.get('cursor'), project, root: evidenceRoot, order, ...(state === null ? {} : { state }) });
       const facts = requestContext.getStore();
       // A filtered page never stands in for the counts or the Crew: those read the unfiltered work.
       if (facts !== undefined && state === null) {
@@ -284,7 +285,7 @@ export function createTasksHandlers(runtime: ServerRuntime) {
     // The Board view: the same index as four columns (needs you, queued, running, finished), never a second classifier.
     const board = url.searchParams.get("layout") !== "board" ? null : (() => {
       const column = (view: "needs-you" | "queued" | "running" | "completed"): WorkIndexPage =>
-        enrich(workIndexPage(store, now, workAccess(), { view, limit: BOARD_COLUMN_LIMIT, project, root: evidenceRoot, ...(state === null ? {} : { state }) }));
+        enrich(workIndexPage(store, now, workAccess(), { view, limit: BOARD_COLUMN_LIMIT, project, root: evidenceRoot, order, ...(state === null ? {} : { state }) }));
       return { needs: column("needs-you"), queued: column("queued"), running: column("running"), finished: column("completed") };
     })();
     const chrome = chromeFor(project, "work", undefined, rollup ? "all" : undefined);
@@ -294,6 +295,7 @@ export function createTasksHandlers(runtime: ServerRuntime) {
       workspace: {
         view: buildTasksView(chrome, {
           view,
+          order,
           lens: project,
           all: url.searchParams.get("all") === "1",
           board,

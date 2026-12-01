@@ -25,6 +25,7 @@ import { AgentReport } from "./agent-report.js";
 import { ShellOverlay } from "../shell.js";
 import { RestoreAct, TaskBoard, ToolsMenu, usageSummary } from "./tasks-view.js";
 import { TaskVitals, WithCode } from "./task-view.js";
+import { keepNeedsOrder, NeedsOrderSelect, withNeedsOrder, workNeedGroups } from "../needs-order.js";
 import { ON_SERVER, renderMatches, searchOf, useBrowserState, usePagePath } from "../render-env.js";
 
 const nudge = () => window.dispatchEvent(new CustomEvent(WORKSPACE_NUDGE));
@@ -132,13 +133,11 @@ const REST: readonly { key: string; label: string; ranks: readonly number[]; act
  * the list's own rows. */
 export function sectionsOf(view: BrowserWorkView, gone: ReadonlySet<string>): Section[] {
   const current = view.list.tabs.find(tab => tab.active)?.key ?? "all";
-  // A group's rows: the list's own waiting rows (each carrying what it asks), then the asks that are no task's row.
-  const waitingRows = view.list.rows.flatMap(row => row.need === undefined ? [] : [row.need]);
   // The specific chip each task row's source gave it (Plan didn't pass, No builder, Builder offline…).
   const chipOf = new Map(view.list.rows.map(row => [row.id, row.chip ?? null] as const));
-  const groupOfRow = (row: BrowserHomeRow): string => row.group ?? (row.ask === "review" ? "review" : row.ask === "wrong" || row.ask === "setup" || row.ask === "other" ? "unblock" : "decide");
-  const needs: Section[] = view.needs.map(group => {
-    const all = [...waitingRows.filter(row => groupOfRow(row) === group.key), ...group.rows];
+  // Every group lists every row it holds, in the person's order (no cap: the list's own pages hold later tasks).
+  const needs: Section[] = workNeedGroups(view).map(group => {
+    const all = group.rows;
     const items = all.filter(row => !gone.has(row.id)).map(row => homeItem(row, chipOf.get(row.id) ?? null));
     return { key: group.key, label: group.label, count: Math.max(0, group.count - (all.length - items.length)), items };
   }).filter(section => section.items.length > 0 || section.count > 0);
@@ -229,12 +228,19 @@ export function WorkView({ view }: { view: BrowserWorkView }) {
   const panel = shown === null ? null
     : <WorkPanel key={shown.id} item={shown} onDone={done} onSettled={settled} onClose={drawer ? () => setOpen(false) : null} />;
   const board = view.list.layout === "board";
+  // Newest / Oldest first, beside the views, wherever two or more decisions are listed (never a line of its own).
+  const order = view.list.order ?? "newest";
+  const sortable = !board && view.needsCount > 1 && (current === "needs-you" || current === "all");
   // The plan's windows and budgets in one line, for whoever runs the installation (the server sends them to no one else).
   const usageTiles = view.list.limits !== null && view.list.limits.tiles.length > 0 ? usageSummary(view.list.limits) : null;
   return <div className="so-home so-work" data-kit-page data-work data-work-view={current}>
     <header className="so-work-h">
       <div className="so-work-hl"><h1 className="so-work-t">Work</h1><span className="so-work-p">{view.projectName}</span></div>
       <div className="so-work-tools"><KLinkSeg label="Show" current={board ? "" : current} items={segments} />
+        {sortable && <span data-needs-order={order}><NeedsOrderSelect compact order={order} onChange={next => {
+          // The server sorts and pages it: read the list again in that order, from its first page.
+          keepNeedsOrder(next); window.location.assign(withNeedsOrder(window.location.href, next));
+        }} /></span>}
         <ToolsMenu view={view.list} more={[board ? { label: "List", href: view.list.layouts.list } : { label: "Board", href: view.list.layouts.board }]} /></div>
     </header>
     {view.setup && <p className="so-work-setup" data-work-setup><a className="k-link" href={view.setup}>Finish setup</a></p>}

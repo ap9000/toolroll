@@ -133,7 +133,7 @@ public struct InboxSidebarView: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 14) {
                     if !store.needsRows.isEmpty {
-                        activeSection(title: "Needs you", count: store.needsRows.count, solidBadge: true, rows: store.needsRows)
+                        activeSection(title: "Needs you", count: store.needsRows.count, solidBadge: true, rows: store.needsRows, sortable: store.needsRows.count > 1)
                     }
 
                     let activeTasks = store.runningRows + store.queuedRows
@@ -520,7 +520,7 @@ public struct InboxSidebarView: View {
         .padding(.vertical, 6)
     }
 
-    private func activeSection(title: String, count: Int, solidBadge: Bool, rows: [WorkRow]) -> some View {
+    private func activeSection(title: String, count: Int, solidBadge: Bool, rows: [WorkRow], sortable: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 6) {
                 Text(title)
@@ -528,6 +528,7 @@ public struct InboxSidebarView: View {
                     .tracking(-0.1)
                     .foregroundStyle(solidBadge ? ToolrollPalette.ink : ToolrollPalette.muted)
                 Spacer()
+                if sortable { NeedsOrderMenu(order: $store.needsOrder) }
                 Text("\(count)")
                     .font(.system(size: 10.5, weight: solidBadge ? .semibold : .regular))
                     .monospacedDigit()
@@ -825,5 +826,27 @@ struct WorkspaceMenu: View {
         .toolrollHoverSurface(cornerRadius: 7, isSelected: false)
         .help("Workspace: \(store.activeProfile.displayTitle)")
         .accessibilityLabel("Toolroll workspace menu, \(store.activeProfile.displayTitle), \(store.sseConnected ? "connected" : "not connected")")
+    }
+}
+
+struct NeedsOrderMenu: View {
+    @Binding var order: NeedsOrder
+
+    var body: some View {
+        Menu {
+            Picker("Sort", selection: $order) {
+                ForEach(NeedsOrder.allCases) { one in Text(one.title).tag(one) }
+            }
+            .pickerStyle(.inline)
+        } label: {
+            Text(order.title)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(ToolrollPalette.muted)
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.visible)
+        .fixedSize()
+        .accessibilityLabel("Sort")
+        .accessibilityValue(order.title)
     }
 }

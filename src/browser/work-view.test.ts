@@ -288,3 +288,114 @@ test("a command to type reads as code, never with its backticks, in a row and in
   expect(pane().querySelector(".so-open-x")?.textContent).toBe("Run claude auth login in a terminal.");
   expect(pane().querySelector(".so-open-x code")?.textContent).toBe("claude auth login");
 });
+
+/** 60 decisions raised a minute apart (d0 the oldest), half waiting tasks on the list's own rows (in the server's
+ * order for `order`) and half asks that are no task's row, and two results to review: more than any old cap. */
+const many = (order: "newest" | "oldest" = "newest"): BrowserWorkView => {
+  const at = (n: number) => new Date(Date.parse("2026-11-29T10:00:00.000Z") + n * 60_000).toISOString();
+  const decide = Array.from({ length: 60 }, (_, n) => row(`d${n}`, { at: at(n) }));
+  const served = <T,>(rows: T[]) => order === "newest" ? [...rows].reverse() : rows;
+  const tasks = served(decide.filter((_, n) => n % 2 === 0)), asks = decide.filter((_, n) => n % 2 === 1).map(one => ({ ...one, id: `flow:${one.id}`, ask: "flow" as const }));
+  const review = served([row("r0", { ask: "review", group: "review", at: at(5) }), row("r1", { ask: "review", group: "review", at: at(70) })]);
+  return view({ needsCount: 62, list: list({ order, tabs: list().tabs.map(one => ({ ...one, active: one.key === "needs-you" })),
+    rows: [...tasks, ...review].map(need => ({ ...taskRow(need.id, 0, "Plan", "needs"), need })) }),
+    needs: [{ key: "decide", label: "Decide", count: 60, rows: asks }, { key: "review", label: "Review", count: 2, rows: [] }] });
+};
+const order = (group: string) => [...document.querySelectorAll(`[data-group="${group}"] [data-row]`)].map(one => one.getAttribute("data-row")!.replace("flow:", ""));
+const newest = Array.from({ length: 60 }, (_, n) => `d${59 - n}`);
+
+test("Needs you lists every decision in the server's order, the other asks merged in by when each was raised", async () => {
+  await mount(many());
+  // No cap: all 60 decisions and both results are rows, Newest first.
+  expect(order("decide")).toEqual(newest);
+  expect(order("review")).toEqual(["r1", "r0"]);
+  await act(async () => root!.unmount()); root = null; document.body.innerHTML = "";
+  await mount(many("oldest"));
+  expect(order("decide")).toEqual([...newest].reverse());
+  expect(order("review")).toEqual(["r0", "r1"]);
+  // The groups keep their order.
+  expect([...document.querySelectorAll("[data-group]")].map(one => one.getAttribute("data-group"))).toEqual(["decide", "review"]);
+});
+
+test("the sort sits in the views' own row; choosing keeps it in this browser and reads the list again from its first page", async () => {
+  window.history.replaceState(null, "", "/?view=needs-you&cursor=abc");
+  const assign = vi.spyOn(window.location, "assign").mockImplementation(() => {});
+  await mount(many());
+  const select = document.querySelector<HTMLSelectElement>(".so-work-h .so-work-tools [data-needs-order] select")!;
+  expect([...select.options].map(one => one.textContent)).toEqual(["Newest first", "Oldest first"]);
+  expect(select.getAttribute("aria-label")).toBe("Sort: Newest first");
+  // On a phone the same select lies unseen over the arrows (CSS alone, so the markup is one): a tap opens the system's list.
+  expect(select.closest(".so-needs-order-c")?.querySelector(".so-needs-order-i svg")).not.toBeNull();
+  // Never a line of its own above the groups.
+  expect(document.querySelector(".so-work-list [data-needs-order]")).toBeNull();
+  await act(async () => { select.value = "oldest"; select.dispatchEvent(new Event("change", { bubbles: true })); });
+  expect(document.cookie).toContain("so-needs-order=oldest");
+  expect(assign).toHaveBeenCalledWith("/?view=needs-you&order=oldest");
+  await act(async () => root!.unmount()); root = null; document.body.innerHTML = "";
+  window.history.replaceState(null, "", "/?view=needs-you&order=oldest");
+  await mount(many("oldest"));
+  const again = document.querySelector<HTMLSelectElement>(".so-work-tools [data-needs-order] select")!;
+  expect(again.value).toBe("oldest");
+  await act(async () => { again.value = "newest"; again.dispatchEvent(new Event("change", { bubbles: true })); });
+  expect(document.cookie).not.toContain("so-needs-order=oldest");
+  expect(assign).toHaveBeenLastCalledWith("/?view=needs-you");
+  assign.mockRestore();
+  window.history.replaceState(null, "", "/");
+});
+
+test("one decision, or the Running view, has no sort and leaves no gap; a row with no time keeps its place after the timed ones", async () => {
+  await mount(view({ needsCount: 1, needs: [{ key: "decide", label: "Decide", count: 1, rows: [row("only")] }], list: list({ rows: [] }) }));
+  expect(document.querySelector("[data-needs-order]")).toBeNull();
+  await act(async () => root!.unmount()); root = null; document.body.innerHTML = "";
+  await mount(view({ list: list({ tabs: list().tabs.map(one => ({ ...one, active: one.key === "running" })), rows: [taskRow("w", 1, "Building", "live")] }) }));
+  expect(document.querySelector("[data-needs-order]")).toBeNull();
+  const { byRaised } = await import("./needs-order.js");
+  const rows = [{ id: "x" }, { id: "b", at: "2026-01-02" }, { id: "y" }, { id: "a", at: "2026-01-01" }];
+  expect(byRaised(rows, one => one.at, "newest").map(one => one.id)).toEqual(["b", "a", "x", "y"]);
+  expect(byRaised(rows, one => one.at, "oldest").map(one => one.id)).toEqual(["a", "b", "x", "y"]);
+});
+
+test("the server draws the list in the browser's order, and the browser hydrates that markup without a mismatch", async () => {
+  const { renderToString } = await import("react-dom/server");
+  const { hydrateRoot } = await import("react-dom/client");
+  const { hydrated, pinForHydration, withRenderEnv } = await import("./render-env.js");
+  const env = { now: Date.parse("2026-11-29T12:00:00Z"), zone: "UTC", locale: "en-US", width: 1280 };
+  const element = createElement(FormToken.Provider, { value: "csrf-1" }, createElement(WorkView, { view: many("oldest") }));
+  const markup = withRenderEnv(env, () => renderToString(element));
+  const host = document.createElement("div"); host.innerHTML = markup; document.body.append(host);
+  expect(order("decide")).toEqual([...newest].reverse());
+  expect(host.querySelector("[data-needs-order] select option[selected]")?.textContent).toBe("Oldest first");
+  const mismatches: unknown[] = [], errors: string[] = [];
+  vi.spyOn(console, "error").mockImplementation((...args: unknown[]) => { errors.push(args.map(String).join(" ")); });
+  pinForHydration(env, host, () => undefined);
+  await act(async () => { root = hydrateRoot(host, element, { onRecoverableError: error => { mismatches.push(error); } }); });
+  await act(async () => { hydrated(); });
+  expect(mismatches).toEqual([]);
+  expect(errors.filter(one => /hydrat|didn't match/i.test(one))).toEqual([]);
+  expect(order("decide")).toEqual([...newest].reverse());
+  expect(host.querySelector<HTMLSelectElement>("[data-needs-order] select")!.value).toBe("oldest");
+});
+
+test("the phone's Needs-you sheet lists every waiting task and ask; its sort, in its header, asks the server again", async () => {
+  const { NeedsDock } = await import("./shell.js");
+  const workspace = { navigation: [], needsYou: { count: 62, saturated: false, scope: null, label: "62 need you", href: "/?view=needs-you" } } as unknown as import("../browser-workspace.js").BrowserWorkspace;
+  const asked: string[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => { asked.push(url); return new Response(JSON.stringify({ view: many(url.includes("order=oldest") ? "oldest" : "newest") }), { status: 200 }); }));
+  const host = document.createElement("div"); document.body.append(host); root = createRoot(host);
+  await act(async () => root!.render(createElement(NeedsDock, { workspace })));
+  await act(async () => { host.querySelector<HTMLButtonElement>(".k-dock-needs")!.click(); });
+  await act(async () => { await new Promise(done => setTimeout(done, 0)); });
+  const sheet = document.querySelector(".so-needs-sheet")!;
+  const titles = () => [...sheet.querySelectorAll(".so-ti-t")].map(one => one.textContent!.replace("Task ", "").replace("flow:", ""));
+  // The waiting tasks (on the list's own rows) are listed too, not only the other asks; nothing is cut off.
+  expect(titles()).toEqual([...newest, "r1", "r0"]);
+  expect(sheet.textContent).not.toContain("See them all in Work");
+  const select = sheet.querySelector<HTMLSelectElement>(".k-sheet-h [data-needs-order] select")!;
+  expect(select.value).toBe("newest");
+  await act(async () => { select.value = "oldest"; select.dispatchEvent(new Event("change", { bubbles: true })); });
+  await act(async () => { await new Promise(done => setTimeout(done, 0)); });
+  expect(asked).toEqual(["/?view=needs-you&format=workspace", "/?view=needs-you&order=oldest&format=workspace"]);
+  expect(titles()).toEqual([...[...newest].reverse(), "r0", "r1"]);
+  expect(document.cookie).toContain("so-needs-order=oldest");
+  document.cookie = "so-needs-order=; Path=/; Max-Age=0";
+});

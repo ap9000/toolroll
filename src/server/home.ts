@@ -92,7 +92,7 @@ function rowOf(store: Store, item: WorkIndexItem, now: Date, multi: boolean, can
     const href = releaseSheetHref(item.activeTaskId);
     return { id: item.rootId, title: item.title, href, state, ask: "release", group: "decide", reason: null,
       project: multi || item.repo === null ? (item.repo === null ? "Unplaced" : projectName(item.repo)) : null,
-      age: relativeAge(item.updatedAt, now), line: release(item.activeTaskId), action: { label: "Review the release", href }, question: null };
+      age: relativeAge(item.listedAt, now), at: item.listedAt, line: release(item.activeTaskId), action: { label: "Review the release", href }, question: null };
   }
   const action = item.primaryAction;
   const href = action?.code === "open-result" && action.target.runId != null
@@ -117,7 +117,7 @@ function rowOf(store: Store, item: WorkIndexItem, now: Date, multi: boolean, can
   return {
     id: item.rootId, title: item.title, href: taskHref(item.rootId), state, ask, ...(state === "needs" && item.ask !== null ? { group: item.ask } : {}), reason,
     project: multi || item.repo === null ? (item.repo === null ? "Unplaced" : projectName(item.repo)) : null,
-    age: relativeAge(item.updatedAt, now), line: door === null ? line : door.title,
+    age: relativeAge(item.listedAt, now), at: item.listedAt, line: door === null ? line : door.title,
     action: door !== null ? { label: door.road === "agents" ? "Change the agents" : "Edit the plan", href: `${taskHref(action!.target.taskId)}#${door.road === "agents" ? "agents" : "scope"}` }
       : href === null || action === null ? null : { label: action.label, href }, question,
   };
@@ -126,7 +126,7 @@ function rowOf(store: Store, item: WorkIndexItem, now: Date, multi: boolean, can
 /** A row that isn't a task's own (a held publication, a flow card, a setup step): its one link opens its own page. */
 function askRowOf(one: HomeAskRow, ask: BrowserHomeAsk, multi: boolean, now: Date): BrowserHomeRow {
   return { id: one.id, title: one.title, href: one.href, state: "needs", ask, group: WORK_GROUP_OF_ASK[ask], reason: null,
-    project: multi && one.repo !== null ? projectName(one.repo) : null, age: one.at === null ? "" : relativeAge(one.at, now), line: one.line, action: one.action, question: null };
+    project: multi && one.repo !== null ? projectName(one.repo) : null, age: one.at === null ? "" : relativeAge(one.at, now), ...(one.at === null ? {} : { at: one.at }), line: one.line, action: one.action, question: null };
 }
 
 /** Home's view for one person and scope, from four reads of the work index: what waits on you (with exact per-ask
