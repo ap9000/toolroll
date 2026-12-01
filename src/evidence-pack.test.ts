@@ -26,6 +26,7 @@ const passwords: Record<string, string> = {};
 
 beforeEach(async () => {
   dir = mkdtempSync(join(tmpdir(), "so-evidence-pack-"));
+  // The CLI derives its evidence directory beside databaseFile; seed and read that same directory.
   file = join(dir, "orders.db");
   store = openStore(file);
   const now = new Date();
@@ -221,7 +222,7 @@ test("the command line writes a task's pack as JSON or a printable page", async 
   store.close();
   let lines: string[] = [];
   const write = (line: string) => { lines.push(line); };
-  const run = async (argv: string[]) => { lines = []; const code = await runOperate("task", argv, write, { databaseFile: file, evidenceRoot: join(dir, "evidence") }); return { code, out: lines.join("\n") }; };
+  const run = async (argv: string[]) => { lines = []; const code = await runOperate("task", argv, write, { databaseFile: file }); return { code, out: lines.join("\n") }; };
   const json = await run(["evidence", id]);
   expect(json.code).toBe(0);
   expect((JSON.parse(json.out) as EvidencePack).versions[0]!.scope!.approved!.by).toBe("sam");

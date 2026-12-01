@@ -2665,7 +2665,7 @@ describe("the review cockpit (Priority 5): a ranked, verified projection of comp
     expect(held?.[1]).toBe("1");
     expect(held?.[3]).toBe("Stopped");
     expect(await rowWords()).toBe("Stopped");
-    store.unhold(childRef, T0);
+    expect(store.unhold(childRef, {}, T0)).toBe(true);
     // Rescoped after approval: the old stamp is no approval of the new terms.
     propose(store, { taskId: child, goal: `${scope.goal} — and also the header row`, outOfScope: scope.outOfScope, touches: scope.touches, acceptance: scope.acceptance, now: T0 });
     expect(store.getScope(child)?.approvedAt).not.toBeNull();

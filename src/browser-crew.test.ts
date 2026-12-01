@@ -4,7 +4,7 @@ import type { WorkIndexItem, WorkIndexPage } from './work-index.js';
 
 const row = (label: string, detail: string): WorkIndexItem => ({
   rootId: 'payouts', activeTaskId: 'payouts', title: 'Fix payout rounding', repo: '/projects/payments',
-  state: 'queued', assignmentState: 'queued', createdAt: '2026-10-05T10:00:00Z', updatedAt: '2026-10-05T10:00:00Z',
+  state: 'queued', assignmentState: 'working', createdAt: '2026-10-05T10:00:00Z', listedAt: '2026-10-05T10:00:00Z', updatedAt: '2026-10-05T10:00:00Z',
   versionCount: 1, earlierActiveCount: 0, familyProblem: null, liveRunId: null, unfinishedRunId: null,
   resultRunId: null, resultTaskId: null, resultOutcome: null, publicationUrl: null,
   status: { label, detail, token: 'assignment-queued', tone: 'neutral', action: null, views: ['all'], rank: 0 },
@@ -24,7 +24,7 @@ describe('Crew reasons from the confirmed status', () => {
     ['Failed', 'The last attempt stopped: the build command failed.'],
     ['Needs you', 'Review the current plan before a worker can start.'],
   ])('%s keeps the exact status detail, regardless of the underlying assignment state', (label, detail) => {
-    expect(crew(label, detail)).toMatchObject({ label, detail, state: 'queued' });
+    expect(crew(label, detail)).toMatchObject({ label, detail, state: 'working' });
   });
 
   test.each([

@@ -45,9 +45,9 @@ function pairPhone(deviceId: string, account = "alex"): PairedDevicePrincipal {
   return { kind: "paired-device", deviceId, accountName: account, workspaceId: identity.id, recoveryGeneration: identity.recoveryGeneration, requestFromThisComputer: false };
 }
 function taskWithRun(taskId: string): { refId: number; runId: number; digest: string } {
-  store.createTask({ id: taskId, title: "Phone approvals task", repo }, clock());
+  store.createTask({ id: taskId, title: "Phone approvals task" }, clock());
   const ref = store.lookupRef(taskId)!.id;
-  store.handle.prepare("UPDATE task_ref SET repo = ? WHERE id = ?").run(repo, ref);
+  store.placeTask(ref, repo, {}, clock());
   propose(store, { taskId, goal: "Do the work", touches: ["src/"], acceptance: [{ id: "c1", statement: "Tests pass", how: null, evidence: ["manual-review"] }], now: clock() });
   const scope = store.getScope(taskId)!;
   if (!approve(store, taskId, "alex", clock(), scope.digest, token).ok) throw new Error("approve");

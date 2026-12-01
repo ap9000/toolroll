@@ -241,7 +241,7 @@ describe("one answer to 'did the approved check pass', on every surface", () => 
     const listed = list.rows.find(item => item.id === one.id);
     expect(listed, `${one.id}: listed`).toBeDefined();
     expect(listed!.status.label, `${one.id}: list headline`).toBe(status.headline);
-    if (one.expect !== "passed" && one.expect !== "running") expect(listed!.status.detail ?? "", `${one.id}: list sentence`).not.toMatch(PASSED_CLAIM);
+    if (one.expect !== "passed" && one.expect !== "running") expect([listed!.status.label, listed!.detail, listed!.problem, ...listed!.notes].join(" "), `${one.id}: list sentence`).not.toMatch(PASSED_CLAIM);
 
     // ---- the result page: its headline, its own Checks row, its status and its Checks tab
     // The one result view (task-link.ts): the task page's Result section at this run.
@@ -279,11 +279,13 @@ test("no surface claims a pass beside a check row that says otherwise", async ()
     const html = await page(`/t/${one.id}`);
     const card = (/<section class="card assignment-summary"[\s\S]*?<\/section>/.exec(html)?.[0] ?? "").replace(/<[^>]+>/g, " ");
     const chat = telegramProgressCard(store, store.getRun(runs[one.id]!)!, one.id, one.repo, NOW, root).text;
+    const listed = list.rows.find(item => item.id === one.id);
+    expect(listed, `${one.id}: listed`).toBeDefined();
     const texts: [string, string][] = [
       ["task sentence", task.status!.status.sentence],
       ["task card, attempts included", card],
       ["chat card", chat],
-      ["list row", list.rows.find(item => item.id === one.id)?.status.detail ?? ""],
+      ["list row", [listed!.status.label, listed!.detail, listed!.problem, ...listed!.notes].join(" ")],
       ["result headline", result.selected!.panel!.status!.sentence],
       // The completion record may say what it recorded, only beside what holds now.
       ["result checks tab", /count as passed/.test(verdictLine) ? "" : verdictLine],

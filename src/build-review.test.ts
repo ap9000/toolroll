@@ -98,6 +98,7 @@ const assignment = (taskId: string) => assignmentOf(store, taskId, now(), { prin
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "so-build-review-"));
   db = join(dir, "orders.db");
+  // The CLI derives its evidence directory beside databaseFile; seed and read that same directory.
   root = join(dir, "evidence");
   store = openStore(db);
   const alex = addApprover(store, "alex", now());
@@ -325,7 +326,7 @@ describe("MEDIUM and LOW never block (c3)", () => {
 
     const cli = async (command: string, args: string[], json = true) => {
       const lines: string[] = [];
-      await runOperate(command, [...args, ...(json ? ["--json"] : [])], line => lines.push(line), { databaseFile: db, evidenceRoot: root, now: now() });
+      await runOperate(command, [...args, ...(json ? ["--json"] : [])], line => lines.push(line), { databaseFile: db, now: now() });
       return lines.join("\n");
     };
     expect(JSON.parse(await cli("task", ["show", "work"]))).toMatchObject({ automaticReview: { state: "reviewed", followUps: [medium, low] } });

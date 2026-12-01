@@ -11,6 +11,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { subscriptionCredentialKey } from "../converse.js";
 import { PersonalQueue } from "../lead-queue.js";
 import { addApprover, approve, propose } from "../scope.js";
 import { openStore, SCHEMA_VERSION, type Store } from "../store.js";
@@ -56,9 +57,9 @@ function pairPhone(deviceId: string, account: string): PairedDevicePrincipal {
 }
 
 function makeTaskAndRun(taskId: string): { refId: number; runId: number; digest: string } {
-  store.createTask({ id: taskId, title: "Wave 2 test task", repo }, clock());
+  store.createTask({ id: taskId, title: "Wave 2 test task" }, clock());
   const ref = store.lookupRef(taskId)!.id;
-  store.handle.prepare("UPDATE task_ref SET repo = ? WHERE id = ?").run(repo, ref);
+  store.placeTask(ref, repo, {}, clock());
   propose(store, {
     taskId, goal: "Do the work", touches: ["src/"],
     acceptance: [{ id: "c1", statement: "Tests pass", how: null, evidence: ["manual-review"] }],
@@ -232,7 +233,7 @@ describe("Wave 2 companion actions (v192)", () => {
 
   test("chat.card.confirm confirms allowlisted cards with paired device solo seat check, refuses disallowed cards, and chat.card.dismiss dismisses cleanly", async () => {
     const phone = pairPhone("dev-5", "alex");
-    const queue = new PersonalQueue(store, { clock, run: async () => undefined });
+    const queue = new PersonalQueue(store);
     let mutated = 0;
     const chat = createCompanionChat({
       runtime: {
@@ -240,7 +241,9 @@ describe("Wave 2 companion actions (v192)", () => {
         familyOf: task => store.taskFamilyOf(task, [repo], false),
         visible: one => one === repo,
         managedRepos: () => [repo],
-        chatEnablement: () => ({ ok: true as const }),
+        chatEnablement: () => ({ ok: true, billing: "subscription",
+          config: { provider: "claude-subscription", model: "default", dailyTurns: 100, weeklyCeilingMicrousd: 0, priceInMicrousd: 0, priceOutMicrousd: 0, updatedAt: clock().toISOString(), updatedBy: "alex" },
+          key: null, keySource: null, price: null, credentialKey: subscriptionCredentialKey("claude-subscription") }),
       },
       queue: { queue, kick: () => undefined },
       liveTurns: new Map(),
@@ -255,11 +258,11 @@ describe("Wave 2 companion actions (v192)", () => {
     if (!stood.ok) throw new Error("standing");
     const realThread = store.openLeadThread("alex", stood.who.ceilingDigest, clock(), { kind: "lead" }).thread;
     const sessionId = store.mintLeadSession({
-      approver: "alex", approverGeneration: account.generation, credentialKey: "sub:claude",
+      approver: "alex", approverGeneration: account.generation, credentialKey: subscriptionCredentialKey("claude-subscription"),
       ceilingMicrousd: 0, ceilingDigest: stood.who.ceilingDigest, termsDigest: "t0",
     }, clock());
     const opened = store.openLeadTurn({
-      approver: "alex", session: sessionId, thread: realThread.id, credentialKey: "sub:claude",
+      approver: "alex", session: sessionId, thread: realThread.id, credentialKey: subscriptionCredentialKey("claude-subscription"),
       reservedMicrousd: 0, dailyTurns: 100, weeklyCeilingMicrousd: 0, deadlineMs: 60_000, provider: "claude",
     }, clock());
     if (!opened.ok) throw new Error(opened.reason);

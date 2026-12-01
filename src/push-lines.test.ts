@@ -31,9 +31,15 @@ describe("the payload rule table", () => {
 
   test("a fact with no task keeps its class's fixed words and its own allowed link; a disallowed one falls back", () => {
     for (const pushClass of Object.keys(PUSH_WORDS) as (keyof typeof PUSH_WORDS)[]) {
-      const line = pushLineOf(notice({ pushClass, taskRef: null, link: "/system" }));
-      expect(line, pushClass).toEqual({ body: PUSH_WORDS[pushClass].body, url: "/system" });
-      expect(LINK_SHAPES.some(shape => shape.test(pushLineOf(notice({ pushClass, taskRef: null, link: "https://evil.example/" })).url)), pushClass).toBe(true);
+      // Release is derived at send time, never a stored notification class.
+      const line = (link: string) => {
+        if (pushClass !== "release") return pushLineOf(notice({ pushClass, taskRef: null, link }));
+        const payload = JSON.parse(buildPushPayload(notice({ taskRef: null }), null, { link })) as { body: string; url: string };
+        return { body: payload.body, url: payload.url };
+      };
+      expect(line("/system"), pushClass).toEqual({ body: PUSH_WORDS[pushClass].body, url: "/system" });
+      expect(line("https://evil.example/"), pushClass).toEqual({ body: PUSH_WORDS[pushClass].body, url: pushClass === "merge" ? "/tasks?view=ready" : "/" });
+      expect(LINK_SHAPES.some(shape => shape.test(line("https://evil.example/").url)), pushClass).toBe(true);
     }
   });
 
