@@ -19,6 +19,7 @@ import type { ReviewDiffHunk } from "../../result-projection.js";
 import { ACCEPT_NEEDS_REASON, SEND_BACK_PUBLISHED } from "../../result-acts.js";
 import { plural } from "../../design/kit.js";
 import { PostForm } from "../ui/index.js";
+import { TaskFamilyHistory } from "../ui/task-parts.js";
 import { KButton, KLinkButton } from "../ui/kit/index.js";
 import { StatusDetails, statusWhyLines } from "./status-summary.js";
 import { threadWhen, whenTitle } from "./when.js";
@@ -79,29 +80,7 @@ export function ResultIntentBody({ intent, className }: { intent: BrowserResultI
   </div>;
 }
 
-export function FamilyHistory({ history }: { history: BrowserFamilyHistory | null }) {
-  if (history === null) return null;
-  return <>
-    {history.problem !== null && <p className="problem" data-history-problem="">{history.problem}</p>}
-    {history.versions.length >= 2 && <>
-      {history.otherActive > 0 && <p className="problem" data-other-active="">
-        {history.otherActive} earlier version{history.otherActive === 1 ? " is" : "s are"} still waiting or running. Review History.
-      </p>}
-      <details className="task-history" data-root-task={history.rootId}>
-        <summary>History</summary>
-        <ol>
-          {history.versions.map(version => <li key={version.id} data-history-version={version.id}>
-            <a href={version.href}>{version.label}</a>
-            {version.current ? " · Current" : ""} · {version.statusLabel}
-            {version.runs.map(run => <a key={run.id} href={run.href}>
-              Build #{run.id}{run.outcomeLabel === null ? "" : ` · ${run.outcomeLabel}`}
-            </a>)}
-          </li>)}
-        </ol>
-      </details>
-    </>}
-  </>;
-}
+export const FamilyHistory = ({ history }: { history: BrowserFamilyHistory | null }) => <TaskFamilyHistory history={history} tight />;
 
 export function SummaryView({ summary }: { summary: BrowserResultSummaryView }) {
   const { report, screenshots, unavailableShots, filesLead, noChangeNote, agentAccount, followUps, details } = summary;

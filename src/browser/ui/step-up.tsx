@@ -20,8 +20,7 @@ export const StepUpContext = createContext<BrowserStepUp | undefined>(undefined)
 export const LocalStepUpContext = createContext<string | undefined>(undefined);
 
 /** Proofs that only a password typed now satisfies: no Passwordless session and no SSO re-check. */
-export const isTypedOnlyProof = (row: ProofRow): boolean =>
-  row.proof === "typed-password" || row.proof === "typed-now-operator";
+export const isTypedOnlyProof = (row: ProofRow): boolean => row.proof === "typed-password" || row.proof === "typed-now-operator";
 
 export type StepUpFieldProps = {
   /** Proof inventory row id (`settings-proofs.ts`). */
@@ -67,70 +66,34 @@ export function StepUpField({
   placeholder,
   className,
 }: StepUpFieldProps) {
-  const passwordless = useContext(Passwordless);
-  const stepUp = useContext(StepUpContext);
-  const localStepUp = useContext(LocalStepUpContext);
   const row = proofRow(proof);
-
   if (row.field === null || row.proof === "none") return null;
-  if (row.proof === "step-up" && passwordless) return null;
-
-  if (localStepUp !== undefined) {
-    return (
-      <p className="k-note" data-local-step-up>
-        Set a password to do this.{" "}
-        <a className="k-link" href={localStepUp}>
-          Set a password
-        </a>
-      </p>
-    );
-  }
-
   const typedOnly = isTypedOnlyProof(row);
-  if (!typedOnly && stepUp !== undefined) {
-    return (
-      <>
-        <input type="hidden" name={row.field} value="" />
-        {stepUp.fresh ? (
-          <span className="sso-step-up" data-sso-step-up="confirmed">
-            Confirmed with {stepUp.label}
-          </span>
-        ) : (
-          <a className="sso-step-up" data-sso-step-up="confirm" href={stepUp.confirmHref}>
-            Confirm with {stepUp.label}
-          </a>
-        )}
-      </>
-    );
-  }
-
   const fieldName = row.field;
   const required = !(optional && row.when !== undefined);
 
   return (
-    <KField
-      label={label}
-      {...(hint === undefined ? {} : { hint })}
-      {...(error === undefined ? {} : { error })}
-    >
-      {({ id: generatedId, describedBy, invalid }) => (
-        <KInput
-          id={explicitId ?? generatedId}
-          type="password"
-          name={fieldName}
-          autoComplete="current-password"
-          required={required}
-          value={value}
-          onChange={event => onChange(event.target.value)}
-          aria-invalid={invalid || undefined}
-          aria-describedby={describedBy || undefined}
-          autoFocus={autoFocus || undefined}
-          placeholder={placeholder}
-          className={className}
-          {...(typedOnly ? { "data-so-typed": true } : {})}
-        />
-      )}
-    </KField>
+    <ReauthProof kind={typedOnly ? "typed-password" : row.proof === "step-up" ? "step-up" : "credential"} field={fieldName}>
+      <KField label={label} {...(hint === undefined ? {} : { hint })} {...(error === undefined ? {} : { error })}>
+        {({ id: generatedId, describedBy, invalid }) => (
+          <KInput
+            id={explicitId ?? generatedId}
+            type="password"
+            name={fieldName}
+            autoComplete="current-password"
+            required={required}
+            value={value}
+            onChange={(event) => onChange(event.target.value)}
+            aria-invalid={invalid || undefined}
+            aria-describedby={describedBy || undefined}
+            autoFocus={autoFocus || undefined}
+            placeholder={placeholder}
+            className={className}
+            {...(typedOnly ? { "data-so-typed": true } : {})}
+          />
+        )}
+      </KField>
+    </ReauthProof>
   );
 }
 
@@ -138,7 +101,7 @@ export type ReauthProofProps = {
   /** Proof kind: "step-up" (hides under Passwordless, swaps for SSO/localStepUp), "credential" (stays under Passwordless, swaps for SSO/localStepUp), or "typed-password" (only swaps for localStepUp). */
   kind?: "step-up" | "credential" | "typed-password";
   /** Form field name emitted as a hidden empty input when SSO swaps out the password input. */
-  field: "token" | "password";
+  field: string;
   children: ReactNode;
 };
 

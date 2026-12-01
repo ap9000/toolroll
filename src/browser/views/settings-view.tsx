@@ -34,15 +34,7 @@ export function SettingsView({ view }: { view: SettingsBrowserView }): React.Rea
     case "settings-area":
       return <SettingsAreaPageView view={view} />;
     case "settings-spend":
-      return (
-        <SpendPageView
-          view={view.view}
-          projects={view.projects}
-          requestBudget={view.requestBudget}
-          said={view.said}
-          problem={view.problem}
-        />
-      );
+      return <SpendPageView view={view.view} projects={view.projects} requestBudget={view.requestBudget} said={view.said} problem={view.problem} />;
     case "settings-mode":
       return <ModePageReactView view={view.view} />;
     case "settings-mode-confirm":
@@ -63,15 +55,7 @@ export function SettingsView({ view }: { view: SettingsBrowserView }): React.Rea
         />
       );
     case "settings-tools":
-      return (
-        <ToolsPageView
-          view={view.view}
-          projects={view.projects}
-          canManage={view.canManage ?? true}
-          said={view.said}
-          problem={view.problem}
-        />
-      );
+      return <ToolsPageView view={view.view} projects={view.projects} canManage={view.canManage ?? true} said={view.said} problem={view.problem} />;
     case "settings-project":
       return (
         <ProjectSettingsPageView
@@ -91,14 +75,7 @@ export function SettingsView({ view }: { view: SettingsBrowserView }): React.Rea
         />
       );
     case "settings-project-picker":
-      return (
-        <ProjectPickerPageView
-          title={view.title}
-          lead={view.lead}
-          action={view.action}
-          projects={view.projects}
-        />
-      );
+      return <ProjectPickerPageView title={view.title} lead={view.lead} action={view.action} projects={view.projects} />;
     case "settings-approval":
       return (
         <ApprovalPageView

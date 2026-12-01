@@ -61,6 +61,11 @@ export function screen(title: string, body: Html, options: Omit<Screen, "title" 
   return { title, body, ...options };
 }
 
+/** A page that is one workspace view, drawn by the browser bundle (no server body). */
+export function viewScreen(title: string, view: NonNullable<NonNullable<Screen["workspace"]>["view"]>, options: Omit<Screen, "title" | "body" | "workspace"> = {}): Screen {
+  return { title, body: html``, ...options, workspace: { view } };
+}
+
 export function withScript(
   base: Screen["functional"],
   add: NonNullable<Screen["functional"]>,

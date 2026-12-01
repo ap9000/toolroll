@@ -20,22 +20,10 @@ import {
   KSelect,
   KSwitchInput,
   KTextarea,
+  type KButtonProps,
 } from "../ui/kit/index.js";
-import {
-  isTypedOnlyProof,
-  LocalStepUpContext,
-  Passwordless,
-  PostForm,
-  StepUpContext,
-  StepUpField,
-} from "../ui/index.js";
-import type {
-  SettingsBlockItem,
-  SettingsFieldSpec,
-  SettingsFormSpec,
-  SettingsProjectChoice,
-  SettingsSectionBlock,
-} from "./settings-types.js";
+import { isTypedOnlyProof, LocalStepUpContext, Passwordless, PostForm, StepUpContext, StepUpField } from "../ui/index.js";
+import type { SettingsBlockItem, SettingsFieldSpec, SettingsFormSpec, SettingsProjectChoice, SettingsSectionBlock } from "./settings-types.js";
 
 /** Uppercase sentence helper without mutating empty strings. */
 export function sentence(text: string): string {
@@ -51,11 +39,7 @@ export function formActionOf(form: HTMLFormElement, submitter: HTMLElement | nul
 }
 
 /** Inline monospace span/code helper matching kit markup. */
-export function KCode({
-  children,
-  className,
-  ...props
-}: React.HTMLAttributes<HTMLElement>): React.ReactElement {
+export function KCode({ children, className, ...props }: React.HTMLAttributes<HTMLElement>): React.ReactElement {
   return (
     <code className={className ? `k-mono ${className}` : "k-mono"} {...props}>
       {children}
@@ -80,13 +64,7 @@ export function KSettingsSection({
   children: React.ReactNode;
 }): React.ReactElement {
   return (
-    <section
-      className="k-ssec"
-      id={id}
-      data-section={id}
-      tabIndex={tabIndex}
-      aria-labelledby={`${id}-h`}
-    >
+    <section className="k-ssec" id={id} data-section={id} tabIndex={tabIndex} aria-labelledby={`${id}-h`}>
       <div className="k-ssec-h">
         <h2 className="k-ssec-t" id={`${id}-h`}>
           {title}
@@ -128,6 +106,12 @@ export function KSettingsRecord({
 }
 
 /** PostForm wrapper that injects `<input type="hidden">` fields safely (avoiding DOM `hidden` bool). */
+/** A form that is one small submit button (with its hidden fields), in a row of actions with `acts`. */
+export function PostButton({ action, fields, acts, ...button }: { action: string; fields?: Readonly<Record<string, string>>; acts?: boolean } & KButtonProps): React.ReactElement {
+  const submit = <KButton sm type="submit" {...button} />;
+  return <HiddenPostForm action={action} hiddenFields={fields}>{acts ? <KActs>{submit}</KActs> : submit}</HiddenPostForm>;
+}
+
 export function HiddenPostForm({
   hiddenFields,
   children,
@@ -137,11 +121,7 @@ export function HiddenPostForm({
 }): React.ReactElement {
   return (
     <PostForm {...props}>
-      {hiddenFields
-        ? Object.entries(hiddenFields).map(([name, value]) => (
-            <input key={name} type="hidden" name={name} value={value} />
-          ))
-        : null}
+      {hiddenFields ? Object.entries(hiddenFields).map(([name, value]) => <input key={name} type="hidden" name={name} value={value} />) : null}
       {children}
     </PostForm>
   );
@@ -160,25 +140,11 @@ function ControlledRadios({
   items: ReadonlyArray<{ value: string; label: string; text?: string }>;
 }): React.ReactElement {
   const [current, setCurrent] = useState(initial);
-  return (
-    <KRadios
-      name={name}
-      legend={legend}
-      current={current}
-      items={items}
-      onChange={setCurrent}
-    />
-  );
+  return <KRadios name={name} legend={legend} current={current} items={items} onChange={setCurrent} />;
 }
 
 /** Shared status banner for ?said= and ?problem= query feedback. */
-export function SettingsAnswer({
-  said,
-  problem,
-}: {
-  said?: string | null;
-  problem?: string | null;
-}): React.ReactElement | null {
+export function SettingsAnswer({ said, problem }: { said?: string | null; problem?: string | null }): React.ReactElement | null {
   if (problem) return <KNotice>{sentence(problem)}</KNotice>;
   if (said) return <KInfoLine>{sentence(said)}</KInfoLine>;
   return null;
@@ -199,12 +165,7 @@ export function SettingsProjectPicker({
   if (projects.length < (evenOne ? 1 : 2)) return null;
   return (
     <form method="get" action={action} className="k-acts k-picker">
-      <KSelect
-        name="repo"
-        aria-label="Project"
-        defaultValue={chosen}
-        items={projects.map((one) => [one.repo, one.name] as const)}
-      />
+      <KSelect name="repo" aria-label="Project" defaultValue={chosen} items={projects.map((one) => [one.repo, one.name] as const)} />
       <KButton sm type="submit" label="Show" />
     </form>
   );
@@ -265,15 +226,7 @@ export function SettingsFieldView({ field }: { field: SettingsFieldSpec }): Reac
       </KNote>
     );
   }
-  if (field.kind === "facts") {
-    return (
-      <KFacts
-        rows={field.rows.map(
-          (row) => [row.label, row.mono ? <KCode>{row.value}</KCode> : row.value] as const,
-        )}
-      />
-    );
-  }
+  if (field.kind === "facts") { return <KFacts rows={field.rows.map((row) => [row.label, row.mono ? <KCode>{row.value}</KCode> : row.value] as const)} />; }
   if (field.kind === "secret") {
     const control = (
       <input
@@ -335,42 +288,21 @@ export function SettingsFieldView({ field }: { field: SettingsFieldSpec }): Reac
   if (field.kind === "select") {
     return (
       <KFormRow label={field.label} hint={field.hint ?? undefined} variant={field.layout ?? ""}>
-        <KSelect
-          id={field.id}
-          name={field.name}
-          aria-label={field.label}
-          defaultValue={field.current}
-          items={field.items}
-        />
+        <KSelect id={field.id} name={field.name} aria-label={field.label} defaultValue={field.current} items={field.items} />
       </KFormRow>
     );
   }
   if (field.kind === "switch") {
     return (
-      <KFormRow
-        label={field.label}
-        hint={field.hint ?? undefined}
-        variant={field.layout ?? "inline"}
-      >
-        <KSwitchInput
-          id={field.id}
-          name={field.name}
-          label={field.switchLabel ?? field.label}
-          defaultChecked={field.on}
-          value={field.value}
-        />
+      <KFormRow label={field.label} hint={field.hint ?? undefined} variant={field.layout ?? "inline"}>
+        <KSwitchInput id={field.id} name={field.name} label={field.switchLabel ?? field.label} defaultChecked={field.on} value={field.value} />
       </KFormRow>
     );
   }
   if (field.kind === "radios") {
     return (
       <KFormRow label={field.legend} hint={field.hint ?? undefined} variant={field.layout ?? "wide"}>
-        <ControlledRadios
-          name={field.name}
-          legend={field.legend}
-          initial={field.current}
-          items={field.items}
-        />
+        <ControlledRadios name={field.name} legend={field.legend} initial={field.current} items={field.items} />
       </KFormRow>
     );
   }
@@ -399,9 +331,7 @@ export function SettingsFieldView({ field }: { field: SettingsFieldSpec }): Reac
  * - <div className="k-sproof" data-k-proof><StepUpField proof={proof} ... /></div>
  * - .k-ssave + button[data-k-save] + .k-ssave-err [role=alert]
  */
-function proofRowOf(proof: string): ProofRow | undefined {
-  return PROOF_INVENTORY.find((row) => row.id === proof);
-}
+function proofRowOf(proof: string): ProofRow | undefined { return PROOF_INVENTORY.find((row) => row.id === proof); }
 
 const cleanWords = (text: string | null | undefined): string => (text ?? "").replace(/\s+/g, " ").trim();
 const capSentence = (text: string): string => {
@@ -418,11 +348,7 @@ function groupedEntries(entries: readonly [string, string][]): Map<string, strin
 
 function snapshotForm(form: HTMLFormElement, skipField: string | null, submitter: HTMLElement | null = null): [string, string][] {
   let data: FormData;
-  try {
-    data = submitter ? new FormData(form, submitter) : new FormData(form);
-  } catch {
-    data = new FormData(form);
-  }
+  try { data = submitter ? new FormData(form, submitter) : new FormData(form); } catch { data = new FormData(form); }
   const out: [string, string][] = [];
   data.forEach((value, name) => {
     if (name !== skipField && typeof value === "string") out.push([name, value]);
@@ -451,13 +377,7 @@ function problemFromHtml(page: string): string | null {
   }
 }
 
-export function SettingsSectionForm({
-  form,
-  children,
-}: {
-  form: SettingsFormSpec;
-  children?: React.ReactNode;
-}): React.ReactElement {
+export function SettingsSectionForm({ form, children }: { form: SettingsFormSpec; children?: React.ReactNode }): React.ReactElement {
   const pagePath = usePagePath();
   const [stepUpValue, setStepUpValue] = useState("");
   const [dirty, setDirty] = useState(false);
@@ -496,23 +416,15 @@ export function SettingsSectionForm({
     const el = formRef.current;
     if (!el) return;
     initRef.current = groupedEntries(snapshotForm(el, skipField));
-    if (formId && new URLSearchParams(window.location.search).get("unconfirmed") === formId) {
-      setUnconfirmed(true);
-    }
-    const onPageShow = () => {
-      leavingRef.current = false;
-      pendingRef.current = false;
-      setBusy(false);
-    };
+    if (formId && new URLSearchParams(window.location.search).get("unconfirmed") === formId) { setUnconfirmed(true); }
+    const onPageShow = () => { leavingRef.current = false; pendingRef.current = false; setBusy(false); };
     window.addEventListener("pageshow", onPageShow);
     return () => window.removeEventListener("pageshow", onPageShow);
   }, [formId, skipField]);
 
   useEffect(() => {
     if (!form.gate || !dirty) return;
-    const onUnload = (event: BeforeUnloadEvent) => {
-      if (!leavingRef.current) event.preventDefault();
-    };
+    const onUnload = (event: BeforeUnloadEvent) => { if (!leavingRef.current) event.preventDefault(); };
     window.addEventListener("beforeunload", onUnload);
     return () => window.removeEventListener("beforeunload", onUnload);
   }, [form.gate, dirty]);
@@ -528,12 +440,7 @@ export function SettingsSectionForm({
         {save || (form.extraButtons && form.extraButtons.length > 0) ? (
           <KActs>
             {save ? (
-              <KButton
-                type="submit"
-                {...(save.variant ? { variant: save.variant } : {})}
-                {...(save.sm ? { sm: save.sm } : {})}
-                label={save.label}
-              />
+              <KButton type="submit" {...(save.variant ? { variant: save.variant } : {})} {...(save.sm ? { sm: save.sm } : {})} label={save.label} />
             ) : null}
             {form.extraButtons?.map((btn, idx) => (
               <KButton
@@ -555,9 +462,7 @@ export function SettingsSectionForm({
     const el = formRef.current;
     if (!el || !form.gate || !initRef.current) return;
     const now = groupedEntries(snapshotForm(el, skipField));
-    const changed = visibleFieldNames(el, skipField).some(
-      (name) => JSON.stringify(initRef.current!.get(name) ?? []) !== JSON.stringify(now.get(name) ?? []),
-    );
+    const changed = visibleFieldNames(el, skipField).some((name) => JSON.stringify(initRef.current!.get(name) ?? []) !== JSON.stringify(now.get(name) ?? []));
     setDirty(changed);
   };
 
@@ -594,12 +499,7 @@ export function SettingsSectionForm({
     } finally {
       nativeSubmitRef.current = false;
     }
-    if (form.download) {
-      leavingRef.current = false;
-      pendingRef.current = false;
-      setBusy(false);
-      setStepUpValue("");
-    }
+    if (form.download) { leavingRef.current = false; pendingRef.current = false; setBusy(false); setStepUpValue(""); }
   };
 
   const postSnapshot = async (snapshot: readonly [string, string][], proof: readonly [string, string][], submitter: HTMLElement | null) => {
@@ -611,13 +511,7 @@ export function SettingsSectionForm({
     for (const [name, value] of [...snapshot, ...proof]) body.append(name, value);
     let response: Response;
     try {
-      response = await fetch(actionAttr, {
-        method: "POST",
-        body,
-        credentials: "same-origin",
-        redirect: "follow",
-        headers: keyed({ accept: "text/html" }),
-      });
+      response = await fetch(actionAttr, { method: "POST", body, credentials: "same-origin", redirect: "follow", headers: keyed({ accept: "text/html" }) });
     } catch {
       leavingRef.current = true;
       window.location.assign(formId ? unconfirmedHref() : window.location.href);
@@ -630,13 +524,7 @@ export function SettingsSectionForm({
       return;
     }
     const problem = landed.searchParams.get("problem");
-    if (problem) {
-      pendingRef.current = false;
-      setBusy(false);
-      setStepUpValue("");
-      setRefusal(keptWords(problem));
-      return;
-    }
+    if (problem) { pendingRef.current = false; setBusy(false); setStepUpValue(""); setRefusal(keptWords(problem)); return; }
     if (!response.redirected && response.status >= 400 && response.status < 500) {
       const words = problemFromHtml(await response.text().catch(() => ""));
       pendingRef.current = false;
@@ -645,11 +533,7 @@ export function SettingsSectionForm({
       setRefusal(keptWords(words ?? `Toolroll refused this (${response.status}). Nothing changed`));
       return;
     }
-    if (!response.ok) {
-      leavingRef.current = true;
-      window.location.assign(formId ? unconfirmedHref() : window.location.href);
-      return;
-    }
+    if (!response.ok) { leavingRef.current = true; window.location.assign(formId ? unconfirmedHref() : window.location.href); return; }
     const here = landed.pathname === window.location.pathname;
     const anchor = el.closest("section[id]")?.id;
     leavingRef.current = true;
@@ -673,12 +557,7 @@ export function SettingsSectionForm({
           if (answered) return;
           answered = true;
           if (problem === null) submitNative(submitter);
-          else {
-            pendingRef.current = false;
-            setBusy(false);
-            setStepUpValue("");
-            setRefusal(keptWords(problem));
-          }
+          else { pendingRef.current = false; setBusy(false); setStepUpValue(""); setRefusal(keptWords(problem)); }
         };
         el.dispatchEvent(new CustomEvent("k-prepare", { detail: { done } }));
         return;
@@ -692,10 +571,7 @@ export function SettingsSectionForm({
   const go = (snapshot: [string, string][], submitter: HTMLElement | null) => {
     setRefusal(null);
     setUnconfirmed(false);
-    if (submitter instanceof HTMLButtonElement && submitter.hasAttribute("formaction")) {
-      send(snapshot, [], submitter);
-      return;
-    }
+    if (submitter instanceof HTMLButtonElement && submitter.hasAttribute("formaction")) { send(snapshot, [], submitter); return; }
     if (proofApplies(snapshot) && needsPasswordPrompt()) {
       const trigger = submitter ?? formRef.current?.querySelector<HTMLElement>("[data-k-save]") ?? null;
       pendingRef.current = true;
@@ -733,12 +609,7 @@ export function SettingsSectionForm({
     if (!popover || popover.kind !== "proof") return;
     const popEl = document.getElementById(`${formId || "k-sform"}-pop`);
     const pwInput = popEl?.querySelector<HTMLInputElement>('input[type="password"]');
-    if (pwInput && pwInput.value === "") {
-      pwInput.setCustomValidity("Enter your password.");
-      pwInput.reportValidity();
-      pwInput.focus();
-      return;
-    }
+    if (pwInput && pwInput.value === "") { pwInput.setCustomValidity("Enter your password."); pwInput.reportValidity(); pwInput.focus(); return; }
     const { snapshot, submitter } = popover;
     setPopover(null);
     send(snapshot, proofRow.field ? [[proofRow.field, stepUpValue]] : [], submitter);
@@ -762,8 +633,14 @@ export function SettingsSectionForm({
         data-k-download={form.download ? "1" : undefined}
         data-k-proof-when={form.proofWhen ? `${form.proofWhen[0]}=${form.proofWhen[1]}` : undefined}
         data-k-confirm={form.confirm}
-        onInput={() => { setRefusal(null); checkChanged(); }}
-        onChange={() => { setRefusal(null); checkChanged(); }}
+        onInput={() => {
+          setRefusal(null);
+          checkChanged();
+        }}
+        onChange={() => {
+          setRefusal(null);
+          checkChanged();
+        }}
         onSubmit={handleSubmit}
       >
         {form.fields.map((field, idx) => (
@@ -771,17 +648,13 @@ export function SettingsSectionForm({
         ))}
         {children}
         <div className="k-sproof" data-k-proof="">
-          <StepUpField
-            proof={form.proof}
-            value={stepUpValue}
-            onChange={setStepUpValue}
-            optional={jsReady}
-            {...(formId ? { id: `${formId}-proof` } : {})}
-          />
+          <StepUpField proof={form.proof} value={stepUpValue} onChange={setStepUpValue} optional={jsReady} {...(formId ? { id: `${formId}-proof` } : {})} />
         </div>
         {form.note ? <KNote>{form.note}</KNote> : null}
         <div className="k-ssave">
-          <span className="k-ssave-said" aria-live="polite">{form.said ?? ""}</span>
+          <span className="k-ssave-said" aria-live="polite">
+            {form.said ?? ""}
+          </span>
           {save ? (
             <KButton
               type="submit"
@@ -828,10 +701,8 @@ export function SettingsSectionForm({
         >
           <p>
             You have unsaved changes in{" "}
-            {popover.others && popover.others.length > 1
-              ? `${popover.others.slice(0, -1).join(", ")} and ${popover.others.at(-1)}`
-              : popover.others?.[0]}
-            . Saving this will discard them.
+            {popover.others && popover.others.length > 1 ? `${popover.others.slice(0, -1).join(", ")} and ${popover.others.at(-1)}` : popover.others?.[0]}.
+            Saving this will discard them.
           </p>
           <KActs>
             <KButton
@@ -865,19 +736,10 @@ export function SettingsSectionForm({
           <div
             className="k-sproof"
             onKeyDown={(e) => {
-              if (e.key === "Enter") {
-                e.preventDefault();
-                confirmProof();
-              }
+              if (e.key === "Enter") { e.preventDefault(); confirmProof(); }
             }}
           >
-            <StepUpField
-              proof={form.proof}
-              value={stepUpValue}
-              onChange={setStepUpValue}
-              autoFocus
-              id={`${formId || "k-sform"}-pop-proof`}
-            />
+            <StepUpField proof={form.proof} value={stepUpValue} onChange={setStepUpValue} autoFocus id={`${formId || "k-sform"}-pop-proof`} />
           </div>
           <KActs>
             <KButton variant="primary" data-k-sconfirm="" label={saveLabel} onClick={confirmProof} />
@@ -890,11 +752,7 @@ export function SettingsSectionForm({
 }
 
 /** Render declarative SettingsBlockItem list. */
-export function SettingsBlockItemsView({
-  items,
-}: {
-  items: readonly SettingsBlockItem[];
-}): React.ReactElement {
+export function SettingsBlockItemsView({ items }: { items: readonly SettingsBlockItem[] }): React.ReactElement {
   return (
     <>
       {items.map((item, idx) => {
@@ -917,11 +775,7 @@ export function SettingsBlockItemsView({
         if (item.type === "paragraph") {
           return (
             <p key={idx} className={item.mono ? "k-mono" : undefined}>
-              {item.parts
-                ? item.parts.map((part, pIdx) =>
-                    part.bold ? <strong key={pIdx}>{part.text}</strong> : part.text,
-                  )
-                : item.text}
+              {item.parts ? item.parts.map((part, pIdx) => (part.bold ? <strong key={pIdx}>{part.text}</strong> : part.text)) : item.text}
             </p>
           );
         }
@@ -941,19 +795,10 @@ export function SettingsBlockItemsView({
           );
         }
         if (item.type === "facts") {
-          return (
-            <KFacts
-              key={idx}
-              rows={item.rows.map(
-                (row) => [row.label, row.mono ? <KCode>{row.value}</KCode> : row.value] as const,
-              )}
-            />
-          );
+          return <KFacts key={idx} rows={item.rows.map((row) => [row.label, row.mono ? <KCode>{row.value}</KCode> : row.value] as const)} />;
         }
         if (item.type === "records") {
-          if (item.records.length === 0) {
-            return item.emptyText ? <KNote key={idx}>{item.emptyText}</KNote> : null;
-          }
+          if (item.records.length === 0) { return item.emptyText ? <KNote key={idx}>{item.emptyText}</KNote> : null; }
           return (
             <div key={idx} className="k-srecs">
               {item.records.map((rec, rIdx) => (
@@ -963,18 +808,7 @@ export function SettingsBlockItemsView({
                   title={
                     <>
                       {rec.mono ? <span className="k-mono">{rec.title}</span> : rec.title}{" "}
-                      {rec.badge ? (
-                        <KChip
-                          word={rec.badge}
-                          tone={
-                            rec.badgeTone === "ok"
-                              ? "done"
-                              : rec.badgeTone === "bad"
-                                ? "failed"
-                                : ""
-                          }
-                        />
-                      ) : null}
+                      {rec.badge ? <KChip word={rec.badge} tone={rec.badgeTone === "ok" ? "done" : rec.badgeTone === "bad" ? "failed" : ""} /> : null}
                     </>
                   }
                   sub={rec.sub}
@@ -998,16 +832,10 @@ export function SettingsBlockItemsView({
             </div>
           );
         }
-        if (item.type === "form") {
-          return <SettingsSectionForm key={idx} form={item.form} />;
-        }
+        if (item.type === "form") { return <SettingsSectionForm key={idx} form={item.form} />; }
         if (item.type === "disclose") {
           return (
-            <KDisclose
-              key={idx}
-              summary={item.label}
-              {...(item.open !== undefined ? { open: item.open } : {})}
-            >
+            <KDisclose key={idx} summary={item.label} {...(item.open !== undefined ? { open: item.open } : {})}>
               <SettingsBlockItemsView items={item.items} />
             </KDisclose>
           );
@@ -1059,21 +887,9 @@ export function SettingsBlockItemsView({
 }
 
 /** Render a declarative section block. */
-export function SettingsSectionBlockView({
-  section,
-  asked = false,
-}: {
-  section: SettingsSectionBlock;
-  asked?: boolean;
-}): React.ReactElement {
+export function SettingsSectionBlockView({ section, asked = false }: { section: SettingsSectionBlock; asked?: boolean }): React.ReactElement {
   return (
-    <KSettingsSection
-      id={section.id}
-      title={section.title}
-      state={section.state}
-      lead={section.lead}
-      tabIndex={asked ? -1 : undefined}
-    >
+    <KSettingsSection id={section.id} title={section.title} state={section.state} lead={section.lead} tabIndex={asked ? -1 : undefined}>
       <SettingsBlockItemsView items={section.items} />
     </KSettingsSection>
   );
