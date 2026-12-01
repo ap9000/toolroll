@@ -139,7 +139,8 @@ function StatusCard({ selected, acts, answers, bare = false }: { selected: Selec
       </ul></Alert>}
     </Card>;
   }
-  return <Card data-result-status={selected.status.token} data-headline={status?.headline ?? selected.status.label} aria-label="Result status" className={cn(status?.headline === "Needs you" && "border-wait")}>
+  // The task's status marker (data-work-status), as the task page's box and chat's summary carry it.
+  return <Card data-result-status={selected.status.token} data-work-status={panel?.headVerdict?.statusToken} data-headline={status?.headline ?? selected.status.label} aria-label="Result status" className={cn(status?.headline === "Needs you" && "border-wait")}>
     <div className="min-w-0">
       {/* The blocking fact is the headline: the report doesn't match the changes. */}
       {mismatch?.headline != null ? <MismatchHeadline headline={mismatch.headline} />

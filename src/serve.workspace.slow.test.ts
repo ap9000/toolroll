@@ -101,6 +101,12 @@ describe("workspace package 1: one navigation shell, Work views, and one truthfu
     const archived = /<a href="\/\?view=archived[^"]*">Archived tasks · (?:<!-- -->)?(\d+)<\/a>/.exec(html)?.[1];
     return { ...shown, ...(ready === undefined ? {} : { Ready: ready.count }), ...(archived === undefined ? {} : { Archived: Number(archived) }) };
   };
+  /** A result's status card as drawn (result-view.tsx): the task's status marker and its headline. */
+  const resultMarksOf = (html: string): { token: string | undefined; label: string | undefined }[] =>
+    [...html.matchAll(/<[a-z]+ [^>]*aria-label="Result status"[^>]*>/g)].map(m => ({ token: /data-work-status="([^"]+)"/.exec(m[0])?.[1], label: /data-headline="([^"]+)"/.exec(m[0])?.[1] }));
+  /** A project's own page's live and queued counts (its peek, projectFamilyPeek), as words. */
+  const peekOf = async (cookie: string, project: string): Promise<string> =>
+    (/<h3 id="p-now">Now<\/h3>([\s\S]*?)<\/section>/.exec(await page(cookie, `/projects/${basename(project)}`))?.[1] ?? "").replace(/<[^>]*>/g, "");
   /** The Needs-you count the shell's rail wears on Work (shell.tsx), or null when it wears none. */
   const railNeedsOf = (html: string): string | null =>
     /<a class="so-nav" href="\/"[^>]*>(?:(?!<\/a>)[\s\S])*?<span class="so-nav-l">Work<\/span><span class="k-count[^"]*"[^>]*data-needs-count="true">(\d+)<\/span>/.exec(html)?.[1] ?? null;
@@ -1133,11 +1139,11 @@ describe("workspace package 1: one navigation shell, Work views, and one truthfu
       const review = await page(cookie, "/t/t-rev?tab=result");
       const reviewed = (workspaceOf(review).view as import("./browser-workspace.js").BrowserTaskView).result?.selected;
       const run = await page(cookie, `/r/${latest}?record=1`);
-      expect(statusOf(run)).toHaveLength(1); // The header says it once; Checks keeps the recorded verdict.
+      expect(resultMarksOf(run)).toHaveLength(1); // The header says it once; Checks keeps the recorded verdict.
       // The title never repeats the box (concise revision): the h1 is the
-      // bare title, and the receipt is the page's only status line.
-      expect(task).toContain('<h1 class="task-main-title">Review me</h1>');
-      const current = /<section class="card assignment-summary"[^>]*data-work-status="([^"]+)"[^>]*><h2 class="assignment-state status-headline"><i aria-hidden="true"><\/i>([^<]+)<\/h2>/.exec(task);
+      // bare title, and the status box is the page's only status line.
+      expect(task).toContain('<h1>Review me</h1>');
+      const current = /<div class="k-sec" data-task-status="true" data-work-status="([^"]+)" data-headline="([^"]+)"/.exec(task);
       expect(current).not.toBeNull();
       return {
         work: { token: work?.token, label: work?.label },
@@ -1147,7 +1153,7 @@ describe("workspace package 1: one navigation shell, Work views, and one truthfu
           label: /<h2 class="assignment-state status-headline"><i aria-hidden="true"><\/i>([^<]+)<\/h2>/.exec(chat)?.[1],
         },
         cockpit: { token: reviewed?.status.token, label: reviewed?.status.label },
-        run: { token: /<header class="result-head">[\s\S]*?data-work-status="([^"]+)"/.exec(run)?.[1], label: statusOf(run)[0]?.label },
+        run: resultMarksOf(run)[0] ?? { token: undefined, label: undefined },
       };
     };
     const agree = (seen: Record<string, { token: string | undefined; label: string | undefined }>, token: string, label: string): void => {
@@ -1169,12 +1175,12 @@ describe("workspace package 1: one navigation shell, Work views, and one truthfu
     expect(queuedTask).toContain('check failed against this build (exit 1)');
     expect(await page(cookie, "/t/t-rev?tab=result")).toContain('data-review-state="queued"');
     // The receipt's criteria label still reads from the stored verdict.
-    expect(queuedTask).toContain("the agent's own word — not checked");
+    expect(queuedTask).toContain("the agent&#x27;s own word — not checked");
     expect((await viewsOf(cookie))["t-rev"]).toEqual(["all", "needs-you", "ready"]);
     // The older run keeps its own record: nothing masks a selected result. Its verdict recorded a pass, but it saved
     // no check this page can read, so it is never called passed (task-status.ts approvedCheckOf).
     const olderPage = await page(cookie, `/r/${older}?record=1`);
-    expect(/<header class="result-head">[\s\S]*?data-work-status="([^"]+)"/.exec(olderPage)?.[1]).toBe("check-unreadable");
+    expect(resultMarksOf(olderPage).map(one => one.token)).toEqual(["check-unreadable"]);
     expect(olderPage).not.toContain("Waiting for review");
 
     // A live historical reviewer does not turn current work into Reviewing.
@@ -1184,24 +1190,25 @@ describe("workspace package 1: one navigation shell, Work views, and one truthfu
     expect((await viewsOf(cookie))["t-rev"]).toEqual(["all", "needs-you", "ready"]);
     expect(rowsOf(await page(cookie, "/?view=running")).map(row => row.id)).not.toContain("t-rev");
     const liveTask = await page(cookie, "/t/t-rev");
-    expect(liveTask).toContain('<a href="/runs">0 live</a>');
-    expect(await page(cookie, "/projects")).not.toContain('>1 running</a>');
+    expect(await peekOf(cookie, alpha)).toContain("0 running");
+    expect(await page(cookie, "/projects")).not.toContain("1 running");
     const historyWindow = new Window();
     try {
       historyWindow.document.body.innerHTML = liveTask;
       const attempts = historyWindow.document.querySelector('#attempts')!;
       expect(attempts.textContent).not.toContain("never finished");
       expect(attempts.querySelector('.badge-running')?.textContent).toBe("Running");
-      expect(liveTask).toContain(`review #${admitted.reviewerRunId}</a> · running`);
+      // The reviewer's run is named as the review it is, and is the one running.
+      expect(liveTask).toMatch(new RegExp(`<a href="/r/${admitted.reviewerRunId}" class="mono">Review #${admitted.reviewerRunId}</a> <span class="[^"]*badge-running">Running</span>`));
     } finally { await historyWindow.happyDOM.close(); }
     expect(await page(cookie, "/chat?task=t-rev")).not.toContain('class="card task-journey"');
     // A lost reviewer stays unfinished; a null outcome alone is no proof
     // that it is still working. Restore the heartbeat for the next case.
     store.touchRunner('night-shift-1', new Date(now.getTime() - 3_600_000));
     const orphan = await page(cookie, '/t/t-rev');
-    expect(orphan).toContain(`review #${admitted.reviewerRunId}</a> · never finished`);
-    expect(orphan).toContain('<a href="/runs">0 live</a>');
-    expect(orphan).toContain('<h2 class="assignment-state status-headline"><i aria-hidden="true"></i>Needs you</h2>');
+    expect(orphan).toMatch(new RegExp(`<a href="/r/${admitted.reviewerRunId}" class="mono">Review #${admitted.reviewerRunId}</a> <span class="[^"]*">Never finished</span>`));
+    expect(await peekOf(cookie, alpha)).toContain("0 running");
+    expect(orphan).toContain('data-task-status="true" data-work-status="assignment-needs-decision" data-headline="Needs you"');
     store.touchRunner('night-shift-1', now);
 
     // A failed historical reviewer does not offer another review attempt.
