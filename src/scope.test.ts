@@ -498,12 +498,14 @@ describe("exact-key, safe-integer, timer-safe rehydration (v48 integrity)", () =
   test("numbers are safe integers and clocks fit a timer: past MAX_SAFE_INTEGER or past 2^31−1 ms rehydrates as nothing", () => {
     expect(MAX_TIMER_SECONDS).toBe(2_147_483);
     expect(profileFromJson(wrap({ ...claude, timeoutSeconds: MAX_TIMER_SECONDS }))).not.toBeNull();
+    // oxlint-disable-next-line no-loss-of-precision -- 2^53 + 1 on purpose: a number JSON can't carry exactly is refused
     for (const bad of [MAX_TIMER_SECONDS + 1, 2_147_483_647, Number.MAX_SAFE_INTEGER, 9007199254740993, 1e300]) {
       expect(profileFromJson(wrap({ ...claude, timeoutSeconds: bad }))).toBeNull();
       expect(profileFromJson(wrap({ ...claude, repairTimeoutSeconds: bad }))).toBeNull();
       expect(profileFromJson(wrap({ ...codex, timeoutSeconds: bad }))).toBeNull();
       expect(profileFromJson(wrap({ ...gemini, repairTimeoutSeconds: bad }))).toBeNull();
     }
+    // oxlint-disable-next-line no-loss-of-precision -- 2^53 + 1 on purpose: a number JSON can't carry exactly is refused
     for (const bad of [9007199254740993, Number.MAX_SAFE_INTEGER + 2, 1e300]) {
       expect(profileFromJson(wrap({ ...claude, maxTurns: bad }))).toBeNull();
       expect(profileFromJson(wrap({ ...claude, repairMaxTurns: bad }))).toBeNull();

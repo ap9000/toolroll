@@ -268,6 +268,7 @@ export function buildInFence({ checkout, copy }, io = {}) {
     return { ok: false, why: String(error?.message ?? error) };
   } finally {
     const left = removeLeft(root, [world, join(root, "build-fence.sb")]);
+    // oxlint-disable-next-line no-unsafe-finally -- a throwaway folder left behind fails the build, whatever it returned
     if (left.length > 0) return { ok: false, why: `the build's throwaway folder wasn't removed: ${left.join("; ")}` };
   }
 }
