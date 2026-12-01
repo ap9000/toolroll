@@ -1,6 +1,7 @@
 /** One live stream per page through the server (GET /live): each room is admitted with its page's own checks, a write
  * reaches the rooms it touches at once, who else is here, the last-activity line on Task, Home and Crew, and the
  * stream's rooms: workspace, task, flow, team. */
+import { listenLocal } from "../test/test-world.js";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -88,10 +89,7 @@ beforeEach(async () => {
   expect(store.setAccountProjects("robin", [repoB], "alex", T0)).toEqual({ ok: true });
   register(store, { name: "builder-1", host: "here", capacity: 4, repos: [repoA, repoB], now: new Date(), newToken: () => "tok-builder-1" });
   server = createDecisionServer({ store, evidenceRoot, repos: [repoA, repoB], clock: () => new Date() });
-  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-  const address = server.address();
-  if (typeof address !== "object" || address === null) throw new Error("no address");
-  base = `http://127.0.0.1:${address.port}`;
+  base = await listenLocal(server);
 });
 
 afterEach(async () => {

@@ -1,3 +1,4 @@
+import { listenLocal } from "../test/test-world.js";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { advancedOnForEveryone } from "../test/advanced-on.js";
 import { mkdtempSync, mkdirSync, rmSync, realpathSync } from "node:fs";
@@ -55,10 +56,7 @@ describe("project access and the action ledger", () => {
     invite("viewer", "viewer", [alpha]);
     advancedOnForEveryone(store, now);
     server = createDecisionServer({ store, evidenceRoot: root, repos: [alpha, beta], clock: () => now });
-    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-    const address = server.address();
-    if (!address || typeof address === "string") throw new Error("no address");
-    base = `http://127.0.0.1:${address.port}`;
+    base = await listenLocal(server);
   });
   afterEach(async () => {
     await new Promise<void>(resolve => server.close(() => resolve()));
@@ -172,10 +170,7 @@ describe("project access and the action ledger", () => {
   test("an empty project grant stays empty even on a legacy unscoped server", async () => {
     await new Promise<void>(resolve => server.close(() => resolve()));
     server = createDecisionServer({ store, evidenceRoot: root, clock: () => now });
-    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-    const address = server.address();
-    if (!address || typeof address === "string") throw new Error("no address");
-    base = `http://127.0.0.1:${address.port}`;
+    base = await listenLocal(server);
     store.setAccountProjects("member", [], "owner", now);
     for (const path of ["/people", "/projects", "/ledger"]) {
       const response = await get(path);

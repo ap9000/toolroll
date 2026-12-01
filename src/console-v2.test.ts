@@ -3,6 +3,7 @@
  * fields and its step-up. These tests read the page the browser gets and
  * hold the rebuilt view to the server's own forms, then prove the composer's
  * mode grants nothing and the home shows only admitted work. */
+import { listenLocal } from "../test/test-world.js";
 import { describe, test, expect, beforeEach, afterEach } from "vitest";
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -91,10 +92,7 @@ describe("console v2: the thread, Details, the home and the Inbox tabs keep ever
         return { ok: true, answer: answers.shift() ?? { text: "Here.", calls: [], tokensIn: 1, tokensOut: 1, reportedCostMicrousd: null } };
       },
     });
-    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-    const address = server.address();
-    if (typeof address !== "object" || address === null) throw new Error("no address");
-    base = `http://127.0.0.1:${address.port}`;
+    base = await listenLocal(server);
   });
 
   afterEach(async () => {

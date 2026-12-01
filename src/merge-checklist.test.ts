@@ -1,6 +1,7 @@
 /** "Can I merge?" (docs/plans/plain-toolroll.md P1.6): each row reads its one source and changes only when that source
  * does; a blocker carries its existing act; `toolroll task ready` and the task page's panel say the same; and Ask the
  * agent to fix is Send back: the same post, the same note batch and source terms, landing the same revision. */
+import { listenLocal } from "../test/test-world.js";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -102,10 +103,7 @@ beforeAll(async () => {
   built("noted", ago(40));
   built("person", ago(35), "person");
   server = createDecisionServer({ store, evidenceRoot: ev, repo: REPO, clock: () => NOW });
-  await new Promise<void>(done => server.listen(0, "127.0.0.1", done));
-  const address = server.address();
-  if (address === null || typeof address !== "object") throw new Error("listen");
-  base = `http://127.0.0.1:${address.port}`;
+  base = await listenLocal(server);
   const login = await http("/login", { method: "POST", body: new URLSearchParams({ name: "sam", token: password }).toString() });
   cookie = login.setCookie.split(";")[0]!;
 });

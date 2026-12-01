@@ -5,6 +5,7 @@
  * stale form writes nothing; a Passwordless session passes with no password; a preset applies exactly the diff it
  * showed. An identity-provider re-check is proved the same way, through the shared prover, and reaches the same write.
  */
+import { listenLocal } from "../test/test-world.js";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -28,10 +29,7 @@ beforeEach(async () => {
   if (!added.ok) throw new Error("bootstrap");
   password = added.token;
   server = createDecisionServer({ store, evidenceRoot: join(dir, "evidence"), repos: [repo], configDir: dir, terminalHost: null } as Parameters<typeof createDecisionServer>[0]);
-  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-  const address = server.address();
-  if (address === null || typeof address !== "object") throw new Error("listen");
-  base = `http://127.0.0.1:${address.port}`;
+  base = await listenLocal(server);
 });
 afterEach(async () => {
   await new Promise<void>(resolve => server.close(() => resolve()));

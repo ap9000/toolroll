@@ -1,3 +1,4 @@
+import { listenLocal } from "../test/test-world.js";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { rmSync } from "node:fs";
 import type { Server } from "node:http";
@@ -55,10 +56,7 @@ describe("the scripted demo lead", () => {
       store, evidenceRoot: made.evidenceRoot, clock: () => now, repos, demoLead: lead,
       chatFetcher: (async (input: unknown) => { modelCalls.push(String(input)); throw new Error("the demo must never call a model"); }) as typeof fetch,
     });
-    await new Promise<void>(ready => server.listen(0, "127.0.0.1", ready));
-    const address = server.address();
-    if (typeof address !== "object" || address === null) throw new Error("no address");
-    base = `http://127.0.0.1:${address.port}`;
+    base = await listenLocal(server);
     spawned.count = 0;
   });
 

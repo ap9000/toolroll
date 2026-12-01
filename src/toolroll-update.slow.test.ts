@@ -1,7 +1,8 @@
+import { listenLocal } from "../test/test-world.js";
 import { test, expect } from "vitest";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash, generateKeyPairSync, randomUUID, sign, type KeyObject } from "node:crypto";
-import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import fs, { existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, symlinkSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -274,10 +275,7 @@ test("Settings → Updates: three buttons behind the password, --now refused whi
     // The job resumes the journal the console prepared, by id.
     launch: async args => { launched.push(args); await resumeRuntimeUpdate(f.stateDir, f.system, args.id); },
   } });
-  await new Promise<void>(done => server.listen(0, "127.0.0.1", done));
-  const address = server.address();
-  if (address === null || typeof address !== "object") throw new Error("listen");
-  const base = `http://127.0.0.1:${address.port}`;
+  const base = await listenLocal(server);
   try {
     const cookie = (await fetch(`${base}/login`, { method: "POST", body: new URLSearchParams({ name: "alex", token: alex.token }), redirect: "manual" }))
       .headers.getSetCookie().map(one => one.split(";")[0]!).find(one => one.startsWith("standing-orders_session="))!;
@@ -690,10 +688,7 @@ test("c6: Settings → Updates asks npm nothing while update checks are off, unt
   const server = createDecisionServer({ store, evidenceRoot: join(f.root, "evidence"), configDir, updates: {
     latest: async () => { asked++; return { version: "0.7.0" }; }, method: { kind: "npm", updateCommand: "npm install -g toolroll@latest" }, current: "0.6.0", dist: f.oldDist, launch: async () => {},
   } });
-  await new Promise<void>(done => server.listen(0, "127.0.0.1", done));
-  const address = server.address();
-  if (address === null || typeof address !== "object") throw new Error("listen");
-  const base = `http://127.0.0.1:${address.port}`;
+  const base = await listenLocal(server);
   try {
     const cookie = (await fetch(`${base}/login`, { method: "POST", body: new URLSearchParams({ name: "alex", token: alex.token }), redirect: "manual" }))
       .headers.getSetCookie().map(one => one.split(";")[0]!).find(one => one.startsWith("standing-orders_session="))!;

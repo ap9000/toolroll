@@ -4,6 +4,7 @@
  * refused), and only a signed-in approver's browser reaches it: a viewer, an API token and a missing form token are
  * refused. Turning it off is one click.
  */
+import { listenLocal } from "../test/test-world.js";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -37,10 +38,7 @@ beforeEach(async () => {
   card = store.addFlowCard({ flow, title: "Tonight", description: null, stage: "run", by: "alex", byKind: "person" }, T0);
   store.updateFlowCard(card, { waiting: `Run journeys starts a browser, and no one has approved browser use for the Nightly journeys flow, so it didn't run. Approve it with: toolroll flows browser ${flow} on` }, T0);
   server = createDecisionServer({ store, evidenceRoot: home, clock: () => T0, repos: [REPO] } as Parameters<typeof createDecisionServer>[0]);
-  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-  const address = server.address();
-  if (typeof address !== "object" || address === null) throw new Error("no address");
-  base = `http://127.0.0.1:${address.port}`;
+  base = await listenLocal(server);
 });
 afterEach(async () => {
   await new Promise<void>(resolve => server.close(() => resolve()));

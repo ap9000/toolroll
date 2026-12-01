@@ -5,6 +5,7 @@
  * build() before a run starts, race lanes, chats,
  * subagents and flow steps.
  */
+import { listenLocal } from "../test/test-world.js";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
@@ -289,10 +290,7 @@ describe("the page and the command line", () => {
     // Someone with one project isn't an instance operator.
     expect(store.setAccountProjects("sam", [REPO], "alex", T0)).toEqual({ ok: true });
     const server = createDecisionServer({ store, evidenceRoot: join(dir, "evidence"), repo: REPO });
-    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-    const address = server.address();
-    if (address === null || typeof address !== "object") throw new Error("listen");
-    const base = `http://127.0.0.1:${address.port}`;
+    const base = await listenLocal(server);
     try {
       const signIn = async (name: string, token: string) => (await fetch(`${base}/login`, { method: "POST", body: new URLSearchParams({ name, token }), redirect: "manual" }))
         .headers.getSetCookie().map(one => one.split(";")[0]!).find(one => one.startsWith("standing-orders_session="))!;

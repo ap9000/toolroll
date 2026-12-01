@@ -2,6 +2,7 @@
  * projects with their states, a sensitive page carries none, and one summary room per page keeps them current — its
  * `change` carries the snapshot, it is the reader's own (a narrowed account sees its projects only), and being in it
  * never watches an agent. */
+import { listenLocal } from "../test/test-world.js";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
@@ -80,10 +81,7 @@ beforeEach(async () => {
   expect(store.setAccountProjects("robin", [repoB], "alex", T0)).toEqual({ ok: true });
   register(store, { name: "builder-1", host: "here", capacity: 4, repos: [repoA, repoB], now: new Date(), newToken: () => "tok-builder-1" });
   server = createDecisionServer({ store, evidenceRoot, repos: [repoA, repoB], clock: () => new Date() });
-  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-  const address = server.address();
-  if (typeof address !== "object" || address === null) throw new Error("no address");
-  base = `http://127.0.0.1:${address.port}`;
+  base = await listenLocal(server);
 });
 
 afterEach(async () => {
@@ -186,10 +184,7 @@ describe("the sidebar's project states", () => {
   test("a password page carries no rail states", async () => {
     // An unscoped console with a default project, where a scope to approve makes /next a password page.
     const single = createDecisionServer({ store, evidenceRoot, clock: () => new Date(), repo: repoA });
-    await new Promise<void>(resolve => single.listen(0, "127.0.0.1", resolve));
-    const address = single.address();
-    if (typeof address !== "object" || address === null) throw new Error("no address");
-    const at = `http://127.0.0.1:${address.port}`;
+    const at = await listenLocal(single);
     try {
       store.createTask({ id: "t-yes", title: "needs a yes" }, T0);
       store.saveScope({ taskId: "t-yes", goal: "do the thing", outOfScope: null, touches: [], acceptance: [], proposedAt: T0.toISOString(), digest: "d".repeat(32),
@@ -219,10 +214,7 @@ describe("the sidebar's project states", () => {
   test("a narrowed console never hands out a wider snapshot: an open room hears gone, and a newcomer gets the narrow one", async () => {
     let admitted = [repoA, repoB];
     const narrowing = createDecisionServer({ store, evidenceRoot, repos: [repoA, repoB], admittedRepos: () => admitted, clock: () => new Date() });
-    await new Promise<void>(resolve => narrowing.listen(0, "127.0.0.1", resolve));
-    const address = narrowing.address();
-    if (typeof address !== "object" || address === null) throw new Error("no address");
-    const at = `http://127.0.0.1:${address.port}`;
+    const at = await listenLocal(narrowing);
     try {
       running("t-a", repoA);
       const signedIn = await fetch(`${at}/login`, { method: "POST", body: new URLSearchParams({ name: "alex", token: alexToken }), redirect: "manual" });
@@ -278,10 +270,7 @@ describe("the sidebar's project states", () => {
   test("every listed row that needs a person has its sentence, past the index's page size", async () => {
     const repos = Array.from({ length: 18 }, (_, n) => realpathSync(mkdtempSync(join(tmpdir(), `so-sidebar-many-${n}-`))));
     const many = createDecisionServer({ store, evidenceRoot, repos, clock: () => new Date() });
-    await new Promise<void>(resolve => many.listen(0, "127.0.0.1", resolve));
-    const address = many.address();
-    if (typeof address !== "object" || address === null) throw new Error("no address");
-    const at = `http://127.0.0.1:${address.port}`;
+    const at = await listenLocal(many);
     try {
       repos.forEach((repo, p) => {
         for (let t = 0; t < 6; t++) {

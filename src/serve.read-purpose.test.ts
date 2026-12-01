@@ -5,6 +5,7 @@
  * only for a browser session and only on its allowlist, and is 204 for everything else. And `inPlace` (A1.1): the
  * allowlisted pages say it; the welcome page, the terminal and the Agents Live grid never do.
  */
+import { listenLocal } from "../test/test-world.js";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import type { Server } from "node:http";
@@ -41,10 +42,7 @@ beforeEach(async () => {
   server = createDecisionServer({ store, evidenceRoot: join(directory, "evidence"), repos: [repo], clock: () => new Date(),
     connectionProbe: async (file: string) => ({ code: 1, stdout: file === "codex" ? "Not logged in\n" : JSON.stringify({ loggedIn: false }), stderr: "", timedOut: false, notFound: false }),
     firstTaskRunner: async () => ({ code: 1, stdout: "", stderr: "", timedOut: false, notFound: false }) });
-  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-  const address = server.address();
-  if (address === null || typeof address === "string") throw new Error("server fixture");
-  base = `http://127.0.0.1:${address.port}`;
+  base = await listenLocal(server);
 });
 
 afterEach(async () => {

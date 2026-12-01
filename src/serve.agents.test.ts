@@ -1,6 +1,7 @@
 /** The Agents board through the server: /peek opens it, an agent's question shows on it and in Needs you, Reply
  * reaches the running agent through the steering mailbox and closes that question, and an open agent's room holds
  * its viewer's pings while it is open. */
+import { listenLocal } from "../test/test-world.js";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { advancedOnForEveryone } from "../test/advanced-on.js";
 import { mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
@@ -65,10 +66,7 @@ beforeEach(async () => {
   register(store, { name: "builder-1", host: "here", capacity: 4, repos: [repoA, repoB], now: new Date(), newToken: () => "tok-builder-1" });
   advancedOnForEveryone(store, T0);
   server = createDecisionServer({ store, evidenceRoot, repos: [repoA, repoB], clock: () => new Date() });
-  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-  const address = server.address();
-  if (typeof address !== "object" || address === null) throw new Error("no address");
-  base = `http://127.0.0.1:${address.port}`;
+  base = await listenLocal(server);
 });
 
 afterEach(async () => {
@@ -500,10 +498,7 @@ describe("the Live grid's reads (docs/plans/agents-view.md §3)", () => {
   beforeEach(async () => {
     skew = 0;
     local = createDecisionServer({ store, evidenceRoot, repos: [repoA, repoB], clock: () => new Date(Date.now() + skew), localRunner: "builder-1" });
-    await new Promise<void>(resolve => local.listen(0, "127.0.0.1", resolve));
-    const address = local.address();
-    if (typeof address !== "object" || address === null) throw new Error("no address");
-    localBase = `http://127.0.0.1:${address.port}`;
+    localBase = await listenLocal(local);
   });
   afterEach(async () => { local.closeAllConnections?.(); await new Promise<void>(resolve => local.close(() => resolve())); });
   const signIn = async (name: string, token: string) => {

@@ -6,6 +6,7 @@
  *   nothing for a CSRF-only row; Passwordless leaves only a step-up field out; SSO keeps typed-only proof fields;
  * - over HTTP, one row of each kind: Passwordless stands in for a step-up only, never for a credential or typed act.
  */
+import { listenLocal } from "../test/test-world.js";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
@@ -152,10 +153,7 @@ describe("over HTTP: Passwordless stands in for a step-up only", () => {
     if (!added.ok) throw new Error("bootstrap failed");
     password = added.token;
     server = createDecisionServer({ store, evidenceRoot: home, repos: [home], terminalHost: null, configDir: home } as Parameters<typeof createDecisionServer>[0]);
-    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-    const address = server.address();
-    if (typeof address !== "object" || address === null) throw new Error("no address");
-    base = `http://127.0.0.1:${address.port}`;
+    base = await listenLocal(server);
   });
   afterEach(async () => {
     await new Promise<void>(resolve => server.close(() => resolve()));
@@ -196,10 +194,7 @@ describe("over HTTP: the stronger variants are what their handlers need", () => 
     if (!added.ok) throw new Error("bootstrap failed");
     password = added.token;
     server = createDecisionServer({ store, evidenceRoot: join(dir, "evidence"), repo, platform: "darwin", fenceAvailable: () => true } as Parameters<typeof createDecisionServer>[0]);
-    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-    const address = server.address();
-    if (typeof address !== "object" || address === null) throw new Error("no address");
-    base = `http://127.0.0.1:${address.port}`;
+    base = await listenLocal(server);
     const login = await fetch(`${base}/login`, { method: "POST", body: new URLSearchParams({ name: "alex", token: password }), redirect: "manual" });
     cookie = login.headers.getSetCookie().map(one => one.split(";")[0]!).find(one => one.startsWith("standing-orders_session="))!;
     csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(await (await fetch(`${base}/settings/passwordless`, { headers: { cookie } })).text())![1]!;

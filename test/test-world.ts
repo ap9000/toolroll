@@ -72,10 +72,7 @@ export function createTestWorld(setup: WorldSetup = {}): TestWorld {
       if (running !== null) await closeServer(running);
       running = createDecisionServer({ store: world.store, evidenceRoot: world.evidenceRoot, ...options });
       world.server = running;
-      await new Promise<void>(resolve => running!.listen(0, "127.0.0.1", resolve));
-      const address = running.address();
-      if (typeof address !== "object" || address === null) throw new Error("no address");
-      world.base = `http://127.0.0.1:${address.port}`;
+      world.base = await listenLocal(running);
     },
     async login(name = "alex", token = world.approverToken) {
       const response = await fetch(world.url("/login"), { method: "POST", body: new URLSearchParams({ name, token }), redirect: "manual" });
@@ -124,6 +121,14 @@ export function createTestWorld(setup: WorldSetup = {}): TestWorld {
   });
 
   return world;
+}
+
+/** Listen on a free loopback port and answer the base URL. */
+export async function listenLocal(server: import("node:http").Server): Promise<string> {
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  if (typeof address !== "object" || address === null) throw new Error("no address");
+  return `http://127.0.0.1:${address.port}`;
 }
 
 function closeServer(server: DecisionServer): Promise<void> {

@@ -9,6 +9,7 @@
  * leave no plaintext. A build that plants a folder, key, link or lock first
  * gets a refusal, never a secret.
  */
+import { listenLocal } from "../test/test-world.js";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { spawn, spawnSync } from "node:child_process";
 import { createDecipheriv, createHash, randomBytes } from "node:crypto";
@@ -616,10 +617,7 @@ describe("through Settings, end to end", () => {
     if (!added.ok) throw new Error("bootstrap");
     token = added.token;
     server = createDecisionServer({ store, evidenceRoot: home, clock: () => new Date(), repos: [REPO], toolHome: state, codexToolList: async () => null } as Parameters<typeof createDecisionServer>[0]);
-    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-    const address = server.address();
-    if (typeof address !== "object" || address === null) throw new Error("no address");
-    base = `http://127.0.0.1:${address.port}`;
+    base = await listenLocal(server);
   });
   afterEach(async () => {
     vi.restoreAllMocks();

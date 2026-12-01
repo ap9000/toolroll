@@ -4,6 +4,7 @@
  * destinations and keeps every old one, an old payload lands on its own destination through the old service worker
  * and the new one alike, a new payload lands on an allowed page through the old one, and no rendered link points at a
  * retired page. */
+import { listenLocal } from "../test/test-world.js";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -50,10 +51,7 @@ beforeEach(async () => {
   tokens["sam"] = sam.token;
   expect(store.setAccountProjects("sam", [repoA], "alex", T0)).toEqual({ ok: true });
   server = createDecisionServer({ store, evidenceRoot, repos: [repoA, repoB], clock: () => new Date() });
-  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-  const address = server.address();
-  if (typeof address !== "object" || address === null) throw new Error("no address");
-  base = `http://127.0.0.1:${address.port}`;
+  base = await listenLocal(server);
 });
 afterEach(async () => {
   server.closeAllConnections?.();

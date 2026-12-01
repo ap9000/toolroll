@@ -4,6 +4,7 @@
  * restore that refuses while Toolroll runs, checks the schema version
  * and the ledger chain, keeps the current database first, and dry-runs.
  */
+import { listenLocal } from "../test/test-world.js";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -318,10 +319,7 @@ test("Settings → Backups is an instance operator's: the last backup and its re
   if (!sam.ok) throw new Error("sam");
   expect(store.setAccountProjects("sam", ["/repo/shop"], "alex", NOW)).toEqual({ ok: true });
   const server = createDecisionServer({ store, evidenceRoot: join(dir, "evidence"), repo: "/repo/shop" });
-  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-  const address = server.address();
-  if (address === null || typeof address !== "object") throw new Error("listen");
-  const base = `http://127.0.0.1:${address.port}`;
+  const base = await listenLocal(server);
   try {
     const signIn = async (name: string, token: string) => (await fetch(`${base}/login`, { method: "POST", body: new URLSearchParams({ name, token }), redirect: "manual" }))
       .headers.getSetCookie().map(one => one.split(";")[0]!).find(one => one.startsWith("standing-orders_session="))!;

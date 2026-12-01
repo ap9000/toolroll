@@ -4,6 +4,7 @@
  * the console. Native session operations run over /api/cli too (D7), and /api/sessions answers only where they moved.
  * Every bearer route is budgeted, and the OAuth endpoints refuse plain HTTP from outside this computer and the tailnet.
  */
+import { listenLocal } from "../test/test-world.js";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -49,10 +50,7 @@ beforeEach(async () => {
   now = Date.now(); ran = [];
   server = createDecisionServer({ store, evidenceRoot: join(dir, "evidence"), repos: [A, B], configDir: dir, cliRunner: runner, runOperateAs: runner, requestBudgetClock: () => now,
     cliModeOf: argv => { const row = contractRow(argv); return row === null ? null : { ...row, mode: "yes" }; } });
-  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-  const address = server.address();
-  if (address === null || typeof address !== "object") throw new Error("listen");
-  base = `http://127.0.0.1:${address.port}`;
+  base = await listenLocal(server);
 });
 afterEach(async () => {
   await new Promise<void>(resolve => server.close(() => resolve()));

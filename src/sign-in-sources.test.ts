@@ -4,6 +4,7 @@
  * join, MCP sign-in), and a password bearer on a long live team stream (GET /live?room=team) proves its password again on a bounded
  * interval while a credential-generation bump still ends it at once.
  */
+import { listenLocal } from "../test/test-world.js";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -26,10 +27,7 @@ beforeEach(async () => {
   password = added.token;
   now = new Date();
   server = createDecisionServer({ store, evidenceRoot: join(dir, "evidence"), repo: "/repo/main", configDir: dir, clock: () => now });
-  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-  const address = server.address();
-  if (address === null || typeof address !== "object") throw new Error("listen");
-  base = `http://127.0.0.1:${address.port}`;
+  base = await listenLocal(server);
 });
 afterEach(async () => {
   server.closeAllConnections();

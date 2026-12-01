@@ -7,6 +7,7 @@
  * what. The console asks for the name, then the password; so does the CLI's
  * --yes.
  */
+import { listenLocal } from "../test/test-world.js";
 import { setLiveCommands } from "./live-detail.js";
 import { verifiedAuthor } from "./store.js";
 import { afterEach, beforeEach, expect, test } from "vitest";
@@ -261,10 +262,7 @@ test("the console asks for the project's name, then the password, and only an in
   populate(repo);
   populate(OTHER);
   const server = createDecisionServer({ store, evidenceRoot: evidence, repo, poolRoot: pool });
-  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-  const address = server.address();
-  if (address === null || typeof address !== "object") throw new Error("listen");
-  const base = `http://127.0.0.1:${address.port}`;
+  const base = await listenLocal(server);
   try {
     const signIn = async (name: string, token: string) => (await fetch(`${base}/login`, { method: "POST", body: new URLSearchParams({ name, token }), redirect: "manual" }))
       .headers.getSetCookie().map(one => one.split(";")[0]!).find(one => one.startsWith("standing-orders_session="))!;

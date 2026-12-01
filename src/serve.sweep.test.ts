@@ -1,5 +1,6 @@
 /** A sweep's table over HTTP (docs/plans/lead-fan-out.md): every child, its state and verdict; cancel-the-rest stops
  * what isn't ready, only for an approver and only with the box ticked; a sweep in a project you can't see is not there. */
+import { listenLocal } from "../test/test-world.js";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -26,10 +27,7 @@ beforeEach(async () => {
     store.addSweepTask(sweep, id, index, id === "router" ? "Router timeout" : "Cache TTL");
   }
   server = createDecisionServer({ store, evidenceRoot: home, repos: [home], terminalHost: null } as Parameters<typeof createDecisionServer>[0]);
-  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-  const address = server.address();
-  if (typeof address !== "object" || address === null) throw new Error("no address");
-  base = `http://127.0.0.1:${address.port}`;
+  base = await listenLocal(server);
 });
 afterEach(async () => {
   await new Promise<void>(resolve => server.close(() => resolve()));

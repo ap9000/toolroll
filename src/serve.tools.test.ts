@@ -4,6 +4,7 @@
  * bentoportfolio), names it, refuses a stale post, and a connected service
  * can be connected to another project by signing in there.
  */
+import { listenLocal } from "../test/test-world.js";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -46,10 +47,7 @@ beforeEach(async () => {
   if (!added.ok) throw new Error("bootstrap failed");
   token = added.token;
   server = createDecisionServer({ store, evidenceRoot: home, clock: () => new Date(), repos: [BENTO, ORDERS], toolHome: home, connectFetch: stripe, codexToolList: async () => null } as Parameters<typeof createDecisionServer>[0]);
-  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-  const address = server.address();
-  if (typeof address !== "object" || address === null) throw new Error("no address");
-  base = `http://127.0.0.1:${address.port}`;
+  base = await listenLocal(server);
 });
 afterEach(async () => {
   await new Promise<void>(resolve => server.close(() => resolve()));

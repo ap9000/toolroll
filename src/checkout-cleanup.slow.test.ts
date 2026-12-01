@@ -3,6 +3,7 @@
  * says (by default when its task is complete or cancelled), its branch stays, Toolroll's own files don't count as a
  * person's work, a clean-up by hand previews first, and every removal is in the ledger.
  */
+import { listenLocal } from "../test/test-world.js";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -265,10 +266,7 @@ test("Settings → Storage shows checkout space and what a clean-up frees; Clean
   const stays = await task("edited", "completed");
   writeFileSync(join(stays, "notes.txt"), "keep\n");
   const server = createDecisionServer({ store, evidenceRoot: join(dir, "evidence"), repo, poolRoot: join(dir, "worktrees") });
-  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-  const address = server.address();
-  if (address === null || typeof address !== "object") throw new Error("listen");
-  const base = `http://127.0.0.1:${address.port}`;
+  const base = await listenLocal(server);
   try {
     const cookie = (await fetch(`${base}/login`, { method: "POST", body: new URLSearchParams({ name: "alex", token: alex.token }), redirect: "manual" }))
       .headers.getSetCookie().map(one => one.split(";")[0]!).find(one => one.startsWith("standing-orders_session="))!;

@@ -4,6 +4,7 @@
  * task was cancelled elsewhere approves nothing, the CLI says why, and a task reopened afterwards carries no seal
  * from its cancelled time. The primitive checks and writes in one transaction of its own. Isolated stores only.
  */
+import { listenLocal } from "../test/test-world.js";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -114,10 +115,7 @@ describe("the console and the CLI", () => {
     password = added.token;
     for (const phase of ["build", "plan", "review"] as const) store.setPhaseConfig("installation", phase, "claude", "sonnet", "test", new Date());
     server = createDecisionServer({ store, evidenceRoot: join(dir, "evidence"), repo: "/repo/main", configDir: dir });
-    await new Promise<void>(done => server.listen(0, "127.0.0.1", done));
-    const address = server.address();
-    if (address === null || typeof address !== "object") throw new Error("listen");
-    base = `http://127.0.0.1:${address.port}`;
+    base = await listenLocal(server);
   });
   afterEach(async () => {
     await new Promise<void>(done => server.close(() => done()));

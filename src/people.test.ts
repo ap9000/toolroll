@@ -6,6 +6,7 @@
  * signature held up — and the People surface over real HTTP.
  */
 
+import { listenLocal } from "../test/test-world.js";
 import { describe, test, expect, beforeEach, afterEach } from "vitest";
 import type { Server } from "node:http";
 import { liveInviteTerms, openStore, type Store } from "./store.js";
@@ -366,10 +367,7 @@ describe("the join road and the People screen, over HTTP", () => {
     if (!added.ok) throw new Error("bootstrap");
     approverToken = added.token;
     server = createDecisionServer({ store, evidenceRoot: "/nonexistent", clock: () => new Date() });
-    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-    const address = server.address();
-    if (typeof address !== "object" || address === null) throw new Error("no address");
-    base = `http://127.0.0.1:${address.port}`;
+    base = await listenLocal(server);
   });
 
   afterEach(async () => {

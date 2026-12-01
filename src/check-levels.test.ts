@@ -3,6 +3,7 @@
  * checks and Add tests work on any result; Merge waits for the full check.
  * Real HTTP against an ephemeral port, the real CLI, and a real git
  * repository for checks on an exact commit. No GitHub, no model. */
+import { listenLocal } from "../test/test-world.js";
 import { allowWhereUnfenced } from "../test/unfenced-test-support.js";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { execFileSync } from "node:child_process";
@@ -140,10 +141,7 @@ beforeAll(async () => {
   built("checks-off", "Tweak the footer copy", ago(70), "off", 0, "off");
 
   server = createDecisionServer({ store, evidenceRoot: root, repo: REPO, clock: () => NOW, publishExec: async () => ({ code: 0, stdout: "", stderr: "", timedOut: false, notFound: false }) });
-  await new Promise<void>(done => server.listen(0, "127.0.0.1", done));
-  const address = server.address();
-  if (address === null || typeof address !== "object") throw new Error("listen");
-  base = `http://127.0.0.1:${address.port}`;
+  base = await listenLocal(server);
   const login = await fetch(`${base}/login`, { method: "POST", body: new URLSearchParams({ name: "sam", token: password }), redirect: "manual" });
   cookie = (login.headers.get("set-cookie") ?? "").split(";")[0]!;
 });

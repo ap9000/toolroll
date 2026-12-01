@@ -2,6 +2,7 @@
  * list's own counts, its Needs you carries every ask Home admitted (tasks, flow cards…) grouped Decide / Review /
  * Unblock, its project links stay inside the projects this person may see, and search finds tasks by title and every
  * place by name. */
+import { listenLocal } from "../test/test-world.js";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -39,10 +40,7 @@ beforeEach(async () => {
   if (!alex.ok) throw new Error("bootstrap failed");
   token = alex.token;
   server = createDecisionServer({ store, evidenceRoot, repos: [repoA, repoB], clock: () => new Date() });
-  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-  const address = server.address();
-  if (typeof address !== "object" || address === null) throw new Error("no address");
-  base = `http://127.0.0.1:${address.port}`;
+  base = await listenLocal(server);
 });
 afterEach(async () => {
   server.closeAllConnections?.();
@@ -103,10 +101,7 @@ test("each of Work's views is the list its segment opens (Queued included), and 
   const seed = seedDemo(demoStore, repos, join(root, "evidence"), new Date());
   demoStore.isDemo = () => false;
   const demo = createDecisionServer({ store: demoStore, evidenceRoot: join(root, "evidence"), repos: [repos.api, repos.web], clock: () => new Date() });
-  await new Promise<void>(resolve => demo.listen(0, "127.0.0.1", resolve));
-  const address = demo.address();
-  if (typeof address !== "object" || address === null) throw new Error("no address");
-  const at = `http://127.0.0.1:${address.port}`;
+  const at = await listenLocal(demo);
   try {
     const signed = await fetch(`${at}/login`, { method: "POST", body: new URLSearchParams({ name: seed.login.name, token: seed.login.password }), redirect: "manual" });
     const cookie = (signed.headers.get("set-cookie") ?? "").split(";")[0] as string;

@@ -6,6 +6,7 @@
  * still refuses. The drift is said in the update preview, `toolroll status` and the console. launchctl, ps and node are
  * scripted and every file lives in a temporary HOME: nothing reaches this Mac's launchd.
  */
+import { listenLocal } from "../test/test-world.js";
 import { expect, test } from "vitest";
 import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
@@ -206,10 +207,7 @@ test("Settings → Updates says the service and the command on PATH run differen
   const server = createDecisionServer({ store, evidenceRoot: join(f.root, "evidence"), configDir, updates: {
     latest: async () => ({ version: "0.9.127" }), method: { kind: "managed", updateCommand: "toolroll update" }, current: "0.9.116", dist: stale, launch: async () => {}, command: () => command,
   } });
-  await new Promise<void>(done => server.listen(0, "127.0.0.1", done));
-  const address = server.address();
-  if (address === null || typeof address !== "object") throw new Error("listen");
-  const base = `http://127.0.0.1:${address.port}`;
+  const base = await listenLocal(server);
   try {
     const cookie = (await fetch(`${base}/login`, { method: "POST", body: new URLSearchParams({ name: "alex", token: alex.token }), redirect: "manual" }))
       .headers.getSetCookie().map(one => one.split(";")[0]!).find(one => one.startsWith("standing-orders_session="))!;

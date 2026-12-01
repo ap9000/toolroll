@@ -2,6 +2,7 @@
  * the action that resolves it (needs-you.ts). Seen Oct 1 on a phone: a
  * finished build Toolroll couldn't prove stopped read "run #2175 has an
  * incomplete spawn witness; exit is unproven" with only Request changes. */
+import { listenLocal } from "../test/test-world.js";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -188,10 +189,7 @@ describe("Toolroll proves a build stopped itself, end to end", () => {
     store.raw().prepare("DELETE FROM proof_verdict WHERE run = ?").run(unverified);
     store.raw().prepare("UPDATE run SET scope_digest = ? WHERE id = ?").run("0".repeat(32), unverified);
     server = createDecisionServer({ store, evidenceRoot: root, repo: REPO, clock: () => new Date() });
-    await new Promise<void>(done => server.listen(0, "127.0.0.1", done));
-    const address = server.address();
-    if (address === null || typeof address !== "object") throw new Error("listen");
-    base = `http://127.0.0.1:${address.port}`;
+    base = await listenLocal(server);
     const login = await fetch(`${base}/login`, { method: "POST", body: new URLSearchParams({ name: "sam", token: password }), redirect: "manual" });
     cookie = (login.headers.get("set-cookie") ?? "").split(";")[0]!;
   });

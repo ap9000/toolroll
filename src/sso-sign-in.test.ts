@@ -5,6 +5,7 @@
  * a step-up is the provider's recent check, not a password; passwords can be
  * kept for instance operators only; an existing account can be linked.
  */
+import { listenLocal } from "../test/test-world.js";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { mkdtempSync, rmSync, statSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -48,10 +49,7 @@ beforeEach(async () => {
   if (!added.ok) throw new Error("bootstrap");
   password = added.token;
   server = createDecisionServer({ store, evidenceRoot: join(dir, "evidence"), repo: "/repo/main", configDir: dir, telegramTokenFile: join(dir, "telegram-token"), ssoFetch: provider });
-  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-  const address = server.address();
-  if (address === null || typeof address !== "object") throw new Error("listen");
-  base = `http://127.0.0.1:${address.port}`;
+  base = await listenLocal(server);
   person = { sub: "00u-priya", email: "priya@acme.com", groups: ["eng"] };
 });
 afterEach(async () => {

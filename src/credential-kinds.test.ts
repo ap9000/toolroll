@@ -3,6 +3,7 @@
  * remote CLI, team and MCP; a lead token is only the lead's (the local CLI), never a bearer anywhere; a coordinator's
  * secret opens only the MCP gateway. One table never lends one kind another's authority.
  */
+import { listenLocal } from "../test/test-world.js";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -24,10 +25,7 @@ beforeEach(async () => {
   store = openStore(join(dir, "orders.db"));
   if (!addApprover(store, "alex", new Date()).ok) throw new Error("bootstrap");
   server = createDecisionServer({ store, evidenceRoot: join(dir, "evidence"), repos: [repo], configDir: dir, cliRunner: runner });
-  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-  const address = server.address();
-  if (address === null || typeof address !== "object") throw new Error("listen");
-  base = `http://127.0.0.1:${address.port}`;
+  base = await listenLocal(server);
 });
 afterEach(async () => {
   await new Promise<void>(resolve => server.close(() => resolve()));

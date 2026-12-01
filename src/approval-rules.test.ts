@@ -5,6 +5,7 @@
  * an instance operator sets the rules with a step-up, and the ledger keeps
  * every change.
  */
+import { listenLocal } from "../test/test-world.js";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -41,10 +42,7 @@ beforeEach(async () => {
   expect(store.setAccountProjects("sam", [REPO], "alex", now)).toEqual({ ok: true });
   for (const phase of ["build", "plan", "review"] as const) store.setPhaseConfig("installation", phase, "claude", "sonnet", "test", now);
   server = createDecisionServer({ store, evidenceRoot: join(dir, "evidence"), repo: REPO });
-  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-  const address = server.address();
-  if (address === null || typeof address !== "object") throw new Error("listen");
-  base = `http://127.0.0.1:${address.port}`;
+  base = await listenLocal(server);
 });
 afterEach(async () => {
   await new Promise<void>(resolve => server.close(() => resolve()));

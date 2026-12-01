@@ -4,6 +4,7 @@
  * Finder proves it again and asks Finder to reveal exactly that path; a stale path, a viewer and a bearer are refused;
  * nothing is ever launched in it.
  */
+import { listenLocal } from "../test/test-world.js";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -36,10 +37,7 @@ beforeEach(async () => {
   finderAnswers = true;
   server = createDecisionServer({ store, evidenceRoot: join(dir, "evidence"), repos: [repo], clock: () => new Date(), localRunner: "builder-1", poolRoot: pool,
     revealPath: path => { revealed.push(path); return finderAnswers; } });
-  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-  const address = server.address();
-  if (typeof address !== "object" || address === null) throw new Error("no address");
-  base = `http://127.0.0.1:${address.port}`;
+  base = await listenLocal(server);
 });
 afterEach(async () => {
   vi.restoreAllMocks();
