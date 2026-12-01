@@ -12,7 +12,8 @@ import { teamChatAuthorization, subscriptionTeamChatProvider } from './team-chat
 import { PROPOSAL_CHAT_REASON } from './lead-doors.js';
 import { TeamLeads } from "./team-leads.js";
 import { ceilingDigestOf } from "./principal.js";
-import { bridgePass, deliverTelegramTeam, hashPairingCode, mintPairingCode, PAIRING_TTL_MS, receiveTelegram, type BridgeReport, type TelegramTransport } from "./telegram.js";
+import { bridgePass, deliverTelegramTeam, hashPairingCode, mintPairingCode, PAIRING_TTL_MS, type BridgeReport, type TelegramTransport } from "./telegram.js";
+import { drainTelegramUpdates } from "./telegram-chat.js";
 import { teamCommand, teamRequestId, PAIR_FIRST } from "./telegram.js";
 
 const BOT = "777000";
@@ -390,7 +391,7 @@ describe("Telegram team chats", () => {
     expect(script.texts(SAM.chat).at(-1)).toContain("Send /team and choose the conversation again");
   });
 
-  test("direct deliverTelegramTeam and receiveTelegram work without a prior chat_runtime lease", async () => {
+  test("direct deliverTelegramTeam and drainTelegramUpdates work without a prior chat_runtime lease", async () => {
     const script = scripted();
     script.updates.push([textUpdate(1, group, ALEX.user, "/team 1")]);
     await pass(script);
@@ -402,7 +403,7 @@ describe("Telegram team chats", () => {
     const card = sentCard(script);
     const inReport = emptyReport();
     script.updates.push([groupTap(2, ALEX.user, card.token, card.messageId)]);
-    await receiveTelegram(store, BOT, script.transport, "direct-worker", 1, 1, () => T0, inReport, 0, undefined, async () => [REPO], { evidenceRoot: dir, phoneOrigin: () => "https://console.example" });
+    await drainTelegramUpdates(store, BOT, script.transport, "direct-worker", 1, 1, () => T0, inReport, 0, undefined, async () => [REPO], { evidenceRoot: dir, phoneOrigin: () => "https://console.example" });
     expect(inReport.chatConfirmed).toBe(1);
     expect(script.calls.filter(call => call.method === "answerCallbackQuery").at(-1)!.params["text"]).toBe("✓ done");
     expect(store.getLeadProposal(proposal)!.state).toBe("confirmed");

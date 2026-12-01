@@ -380,7 +380,7 @@ function leadSentence(headline: Headline, facts: TaskStatusFacts): string {
 }
 
 /** The one status every surface shows (console list, task and result pages, CLI, chat, phone, `status`). */
-export function statusOf(facts: TaskStatusFacts): TaskStatus {
+export function taskStatusOf(facts: TaskStatusFacts): TaskStatus {
   const read = headlineOf(facts);
   const lead = facts.lead != null && LEAD_HEADLINES.has(read) ? facts.lead : null;
   // The lead has it: nothing waits on the person, so a Needs you reads Waiting.
@@ -395,8 +395,6 @@ export function statusOf(facts: TaskStatusFacts): TaskStatus {
     primaryAction, why: [...new Set(facts.why ?? [])].filter(one => one.trim() !== ""), need, check: facts.report ? null : approvedCheckStateOf(facts.checks) };
 }
 
-/** The name most surfaces already import. */
-export const taskStatusOf = statusOf;
 
 // ---- reading the existing projections ----------------------------------------
 

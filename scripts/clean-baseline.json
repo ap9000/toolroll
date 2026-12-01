@@ -3,7 +3,7 @@
     "eslint(no-loss-of-precision)": 3,
     "eslint(no-unneeded-ternary)": 1,
     "eslint(no-unsafe-finally)": 2,
-    "eslint(no-unused-vars)": 192,
+    "eslint(no-unused-vars)": 191,
     "eslint(no-useless-computed-key)": 2,
     "eslint(no-useless-concat)": 10,
     "eslint(no-useless-escape)": 6,
@@ -37,9 +37,8 @@
     "unicorn(prefer-string-starts-ends-with)": 10
   },
   "knip": {
-    "duplicates": 3,
-    "exports": 276,
-    "types": 61
+    "exports": 248,
+    "types": 56
   },
   "tsc": {
     "type errors in attack tests": 38,

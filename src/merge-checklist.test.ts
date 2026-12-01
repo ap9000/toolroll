@@ -17,7 +17,7 @@ import { runOperate } from "./operate.js";
 import { acceptAndCompleteAsOperator, assignmentOf, checkAssignmentAsOperator } from "./assignment.js";
 import { verifyApproverByPassword } from "./principal.js";
 import { withActor } from "./actor.js";
-import { assignmentStatusFacts, statusOf } from "./task-status.js";
+import { assignmentStatusFacts, taskStatusOf } from "./task-status.js";
 import { recordActionWhole } from "./action-ledger.js";
 import { LAND_INTENT, LAND_SETTLED } from "./local-landing.js";
 import { landedRowsOf } from "./landed-rows.js";
@@ -324,7 +324,7 @@ describe("accepted work reads as accepted (stranger 17)", () => {
     expect(rowOf("machine-done", "requirements")).toMatchObject({ mark: "waiting", say: "You check 1 requirement." });
     expect(listOf("machine-done").answer).toBe("not-yet");
     expect((await http(`/t/machine-done?tab=result&run=${runs["machine-done"]}`)).body).toContain('"youCheck":{');
-    const requirements = (id: string) => statusOf(assignmentStatusFacts(assignmentOf(store, id, NOW, { principal: "operator", repos: [REPO] }, ev)!)).details.find(one => one.key === "requirements")?.text;
+    const requirements = (id: string) => taskStatusOf(assignmentStatusFacts(assignmentOf(store, id, NOW, { principal: "operator", repos: [REPO] }, ev)!)).details.find(one => one.key === "requirements")?.text;
     expect(requirements("machine-done")).toBe("0 of 1 met · You check 1");
     // The person's own Accept on it (offered on the result, review round 2) records their yes to this exact receipt.
     const page = await http(`/t/machine-done?tab=result&run=${runs["machine-done"]}`);

@@ -2,6 +2,9 @@
   // Knip finds unused files, exports and dependencies. Entries Knip already infers are left out: package.json scripts,
   // the workflows' `node scripts/...` steps and every vitest config's test files. Listed here is what it can't see:
   // files reached by path at run time, and manual tools documented in docs/ or a file header.
+  // The unused exports still counted in scripts/clean-baseline.json are the ambiguous ones, kept on purpose: a name
+  // that also appears in a string or a non-TypeScript file (a registry, a script reading a built dist, a JSON
+  // fixture), one the attack suite names, one that shares a statement with a used export, and relay/.
   "$schema": "https://unpkg.com/knip@6/schema.json",
   "entry": [
     "src/bin.ts",

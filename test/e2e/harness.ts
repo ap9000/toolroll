@@ -407,7 +407,7 @@ if (args[0] === "item" && args[1] === "list") {
   return { root, home, stateDir, db, repo, binDir, env, cli, startRelay, startServer, pairPhone, installFakeOp, cleanup };
 }
 
-export function makePng(width = 16, height = 16, rgb: [number, number, number] = [20, 90, 200]): Buffer {
+function makePng(width = 16, height = 16, rgb: [number, number, number] = [20, 90, 200]): Buffer {
   const chunk = (type: string, data: Buffer): Buffer => {
     const h = Buffer.alloc(8); h.writeUInt32BE(data.length, 0); h.write(type, 4, "latin1");
     const c = Buffer.alloc(4); c.writeUInt32BE(crc32(Buffer.concat([Buffer.from(type, "latin1"), data])) >>> 0, 0);

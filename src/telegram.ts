@@ -34,7 +34,6 @@ export {
   teamCommand, teamRequestId, PAIR_FIRST,
   telegramRequestId, mintCardTokens, splitParts,
   processTelegramConversations, deliverTelegramOutbox, deliverTelegramTeam,
-  receiveTelegram,
 } from "./telegram-chat.js";
 
 export const MAX_POLL_SECONDS = 25;

@@ -1182,7 +1182,6 @@ export async function drainTelegramInbox(
   return applied;
 }
 
-export const receiveTelegram = drainTelegramUpdates;
 
 async function processUpdate(context: Context, update: Update, owner: string, generation: number): Promise<void> {
   context.projects = update.message !== undefined ? await enrolledForMessage(context, update) : await projectsForTap(context, update);

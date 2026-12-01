@@ -30,7 +30,7 @@ import { cardContent } from "./chat-card-part.js";
 import type { ChatProvider } from "./contracts/chat-tables.js";
 import { telegramButton, type TelegramCallbackButton } from "./contracts/telegram-callback.js";
 import { LIMITS } from "./decision.js";
-import { keptDraft } from "./flow-draft.js";
+import { wholeDraft } from "./flow-draft.js";
 import { decideFlowCard, draftFor, flowCardHref, flowDefinitionOf } from "./flow-engine.js";
 import { chooseFlowCard, flowChoiceAt, flowPersonOf, flowSendPaths, flowSendTail, FLOW_CHOOSE_KEY, FLOW_SEND_KEY, readFlowSend, type FlowChoiceVisit, type FlowSendContent } from "./flow-send.js";
 import { cleanFlowMessage, fitFlowMessage } from "./flow-items.js";
@@ -383,7 +383,7 @@ export function answerChatFlowPrompt(options: { store: Store; state: ChatState; 
     if (!verifyApproverStanding(store, binding.approver, binding.generation, repos).ok) { close(); state.finish(event.id, true); return true; }
     if (mode === "edit") {
       if (waiting.draft === null) { close(); say("This decision has no draft to edit."); return true; }
-      const kept = keptDraft(said);
+      const kept = wholeDraft(said);
       store.updateFlowCard(card, { outputs: { ...waiting.card.outputs, [waiting.draft.id]: kept } }, now);
       store.addFlowComment({ card, author: binding.approver, body: `Edited the draft in ${options.label}.`, mentions: [] }, now);
       retire(state, card, entry, now);
@@ -615,7 +615,7 @@ export function applyFlowReply(store: Store, binding: TelegramBinding, prompt: T
   if (prompt.mode === "edit") {
     if (waiting.draft === null) return [{ kind: "say", text: "This decision has no draft to edit." }];
     if (said.length > DRAFT_LIMIT) return [{ kind: "say", text: `That's ${said.length.toLocaleString("en-US")} characters. Keep it to ${DRAFT_LIMIT.toLocaleString("en-US")}, or change it in Toolroll.` }];
-    const kept = keptDraft(said);
+    const kept = wholeDraft(said);
     store.updateFlowCard(waiting.card.id, { outputs: { ...waiting.card.outputs, [waiting.draft.id]: kept } }, now);
     store.addFlowComment({ card: waiting.card.id, author: binding.approver, body: "Edited the draft in Telegram.", mentions: [] }, now);
     store.retireTelegramFlowVisit(prompt.card, prompt.entry, now);

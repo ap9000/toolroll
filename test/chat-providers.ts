@@ -71,7 +71,7 @@ function newCards(log: readonly Sent[], chat: string): ChatCard[] {
 
 // ---- Telegram ---------------------------------------------------------------------------------------------------
 
-export function telegramHarness(world: ChatWorld): ChatHarness {
+function telegramHarness(world: ChatWorld): ChatHarness {
   const BOT = "777000";
   const log: Sent[] = [];
   const updates: unknown[][] = [];
@@ -143,7 +143,7 @@ export function telegramHarness(world: ChatWorld): ChatHarness {
 
 // ---- Slack --------------------------------------------------------------------------------------------------------
 
-export function slackHarness(world: ChatWorld): ChatHarness {
+function slackHarness(world: ChatWorld): ChatHarness {
   const ID = { installation: "slack-installation", team: "TTEST", app: "ATEST", bot: "UBOT", workspace: "Test workspace" };
   const state = new ChatState(world.store, "slack");
   const log: Sent[] = [];
@@ -210,7 +210,7 @@ export function slackHarness(world: ChatWorld): ChatHarness {
 
 // ---- Discord ------------------------------------------------------------------------------------------------------
 
-export function discordHarness(world: ChatWorld): ChatHarness {
+function discordHarness(world: ChatWorld): ChatHarness {
   const BOT = "100000000000000001";
   const ID = { app: BOT, bot: BOT, workspace: "Synthetic application", installation: chatHash(`discord:${BOT}:${BOT}`) };
   const state = new ChatState(world.store, "discord");
@@ -276,7 +276,7 @@ export function discordHarness(world: ChatWorld): ChatHarness {
 
 // ---- Teams --------------------------------------------------------------------------------------------------------
 
-export function teamsHarness(world: ChatWorld): ChatHarness {
+function teamsHarness(world: ChatWorld): ChatHarness {
   const APP = "11111111-2222-4333-8444-555555555555", TENANT = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee", SERVICE = "https://smba.trafficmanager.net/teams/";
   const credentials: TeamsCredentials = { ...teamsIdentity(APP, TENANT), tenant: TENANT, secret: "secret-value-for-tests-1234567890" };
   const state = new ChatState(world.store, "teams");

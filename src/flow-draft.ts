@@ -64,7 +64,6 @@ export function wholeDraft(text: string): string {
   const trimmed = text.trim();
   return redactSecretLines(trimmed, scanForSecrets(trimmed));
 }
-export const keptDraft = wholeDraft;
 
 /** The production runner: Claude through the sign-in on this computer, with no tools, no MCP servers and no repository. */
 export function claudeDraftRunner(runner: CommandRunner = run): DraftRunner {

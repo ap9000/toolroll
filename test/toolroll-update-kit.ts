@@ -27,13 +27,13 @@ export const oid = (dotted: string) => {
 };
 export const utf8 = (text: string) => der(0x0c, Buffer.from(text));
 export const extension = (id: string, value: Buffer) => seq(oid(id), der(0x04, value));
-export const SIGNING = generateKeyPairSync("ec", { namedCurve: "P-256" });
+const SIGNING = generateKeyPairSync("ec", { namedCurve: "P-256" });
 export const OTHER_KEY = generateKeyPairSync("ec", { namedCurve: "P-256" });
 /** The service's process, and the one a scripted launchctl starts in its place. */
 export const SERVICE_PID = fakePid(1), RESTARTED_SERVICE_PID = fakePid(2);
 export type Identity = { repository?: string | undefined; workflow?: string | undefined; issuer?: string | undefined };
 /** A Fulcio-shaped signing certificate: the identity is in its extensions and subjectAltName. */
-export function signingCertificate(identity: Identity = {}, key: { publicKey: KeyObject; privateKey: KeyObject } = SIGNING): Buffer {
+function signingCertificate(identity: Identity = {}, key: { publicKey: KeyObject; privateKey: KeyObject } = SIGNING): Buffer {
   const repository = identity.repository ?? PROVENANCE_REPOSITORY, workflow = `${repository}/${identity.workflow ?? PROVENANCE_WORKFLOW}@refs/tags/v0.7.0`, issuer = identity.issuer ?? PROVENANCE_ISSUER;
   const ecdsa = seq(oid("1.2.840.10045.4.3.2"));
   const tbs = seq(der(0xa0, der(0x02, Buffer.from([2]))), der(0x02, Buffer.from([1])), ecdsa,

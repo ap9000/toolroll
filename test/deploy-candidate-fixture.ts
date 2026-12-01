@@ -12,9 +12,9 @@ import { recordRunCheckLevel } from "../src/check-levels.js";
 import { assignmentOf, checkAssignmentAsOperator } from "../src/assignment.js";
 import { verifyApproverByPassword } from "../src/principal.js";
 
-export const CANDIDATE_HEAD = "c".repeat(40);
+const CANDIDATE_HEAD = "c".repeat(40);
 const NOW = new Date("2026-10-24T12:00:00.000Z");
-export const CANDIDATE_REPO = "/repo/deploy-candidate";
+const CANDIDATE_REPO = "/repo/deploy-candidate";
 
 /** Build one candidate in the database at `database`. `approval: "lead"` makes the record say a lead token made its
  * seal (as before the fix); the result is still checked and complete. */

@@ -24,7 +24,6 @@
  *   residueCheck({ root, … })       a LIMITED, read-only residue check of the person's real home (see its comment).
  */
 import { accessSync, chmodSync, constants, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from "node:fs";
-import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { userInfo } from "node:os";
 import { delimiter, dirname, isAbsolute, join, resolve, sep } from "node:path";
@@ -389,12 +388,3 @@ export function openedLines(opened) {
   try { return readFileSync(opened, "utf8").split("\n").filter(line => line !== ""); } catch { return []; }
 }
 
-/** Whether this process runs inside a macOS sandbox (the plane's check fence), where no new sandbox can be made and the
- * fence itself denies the person's home folders. */
-function insideMacSandbox() {
-  if (process.platform !== "darwin" || !existsSync("/usr/bin/sandbox-exec")) return false;
-  try {
-    execFileSync("/usr/bin/sandbox-exec", ["-p", "(version 1)(deny default)(allow process-exec)(allow process-fork)(allow file-read*)(allow sysctl-read)(allow mach-lookup)", "/usr/bin/true"], { stdio: "ignore", timeout: 10_000 });
-    return false;
-  } catch { return true; }
-}

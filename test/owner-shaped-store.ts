@@ -7,7 +7,7 @@
 import { createHash } from "node:crypto";
 import type { Store } from "../src/store.js";
 
-export const OWNER_SHAPE = { tasks: 760, families: 600, runs: 1300, ledger: 10_000, repos: ["/owner/app", "/owner/release", "/owner/site", "/owner/tools"] } as const;
+const OWNER_SHAPE = { tasks: 760, families: 600, runs: 1300, ledger: 10_000, repos: ["/owner/app", "/owner/release", "/owner/site", "/owner/tools"] } as const;
 
 export function seedOwnerShapedStore(store: Store, now: Date): { taskIds: string[]; repos: readonly string[] } {
   const db = store.handle;
