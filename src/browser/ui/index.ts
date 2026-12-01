@@ -13,5 +13,6 @@ export * from "./step-up.js";
 export * from "./chat-card-view.js";
 export * from "./reply-blocks.js";
 export * from "./plan-sheet.js";
+export * from "./before-after-proof.js";
 export * from "./task-parts.js";
 export * from "./kit/index.js";

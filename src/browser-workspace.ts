@@ -479,7 +479,7 @@ export type BrowserTaskSectionContent =
       kind: 'evidence';
       taskHref: string;
       canAct: boolean;
-      pairs: { reading: string; words: string; beforeRun: number; afterRun: number | null; screenshots: number }[];
+      pairs: { reading: string; words: string; beforeRun: number; afterRun: number | null; screenshots: number; beforeScreenshots?: number[]; afterScreenshots?: number[] }[];
       stepWords: string | null;
       stepOutput: string | null;
       failingFirst: boolean;

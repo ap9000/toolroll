@@ -50,10 +50,11 @@ export function KApprove({ kind, facts, label, terms, text, primary = true, dock
   return <>
     <KButton variant={primary ? "primary" : "outline"} label={label} docked={docked === true} busy={busy && trigger === null ? busyLabel : false}
       aria-haspopup={ask === "password" ? "dialog" : undefined}
+      data-approval-mode={ask}
       {...(primary ? { "data-ink-approve": "" } : {})}
       onClick={event => { if (!pressedByPerson(event) || pending.current || (check !== undefined && !check())) return; if (ask === "password") setTrigger(event.currentTarget); else void run(null); }} />
     {ask === "click" && refusal && <KNotice>{refusal}</KNotice>}
-    {trigger && <KOverlay kind="popover" title="Confirm with your password" trigger={trigger} onClose={() => { setTrigger(null); setRefusal(null); }}>
+    {ask === "password" && trigger && <KOverlay kind="popover" title="Confirm with your password" trigger={trigger} onClose={() => { setTrigger(null); setRefusal(null); }}>
       {text && <p>{text}</p>}
       <p className="k-pop-terms">{terms}</p>
       <form className="k-field" onSubmit={submit}>
@@ -63,7 +64,7 @@ export function KApprove({ kind, facts, label, terms, text, primary = true, dock
         <KActs><KButton type="submit" variant="primary" label={label} busy={busy ? busyLabel : false} /><KButton variant="ghost" label="Cancel" data-k-close="" /></KActs>
       </form>
       <p className="k-pop-foot k-note">{termsOf(kind, { ...facts, remembered: false, passwordless: false }) === "Asks for your password." && kind === "standard"
-        ? "After this, standard approvals on this computer need no password for 15 minutes." : termsOf(kind, facts)}</p>
+        ? "After this, standard approvals on this computer need no password for 15 minutes. You can switch to one-click approvals in Settings → People and sign-in." : termsOf(kind, facts)}</p>
     </KOverlay>}
   </>;
 }

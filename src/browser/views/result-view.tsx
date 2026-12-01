@@ -7,12 +7,12 @@
  * sits one tap away in the header. Tab contents, the diff and the feedback
  * form stay the server's own HTML; the page script binds to the same data
  * attributes and ids it always has. */
-import { PostForm } from "../ui/index.js";
+import { Alert, Badge, BeforeAfterProof, Button, cn, PostForm } from "../ui/index.js";
+import { pairBeforeAfterShots } from "../../card-presentation.js";
 import { AlertTriangle, Check, ChevronDown, ChevronRight } from "lucide-react";
 import { useContext, useState, type ComponentProps, type MouseEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { BrowserCheckItem, BrowserResultPanel, BrowserResultView } from "../../browser-workspace.js";
-import { Alert, Badge, Button, cn } from "../ui/index.js";
 import { ACCEPT_NEEDS_REASON, acceptWithChecksOf, requirementsWordsOf, resultActsOf, type ResultActKind, type ResultActs } from "../../result-acts.js";
 import { toneOf } from "./tone.js";
 import { RecheckStoppedForm, RebuildForm, StatusDetails, StatusHeadline, statusWhyLines } from "./status-summary.js";
@@ -257,11 +257,37 @@ function CheckItems({ panel, chatHref, answers, answer }: { panel: BrowserResult
           <p className="max-w-[75ch] text-sm font-medium">{wordsOf(item)}</p>
           {item.note !== null && <p className="max-w-[75ch] text-body text-muted-foreground">The agent says: {item.note}</p>}
           {item.excerpts.map(one => <Excerpt key={one.path} excerpt={one} changesHref={changesHref} />)}
-          {item.shots.length > 0 && <ul className="flex flex-wrap gap-2" aria-label="Screenshots">
-            {item.shots.map(shot => <li key={shot.src}><a href={shot.href} className="block overflow-hidden rounded-md border border-border hover:border-muted-foreground" title={shot.caption}>
-              <img src={shot.src} alt={shot.caption} loading="lazy" className="h-24 w-auto max-w-[12rem] object-cover phone:h-20" />
-            </a>{panel.canRequest && shot.image !== undefined && <Button variant="ghost" className="min-h-11" data-comment-image={JSON.stringify(shot.image)} data-image-caption={shot.caption}>Comment</Button>}</li>)}
-          </ul>}
+          {item.shots.length > 0 && (() => {
+            const { pairs, rest } = pairBeforeAfterShots(item.shots.map(shot => ({
+              ...shot,
+              ...(panel.canRequest && shot.image !== undefined ? { commentPayload: JSON.stringify(shot.image) } : {}),
+            })));
+            return <>
+              {pairs.map(pair => (
+                <BeforeAfterProof
+                  key={pair.key}
+                  label={pair.label}
+                  before={{
+                    src: pair.before.src,
+                    href: pair.before.href,
+                    caption: pair.before.caption,
+                    ...(pair.before.commentPayload === undefined ? {} : { commentPayload: pair.before.commentPayload }),
+                  }}
+                  after={{
+                    src: pair.after.src,
+                    href: pair.after.href,
+                    caption: pair.after.caption,
+                    ...(pair.after.commentPayload === undefined ? {} : { commentPayload: pair.after.commentPayload }),
+                  }}
+                />
+              ))}
+              {rest.length > 0 && <ul className="flex flex-wrap gap-2" aria-label="Screenshots">
+                {rest.map(shot => <li key={shot.src}><a href={shot.href} className="block overflow-hidden rounded-md border border-border hover:border-muted-foreground" title={shot.caption}>
+                  <img src={shot.src} alt={shot.caption} loading="lazy" className="h-24 w-auto max-w-[12rem] object-cover phone:h-20" />
+                </a>{panel.canRequest && shot.image !== undefined && <Button variant="ghost" className="min-h-11" data-comment-image={JSON.stringify(shot.image)} data-image-caption={shot.caption}>Comment</Button>}</li>)}
+              </ul>}
+            </>;
+          })()}
           <div className="flex flex-wrap gap-2">
             <Button variant="outline" aria-pressed={said === "right"} className="min-h-11 aria-pressed:bg-success-soft aria-pressed:text-success phone:flex-1" data-looks-right
               onClick={() => answer(item.id, said === "right" ? null : "right")}><Check />Looks right</Button>
@@ -524,7 +550,7 @@ function Details({ selected }: { selected: Selected }) {
   const rows: { id: string; title: string; hint: ReactNode; count?: number; body: ReactNode }[] = [
     { id: "intent", title: "Approved plan", hint: selected.intent === null ? null
       : <>{selected.intent.approval}{selected.intent.approvedAt != null && <> · <time dateTime={selected.intent.approvedAt} title={whenTitle(selected.intent.approvedAt)}>{threadWhen(selected.intent.approvedAt)}</time></>}</>,
-      body: selected.intent === null ? <p className="text-sm text-muted-foreground">No scope was filed for this task, so there is no approved goal or boundary to review.</p> : <ResultIntentBody intent={selected.intent} className="so-result-intent" /> },
+      body: selected.intent === null ? <p className="text-sm text-muted-foreground">No plan was filed for this task, so there is no approved goal or boundary to review.</p> : <ResultIntentBody intent={selected.intent} className="so-result-intent" /> },
     ...(selected.notes.length === 0 ? [] : [{ id: "notes", title: "Notes", hint: null, count: selected.notes.length,
       body: <ul className="flex flex-col gap-2 text-sm">{selected.notes.map((one, index) => <li key={index}><span className="text-muted-foreground">{one.author} · {shortWhen(one.at)}</span> {one.note}</li>)}</ul> }]),
     ...(why.length === 0 ? [] : [{ id: "why", title: "Recorded reasons", hint: null, count: why.length,
