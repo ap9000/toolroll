@@ -14,9 +14,9 @@ in with 1Password without showing agents your passwords, and much more you can d
 - Agents → Live: watch each agent's changes as they happen, open its inspector beside the grid, and see its subagents.
   On the Mac: the Live Fleet grid (⇧⌘L) with hover previews.
 - Shared browser (Agents → Live, and on the Mac): one Chrome you and your agents share; take it over from your phone.
-  1Password fills sign-ins into real login fields, and agents only ever see masked values.
+  1Password fills sign-ins into real login fields (once you've set a password); agents only ever see masked values.
 - Settings → Standing directions: plain-language rules that every lead chat, plan, build and review follows, for all
-  projects or one.
+  projects or one. The lead can draft one for you; it waits, turned off, until you turn it on.
 - Lead chat: take a message back within 60 seconds, attach files on the web and Mac, and dictate on the Mac and iPhone.
 - Mac: a floating card and lead overlay (⌃⇧O) to decide without switching windows; put a card off with Later.
 - First run finds the coding agents you already have installed and signed in, in the terminal, the console and the Mac.
