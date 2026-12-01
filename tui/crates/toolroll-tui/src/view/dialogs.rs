@@ -273,6 +273,7 @@ pub(super) fn draw_dialog(f: &mut Frame, app: &mut App, area: Rect) {
             return;
         }
         Mode::TaskBuilder { .. } => return draw_task_builder(f, app, area),
+        Mode::LiveFleet => (" Live fleet ", crate::fleet::lines(app, area)),
         Mode::Help => (" Keys ", help_lines(app, area)),
         Mode::Palette(_) => (" Commands ", palette_lines(app, area)),
         Mode::Settings => (

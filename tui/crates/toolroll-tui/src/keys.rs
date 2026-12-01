@@ -100,7 +100,8 @@ actions! {
     Browser = "browser", Global, Act, "Open Toolroll in your browser", ["w"];
     Help = "help", Global, Act, "Keys", ["?"];
     Quit = "quit", Global, Act, "Quit", ["q"];
-    Layout = "layout", Global, Layout, "Next layout (focused, side by side, grid of four)", ["L"];
+    LiveFleet = "live-fleet", Global, Layout, "Live fleet overview", ["L"];
+    Layout = "layout", Global, Layout, "Next layout (focused, side by side, grid of four)", ["V"];
     NextPane = "next-pane", Global, Layout, "Next pane", ["o"];
     PreviousPane = "previous-pane", Global, Layout, "Previous pane", ["O"];
     ListNarrower = "list-narrower", Global, Layout, "Narrower list (or the focused panel, when split)", ["<"];
@@ -273,6 +274,11 @@ const PAIRS: &[(Action, Action, &str)] = &[
     (Action::NextTab, Action::PreviousTab, "Next / previous tab"),
     (Action::ScrollUp, Action::ScrollDown, "Scroll up / down"),
     (
+        Action::LiveFleet,
+        Action::Layout,
+        "Live fleet overview / next layout",
+    ),
+    (
         Action::NextPane,
         Action::PreviousPane,
         "Next / previous pane",
@@ -358,6 +364,7 @@ fn help_words(a: Action) -> Option<&'static str> {
         Action::Palette => "Every action, task and setting",
         Action::Copy => "Copy to your terminal's scrollback",
         Action::Help => "These keys",
+        Action::LiveFleet => "Live fleet overview",
         Action::Layout => "Next layout (one, two or four panels)",
         Action::Agents => "Agents: add, sign in, choose models",
         Action::Follow => "Follow the newest",

@@ -4,9 +4,10 @@ use crate::text::clean;
 use crossterm::event::KeyCode;
 use ratatui::layout::Rect;
 use toolroll_api::{
-    ActOutcome, AgentsRead, ApiError, ApprovalCard, ChatSendOutcome, LeadChat, LiveRecord,
-    LiveSessionWindow, LiveSignal, LiveThreads, NeedRow, ProposalActOutcome, Question, ResultDiff,
-    ResultDiffContext, ResultDiffFile, StepCards, TermEvent, TermSend, WorkRow, WorkRows,
+    ActOutcome, AgentsRead, ApiError, ApprovalCard, ChatSendOutcome, LeadChat, LiveFleetResponse,
+    LiveRecord, LiveRunDiff, LiveRunDiffFile, LiveSessionWindow, LiveSignal, LiveThreads, NeedRow,
+    ProposalActOutcome, Question, ResultDiff, ResultDiffContext, ResultDiffFile, StepCards,
+    TermEvent, TermSend, WorkRow, WorkRows,
 };
 
 /// How the screen ended (the launcher reads it: tui-launch.ts TUI_EXIT).
@@ -525,6 +526,8 @@ pub enum Mode {
     LeadProviders(Option<crate::chat_providers::Membership>),
     /// Confirming a Lead proposal card (pinned lines, `seen_end` gate, and explicit arming if irreversible).
     ConfirmProposal(crate::chat::ProposalPin),
+    /// Compact Live Fleet Overview modal (`L`): active agents, selection, focus/split/pause/steer/stop.
+    LiveFleet,
     Help,
     /// The settings in use and their file (settings.rs): read-only, but `t` changes the theme for the session.
     Settings,
@@ -889,6 +892,11 @@ pub enum Effect {
     },
     FetchDiff(DiffAsk),
     FetchDiffFile(FileAsk),
+    /// Live worktree diff for an active run (`GET /agents/live/run/<id>/diff[?file=<n>]`).
+    FetchLiveRunDiff(DiffAsk),
+    FetchLiveRunDiffFile(FileAsk),
+    /// Live Fleet overview of active agents (`GET /agents/live`).
+    FetchLiveFleet,
     /// A Flexible thread's changes since it started (GET /agents/live/thread/<id>/diff): answered as a task's are.
     FetchThreadDiff(DiffAsk),
     FetchThreadDiffFile(FileAsk),
@@ -1060,6 +1068,9 @@ pub enum Msg {
     Live(i64, &'static str, Result<LiveSessionWindow, ApiError>),
     Diff(DiffAsk, Result<ResultDiff, ApiError>),
     DiffFile(FileAsk, Result<ResultDiffFile, ApiError>),
+    LiveRunDiff(DiffAsk, Result<LiveRunDiff, ApiError>),
+    LiveRunDiffFile(FileAsk, Result<LiveRunDiffFile, ApiError>),
+    LiveFleet(Result<LiveFleetResponse, ApiError>),
     Threads(Result<LiveThreads, ApiError>),
     Thread(String, Result<LiveSessionWindow, ApiError>),
     Context(ContextAsk, Result<ResultDiffContext, ApiError>),

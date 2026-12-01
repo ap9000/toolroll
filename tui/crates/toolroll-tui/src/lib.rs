@@ -6,6 +6,7 @@ pub mod bootstrap;
 pub mod chat;
 pub mod chat_providers;
 pub mod editor;
+pub mod fleet;
 pub mod guard;
 pub mod keys;
 pub mod link;

@@ -87,20 +87,23 @@ struct DiffFileView: View {
     private var review: DiffReview { DiffReviews.shared.review(task: route.task, run: route.run) }
     private var state: DiffReview.FileState { review.state(route.file) }
     private var list: ResultDiff? {
+        if route.isLiveRun, let live = appState.liveRunDiff(route.run).value {
+            return live.asResultDiff
+        }
         guard let value = appState.diff(route.task).value, value.run == route.run else { return nil }
         return value
     }
 
-    /// Comments go back only on the task's current result, to a Mac that takes them.
+    /// Comments go back only on the task's current sealed result, to a Mac that takes them.
     private var canComment: Bool {
-        guard let list, list.current == true, list.source != nil else { return false }
+        guard !route.isLiveRun, let list, list.current == true, list.source != nil else { return false }
         return appState.macFeatures?.contains(WorkFeature.flag) == true
     }
 
     private var siblings: [DiffRoute] {
         guard let value = list, let run = value.run else { return [route] }
         let routes = value.files.filter { !$0.binary }.map {
-            DiffRoute(task: route.task, run: run, file: $0.file, path: $0.path, additions: $0.additions, deletions: $0.deletions)
+            DiffRoute(task: route.task, run: run, file: $0.file, path: $0.path, additions: $0.additions, deletions: $0.deletions, isLiveRun: route.isLiveRun)
         }
         return routes.contains(route) ? routes : [route]
     }
@@ -154,9 +157,16 @@ struct DiffFileView: View {
             }
         }
         .safeAreaInset(edge: .bottom) { bottomBar }
-        .task(id: "\(appState.refreshTick)#\(route.task)#\(route.run)#\(route.file)") {
-            if list == nil { await appState.loadDiff(route.task, quiet: true) }
-            await review.load(file: route.file, app: appState)
+        .task(id: "\(appState.refreshTick)#\(route.task)#\(route.run)#\(route.file)#\(route.isLiveRun)") {
+            if route.isLiveRun {
+                if appState.liveRunDiff(route.run).value == nil {
+                    await appState.loadLiveRunDiff(runId: route.run, taskId: route.task, quiet: true)
+                }
+                await review.load(file: route.file, app: appState, liveRun: true)
+            } else {
+                if list == nil { await appState.loadDiff(route.task, quiet: true) }
+                await review.load(file: route.file, app: appState)
+            }
         }
         .sheet(item: $commenting) { target in
             LineCommentSheet(target: target, initial: review.draft(for: target.key)?.note ?? "") { note in
@@ -230,6 +240,20 @@ struct DiffFileView: View {
 
     private var pinnedFileHeader: some View {
         HStack(spacing: 8) {
+            if route.isLiveRun {
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(ToolrollTheme.info)
+                        .frame(width: 6, height: 6)
+                        .accessibilityHidden(true)
+                    Text("Live")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(ToolrollTheme.info)
+                }
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(ToolrollTheme.infoSoft, in: Capsule())
+            }
             Text(route.path)
                 .font(.caption.monospaced())
                 .foregroundStyle(ToolrollTheme.muted)
@@ -349,7 +373,7 @@ struct DiffFileView: View {
             Text(failure)
                 .font(.subheadline)
                 .foregroundStyle(ToolrollTheme.muted)
-            Button("Try again") { Task { await review.retry(file: route.file, app: appState) } }
+            Button("Try again") { Task { await review.retry(file: route.file, app: appState, liveRun: route.isLiveRun) } }
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(ToolrollTheme.ink)
                 .frame(minHeight: 44)

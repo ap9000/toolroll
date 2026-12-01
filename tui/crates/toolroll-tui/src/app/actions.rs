@@ -700,6 +700,7 @@ impl App {
                 );
                 vec![]
             }
+            Action::LiveFleet => crate::fleet::open(self),
             Action::Layout => self.next_layout(),
             Action::NextPane | Action::PreviousPane if self.chat_split_active() => {
                 self.focus = Focus::Detail;
@@ -1345,6 +1346,29 @@ impl App {
                 ("key", key),
             ],
             format!("Note sent to {}.", self.attempt_words(run)),
+        )
+    }
+
+    /// Pause or resume a specific run from the Fleet overview modal.
+    pub(crate) fn pause_run(&mut self, task: &str, run: i64, resume: bool) -> Vec<Effect> {
+        let request = self.token(24);
+        let path = format!("/t/{}/pause", toolroll_api::client::encode(task));
+        let mut fields = vec![
+            ("run", run.to_string()),
+            ("request", request),
+            ("return", "task".to_string()),
+        ];
+        if resume {
+            fields.push(("mode", "resume".into()));
+        }
+        self.act(
+            path,
+            fields,
+            if resume {
+                format!("Resuming run #{run}.")
+            } else {
+                format!("Pausing run #{run}.")
+            },
         )
     }
 

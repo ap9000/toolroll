@@ -346,6 +346,19 @@ impl Loop {
                 let r = client.diff_file(&ask.task, ask.run, ask.file).await;
                 let _ = tx.send(Msg::DiffFile(ask, r));
             })),
+            Effect::FetchLiveRunDiff(ask) => drop(tokio::spawn(async move {
+                let run_id = ask.run.unwrap_or(0);
+                let r = client.fetch_live_run_diff(run_id).await;
+                let _ = tx.send(Msg::LiveRunDiff(ask, r));
+            })),
+            Effect::FetchLiveRunDiffFile(ask) => drop(tokio::spawn(async move {
+                let r = client.fetch_live_run_diff_file(ask.run, ask.file).await;
+                let _ = tx.send(Msg::LiveRunDiffFile(ask, r));
+            })),
+            Effect::FetchLiveFleet => drop(tokio::spawn(async move {
+                let r = client.agents_live().await;
+                let _ = tx.send(Msg::LiveFleet(r));
+            })),
             Effect::FetchThreadDiff(ask) => {
                 if remote.is_none() {
                     drop(tokio::spawn(async move {

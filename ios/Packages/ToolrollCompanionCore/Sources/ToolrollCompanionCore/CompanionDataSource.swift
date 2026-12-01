@@ -12,8 +12,19 @@ public protocol CompanionDataSource: Sendable {
     /// One file's hunks; `file` is the entry's index from `ResultDiff.files`.
     func taskDiffFile(task: String, run: Int, file: Int) async throws -> ResultDiffFile
     func runWindow(run: Int, cursor: String?) async throws -> LiveSessionWindow
+    /// One window of a run's live records for `file` (`main` or `sub`).
+    func runWindow(run: Int, cursor: String?, file: LiveStreamFile?) async throws -> LiveSessionWindow
     /// Live records as they happen. Ending the stream stops watching only; the run keeps going.
     func watchRun(run: Int, cursor: String?) async throws -> AsyncThrowingStream<LiveRecord, Error>
+    /// Live records for `file` (`main` or `sub`).
+    func watchRun(run: Int, cursor: String?, file: LiveStreamFile?) async throws -> AsyncThrowingStream<LiveRecord, Error>
+
+    // MARK: Multi-Agent Live Fleet & In-Flight Inspection (`agents.live`, `run.diff`, `task.pause` / `task.resume`)
+    func agentsLive() async throws -> LiveFleetResponse
+    func liveRunDiff(runId: Int) async throws -> LiveRunDiff
+    func liveRunDiffFile(runId: Int, file: Int) async throws -> LiveRunDiffFile
+    func pauseTask(id: String) async throws -> TaskPauseResumeResult
+    func resumeLiveTask(id: String) async throws -> TaskPauseResumeResult
 
     // MARK: Gate 2 Passkey Registration & Approvals (ADR 0005)
     func passkeyStatus() async throws -> PasskeyStatus
@@ -141,6 +152,34 @@ public extension CompanionDataSource {
     func workRows(view: WorkView, cursor: String?, order: NeedsOrder) async throws -> WorkRows {
         try await workRows(view: view, cursor: cursor)
     }
+
+    func runWindow(run: Int, cursor: String?, file: LiveStreamFile?) async throws -> LiveSessionWindow {
+        try await runWindow(run: run, cursor: cursor)
+    }
+
+    func watchRun(run: Int, cursor: String?, file: LiveStreamFile?) async throws -> AsyncThrowingStream<LiveRecord, Error> {
+        try await watchRun(run: run, cursor: cursor)
+    }
+
+    func agentsLive() async throws -> LiveFleetResponse {
+        throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Update Toolroll on your Mac for live fleet status.")
+    }
+
+    func liveRunDiff(runId: Int) async throws -> LiveRunDiff {
+        throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Update Toolroll on your Mac for live worktree diffs.")
+    }
+
+    func liveRunDiffFile(runId: Int, file: Int) async throws -> LiveRunDiffFile {
+        throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Update Toolroll on your Mac for live worktree diffs.")
+    }
+
+    func pauseTask(id: String) async throws -> TaskPauseResumeResult {
+        throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Update Toolroll on your Mac to pause running tasks.")
+    }
+
+    func resumeLiveTask(id: String) async throws -> TaskPauseResumeResult {
+        throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Update Toolroll on your Mac to resume paused tasks.")
+    }
 }
 
 public extension CompanionDataSource {
@@ -218,6 +257,39 @@ public struct LiveCompanionSource: CompanionDataSource {
     private struct RunParams: Encodable, Sendable {
         let run: String
         let cursor: String?
+        let file: String?
+
+        private enum CodingKeys: String, CodingKey { case run, cursor, file }
+
+        func encode(to encoder: Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encode(run, forKey: .run)
+            try c.encodeIfPresent(cursor, forKey: .cursor)
+            if let file { try c.encode(file, forKey: .file) }
+        }
+    }
+
+    private struct LiveRunDiffParams: Encodable, Sendable {
+        let run: String
+        let file: Int?
+    }
+
+    private struct TaskIdParams: Encodable, Sendable {
+        let id: String
+    }
+
+    /// Exact params sent for `run.window.read` and `run.watch.subscribe` (omits `file` for default main stream).
+    static func runStreamParams(run: Int, cursor: String?, file: LiveStreamFile?) -> some Encodable & Sendable {
+        let fileParam: String? = (file == .sub) ? LiveStreamFile.sub.rawValue : nil
+        return RunParams(run: String(run), cursor: cursor, file: fileParam)
+    }
+
+    static func liveRunDiffParams(runId: Int, file: Int? = nil) -> some Encodable & Sendable {
+        LiveRunDiffParams(run: String(runId), file: file)
+    }
+
+    static func taskIdParams(id: String) -> some Encodable & Sendable {
+        TaskIdParams(id: id)
     }
 
     public func workRows(view: WorkView, cursor: String?) async throws -> WorkRows {
@@ -241,12 +313,40 @@ public struct LiveCompanionSource: CompanionDataSource {
     }
 
     public func runWindow(run: Int, cursor: String?) async throws -> LiveSessionWindow {
-        try await client.call("run.window.read", params: RunParams(run: String(run), cursor: cursor))
+        try await runWindow(run: run, cursor: cursor, file: nil)
+    }
+
+    public func runWindow(run: Int, cursor: String?, file: LiveStreamFile?) async throws -> LiveSessionWindow {
+        try await client.call("run.window.read", params: Self.runStreamParams(run: run, cursor: cursor, file: file))
     }
 
     public func watchRun(run: Int, cursor: String?) async throws -> AsyncThrowingStream<LiveRecord, Error> {
-        let raw = try await client.watch(method: "run.watch.subscribe", params: RunParams(run: String(run), cursor: cursor))
+        try await watchRun(run: run, cursor: cursor, file: nil)
+    }
+
+    public func watchRun(run: Int, cursor: String?, file: LiveStreamFile?) async throws -> AsyncThrowingStream<LiveRecord, Error> {
+        let raw = try await client.watch(method: "run.watch.subscribe", params: Self.runStreamParams(run: run, cursor: cursor, file: file))
         return Self.decodeRecords(raw)
+    }
+
+    public func agentsLive() async throws -> LiveFleetResponse {
+        try await client.call("agents.live", params: EmptyParams())
+    }
+
+    public func liveRunDiff(runId: Int) async throws -> LiveRunDiff {
+        try await client.call("run.diff", params: Self.liveRunDiffParams(runId: runId, file: nil))
+    }
+
+    public func liveRunDiffFile(runId: Int, file: Int) async throws -> LiveRunDiffFile {
+        try await client.call("run.diff", params: Self.liveRunDiffParams(runId: runId, file: file))
+    }
+
+    public func pauseTask(id: String) async throws -> TaskPauseResumeResult {
+        try await client.call("task.pause", params: Self.taskIdParams(id: id))
+    }
+
+    public func resumeLiveTask(id: String) async throws -> TaskPauseResumeResult {
+        try await client.call("task.resume", params: Self.taskIdParams(id: id))
     }
 
     private struct EmptyParams: Encodable, Sendable {}
@@ -854,5 +954,106 @@ public struct DemoCompanionSource: CompanionDataSource {
 
     public func approvalsUnlock(minutes: Int, challenge: String, assertion: WebAuthnAssertion) async throws -> ApprovalsUnlockResponse {
         throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "The demo has nothing to unlock.")
+    }
+
+    public func runWindow(run: Int, cursor: String?, file: LiveStreamFile?) async throws -> LiveSessionWindow {
+        guard file == .sub else { return try await runWindow(run: run, cursor: cursor) }
+        try await Task.sleep(for: latency)
+        let now = ISO8601DateFormatter().string(from: Date())
+        let records: [LiveRecord] = [
+            LiveRecord(kind: .child, at: now, stream: 1, parent: "step-1", desc: "Inspect diff helpers"),
+            LiveRecord(kind: .step, at: now, stepId: "sub-1", stepKind: "command", target: "swift test --filter LiveFleet", stream: 1),
+            LiveRecord(kind: .done, at: now, stepId: "sub-1", ok: true, out: ["Test run with 12 tests passed."], stream: 1),
+            LiveRecord(kind: .child, at: now, stream: 2, parent: "step-1", desc: "Check edge cases"),
+            LiveRecord(kind: .step, at: now, stepId: "sub-2", stepKind: "read", target: "Sources/CompanionLiveFleet.swift", stream: 2),
+        ]
+        return LiveSessionWindow(
+            version: 1,
+            session: LiveSessionRef(kind: "run", id: .run(run), task: nil),
+            room: "agent:\(run)",
+            live: true,
+            file: "sub",
+            window: LiveWindow(ok: true, records: records, cursor: "demo-sub-1", restarted: false, earlier: false, quarantined: 0, skipped: 0, more: false, reason: nil)
+        )
+    }
+
+    public func watchRun(run: Int, cursor: String?, file: LiveStreamFile?) async throws -> AsyncThrowingStream<LiveRecord, Error> {
+        guard file == .sub else { return try await watchRun(run: run, cursor: cursor) }
+        let interval = recordInterval
+        let (stream, continuation) = AsyncThrowingStream<LiveRecord, Error>.makeStream()
+        let task = Task {
+            try? await Task.sleep(for: interval)
+            if !Task.isCancelled {
+                let now = ISO8601DateFormatter().string(from: Date())
+                continuation.yield(LiveRecord(kind: .done, at: now, stepId: "sub-2", ok: true, out: ["Verified defensive decoding"], stream: 2))
+            }
+            continuation.finish()
+        }
+        continuation.onTermination = { _ in task.cancel() }
+        return stream
+    }
+
+    public func agentsLive() async throws -> LiveFleetResponse {
+        try await Task.sleep(for: latency)
+        let all = try CompanionDemoFixtures.workRows()
+        let running = all.rows.filter { $0.group == .building }
+        let tiles: [LiveFleetTile] = running.enumerated().map { idx, row in
+            LiveFleetTile(
+                runId: idx == 0 ? CompanionDemoFixtures.runningRun : CompanionDemoFixtures.runningRun + idx,
+                taskId: row.id,
+                title: row.title,
+                project: row.project,
+                role: "builder",
+                provider: "claude",
+                model: "sonnet",
+                state: "working",
+                now: row.detail ?? "Running unit tests",
+                subagentCount: 2,
+                changedFiles: 3,
+                insertions: 48,
+                deletions: 9,
+                startedAt: ISO8601DateFormatter().string(from: Date().addingTimeInterval(-185)),
+                local: true
+            )
+        }
+        return LiveFleetResponse(version: 1, tiles: tiles)
+    }
+
+    public func liveRunDiff(runId: Int) async throws -> LiveRunDiff {
+        try await Task.sleep(for: latency)
+        let sample = try CompanionDemoFixtures.diff(task: CompanionDemoFixtures.reviewTask)
+        return LiveRunDiff(
+            version: sample.version,
+            task: CompanionDemoFixtures.runningTask,
+            run: runId,
+            totals: sample.totals,
+            files: sample.files,
+            patchTruncated: sample.patchTruncated,
+            problem: sample.problem,
+            live: true
+        )
+    }
+
+    public func liveRunDiffFile(runId: Int, file: Int) async throws -> LiveRunDiffFile {
+        try await Task.sleep(for: latency)
+        let sample = try CompanionDemoFixtures.diffFile(task: CompanionDemoFixtures.reviewTask, file: file)
+        return LiveRunDiffFile(
+            version: sample.version,
+            task: CompanionDemoFixtures.runningTask,
+            run: runId,
+            file: sample.file,
+            linesTruncated: sample.linesTruncated,
+            live: true
+        )
+    }
+
+    public func pauseTask(id: String) async throws -> TaskPauseResumeResult {
+        try await Task.sleep(for: latency)
+        return TaskPauseResumeResult(ok: true, id: id, paused: true, resumed: false)
+    }
+
+    public func resumeLiveTask(id: String) async throws -> TaskPauseResumeResult {
+        try await Task.sleep(for: latency)
+        return TaskPauseResumeResult(ok: true, id: id, paused: false, resumed: true)
     }
 }

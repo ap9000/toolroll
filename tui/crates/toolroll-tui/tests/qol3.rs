@@ -253,7 +253,7 @@ fn resize_the_list_or_the_focused_split_and_even_them() {
     app.key(key('='));
     assert_eq!(app.split, usual);
     // Side by side: the same keys move the split the focused panel shares.
-    let fx = app.key(key('L'));
+    let fx = app.key(key('V'));
     answer(&mut app, fx);
     app.key(key('>'));
     assert_eq!(app.panes.ratio_x, 55);
@@ -278,9 +278,9 @@ fn resize_the_list_or_the_focused_split_and_even_them() {
 #[test]
 fn zoom_shows_the_focused_panel_alone_and_comes_back() {
     let mut app = on("t-live");
-    let fx = app.key(key('L'));
+    let fx = app.key(key('V'));
     answer(&mut app, fx);
-    let fx = app.key(key('L'));
+    let fx = app.key(key('V'));
     answer(&mut app, fx);
     assert_eq!(app.panes.layout, Layout::Grid);
     app.key(key('z'));
@@ -353,7 +353,7 @@ fn a_double_click_on_the_divider_resets_the_width() {
 #[test]
 fn a_narrow_window_is_one_column() {
     let mut app = on("t-live");
-    let fx = app.key(key('L'));
+    let fx = app.key(key('V'));
     answer(&mut app, fx);
     let shown = screen(&mut app, 60, 26);
     assert!(shown.lines().next().unwrap().contains("NARROW"), "{shown}");
@@ -406,7 +406,7 @@ fn the_view_round_trips_through_the_file_per_project() {
     let mut app = on("t-live");
     app.key(key('>'));
     app.key(key('b'));
-    let fx = app.key(key('L'));
+    let fx = app.key(key('V'));
     answer(&mut app, fx);
     app.key(key('>'));
     app.unread.insert("t-old".into());
@@ -554,7 +554,7 @@ fn focus_follows_the_mouse_only_when_set() {
         let mut prefs = Prefs::default();
         prefs.settings.focus_follows_mouse = on_setting;
         let mut app = app_with(prefs, "t-live");
-        let fx = app.key(key('L'));
+        let fx = app.key(key('V'));
         answer(&mut app, fx);
         screen(&mut app, 160, 34);
         let b = app.panes.areas[1];

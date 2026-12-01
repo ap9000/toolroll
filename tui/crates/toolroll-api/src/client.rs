@@ -1189,6 +1189,43 @@ impl Client {
         )
     }
 
+    /// Live worktree diff index for an active run (`GET /agents/live/run/<id>/diff`).
+    pub async fn fetch_live_run_diff(&self, run_id: i64) -> Result<crate::LiveRunDiff, ApiError> {
+        versioned(
+            self.get::<crate::LiveRunDiff>(
+                &format!("/agents/live/run/{run_id}/diff"),
+                "the live worktree changes",
+            )
+            .await?,
+            |r| r.version,
+        )
+    }
+
+    /// Live worktree diff hunks for one file of an active run (`GET /agents/live/run/<id>/diff?file=<n>`).
+    pub async fn fetch_live_run_diff_file(
+        &self,
+        run_id: i64,
+        file: i64,
+    ) -> Result<crate::LiveRunDiffFile, ApiError> {
+        versioned(
+            self.get::<crate::LiveRunDiffFile>(
+                &format!("/agents/live/run/{run_id}/diff?file={file}"),
+                "the live file's changes",
+            )
+            .await?,
+            |r| r.version,
+        )
+    }
+
+    /// Live Fleet overview of currently running and recently ended agents (`GET /agents/live`).
+    pub async fn agents_live(&self) -> Result<crate::LiveFleetResponse, ApiError> {
+        versioned(
+            self.get::<crate::LiveFleetResponse>("/agents/live", "the live fleet")
+                .await?,
+            |r| r.version,
+        )
+    }
+
     /// Lines `from`..`from + count - 1` of a result's file at its head (context a hunk hides).
     pub async fn diff_context(
         &self,

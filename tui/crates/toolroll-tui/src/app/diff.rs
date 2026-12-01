@@ -26,8 +26,8 @@ impl App {
 
     // ---- the changes: asked, matched, and agreed with the result waiting -------------------------------------------
 
-    /// Read the task's changes: the build waiting for review when the steps name one, else the newest. A thread's are
-    /// what it changed since it started.
+    /// Read the task's changes: the build waiting for review when the steps name one, else the live worktree diff while
+    /// building, else the newest sealed result. A thread's are what it changed since it started.
     pub(super) fn ask_diff(&mut self, task: String) -> Effect {
         self.diff_gen += 1;
         if self.thread_selected().as_deref() == Some(task.as_str()) {
@@ -39,15 +39,27 @@ impl App {
             self.diff_wanted = Some(ask.clone());
             return Effect::FetchThreadDiff(ask);
         }
-        let run = self
+        let matching_steps = self
             .steps
             .as_ref()
-            .filter(|s| s.task.id == task || s.task.root == task)
+            .filter(|s| s.task.id == task || s.task.root == task);
+        let review_run = matching_steps
             .and_then(|s| s.review.as_ref())
             .map(|r| r.run);
+        if review_run.is_none() {
+            if let Some(live_run) = matching_steps.and_then(|s| s.live_run) {
+                let ask = DiffAsk {
+                    task,
+                    run: Some(live_run),
+                    gen: self.diff_gen,
+                };
+                self.diff_wanted = Some(ask.clone());
+                return Effect::FetchLiveRunDiff(ask);
+            }
+        }
         let ask = DiffAsk {
             task,
-            run,
+            run: review_run,
             gen: self.diff_gen,
         };
         self.diff_wanted = Some(ask.clone());
@@ -67,7 +79,58 @@ impl App {
         if thread {
             return Effect::FetchThreadDiffFile(ask);
         }
+        if self.diff_is_live {
+            return Effect::FetchLiveRunDiffFile(ask);
+        }
         Effect::FetchDiffFile(ask)
+    }
+
+    /// Live worktree diff index answer from `GET /agents/live/run/<id>/diff`.
+    pub(super) fn got_live_diff(
+        &mut self,
+        ask: DiffAsk,
+        live: toolroll_api::LiveRunDiff,
+    ) -> Vec<Effect> {
+        if self.diff_wanted.as_ref() != Some(&ask)
+            || self.selected_id().as_deref() != Some(ask.task.as_str())
+        {
+            return vec![];
+        }
+        let fallback_run = ask.run.unwrap_or(0);
+        let (diff, is_live) = live.into_result_diff(&ask.task, fallback_run);
+        self.diff_is_live = is_live;
+        self.got_diff(ask, diff)
+    }
+
+    /// Live worktree file hunks answer from `GET /agents/live/run/<id>/diff?file=<n>`.
+    pub(super) fn got_live_diff_file(
+        &mut self,
+        ask: FileAsk,
+        live_file: toolroll_api::LiveRunDiffFile,
+    ) -> Vec<Effect> {
+        let (file, is_live) = live_file.into_result_diff_file(&ask.task, ask.run);
+        if !is_live {
+            self.diff_is_live = false;
+        }
+        self.got_diff_file(ask, file)
+    }
+
+    /// Fall back cleanly from a live worktree diff read (e.g. 404 once finished) to sealed `/t/<id>/diff`.
+    pub(super) fn fallback_sealed_diff(&mut self, ask: DiffAsk) -> Vec<Effect> {
+        if self.diff_wanted.as_ref() != Some(&ask)
+            || self.selected_id().as_deref() != Some(ask.task.as_str())
+        {
+            return vec![];
+        }
+        self.diff_is_live = false;
+        self.diff_gen += 1;
+        let sealed = DiffAsk {
+            task: ask.task,
+            run: None,
+            gen: self.diff_gen,
+        };
+        self.diff_wanted = Some(sealed.clone());
+        vec![Effect::FetchDiff(sealed)]
     }
 
     /// A diff index answer: taken only when it is the read wanted, for the task selected and the build asked. A new

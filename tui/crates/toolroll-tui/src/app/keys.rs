@@ -101,6 +101,7 @@ impl App {
                 };
                 vec![]
             }
+            Mode::LiveFleet => crate::fleet::key(self, key),
             Mode::Help => {
                 self.mode = if key.code == KeyCode::Char('s') {
                     Mode::Settings

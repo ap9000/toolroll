@@ -89,6 +89,7 @@ struct IPadRootView: View {
     @State private var showScanner = false
     @State private var confirmRemove = false
     @State private var refreshed = 0
+    @State private var watchTarget: WorkInboxView.LiveWatchTarget?
     @Bindable private var commands = AppCommands.shared
     @Bindable private var router = SystemRouter.shared
 
@@ -103,7 +104,10 @@ struct IPadRootView: View {
                 appState: appState, chat: chat, selection: $selection, filter: $filter,
                 newTask: { showNewTask = true }, canvas: { showCanvas = true }, browser: { showBrowser = true }, settings: { showSettings = true },
                 jump: { showJump = true }, pairAnother: { showScanner = true }, pairAgain: { showScanner = true },
-                remove: { confirmRemove = true }
+                remove: { confirmRemove = true },
+                watchLive: { taskId, runId, title in
+                    watchTarget = WorkInboxView.LiveWatchTarget(taskId: taskId, run: runId, title: title)
+                }
             )
             .navigationSplitViewColumnWidth(min: 300, ideal: 360, max: 440)
             .toolbar(.hidden, for: .navigationBar)
@@ -135,6 +139,15 @@ struct IPadRootView: View {
                 showScanner = false
                 appState.startPairing(payload: payload)
             }
+        }
+        .sheet(item: $watchTarget) { target in
+            LiveWatchView(
+                appState: appState,
+                taskId: target.taskId,
+                run: target.run,
+                title: target.title,
+                steer: appState.steps(target.taskId).value?.steer
+            )
         }
         .onChange(of: showScanner) { _, shown in appState.presentingSystemUI = shown }
         .confirmationDialog("Remove from this \(CompanionDeviceName.current)?", isPresented: $confirmRemove, titleVisibility: .visible) {
@@ -288,6 +301,7 @@ private struct IPadSidebar: View {
     let pairAnother: () -> Void
     let pairAgain: () -> Void
     let remove: () -> Void
+    let watchLive: (String, Int, String) -> Void
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private var page: Loadable<InboxPage> { appState.inbox(filter.view) }
@@ -329,21 +343,24 @@ private struct IPadSidebar: View {
             guard !appState.isTerminal else { return }
             await appState.loadInbox(filter.view)
             if filter != .running { await appState.loadInbox(.running, quiet: true) }
+            await appState.loadLiveFleet(quiet: true)
             appState.refreshOtherMacs(force: true)
         }
         .task(id: "\(filter.rawValue)#\(appState.refreshTick)#\(appState.isDemoMode)") {
             await appState.loadInbox(filter.view)
             if filter != .running { await appState.loadInbox(.running, quiet: true) }
             if filter == .needsYou { await appState.loadInbox(.completed, quiet: true) }
+            await appState.loadLiveFleet(quiet: true)
             await prefetch()
         }
         .task(id: "\(filter.rawValue)#\(appState.isDemoMode)") {
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(15))
+                try? await Task.sleep(for: .seconds(filter == .running ? 5 : 15))
                 guard !Task.isCancelled else { return }
                 if appState.canAutoRefresh {
                     await appState.loadInbox(filter.view, quiet: true)
                     if filter != .running { await appState.loadInbox(.running, quiet: true) }
+                    await appState.loadLiveFleet(quiet: true)
                 }
             }
         }
@@ -531,11 +548,13 @@ private struct IPadSidebar: View {
 
     private func taskRow(_ row: WorkRow, diff: ResultDiff?) -> some View {
         let selected = selection == .task(row.id)
+        let steps = appState.steps(row.id).value
+        let tile = appState.liveTile(for: row.id)
         return Button {
             selection = .task(row.id)
             chat.tab = .work
         } label: {
-            WorkRowCard(row: row, steps: appState.steps(row.id).value, diff: diff, offline: appState.isOffline)
+            WorkRowCard(row: row, steps: steps, diff: diff, liveTile: tile, offline: appState.isOffline)
                 .overlay {
                     if selected {
                         RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(ToolrollTheme.ink, lineWidth: 1.5)
@@ -546,6 +565,19 @@ private struct IPadSidebar: View {
         .hoverEffect(.lift)
         .opacity(appState.isOffline ? 0.72 : 1)
         .accessibilityAddTraits(selected ? .isSelected : [])
+        .modifier(WorkRowPeekContextMenu(
+            appState: appState,
+            row: row,
+            steps: steps,
+            liveTile: tile,
+            onOpen: {
+                selection = .task(row.id)
+                chat.tab = .work
+            },
+            onWatchLive: { runId in
+                watchLive(row.id, runId, row.title)
+            }
+        ))
     }
 
     private var emptyTitle: String {

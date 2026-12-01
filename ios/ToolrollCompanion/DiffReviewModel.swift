@@ -108,11 +108,23 @@ final class DiffReview {
     // MARK: Reading
 
     /// Reads the file's parts in order until it is whole (each part fits the Mac's frame limit). Stops when cancelled.
-    func load(file: Int, app: CompanionAppState) async {
+    func load(file: Int, app: CompanionAppState, liveRun: Bool = false) async {
         guard !state(file).loading else { return }
         change(file) { $0.loading = true; $0.failure = nil }
         defer { change(file) { $0.loading = false } }
         let task = task, run = run, scope = bound(app)
+        if liveRun {
+            do {
+                let liveFile = try await app.chatFetch(scope: scope) { try await $0.liveRunDiffFile(runId: run, file: file) }
+                change(file) { state in
+                    state.assembly = DiffFileAssembly()
+                    state.assembly.add(ResultDiffFilePart(whole: liveFile.asResultDiffFile))
+                }
+            } catch {
+                if !(error is CancellationError) { change(file) { $0.failure = loadFailureMessage(error) } }
+            }
+            return
+        }
         while let part = state(file).assembly.nextPart, !Task.isCancelled {
             do {
                 let next = try await app.chatFetch(scope: scope) { try await $0.taskDiffFilePart(task: task, run: run, file: file, part: part) }
@@ -124,9 +136,9 @@ final class DiffReview {
         }
     }
 
-    func retry(file: Int, app: CompanionAppState) async {
+    func retry(file: Int, app: CompanionAppState, liveRun: Bool = false) async {
         change(file) { $0.failure = nil }
-        await load(file: file, app: app)
+        await load(file: file, app: app, liveRun: liveRun)
     }
 
     func unfold(_ id: String, file: Int) {

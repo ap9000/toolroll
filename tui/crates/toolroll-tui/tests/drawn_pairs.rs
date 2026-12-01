@@ -56,10 +56,10 @@ fn scenes() -> Vec<(String, App)> {
         for (name, k) in [
             ("rail", "b"),
             ("hidden", "bb"),
-            ("two", "L"),
-            ("four", "LL"),
+            ("two", "V"),
+            ("four", "VV"),
             ("zoom", "z"),
-            ("four zoomed", "LLz"),
+            ("four zoomed", "VVz"),
         ] {
             let mut app = on(select);
             keys(&mut app, k);
@@ -83,6 +83,7 @@ fn scenes() -> Vec<(String, App)> {
     // Dialogs, opened as a person opens them (the rest are drawn by the suites that open them, which check too).
     for (select, k) in [
         ("t-live", "?"),
+        ("t-live", "L"),
         ("t-live", ":"),
         ("t-live", "n"),
         ("t-live", "T"),
