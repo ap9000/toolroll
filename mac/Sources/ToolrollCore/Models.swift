@@ -106,12 +106,27 @@ public struct QuestionOption: Codable, Sendable, Equatable, Identifiable {
     public let label: String
     public let consequence: String
     public let recommended: Bool
+    public let reversible: Bool
 
-    public init(id: String, label: String, consequence: String = "", recommended: Bool = false) {
+    public init(id: String, label: String, consequence: String = "", recommended: Bool = false, reversible: Bool = true) {
         self.id = id
         self.label = label
         self.consequence = consequence
         self.recommended = recommended
+        self.reversible = reversible
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, label, consequence, recommended, reversible
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        label = try c.decode(String.self, forKey: .label)
+        consequence = (try? c.decodeIfPresent(String.self, forKey: .consequence)) ?? ""
+        recommended = (try? c.decodeIfPresent(Bool.self, forKey: .recommended)) ?? false
+        reversible = (try? c.decodeIfPresent(Bool.self, forKey: .reversible)) ?? true
     }
 }
 
@@ -718,8 +733,61 @@ public struct ApprovalPlanDigest: Sendable, Equatable {
                     break
                 }
             }
-            return CheckItem(text: text, badge: badge)
+            return CheckItem(text: Self.cleanCheckText(text), badge: badge)
         }
+    }
+
+    public static func cleanCheckText(_ raw: String) -> String {
+        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let range = text.range(of: #"^c\d+\s*[:\-\u{2014}]\s*"#, options: .regularExpression) {
+            text = String(text[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return cleanFaceText(text)
+    }
+
+    public static func cleanFaceText(_ raw: String) -> String {
+        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let strippedPatterns = [
+            #"--dangerously-skip-permissions"#,
+            #"--approval-mode\s+\S+"#,
+            #"\bworkspace-write\b"#,
+            #"\bacceptEdits\b"#,
+            #"Anthropic'?s sandbox runtime"#,
+            #"/Users/[^\s,;)\]]+"#,
+        ]
+        for pattern in strippedPatterns {
+            text = text.replacingOccurrences(of: pattern, with: "", options: [.regularExpression, .caseInsensitive])
+        }
+        text = text.replacingOccurrences(of: #"\s{2,}"#, with: " ", options: .regularExpression)
+        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    public var plainGoal: String? {
+        guard let goal else { return nil }
+        let cleaned = Self.cleanFaceText(goal)
+        return cleaned.isEmpty ? nil : cleaned
+    }
+
+    public var elevatedScopeLine: String? {
+        let joined = ([agent ?? ""] + extraTerms.map { "\($0.label) \($0.words)" }).joined(separator: " ").lowercased()
+        let hasFullPermissions = joined.contains("full permissions")
+            || joined.contains("dangerously-skip-permissions")
+            || joined.contains("yolo")
+            || joined.contains("without approval")
+        let hasExtraNetwork = joined.contains("extra host")
+            || joined.contains("open network")
+            || joined.contains("any host")
+            || joined.contains("local services allowed")
+        if hasFullPermissions && hasExtraNetwork {
+            return "Can run commands and reach extra hosts in this project copy"
+        }
+        if hasFullPermissions {
+            return "Can run commands in this project copy"
+        }
+        if hasExtraNetwork {
+            return "Can reach approved network hosts during this build"
+        }
+        return nil
     }
 }
 
@@ -812,9 +880,10 @@ public struct StepCardsResponse: Codable, Sendable, Equatable {
     public let plan: PlanAsk?
     public let retry: RetryPins?
     public let held: TaskHold?
+    public let question: TaskQuestion?
 
     enum CodingKeys: String, CodingKey {
-        case version, task, headline, cards, review, failure, plan, retry, held, models, scopeDigest, agentChoices, pendingAgentChange
+        case version, task, headline, cards, review, failure, plan, retry, held, question, models, scopeDigest, agentChoices, pendingAgentChange
         case liveRun = "live_run"
         case latestRun = "latest_run"
         case planStopped = "plan_stopped"
@@ -838,7 +907,8 @@ public struct StepCardsResponse: Codable, Sendable, Equatable {
         planStopped: PlanStopped? = nil,
         plan: PlanAsk? = nil,
         retry: RetryPins? = nil,
-        held: TaskHold? = nil
+        held: TaskHold? = nil,
+        question: TaskQuestion? = nil
     ) {
         self.version = version
         self.task = task
@@ -856,6 +926,7 @@ public struct StepCardsResponse: Codable, Sendable, Equatable {
         self.plan = plan
         self.retry = retry
         self.held = held
+        self.question = question
     }
 
     public init(from decoder: Decoder) throws {
@@ -880,6 +951,7 @@ public struct StepCardsResponse: Codable, Sendable, Equatable {
         plan = try? c.decodeIfPresent(PlanAsk.self, forKey: .plan)
         retry = try? c.decodeIfPresent(RetryPins.self, forKey: .retry)
         held = try? c.decodeIfPresent(TaskHold.self, forKey: .held)
+        question = try? c.decodeIfPresent(TaskQuestion.self, forKey: .question)
     }
 
     public func modelLabel(forPhase phase: String) -> String? {

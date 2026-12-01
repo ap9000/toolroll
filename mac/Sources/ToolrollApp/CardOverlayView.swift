@@ -38,6 +38,26 @@ struct FlowChipStrip: View {
     }
 }
 
+private struct OverlayIrreversibleConfirmation: Identifiable {
+    let id = UUID()
+    let rowId: String
+    let questionId: Int
+    let option: QuestionOption
+}
+
+private struct OverlayStepUpPrompt: Identifiable {
+    enum Kind {
+        case approveTask(WorkRow)
+        case acceptResult(WorkRow)
+        case agentRequest(AgentRequest)
+    }
+    let id = UUID()
+    let kind: Kind
+    let title: String
+    let message: String
+    let confirmLabel: String
+}
+
 struct CardOverlayView: View {
     @Bindable var store: WorkbenchStore
     @Bindable var controller: CardOverlayController
@@ -55,6 +75,9 @@ struct CardOverlayView: View {
     @State private var attachCardContext: Bool = true
     @State private var dragOffsetX: CGFloat = 0
     @State private var transitionForward: Bool = true
+    @State private var showRequestDetails: Bool = false
+    @State private var confirmIrreversible: OverlayIrreversibleConfirmation? = nil
+    @State private var stepUpPrompt: OverlayStepUpPrompt? = nil
 
     private var stack: [CardOverlayItem] {
         CardOverlayTargetPicker.buildStack(
@@ -138,7 +161,47 @@ struct CardOverlayView: View {
                 showSendBackField = false
                 sendBackNote = ""
                 attachCardContext = true
+                showRequestDetails = false
             }
+        }
+        .alert(
+            confirmIrreversible.map { "“\($0.option.label)” can't be undone" } ?? "Confirm answer",
+            isPresented: Binding(
+                get: { confirmIrreversible != nil },
+                set: { if !$0 { confirmIrreversible = nil } }
+            )
+        ) {
+            if let pending = confirmIrreversible {
+                Button("Confirm", role: .destructive) {
+                    confirmIrreversible = nil
+                    submitQuestionAnswer(rowId: pending.rowId, questionId: pending.questionId, optionId: pending.option.id)
+                }
+            }
+            Button("Cancel", role: .cancel) {
+                confirmIrreversible = nil
+            }
+        } message: {
+            if let pending = confirmIrreversible {
+                Text(pending.option.consequence.isEmpty ? "This choice cannot be undone once sent." : pending.option.consequence)
+            }
+        }
+        .sheet(item: $stepUpPrompt) { prompt in
+            StepUpConfirmationSheet(
+                store: store,
+                title: prompt.title,
+                message: prompt.message,
+                confirmLabel: prompt.confirmLabel,
+                onTouchID: store.isTouchIDEnabled ? {
+                    guard let pw = await store.unlockPasswordWithTouchID(reason: prompt.title) else {
+                        return "Cancelled."
+                    }
+                    return await performStepUp(prompt.kind, password: pw)
+                } : nil,
+                onSubmitPassword: { pw in
+                    await performStepUp(prompt.kind, password: pw)
+                }
+            )
+            .dismissSheetOnOutsideClick()
         }
     }
 
@@ -215,18 +278,51 @@ struct CardOverlayView: View {
     private func triggerQuickOption(index: Int) {
         guard !actionBusy, let item = activeItem else { return }
         if case .waitingTask(let row) = item.kind,
-           let question = row.need?.question,
+           let question = resolvedQuestion(for: row),
            index >= 0,
            index < question.options.count {
             let opt = question.options[index]
-            actionBusy = true
-            actionStatus = "Sending answer…"
-            Task {
-                await store.selectTask(row.id, recordHistory: false)
-                await store.answerQuestion(questionId: question.id, optionId: opt.id)
-                actionBusy = false
-                actionStatus = nil
+            if !opt.reversible {
+                confirmIrreversible = OverlayIrreversibleConfirmation(rowId: row.id, questionId: question.id, option: opt)
+            } else {
+                submitQuestionAnswer(rowId: row.id, questionId: question.id, optionId: opt.id)
             }
+        }
+    }
+
+    private func resolvedQuestion(for row: WorkRow) -> TaskQuestion? {
+        if store.selectedTaskId == row.id, let stepQ = store.stepCards?.question {
+            return stepQ
+        }
+        return row.need?.question
+    }
+
+    private func submitQuestionAnswer(rowId: String, questionId: Int, optionId: String) {
+        guard !actionBusy else { return }
+        actionBusy = true
+        actionStatus = "Sending answer…"
+        Task {
+            await store.selectTask(rowId, recordHistory: false)
+            await store.answerQuestion(questionId: questionId, optionId: optionId)
+            actionBusy = false
+            actionStatus = nil
+        }
+    }
+
+    private func performStepUp(_ kind: OverlayStepUpPrompt.Kind, password: String) async -> String? {
+        switch kind {
+        case .approveTask(let row):
+            await store.selectTask(row.id, recordHistory: false)
+            await store.approveSelectedTask(password: password)
+            return store.approvalPasswordPrompt
+        case .acceptResult(let row):
+            await store.selectTask(row.id, recordHistory: false)
+            await store.acceptSelectedResult()
+            return nil
+        case .agentRequest(let req):
+            let terms = await store.networkRequestTerms(for: req)
+            let res = await store.approveAgentRequest(req, terms: terms, typedPassword: password)
+            return res.ok ? nil : res.message
         }
     }
 
@@ -377,25 +473,41 @@ struct CardOverlayView: View {
         .shadow(color: .black.opacity(0.32), radius: 22, y: 10)
     }
 
+    private func plainRequestTitle(_ req: AgentRequest) -> String {
+        switch req.kind {
+        case .network:
+            let hosts = req.params.hosts ?? []
+            if hosts.count == 1, let first = hosts.first {
+                return "Allow \(first) for \(req.projectName)?"
+            }
+            return "Allow network access for \(req.projectName)?"
+        case .worktreeSetup:
+            return "Install packages before builds start?"
+        case .liveView:
+            return (req.params.showCommands ?? true)
+                ? "Show live commands for \(req.projectName)?"
+                : "Hide live commands for \(req.projectName)?"
+        }
+    }
+
     private func agentRequestBody(_ req: AgentRequest) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 6) {
-                Text("AGENT REQUEST")
-                    .font(.system(size: 10, weight: .bold, design: .monospaced))
-                    .foregroundStyle(ToolrollPalette.signal)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(ToolrollPalette.signalSoft, in: Capsule())
+                Circle()
+                    .fill(ToolrollPalette.signal)
+                    .frame(width: 6, height: 6)
+                Text("Permission")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(ToolrollPalette.ink)
+                Text("·")
+                    .foregroundStyle(ToolrollPalette.muted)
                 Text(req.projectName)
-                    .font(.system(size: 11, design: .monospaced))
+                    .font(.system(size: 11.5))
                     .foregroundStyle(ToolrollPalette.muted)
                 Spacer()
-                Text(req.requester)
-                    .font(.system(size: 11))
-                    .foregroundStyle(ToolrollPalette.muted)
             }
 
-            Text(req.summary)
+            Text(plainRequestTitle(req))
                 .font(.system(size: 14.5, weight: .semibold))
                 .foregroundStyle(ToolrollPalette.ink)
                 .fixedSize(horizontal: false, vertical: true)
@@ -407,53 +519,112 @@ struct CardOverlayView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            HStack(spacing: 8) {
-                Button {
-                    guard !actionBusy else { return }
-                    actionBusy = true
-                    actionStatus = "Approving…"
-                    Task {
-                        let terms = await store.networkRequestTerms(for: req)
-                        let result = await store.approveAgentRequest(req, terms: terms)
-                        actionBusy = false
-                        actionStatus = result.ok ? nil : result.message
-                    }
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "checkmark")
-                            .font(.system(size: 10.5, weight: .bold))
-                        Text("Approve")
+            if req.kind == .worktreeSetup, let cmd = req.params.command, !cmd.isEmpty {
+                Text(cmd)
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(ToolrollPalette.ink)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .background(ToolrollPalette.codeBg, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(ToolrollPalette.line, lineWidth: 1))
+            }
+
+            if showRequestDetails {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Requested by \(req.requester)")
+                        .font(.system(size: 11))
+                        .foregroundStyle(ToolrollPalette.muted)
+                    if let applied = req.appliedWords {
+                        Text(applied)
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(ToolrollPalette.muted)
                     }
                 }
-                .buttonStyle(KitButtonStyle(.primary, compact: true))
-                .disabled(actionBusy)
+                .padding(8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            }
 
-                Button("Decline") {
+            HStack(spacing: 8) {
+                Button {
+                    showRequestDetails.toggle()
+                } label: {
+                    HStack(spacing: 3) {
+                        Image(systemName: showRequestDetails ? "chevron.down" : "chevron.right")
+                            .font(.system(size: 8.5, weight: .semibold))
+                        Text("Details")
+                            .font(.system(size: 11))
+                    }
+                    .foregroundStyle(ToolrollPalette.muted)
+                }
+                .buttonStyle(.plain)
+
+                Spacer()
+
+                Button("Not now") {
                     store.declineAgentRequest(req)
                 }
                 .buttonStyle(KitButtonStyle(.ghost, compact: true))
                 .disabled(actionBusy)
 
-                Spacer()
+                Button {
+                    guard !actionBusy else { return }
+                    if store.requireApprovalConfirmation && !store.isTouchIDEnabled {
+                        stepUpPrompt = OverlayStepUpPrompt(
+                            kind: .agentRequest(req),
+                            title: plainRequestTitle(req),
+                            message: "Enter your password to allow this change.",
+                            confirmLabel: "Allow"
+                        )
+                        return
+                    }
+                    actionBusy = true
+                    actionStatus = "Allowing…"
+                    Task {
+                        let terms = await store.networkRequestTerms(for: req)
+                        let result = await store.approveAgentRequest(req, terms: terms)
+                        actionBusy = false
+                        if !result.ok && WorkbenchStore.isStepUpRefusalMessage(result.message) {
+                            actionStatus = nil
+                            stepUpPrompt = OverlayStepUpPrompt(
+                                kind: .agentRequest(req),
+                                title: plainRequestTitle(req),
+                                message: result.message,
+                                confirmLabel: "Allow"
+                            )
+                        } else {
+                            actionStatus = result.ok ? nil : result.message
+                        }
+                    }
+                } label: {
+                    Text("Allow")
+                }
+                .buttonStyle(KitButtonStyle(.primary, compact: true))
+                .disabled(actionBusy)
             }
         }
     }
 
     private func waitingTaskBody(_ row: WorkRow) -> some View {
         let isResult = row.need?.state == "review" || row.word.lowercased().contains("ready") || row.word.lowercased().contains("review")
+        let question = resolvedQuestion(for: row)
+        let stateLabel = question != nil ? "Question" : (isResult ? "Ready to review" : "Needs approval")
+        let cleanAsk = (row.need?.ask ?? row.ask ?? row.detail).map { ApprovalPlanDigest.cleanFaceText($0) }
 
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 6) {
-                Text(row.word.uppercased())
-                    .font(.system(size: 10, weight: .bold, design: .monospaced))
-                    .foregroundStyle(ToolrollPalette.signal)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(ToolrollPalette.signalSoft, in: Capsule())
+                Circle()
+                    .fill(ToolrollPalette.signal)
+                    .frame(width: 6, height: 6)
+                Text(stateLabel)
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(ToolrollPalette.ink)
 
                 if let project = row.project, !project.isEmpty {
+                    Text("·")
+                        .foregroundStyle(ToolrollPalette.muted)
                     Text(project)
-                        .font(.system(size: 11, design: .monospaced))
+                        .font(.system(size: 11.5))
                         .foregroundStyle(ToolrollPalette.muted)
                 }
                 Spacer()
@@ -469,15 +640,26 @@ struct CardOverlayView: View {
                 .foregroundStyle(ToolrollPalette.ink)
                 .fixedSize(horizontal: false, vertical: true)
 
-            if let ask = row.need?.ask ?? row.ask ?? row.detail, !ask.isEmpty {
+            if let ask = cleanAsk, !ask.isEmpty, question == nil {
                 Text(ask)
                     .font(.system(size: 12.5))
                     .foregroundStyle(ToolrollPalette.muted)
-                    .lineLimit(5)
+                    .lineLimit(4)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            if let question = row.need?.question {
+            if isResult {
+                let shots = store.selectedTaskId == row.id ? (store.taskResult?.screenshots ?? []) : []
+                TaskBeforeAfterProofLoader(
+                    store: store,
+                    row: row,
+                    screenshots: shots,
+                    compact: true,
+                    onPinNote: nil
+                )
+            }
+
+            if let question {
                 questionOptionsSection(row: row, question: question)
             } else {
                 waitingActionButtons(row: row, isResult: isResult)
@@ -503,13 +685,10 @@ struct CardOverlayView: View {
                 ForEach(Array(question.options.enumerated()), id: \.element.id) { idx, opt in
                     Button {
                         guard !actionBusy else { return }
-                        actionBusy = true
-                        actionStatus = "Sending answer…"
-                        Task {
-                            await store.selectTask(row.id, recordHistory: false)
-                            await store.answerQuestion(questionId: question.id, optionId: opt.id)
-                            actionBusy = false
-                            actionStatus = nil
+                        if !opt.reversible {
+                            confirmIrreversible = OverlayIrreversibleConfirmation(rowId: row.id, questionId: question.id, option: opt)
+                        } else {
+                            submitQuestionAnswer(rowId: row.id, questionId: question.id, optionId: opt.id)
                         }
                     } label: {
                         HStack(spacing: 8) {
@@ -534,6 +713,11 @@ struct CardOverlayView: View {
                                             .padding(.horizontal, 5)
                                             .padding(.vertical, 1.5)
                                             .background(ToolrollPalette.signalSoft, in: Capsule())
+                                    }
+                                    if !opt.reversible {
+                                        Text("Can't be undone")
+                                            .font(.system(size: 9.5, weight: .semibold))
+                                            .foregroundStyle(ToolrollPalette.danger)
                                     }
                                 }
                                 if !opt.consequence.isEmpty {
@@ -569,30 +753,45 @@ struct CardOverlayView: View {
             HStack(spacing: 8) {
                 Button {
                     guard !actionBusy else { return }
+                    if store.requireApprovalConfirmation && !store.isTouchIDEnabled {
+                        stepUpPrompt = OverlayStepUpPrompt(
+                            kind: isResult ? .acceptResult(row) : .approveTask(row),
+                            title: isResult ? "Confirm accept" : "Confirm approval",
+                            message: "Enter your password to continue.",
+                            confirmLabel: isResult ? "Accept changes" : "Approve & build"
+                        )
+                        return
+                    }
                     actionBusy = true
-                    actionStatus = isResult ? "Accepting result…" : "Approving…"
+                    actionStatus = isResult ? "Accepting changes…" : "Approving…"
                     Task {
                         await store.selectTask(row.id, recordHistory: false)
                         if isResult {
-                            await store.acceptSelectedResult()
+                            await store.acceptSelectedResultFromCard()
                         } else {
-                            await store.approveSelectedTaskWithTouchID()
+                            await store.requestApprovalFromCard()
                         }
                         actionBusy = false
-                        actionStatus = nil
+                        if let prompt = store.approvalPasswordPrompt {
+                            actionStatus = nil
+                            stepUpPrompt = OverlayStepUpPrompt(
+                                kind: isResult ? .acceptResult(row) : .approveTask(row),
+                                title: isResult ? "Confirm accept" : "Confirm approval",
+                                message: prompt,
+                                confirmLabel: isResult ? "Accept changes" : "Approve & build"
+                            )
+                        } else {
+                            actionStatus = nil
+                        }
                     }
                 } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: isResult ? "checkmark.circle.fill" : "checkmark.shield.fill")
-                            .font(.system(size: 11))
-                        Text(isResult ? "Accept Result" : "Approve")
-                    }
+                    Text(isResult ? "Accept changes" : "Approve & build")
                 }
                 .buttonStyle(KitButtonStyle(.primary, compact: true))
                 .disabled(actionBusy)
 
                 if isResult {
-                    Button(showSendBackField ? "Cancel" : "Send Back") {
+                    Button(showSendBackField ? "Cancel" : "Send back") {
                         showSendBackField.toggle()
                     }
                     .buttonStyle(KitButtonStyle(.ghost, compact: true))
@@ -601,7 +800,7 @@ struct CardOverlayView: View {
 
                 Spacer()
 
-                Button("Inspect") {
+                Button("Open") {
                     controller.openMainWindow(selectingTaskId: row.id)
                 }
                 .buttonStyle(KitButtonStyle(.ghost, compact: true))

@@ -227,6 +227,8 @@ public final class WorkbenchStore {
     public private(set) var isLoadingLiveRun: Bool = false
     public private(set) var approvalCard: ApprovalCard?
     public var approvalPasswordPrompt: String?
+    public var approvalSecuritySettings: ApprovalSecuritySettings = ApprovalSecuritySettingsStore.load()
+    public var requireApprovalConfirmation: Bool { approvalSecuritySettings.requireConfirmation }
     public private(set) var passwordSet: Bool? = nil
     public var isSetPasswordOpen: Bool = false
     public private(set) var setPasswordBusy: Bool = false
@@ -686,20 +688,125 @@ public final class WorkbenchStore {
 
     @discardableResult
     public func setArtboardBaselineCheckpoint(boardId: String) -> Bool {
-        guard let idx = canvasArtboards.firstIndex(where: { $0.id == boardId }),
-              let latest = canvasArtboards[idx].latestImagePath,
-              let root = canvasProjectRoot
-        else { return false }
-        if let savedPath = YouiCanvasStorage.saveBaselineCheckpoint(
-            fromImagePath: latest,
-            projectRoot: root,
-            slug: canvasArtboards[idx].slug,
-            viewport: canvasViewport
-        ) {
-            canvasArtboards[idx].baselineImagePath = savedPath
-            return true
+        guard let root = canvasProjectRoot else { return false }
+        if let idx = canvasArtboards.firstIndex(where: { $0.id == boardId }),
+           let latest = canvasArtboards[idx].latestImagePath {
+            if let savedPath = YouiCanvasStorage.saveBaselineCheckpoint(
+                fromImagePath: latest,
+                projectRoot: root,
+                slug: canvasArtboards[idx].slug,
+                viewport: canvasViewport
+            ) {
+                canvasArtboards[idx].baselineImagePath = savedPath
+                return true
+            }
+            return false
+        }
+        if let idx = canvasAppArtboards.firstIndex(where: { $0.id == boardId }),
+           let latest = canvasAppArtboards[idx].latestImagePath,
+           let appearance = canvasAppArtboards[idx].appearance {
+            let screen = canvasAppArtboards[idx].route.split(separator: "/").last.map(String.init) ?? canvasAppArtboards[idx].slug
+            if let savedPath = AppSurfaceStorage.saveBaselineCheckpoint(
+                fromImagePath: latest,
+                projectRoot: root,
+                surface: canvasAppArtboards[idx].surface,
+                screen: screen,
+                appearance: appearance
+            ) {
+                canvasAppArtboards[idx].baselineImagePath = savedPath
+                return true
+            }
         }
         return false
+    }
+
+    public func setRequireApprovalConfirmation(_ enabled: Bool) {
+        let next = ApprovalSecuritySettings(requireConfirmation: enabled)
+        approvalSecuritySettings = next
+        ApprovalSecuritySettingsStore.save(next)
+    }
+
+    public func openCanvas(for project: String?) {
+        if let project, !project.isEmpty {
+            selectedProject = project
+        }
+        workspaceMode = .canvas
+    }
+
+    public func linkedCanvasPins(forTaskId taskId: String, projectName: String?) -> [CanvasPin] {
+        let inMemory = canvasPins.filter { $0.linkedTaskId == taskId }
+        if !inMemory.isEmpty { return inMemory }
+        guard let projectName, let root = localFolderPath(for: projectName) else { return [] }
+        return YouiCanvasStorage.loadPins(projectRoot: root).filter { $0.linkedTaskId == taskId }
+    }
+
+    public func linkedCanvasArtboard(for pin: CanvasPin, projectName: String?) -> CanvasArtboard? {
+        if pin.isAppPin {
+            if let board = canvasAppArtboards.first(where: {
+                $0.surface == pin.surface && $0.path == pin.artboardPath && ($0.appearance == pin.appearance || pin.appearance == nil)
+            }) {
+                return board
+            }
+        } else if let board = canvasArtboards.first(where: { $0.path == pin.artboardPath || $0.route == pin.artboardRoute }) {
+            return board
+        }
+        guard let projectName, let root = localFolderPath(for: projectName) else { return nil }
+        if pin.isAppPin, let surfaceId = pin.surface, let appearance = pin.appearance {
+            let screen = pin.artboardPath.split(separator: "/").last.map(String.init) ?? pin.artboardRoute
+            let baseline = AppSurfaceStorage.baselineCheckpointPath(projectRoot: root, surface: surfaceId, screen: screen, appearance: appearance).path
+            if let manifest = AppSurfaceStorage.loadManifest(projectRoot: root),
+               let surface = manifest.surfaces.first(where: { $0.id == surfaceId }) {
+                let key = AppSurfaceStorage.surfaceStateKey(projectRoot: root, pathspecs: AppSurfaceStorage.pathspecs(including: surface.paths))
+                let captures = AppSurfaceStorage.latestCaptures(projectRoot: root, surface: surfaceId, stateKey: key)
+                let latest = captures?.imagePath(screen: screen, appearance: appearance)
+                let resolvedBase = FileManager.default.fileExists(atPath: baseline) ? baseline : latest
+                if latest != nil || resolvedBase != nil {
+                    var board = CanvasArtboard(
+                        id: "\(pin.artboardPath)#\(appearance)",
+                        route: pin.artboardRoute,
+                        path: pin.artboardPath,
+                        x: 0,
+                        y: 0,
+                        baselineImagePath: resolvedBase,
+                        latestImagePath: latest
+                    )
+                    board.surface = surfaceId
+                    board.appearance = appearance
+                    return board
+                }
+            }
+        } else {
+            var stub = CanvasArtboard(route: pin.artboardRoute, path: pin.artboardPath, x: 0, y: 0)
+            let stateKey = YouiCanvasStorage.gitStateKey(projectRoot: root) + canvasOriginTag(for: root)
+            let baselineKey = YouiCanvasStorage.mainBranchKey(projectRoot: root)
+            let latest = YouiCanvasStorage.cachedTilePath(projectRoot: root, stateKey: stateKey, slug: stub.slug, viewport: canvasViewport).path
+            let checkpoint = YouiCanvasStorage.baselineCheckpointPath(projectRoot: root, slug: stub.slug, viewport: canvasViewport).path
+            let base = YouiCanvasStorage.cachedTilePath(projectRoot: root, stateKey: baselineKey, slug: stub.slug, viewport: canvasViewport).path
+            if FileManager.default.fileExists(atPath: latest) {
+                stub.latestImagePath = latest
+            }
+            if FileManager.default.fileExists(atPath: checkpoint) {
+                stub.baselineImagePath = checkpoint
+            } else if FileManager.default.fileExists(atPath: base) {
+                stub.baselineImagePath = base
+            } else {
+                stub.baselineImagePath = stub.latestImagePath
+            }
+            if stub.latestImagePath != nil || stub.baselineImagePath != nil {
+                return stub
+            }
+        }
+        return nil
+    }
+
+    public func resolvedPinScreenshotPath(_ pin: CanvasPin, projectName: String?) -> String? {
+        guard let rel = pin.screenshotPath, !rel.isEmpty else { return nil }
+        if rel.hasPrefix("/") {
+            return FileManager.default.fileExists(atPath: rel) ? rel : nil
+        }
+        guard let projectName, let root = localFolderPath(for: projectName) else { return nil }
+        let full = URL(fileURLWithPath: root).appendingPathComponent(rel).path
+        return FileManager.default.fileExists(atPath: full) ? full : nil
     }
 
     private func resolveDynamicTaskRoutes(_ entries: [YouiScreenEntry]) -> [YouiScreenEntry] {
@@ -2002,14 +2109,25 @@ public final class WorkbenchStore {
     }
 
     public func approveProjectWorktreeSetup(repoPath: String, command: String, password: String) async -> Bool {
+        let outcome = await approveProjectWorktreeSetupWithStepUp(repoPath: repoPath, command: command, password: password)
+        return outcome.ok
+    }
+
+    public func approveProjectWorktreeSetupWithStepUp(
+        repoPath: String,
+        command: String,
+        password: String
+    ) async -> (ok: Bool, stepUpRequired: Bool, message: String) {
         let cleanCmd = command.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanCmd.isEmpty else {
-            notice = WorkbenchNotice(kind: .refusal, message: "Enter a worktree setup command first.")
-            return false
+            let msg = "Enter a setup command first."
+            notice = WorkbenchNotice(kind: .refusal, message: msg)
+            return (false, false, msg)
         }
         guard let client, !activeProfile.isDemo else {
-            notice = WorkbenchNotice(kind: .info, message: "Saved worktree setup (demo).")
-            return true
+            let msg = "Saved worktree setup (demo)."
+            notice = WorkbenchNotice(kind: .info, message: msg)
+            return (true, false, msg)
         }
         let buildCurrent = modelsRead.roles.first(where: { $0.key == "build" })?.current ?? ""
         let parts = buildCurrent.split(separator: "|", maxSplits: 1).map(String.init)
@@ -2027,11 +2145,19 @@ public final class WorkbenchStore {
                 password: password
             )
             notice = WorkbenchNotice(kind: .info, message: reply)
-            return true
+            return (true, false, reply)
+        } catch ToolrollClientError.passwordRequired(let msg) {
+            return (false, true, msg)
         } catch {
             if !handleSignInRefusal(error) { notice = WorkbenchNotice(kind: .refusal, message: error.localizedDescription) }
-            return false
+            let msg = error.localizedDescription
+            return (false, Self.isStepUpRefusalMessage(msg), msg)
         }
+    }
+
+    public static func isStepUpRefusalMessage(_ message: String) -> Bool {
+        let lower = message.lowercased()
+        return lower.contains("password") || lower.contains("step-up") || lower.contains("confirm")
     }
 
     public func toggleInspector(tab: InspectorTab) {
@@ -2838,9 +2964,6 @@ public final class WorkbenchStore {
             if needsApproval && isLocalSession {
                 if let card = try? await client.fetchApprovalCard(taskId: taskId), card.digest != nil {
                     approvalCard = card
-                    if card.problem == "Enter your password to approve." && approvalPasswordPrompt == nil {
-                        approvalPasswordPrompt = card.problem
-                    }
                 } else {
                     approvalCard = nil
                 }
@@ -3028,6 +3151,36 @@ public final class WorkbenchStore {
         } catch {
             notice = WorkbenchNotice(kind: .refusal, message: error.localizedDescription)
         }
+    }
+
+    public func requestApprovalFromCard(note: String = "") async {
+        let trimmedNote = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedNote.isEmpty, let taskId = selectedTaskId {
+            await steerTask(taskId: taskId, note: trimmedNote)
+        }
+        if requireApprovalConfirmation {
+            if isTouchIDEnabled {
+                await approveSelectedTaskWithTouchID()
+            } else {
+                approvalPasswordPrompt = "Confirm with your password to approve."
+            }
+            return
+        }
+        await approveSelectedTask(password: "")
+    }
+
+    public func acceptSelectedResultFromCard() async {
+        if requireApprovalConfirmation {
+            if isTouchIDEnabled {
+                let title = selectedRow?.title ?? selectedTaskId ?? "this task"
+                guard await unlockPasswordWithTouchID(reason: "Accept changes for \(title)") != nil else { return }
+                await acceptSelectedResult()
+            } else {
+                approvalPasswordPrompt = "Confirm with your password to merge or accept changes."
+            }
+            return
+        }
+        await acceptSelectedResult()
     }
 
     public func approveSelectedTask(password: String = "") async {
@@ -4090,13 +4243,19 @@ public final class WorkbenchStore {
         let password: String
         if let typed = typedPassword, !typed.isEmpty {
             password = typed
-        } else {
-            guard let unlocked = await unlockPasswordWithTouchID(
-                reason: "Approve a \(request.kind == .network ? "network" : "settings") change for \(request.projectName)"
-            ) else {
-                return (false, "Cancelled.")
+        } else if requireApprovalConfirmation {
+            if isTouchIDEnabled {
+                guard let unlocked = await unlockPasswordWithTouchID(
+                    reason: "Approve a \(request.kind == .network ? "network" : "settings") change for \(request.projectName)"
+                ) else {
+                    return (false, "Cancelled.")
+                }
+                password = unlocked
+            } else {
+                return (false, "Confirm with your password to approve.")
             }
-            password = unlocked
+        } else {
+            password = ""
         }
         guard connectionBinding == bound, client === boundClient else { return (false, Self.reconnectedWords) }
 
@@ -4107,14 +4266,19 @@ public final class WorkbenchStore {
             do {
                 let reply = try await boundClient.approveNetworkRequest(repo: terms.repo, id: terms.id, digest: terms.digest, password: password)
                 outcome = (true, reply)
+            } catch ToolrollClientError.passwordRequired(let msg) {
+                return (false, msg)
             } catch {
                 handleSignInRefusal(error)
                 return (false, error.localizedDescription)
             }
         case .worktreeSetup:
             let cmd = request.params.command ?? ""
-            let ok = await approveProjectWorktreeSetup(repoPath: request.repo, command: cmd, password: password)
-            outcome = (ok, notice?.message ?? (ok ? "Approved worktree setup." : "Could not approve worktree setup."))
+            let setupResult = await approveProjectWorktreeSetupWithStepUp(repoPath: request.repo, command: cmd, password: password)
+            if setupResult.stepUpRequired {
+                return (false, setupResult.message)
+            }
+            outcome = (setupResult.ok, setupResult.message)
         case .liveView:
             let show = request.params.showCommands ?? true
             do {
@@ -4122,6 +4286,8 @@ public final class WorkbenchStore {
                 let reply = try await boundClient.setProjectLiveCommands(repo: request.repo, show: show, nonce: snap.liveViewNonce, password: password)
                 notice = WorkbenchNotice(kind: .info, message: reply)
                 outcome = (true, reply)
+            } catch ToolrollClientError.passwordRequired(let msg) {
+                return (false, msg)
             } catch {
                 handleSignInRefusal(error)
                 return (false, error.localizedDescription)
