@@ -124,6 +124,14 @@ public final class WorkbenchStore {
     ) ?? .status {
         didSet { UserDefaults.standard.set(sidebarGrouping.rawValue, forKey: "toolroll.sidebarGrouping") }
     }
+    public var needsOrder: NeedsOrder = NeedsOrder(rawValue: UserDefaults.standard.string(forKey: "toolroll.needsOrder") ?? "") ?? .newest {
+        didSet {
+            UserDefaults.standard.set(needsOrder.rawValue, forKey: "toolroll.needsOrder")
+            guard needsOrder != oldValue, let client else { return }
+            let order = needsOrder
+            Task { if let rows = try? await client.fetchWorkRows(order: order), order == needsOrder { workRowsResponse = rows } }
+        }
+    }
     public var teamFilter: TeamFilter = .everyone
     public var sidebarSearch: String = ""
     public var isSidebarVisible: Bool = true {
@@ -925,7 +933,7 @@ public final class WorkbenchStore {
         }
     }
 
-    public var needsRows: [WorkRow] { filteredRows.filter { $0.status == .needs } }
+    public var needsRows: [WorkRow] { needsOrder.sorted(filteredRows.filter { $0.status == .needs }) { $0.need?.at } }
     public var runningRows: [WorkRow] { filteredRows.filter { $0.status == .running } }
     public var queuedRows: [WorkRow] { filteredRows.filter { $0.status == .queued } }
     public var failedRows: [WorkRow] { filteredRows.filter { $0.status == .failed } }
@@ -1891,7 +1899,7 @@ public final class WorkbenchStore {
             isChatShipSheetOpen = false
             notice = WorkbenchNotice(kind: .info, message: res.said ?? "Shipped.")
             await refreshDirectChatDetail(threadId: threadId)
-            if let rows = try? await client.fetchWorkRows() {
+            if let rows = try? await client.fetchWorkRows(order: needsOrder) {
                 workRowsResponse = rows
             }
             return true
@@ -2699,7 +2707,7 @@ public final class WorkbenchStore {
 
         guard let client else { return }
         do {
-            async let rowsReq = client.fetchWorkRows()
+            async let rowsReq = client.fetchWorkRows(order: needsOrder)
             async let presReq = client.fetchPresence()
             async let termsReq = client.fetchTerminals()
             async let leadReq = client.fetchLeadChat(project: selectedProject)
@@ -4182,7 +4190,7 @@ public final class WorkbenchStore {
         }
         if res.ok {
             lastUsageRefreshAt = Date()
-            if let client, let rows = try? await client.fetchWorkRows() {
+            if let client, let rows = try? await client.fetchWorkRows(order: needsOrder) {
                 workRowsResponse = rows
             }
             if !silent {
@@ -4297,7 +4305,7 @@ public final class WorkbenchStore {
             if taskId == selectedTaskId {
                 await loadSelectedTaskDetails(taskId: taskId)
             }
-            if let client, let rows = try? await client.fetchWorkRows() {
+            if let client, let rows = try? await client.fetchWorkRows(order: needsOrder) {
                 workRowsResponse = rows
                 processTaskNotifications(rows.rows)
                 if let row = rows.rows.first(where: { $0.id == taskId }),

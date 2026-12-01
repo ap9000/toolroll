@@ -408,8 +408,31 @@ public actor ToolrollClient {
         return (nil, nil)
     }
 
-    public func fetchWorkRows(view: String? = nil) async throws -> WorkRowsResponse {
-        try await send(try makeRequest(path: view.map { "/work/rows?view=\($0)" } ?? "/work/rows"), as: WorkRowsResponse.self)
+    public func fetchWorkRows(view: String? = nil, order: NeedsOrder = .newest) async throws -> WorkRowsResponse {
+        let first = try await send(try makeRequest(path: Self.workRowsPath(view: view, order: order, cursor: nil)), as: WorkRowsResponse.self)
+        guard view == nil, first.next != nil, first.rows.last?.rank == 0 else { return first }
+        var waiting: [WorkRow] = []
+        var cursor: String? = nil
+        repeat {
+            let page = try await send(try makeRequest(path: Self.workRowsPath(view: "needs-you", order: order, cursor: cursor)), as: WorkRowsResponse.self)
+            waiting += page.rows
+            cursor = page.next.flatMap { URLComponents(string: $0)?.queryItems?.first { $0.name == "cursor" }?.value }
+        } while cursor != nil && waiting.count < Self.waitingMax
+        let seen = Set(waiting.map(\.id))
+        return first.withRows(waiting + first.rows.filter { $0.rank != 0 && !seen.contains($0.id) })
+    }
+
+    static let waitingMax = 2_000
+
+    static func workRowsPath(view: String?, order: NeedsOrder, cursor: String?) -> String {
+        var items: [URLQueryItem] = []
+        if let view { items.append(URLQueryItem(name: "view", value: view)) }
+        if let cursor { items.append(URLQueryItem(name: "cursor", value: cursor)) }
+        if order == .oldest { items.append(URLQueryItem(name: "order", value: "oldest")) }
+        var parts = URLComponents()
+        parts.path = "/work/rows"
+        parts.queryItems = items.isEmpty ? nil : items
+        return parts.string ?? "/work/rows"
     }
 
     public func fetchSteps(taskId: String, withChoices: Bool = false) async throws -> StepCardsResponse {
