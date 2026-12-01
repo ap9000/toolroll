@@ -55,6 +55,7 @@ const plural = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
 /**
  * The check's provider gate, in `dir` (made when missing, with the cap the first opener chose). `hold(label, body)`
  * runs body once there is a slot, holding a lease until it settles; body gets { waitedMs }.
+ * @param {{ dir?: string, env?: NodeJS.ProcessEnv, sessions?: () => number | null, now?: () => number, everyMs?: number, sayEveryMs?: number, log?: (line: string) => void, alive?: (pid: number) => boolean, owner?: number, reserve?: boolean }} [options]
  */
 export function openGate({ dir = process.env.TOOLROLL_CHECK_GATE, env = process.env, sessions = providerSessions, now = () => Date.now(), everyMs = 2_000, sayEveryMs = 60_000, log = () => {}, alive: isAlive = alive, owner = process.pid, reserve = false } = {}) {
   const own = dir === undefined || dir === "";
@@ -127,7 +128,9 @@ export function openGate({ dir = process.env.TOOLROLL_CHECK_GATE, env = process.
       const { file, waitedMs } = lease;
       try { return await body({ waitedMs }); } finally { release(file); }
     },
-    /** What the gate did: every start recorded (by `owner` alone when given). */
+    /** What the gate did: every start recorded (by `owner` alone when given).
+     * @param {number | null} [only]
+     */
     facts(only = null) {
       let events = [];
       try { events = readFileSync(join(root, "events.jsonl"), "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line)); } catch { /* none yet */ }

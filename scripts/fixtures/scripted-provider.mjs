@@ -176,7 +176,11 @@ export function scriptedProvider(dir, { homes = [] } = {}) {
 }
 
 /** Shims that write every call to the journal in `dir` and run the real CLI, unchanged. Providers that aren't
- * installed get no shim, so they stay missing. */
+ * installed get no shim, so they stay missing.
+ * @param {string} dir
+ * @param {string} [path]
+ * @returns {{ mode: "real", dir: string, bin: string, shims: Record<string, string>, add: () => never[], journal: () => unknown[] }}
+ */
 export function countingProvider(dir, path = process.env.PATH ?? "") {
   const bin = join(dir, "bin");
   mkdirSync(bin, { recursive: true });

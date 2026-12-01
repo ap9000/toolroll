@@ -105,6 +105,9 @@ const forbiddenVariable = (name, value) => name === "SSH_AUTH_SOCK" || CREDENTIA
  * assertIsolated against the world its HOME is in. A real-model world's own children keep the person's home on
  * purpose. Before any world exists (this kit's own unit tests), a child still never gets the account's own home, a
  * credential or a startup hook.
+ * @param {NodeJS.ProcessEnv} [base]
+ * @param {Record<string, string | undefined>} [overrides]
+ * @returns {Record<string, string | undefined>}
  */
 export function checkedEnv(base = process.env, overrides = {}) {
   const env = { ...base, ...overrides };
@@ -208,7 +211,11 @@ export async function until(what, test, { timeoutMs = 120_000, everyMs = 1500, s
   throw new Error(`Timed out after ${Math.round(timeoutMs / 1000)} s waiting for ${what}${last instanceof Error ? ` (last error: ${last.message})` : ""}${saw}`);
 }
 
-/** A Playwright locator's wait, named: when it runs out, the failure says what it waited for and for how long, not only the selector. */
+/** A Playwright locator's wait, named: when it runs out, the failure says what it waited for and for how long, not only the selector.
+ * @param {{ waitFor: (options: { timeout: number, state?: string }) => Promise<unknown> }} locator
+ * @param {string} what
+ * @param {{ timeoutMs?: number, state?: string, seen?: () => string }} [options]
+ */
 export async function waitFor(locator, what, { timeoutMs = 30_000, state = "visible", seen } = {}) {
   try {
     return await locator.waitFor({ timeout: timeoutMs, state });
@@ -314,6 +321,8 @@ export function catalogueProblems(catalogue, groups) {
 /**
  * The journeys a run takes from `catalogue` (in a group's order): every one matching --only for "all"; the scripted
  * ones matching it for "scripted"; for "real", the real-model ones matching it and everything they need.
+ * @param {{ name: string, mode?: string }[]} catalogue
+ * @param {{ journeys?: string, only?: RegExp | null }} [options]
  */
 export function selectJourneys(catalogue, { journeys = "all", only = null } = {}) {
   const matched = one => only === null || only.test(one.name);

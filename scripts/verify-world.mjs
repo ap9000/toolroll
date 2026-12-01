@@ -57,6 +57,12 @@ export function assertAgentStandIns(world) {
 export function git(world, cwd, args) {
   return run(world, 'git', [...SAFE_GIT_BASE, '-c', 'submodule.recurse=false', ...args], { cwd });
 }
+/**
+ * @typedef {ReturnType<typeof isolatedEnvironment> & { env: Record<string, string> & { TOOLROLL_DB: string, PATH: string },
+ *   provider: ReturnType<typeof scriptedProvider>, shop: string, prefix: string, scenario: string, secrets: string[],
+ *   owner?: string, password?: string }} VerifyWorld
+ */
+/** @returns {VerifyWorld} */
 export function createWorld(root, scenario = 'smoke', outer = process.env) {
   if (!SCENARIOS.includes(scenario)) throw new Error(`Unknown scenario: ${scenario}`);
   mkdirSync(root, { recursive: true, mode: 0o700 });

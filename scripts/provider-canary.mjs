@@ -309,7 +309,10 @@ async function runtimeIdentity() {
     trackedChanges: changes.code === 0 ? changes.stdout.trim() !== "" : null };
 }
 
-/** Verify Git from the produced checkout through the provider's generated policy, without a model turn. */
+/** Verify Git from the produced checkout through the provider's generated policy, without a model turn.
+ * @param {{ provider: string, worktree: string, databaseFile: string, repository: string, home?: string }} where
+ * @param {(file: string, args: string[], options: { cwd: string, env?: NodeJS.ProcessEnv }) => Promise<{ code: number, stdout: string, stderr: string }>} [execute]
+ */
 export async function checkCheckoutGit({ provider, worktree, databaseFile, repository, home = homedir() }, execute = run) {
   if (!["claude", "codex", "gemini"].includes(provider)) return null;
   if (typeof worktree !== "string" || worktree === "") throw new Error("the builder did not retain its worktree for the Git fence check");

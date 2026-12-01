@@ -206,7 +206,7 @@ export function createTrace(journey, { now = () => Date.now() } = {}) {
     /** A wait: begun now, ended by the returned function (with what was on screen at its end). */
     beginWait(what, { surface = "terminal" } = {}) {
       const started = now();
-      return ({ screen = null, note = null } = {}) => {
+      return /** @param {{ screen?: string | null, note?: string | null }} [seen] */ ({ screen = null, note = null } = {}) => {
         const entry = trace.step("wait", what, { surface, screen, note });
         entry.at = round((started - t0) / 1000);
         entry.seconds = round((now() - started) / 1000);
@@ -284,6 +284,7 @@ export function realRunRefusal({ journeys, pkg, confirmed, install, allowBrew },
  * How one install path is run, inside the journey's throwaway folder `root`: the install command (null for npx, which
  * downloads as it starts, and for this checkout's build) and the command typed at the terminal to start Toolroll. npm
  * installs into a throwaway prefix; every path starts with an empty npm cache.
+ * @param {{ install: string, pkg: string | null, root: string, localBin?: string, brewPrefix?: string | null }} options
  */
 export function launchPlan({ install, pkg, root, localBin, brewPrefix = null }) {
   const cache = join(root, "npm-cache");

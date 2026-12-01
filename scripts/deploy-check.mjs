@@ -71,6 +71,7 @@ const realOr = path => { try { return realpathSync(path); } catch { return null;
  * writes only inside `root` (a build also into the checkout, never its .git); no network, or (`port`) only the
  * rehearsal's own loopback port. Accident-proofing for a person-approved candidate, never a sandbox against hostile
  * code (AGENTS.md).
+ * @param {{ root: string, checkout?: string | null, home?: string, port?: number | null, build?: boolean, node?: string }} where
  */
 export function fenceProfile({ root, checkout = null, home = homedir(), port = null, build = false, node = process.execPath }) {
   const realRoot = realpathSync(root);
@@ -174,7 +175,10 @@ export function migrationProblem(result, { before, after }) {
   return null;
 }
 
-/** Stop a process group: TERM, a bounded wait for it to end, then KILL; proven gone (every member) or why not. */
+/** Stop a process group: TERM, a bounded wait for it to end, then KILL; proven gone (every member) or why not.
+ * @param {number} pid
+ * @param {{ kill?: (pid: number, signal: string | number) => unknown, waitMs?: number, sleep?: (ms: number) => Promise<unknown> }} [effects]
+ */
 export async function stopGroup(pid, { kill = process.kill.bind(process), waitMs = 10_000, sleep = ms => new Promise(done => setTimeout(done, ms)) } = {}) { // guard: bound the wait for a stopped group to exit, a ceiling
   const alive = () => { try { kill(-pid, 0); return true; } catch (error) { return error?.code !== "ESRCH"; } };
   if (!alive()) return null;

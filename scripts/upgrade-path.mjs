@@ -103,7 +103,12 @@ export function upgradeVersions(published) {
   return lastPublished(published).filter(version => atLeast(version, FIRST_RELEASE));
 }
 
-/** Recent release tags plus a release that creates the current baseline, and the first release. */
+/** Recent release tags plus a release that creates the current baseline, and the first release.
+ * @param {string[]} tags
+ * @param {number} baselineVersion
+ * @param {unknown} schemaAt
+ * @param {{ full?: boolean, published?: string[] | null }} [options]
+ */
 export function selectedVersions(tags, baselineVersion, schemaAt, { full = false, published = null } = {}) {
   // A tag whose release never reached npm (its publish stopped) is no version anyone can upgrade from.
   const versions = upgradeVersions(tags.map(tag => tag.replace(/^v/, "")).filter(version => published === null || published.includes(version)));

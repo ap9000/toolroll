@@ -35,6 +35,9 @@ export function fullHandshake(nonce, limitMs) {
 const flagOf = (args, name) => { const at = args.indexOf(`--${name}`); return at < 0 ? undefined : args[at + 1]; };
 const git = (cwd, ...args) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 
+/**
+ * @param {{ level: string, out: string, repo?: string, commit?: string, minutes?: number, command: string, setup?: string }} options
+ */
 export async function measure({ level, out, repo = ROOT, commit, minutes = 3 * HOURS, command, setup = "npm ci --ignore-scripts" }) {
   if (level !== "sandboxed" && level !== "sign-ins") throw new Error("--level is sandboxed or sign-ins: an unsandboxed run needs no measuring, and is what runs today");
   const { fencedCheckoutCommands } = await dist("invoke");

@@ -132,6 +132,8 @@ function skipPermitted(file, base, native) {
 /**
  * One shard's Vitest JSON report, checked: it passed, its counts agree with its own test results, it executed tests,
  * and every file is under `root`. Returns the files it ran (relative) and its counts, or why it can't stand.
+ * @param {unknown} report
+ * @param {{ root: string, base: string, native?: string | undefined }} where
  */
 export function readReport(report, { root, base, native }) {
   const no = problem => ({ ok: false, problem });
@@ -171,6 +173,9 @@ export function readReport(report, { root, base, native }) {
  * Why the shards of one Node version don't add up to a passing suite, or null when they do: exactly the shards 1..K,
  * each one report that stands (readReport), and the files they ran together exactly the inventory, each once.
  * `reports` maps a shard index to its parsed report (null when unreadable).
+ * @param {Map<number, unknown>} reports
+ * @param {string[]} listed
+ * @param {{ shards: number, root: string, base: string, native?: string | undefined }} where
  */
 export function shardsProblem(reports, listed, { shards, root, base, native }) {
   if (!Number.isSafeInteger(shards) || shards < 1) return "no shard count";

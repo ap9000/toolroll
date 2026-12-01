@@ -1,5 +1,10 @@
 // Deployment uses a real passing project check and the lead/user's decision
 // about that exact result. It never schedules or depends on a model reviewer.
+/**
+ * @param {unknown} store
+ * @param {{ runId: number, head: string, evidenceRoot: string, now: Date, releaseFlow?: boolean, nightlyRefreshed?: boolean }} candidate
+ * @param {{ assignmentOf?: unknown, verificationEvidence?: unknown, installedScope?: unknown, installedNightly?: unknown }} installed the installed runtime's readers; one without the nightly hold has no installedNightly
+ */
 export function deploymentCandidate(store, { runId, head, evidenceRoot, now, releaseFlow = false, nightlyRefreshed = false }, { assignmentOf, verificationEvidence, installedScope, installedNightly }) {
   const requireFact = (value, message) => { if (!value) throw Error(message); };
   const run = store.getRun(runId);

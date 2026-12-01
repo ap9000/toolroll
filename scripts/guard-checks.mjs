@@ -290,7 +290,9 @@ function raisedNumbers(before, after) {
 }
 
 /** Pure rule contract. Files: {path,before,after,added:Set<number>}; messages: PR non-merge commits only.
- * all changes severity to report, never exit failure. Rules 3/6/7 need history even in inventory mode. */
+ * all changes severity to report, never exit failure. Rules 3/6/7 need history even in inventory mode.
+ * @param {{ files: { path: string, before: string | null, after: string | null, added: Set<number> }[], messages?: string[], all?: boolean }} input
+ */
 export function checkFiles({ files, messages = [], all = false }) {
   const findings = [], trailers = [];
   for (const message of messages) {

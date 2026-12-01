@@ -91,7 +91,11 @@ const executable = path => { try { accessSync(path, constants.X_OK); return stat
 const shellWord = text => `'${String(text).replace(/'/g, "'\\''")}'`;
 
 /** Where `name` is on `path` (the first match; null: nowhere). Empty and relative entries are skipped here; assertIsolated
- * refuses them. */
+ * refuses them.
+ * @param {string} name
+ * @param {string | null | undefined} path
+ * @returns {string | null}
+ */
 export function onPath(name, path) {
   for (const folder of String(path ?? "").split(delimiter)) {
     if (folder !== "" && isAbsolute(folder) && executable(join(folder, name))) return join(folder, name);
@@ -211,6 +215,8 @@ exit 1
  * environment (read for PASS_NAMES and to find the approved tools). `tools`: extra OPTIONAL_TOOLS by name. Returns the
  * environment and where things went: `opened` lists every page or address a browser opener was handed, one per line.
  * `owner`: the run-owned folder `root` is in, when the world's own folders (a release's home, its prefix) sit beside it.
+ * @param {{ root: string, owner?: string, first?: string[], set?: Record<string, string | undefined>, outer?: NodeJS.ProcessEnv, user?: string, tools?: string[] }} options
+ * @returns {{ env: Record<string, string>, root: string, home: string, tmp: string, bin: string, tools: string, opened: string, ghCalls: string }}
  */
 export function isolatedEnvironment({ root, owner = root, first = [], set = {}, outer = process.env, user = "sam", tools = [] }) {
   const base = real(root), owned = real(owner);
@@ -229,6 +235,7 @@ export function isolatedEnvironment({ root, owner = root, first = [], set = {}, 
   approvedTools(toolDir, { outerPath: outer.PATH, names: [...APPROVED_TOOLS, ...tools] });
   const gitconfig = join(home, ".gitconfig");
   if (!existsSync(gitconfig)) writeFileSync(gitconfig, "");
+  /** @type {Record<string, string>} */
   const env = {};
   for (const [name, value] of Object.entries(outer)) if (value !== undefined && passes(name, value)) env[name] = value;
   const shell = join(toolDir, process.platform === "darwin" && existsSync(join(toolDir, "zsh")) ? "zsh" : "bash");
@@ -246,7 +253,10 @@ export function isolatedEnvironment({ root, owner = root, first = [], set = {}, 
 }
 
 /** The overrides a world takes: HOME, PATH and the XDG folders only inside `root`, every PATH entry run-owned, TMPDIR
- * inside `root` or the temp folder `root` sits in. Throws on anything else. */
+ * inside `root` or the temp folder `root` sits in. Throws on anything else.
+ * @param {Record<string, string | undefined>} set
+ * @param {{ root: string, tmp?: string | null | undefined }} where
+ */
 export function validOverrides(set, { root, tmp = null }) {
   const base = real(root);
   for (const [name, value] of Object.entries(set)) {
@@ -268,6 +278,8 @@ export function validOverrides(set, { root, tmp = null }) {
  *     wrapper's bytes); every other program on PATH a run-owned file by its resolved target, and agent CLIs, browser
  *     openers, gh and `security` (STAND_IN_ONLY) nowhere else.
  * Run it on the exact environment a process starts with, after every spread and override.
+ * @param {Record<string, string | undefined>} env
+ * @param {{ root: string, homes?: string[], names?: string[] | null }} where
  */
 export function assertIsolated(env, { root, homes = personHomes(), names = null }) {
   const base = real(root);
@@ -322,6 +334,7 @@ export const claudeSlug = path => path.replace(/[^a-zA-Z0-9]/g, "-");
  * and `check()` reports it as such and fails on it, unless the caller said up front that it accepts unreadable places
  * (`acceptUnreadable`, from TOOLROLL_RESIDUE_UNREADABLE=accept, named in the result): a run inside a fence that hides
  * the person's home can't see them at all. A failed sandbox probe is never taken as proof of anything.
+ * @param {{ root: string, also?: string[], repos?: string[], homes?: string[], platform?: NodeJS.Platform, acceptUnreadable?: boolean }} options
  */
 export function residueCheck({ root, also = [], repos = [], homes = personHomes(), platform = process.platform, acceptUnreadable = false }) {
   const base = real(root);

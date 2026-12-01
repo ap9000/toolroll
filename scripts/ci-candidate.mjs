@@ -111,6 +111,9 @@ export function canaryProblems(results, { routes, survivors }) {
 /**
  * One command as the candidate's user. `report`: the file (inside the copy) whose bytes come back on fd 3. Resolves with
  * its exit code and what fd 3 carried, after `settle` (the cleanup) ran, so nothing of the user's holds the pipe open.
+ * @param {{ uid: number, gid: number }} state
+ * @param {string[]} command
+ * @param {{ env: Record<string, string>, report?: string | null, settle?: () => Promise<void>, identity?: { uid?: number, gid?: number } }} options
  */
 export function launch(state, command, { env, report = null, settle = async () => {}, identity = { uid: state.uid, gid: state.gid } }) {
   return new Promise((done, failed) => {

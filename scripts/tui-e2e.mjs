@@ -56,7 +56,11 @@ export function childEnv({ bin, home, tmp, db, xdg, git }) {
 export const LOOKUP_SHELLS = [["/bin/sh", "-c"], ["/bin/zsh", "-lc"], ["/bin/bash", "-lc"]].filter(([shell]) => existsSync(shell));
 
 /** Where `name` resolves inside `env` in each lookup shell started with exactly that environment ("" = nowhere); the
- * first answer that isn't in `bin` wins, so any shell finding a real CLI is reported. */
+ * first answer that isn't in `bin` wins, so any shell finding a real CLI is reported.
+ * @param {Record<string, string>} env
+ * @param {string} name
+ * @param {string | null} [bin]
+ */
 export function whereIn(env, name, bin = null) {
   let found = "";
   for (const [shell, flag] of LOOKUP_SHELLS) {

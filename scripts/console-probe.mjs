@@ -73,6 +73,8 @@ const answered = response => Boolean(response) && (response.ok || response.statu
  * Ask the configured console at `url`. Answers { response, note, cause }: `response` the answer that counts (null or a
  * non-answer when it doesn't answer); `note` the true cause when it answered only at this Mac's own address; `cause` why
  * it can't be reached, when that is more than "it doesn't answer". `fetch` is the plain ask (the deployment's own).
+ * @param {string} url
+ * @param {{ fetch: (url: string, init: { redirect: "manual", signal: AbortSignal }) => Promise<unknown>, lookup?: (host: string) => Promise<unknown>, interfaces?: () => NodeJS.Dict<import("node:os").NetworkInterfaceInfo[]>, via?: (target: string, address: string, timeoutMs: number) => Promise<unknown>, timeoutMs?: number }} effects
  */
 export async function reachConsole(url, { fetch, lookup = dnsLookup, interfaces = () => networkInterfaces(), via = (target, address, timeoutMs) => getVia(target, address, { timeoutMs }), timeoutMs = 10_000 }) {
   const response = await fetch(url, { redirect: "manual", signal: AbortSignal.timeout(timeoutMs) }).catch(() => null);

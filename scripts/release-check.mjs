@@ -112,6 +112,8 @@ export function versionOnly(file, before, after) {
  * What runs: `checks` (the unit suite and every scripted journey) for any change beyond docs and a
  * version bump; `real`, the real-model journeys, for model-facing code, --real or a full check. `journeys` is false in
  * a checkout without journey scripts.
+ * @param {string[]} changed
+ * @param {{ full?: boolean, real?: boolean, versionBumps?: string[], journeys?: boolean }} [options]
  */
 export function planFor(changed, { full: all = false, real = false, versionBumps = [], journeys = true } = {}) {
   const bumped = all ? [] : changed.filter(file => versionBumps.includes(file));
@@ -446,6 +448,8 @@ export const partTag = label => `${label} | `;
  * output was only printed once the whole check finished). As each part ends, one line on stderr records its start, exit
  * code, signal, timeout and cancellation apart, and a failed part's log follows at once (written synchronously, so an
  * exit right after can't drop it).
+ * @param {string} dir
+ * @param {{ timeoutMs?: number, graceMs?: number, failFast?: boolean, say?: (line: string) => void, stream?: (text: string) => unknown }} [options]
  */
 export function partRunner(dir, { timeoutMs = PART_MS, graceMs = 15_000, failFast = true, say = line => writeNow(2, `${line}\n`), stream = text => process.stdout.write(text) } = {}) {
   const abort = new AbortController();
@@ -528,6 +532,8 @@ const RELEASE_LIMIT_MS = 60 * 60_000;
  * When a release run stops whatever still runs: before the plane's own limit on the command (`limitMs`, from the
  * handshake), with room to stop the parts and print every log and the report — a tenth of the limit, at least three
  * minutes, never more than half of it.
+ * @param {number} started
+ * @param {number | null} [limitMs]
  */
 export function checkDeadline(started, limitMs = null) {
   const limit = Number.isSafeInteger(limitMs) && limitMs > 0 ? limitMs : RELEASE_LIMIT_MS;

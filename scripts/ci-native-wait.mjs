@@ -33,7 +33,10 @@ const workflowIs = path => {
   return /^[A-Za-z0-9._+/-]+$/.test(ref) && !/\.ya?ml$/i.test(ref);
 };
 
-/** The run that stands for `sha`: the newest of the workflow on that commit, in this repository, from the right event. */
+/** The run that stands for `sha`: the newest of the workflow on that commit, in this repository, from the right event.
+ * @param {unknown} runs
+ * @param {{ repo: string, sha: string, event: string, since?: string | null }} wanted
+ */
 export function standingRun(runs, { repo, sha, event, since = null }) {
   const wanted = event === "pull_request" ? "pull_request" : "workflow_dispatch";
   const floor = since === null ? -Infinity : Date.parse(since);
