@@ -15,7 +15,7 @@ import { addApprover, approve, hashPassword, propose } from "./scope.js";
 import { storeEvidence } from "./evidence.js";
 import { createDecisionServer, earlierVersionsWords } from "./serve.js";
 import { assignmentOf } from "./assignment.js";
-import { Window } from "happy-dom";
+import { Window, type Element, type HTMLAnchorElement, type HTMLFormElement } from "happy-dom";
 import { presented, workListOf, workspaceOf, sealScopeFixture } from "../test/serve-kit.js";
 import { handoffBytes } from "../test/handoff-fixture.js";
 import type { BrowserWorkspace } from "./browser-workspace.js";
@@ -182,7 +182,7 @@ describe("workspace package 1: one navigation shell, Work views, and one truthfu
     const earlier = new Date(now.getTime() - 3_600_000);
     register(store, { name: "worker", host: "test", repos: [alpha], capacity: 1, now: earlier });
     const run = store.startRun({ taskRef: ref, leaseId: "question-lease", runner: "worker", branch: "task/question", worktree: "/pool/question", now: earlier, ...presented(store, ref, "builder") });
-    const decision = store.saveDecision({ run, urgency: "blocking", recap: "Set a limit for failed webhook deliveries.", question: "Should failed webhooks retry three times?", options: [{ id: "three", label: "Three retries", consequence: "Keeps the existing idempotency key.", reversible: true }], recommendation: "three", deadline: null }, earlier);
+    const decision = store.saveDecision({ run, urgency: "blocking", recap: "Set a limit for failed webhook deliveries.", question: "Should failed webhooks retry three times?", options: [{ id: "three", label: "Three retries", consequence: "Keeps the existing idempotency key.", reversible: true }], recommendation: "three" }, earlier);
     store.finishRun(run, { outcome: "parked", now: earlier });
     const cookie = await login();
     const asked = workListOf(workspaceOf(await page(cookie, "/"))).rows.find(row => row.id === "t-question");
