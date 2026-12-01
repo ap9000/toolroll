@@ -385,10 +385,9 @@ export class ApnsPushCoordinator {
       this.heldByNotification.delete(item.notificationId);
     }
 
-    // A held alert is re-proved at send time, not when it was queued: the token still belongs to an activated,
-    // unrevoked device of a standing account in this recovery generation, and that account can still open the
-    // notification (its project, its recipient). Anything else drops the alert.
-    const live = listActivePushTokens(this.store, { kind: "alert" }).find(one => one.deviceId === item.deviceId && one.tokenHex === item.tokenHex);
+    // A held alert is re-proved at send time, not when it was queued (liveAlertToken), and the notification is still
+    // one that phone's account may open: anything else drops the alert.
+    const live = this.liveAlertToken(item.tokenHex, item.deviceId);
     if (live === undefined) return;
     const notif = this.store.notificationById(item.notificationId);
     if (notif === null || notif.resolvedAt !== null) return;
@@ -396,9 +395,7 @@ export class ApnsPushCoordinator {
     if (!this.store.accountCanAccess(live.accountName, notif.project) || !this.store.pingAllowed(notif, live.accountName)) return;
 
     const now = new Date(this.clock());
-    // The badge counts only what this phone's account may open.
-    const projects = this.store.accountOf(live.accountName)?.projects;
-    const badge = this.store.countInboxScoped(null, now, 100, projects == null ? null : [...projects]).count;
+    const badge = this.badgeFor(live.accountName, now);
     const res = await this.sender.sendAlert(
       item.tokenHex,
       {
@@ -429,6 +426,18 @@ export class ApnsPushCoordinator {
     }
   }
 
+  /** The alert token, if it still belongs to an activated, unrevoked device of a standing account in this recovery
+   * generation (and to `deviceId`, when given): every send re-proves it here, never from what was true when queued. */
+  private liveAlertToken(tokenHex: string, deviceId?: string): CompanionPushTokenRow | undefined {
+    return listActivePushTokens(this.store, { kind: "alert" }).find(one => one.tokenHex === tokenHex && (deviceId === undefined || one.deviceId === deviceId));
+  }
+
+  /** The app badge for a phone: only what its account may open. */
+  private badgeFor(accountName: string, now: Date): number {
+    const projects = this.store.accountOf(accountName)?.projects;
+    return this.store.countInboxScoped(null, now, 100, projects == null ? null : [...projects]).count;
+  }
+
   /**
    * Cancel any held alerts for `notificationId` (zero buzz!) and send silent withdrawal pushes
    * for any APNs alert already delivered for `notificationId`.
@@ -447,11 +456,13 @@ export class ApnsPushCoordinator {
     const delivered = this.deliveredAlerts.get(notificationId);
     if (delivered !== undefined) {
       this.deliveredAlerts.delete(notificationId);
-      const badge = this.store.countInboxScoped(null, now, 100, null).count;
       for (const [tokenHex, meta] of delivered.entries()) {
+        // A phone retired since its alert was delivered gets nothing more; a standing one, its own account's badge.
+        const live = this.liveAlertToken(tokenHex);
+        if (live === undefined) continue;
         const res = await this.sender.sendWithdrawal(tokenHex, String(notificationId), {
           sandbox: meta.sandbox,
-          badge,
+          badge: this.badgeFor(live.accountName, now),
         });
         if (res.ok) {
           withdrawn += 1;

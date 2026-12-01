@@ -657,6 +657,57 @@ describe("Chrome launch", () => {
 });
 
 describe("companion browser.v1 over Noise E2EE wire", () => {
+  // The shared browser is instance-wide (any project's sites and their 1Password sign-ins): an approver limited to some
+  // projects is refused every browser RPC from its phone, as the web refuses it (route-table.ts SHARED_BROWSER).
+  test("a project-limited approver's phone is refused every shared-browser RPC", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "toolroll-browser-wire-limited-"));
+    dirs.push(dir);
+    const store = openStore(join(dir, "toolroll.db"));
+    stores.push(store);
+    const owner = addApprover(store, "owner", new Date());
+    if (!owner.ok) throw new Error("approver");
+    if (!addApprover(store, "sam", new Date(), { name: "owner", token: owner.token }).ok) throw new Error("second approver");
+    expect(store.setAccountProjects("sam", ["/repo/a"], "owner", new Date())).toEqual({ ok: true });
+    const cdp = mockCdp("https://developer.apple.com/account");
+    const manager = new BrowserControlManager({ home: () => dir, launchSession: async () => ({ transport: cdp.transport, closeProcess: () => {} }) });
+    await manager.openSession({ profile: "work", url: "https://developer.apple.com/account" });
+    const browser = createCompanionBrowser({
+      runtime: { store, managedRepos: () => ["/repo/a"], visible: () => true, clock: () => new Date("2026-11-30T10:00:00Z") },
+      manager,
+      credentials: mockBroker(),
+    });
+    const engine = new CompanionDaemonEngine({
+      store,
+      paths: () => [{ kind: "direct", url: "ws://192.168.1.20:4199/v1/direct" }],
+      handlers: { deviceHello: p => ({ deviceId: p.deviceId }), workRows: () => ({}), taskSteps: () => ({}), taskDiff: () => ({}), taskApprovalRead: () => ({}), runWindowRead: () => ({}) },
+      browser,
+    });
+    const started = engine.startPairing("sam", "sam:s", store.accountOf("sam")!.generation);
+    if (!started.ok) throw new Error(started.error);
+    const pairing = await PairingPhone.scan(started.qr, EngineWire.open(engine, "pair", started.qr.pairSessionId));
+    await pairing.ready();
+    await engine.confirmPairing(started.qr.pairSessionId, "sam:s");
+    const outcome = await pairing.answer(1);
+    if (!outcome || !outcome.ok) throw new Error("pair failed");
+    const phone = pairing.paired(outcome.result);
+    await pairing.done(phone.deviceId);
+    await pairing.answer(3);
+    const session = await PhoneSession.connect(phone, EngineWire.open(engine, "device", phone.deviceId));
+    await session.call("device.hello");
+
+    for (const [method, params] of [
+      ["browser.profiles", {}], ["browser.open", { profile: "work" }], ["browser.frame", { session: "br-work" }],
+      ["browser.takeover", { session: "br-work", active: true }], ["browser.credentials", { session: "br-work" }],
+      ["browser.credential.fill", { session: "br-work", itemId: "itemapple12345", field: "password" }],
+    ] as const) {
+      const refused = await session.call(method, params);
+      expect(refused, method).toMatchObject({ ok: false, code: "not_approver" });
+      expect(JSON.stringify(refused)).not.toContain("s3cr3t");
+    }
+    engine.handleRelayDisconnected();
+    browser.closeAll();
+  });
+
   test("advertises browser.v1, streams frames, forwards human takeover input, and fills 1Password without leaking secrets", async () => {
     const dir = mkdtempSync(join(tmpdir(), "toolroll-browser-wire-"));
     dirs.push(dir);

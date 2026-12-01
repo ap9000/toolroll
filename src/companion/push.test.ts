@@ -327,6 +327,37 @@ describe("PresenceHold -> APNs Alert -> Silent Withdrawal -> Live Activity -> Au
     expect(requests.map(one => one.body).join("\n")).not.toContain("Project B secret title");
   });
 
+  test("a withdrawal goes only to a phone that still stands, with its own account's badge", async () => {
+    const nowRef = { value: Date.parse("2026-12-01T12:00:00Z") };
+    const { dir, store, engine, pair } = setupHarness(nowRef);
+    const phone = await pair();
+    const session = await PhoneSession.connect(phone, EngineWire.open(engine, "device", phone.deviceId));
+    await session.call("device.hello");
+    await session.call("push.register.v1", { kind: "alert", tokenHex: ALERT_TOKEN, sandbox: false });
+    const requests: ApnsRequest[] = [];
+    const coordinator = new ApnsPushCoordinator({
+      store,
+      config: { keyId: DEFAULT_APNS_KEY_ID, teamId: DEFAULT_APNS_TEAM_ID, bundleId: DEFAULT_APNS_BUNDLE_ID, privateKeyPem: makePem() },
+      clock: () => nowRef.value,
+      probe: () => ({ screenLocked: true, idleMs: 600_000 }),
+      transport: async req => {
+        requests.push(req);
+        return { status: 200, apnsId: `id-${requests.length}`, reason: null };
+      },
+    });
+    setStoreApnsCoordinator(store, coordinator);
+    nowRef.value += 1_000;
+    store.enqueueNotification({ dedupeKey: "dec:w", kind: "decision", subject: "W", body: "W", pushClass: "decision" }, new Date(nowRef.value));
+    await pushPass(store, { configDir: dir, clock: () => new Date(nowRef.value), apns: coordinator });
+    expect(requests).toHaveLength(1);
+
+    // Retired after the alert was delivered: answering it elsewhere sends that phone nothing more.
+    store.handle.prepare("UPDATE companion_paired_device SET revoked_at = ?, revoked_reason = 'removed' WHERE device_id = ?").run(new Date(nowRef.value).toISOString(), phone.deviceId);
+    nowRef.value += 1_000;
+    expect(await coordinator.withdrawNotification(store.listNotifications("pending")[0]?.id ?? store.notificationById(1)!.id)).toMatchObject({ withdrawn: 0 });
+    expect(requests).toHaveLength(1);
+  });
+
   test("Live Activity push & 410 Unregistered auto-prunes token from SQLite", async () => {
     const nowRef = { value: Date.parse("2026-12-01T12:00:00Z") };
     const { store, engine, pair } = setupHarness(nowRef);

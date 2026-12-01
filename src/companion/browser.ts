@@ -16,7 +16,7 @@ import { MAX_LOGICAL_UNARY_RESPONSE_BYTES } from "./framing.js";
 import { BrowserControlManager, type BrowserControlDeps, type BrowserHumanInput } from "../browser-control.js";
 import { CredentialBroker, type CredentialBrokerDeps, type CredentialField } from "../credential-broker.js";
 import type { ServerRuntime } from "../server/runtime.js";
-import { deviceActors, EngineError } from "../engine-service.js";
+import { deviceActors, EngineError, refuse } from "../engine-service.js";
 import type { PairedDevicePrincipal } from "./daemon.js";
 
 export interface CompanionBrowserHandlers {
@@ -53,6 +53,10 @@ export function createCompanionBrowser(deps: CompanionBrowserDeps): CompanionBro
   function requireApprover(principal: PairedDevicePrincipal): void {
     gate.admit(principal);
     gate.approver(principal, "Only approvers can control remote browser sessions.");
+    // The shared browser is instance-wide (any project's sites and the 1Password sign-ins for them), so an account
+    // limited to some projects is refused here, as the web refuses it (route-table.ts SHARED_BROWSER, limited: "deny").
+    // Every RPC runs this, the fill's re-check at fill time included.
+    if (runtime.store.accountOf(principal.accountName)?.projects !== null) refuse("not_approver", "The shared browser needs an account with access to every project.");
   }
 
   function parseHumanInput(params: Record<string, unknown>): BrowserHumanInput {
