@@ -2138,7 +2138,7 @@ describe("the filesystem browser — confined to what opening allows", () => {
       fetch(url("/healthz")),
     ]);
     expect([browse.status, health.status]).toEqual([503, 200]);
-    expect(await browse.text()).toContain("This folder didn&#39;t answer");
+    expect(await browse.text()).toMatch(/This folder didn(?:&#39;|&#x27;)t answer/);
     expect(Date.now() - at).toBeLessThan(3_000);
     // Asked again while that look is still stuck: answered at once, and no second look piles up.
     expect((await fetch(url("/projects/browse"), { headers: { cookie }, redirect: "manual" })).status).toBe(503);

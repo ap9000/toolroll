@@ -1381,8 +1381,11 @@ export function buildTaskView(data: TaskViewInput): BrowserTaskView {
   };
   const leadBlocks: BrowserTaskLeadBlock[] = [];
   if (data.historyData != null) leadBlocks.push({ key: "history", history: data.historyData });
-  // The Building card carries this exact run's Stop (and Pause): the control card then keeps only its details.
-  const effectiveControl = taskControlData(data.control ?? { kind: "none" }, task.id, "task", false, stop !== null, data.livePause ?? null);
+  // One Stop (and Pause) per page. Its home is the control card (#task-control: the stop's redirect, the chat's live
+  // fragment); the Building card carries it instead only beside its milestone progress, and the control card then keeps
+  // only its details.
+  const stopOnBuilding = stop !== null && progress !== null;
+  const effectiveControl = taskControlData(data.control ?? { kind: "none" }, task.id, "task", false, stopOnBuilding, data.livePause ?? null);
   if (effectiveControl.control.kind !== "none") leadBlocks.push({ key: "control", control: effectiveControl });
   if (data.problem !== null && data.scopeDraft === undefined) leadBlocks.push({ key: "problem", text: data.problem });
   if (openDecisions.length > 0) leadBlocks.push({ key: "questions", cards: openDecisions.map(one => decisionCardData({ ...one, taskId: task.id, repo: data.repo }, data.now, false, null, degraded)) });
@@ -1646,8 +1649,8 @@ export function buildTaskView(data: TaskViewInput): BrowserTaskView {
       const live = running(run);
       return { run: run.id, live, agent: agentNameWords(run.provider, run.model), transcript: degraded ? null : `/r/${run.id}?fragment=transcript&shape=records` };
     })(),
-    stop,
-    pause,
+    stop: stopOnBuilding ? stop : null,
+    pause: stopOnBuilding ? pause : null,
     steering: data.csrf !== "" ? data.steerComposer ?? null : null,
     ...(data.csrf !== "" && (data.steerRecent?.length ?? 0) > 0 ? { steerRecent: data.steerRecent } : {}),
     record,
