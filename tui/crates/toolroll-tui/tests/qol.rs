@@ -207,11 +207,11 @@ fn every_palette_action_runs_the_same_path_as_its_key() {
 #[test]
 fn split_layouts() {
     let mut app = on("t-live");
-    let fx = app.key(key('L'));
+    let fx = app.key(key('V'));
     assert_eq!(app.panes.layout, Layout::SideBySide);
     answer(&mut app, fx);
     insta::assert_snapshot!("split_side_by_side", screen(&mut app, 160, 34));
-    let fx = app.key(key('L'));
+    let fx = app.key(key('V'));
     assert_eq!(app.panes.layout, Layout::Grid);
     answer(&mut app, fx);
     let pinned: Vec<String> = app.panes.watches().map(|w| w.task.clone()).collect();
@@ -227,7 +227,7 @@ fn split_layouts() {
 #[test]
 fn keys_go_only_to_the_focused_panel() {
     let mut app = on("t-live");
-    let fx = app.key(key('L'));
+    let fx = app.key(key('V'));
     answer(&mut app, fx);
     let watched = app.panes.slots[1].clone().unwrap();
     assert_eq!(watched.task, "t-rate");
@@ -283,7 +283,7 @@ fn keys_go_only_to_the_focused_panel() {
     // A focused task with nothing building, a building one pinned beside it: stop, steer and pause are about the
     // focused task only (nothing to act on), never the pinned build.
     let mut app = on("t-done");
-    let fx = app.key(key('L'));
+    let fx = app.key(key('V'));
     answer(&mut app, fx);
     assert_eq!(app.panes.slots[1].as_ref().unwrap().task, "t-live");
     for c in ['x', 's', 'p'] {
@@ -297,7 +297,7 @@ fn typing_in_a_terminal_stops_when_focus_moves() {
     use toolroll_tui::app::TermLink;
     // Take over t-done's result in the focused panel of a split.
     let mut app = on("t-done");
-    let fx = app.key(key('L'));
+    let fx = app.key(key('V'));
     answer(&mut app, fx);
     app.key(key('t'));
     screen(&mut app, 160, 34);

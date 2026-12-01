@@ -103,18 +103,30 @@ impl App {
                         self.fetching_live = true;
                     }
                 }
-                // The Diff tab follows the result waiting: another build's changes are read again for this one.
+                // The Diff tab follows the result waiting or the live running build (and falls back cleanly once finished).
                 let waiting = self
                     .steps
                     .as_ref()
                     .and_then(|s| s.review.as_ref())
                     .map(|r| r.run);
-                if self.tab == Tab::Diff
-                    && waiting.is_some()
-                    && self.diff.as_ref().map(|d| d.run) != Some(waiting)
-                    && self.diff_wanted.as_ref().map(|a| a.run) != Some(waiting)
-                {
-                    fx.push(self.ask_diff(task.clone()));
+                let live_run = self.steps.as_ref().and_then(|s| s.live_run);
+                if self.tab == Tab::Diff {
+                    if waiting.is_some()
+                        && self.diff.as_ref().map(|d| d.run) != Some(waiting)
+                        && self.diff_wanted.as_ref().map(|a| a.run) != Some(waiting)
+                    {
+                        self.diff_is_live = false;
+                        fx.push(self.ask_diff(task.clone()));
+                    } else if waiting.is_none() && live_run.is_some() {
+                        if (!self.diff_is_live || self.diff.as_ref().map(|d| d.run) != Some(live_run))
+                            && self.diff_wanted.as_ref().map(|a| a.run) != Some(live_run)
+                        {
+                            fx.push(self.ask_diff(task.clone()));
+                        }
+                    } else if live_run.is_none() && self.diff_is_live {
+                        self.diff_is_live = false;
+                        fx.push(self.ask_diff(task.clone()));
+                    }
                 }
                 fx.push(Effect::Watch(self.rooms()));
                 fx.extend(
@@ -228,12 +240,16 @@ impl App {
             Msg::CandidatePrOpened(Err(e)) => self.read_failed(e),
             Msg::Live(run, file, result) => {
                 let mut fx = match (&result, file) {
-                    (Ok(window), "main") => self.watch_live(run, window),
-                    (Err(_), "main") => {
+                    (Ok(window), "main" | "sub") => self.watch_live(run, file, window),
+                    (Err(_), "main" | "sub") => {
                         // A watched panel's read that failed is read again at the next poll.
                         for w in self.panes.slots.iter_mut().flatten() {
                             if w.transcript.run == Some(run) {
-                                w.fetching = false;
+                                if file == "sub" {
+                                    w.fetching_sub = false;
+                                } else {
+                                    w.fetching = false;
+                                }
                             }
                         }
                         vec![]
@@ -243,7 +259,10 @@ impl App {
                 fx.extend(self.got_live(run, file, result));
                 fx
             }
-            Msg::Diff(ask, Ok(diff)) => self.got_diff(ask, diff),
+            Msg::Diff(ask, Ok(diff)) => {
+                self.diff_is_live = false;
+                self.got_diff(ask, diff)
+            }
             Msg::Diff(ask, Err(e)) => {
                 if self.diff_wanted.as_ref() != Some(&ask) && !fatal(&e) {
                     return vec![];
@@ -259,6 +278,30 @@ impl App {
                 self.read_failed(e)
             }
             Msg::DiffFile(ask, Ok(file)) => self.got_diff_file(ask, file),
+            Msg::LiveRunDiff(ask, Ok(live)) => self.got_live_diff(ask, live),
+            Msg::LiveRunDiff(ask, Err(e)) => {
+                if fatal(&e) {
+                    self.diff_wanted = None;
+                    return self.read_failed(e);
+                }
+                // Live diff unavailable or run just finished (e.g. 404): fall back cleanly to sealed `/t/<id>/diff`.
+                self.fallback_sealed_diff(ask)
+            }
+            Msg::LiveRunDiffFile(ask, Ok(live_file)) => self.got_live_diff_file(ask, live_file),
+            Msg::LiveRunDiffFile(ask, Err(e)) => {
+                if self.file_wanted.as_ref() != Some(&ask) && !fatal(&e) {
+                    return vec![];
+                }
+                self.file_wanted = None;
+                if fatal(&e) {
+                    return self.read_failed(e);
+                }
+                // Fall back to sealed file read if live worktree file went away as the run completed.
+                let fallback = ask.clone();
+                self.file_wanted = Some(fallback.clone());
+                vec![Effect::FetchDiffFile(fallback)]
+            }
+            Msg::LiveFleet(result) => crate::fleet::on_fleet(self, result),
             Msg::Threads(read) => self.got_threads(read),
             Msg::Thread(id, read) => self.got_thread(id, read),
             Msg::Context(ask, Ok(ctx)) => self.got_context(ask, ctx),
@@ -1118,7 +1161,7 @@ impl App {
             }
             LiveSignal::Change(room) if room.starts_with("agent:") => {
                 let mut fx = self.poll_live(true);
-                fx.extend(self.poll_watches());
+                fx.extend(self.poll_watches(true));
                 fx
             }
             LiveSignal::Gone(_) | LiveSignal::Reload => self.refresh(),
@@ -1211,9 +1254,24 @@ impl App {
         } else if self.tab == Tab::Live || self.ticks.is_multiple_of(4) {
             fx = self.poll_live(self.ticks.is_multiple_of(8));
         }
-        // The watched panels read on every other tick (half a second: inside the one-second bar).
+        // The watched panels read on every other tick (half a second: inside the one-second bar); subagents every 2 s.
         if self.ticks.is_multiple_of(2) {
-            fx.extend(self.poll_watches());
+            fx.extend(self.poll_watches(self.ticks.is_multiple_of(8)));
+        }
+        // While viewing Diff on a running task, refresh the live worktree diff periodically (every ~4 s).
+        if self.ticks.is_multiple_of(16)
+            && self.tab == Tab::Diff
+            && self.diff_wanted.is_none()
+            && self.steps_here().is_some_and(|s| s.live_run.is_some() && s.review.is_none())
+        {
+            if let Some(id) = self.selected_id() {
+                fx.push(self.ask_diff(id));
+            }
+        }
+        // Refresh Live Fleet overview while it is open (every ~4 s).
+        if self.ticks.is_multiple_of(16) && self.mode == Mode::LiveFleet && !self.fleet.fetching {
+            self.fleet.fetching = true;
+            fx.push(Effect::FetchLiveFleet);
         }
         fx.extend(gathered);
         fx.extend(fast);
@@ -1304,6 +1362,7 @@ impl App {
         self.steps_unreadable = None;
         self.transcript = Transcript::default();
         self.diff = None;
+        self.diff_is_live = false;
         self.diff_index = 0;
         self.diff_wanted = None;
         self.file_wanted = None;

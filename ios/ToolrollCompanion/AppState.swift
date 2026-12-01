@@ -32,6 +32,11 @@ struct CompanionCache {
     var steps: [String: Loadable<StepCards>] = [:]
     var diffs: [String: Loadable<ResultDiff>] = [:]
     var diffFiles: [String: Loadable<ResultDiffFile>] = [:]
+    /// Live fleet snapshot from `agents.live`, indexed by taskId for Running cards and Long-Press Peek.
+    var liveFleet: [LiveFleetTile] = []
+    var liveFleetByTask: [String: LiveFleetTile] = [:]
+    /// Live in-progress worktree diffs keyed by runId (`run.diff`).
+    var liveRunDiffs: [Int: Loadable<LiveRunDiff>] = [:]
     /// When each task was last opened (what the offline snapshot keeps).
     var opened: [String: Date] = [:]
 }
@@ -48,6 +53,7 @@ struct DiffRoute: Hashable {
     let path: String
     let additions: Int
     let deletions: Int
+    var isLiveRun: Bool = false
 }
 
 /// Lets the relay client's callbacks reach the app state without keeping it alive.
@@ -344,6 +350,9 @@ final class CompanionAppState {
     func steps(_ task: String) -> Loadable<StepCards> { cache.steps[task] ?? Loadable() }
     func diff(_ task: String) -> Loadable<ResultDiff> { cache.diffs[task] ?? Loadable() }
     func diffFile(_ route: DiffRoute) -> Loadable<ResultDiffFile> { cache.diffFiles[Self.fileKey(route)] ?? Loadable() }
+    var liveFleetTiles: [LiveFleetTile] { cache.liveFleet }
+    func liveTile(for task: String) -> LiveFleetTile? { cache.liveFleetByTask[task] }
+    func liveRunDiff(_ runId: Int) -> Loadable<LiveRunDiff> { cache.liveRunDiffs[runId] ?? Loadable() }
 
     /// The Handoff URL for a task, when the Mac gave its console origin (never in the demo).
     func handoffURL(task: String) -> URL? {
@@ -1109,18 +1118,77 @@ final class CompanionAppState {
 
     /// The run's recent records and a live stream after them. Ending the stream stops watching only. Opening it again
     /// (after the app comes back) starts from the run's latest window, so nothing is shown twice.
-    func openWatch(run: Int) async throws -> (records: [LiveRecord], stream: AsyncThrowingStream<LiveRecord, Error>) {
+    func openWatch(run: Int, file: LiveStreamFile? = nil) async throws -> (records: [LiveRecord], stream: AsyncThrowingStream<LiveRecord, Error>) {
         if isDemoMode || isDebugFrozen {
-            let window = try await demoSource.runWindow(run: run, cursor: nil)
-            let stream = try await demoSource.watchRun(run: run, cursor: window.window.cursor)
+            let window = try await demoSource.runWindow(run: run, cursor: nil, file: file)
+            let stream = try await demoSource.watchRun(run: run, cursor: window.window.cursor, file: file)
             return ((window.window.records ?? []).filter { $0.kind != .other }, stream)
         }
         // Both steps on one Mac's session: the window's cursor never goes to another Mac.
         guard let ticket = sessions.ticket() else { throw OfflineError() }
-        let window = try await fetch(ticket) { try await $0.runWindow(run: run, cursor: nil) }
+        let window = try await fetch(ticket) { try await $0.runWindow(run: run, cursor: nil, file: file) }
         let cursor = window.window.cursor
-        let stream = try await fetch(ticket) { try await $0.watchRun(run: run, cursor: cursor) }
+        let stream = try await fetch(ticket) { try await $0.watchRun(run: run, cursor: cursor, file: file) }
         return ((window.window.records ?? []).filter { $0.kind != .other }, stream)
+    }
+
+    /// Loads `agents.live` fleet tiles for Running cards and Long-Press Peek (gracefully ignored on older Macs).
+    func loadLiveFleet(quiet: Bool = true) async {
+        guard !isOffline else { return }
+        let started = epoch, demo = isDemoMode
+        do {
+            let response = try await fetch { try await $0.agentsLive() }
+            guard started == epoch, demo == isDemoMode else { return }
+            cache.liveFleet = response.tiles
+            var byTask: [String: LiveFleetTile] = [:]
+            for tile in response.tiles where !tile.taskId.isEmpty {
+                // Prefer active tiles over recently ended ones for the same task.
+                if let existing = byTask[tile.taskId], existing.isActive && !tile.isActive { continue }
+                byTask[tile.taskId] = tile
+            }
+            cache.liveFleetByTask = byTask
+            noteSuccess()
+        } catch {
+            if !quiet { /* Fall back gracefully to work.rows */ }
+        }
+    }
+
+    /// Loads live worktree diff (`run.diff`) for an active run, falling back cleanly if unavailable.
+    func loadLiveRunDiff(runId: Int, taskId: String, quiet: Bool = false) async {
+        let started = epoch, demo = isDemoMode
+        if !quiet { cache.liveRunDiffs[runId, default: Loadable()].phase = .loading }
+        do {
+            let live = try await fetch { try await $0.liveRunDiff(runId: runId) }
+            guard started == epoch, demo == isDemoMode else { return }
+            cache.liveRunDiffs[runId] = Loadable(value: live, phase: .loaded)
+            noteSuccess()
+        } catch {
+            guard started == epoch, demo == isDemoMode else { return }
+            let existing = cache.liveRunDiffs[runId] ?? Loadable()
+            if !quiet {
+                cache.liveRunDiffs[runId] = Loadable(value: existing.value, phase: failurePhase(error, keeping: existing))
+            }
+        }
+    }
+
+    func pauseTask(taskId: String) async throws -> TaskPauseResumeResult {
+        guard canRunActions, let owner = actOwner() else { throw OfflineError() }
+        let res = try await owner.source.pauseTask(id: taskId)
+        if owns(owner.ticket, owner.session) {
+            await loadLiveFleet(quiet: true)
+            await loadTask(taskId, quiet: true)
+        }
+        return res
+    }
+
+    func resumeLiveTask(taskId: String) async throws -> TaskPauseResumeResult {
+        guard canRunActions, let owner = actOwner() else { throw OfflineError() }
+        let res = try await owner.source.resumeLiveTask(id: taskId)
+        if owns(owner.ticket, owner.session) {
+            await loadLiveFleet(quiet: true)
+            await loadTask(taskId, quiet: true)
+        }
+        return res
     }
 
     // MARK: Gate 2 Passkey Registration & In-App Approvals (ADR 0005)

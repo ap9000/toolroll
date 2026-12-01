@@ -78,6 +78,8 @@ pub struct App {
     /// Lines up from the bottom while not following.
     pub scroll: usize,
     pub diff: Option<ResultDiff>,
+    /// True while `diff` shows live in-progress worktree hunks from `/agents/live/run/<id>/diff`.
+    pub diff_is_live: bool,
     pub diff_index: usize,
     pub diff_file: Option<ResultDiffFile>,
     /// The first row of the file view drawn (the view keeps the cursor in sight).
@@ -181,6 +183,8 @@ pub struct App {
     pub fetching_agents: bool,
     /// The Agents screen, while it is open (agents.rs).
     pub agents_screen: Option<crate::agents::Screen>,
+    /// Compact Live Fleet Overview modal state (fleet.rs).
+    pub fleet: crate::fleet::FleetState,
     /// This computer's offset from UTC, in seconds (read at start; 0 in tests): times are shown on its clock.
     pub utc_offset_secs: i64,
     /// When the status line was last said, and whether a key came since (status_held).
@@ -264,6 +268,7 @@ impl App {
             follow: true,
             scroll: 0,
             diff: None,
+            diff_is_live: false,
             diff_index: 0,
             diff_file: None,
             diff_scroll: 0,
@@ -321,6 +326,7 @@ impl App {
             agents: None,
             fetching_agents: false,
             agents_screen: None,
+            fleet: crate::fleet::FleetState::default(),
             utc_offset_secs: 0,
             said_at: None,
             settings_sig: None,
@@ -534,7 +540,7 @@ impl App {
         }
     }
 
-    pub(super) fn selected_id(&self) -> Option<String> {
+    pub fn selected_id(&self) -> Option<String> {
         self.selected_item().map(|i| i.id.clone())
     }
 

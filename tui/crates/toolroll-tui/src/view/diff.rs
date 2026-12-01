@@ -62,6 +62,13 @@ pub(crate) fn draw_diff(f: &mut Frame, app: &mut App, area: Rect) {
     let mut head: Vec<Line<'static>> = vec![];
     // What accepting means: files and lines, checks, cost, notes kept.
     let mut spans = vec![];
+    if app.diff_is_live && !thread {
+        spans.push(Span::styled(format!("{} ", marks().running), running()));
+        spans.push(Span::styled("Live worktree", dim()));
+        if facts.totals.is_some() {
+            spans.push(Span::styled(" · ", dim()));
+        }
+    }
     if let Some((files, add, del)) = facts.totals {
         spans.push(Span::raw(format!("{}  ", files_words(files))));
         spans.push(Span::styled(format!("+{add}"), passed()));
@@ -70,6 +77,8 @@ pub(crate) fn draw_diff(f: &mut Frame, app: &mut App, area: Rect) {
         if !thread {
             spans.push(Span::styled(" · ", dim()));
         }
+    } else if app.diff_is_live && !thread {
+        spans.push(Span::styled(" · ", dim()));
     }
     // A thread's changes: its totals only (no checks, cost or notes of a result).
     if thread {
@@ -167,7 +176,14 @@ pub(crate) fn draw_diff(f: &mut Frame, app: &mut App, area: Rect) {
     let mut lines = head;
     lines.push(Line::raw(""));
     if app.diff_file.is_none() || app.code.is_none() {
-        lines.push(Line::from(Span::styled("Reading the file…", dim())));
+        let msg = if diff.files.is_empty() && app.diff_is_live {
+            "Live worktree — no edits yet."
+        } else if diff.files.is_empty() {
+            "No changes yet."
+        } else {
+            "Reading the file…"
+        };
+        lines.push(Line::from(Span::styled(msg, dim())));
         f.render_widget(Paragraph::new(lines), area);
         return;
     }
