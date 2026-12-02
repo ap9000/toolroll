@@ -240,6 +240,13 @@ const LOCAL_POSTS: Readonly<Record<string, LocalOwnerAct>> = Object.freeze({
   // Reply from the Direct Chat page (everyday 9 B4): the app's own send, the same act.
   "direct-chat.page-reply": "direct-chat-send",
   "direct-chat.ship-cancel": "direct-chat-manage",
+  "api.direct-chats.handoff": "direct-chat-manage",
+  "engine.direct-chats.handoff": "direct-chat-manage",
+  // Agent-to-agent task handoff: transfer a live task's worktree/branch to another agent.
+  "api.tasks.handoff": "handoff-task",
+  "engine.tasks.handoff": "handoff-task",
+  // Universal Lead coordinator selection from the TUI / Engine API.
+  "engine.lead.provider": "choose-default-agent",
   // The Agents screen (terminal workbench): an agent's own sign-in or install in a pane, looking for agents again, and
   // the installation's models on a solo install (each writer re-checks its exact act).
   "term.agent-sign-in": "agent-sign-in",
@@ -531,6 +538,13 @@ get("settings", "engine.directions.list", "/engine/directions", { callers: ["coo
 post("settings", "engine.directions.add", "/engine/directions", { callers: ["cookie", "bearer"], project: "none", limited: "unscoped", jsonBody: true, ...anyApprover("Sign in as an approver to change standing directions.", "/settings") });
 patch("settings", "engine.directions.update", `^\\/engine\\/directions\\/${DIR_ID}$`, { callers: ["cookie", "bearer"], project: "none", limited: "unscoped", jsonBody: true, sample: "/engine/directions/dir_1", ...anyApprover("Sign in as an approver to change standing directions.", "/settings") });
 del("settings", "engine.directions.remove", `^\\/engine\\/directions\\/${DIR_ID}$`, { callers: ["cookie", "bearer"], project: "none", limited: "unscoped", jsonBody: true, sample: "/engine/directions/dir_1", ...anyApprover("Sign in as an approver to change standing directions.", "/settings") });
+// Agent-to-agent task handoff API (Web + CLI/bearer + TUI engine mirror).
+get("tasks", "api.tasks.handoff-preview", `^\\/api\\/tasks\\/${TASK}\\/handoff-preview$`, { callers: ["cookie", "bearer"], project: "none", limited: "unscoped", sample: "/api/tasks/one/handoff-preview", ...free });
+get("tasks", "engine.tasks.handoff-preview", `^\\/engine\\/tasks\\/${TASK}\\/handoff-preview$`, { callers: ["cookie", "bearer"], project: "none", limited: "unscoped", sample: "/engine/tasks/one/handoff-preview", ...free });
+post("tasks", "api.tasks.handoff", `^\\/api\\/tasks\\/${TASK}\\/handoff$`, { callers: ["cookie", "bearer"], project: "none", limited: "unscoped", jsonBody: true, sample: "/api/tasks/one/handoff", ...anyApprover("Sign in as an approver to hand off a task.", "/tasks") });
+post("tasks", "engine.tasks.handoff", `^\\/engine\\/tasks\\/${TASK}\\/handoff$`, { callers: ["cookie", "bearer"], project: "none", limited: "unscoped", jsonBody: true, sample: "/engine/tasks/one/handoff", ...anyApprover("Sign in as an approver to hand off a task.", "/tasks") });
+// Universal Lead coordinator selection via JSON (TUI / CLI / Engine).
+post("settings", "engine.lead.provider", "/engine/lead/provider", { callers: ["cookie", "bearer"], project: "none", limited: "deny", jsonBody: true, ...anyApprover("Sign in as an approver to switch Lead's coordinator provider.", "/settings/lead") });
 // Shared Browser (`browser.v1`) HTTP + Engine API (approver-only, instance-wide, zero-leak 1Password broker). A person's
 // own signed-in session only: its frames are the human view (a takeover can show a revealed password), and takeover and
 // fill act as the person, so no token ever reaches them. A password-free local owner is refused the fill (LOCAL_POSTS).
@@ -764,6 +778,8 @@ post("tasks", "direct-chat.page-ship-review", `^\\/direct-chats\\/${TERMINAL}\\/
 post("tasks", "direct-chat.page-ship", `^\\/direct-chats\\/${TERMINAL}\\/ship$`, { ...DIRECT_CHAT, scope: "step-up", sample: `/direct-chats/${"a".repeat(32)}/ship` });
 post("tasks", "direct-chat.page-reply", `^\\/direct-chats\\/${TERMINAL}\\/reply$`, { ...DIRECT_CHAT, scope: "step-up", sample: `/direct-chats/${"a".repeat(32)}/reply` });
 post("tasks", "direct-chat.ship-cancel", `^\\/engine\\/direct-chats\\/${TERMINAL}\\/ship-cancel$`, { ...DIRECT_CHAT, sample: `/engine/direct-chats/${"a".repeat(32)}/ship-cancel` });
+post("tasks", "api.direct-chats.handoff", `^\\/api\\/direct-chats\\/${TERMINAL}\\/handoff$`, { ...DIRECT_CHAT, jsonBody: true, sample: `/api/direct-chats/${"a".repeat(32)}/handoff` });
+post("tasks", "engine.direct-chats.handoff", `^\\/engine\\/direct-chats\\/${TERMINAL}\\/handoff$`, { ...DIRECT_CHAT, jsonBody: true, sample: `/engine/direct-chats/${"a".repeat(32)}/handoff` });
 for (const one of ["send", "stop", "resume", "recover", "continue", "ship", "answer"]) post("tasks", `code.${one}-send`, `^\\/code\\/${SESSION}\\/${one}$`, { ...CODING_ACT, sample: `/code/${"a".repeat(32)}/${one}` });
 // Reading a coding checkout runs git in a folder an agent writes, so it is a POST with the form token, never a page
 // visit (docs/plans/get-side-effects.md): the session's changes, and the review-for-shipping preview.

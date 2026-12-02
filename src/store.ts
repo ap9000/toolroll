@@ -411,7 +411,7 @@ export type TaskRef = {
 /** Chat providers are direct API adapters — a DISJOINT type from the build
  * harness providers, by design (Codex v3 review, change 1). */
 export type DirectChatProviderId = "anthropic-api" | "openrouter-api";
-export type SubscriptionChatProviderId = "claude-subscription" | "codex-subscription";
+export type SubscriptionChatProviderId = "claude-subscription" | "codex-subscription" | "gemini-subscription" | "grok-subscription";
 export type ChatProviderId = DirectChatProviderId | SubscriptionChatProviderId;
 
 /** What chat may know (v3 change 9): repo-indexed, path-free items. The
@@ -7742,9 +7742,35 @@ export class Store {
   }
 
   setChatConfig(config: { provider: ChatProviderId; model: string; dailyTurns: number; weeklyCeilingMicrousd: number; priceInMicrousd: number; priceOutMicrousd: number; }, by: string, now: Date,): void {
-    this.runSql(`INSERT INTO chat_config (id, provider, model, daily_turns, weekly_ceiling_microusd, price_in_microusd, price_out_microusd, updated_at, updated_by) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT
+    const write = () => {
+      this.runSql(`INSERT INTO chat_config (id, provider, model, daily_turns, weekly_ceiling_microusd, price_in_microusd, price_out_microusd, updated_at, updated_by) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT
                   (id) DO UPDATE SET provider = excluded.provider, model = excluded.model, daily_turns = excluded.daily_turns, weekly_ceiling_microusd = excluded.weekly_ceiling_microusd, price_in_microusd =
                   excluded.price_in_microusd, price_out_microusd = excluded.price_out_microusd, updated_at = excluded.updated_at, updated_by = excluded.updated_by`, config.provider, config.model, config.dailyTurns, config.weeklyCeilingMicrousd, config.priceInMicrousd, config.priceOutMicrousd, now.toISOString(), by);
+    };
+    try {
+      write();
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      if (!/CHECK constraint failed/i.test(msg)) throw error;
+      // Upgrade an existing v195 chat_config table whose CHECK constraint pre-dates gemini-subscription / grok-subscription.
+      this.transact(() => {
+        this.db.exec(`CREATE TABLE chat_config_new (
+          id                      INTEGER PRIMARY KEY CHECK (id = 1),
+          provider                TEXT NOT NULL CHECK (provider IN ('anthropic-api','openrouter-api','claude-subscription','codex-subscription','gemini-subscription','grok-subscription')),
+          model                   TEXT NOT NULL,
+          daily_turns             INTEGER NOT NULL DEFAULT 50,
+          weekly_ceiling_microusd INTEGER NOT NULL,
+          price_in_microusd       INTEGER,
+          price_out_microusd      INTEGER,
+          updated_at              TEXT NOT NULL,
+          updated_by              TEXT NOT NULL
+        );
+        INSERT INTO chat_config_new SELECT * FROM chat_config;
+        DROP TABLE chat_config;
+        ALTER TABLE chat_config_new RENAME TO chat_config;`);
+        write();
+      });
+    }
   }
 
   getChatConfig(): ChatConfig | null {

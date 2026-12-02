@@ -34,7 +34,10 @@ import { REMOTE_MESSAGES } from "../operate-remote.js";
 import {
 projectName
 } from "../project.js";
-import { ALL_CREDENTIAL_ENV,MONEY_CAPABILITIES,type ProviderId } from "../provider.js";
+import { ALL_CREDENTIAL_ENV,MONEY_CAPABILITIES,validModelId,type ProviderId } from "../provider.js";
+import { CHAT_KEY_ENV, isSubscriptionChatProvider, priceOf } from "../converse.js";
+import { coordinatorAgentOf } from "../agent-handoff.js";
+import type { ChatProviderId, DirectChatProviderId } from "../store.js";
 import { updateChecksOff } from "../releases.js";
 import {
 authenticateAccount
@@ -940,7 +943,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
         signedIn,
         command: agentSignInCommand(),
         words: leadWords(),
-        subscription: config !== null && (config.provider === "claude-subscription" || config.provider === "codex-subscription"),
+        subscription: config !== null && isSubscriptionChatProvider(config.provider),
         models: modelsList,
         modelLabels: (facts.liveModels ?? []).map(m => [m.value, m.label] as const),
         keyWords,
@@ -2667,36 +2670,160 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     // The promise leaving the list says it was cancelled; only a refusal needs words.
     return redirect(response, done ? "/settings/lead" : chatReturnWithSaid("/settings/lead", "That promise was already closed."));
   }
-  // Turn the lead on with the agent signed in on this computer: its membership spends no dollars, so like starting a
-  // conversation it needs no second password; the full form (Advanced) still asks for one.
-  // The welcome's "Use this one" names the agent (`agent`, claude or codex: only one signed in with its account here)
-  // and comes back to the welcome (`return`, that one address only).
+  function normalizeLeadProvider(raw: string | null | undefined): ChatProviderId | null {
+    if (typeof raw !== "string") return null;
+    const key = raw.trim().toLowerCase();
+    if (key === "claude" || key === "claude-subscription") return "claude-subscription";
+    if (key === "codex" || key === "codex-subscription") return "codex-subscription";
+    if (key === "gemini" || key === "neon" || key === "gemini-neon" || key === "gemini-subscription") return "gemini-subscription";
+    if (key === "grok" || key === "grok-subscription") return "grok-subscription";
+    if (key === "openrouter" || key === "openrouter-api") return "openrouter-api";
+    if (key === "anthropic" || key === "anthropic-api") return "anthropic-api";
+    return null;
+  }
+
+  function leadProviderLabel(provider: ChatProviderId): string {
+    switch (provider) {
+      case "claude-subscription": return "Claude Code";
+      case "codex-subscription": return "Codex";
+      case "gemini-subscription": return "Gemini / Neon";
+      case "grok-subscription": return "Grok";
+      case "openrouter-api": return "OpenRouter";
+      case "anthropic-api": return "Anthropic API";
+    }
+  }
+
+  function availableLeadProviders(): Array<{ provider: ChatProviderId; agent: string; label: string; billing: "subscription" | "metered"; ready: boolean }> {
+    const states = runtime.localSignIn?.states;
+    const detected = runtime.localAgents?.agents ?? [];
+    const detectedReady = (id: string) => detected.some(a => a.id === id && a.state === "signed-in");
+    return [
+      { provider: "claude-subscription", agent: "claude", label: "Claude Code", billing: "subscription", ready: states?.claude === "connected" || detectedReady("claude") },
+      { provider: "codex-subscription", agent: "codex", label: "Codex", billing: "subscription", ready: states?.codex === "connected" || detectedReady("codex") },
+      { provider: "gemini-subscription", agent: "gemini", label: "Gemini / Neon", billing: "subscription", ready: detectedReady("gemini") || detectedReady("antigravity") },
+      { provider: "grok-subscription", agent: "grok", label: "Grok", billing: "subscription", ready: detectedReady("grok") },
+      { provider: "openrouter-api", agent: "openrouter", label: "OpenRouter", billing: "metered", ready: chatKeyFor("openrouter-api") !== null },
+      { provider: "anthropic-api", agent: "anthropic", label: "Anthropic API", billing: "metered", ready: chatKeyFor("anthropic-api") !== null },
+    ];
+  }
+
+  // Turn the lead on with any ready coding agent provider (Claude Code, Codex, Gemini / Neon, Grok, OpenRouter, or Anthropic).
   async function leadOn(ctx: HandlerContext): Promise<void> {
     const { who, response, now, posted } = ctx;
     const body = readForm(posted, CONSOLE_FORMS.leadOn);
     const asked = body.get("agent");
-    if (body.sent.getAll("agent").length > 1 || (asked !== null && asked !== "claude" && asked !== "codex")) return refuse(response, who, 400, "Choose Claude Code or Codex.", "/settings/lead");
+    const requested = asked === null ? null : normalizeLeadProvider(asked);
+    if (body.sent.getAll("agent").length > 1 || (asked !== null && requested === null)) {
+      return refuse(response, who, 400, "Choose Claude Code, Codex, Gemini / Neon, Grok, OpenRouter, or Anthropic.", "/settings/lead");
+    }
     const back = body.get("return") === "/welcome" ? "/welcome" : null;
     await checkLocalAgents(true);
-    const states = runtime.localSignIn?.states;
-    const provider = asked !== null ? (states?.[asked] === "connected" ? (`${asked}-subscription` as const) : null)
-      : states?.claude === "connected" ? "claude-subscription" : states?.codex === "connected" ? "codex-subscription" : null;
+    const available = availableLeadProviders();
+    let provider: ChatProviderId | null = null;
+    if (requested !== null) {
+      const entry = available.find(one => one.provider === requested);
+      if (entry?.ready) provider = requested;
+    } else {
+      provider = available.find(one => one.ready)?.provider ?? null;
+    }
     if (provider === null) {
-      const words = asked === null ? `No agent is signed in on this computer yet. Run ${agentSignInCommand()}, then try again.` : `${asked === "claude" ? "Claude Code" : "Codex"} isn't signed in on this computer yet.`;
+      const words = requested === null
+        ? `No agent is signed in on this computer yet. Run ${agentSignInCommand()}, then try again.`
+        : `${leadProviderLabel(requested)} isn't ready on this computer yet.`;
       return redirect(response, back ?? chatReturnWithSaid("/settings/lead", words));
     }
-    // Choosing the one already in use changes nothing (its daily turns and the rest stay as set). The local owner's
-    // choice also starts the installation's models on that agent's default preset, in the same write, while nothing
-    // is chosen yet (model-choices.ts fillDefaultRouting): its first task can then be planned and approved without a
-    // password. A full session's choice is as before: its models are Settings → Models'.
     const fromLeadChat = body.get("return") === "/chat";
     store.transact(() => {
       const current = store.getChatConfig();
-      if (current?.provider !== provider) store.setChatConfig({ provider, model: "default", dailyTurns: (fromLeadChat ? current?.dailyTurns : undefined) ?? 50, weeklyCeilingMicrousd: 0, priceInMicrousd: 0, priceOutMicrousd: 0 }, who.name, now);
+      if (current?.provider !== provider) {
+        if (isSubscriptionChatProvider(provider)) {
+          store.setChatConfig({ provider, model: "default", dailyTurns: (fromLeadChat ? current?.dailyTurns : undefined) ?? 50, weeklyCeilingMicrousd: 0, priceInMicrousd: 0, priceOutMicrousd: 0 }, who.name, now);
+        } else {
+          const defaultModel = provider === "openrouter-api" ? "anthropic/claude-sonnet-5" : "claude-sonnet-5";
+          const price = priceOf(defaultModel) ?? { inMicrousd: 3, outMicrousd: 15 };
+          store.setChatConfig({ provider, model: defaultModel, dailyTurns: (fromLeadChat ? current?.dailyTurns : undefined) ?? 50, weeklyCeilingMicrousd: 25_000_000, priceInMicrousd: price.inMicrousd, priceOutMicrousd: price.outMicrousd }, who.name, now);
+        }
+      }
       const agent = defaultAgentOf(provider);
       if (!fromLeadChat && who.via === "cookie" && who.authority === "local-owner" && agent !== null) fillDefaultRouting(store, agent, who.name, { kind: "local-owner" }, now);
     });
     return redirect(response, back ?? "/chat");
+  }
+
+  /** POST /engine/lead/provider: switch Lead's coordinator provider/model cleanly via JSON (TUI / CLI / Web). */
+  async function leadProvider(ctx: HandlerContext): Promise<void> {
+    const { who, response, now, posted } = ctx;
+    if (store.isDemo()) {
+      return respond(response, 403, "application/json", JSON.stringify({ ok: false, error: "Lead provider cannot be changed in demo mode." }));
+    }
+    const rawProvider = posted.get("provider") ?? posted.get("agent") ?? "";
+    const provider = normalizeLeadProvider(rawProvider);
+    if (provider === null) {
+      return respond(response, 400, "application/json", JSON.stringify({
+        ok: false,
+        error: `Unsupported coordinator provider "${rawProvider}". Choose claude, codex, gemini, grok, openrouter, or anthropic.`,
+        available: availableLeadProviders(),
+      }));
+    }
+    const requestedModel = (posted.get("model") ?? "").trim();
+    const subscription = isSubscriptionChatProvider(provider);
+    const model = requestedModel !== ""
+      ? requestedModel
+      : subscription
+        ? "default"
+        : provider === "openrouter-api"
+          ? "anthropic/claude-sonnet-5"
+          : "claude-sonnet-5";
+    if (!validModelId(model)) {
+      return respond(response, 400, "application/json", JSON.stringify({ ok: false, error: "Invalid model id." }));
+    }
+    if (!subscription) {
+      const apiProvider = provider as DirectChatProviderId;
+      if (chatKeyFor(apiProvider) === null) {
+        return respond(response, 409, "application/json", JSON.stringify({
+          ok: false,
+          error: `No API key configured for ${leadProviderLabel(provider)} (set ${CHAT_KEY_ENV[apiProvider]} or save a key in Settings → Lead).`,
+          available: availableLeadProviders(),
+        }));
+      }
+      const price = priceOf(model);
+      if (price === null) {
+        return respond(response, 400, "application/json", JSON.stringify({ ok: false, error: `Model "${model}" has no pinned price for ${leadProviderLabel(provider)}.` }));
+      }
+      store.transact(() => {
+        const current = store.getChatConfig();
+        store.setChatConfig({
+          provider,
+          model,
+          dailyTurns: current?.dailyTurns ?? 50,
+          weeklyCeilingMicrousd: current && current.weeklyCeilingMicrousd > 0 ? current.weeklyCeilingMicrousd : 25_000_000,
+          priceInMicrousd: price.inMicrousd,
+          priceOutMicrousd: price.outMicrousd,
+        }, who.name, now);
+      });
+    } else {
+      store.transact(() => {
+        const current = store.getChatConfig();
+        store.setChatConfig({
+          provider,
+          model,
+          dailyTurns: current?.dailyTurns ?? 50,
+          weeklyCeilingMicrousd: 0,
+          priceInMicrousd: 0,
+          priceOutMicrousd: 0,
+        }, who.name, now);
+      });
+    }
+    const saved = store.getChatConfig();
+    return respond(response, 200, "application/json", JSON.stringify({
+      ok: true,
+      provider: saved?.provider ?? provider,
+      agent: coordinatorAgentOf(saved?.provider ?? provider) ?? rawProvider,
+      model: saved?.model ?? model,
+      label: leadProviderLabel(saved?.provider ?? provider),
+      billing: subscription ? "subscription" : "metered",
+      available: availableLeadProviders(),
+    }));
   }
 
   /** Settings → Models, read from the saved catalog and the role rows at the scope being edited (the installation,
@@ -2759,7 +2886,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
       : unchosen ? previewOf(`Start with ${PRESETS[DEFAULT_PRESET].label}`, presetChange(DEFAULT_PRESET), { preset: DEFAULT_PRESET })
       : null;
     const chat = store.getChatConfig();
-    const chatName = chat === null ? "" : chat.provider === "claude-subscription" ? "Claude membership" : chat.provider === "codex-subscription" ? "Codex membership" : chat.provider === "anthropic-api" ? "Anthropic API" : "OpenRouter";
+    const chatName = chat === null ? "" : leadProviderLabel(chat.provider);
     const capital = (words: string) => `${words.charAt(0).toUpperCase()}${words.slice(1)}`;
     const alsoSet = store.listPhaseTierAlternates(INSTALLATION_SCOPE).length + (repo === null ? 0 : store.listPhaseTierAlternates(repo).length) > 0;
     return {
@@ -3018,6 +3145,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     "settings.flexible-sign-in-clear": flexibleSignInClearAct,
     "settings.lead-promise-cancel": leadPromiseCancel,
     "settings.lead-on": leadOn,
+    "engine.lead.provider": leadProvider,
     "settings.code-map": codeMapAct("switch"),
     "settings.code-map-holdout": codeMapAct("holdout"),
     "settings.advanced": advancedAct,

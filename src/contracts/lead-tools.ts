@@ -72,8 +72,8 @@ const viewColors = z.strictObject({
 /** Task states a list filters by. */
 export const LISTED_TASK_STATES = ["queued", "running", "done", "failed", "cancelled"] as const;
 
-/** The shared actions the lead proposes with propose_action; flows and subagents have their own tools. */
-const ACTION_OPERATIONS = Object.keys(CHAT_ACTIONS).filter(one => !one.startsWith("flow_") && !one.startsWith("subagent_") && !one.startsWith("direct_chat_") && one !== "task_start");
+/** The shared actions the lead proposes with propose_action; flows, subagents, handoff and workflow orchestration have their own tools. */
+const ACTION_OPERATIONS = Object.keys(CHAT_ACTIONS).filter(one => !one.startsWith("flow_") && !one.startsWith("subagent_") && !one.startsWith("direct_chat_") && one !== "task_start" && one !== "task_handoff" && one !== "workflow_orchestrate");
 
 /** A card's spec as the lead sees it: one flat props object. Each element's own props are read strictly by card-catalog.ts. */
 const cardProps = z.strictObject({
@@ -282,6 +282,27 @@ export const LEAD_TOOL_INPUTS = {
     url: z.string().min(1).max(2_000).optional(),
     reason: z.string().min(1).max(120).optional(),
   }),
+  handoff_task: z.strictObject({
+    task: taskRef,
+    toAgent: text("agentProvider"),
+    toModel: text("agentModel").optional(),
+    note: note.optional(),
+  }),
+  orchestrate_workflow: z.strictObject({
+    repo: repoId,
+    title: text("taskTitle"),
+    mode: z.enum(["sequential", "parallel"]).optional(),
+    goal: scopeText,
+    steps: z.array(z.strictObject({
+      title: text("taskTitle"),
+      agent: text("agentProvider"),
+      model: text("agentModel").optional(),
+      role: z.enum(["build", "review", "test", "research"]).optional(),
+      instructions: scopeText,
+      handoffFromPrevious: z.boolean().optional(),
+    })).min(2).max(8),
+    acceptance: acceptance.optional(),
+  }),
 } as const;
 
 export type LeadToolName = keyof typeof LEAD_TOOL_INPUTS;
@@ -437,6 +458,8 @@ export const LEAD_TOOL_OUTPUTS = {
   propose_direct_chat: cardDrafted,
   propose_report_followups: z.looseObject({ task: str, reportTitle: str, drafted: rows({ index: int, proposal: int, title: str }), awaiting: str }),
   shared_browser: z.looseObject({ action: z.enum(["status", "open", "screenshot", "request_human_takeover", "close"]) }),
+  handoff_task: cardDrafted,
+  orchestrate_workflow: cardDrafted,
 } as const satisfies Record<LeadToolName, z.ZodType>;
 
 /**

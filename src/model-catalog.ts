@@ -166,7 +166,7 @@ export function modelWords(store: Store, provider: string, model: string | null)
     if (alias !== null) return `${title(model)} (now ${alias.name})`;
     return seenModel(store, "claude", model)?.name ?? model;
   }
-  const source: ModelSource | null = provider === "codex" || provider === "codex-subscription" ? "codex" : provider === "gemini" ? "gemini" : provider === "openrouter" || provider === "openrouter-api" ? "openrouter" : null;
+  const source: ModelSource | null = provider === "codex" || provider === "codex-subscription" ? "codex" : provider === "gemini" || provider === "gemini-subscription" ? "gemini" : provider === "openrouter" || provider === "openrouter-api" ? "openrouter" : null;
   return source === null ? model : seenModel(store, source, model)?.name ?? model;
 }
 

@@ -1,4 +1,8 @@
 import { FLEXIBLE_CANDIDATE_FIXED, FLEXIBLE_FILED_PREFIX, flexibleMergeRefusal } from "./agent-thread/guards.js";
+import { executeTaskHandoff } from "./agent-handoff.js";
+import { CARD_HELP, FLOWS_HELP, LEAD_HELP } from "./cli-help.js";
+import { legacyLiveLogPath, liveLogPath, liveSubLogPath } from "./live.js";
+import { parseLiveRecords } from "./live-records.js";
 import { clearResolvedAgentRequests, fileAgentRequest, listAgentRequests, resolveAgentRequest, waitForAgentRequest, type AgentRequest } from "./agent-requests.js";
 import { readStoredGeminiStatus, refreshSubscriptions } from "./subscription-usage.js";
 import { liveCommandsShown } from "./live-detail.js";
@@ -501,11 +505,17 @@ export type OnboardSeams = Partial<Pick<OnboardIo, "home" | "env" | "cwd" | "int
 const STATES: readonly TaskState[] = ["queued", "running", "done", "failed", "cancelled"];
 
 /** Focused help for `toolroll task --help` (and bare `toolroll task`), keeping the task loop scannable. */
-export const TASK_HELP = `toolroll task — create, inspect, and ship tasks
+export const TASK_HELP = `toolroll task: create, inspect, hand off, and ship tasks
 
   toolroll task add "<change>" --repo .     queue a task (--plan to review plan first; --checks quick|full|off)
   toolroll task list [--view <v>]           list tasks (needs-you, ready, running, queued, completed, archived)
   toolroll task show <id>                   current state, diff summary, checks, and next action
+  toolroll task log <id> [-f] [--sub] [--lines <n>]
+                                            tail live or finished agent output (--sub: subagent stream)
+  toolroll task send <id> "<note>"          send a live message or steering note to the task's agent
+  toolroll task handoff <id> --to <agent> [--model <m>] [--note "<text>"]
+                                            hand off a task's worktree to another coding agent
+  toolroll task attach <id>                 attach to a task's active run, worktree, and live output
   toolroll task wait <id> [--timeout <s>]   wait until this attempt finishes or needs you
   toolroll task accept <id>                 accept a Ready result
   toolroll task revise <id> --note "<text>" send a result back with feedback (catches up with main automatically)
@@ -969,7 +979,7 @@ type Args = {
  * (surface.ts) is tested for exact equality against them.
  */
 export const TASK_ACTIONS = [
-  "add", "new", "keep", "list", "show", "wait", "state", "block", "unblock", "next", "steer", "pause", "continue", "assign",
+  "add", "new", "keep", "list", "show", "log", "send", "handoff", "attach", "wait", "state", "block", "unblock", "next", "steer", "pause", "continue", "assign",
   "reopen", "scope", "approve", "hold", "unhold", "require", "requeue", "regate", "plan",
   "review", "accept", "repair", "route", "stop", "resume", "complete", "revise", "merge", "ask",
   "checks", "add-tests", "archive", "restore", "tidy", "ship", "ready", "handover", "before-after", "failing-first", "land",
@@ -1097,6 +1107,8 @@ export const OPERATE_BOOLEAN_FLAGS: ReadonlySet<string> = new Set([
   // agent --request: wait until the person approves or declines the filed request in Toolroll.app.
   "wait",
   "live",
+  // task log --sub: read subagent helper stream.
+  "sub",
 ]);
 
 /** `project network` reads --remove <hosts> and --local any|none as values, where every other verb's --remove and
@@ -1123,6 +1135,10 @@ export function parseOperateArgs(argv: readonly string[], ownValues: ReadonlySet
       // are flags here, so normalize it rather than scanning it as data.
       if (argument === "-h") {
         flags.set("help", true);
+        continue;
+      }
+      if (argument === "-f") {
+        flags.set("follow", true);
         continue;
       }
       positional.push(argument);
@@ -1188,7 +1204,16 @@ async function runOperateLocal(
   // and `serve --help` must print help, never start a server (round-4
   // findings 2/7).
   if (flags.has("help")) {
-    const helpText = command === "task" && positional.length === 0 ? TASK_HELP : OPERATE_HELP;
+    const helpText =
+      command === "task" && positional.length === 0
+        ? TASK_HELP
+        : command === "flows"
+          ? FLOWS_HELP
+          : command === "lead"
+            ? LEAD_HELP
+            : command === "card"
+              ? CARD_HELP
+              : OPERATE_HELP;
     if (json) {
       write(envelopeJson({ ok: true, command: "help", help: helpText }));
     } else {
@@ -5550,7 +5575,14 @@ async function configCommand(
     const requestedModel = text(flags, "model");
     const weeklyUsd = text(flags, "weekly-usd");
     const dailyGiven = text(flags, "daily-turns");
-    if (provider !== "anthropic-api" && provider !== "openrouter-api" && provider !== "claude-subscription" && provider !== "codex-subscription") return fail(write, json, "config set", "usage", "chat provider is one of claude-subscription, codex-subscription, anthropic-api, openrouter-api", EXIT.usage);
+    if (
+      provider !== "anthropic-api" &&
+      provider !== "openrouter-api" &&
+      provider !== "claude-subscription" &&
+      provider !== "codex-subscription" &&
+      provider !== "gemini-subscription" &&
+      provider !== "grok-subscription"
+    ) return fail(write, json, "config set", "usage", "chat provider is one of claude-subscription, codex-subscription, gemini-subscription, grok-subscription, anthropic-api, openrouter-api", EXIT.usage);
     const model = requestedModel ?? (isSubscriptionChatProvider(provider) ? "default" : "");
     if (!validModelId(model)) return fail(write, json, "config set", "usage", "--model must be 1–128 letters, digits, dots, slashes, colons, underscores, or dashes", EXIT.usage);
     const priced = isDirectChatProvider(provider) ? livePin(store, provider, model) ?? priceOf(model) : null;
@@ -9537,6 +9569,14 @@ function taskAction(
       return tidyTasksCommand(rest, flags, context);
     case "show":
       return showTask(rest, context);
+    case "log":
+      return logTaskCommand(rest, flags, context);
+    case "send":
+      return sendTaskCommand(rest, flags, context);
+    case "handoff":
+      return handoffTaskCommand(rest, flags, context);
+    case "attach":
+      return attachTaskCommand(rest, flags, context);
     case "wait":
       return waitTask(rest, flags, context);
     case "evidence":
@@ -10618,6 +10658,294 @@ async function steerTask(
   return succeed(write, json, "task steer", { task: id, note: filed.id, standing: live ? "waiting" : "next-attempt" }, () => [
     `Noted. ${steerDestinationWords(live, liveInput)} \`task show ${id}\` says when it has been read.`,
   ]);
+}
+
+function formatLiveLogLines(raw: string, sub: boolean): string[] {
+  const out: string[] = [];
+  if (sub) {
+    for (const line of raw.split("\n")) {
+      const trimmed = line.trim();
+      if (trimmed === "") continue;
+      try {
+        const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+        const stream = typeof parsed["s"] === "number" ? `sub#${parsed["s"]}` : "sub";
+        const kind = typeof parsed["k"] === "string" ? parsed["k"] : "";
+        const textVal = typeof parsed["t"] === "string" ? parsed["t"] : typeof parsed["n"] === "string" ? parsed["n"] : typeof parsed["w"] === "string" ? parsed["w"] : "";
+        if (textVal !== "") out.push(`[${stream}] ${kind ? `${kind}: ` : ""}${textVal}`);
+        else if (kind !== "") out.push(`[${stream}] ${kind}`);
+      } catch {
+        out.push(trimmed);
+      }
+    }
+    return out;
+  }
+  const records = parseLiveRecords(raw);
+  if (records.length > 0) {
+    for (const rec of records) {
+      if (rec.k === "say") {
+        for (const line of rec.t) {
+          if (line.trim() !== "") out.push(line);
+        }
+      } else if (rec.k === "step") {
+        out.push(`[${rec.kind}]${rec.target ? ` ${rec.target}` : ""}`);
+      } else if (rec.k === "done") {
+        if (rec.out && rec.out.length > 0) {
+          for (const line of rec.out) if (line.trim() !== "") out.push(line);
+        } else {
+          out.push(`[done] ${rec.ok === false ? "failed" : "ok"}`);
+        }
+      }
+    }
+    return out;
+  }
+  return raw.split("\n").map(l => l.trimEnd()).filter(l => l !== "");
+}
+
+function readTaskLogSnapshot(evidenceRoot: string, run: { id: number; reason: string | null }, sub: boolean, maxLines: number): { lines: string[]; totalLines: number; path: string | null } {
+  const candidates = sub
+    ? [liveSubLogPath(evidenceRoot, run.id)]
+    : [liveLogPath(evidenceRoot, run.id), legacyLiveLogPath(evidenceRoot, run.id)];
+  for (const filePath of candidates) {
+    if (!existsSync(filePath)) continue;
+    try {
+      const raw = readFileSync(filePath, "utf8");
+      const all = formatLiveLogLines(raw, sub);
+      const sliced = all.length > maxLines ? all.slice(all.length - maxLines) : all;
+      return { lines: sliced, totalLines: all.length, path: filePath };
+    } catch { /* fall through */ }
+  }
+  if (!sub && run.reason && run.reason.trim() !== "") {
+    const reasonLines = run.reason.trim().split("\n");
+    return { lines: reasonLines.slice(-maxLines), totalLines: reasonLines.length, path: null };
+  }
+  return { lines: [], totalLines: 0, path: null };
+}
+
+/** `toolroll task log <id> [--follow|-f] [--sub] [--lines <n>] [--json]` */
+async function logTaskCommand(
+  positional: readonly string[],
+  flags: Map<string, string | true>,
+  context: Context,
+): Promise<number> {
+  const { store, write, json, evidenceRoot } = context;
+  const id = positional[0];
+  if (id === undefined) {
+    return fail(write, json, "task log", "usage", "`toolroll task log <id> [--follow|-f] [--sub] [--lines <n>] [--json]`", EXIT.usage);
+  }
+  const task = store.getTask(id);
+  const ref = store.lookupRef(id);
+  if (task === null || ref === null) return fail(write, json, "task log", "unknown-task", `no task \`${id}\``, EXIT.refused);
+
+  const linesRaw = text(flags, "lines");
+  let maxLines = 50;
+  if (linesRaw !== undefined) {
+    const parsed = Number(linesRaw);
+    if (!Number.isInteger(parsed) || parsed <= 0 || parsed > 1_000) {
+      return fail(write, json, "task log", "usage", "--lines must be a whole number between 1 and 1000", EXIT.usage);
+    }
+    maxLines = parsed;
+  }
+  const sub = flags.has("sub");
+  const follow = flags.has("follow");
+  const runFlag = text(flags, "run");
+  const runs = store.runsFor(ref.id);
+  const run = runFlag !== undefined
+    ? runs.find(r => String(r.id) === runFlag) ?? null
+    : runs.find(r => r.outcome === null) ?? runs[0] ?? null;
+
+  if (run === null) {
+    return succeed(write, json, "task log", { task: id, runId: null, agent: null, model: null, sub, live: false, lines: [], totalLines: 0 }, () => [
+      `${id}: no runs recorded yet.`,
+    ]);
+  }
+
+  const snap = readTaskLogSnapshot(evidenceRoot, run, sub, maxLines);
+  if (json || !follow || run.outcome !== null) {
+    return succeed(write, json, "task log", {
+      task: id,
+      runId: run.id,
+      agent: run.provider,
+      model: run.model,
+      sub,
+      live: run.outcome === null,
+      lines: snap.lines,
+      totalLines: snap.totalLines,
+    }, () => (snap.lines.length === 0
+      ? [`${id} (run #${run.id} · ${run.provider}${sub ? " · subagents" : ""}): no log output yet.`]
+      : snap.lines));
+  }
+
+  // Follow live output until the run finishes or --timeout elapses.
+  const timeoutRaw = text(flags, "timeout");
+  const timeoutMs = timeoutRaw !== undefined && Number.isFinite(Number(timeoutRaw)) && Number(timeoutRaw) > 0 ? Number(timeoutRaw) * 1_000 : null;
+  for (const line of snap.lines) write(line);
+  let seenTotal = snap.totalLines;
+  const startedAt = Date.now();
+  while (true) {
+    const current = store.getRun(run.id);
+    const next = readTaskLogSnapshot(evidenceRoot, current ?? run, sub, 1_000);
+    if (next.totalLines > seenTotal) {
+      const delta = next.lines.slice(Math.max(0, next.lines.length - (next.totalLines - seenTotal)));
+      for (const line of delta) write(line);
+      seenTotal = next.totalLines;
+    }
+    if (current === null || current.outcome !== null) break;
+    if (timeoutMs !== null && Date.now() - startedAt >= timeoutMs) break;
+    await new Promise<void>(resolve => setTimeout(resolve, 250));
+  }
+  return EXIT.ok;
+}
+
+/** Resolve an operator identity for ergonomic local CLI commands (`task send`, `task handoff`). */
+async function resolveLocalOrAuthedActor(
+  command: string,
+  flags: Map<string, string | true>,
+  context: Context,
+): Promise<{ ok: true; name: string } | { ok: false; code: number }> {
+  const { store, write, json } = context;
+  const local = currentLocalOwner();
+  if (local !== null) return { ok: true, name: local.account };
+  const hasExplicitCreds = text(flags, "as") !== undefined || text(flags, "token") !== undefined || context.principal !== undefined || context.leadToken !== undefined;
+  if (hasExplicitCreds) {
+    const acting = await askCredentials(flags, context);
+    if (acting === null) return { ok: false, code: fail(write, json, command, "usage", "pass `--as <you> --token <t>`", EXIT.usage) };
+    const authed = authenticateApprover(store, acting.name, acting.token);
+    if (!authed.ok) return { ok: false, code: fail(write, json, command, "not-an-approver", "that is not an approver, or the token does not match", EXIT.refused) };
+    return { ok: true, name: acting.name };
+  }
+  // Local solo shell ergonomics: when running locally on a single-approver or passwordless DB, attribute to that owner.
+  const accounts = store.accountFacts().filter(a => a.revokedAt === null && a.role === "approver");
+  if (accounts.length === 1 && accounts[0]) return { ok: true, name: accounts[0].name };
+  if (accounts.length === 0) return { ok: true, name: "operator" };
+  return { ok: false, code: fail(write, json, command, "usage", `multiple approvers exist — pass \`--as <you> --token <t>\``, EXIT.usage) };
+}
+
+/** `toolroll task send <id> "<note>" [--json]` */
+async function sendTaskCommand(
+  positional: readonly string[],
+  flags: Map<string, string | true>,
+  context: Context,
+): Promise<number> {
+  const { store, write, json } = context;
+  const id = positional[0];
+  const note = (positional.slice(1).join(" ").trim() || text(flags, "note") || "").trim();
+  if (id === undefined || note === "") {
+    return fail(write, json, "task send", "usage", "`toolroll task send <id> \"<note>\" [--json]`", EXIT.usage);
+  }
+  const actor = await resolveLocalOrAuthedActor("task send", flags, context);
+  if (!actor.ok) return actor.code;
+  const filed = store.fileSteerNote(id, verifiedAuthor(actor.name), note, context.now, mutationFrom(flags, context.now));
+  if (!filed.ok) {
+    const detail =
+      filed.reason === "unknown-task"
+        ? `no task \`${id}\``
+        : filed.reason === "task-finished"
+          ? `${id} is finished — a message has no active or next attempt to reach`
+          : (filed.problem ?? "that message could not be stored");
+    return fail(write, json, "task send", filed.reason, detail, EXIT.refused);
+  }
+  const steered = store.lookupRef(id);
+  const live = steered !== null && store.steeringLiveBuild(steered.id, context.now) !== null;
+  const liveInput = steered !== null && store.liveInputRun(steered.id, context.now) !== null;
+  return succeed(write, json, "task send", { task: id, note: filed.id, standing: live ? "waiting" : "next-attempt" }, () => [
+    `Sent to ${id}. ${steerDestinationWords(live, liveInput)}`,
+  ]);
+}
+
+/** `toolroll task handoff <id> --to <agent> [--model <m>] [--note "<text>"] [--json]` */
+async function handoffTaskCommand(
+  positional: readonly string[],
+  flags: Map<string, string | true>,
+  context: Context,
+): Promise<number> {
+  const { store, write, json, evidenceRoot, now } = context;
+  const id = positional[0];
+  const toAgent = text(flags, "to") ?? text(flags, "agent");
+  const toModel = text(flags, "model");
+  const note = text(flags, "note") ?? "";
+  if (id === undefined || toAgent === undefined) {
+    return fail(write, json, "task handoff", "usage", "`toolroll task handoff <id> --to <agent> [--model <m>] [--note \"<text>\"] [--json]`", EXIT.usage);
+  }
+  const actor = await resolveLocalOrAuthedActor("task handoff", flags, context);
+  if (!actor.ok) return actor.code;
+  const res = executeTaskHandoff(store, {
+    taskId: id,
+    toAgent,
+    ...(toModel !== undefined ? { toModel } : {}),
+    note,
+    by: actor.name,
+    evidenceRoot,
+    now,
+  });
+  if (!res.ok) {
+    return fail(write, json, "task handoff", res.reason, res.error, res.status === 400 ? EXIT.usage : EXIT.refused);
+  }
+  return succeed(write, json, "task handoff", {
+    taskId: res.taskId,
+    fromAgent: res.fromAgent,
+    toAgent: res.toAgent,
+    toModel: res.toModel,
+    branch: res.branch,
+    headSha: res.headSha,
+    relayChain: res.relayChain,
+    packetSummary: res.packetSummary,
+  }, () => [
+    `Handed off ${res.taskId}: ${res.fromAgent} -> ${res.toAgent}${res.toModel ? ` (${res.toModel})` : ""}`,
+    `  relay    ${res.relayChain.join(" -> ")}`,
+    ...(res.branch ? [`  branch   ${res.branch}${res.headSha ? ` @ ${res.headSha.slice(0, 10)}` : ""}`] : []),
+    `  changes  ${res.packetSummary.changedFilesCount} files (+${res.packetSummary.insertions}/-${res.packetSummary.deletions}) · packet ${res.packetSummary.bytes} B`,
+    ...(note !== "" ? [`  note     ${note}`] : []),
+  ]);
+}
+
+/** `toolroll task attach <id>` */
+async function attachTaskCommand(
+  positional: readonly string[],
+  flags: Map<string, string | true>,
+  context: Context,
+): Promise<number> {
+  const { store, write, json, evidenceRoot } = context;
+  const id = positional[0];
+  if (id === undefined) {
+    return fail(write, json, "task attach", "usage", "`toolroll task attach <id> [--lines <n>] [--json]`", EXIT.usage);
+  }
+  const task = store.getTask(id);
+  const ref = store.lookupRef(id);
+  if (task === null || ref === null) return fail(write, json, "task attach", "unknown-task", `no task \`${id}\``, EXIT.refused);
+  const runs = store.runsFor(ref.id);
+  const run = runs.find(r => r.outcome === null) ?? runs[0] ?? null;
+  const worktree = store.listWorktrees().find(w => w.taskRef === ref.id)?.path ?? run?.worktree ?? null;
+  const maxLinesRaw = text(flags, "lines");
+  const maxLines = maxLinesRaw !== undefined && Number.isInteger(Number(maxLinesRaw)) && Number(maxLinesRaw) > 0 ? Math.min(Number(maxLinesRaw), 500) : 40;
+  const snap = run === null ? { lines: [], totalLines: 0, path: null } : readTaskLogSnapshot(evidenceRoot, run, false, maxLines);
+  const live = run !== null && run.outcome === null;
+
+  if (json || !live) {
+    return succeed(write, json, "task attach", {
+      task: id,
+      title: task.title,
+      state: task.state,
+      runId: run?.id ?? null,
+      agent: run?.provider ?? ref.agentProvider ?? null,
+      model: run?.model ?? ref.agentModel ?? null,
+      live,
+      branch: run?.branch ?? null,
+      worktree,
+      lines: snap.lines,
+    }, () => [
+      `${id} (${task.state}) · ${task.title}`,
+      ...(run !== null ? [`  run      #${run.id} · ${run.provider}${run.model ? ` (${run.model})` : ""} · ${run.outcome ?? "running"}`] : ["  run      none yet"]),
+      ...(run?.branch ? [`  branch   ${run.branch}`] : []),
+      ...(worktree ? [`  worktree ${worktree}`] : []),
+      ...(snap.lines.length > 0 ? ["", ...snap.lines] : []),
+    ]);
+  }
+
+  write(`Attached to ${id} · run #${run.id} · ${run.provider}${run.model ? ` (${run.model})` : ""}${run.branch ? ` · ${run.branch}` : ""}`);
+  if (worktree) write(`worktree: ${worktree}`);
+  const followFlags = new Map(flags);
+  followFlags.set("follow", true);
+  return logTaskCommand([id], followFlags, context);
 }
 
 /**

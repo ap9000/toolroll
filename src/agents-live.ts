@@ -6,6 +6,7 @@
 import { closeSync, readSync } from "node:fs";
 import { ACTIVITY_WORDS } from "./activity-line.js";
 import { attemptKeyOf, agentNowForRun, openAgentQuestions } from "./agent-board.js";
+import { relayChainForTask, taskCoordinatorOf } from "./agent-handoff.js";
 import { openLiveTrusted } from "./live-open.js";
 import { agentsLiveRuns, type AgentsLiveRun, type Store } from "./store.js";
 import { wasInterrupted } from "./run-ending.js";
@@ -44,6 +45,10 @@ export type AgentLiveTile = {
   subagentCount?: number;
   /** Changed file count observed in the worktree (`agent_now.diff_files`). */
   changedFiles?: number;
+  /** Active Lead/coordinator provider orchestrating this task, when configured. */
+  coordinator?: string | null;
+  /** Ordered agent relay hops on this task (e.g. ["claude", "codex"]). */
+  relayChain?: string[];
 };
 
 const stateOf = (run: Pick<AgentsLiveRun, "outcome" | "reason">): AgentLiveState =>
@@ -129,6 +134,8 @@ export function agentsLiveOf(
     } catch { /* display state: no word yet */ }
     const local = viewer.localRunner !== undefined && run.runner === viewer.localRunner;
     const subagentCount = local && viewer.evidenceRoot !== undefined ? subagentCountOf(viewer.evidenceRoot, run.id) : undefined;
+    const coordinator = taskCoordinatorOf(store, run.taskId);
+    const relayChain = relayChainForTask(store, run.taskId);
     tiles.push({
       runId: run.id, role: run.role, taskId: run.taskId, title: run.title, project: run.repo, agent: run.provider, model: run.model,
       startedAt: run.startedAt, endedAt: run.finishedAt, state, why, quietSince,
@@ -138,6 +145,8 @@ export function agentsLiveOf(
       now: nowLine,
       ...(subagentCount !== undefined && subagentCount > 0 ? { subagentCount } : {}),
       ...(changedFiles !== undefined ? { changedFiles } : {}),
+      ...(coordinator !== null ? { coordinator } : {}),
+      ...(relayChain.length > 0 ? { relayChain } : {}),
     });
   }
   return tiles;

@@ -55,7 +55,7 @@ import type { BackendGrant } from "./grant.js";
 import type { OperateOptions } from "./operate.js";
 import { renderReport, renderPulls, renderGraph, type PullGroup, type RemoteMap } from "./render.js";
 import { DEFAULT_MAX_DEPTH } from "./scan.js";
-import { HELP, INTERNALS_HELP, SCAN_HELP } from "./cli-help.js";
+import { CARD_HELP, FLOWS_HELP, HANDOFF_HELP, HELP, INTERNALS_HELP, LEAD_HELP, REPOS_HELP, SCAN_HELP, VIEW_HELP } from "./cli-help.js";
 import { withTaskAlias } from "./task-aliases.js";
 import { OPERATE_COMMANDS } from "./operate-commands.js";
 import { quickAnswer } from "./cli-fast.js";
@@ -347,6 +347,10 @@ async function dispatch(
   const connected = await maybeRunConnectCommand(argv, write, mainOptions.connect);
   if (connected !== null) return connected;
   if (argv[0] === "handoff") {
+    if (argv.slice(1).includes("--help") || argv.slice(1).includes("-h")) {
+      write(HANDOFF_HELP);
+      return 0;
+    }
     const { maybeRunHandoffCommand } = await import("./handoff-cli.js");
     const handoffCode = await maybeRunHandoffCommand(argv, write, connectOptions ?? {});
     if (handoffCode !== null) return handoffCode;
@@ -375,10 +379,28 @@ async function dispatch(
   if (first === "contract") return runContractCommand(rest, write);
   if (first === "demo") return runDemoCommand(rest, write, mainOptions.demo);
   if (first === "skills") return runSkillsCommand(rest, write);
-  if (first === "repos") return runReposCommand(rest, write, mainOptions.onboard);
+  if (first === "repos") {
+    if (rest.includes("--help") || rest.includes("-h")) { write(REPOS_HELP); return 0; }
+    return runReposCommand(rest, write, mainOptions.onboard);
+  }
   if (first === "pulls") return runPullsCommand(rest, write);
   // The workbench's look: read it, switch its theme, or put it back (undo for the lead's toolroll_view_set).
-  if (first === "view") return (await import("./view-tools.js")).runViewCommand(rest, write, mainOptions.viewRunner);
+  if (first === "view") {
+    if (rest.includes("--help") || rest.includes("-h")) { write(VIEW_HELP); return 0; }
+    return (await import("./view-tools.js")).runViewCommand(rest, write, mainOptions.viewRunner);
+  }
+  if (first === "flows" && (rest.includes("--help") || rest.includes("-h")) && !rest.includes("--json")) {
+    write(FLOWS_HELP);
+    return 0;
+  }
+  if (first === "lead" && (rest.includes("--help") || rest.includes("-h")) && !rest.includes("--json")) {
+    write(LEAD_HELP);
+    return 0;
+  }
+  if (first === "card" && (rest.includes("--help") || rest.includes("-h")) && !rest.includes("--json")) {
+    write(CARD_HELP);
+    return 0;
+  }
   if (first === "graph") return runGraphCommand(rest, write);
   if (first !== undefined && OPERATE_COMMANDS.has(first)) {
     return runOperate(first, rest, write, mainOptions.operate ?? {});

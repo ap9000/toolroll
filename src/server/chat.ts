@@ -716,7 +716,14 @@ export function createChatHandlers(
     const weeklyText = (body.get("weekly-usd") ?? "").trim();
     const weekly = Number(weeklyText);
     const daily = (body.get("daily-turns") ?? "").trim() === "" ? 50 : Number(body.get("daily-turns"));
-    if (provider !== "anthropic-api" && provider !== "openrouter-api" && provider !== "claude-subscription" && provider !== "codex-subscription") {
+    if (
+      provider !== "anthropic-api" &&
+      provider !== "openrouter-api" &&
+      provider !== "claude-subscription" &&
+      provider !== "codex-subscription" &&
+      provider !== "gemini-subscription" &&
+      provider !== "grok-subscription"
+    ) {
       return redirect(response, chatRefusal(back, "pick a chat provider"));
     }
     const subscription = isSubscriptionChatProvider(provider);

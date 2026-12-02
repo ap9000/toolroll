@@ -60,6 +60,7 @@ import { isEdgeAddress,refuseEdge } from "./server/edge-refusal.js";
 import { announcePasswordBearer, isPasswordBearer, PASSWORD_BEARER_REFUSED, passwordBearerAccepted } from "./password-bearer.js";
 import { createSharedGuards } from "./server/guards.js";
 import { createDirectionHandlers } from "./server/directions.js";
+import { createHandoffHandlers } from "./server/handoff.js";
 import { createSharedBrowserHandlers, createSharedBrowserLeadRunner } from "./server/shared-browser.js";
 import { BrowserControlManager } from "./browser-control.js";
 import { CredentialBroker } from "./credential-broker.js";
@@ -1448,7 +1449,12 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   /** What the lead runs on, in words for one line ("your Claude Code sign-in"); null for a direct API or no lead. */
   function leadWords(): string | null {
     const config = store.getChatConfig();
-    return config?.provider === "claude-subscription" ? "your Claude Code sign-in" : config?.provider === "codex-subscription" ? "your Codex sign-in" : null;
+    if (config === null) return null;
+    if (config.provider === "claude-subscription") return "your Claude Code sign-in";
+    if (config.provider === "codex-subscription") return "your Codex sign-in";
+    if (config.provider === "gemini-subscription") return "your Gemini / Neon sign-in";
+    if (config.provider === "grok-subscription") return "your Grok sign-in";
+    return null;
   }
   /** The one command that gets an agent signed in here, for this operating system: sign in when its CLI is installed, else install Claude Code and sign in. */
   function agentSignInCommand(): string {
@@ -2528,6 +2534,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     ...remoteHandlers.registrations, ...phoneSettingsHandlers.registrations, ...liveHandlers.registrations, ...terminalHandlers.registrations, ...directChatHandlers.registrations, ...createSweepHandlers(handlerRuntime).registrations,
     ...createWelcomeHandlers(handlerRuntime).registrations, ...engineHandlers.registrations,
     ...createDirectionHandlers(handlerRuntime).registrations,
+    ...createHandoffHandlers(handlerRuntime, { bus: liveBus }).registrations,
     ...sharedBrowserHandlers.registrations,
   ]);
   /** The row's role, after admission and before its one handler. */
