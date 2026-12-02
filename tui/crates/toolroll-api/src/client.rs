@@ -812,6 +812,178 @@ impl Client {
             .await
     }
 
+    /// Take back the most recently sent Lead Chat message within 60s (`POST /engine/chat/take-back`,
+    /// falling back to `POST /chat/take-back`, or `ChatTakeBackOutcome::Unsupported` on 404/405).
+    pub async fn chat_take_back(
+        &self,
+        project: Option<&str>,
+        message_id: Option<i64>,
+    ) -> Result<crate::ChatTakeBackOutcome, ApiError> {
+        let mut payload = serde_json::Map::new();
+        if let Some(p) = project.filter(|p| !p.trim().is_empty()) {
+            payload.insert("project".into(), serde_json::json!(p));
+        }
+        if let Some(id) = message_id {
+            payload.insert("messageId".into(), serde_json::json!(id));
+        }
+        let body = serde_json::Value::Object(payload).to_string();
+        let (mut status, mut text) = self
+            .post_json_raw("/engine/chat/take-back", body.clone(), 15)
+            .await?;
+        if status == 404 || status == 405 {
+            (status, text) = self.post_json_raw("/chat/take-back", body, 15).await?;
+            if status == 404 || status == 405 {
+                return Ok(crate::ChatTakeBackOutcome::Unsupported);
+            }
+        }
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
+            if (200..300).contains(&status) && v["ok"] == serde_json::json!(true) {
+                let message_id = v["messageId"].as_i64();
+                let restored_text = v["restoredText"]
+                    .as_str()
+                    .or_else(|| v["text"].as_str())
+                    .unwrap_or("")
+                    .to_string();
+                return Ok(crate::ChatTakeBackOutcome::TakenBack {
+                    message_id,
+                    restored_text,
+                });
+            }
+            let msg = v["said"]
+                .as_str()
+                .or_else(|| v["error"].as_str())
+                .or_else(|| v["message"].as_str())
+                .unwrap_or("")
+                .to_string();
+            return Ok(crate::ChatTakeBackOutcome::Refused(non_empty(msg, status)));
+        }
+        Ok(crate::ChatTakeBackOutcome::Refused(non_empty(
+            String::new(),
+            status,
+        )))
+    }
+
+    async fn get_json_raw(&self, path: &str, timeout_secs: u64) -> Result<(u16, String), ApiError> {
+        let req = match &*self.auth {
+            ClientAuth::Remote(r) => self
+                .http
+                .get(format!("{}{}", self.origin, path))
+                .header("authorization", r.bearer.as_str())
+                .header("x-toolroll-client", "terminal-remote")
+                .header("x-toolroll-workspace", &r.workspace_id)
+                .header("x-toolroll-recovery", &r.recovery_generation),
+            ClientAuth::Local(c) => self
+                .http
+                .get(format!("{}{}", self.origin, path))
+                .header("cookie", c.cookie.as_str())
+                .header("x-toolroll-client", "terminal"),
+        };
+        let res = req
+            .header("accept", "application/json")
+            .timeout(Duration::from_secs(timeout_secs))
+            .send()
+            .await
+            .map_err(|e| ApiError::Unreachable(e.to_string()))?;
+        let status = res.status().as_u16();
+        if session_gone(
+            status,
+            res.headers().get("location").and_then(|v| v.to_str().ok()),
+        ) {
+            return Err(ApiError::SessionEnded);
+        }
+        let text = res
+            .text()
+            .await
+            .map_err(|e| ApiError::Unreachable(e.to_string()))?;
+        Ok((status, text))
+    }
+
+    /// List standing directions (`GET /engine/directions`, fallback `GET /api/directions`,
+    /// graceful `DirectionsListOutcome::Unsupported` on 404/405).
+    pub async fn list_directions(&self) -> Result<crate::DirectionsListOutcome, ApiError> {
+        let (mut status, mut text) = self.get_json_raw("/engine/directions", 15).await?;
+        if status == 404 || status == 405 {
+            (status, text) = self.get_json_raw("/api/directions", 15).await?;
+            if status == 404 || status == 405 {
+                return Ok(crate::DirectionsListOutcome::Unsupported);
+            }
+        }
+        if !(200..300).contains(&status) {
+            let msg = serde_json::from_str::<serde_json::Value>(&text)
+                .ok()
+                .and_then(|v| {
+                    v["error"]
+                        .as_str()
+                        .or_else(|| v["said"].as_str())
+                        .map(str::to_owned)
+                })
+                .unwrap_or_default();
+            return Err(ApiError::Refused(non_empty(msg, status)));
+        }
+        #[derive(serde::Deserialize, Default)]
+        struct Resp {
+            #[serde(default)]
+            directions: Vec<crate::StandingDirection>,
+        }
+        let parsed: Resp = serde_json::from_str(&text).map_err(|_| {
+            ApiError::Contract("The standing directions answer isn't what this version expects.".into())
+        })?;
+        Ok(crate::DirectionsListOutcome::Listed(parsed.directions))
+    }
+
+    /// Add a standing direction (`POST /engine/directions`, fallback `POST /api/directions`,
+    /// graceful `DirectionAddOutcome::Unsupported` on 404/405).
+    pub async fn add_direction(
+        &self,
+        text_body: &str,
+        scope: Option<&str>,
+    ) -> Result<crate::DirectionAddOutcome, ApiError> {
+        let mut payload = serde_json::Map::new();
+        payload.insert("text".into(), serde_json::json!(text_body));
+        if let Some(s) = scope.filter(|s| !s.trim().is_empty()) {
+            payload.insert("scope".into(), serde_json::json!(s));
+        }
+        payload.insert("source".into(), serde_json::json!("user"));
+        let body = serde_json::Value::Object(payload).to_string();
+        let (mut status, mut text) = self
+            .post_json_raw("/engine/directions", body.clone(), 15)
+            .await?;
+        if status == 404 || status == 405 {
+            (status, text) = self.post_json_raw("/api/directions", body, 15).await?;
+            if status == 404 || status == 405 {
+                return Ok(crate::DirectionAddOutcome::Unsupported);
+            }
+        }
+        if (200..300).contains(&status) {
+            #[derive(serde::Deserialize)]
+            struct Resp {
+                direction: crate::StandingDirection,
+            }
+            if let Ok(parsed) = serde_json::from_str::<Resp>(&text) {
+                return Ok(crate::DirectionAddOutcome::Added(parsed.direction));
+            }
+            return Ok(crate::DirectionAddOutcome::Added(crate::StandingDirection {
+                id: String::new(),
+                scope: scope.unwrap_or("global").to_string(),
+                text: text_body.to_string(),
+                enabled: true,
+                source: "user".into(),
+                created_at: String::new(),
+                updated_at: String::new(),
+            }));
+        }
+        let msg = serde_json::from_str::<serde_json::Value>(&text)
+            .ok()
+            .and_then(|v| {
+                v["error"]
+                    .as_str()
+                    .or_else(|| v["said"].as_str())
+                    .map(str::to_owned)
+            })
+            .unwrap_or_default();
+        Ok(crate::DirectionAddOutcome::Refused(non_empty(msg, status)))
+    }
+
     /// Look for this computer's agents again (POST /engine/agents/check: the console's bounded status checks, no model
     /// call), and its answer: the agents read.
     pub async fn agents_check(&self) -> Result<AgentsRead, ApiError> {

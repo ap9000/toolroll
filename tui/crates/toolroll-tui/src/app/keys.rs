@@ -105,6 +105,8 @@ impl App {
                 vec![]
             }
             Mode::LiveFleet => crate::fleet::key(self, key),
+            Mode::Goto => crate::goto::key(self, key),
+            Mode::Directions(modal) => crate::directions::key(self, modal, key),
             Mode::Help => {
                 self.mode = if key.code == KeyCode::Char('s') {
                     Mode::Settings
@@ -192,6 +194,11 @@ impl App {
                     self.chat.draft = text.clone();
                     self.mode = Mode::ChatCompose(text);
                     vec![]
+                }
+                KeyCode::Char('z') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    self.chat.draft = text.clone();
+                    self.mode = Mode::ChatCompose(text);
+                    self.trigger_chat_take_back()
                 }
                 KeyCode::Enter => {
                     if text.trim().is_empty() {
@@ -979,6 +986,14 @@ impl App {
             Mode::AgentHandoff(m) if m.editing_note => {
                 grow(&mut m.note);
             }
+            Mode::Directions(m) if m.adding => {
+                for c in add.chars() {
+                    if m.draft.chars().count() >= crate::directions::MAX_DIRECTION_CHARS {
+                        break;
+                    }
+                    m.draft.push(c);
+                }
+            }
             Mode::Steer(t)
             | Mode::NewTask(t, _)
             | Mode::NewThread(t)
@@ -1028,6 +1043,9 @@ impl App {
         }
         // When Central Lead chat holds Detail focus, handle its stream-specific keys before global task shortcuts.
         if self.chat_focused() {
+            if key.code == KeyCode::Char('z') && key.modifiers.contains(KeyModifiers::CONTROL) {
+                return self.trigger_chat_take_back();
+            }
             match key.code {
                 KeyCode::Char(digit @ '1'..='9') if key.modifiers.is_empty() => {
                     let index = (digit as u8 - b'1') as usize;

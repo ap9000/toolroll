@@ -460,6 +460,18 @@ pub fn scenario() -> State {
         direct_chats: fixture("direct-chats-list.json"),
         lead_provider: None,
         legacy_lead_provider_only: false,
+        take_back_unsupported: false,
+        take_back_text: "Wait, run clippy first".into(),
+        directions_unsupported: false,
+        directions: vec![json!({
+            "id": "dir_1",
+            "scope": "global",
+            "text": "Always keep themes amber-free.",
+            "enabled": true,
+            "source": "user",
+            "createdAt": AT,
+            "updatedAt": AT
+        })],
         json_posts: Vec::new(),
     }
 }

@@ -146,6 +146,14 @@ pub struct State {
     pub lead_provider: Option<(String, Option<String>)>,
     /// When true, `POST /engine/lead/provider` returns 404 to test graceful fallback to `/settings/lead/on`.
     pub legacy_lead_provider_only: bool,
+    /// When true, `/engine/chat/take-back` and `/chat/take-back` return 404 to test graceful fallback.
+    pub take_back_unsupported: bool,
+    /// Text returned by `POST /engine/chat/take-back`.
+    pub take_back_text: String,
+    /// When true, `/engine/directions` and `/api/directions` return 404 to test graceful fallback.
+    pub directions_unsupported: bool,
+    /// Standing directions returned by `GET /engine/directions` and appended by `POST /engine/directions`.
+    pub directions: Vec<Value>,
     /// Recorded JSON POST requests `(path, body)` for integration test assertions.
     pub json_posts: Vec<(String, Value)>,
 }

@@ -38,6 +38,10 @@ pub struct App {
     pub filter: Filter,
     /// Today's spend and the plan's use (the header's cost line), when the console gives them.
     pub spend: Option<Spend>,
+    /// Provider quota / plan headroom windows from `WorkRows.limits` (bottom chrome headroom pill).
+    pub limits: Vec<toolroll_api::ProviderLimit>,
+    /// Cached Standing Directions from `GET /engine/directions` (`:directions` modal).
+    pub standing_directions: Vec<toolroll_api::StandingDirection>,
     /// The panels on screen: one, two or four (panes.rs).
     pub panes: crate::panes::Panes,
     /// The console's origin, for its own task links (link.rs).
@@ -245,6 +249,8 @@ impl App {
             all_items: Vec::new(),
             filter: Filter::All,
             spend: None,
+            limits: Vec::new(),
+            standing_directions: Vec::new(),
             panes: crate::panes::Panes::default(),
             origin: None,
             remote_badge: None,
@@ -503,6 +509,13 @@ impl App {
         self.chat.draft.clear();
         self.chat.optimistic_sent = Some(trimmed.clone());
         self.chat.last_submission = Some(trimmed.clone());
+        self.chat.take_back = Some(crate::chat::TakeBackWindow {
+            text: trimmed.clone(),
+            sent_at: self.now,
+            project: project.clone(),
+            message_id: None,
+        });
+        self.chat.taking_back = false;
         self.chat.follow_end();
         self.say(Tone::Said, "Sending to Lead…");
         vec![Effect::ChatSend {
@@ -511,6 +524,111 @@ impl App {
             session,
             project,
         }]
+    }
+
+    /// Trigger 60s Take Back in Lead Chat (`Ctrl-Z`).
+    pub(super) fn trigger_chat_take_back(&mut self) -> Vec<Effect> {
+        if self.chat.taking_back {
+            return vec![];
+        }
+        let Some(rem) = self.chat.take_back_remaining(self.now) else {
+            if self.chat.take_back.take().is_some() {
+                self.say(Tone::Refused, "Take-back window (60s) has expired.");
+            } else {
+                self.say(Tone::Said, "Nothing to take back.");
+            }
+            return vec![];
+        };
+        let _ = rem;
+        let Some(tb) = self.chat.take_back.clone() else {
+            return vec![];
+        };
+        self.chat.taking_back = true;
+        self.say(Tone::Said, "Taking back last message…");
+        vec![Effect::ChatTakeBack {
+            project: tb.project,
+            message_id: tb.message_id,
+        }]
+    }
+
+    pub(crate) fn apply_goto_filter(&mut self, filter: Filter) -> Vec<Effect> {
+        self.set_filter(filter)
+    }
+
+    pub(crate) fn jump_list_top(&mut self) -> Vec<Effect> {
+        if self.items.is_empty() {
+            return vec![];
+        }
+        self.select(0)
+    }
+
+    /// Capture the current TUI workspace layout for persistence (`layout_state.rs`).
+    pub fn layout_snapshot(&self) -> crate::layout_state::LayoutSnapshot {
+        let (filter, filter_project) = crate::layout_state::LayoutSnapshot::filter_parts(&self.filter);
+        crate::layout_state::LayoutSnapshot {
+            version: 1,
+            chat_open: self.chat_open,
+            chat_docked: self.chat_docked,
+            filter,
+            filter_project,
+            active_tab: crate::layout_state::LayoutSnapshot::tab_key(self.tab).into(),
+            layout: self.panes.layout.key().into(),
+            list_side: self.side.key().into(),
+            list_state: self.list_state.key().into(),
+            list_width: self.split,
+            ratio_x: self.panes.ratio_x,
+            ratio_y: self.panes.ratio_y,
+        }
+        .clamped()
+    }
+
+    /// Restore a saved workspace layout snapshot into `self`.
+    pub fn apply_layout_snapshot(&mut self, snap: crate::layout_state::LayoutSnapshot) {
+        let snap = snap.clamped();
+        self.chat_open = snap.chat_open;
+        self.chat_docked = snap.chat_docked;
+        self.filter = snap.parse_filter();
+        self.tab = crate::layout_state::LayoutSnapshot::parse_tab(&snap.active_tab);
+        self.panes.layout = snap.parse_layout();
+        self.side = snap.parse_side();
+        self.list_state = snap.parse_list_state();
+        self.split = snap.list_width;
+        self.panes.ratio_x = snap.ratio_x;
+        self.panes.ratio_y = snap.ratio_y;
+        // Keep `restore` aligned so the first `got_work` never overwrites the persisted filter.
+        if let Some(ref mut r) = self.restore {
+            r.filter = self.filter.clone();
+            r.layout = self.panes.layout;
+            r.tab = self.tab;
+        }
+        if self.loaded {
+            let keep = self.selected_id();
+            self.items = self.filtered();
+            self.selected = keep
+                .and_then(|id| self.items.iter().position(|i| i.id == id))
+                .unwrap_or(0)
+                .min(self.items.len().saturating_sub(1));
+        }
+    }
+
+    /// Save the current layout snapshot to the path resolved by `layout_state::resolve_path()`.
+    pub fn save_layout_to_env(&self) -> std::io::Result<()> {
+        let Some(path) = crate::layout_state::resolve_path() else {
+            return Ok(());
+        };
+        crate::layout_state::save(&path, &self.layout_snapshot())
+    }
+
+    /// Load and apply the layout snapshot from `layout_state::resolve_path()`, returning true if restored.
+    pub fn load_layout_from_env(&mut self) -> bool {
+        let Some(path) = crate::layout_state::resolve_path() else {
+            return false;
+        };
+        let Some(snap) = crate::layout_state::load(&path) else {
+            return false;
+        };
+        self.apply_layout_snapshot(snap);
+        true
     }
 
     pub(super) fn activate_chat_hit(&mut self, hit: crate::chat::ChatHit) -> Vec<Effect> {

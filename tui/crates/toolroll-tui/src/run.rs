@@ -692,6 +692,26 @@ impl Loop {
             Effect::QueuedRemove(id) => drop(tokio::spawn(async move {
                 let _ = tx.send(Msg::Acted(client.queued_remove(id).await));
             })),
+            Effect::ChatTakeBack {
+                project,
+                message_id,
+            } => drop(tokio::spawn(async move {
+                let res = client
+                    .chat_take_back(project.as_deref(), message_id)
+                    .await;
+                let _ = tx.send(Msg::ChatTakenBack(res));
+            })),
+            Effect::FetchDirections => drop(tokio::spawn(async move {
+                let _ = tx.send(Msg::Directions(client.list_directions().await));
+            })),
+            Effect::AddDirection { text, scope } => drop(tokio::spawn(async move {
+                let result = client.add_direction(&text, scope.as_deref()).await;
+                let _ = tx.send(Msg::DirectionAdded {
+                    text,
+                    scope,
+                    result,
+                });
+            })),
             Effect::CheckAgents => {
                 if remote.is_none() {
                     drop(tokio::spawn(async move {
@@ -903,6 +923,12 @@ async fn event_loop(
     if let Some((v, _)) = views.projects.get(&view_key).cloned() {
         app.apply_view(v);
     }
+    let layout_path = crate::layout_state::resolve_path();
+    let mut layout_saved = layout_path
+        .as_deref()
+        .and_then(crate::layout_state::load)
+        .inspect(|snap| app.apply_layout_snapshot(snap.clone()));
+    let mut layout_last = Instant::now();
     let mut view_saved = views.projects.get(&view_key).map(|(v, _)| v.clone());
     let mut view_last = Instant::now();
     let mut titled: Option<i64> = None;
@@ -996,6 +1022,24 @@ async fn event_loop(
             saved = Some(now);
         }
     };
+    let mut keep_layout = |app: &App, force: bool| {
+        let Some(path) = layout_path.as_deref() else {
+            return;
+        };
+        if !app.loaded || matches!(app.mode, crate::app::Mode::Fatal(..)) {
+            return;
+        }
+        let now = app.layout_snapshot();
+        if layout_saved.as_ref() == Some(&now)
+            || (!force && layout_last.elapsed() < Duration::from_secs(2))
+        {
+            return;
+        }
+        layout_last = Instant::now();
+        if crate::layout_state::save(path, &now).is_ok() {
+            layout_saved = Some(now);
+        }
+    };
     loop {
         for fx in pending.drain(..) {
             if let Some(code) = lp.effect(fx, term, opts, &mut app) {
@@ -1034,6 +1078,7 @@ async fn event_loop(
         }
         keep_place(&app, false);
         keep_view(&app, false);
+        keep_layout(&app, false);
         if exit.is_some() {
             break;
         }
@@ -1155,6 +1200,7 @@ async fn event_loop(
     }
     keep_place(&app, true);
     keep_view(&app, true);
+    keep_layout(&app, true);
     workspace.abort();
     if let Some(h) = lp.watch.take() {
         h.abort();

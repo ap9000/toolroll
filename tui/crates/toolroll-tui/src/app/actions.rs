@@ -544,6 +544,7 @@ impl App {
             Action::NextNeedsYou => self.jump_to_waiting(WaitingJump::Next),
             Action::PreviousNeedsYou => self.jump_to_waiting(WaitingJump::Previous),
             Action::JumpBack => self.jump_back(),
+            Action::Goto => crate::goto::open(self),
             Action::Search
                 if focus == Focus::List
                     && !self.all_items.is_empty()
@@ -762,6 +763,7 @@ impl App {
                 self.mode = Mode::Settings;
                 vec![]
             }
+            Action::Directions => crate::directions::open(self),
             Action::Agents => crate::agents::open(self),
             Action::TaskBuilder => {
                 let Some(task) = self.builder_task() else {
@@ -1089,6 +1091,8 @@ impl App {
             | Mode::ThreadSendBack(..)
             | Mode::SendBack(..)
             | Mode::Palette(_)
+            | Mode::Goto
+            | Mode::Directions(_)
             | Mode::AgentHandoff(_)
             | Mode::PickModel(_)
             | Mode::Search(_)

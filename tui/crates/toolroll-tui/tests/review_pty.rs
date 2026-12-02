@@ -99,7 +99,7 @@ fn review_in_a_real_terminal() {
     press("\r");
     wait_for(&screen, "Note: round to cents", 5);
     // Moving around: lines, hunks, notes, the view, the next file and back.
-    press("kj[]nNgGvv}");
+    press("kj[])(ggGvv}");
     wait_for(&screen, "Totals include tax.", 5);
     press("{");
     wait_for(&screen, "Note: round to cents", 5);

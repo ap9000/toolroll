@@ -74,18 +74,18 @@ fn on_diff() -> App {
 #[test]
 fn esc_leaves_the_diff_and_n_there_says_how_to_start_a_task() {
     let mut app = on_diff();
-    // The key bar says how to leave; n here is the next note, and with none it says how to get to New task.
+    // The key bar says how to leave; ) is next note (n is no longer hijacked in Diff).
     assert!(screen(&mut app, 120, 30).contains("Esc list"));
-    assert_eq!(app.key(key('n')), vec![]);
+    assert_eq!(app.key(key(')')), vec![]);
     assert_eq!(app.mode, Mode::Normal);
     assert_eq!(app.tab, Tab::Diff);
-    assert!(
-        status(&app).contains("No notes yet")
-            && status(&app).contains("Esc leaves the diff; then n is a new task"),
-        "{}",
-        status(&app)
-    );
-    // Esc leaves the Diff for Live; n is New task there.
+    assert!(status(&app).contains("No notes yet"), "{}", status(&app));
+    // n cleanly opens New task even while on Diff (never hijacked for note navigation).
+    app.key(key('n'));
+    assert!(matches!(app.mode, Mode::NewTask(..)), "{:?}", app.mode);
+    app.key(code(KeyCode::Esc));
+    assert_eq!(app.mode, Mode::Normal);
+    // Esc leaves the Diff for Live; n is New task there too.
     app.key(code(KeyCode::Esc));
     assert_eq!(app.tab, Tab::Live);
     assert_eq!(app.mode, Mode::Normal);
