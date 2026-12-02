@@ -587,7 +587,7 @@ impl App {
             Msg::LeadSwitched(plan, result) => {
                 self.chat.switching_provider = false;
                 match result {
-                    Ok(toolroll_api::ActOutcome::Done(_)) => {
+                    Ok(toolroll_api::ActOutcome::Done(said)) => {
                         let label = plan.header_label();
                         self.chat.active_coordinator = Some(label.clone());
                         if matches!(self.mode, Mode::LeadProviders(_)) {
@@ -597,10 +597,13 @@ impl App {
                                 Mode::Normal
                             };
                         }
-                        self.say(
-                            Tone::Said,
-                            format!("Coordinator switched to {label}. Send your message when ready."),
-                        );
+                        // The engine's own words when it says what changed (a paid lead's price and cap).
+                        let words = if said.starts_with("The lead now uses") {
+                            said
+                        } else {
+                            format!("Coordinator switched to {label}. Send your message when ready.")
+                        };
+                        self.say(Tone::Said, words);
                         vec![Effect::FetchLeadChat]
                     }
                     Err(ApiError::SessionEnded) => self.failed(ApiError::SessionEnded),
