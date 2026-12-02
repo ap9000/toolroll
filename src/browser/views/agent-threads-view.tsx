@@ -707,12 +707,11 @@ export function DirectChatDetailView({ view }: { view: BrowserDirectChatDetailVi
           {view.running ? (
             <>
               <KNote>It's working on your last message. You can pick the next harness above while it finishes.</KNote>
-              {view.queuedFollowUp !== null && view.queuedFollowUp !== undefined && (
-                <p className="k-note" data-direct-chat-queued-followup="">{view.queuedFollowUp.held ? `${view.queuedFollowUp.held} ` : "Sends when the agent finishes: "}{view.queuedFollowUp.prompt}</p>
-              )}
+              {view.queuedFollowUp !== null && view.queuedFollowUp !== undefined && <QueuedFollowUpNote queued={view.queuedFollowUp} />}
             </>
           ) : (
             <PostForm action={`/direct-chats/${encodeURIComponent(view.id)}/reply`}>
+              {view.queuedFollowUp !== null && view.queuedFollowUp !== undefined && <QueuedFollowUpNote queued={view.queuedFollowUp} />}
               <input type="hidden" name="request" value={view.requestId} />
               <div className="k-field">
                 <label className="k-label" htmlFor="direct-chat-reply">Reply</label>
@@ -800,6 +799,20 @@ export function DirectChatShipView({ view }: { view: BrowserDirectChatShipView }
           <KLinkButton variant="ghost" href={`/direct-chats/${encodeURIComponent(view.threadId)}`} label="Cancel" />
         </KActs>
       </PostForm>
+    </div>
+  );
+}
+
+/**
+ * Messages typed while the agent worked: what they say, and when they go out — after this turn, or (held: the agent
+ * stopped or failed first) ahead of the next message, so nobody types them again.
+ */
+function QueuedFollowUpNote({ queued }: { queued: { prompt: string; held?: string | null } }) {
+  const held = queued.held !== null && queued.held !== undefined && queued.held !== "";
+  return (
+    <div className="mb-3 flex flex-col gap-1" data-direct-chat-queued-followup="" data-held={held ? "" : undefined}>
+      <p className="k-note">{held ? queued.held : "Sends when the agent finishes:"}</p>
+      <p className="whitespace-pre-wrap break-words border-l-2 border-[var(--so-line)] pl-3 text-[var(--so-muted)]">{queued.prompt}</p>
     </div>
   );
 }

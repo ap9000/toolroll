@@ -699,6 +699,98 @@ describe("Mid-turn in-chat harness switching (Claude -> Codex, Claude -> Pi) & W
     }
   });
 
+  test("a queue leaves only inside the turn that carries it: retries never drop or resend it, and messages typed meanwhile stay", async () => {
+    const root = tempDir("dc-queue-carry-");
+    const repo = makeGitRepo(root);
+    const store = openStore(join(root, "state.db"));
+    const custody = new FakeCustody();
+    let pidSeq = 470;
+    const spawned: Array<{ binary: string; args: string[]; logPath: string }> = [];
+    // The fence is set up before each fenced turn; a test can hold that step open (the window a queue goes out in).
+    let gate: Promise<void> | null = null;
+    const seams = {
+      stateRoot: join(root, "state"),
+      custody,
+      bootId: () => "boot-1",
+      locateBinary: (p: string) => `/fake/${p}`,
+      fenceTurn: async () => { if (gate !== null) await gate; return { unfenced: true as const }; },
+      spawnTurn: (i: { binary: string; args: string[]; logPath: string }) => {
+        spawned.push({ binary: i.binary, args: i.args, logPath: i.logPath });
+        mkdirSync(dirname(i.logPath), { recursive: true });
+        writeFileSync(i.logPath, "", { mode: 0o600 });
+        const pid = fakePid(pidSeq++);
+        custody.add(pid, pid, `s-${pid}`);
+        return { pid, pgid: pid, startIdentity: `s-${pid}` };
+      },
+    };
+    const host = new DirectChatHost(store, seams);
+    const ids = (c: string) => c.repeat(32);
+    try {
+      const started = await host.createThread({ owner: "alex", localGeneration: 1, accountGeneration: 1, requestId: ids("1"), repo, provider: "claude", modelId: "opus", prompt: "Scaffold CLI handler" });
+      if (!started.ok) throw new Error(started.error);
+      const id = started.thread.id;
+      const queue = (requestId: string, prompt: string) => host.sendMessage({ owner: "alex", threadId: id, requestId, prompt, queueIfRunning: true });
+      const finish = async (logIndex: number, pid: number) => {
+        appendFileSync(spawned[logIndex]!.logPath, `${JSON.stringify({ type: "result", subtype: "success", result: "Done." })}\n`);
+        custody.kill(pid);
+        host.reconcileRunningTurns();
+        await host.drainPendingCleanups();
+      };
+
+      // Stopped with a message queued: it is held. Retrying the first message (already sent) changes nothing.
+      await queue(ids("2"), "Held message");
+      host.stopThread("alex", id);
+      custody.kill(started.turn.pid!);
+      host.reconcileRunningTurns();
+      await host.drainPendingCleanups();
+      const retried = await host.sendMessage({ owner: "alex", threadId: id, requestId: ids("1"), prompt: "Scaffold CLI handler" });
+      expect(retried).toMatchObject({ ok: true, created: false });
+      expect(host.getThread("alex", id)!.queuedFollowUp).toMatchObject({ prompt: "Held message", held: expect.stringContaining("You stopped the agent") });
+
+      // The next message carries it; retrying the held message afterwards hands back that turn instead of sending it again.
+      const carried = await host.sendMessage({ owner: "alex", threadId: id, requestId: ids("3"), prompt: "Go on" });
+      if (!carried.ok) throw new Error(carried.error);
+      expect(carried.turn.userPrompt).toBe("Held message\n\nGo on");
+      expect(host.getThread("alex", id)!.queuedFollowUp).toBeNull();
+      expect(await queue(ids("2"), "Held message")).toMatchObject({ ok: true, created: false, turn: { id: carried.turn.id } });
+
+      // Two messages queue while it works and go out together; retrying the second hands back their turn.
+      await queue(ids("4"), "First queued");
+      await queue(ids("5"), "Second queued");
+      let open: () => void = () => {};
+      gate = new Promise<void>(resolve => { open = resolve; });
+      appendFileSync(spawned.at(-1)!.logPath, `${JSON.stringify({ type: "result", subtype: "success", result: "Done." })}\n`);
+      custody.kill(carried.turn.pid!);
+      host.reconcileRunningTurns();
+      // While the queue is on its way out (its fence is being set up), a new message joins the queue instead of racing it.
+      expect(await queue(ids("6"), "Typed meanwhile")).toMatchObject({ ok: true, queued: true });
+      open();
+      gate = null;
+      await host.drainPendingCleanups();
+      const sent = host.getThread("alex", id)!;
+      const dispatched = sent.turns.at(-1)!;
+      expect(dispatched.userPrompt).toBe("First queued\n\nSecond queued");
+      expect(sent.queuedFollowUp).toMatchObject({ prompt: "Typed meanwhile", held: null });
+      expect(await queue(ids("5"), "Second queued")).toMatchObject({ ok: true, created: false, turn: { id: dispatched.id } });
+
+      // The message typed meanwhile goes out after that turn, on its own.
+      await finish(spawned.length - 1, dispatched.pid!);
+      const last = host.getThread("alex", id)!;
+      expect(last.turns.at(-1)!.userPrompt).toBe("Typed meanwhile");
+      expect(last.queuedFollowUp).toBeNull();
+
+      // A restart while a queue is waiting with no turn running shows it held, for the next message.
+      await queue(ids("7"), "Left behind");
+      const restarted = new DirectChatHost(store, seams);
+      custody.kill(last.turns.at(-1)!.pid!);
+      expect(restarted.getThread("alex", id)!.queuedFollowUp).toMatchObject({ prompt: "Left behind" });
+      restarted.close();
+    } finally {
+      host.close();
+      store.close();
+    }
+  });
+
   test("HTTP /engine/direct-chats/:id/model, GET /engine/direct-chats/:id, and WebUI /direct-chats/:id expose Pi tabs, queued switch notice, and inline divider", async () => {
     const root = realpathSync(tempDir("dc-http-switch-"));
     const repo = makeGitRepo(root, "demo-app");
