@@ -4,7 +4,7 @@ import { KActs, KButton, KLinkButton, KNotice, KNote } from "../ui/kit/index.js"
 import { FormToken, PostForm, ReauthProof, StepUpField } from "../ui/index.js";
 import type {
   BrowserCodeNoticeView, BrowserCodeShippingView, BrowserCodeThreadView,
-  BrowserDirectChatDetailView, BrowserDirectChatShipView, BrowserDirectChatsListView,
+  BrowserDirectChatDetailView, BrowserDirectChatModelItem, BrowserDirectChatShipView, BrowserDirectChatsListView,
 } from "./extra-types.js";
 
 function LinkedText({ text }: { text: string }) {
@@ -404,7 +404,148 @@ export function CodeNoticeView({ view }: { view: BrowserCodeNoticeView }) {
   );
 }
 
+const DIRECT_CHAT_AGENT_TABS: readonly { id: "claude" | "codex" | "gemini" | "pi"; label: string; defaultModel: string }[] = [
+  { id: "claude", label: "Claude", defaultModel: "opus" },
+  { id: "codex", label: "Codex", defaultModel: "gpt-6-astra" },
+  { id: "gemini", label: "Gemini", defaultModel: "gemini-4-neon" },
+  { id: "pi", label: "Pi", defaultModel: "default" },
+];
+
+function providerTabLabel(id: string): string {
+  return DIRECT_CHAT_AGENT_TABS.find(t => t.id === id)?.label ?? id;
+}
+
+function DirectChatHarnessPicker({
+  models,
+  provider,
+  modelId,
+  effort,
+  disabled,
+  onSelect,
+}: {
+  models: readonly BrowserDirectChatModelItem[];
+  provider: "claude" | "codex" | "gemini" | "pi";
+  modelId: string;
+  effort: string;
+  disabled?: boolean;
+  onSelect: (next: { provider: "claude" | "codex" | "gemini" | "pi"; modelId: string; effort: string }) => void;
+}) {
+  const providerModels = models.filter(m => m.provider === provider);
+  const currentModel = providerModels.find(m => m.id === modelId) ?? providerModels[0] ?? null;
+  const efforts = currentModel?.efforts ?? ["low", "medium", "high"];
+  return (
+    <div className="k-field" data-direct-chat-harness-picker="">
+      <div role="tablist" aria-label="Agent harness" className="k-acts" data-direct-chat-provider-tabs="">
+        {DIRECT_CHAT_AGENT_TABS.map(tab => {
+          const active = tab.id === provider;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              className={active ? "k-btn k-btn-primary" : "k-btn k-btn-ghost"}
+              data-direct-chat-provider-tab={tab.id}
+              disabled={disabled}
+              onClick={() => {
+                const firstForTab = models.find(m => m.provider === tab.id);
+                const nextModel = firstForTab?.id ?? tab.defaultModel;
+                const nextEffort = firstForTab?.defaultEffort ?? "high";
+                onSelect({ provider: tab.id, modelId: nextModel, effort: nextEffort });
+              }}
+            >
+              {tab.label}
+            </button>
+          );
+        })}
+      </div>
+      <div className="k-acts" style={{ marginTop: "0.5rem" }}>
+        <label className="k-label" htmlFor="dc-model-select">
+          Model{" "}
+          <select
+            id="dc-model-select"
+            className="k-select"
+            data-direct-chat-model-select=""
+            value={currentModel?.id ?? modelId}
+            disabled={disabled}
+            onChange={e => {
+              const nextId = e.target.value;
+              const opt = providerModels.find(m => m.id === nextId);
+              onSelect({ provider, modelId: nextId, effort: opt?.defaultEffort ?? effort });
+            }}
+          >
+            {providerModels.length > 0 ? (
+              providerModels.map(m => <option key={m.id} value={m.id}>{m.label}</option>)
+            ) : (
+              <option value={modelId || "default"}>{modelId || "Default"}</option>
+            )}
+          </select>
+        </label>
+        {efforts.length > 0 && (
+          <label className="k-label" htmlFor="dc-effort-select">
+            Effort{" "}
+            <select
+              id="dc-effort-select"
+              className="k-select"
+              data-direct-chat-effort-select=""
+              value={efforts.includes(effort) ? effort : (currentModel?.defaultEffort ?? efforts[0] ?? "")}
+              disabled={disabled}
+              onChange={e => onSelect({ provider, modelId: currentModel?.id ?? modelId, effort: e.target.value })}
+            >
+              {efforts.map(eff => <option key={eff} value={eff}>{eff}</option>)}
+            </select>
+          </label>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export function DirectChatsListView({ view }: { view: BrowserDirectChatsListView }) {
+  const csrf = useContext(FormToken);
+  const models = view.models ?? [];
+  const projects = view.projects ?? [];
+  const [provider, setProvider] = useState<"claude" | "codex" | "gemini" | "pi">("claude");
+  const [modelId, setModelId] = useState(() => models.find(m => m.provider === "claude")?.id ?? "opus");
+  const [effort, setEffort] = useState(() => models.find(m => m.provider === "claude")?.defaultEffort ?? "high");
+  const [project, setProject] = useState(() => projects[0]?.path ?? "");
+  const [prompt, setPrompt] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function startChat(e: React.FormEvent) {
+    e.preventDefault();
+    if (!prompt.trim() || !project || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const body = new URLSearchParams({
+        csrf,
+        project,
+        provider,
+        model: modelId,
+        effort,
+        prompt: prompt.trim(),
+        request: view.requestId ?? "",
+      });
+      const res = await fetch("/engine/direct-chats", {
+        method: "POST",
+        headers: keyed({ "content-type": "application/x-www-form-urlencoded", accept: "application/json" }),
+        body: body.toString(),
+      });
+      const data = await res.json().catch(() => ({})) as { ok?: boolean; threadId?: string; error?: string };
+      if (res.ok && data.ok && data.threadId) {
+        window.location.href = `/direct-chats/${encodeURIComponent(data.threadId)}`;
+        return;
+      }
+      setError(data.error ?? "Could not start Direct Chat.");
+    } catch {
+      setError("Could not reach the Toolroll console.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <div data-kit-page="">
       <h1>Direct Chats</h1>
@@ -413,57 +554,176 @@ export function DirectChatsListView({ view }: { view: BrowserDirectChatsListView
           <KNotice>{view.problem}</KNotice>
           <p><a className="k-link" href="/direct-chats">All Direct Chats</a></p>
         </>
-      ) : view.threads.length === 0 ? (
-        <p>No Direct Chats yet. Ask the lead in Chat to start one in a project.</p>
       ) : (
-        <ul className="k-list" data-direct-chats="">
-          {view.threads.map(t => (
-            <li key={t.id} className="k-row" data-direct-chat={t.id}>
-              <a className="k-link" href={`/direct-chats/${encodeURIComponent(t.id)}`}><b>{t.title || "Direct Chat"}</b></a>{" "}
-              <span className="k-note">
-                {t.project} · {t.provider}
-                {t.running ? " · Working" : t.statusLabel !== null ? ` · ${t.statusLabel}` : ""}
-                {t.changedFilesCount > 0 ? ` · ${t.changedFilesCount} ${t.changedFilesCount === 1 ? "file" : "files"} changed` : ""}
-              </span>
-            </li>
-          ))}
-        </ul>
+        <>
+          {projects.length > 0 && (
+            <form className="card" onSubmit={e => void startChat(e)} data-direct-chat-new-composer="">
+              <DirectChatHarnessPicker
+                models={models}
+                provider={provider}
+                modelId={modelId}
+                effort={effort}
+                disabled={busy}
+                onSelect={next => { setProvider(next.provider); setModelId(next.modelId); setEffort(next.effort); }}
+              />
+              <div className="k-field">
+                <label className="k-label" htmlFor="dc-new-project">Project</label>
+                <select id="dc-new-project" className="k-select" value={project} onChange={e => setProject(e.target.value)} disabled={busy}>
+                  {projects.map(p => <option key={p.path} value={p.path}>{p.name}</option>)}
+                </select>
+              </div>
+              <div className="k-field">
+                <label className="k-label" htmlFor="dc-new-prompt">Message</label>
+                <textarea id="dc-new-prompt" className="k-textarea" rows={3} value={prompt} onChange={e => setPrompt(e.target.value)} required maxLength={20000} disabled={busy} placeholder="Start a Direct Chat in an isolated clone…" />
+              </div>
+              {error !== null && <KNotice>{error}</KNotice>}
+              <KButton variant="primary" type="submit" label={busy ? "Starting…" : `Start with ${providerTabLabel(provider)}`} disabled={busy} />
+            </form>
+          )}
+          {view.threads.length === 0 ? (
+            <p>No Direct Chats yet. Ask the lead in Chat to start one in a project.</p>
+          ) : (
+            <ul className="k-list" data-direct-chats="">
+              {view.threads.map(t => (
+                <li key={t.id} className="k-row" data-direct-chat={t.id}>
+                  <a className="k-link" href={`/direct-chats/${encodeURIComponent(t.id)}`}><b>{t.title || "Direct Chat"}</b></a>{" "}
+                  <span className="k-note">
+                    {t.project} · {providerTabLabel(t.provider)}
+                    {t.running ? " · Working" : t.statusLabel !== null ? ` · ${t.statusLabel}` : ""}
+                    {t.changedFilesCount > 0 ? ` · ${t.changedFilesCount} ${t.changedFilesCount === 1 ? "file" : "files"} changed` : ""}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </>
       )}
     </div>
   );
 }
 
 export function DirectChatDetailView({ view }: { view: BrowserDirectChatDetailView }) {
+  const csrf = useContext(FormToken);
+  const models = view.models ?? [];
+  const activeProvider = view.provider ?? "claude";
+  const initialQueued = view.queuedSwitch ?? null;
+  const [selectedProvider, setSelectedProvider] = useState<"claude" | "codex" | "gemini" | "pi">(initialQueued?.provider ?? activeProvider);
+  const [selectedModel, setSelectedModel] = useState(initialQueued?.modelId ?? view.modelId);
+  const [selectedEffort, setSelectedEffort] = useState(initialQueued?.effort ?? view.effort ?? "high");
+  const [queuedSwitch, setQueuedSwitch] = useState(initialQueued);
+  const [switchStatus, setSwitchStatus] = useState<string | null>(null);
+  const [switchError, setSwitchError] = useState<string | null>(null);
+  const [switching, setSwitching] = useState(false);
+
+  async function applyHarnessSwitch(next: { provider: "claude" | "codex" | "gemini" | "pi"; modelId: string; effort: string }) {
+    setSelectedProvider(next.provider);
+    setSelectedModel(next.modelId);
+    setSelectedEffort(next.effort);
+    setSwitching(true);
+    setSwitchError(null);
+    setSwitchStatus(null);
+    try {
+      const body = new URLSearchParams({
+        csrf,
+        provider: next.provider,
+        model: next.modelId,
+        effort: next.effort,
+      });
+      const res = await fetch(`/engine/direct-chats/${encodeURIComponent(view.id)}/model`, {
+        method: "POST",
+        headers: keyed({ "content-type": "application/x-www-form-urlencoded", accept: "application/json" }),
+        body: body.toString(),
+      });
+      const data = await res.json().catch(() => ({})) as {
+        ok?: boolean;
+        said?: string;
+        error?: string;
+        queued?: boolean;
+        queuedSwitch?: { provider: "claude" | "codex" | "gemini" | "pi"; modelId: string; effort: string | null } | null;
+      };
+      if (!res.ok || !data.ok) {
+        setSwitchError(data.error ?? "Could not switch harness.");
+        return;
+      }
+      if (data.queued && data.queuedSwitch) {
+        setQueuedSwitch({
+          provider: data.queuedSwitch.provider,
+          providerLabel: providerTabLabel(data.queuedSwitch.provider),
+          modelId: data.queuedSwitch.modelId,
+          effort: data.queuedSwitch.effort,
+        });
+      } else {
+        setQueuedSwitch(null);
+        setSwitchStatus(data.said ?? "Model updated.");
+      }
+    } catch {
+      setSwitchError("Could not reach the Toolroll console.");
+    } finally {
+      setSwitching(false);
+    }
+  }
+
   return (
     <div data-kit-page="">
       <h1>{view.title || "Direct Chat"}</h1>
       <p className="k-note">{view.project} · {view.providerLabel}{view.modelId ? ` · ${view.modelId}` : ""}{view.running ? " · Working" : ""}</p>
       {view.turns.map(t => (
-        <section key={t.id} className="card" data-turn={t.id}>
-          <p><b>You</b> · <span className="k-note">{t.statusLabel}</span></p>
-          <p className="pre-wrap">{t.userPrompt}</p>
-          {t.assistantText.trim() !== "" && (
-            <>
-              <p><b>{view.providerLabel}</b></p>
-              <p className="pre-wrap">{t.assistantText}</p>
-            </>
+        <div key={t.id}>
+          {t.switchedFromProvider !== null && t.switchedFromProvider !== undefined && (
+            <p className="k-note" role="separator" data-direct-chat-switch-divider="">
+              Switched from {t.switchedFromLabel ?? providerTabLabel(t.switchedFromProvider)} → {t.providerLabel ?? view.providerLabel}
+            </p>
           )}
-          {t.errorText !== null && <KNotice>{t.errorText}</KNotice>}
-        </section>
+          <section className="card" data-turn={t.id}>
+            <p><b>You</b> · <span className="k-note">{t.statusLabel}</span></p>
+            <p className="pre-wrap">{t.userPrompt}</p>
+            {t.assistantText.trim() !== "" && (
+              <>
+                <p><b>{t.providerLabel ?? view.providerLabel}</b></p>
+                <p className="pre-wrap">{t.assistantText}</p>
+              </>
+            )}
+            {t.errorText !== null && <KNotice>{t.errorText}</KNotice>}
+          </section>
+        </div>
       ))}
       {view.isLegacy ? (
         <p className="k-note" data-direct-chat-read-only="">Imported from an earlier version: read only. Start a new Direct Chat to go on.</p>
-      ) : view.running ? (
-        <KNote>It's working on your last message. Reply when it finishes.</KNote>
       ) : (
-        <PostForm action={`/direct-chats/${encodeURIComponent(view.id)}/reply`}>
-          <input type="hidden" name="request" value={view.requestId} />
-          <div className="k-field">
-            <label className="k-label" htmlFor="direct-chat-reply">Reply</label>
-            <textarea className="k-textarea" id="direct-chat-reply" name="prompt" rows={3} required maxLength={20000} />
-          </div>
-          <KButton variant="primary" type="submit" label="Send" />
-        </PostForm>
+        <section className="card" data-direct-chat-composer="">
+          <DirectChatHarnessPicker
+            models={models}
+            provider={selectedProvider}
+            modelId={selectedModel}
+            effort={selectedEffort}
+            disabled={switching}
+            onSelect={next => void applyHarnessSwitch(next)}
+          />
+          {queuedSwitch !== null && (
+            <p className="k-note" data-direct-chat-queued-switch="">
+              Switching to {queuedSwitch.providerLabel} after this turn…
+            </p>
+          )}
+          {switchStatus !== null && queuedSwitch === null && <p className="k-note">{switchStatus}</p>}
+          {switchError !== null && <KNotice>{switchError}</KNotice>}
+          {view.running ? (
+            <>
+              <KNote>It's working on your last message. You can pick the next harness above while it finishes.</KNote>
+              {view.queuedFollowUp !== null && view.queuedFollowUp !== undefined && (
+                <p className="k-note" data-direct-chat-queued-followup="">Queued follow-up: {view.queuedFollowUp.prompt}</p>
+              )}
+            </>
+          ) : (
+            <PostForm action={`/direct-chats/${encodeURIComponent(view.id)}/reply`}>
+              <input type="hidden" name="request" value={view.requestId} />
+              <div className="k-field">
+                <label className="k-label" htmlFor="direct-chat-reply">Reply</label>
+                <textarea className="k-textarea" id="direct-chat-reply" name="prompt" rows={3} required maxLength={20000} />
+              </div>
+              <KButton variant="primary" type="submit" label="Send" />
+            </PostForm>
+          )}
+        </section>
       )}
 
       <h2>Changes</h2>

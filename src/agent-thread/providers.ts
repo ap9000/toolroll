@@ -6,7 +6,7 @@ import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { homedir, hostname } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { TextDecoder } from "node:util";
 import { plainAgentEnv } from "../agent-fence.js";
 import { resolveExecutable } from "../attest.js";
@@ -15,6 +15,7 @@ import { createContainer, currentContainment, type Container } from "../containm
 import { cleanLiveText, HIDDEN_LINE, liveSecretHit } from "../live-records.js";
 import { currentMachineId } from "../machine-identity.js";
 import { isOwnEnv } from "../names.js";
+import { parsePiJsonlLine } from "../pi-rpc.js";
 import { processMayBeAlive } from "../process-liveness.js";
 import { observeProcessTree, sampleProcessTree, stopProcessTree, type ProcessObservationFailure } from "../process-tree.js";
 import { effectiveSkillsForRepo, materializeProjectSkills } from "../project-skills.js";
@@ -177,16 +178,17 @@ export async function recoverFlexibleLaunchesOf(store: Store, input: { holder: s
 // ---------------------------------------------------------------------------
 // 2. Direct Chat Subscription Catalog
 // ---------------------------------------------------------------------------
-export type DirectChatCatalogProvider = "claude" | "codex" | "gemini";
+export type DirectChatCatalogProvider = "claude" | "codex" | "gemini" | "pi";
 const DIRECT_CHAT_EFFORTS = Object.freeze(["low", "medium", "high", "xhigh", "max", "ultra"] as const);
 export type DirectChatEffort = (typeof DIRECT_CHAT_EFFORTS)[number];
-const CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const, CODEX_DEFAULT_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const, GEMINI_DEFAULT_EFFORTS = ["low", "medium", "high", "xhigh"] as const;
+const CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const, CODEX_DEFAULT_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const, GEMINI_DEFAULT_EFFORTS = ["low", "medium", "high", "xhigh"] as const, PI_DEFAULT_EFFORTS = ["low", "medium", "high", "xhigh"] as const;
 export type DirectChatModelOption = { provider: DirectChatCatalogProvider; id: string; label: string; efforts: string[]; defaultEffort: string | null; contextWindow: number | null };
 
 export function normalizeDirectChatEffort(raw: string | null | undefined, provider?: DirectChatCatalogProvider): DirectChatEffort | null {
   if (typeof raw !== "string") return null;
   const lower = raw.trim().toLowerCase();
   if (!(DIRECT_CHAT_EFFORTS as readonly string[]).includes(lower)) return null;
+  if (provider === "pi" && (lower === "ultra" || lower === "max")) return "xhigh";
   return (provider === "claude" || provider === "gemini") && lower === "ultra" ? "max" : lower as DirectChatEffort;
 }
 const prettyCodexLabel = (slug: string, displayName?: string) => typeof displayName === "string" && displayName.trim() !== "" && /[A-Z]/.test(displayName.trim()) ? displayName.trim().slice(0, 80) : slug.split("-").map(p => p.toLowerCase() === "gpt" ? "GPT" : /^[0-9]/.test(p) ? p : p.charAt(0).toUpperCase() + p.slice(1)).join(" ").replace(/^GPT /, "GPT-");
@@ -265,6 +267,75 @@ export function resolveAgyModelForEffort(modelId: string, effort: DirectChatEffo
   return trimmed;
 }
 
+export function readPiConfiguredModels(homeDir = homedir(), env: NodeJS.ProcessEnv = process.env): DirectChatModelOption[] {
+  const out: DirectChatModelOption[] = [
+    { provider: "pi", id: "default", label: "Pi Default", efforts: [...PI_DEFAULT_EFFORTS], defaultEffort: "high", contextWindow: 200_000 },
+  ];
+  const seen = new Set<string>(["default"]);
+  const push = (idRaw: string, labelRaw?: string, contextWindow?: number | null) => {
+    const id = idRaw.trim();
+    if (id === "" || id.length > 160 || /\s/.test(id) || seen.has(id) || out.length >= 24) return;
+    seen.add(id);
+    const label = sanitizeLine((labelRaw && labelRaw.trim() !== "" ? labelRaw : id).slice(0, 80)) || id;
+    out.push({
+      provider: "pi",
+      id,
+      label,
+      efforts: [...PI_DEFAULT_EFFORTS],
+      defaultEffort: "high",
+      contextWindow: typeof contextWindow === "number" && Number.isFinite(contextWindow) && contextWindow > 0 ? Math.round(contextWindow) : 200_000,
+    });
+  };
+  const envDir = env["PI_CODING_AGENT_DIR"];
+  const piDir = envDir && isAbsolute(envDir) ? envDir : join(homeDir, ".pi", "agent");
+  const readJson = (filename: string): unknown => {
+    const p = join(piDir, filename);
+    try {
+      if (!existsSync(p) || lstatSync(p).size >= 2_000_000) return null;
+      return JSON.parse(readFileSync(p, "utf8")) as unknown;
+    } catch { return null; }
+  };
+  const settings = readJson("settings.json");
+  if (settings && typeof settings === "object" && !Array.isArray(settings)) {
+    const s = settings as Record<string, unknown>;
+    const defModel = typeof s["defaultModel"] === "string" ? s["defaultModel"].trim() : "";
+    const defProv = typeof s["defaultProvider"] === "string" ? s["defaultProvider"].trim() : "";
+    if (defModel !== "") push(defProv && !defModel.includes("/") ? `${defProv}/${defModel}` : defModel);
+    if (Array.isArray(s["enabledModels"])) {
+      for (const entry of s["enabledModels"]) {
+        if (typeof entry === "string") push(entry);
+      }
+    }
+  }
+  const modelsDoc = readJson("models.json");
+  const ingestEntry = (raw: unknown, prefix?: string) => {
+    if (typeof raw === "string") { push(prefix && !raw.includes("/") ? `${prefix}/${raw}` : raw); return; }
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return;
+    const m = raw as Record<string, unknown>;
+    const id = typeof m["id"] === "string" ? m["id"].trim() : "";
+    if (id === "") return;
+    const fullId = prefix && !id.includes("/") ? `${prefix}/${id}` : id;
+    const label = typeof m["name"] === "string" ? m["name"] : typeof m["label"] === "string" ? m["label"] : fullId;
+    const cw = typeof m["contextWindow"] === "number" ? m["contextWindow"] : typeof m["context_window"] === "number" ? m["context_window"] : null;
+    push(fullId, label, cw);
+  };
+  if (Array.isArray(modelsDoc)) {
+    for (const entry of modelsDoc) ingestEntry(entry);
+  } else if (modelsDoc && typeof modelsDoc === "object") {
+    const doc = modelsDoc as Record<string, unknown>;
+    if (Array.isArray(doc["models"])) for (const entry of doc["models"]) ingestEntry(entry);
+    const providers = doc["providers"];
+    if (providers && typeof providers === "object" && !Array.isArray(providers)) {
+      for (const [provName, provVal] of Object.entries(providers as Record<string, unknown>)) {
+        if (!provVal || typeof provVal !== "object" || Array.isArray(provVal)) continue;
+        const pModels = (provVal as Record<string, unknown>)["models"];
+        if (Array.isArray(pModels)) for (const entry of pModels) ingestEntry(entry, provName);
+      }
+    }
+  }
+  return out;
+}
+
 export function listDirectChatSubscriptionModels(store?: Store, homeDir = homedir()): DirectChatModelOption[] {
   warmAgyCatalog(homeDir);
   const claudeModels: DirectChatModelOption[] = [
@@ -294,29 +365,32 @@ export function listDirectChatSubscriptionModels(store?: Store, homeDir = homedi
     ["gemini-4-neon", "Gemini 4 Neon", true], ["gemini-4-carbon", "Gemini 4 Carbon", false], ["gemini-4-argon", "Gemini 4 Argon", false],
     ["gemini-4-hydrogen", "Gemini 4 Hydrogen", true], ["gemini-3.8-flash", "Gemini 3.8 Flash", false],
   ].map(([id, label, xhigh]) => ({ provider: "gemini" as const, id: id as string, label: label as string, efforts: xhigh ? ["low", "medium", "high", "xhigh"] : ["low", "medium", "high"], defaultEffort: "high", contextWindow: 1_000_000 }));
-  return [...claudeModels, ...codexModels, ...geminiModels];
+  const piModels = readPiConfiguredModels(homeDir);
+  return [...claudeModels, ...codexModels, ...geminiModels, ...piModels];
 }
 export function defaultContextWindowFor(provider: DirectChatCatalogProvider, modelId: string, homeDir = homedir()): number | null {
   const lower = modelId.trim().toLowerCase();
   if (provider === "claude") return lower.includes("haiku") ? 200_000 : 1_000_000;
   if (provider === "codex") { const f = readCodexSubscriptionModels(homeDir).find(m => m.slug.toLowerCase() === lower); return f?.contextWindow ?? ((lower.includes("6.2-sol") || lower.includes("6.1-sol") || lower.includes("6.1-terra")) ? 500_000 : 272_000); }
+  if (provider === "pi") { const f = readPiConfiguredModels(homeDir).find(m => m.id.toLowerCase() === lower); return f?.contextWindow ?? 200_000; }
   return provider === "gemini" ? 1_000_000 : null;
 }
 
 // ---------------------------------------------------------------------------
 // 3. Direct Chat Provider Types, Parsers, Commands & Allowlist Env
 // ---------------------------------------------------------------------------
-export type DirectChatProvider = "claude" | "codex" | "gemini";
-export const DIRECT_CHAT_PROVIDERS: readonly DirectChatProvider[] = Object.freeze(["claude", "codex", "gemini"]);
+export type DirectChatProvider = "claude" | "codex" | "gemini" | "pi";
+export const DIRECT_CHAT_PROVIDERS: readonly DirectChatProvider[] = Object.freeze(["claude", "codex", "gemini", "pi"]);
 export type DirectChatTurnStatus = "running" | "completed" | "stopped" | "failed" | "interrupted";
 export type DirectChatToolStatus = "running" | "done" | "error";
-export const isDirectChatProvider = (v: unknown): v is DirectChatProvider => v === "claude" || v === "codex" || v === "gemini";
+export const isDirectChatProvider = (v: unknown): v is DirectChatProvider => v === "claude" || v === "codex" || v === "gemini" || v === "pi";
 export type DirectChatPosture = { summary: string; detail: string; sandboxed: boolean };
 export const directChatPostureOf = (p: DirectChatProvider): DirectChatPosture => p === "claude"
   ? { summary: "Runs commands without asking", detail: "Uses Claude auto mode inside this chat's isolated clone (no OS sandbox).", sandboxed: false }
   : p === "codex" ? { summary: "Runs commands without asking", detail: "Uses Codex workspace-write sandbox inside this chat's isolated clone.", sandboxed: true }
+  : p === "pi" ? { summary: "Runs commands without asking", detail: "Uses Pi coding agent in JSON/RPC mode inside this chat's isolated clone (no OS sandbox).", sandboxed: false }
   : { summary: "Runs commands without asking", detail: "Uses Antigravity auto mode with sandbox inside this chat's isolated clone.", sandboxed: true };
-export const defaultModelForProvider = (p: DirectChatProvider): string => p === "claude" ? "opus" : p === "codex" ? "gpt-6-astra" : "gemini-4-neon-high";
+export const defaultModelForProvider = (p: DirectChatProvider): string => p === "claude" ? "opus" : p === "codex" ? "gpt-6-astra" : p === "pi" ? "default" : "gemini-4-neon-high";
 
 export type DirectChatUsage = { inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheCreationTokens: number; thinkingTokens: number; contextTokens: number; contextWindow: number | null; costUsd: number | null };
 type DirectChatToolRow = { id: string; ordinal: number; name: string; detail: string; status: DirectChatToolStatus; updatedAt: string };
@@ -376,6 +450,7 @@ export function parseUsageJson(raw: unknown): DirectChatUsage | null {
 export function parseDirectChatLine(line: string, provider: DirectChatProvider): DirectChatStreamEvent[] {
   const trimmed = line.trim();
   if (trimmed === "" || Buffer.byteLength(trimmed, "utf8") > MAX_LINE_BYTES) return [];
+  if (provider === "pi") return parsePiJson(trimmed);
   let json: Record<string, unknown>;
   try { const p = JSON.parse(trimmed); if (p === null || typeof p !== "object" || Array.isArray(p)) return []; json = p as Record<string, unknown>; } catch { return []; }
   return provider === "claude" ? parseClaudeJson(json) : provider === "codex" ? parseCodexJson(json) : parseGeminiJson(json);
@@ -479,6 +554,55 @@ function parseGeminiJson(json: Record<string, unknown>): DirectChatStreamEvent[]
   return events;
 }
 
+function parsePiJson(line: string): DirectChatStreamEvent[] {
+  const events: DirectChatStreamEvent[] = [];
+  for (const ev of parsePiJsonlLine(line)) {
+    switch (ev.kind) {
+      case "session":
+        events.push({ kind: "session_id", sessionId: ev.sessionId });
+        break;
+      case "text_delta":
+        events.push({ kind: "text_delta", delta: ev.delta });
+        break;
+      case "tool_execution_start":
+        events.push({
+          kind: "tool",
+          id: ev.toolCallId,
+          name: friendlyToolName(ev.toolName),
+          detail: ev.detail,
+          status: "running",
+        });
+        break;
+      case "tool_execution_end":
+        if (ev.toolCallId !== "") {
+          events.push({ kind: "tool_status", id: ev.toolCallId, status: ev.isError ? "error" : "done" });
+        }
+        break;
+      case "turn_end":
+        if (ev.usage !== null) events.push({ kind: "usage", usage: ev.usage, cumulative: true });
+        if (ev.stopReason === "error" || ev.errorMessage !== null) {
+          events.push({ kind: "failed", message: ev.errorMessage ?? "Pi turn failed." });
+        } else if (!ev.hasToolResults && ev.stopReason !== "toolUse") {
+          if (ev.assistantText !== null && ev.assistantText !== "") {
+            events.push({ kind: "text_replace", text: ev.assistantText });
+          }
+          events.push({ kind: "completed" });
+        }
+        break;
+      case "agent_end":
+        if (ev.usage !== null) events.push({ kind: "usage", usage: ev.usage, cumulative: true });
+        events.push({ kind: "completed" });
+        break;
+      case "error":
+        events.push({ kind: "failed", message: ev.message });
+        break;
+      default:
+        break;
+    }
+  }
+  return events;
+}
+
 export function buildProviderCommand(input: { provider: DirectChatProvider; modelId: string; effort?: string | null; prompt: string; sessionId: string | null }): string[] {
   const { provider, modelId, prompt, sessionId } = input, effort = normalizeDirectChatEffort(input.effort, provider);
   if (provider === "claude") {
@@ -487,11 +611,14 @@ export function buildProviderCommand(input: { provider: DirectChatProvider; mode
   if (provider === "codex") {
     return ["exec", ...(sessionId ? ["resume", sessionId, "-c", 'sandbox_mode="workspace-write"', "-c", 'approval_policy="never"'] : ["--sandbox", "workspace-write", "-c", 'approval_policy="never"']), "--json", "--skip-git-repo-check", ...(modelId ? ["-m", modelId] : []), ...(effort ? ["-c", `model_reasoning_effort="${effort}"`] : []), "--", prompt];
   }
+  if (provider === "pi") {
+    return ["--mode", "json", "-p", prompt, ...(modelId && modelId !== "default" ? ["--model", modelId] : []), ...(effort ? ["--thinking", effort] : []), ...(sessionId ? ["--session", sessionId] : [])];
+  }
   const effModel = modelId ? resolveAgyModelForEffort(modelId, effort) : "";
   return ["-p", prompt.startsWith("-") ? ` ${prompt}` : prompt, "--output-format", "stream-json", "--mode", "auto", "--sandbox", ...(effModel ? ["--model", effModel] : []), ...(effort ? ["--effort", effort] : []), ...(sessionId ? ["--conversation", sessionId] : [])];
 }
-export const locateDirectChatBinary = (p: DirectChatProvider): string | null => resolveExecutable(({ claude: "claude", codex: "codex", gemini: "agy" } as const)[p]);
-const SIGN_IN_LOCATION_ENV: Readonly<Record<DirectChatProvider, readonly string[]>> = { claude: ["CLAUDE_CONFIG_DIR"], codex: ["CODEX_HOME"], gemini: [] };
+export const locateDirectChatBinary = (p: DirectChatProvider): string | null => resolveExecutable(({ claude: "claude", codex: "codex", gemini: "agy", pi: "pi" } as const)[p]);
+const SIGN_IN_LOCATION_ENV: Readonly<Record<DirectChatProvider, readonly string[]>> = { claude: ["CLAUDE_CONFIG_DIR"], codex: ["CODEX_HOME"], gemini: [], pi: ["PI_CODING_AGENT_DIR"] };
 export function buildSanitizedChildEnv(provider: DirectChatProvider, baseEnv: NodeJS.ProcessEnv = process.env, homeDir = homedir()): NodeJS.ProcessEnv {
   const out: NodeJS.ProcessEnv = { ...plainAgentEnv(baseEnv), HOME: baseEnv["HOME"] ?? homeDir };
   for (const name of ["TMPDIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", ...SIGN_IN_LOCATION_ENV[provider]]) { const v = baseEnv[name]; if (v) out[name] = v; }
