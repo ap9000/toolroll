@@ -76,17 +76,29 @@ Options
   -h, --help  show this`;
 
 /** Dedicated per-noun help for `toolroll card --help`. */
-export const CARD_HELP = `toolroll card: read live workspace data cards
+export const CARD_HELP = `toolroll card: read live workspace data cards and declarative TUI panels
 
+Built-in workspace cards
   toolroll card <source> [--repo <path>] [--days <n>] [--limit <n>] [--json]
 
-Sources
+Declarative TUI panels (~/.toolroll/panels.toml, read-only)
+  toolroll card list [--json]                  list registered panels and live card previews
+  toolroll card --list [--json]                same as \`toolroll card list\`
+  toolroll card <path.json> [--id <slug>] [--title "<title>"] [--json]
+                                               validate JSON, preview card, and register panel
+  toolroll card remove <id> [--json]           remove a panel by id (or --remove <id>)
+
+Built-in sources
   tasks, results, flows, spend, projects, builders, mode,
   integrations, providers, findings, handover
 
 Options
-  --json      emit a machine-readable JSON envelope
-  -h, --help  show this`;
+  --id <slug>      panel id ([a-z0-9_-]{1,48}) when registering a panel
+  --title "<text>" display title when registering a panel
+  --list           list registered declarative panels
+  --remove <id>    remove a registered panel by id
+  --json           emit a machine-readable JSON envelope
+  -h, --help       show this`;
 
 /** Dedicated per-noun help for `toolroll handoff --help`. */
 export const HANDOFF_HELP = `toolroll handoff: pull/push remote worktrees or hand off tasks between agents
