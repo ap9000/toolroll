@@ -7,7 +7,7 @@
  * walks repos it has never seen, and one broken repo must not end the scan.
  */
 
-import { ACP_LINE_CAP, createAcpConversation } from "./acp-client.js";
+import { ACP_LINE_CAP, createAcpConversation, type AcpMcpOffer } from "./acp-client.js";
 import { linuxFenceAvailable, macosFenceAvailable, sandboxedSpawn, type FenceGrants } from "./agent-fence.js";
 import { withoutProtectedEnv } from "./protected-storage.js";
 import { execFile, execFileSync, spawn } from "node:child_process";
@@ -1578,6 +1578,8 @@ export type AcpRun = {
   onControl?: (control: AcpControl) => void;
   /** Each handshake step's deadline (ACP_HANDSHAKE_MS unless a test shortens it). */
   handshakeMs?: number;
+  /** The launch's project tools, offered at session/new (project-tools.ts acpToolArgs). */
+  mcpOffer?: AcpMcpOffer;
 };
 
 /** What a caller (the conformance check) may do with a running ACP conversation. */
@@ -1697,7 +1699,7 @@ export function runAcpSession(
     if (started === null) return;
     const { child, container, attach } = started;
 
-    const conversation = createAcpConversation({ cwd: options.cwd ?? process.cwd(), prompt: acp.prompt, model: acp.model, expect: acp.expect, authMethod: acp.authMethod ?? null });
+    const conversation = createAcpConversation({ cwd: options.cwd ?? process.cwd(), prompt: acp.prompt, model: acp.model, expect: acp.expect, authMethod: acp.authMethod ?? null, ...(acp.mcpOffer === undefined ? {} : { mcpOffer: acp.mcpOffer }) });
     // The agent's own process, as a listing names it: the launched file, or the script a pinned interpreter runs.
     const agentNames = [...new Set([file, ...args.slice(0, 2)].filter(one => one.startsWith("/")).map(one => one.split("/").pop()!).filter(one => one !== ""))];
     let stderr = "";

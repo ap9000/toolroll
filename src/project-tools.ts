@@ -39,6 +39,7 @@ import { confined, ContainmentRefusal } from "./exec.js";
 import { poolRootOf } from "./worktree.js";
 import type { ProviderId } from "./contracts/provider.js";
 import { isAcpProvider } from "./acp-agents.js";
+import type { AcpMcpOffer } from "./acp-client.js";
 import { SecretStoreError, destroyOwnFile, prepareSecretFolder, registerSecretFolder, pathIn, readOwnFile, readSealed, removeValue, secretBackend, secretFolder, secretStorage, serviceOf, withSecretLock, withSecretLockAsync, writeOwnFile, writeSealed, type SecretBackend, type SecretFolder, type SecretItem, type SecretStoreKind } from "./tool-secret-store.js";
 import { ACCESS, GRANTED, REFRESH, mintRunToken, mintsRunTokens, oneAtATime, runScope, scopeList, signedIn } from "./oauth-run-token.js";
 import { HEADER_NAME, SECRET_NAME, TOOL_NAME as NAME, TOOL_SPEC_LIMITS as LIMITS, readToolSpec, type ToolSecret, type ToolSpec } from "./contracts/integration-metadata.js";
@@ -657,7 +658,9 @@ export type ToolLaunch = { tools: ResolvedTool[]; skipped: { name: string; reaso
 /** Everything a provider spawn needs to use exactly these tools, and the
  * cleanup. `privateDir` holds the run's launch files, which name the broker
  * and its token, never a tool's secret (tool-broker.ts). */
-export type ToolLaunchArgs = { argv: string[]; env: Record<string, string>; omitEnv: string[]; cleanup: () => void; privateDir?: string; serverPids?: () => number[]; brokerPort?: number };
+export type ToolLaunchArgs = { argv: string[]; env: Record<string, string>; omitEnv: string[]; cleanup: () => void; privateDir?: string; serverPids?: () => number[]; brokerPort?: number;
+  /** An ACP agent's tools, named at session/new rather than on its command line (acpToolArgs). */
+  acpMcpOffer?: AcpMcpOffer };
 
 const toml = (value: string) => `"${value.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
 const tomlList = (values: readonly string[]): string => `[${values.map(toml).join(",")}]`;
@@ -744,7 +747,7 @@ export async function codexToolArgs(launch: ToolLaunch, options: ToolLaunchOptio
   return { argv, env: {}, omitEnv: [], cleanup, privateDir: dir, serverPids: broker.pids, brokerPort: broker.port };
 }
 
-/** Gemini: no way yet to hand it exactly these servers, so it gets none. */
+/** Gemini with no tools for this launch: no MCP server of anyone's starts. */
 export const GEMINI_NO_TOOLS_ARGV: readonly string[] = ["--allowed-mcp-server-names", "standing-orders-none"];
 
 // ---- a project's tools, read and resolved -------------------------------------------
@@ -838,8 +841,10 @@ export async function prepareRunTools(
 ): Promise<ToolLaunchArgs> {
   const launch = limitedTo(toolLaunchFor(store, runId, options.home), options.readOnly, options.withheld);
   // A local server with secrets starts only where the build can't read its environment; the rest are left out,
-  // saying why, before the broker exists. Gemini and ACP agents start none (below).
-  const toolless = provider === "gemini" || isAcpProvider(provider);
+  // saying why, before the broker exists. Every harness gets the same tools, each in its own way (deliverTools); one
+  // that can't take them now starts none, saying why.
+  const unreachable = toolsUnreachable(provider);
+  const toolless = unreachable !== null;
   const refusal = toolless ? null : secretToolRefusal(provider, options.containment);
   if (refusal !== null) {
     launch.tools = launch.tools.filter(one => {
@@ -853,10 +858,7 @@ export async function prepareRunTools(
   const offered: ToolLaunchOptions = { ...(options.readOnly === undefined ? {} : { enabledTools: options.readOnly }), ...(options.broker === undefined ? {} : { broker: options.broker }) };
   let launched: ToolLaunchArgs;
   try {
-    launched = provider === "claude" ? await claudeToolArgs(launch, offered)
-      : provider === "codex" || provider === "openrouter" ? await codexToolArgs(launch, offered)
-          : provider === "gemini" ? { argv: [...GEMINI_NO_TOOLS_ARGV], env: {}, omitEnv: [], cleanup: () => undefined }
-            : { argv: [], env: {}, omitEnv: [], cleanup: () => undefined };
+    launched = toolless ? noToolsArgs(provider) : await deliverTools(provider, launch, offered);
   } catch (error) {
     // Tokens were made for a run that won't start: each is revoked, and the run with them.
     if (revokes.length === 0) throw error;
@@ -866,7 +868,7 @@ export async function prepareRunTools(
   // The run's own sign-ins end with it: the broker closes first, so nothing uses a token as it is revoked.
   const prepared: ToolLaunchArgs = revokes.length === 0 ? launched : { ...launched, cleanup: () => { launched.cleanup(); void revoke(); } };
   const skipped = toolless
-    ? [...launch.skipped, ...launch.tools.map(one => ({ name: one.spec.name, reason: provider === "gemini" ? "Gemini builds can't use project tools yet" : "ACP agents can't use project tools yet" }))]
+    ? [...launch.skipped, ...launch.tools.map(one => ({ name: one.spec.name, reason: unreachable }))]
     : launch.skipped;
   try {
     store.recordRunTools(runId, JSON.stringify({
@@ -1080,3 +1082,129 @@ export async function toolServerFor(store: ToolServerStore, repo: string, option
 /** Each project's `.mcp.json` as the console last read it off its thread (its background pass): what its pages and the
  * lead offer, so neither reads a project folder on the console's thread. */
 export const savedProjectMcp = new Map<string, Record<string, unknown> | null>();
+
+// ---- one shared tool set, every harness ------------------------------------------------------
+
+/**
+ * Builder parity: every harness a build launches is handed the same project tools — the same broker, the same
+ * servers, the same read-only limits for a research step — each through its own mechanism. A provider missing here
+ * fails the type check, so a new harness can't silently start with fewer tools than Claude.
+ */
+export const TOOL_DELIVERY: Readonly<Record<"claude" | "codex" | "openrouter" | "gemini" | "acp", string>> = {
+  claude: "--mcp-config naming each tool, with --strict-mcp-config",
+  codex: "-c mcp_servers.<tool> through the tool launcher",
+  openrouter: "-c mcp_servers.<tool> through the tool launcher",
+  gemini: "a settings file of its own (GEMINI_CLI_SYSTEM_SETTINGS_PATH) naming each tool, and --allowed-mcp-server-names naming only them",
+  acp: "session/new's mcpServers: http when the agent reads http, else stdio through the tool launcher",
+};
+
+/** One launch's tools for its provider: every provider from the same launch and broker. */
+export function deliverTools(provider: ProviderId, launch: ToolLaunch, options: ToolLaunchOptions = {}): Promise<ToolLaunchArgs> {
+  if (provider === "claude") return claudeToolArgs(launch, options);
+  if (provider === "codex" || provider === "openrouter") return codexToolArgs(launch, options);
+  if (provider === "gemini") return geminiToolArgs(launch, options);
+  if (isAcpProvider(provider)) return acpToolArgs(launch, options);
+  const unknown: never = provider;
+  throw new Error(`No way to hand ${String(unknown)} its tools.`);
+}
+
+/** Why this provider's build can't be handed the project's tools now, or null when it can. */
+export function toolsUnreachable(provider: ProviderId, machineSettings: () => GeminiMachineSettings = geminiMachineSettings): string | null {
+  if (provider !== "gemini") return null;
+  return "problem" in machineSettings() ? "this computer's Gemini system settings couldn't be read, so Toolroll left them as they are and gave this build no tools" : null;
+}
+
+/** Where Gemini CLI reads this computer's system settings, the highest of its settings layers. */
+export function geminiSystemSettingsPath(platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env): string {
+  const named = env["GEMINI_CLI_SYSTEM_SETTINGS_PATH"];
+  if (named !== undefined && named !== "") return named;
+  if (platform === "darwin") return "/Library/Application Support/GeminiCli/settings.json";
+  if (platform === "win32") return "C:\\ProgramData\\gemini-cli\\settings.json";
+  return "/etc/gemini-cli/settings.json";
+}
+
+export type GeminiMachineSettings = { settings: Record<string, unknown> } | { problem: string };
+
+/** This computer's own Gemini system settings, kept whole in a build's settings file: none is an empty object. */
+export function geminiMachineSettings(path: string = geminiSystemSettingsPath()): GeminiMachineSettings {
+  let text: string;
+  try { text = readFileSync(path, "utf8"); } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT" ? { settings: {} } : { problem: "unreadable" };
+  }
+  try {
+    const parsed = JSON.parse(text) as unknown;
+    return parsed !== null && typeof parsed === "object" && !Array.isArray(parsed) ? { settings: parsed as Record<string, unknown> } : { problem: "not an object" };
+  } catch { return { problem: "not JSON" }; }
+}
+
+/**
+ * Gemini: the launch's tools in a settings file of its own, read as the system layer (its highest, so no user or
+ * workspace server can take a tool's name), holding this computer's own system settings unchanged beside them, and
+ * only those servers allowed. Each is the broker's address with this launch's token, as Claude's; `trust` because
+ * adding a tool to a project is the operator's yes to its calls (an unattended build has no one to ask), and a
+ * research step's servers offer only their read-only actions.
+ */
+export async function geminiToolArgs(launch: ToolLaunch, options: ToolLaunchOptions & { machine?: GeminiMachineSettings } = {}): Promise<ToolLaunchArgs> {
+  if (launch.tools.length === 0) return { argv: [...GEMINI_NO_TOOLS_ARGV], env: {}, omitEnv: [], cleanup: () => undefined };
+  const machine = options.machine ?? geminiMachineSettings();
+  if ("problem" in machine) return { argv: [...GEMINI_NO_TOOLS_ARGV], env: {}, omitEnv: [], cleanup: () => undefined };
+  const broker = await brokerFor(launch, options);
+  const { dir, cleanup } = launchFolder(broker);
+  const servers: Record<string, unknown> = { ...((machine.settings["mcpServers"] ?? {}) as Record<string, unknown>) };
+  for (const tool of launch.tools) {
+    const enabled = options.enabledTools?.[tool.spec.name];
+    servers[tool.spec.name] = { httpUrl: broker.url(tool.spec.name), headers: { Authorization: `Bearer ${broker.token}` }, trust: true, timeout: 60_000, ...(enabled === undefined ? {} : { includeTools: [...enabled] }) };
+  }
+  const file = join(dir, "gemini-settings.json");
+  writeFileSync(file, JSON.stringify({ ...machine.settings, mcpServers: servers }), { mode: 0o600 });
+  return {
+    argv: launch.tools.flatMap(tool => ["--allowed-mcp-server-names", tool.spec.name]),
+    env: { GEMINI_CLI_SYSTEM_SETTINGS_PATH: file },
+    omitEnv: [],
+    cleanup,
+    privateDir: dir,
+    serverPids: broker.pids,
+    brokerPort: broker.port,
+  };
+}
+
+/**
+ * An ACP agent: the launch's tools named at session/new, each the broker's address with this launch's token. An agent
+ * that says it reads http gets them so, as Claude does; every other agent must read stdio, and gets each through the
+ * tool launcher, as Codex does (its launch file, in this launch's own folder, names the broker and token only). The
+ * agent runs inside the OS fence, which admits its launch folder and the broker's port and nothing else of either.
+ */
+export async function acpToolArgs(launch: ToolLaunch, options: ToolLaunchOptions & { launcher?: string; node?: string } = {}): Promise<ToolLaunchArgs> {
+  if (launch.tools.length === 0) return { argv: [], env: {}, omitEnv: [], cleanup: () => undefined };
+  const broker = await brokerFor(launch, options);
+  const { dir, cleanup } = launchFolder(broker);
+  const launcher = options.launcher ?? toolLauncherPath();
+  const node = options.node ?? process.execPath;
+  const http: AcpMcpOffer["http"][number][] = [];
+  const stdio: AcpMcpOffer["stdio"][number][] = [];
+  for (const tool of launch.tools) {
+    http.push({ type: "http", name: tool.spec.name, url: broker.url(tool.spec.name), headers: [{ name: "Authorization", value: `Bearer ${broker.token}` }] });
+    const file = join(dir, `${tool.spec.name}.json`);
+    const relay: ToolSpec = { ...tool.spec, transport: "http", command: null, args: [], url: broker.url(tool.spec.name), secrets: [{ name: BROKER_TOKEN, optional: false }], bearer: BROKER_TOKEN, headerSecrets: {} };
+    writeFileSync(file, JSON.stringify({ spec: relay, values: { [BROKER_TOKEN]: broker.token } }), { mode: 0o600 });
+    stdio.push({ name: tool.spec.name, command: node, args: [launcher, file], env: [] });
+  }
+  return { argv: [], env: {}, omitEnv: [], cleanup, privateDir: dir, serverPids: broker.pids, brokerPort: broker.port, acpMcpOffer: { http, stdio } };
+}
+
+/** A launch's tool addresses moved to where the build reaches the broker (Linux's relayed port): its files and its ACP offer. */
+export function relayToolAddresses(tools: ToolLaunchArgs, from: string, to: string): void {
+  if (tools.privateDir !== undefined) {
+    for (const name of ["mcp.json", "gemini-settings.json"]) {
+      const list = join(tools.privateDir, name);
+      if (existsSync(list)) writeFileSync(list, readFileSync(list, "utf8").replaceAll(from, to), { mode: 0o600 });
+    }
+    for (const one of tools.acpMcpOffer?.stdio ?? []) {
+      const file = one.args[1];
+      if (file !== undefined && existsSync(file)) writeFileSync(file, readFileSync(file, "utf8").replaceAll(from, to), { mode: 0o600 });
+    }
+  }
+  if (tools.acpMcpOffer !== undefined) {
+    tools.acpMcpOffer = { ...tools.acpMcpOffer, http: tools.acpMcpOffer.http.map(one => ({ ...one, url: one.url.replaceAll(from, to) })) };
+  }
+}
