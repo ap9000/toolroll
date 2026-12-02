@@ -71,7 +71,8 @@ describe("builder parity: the same project tools for every harness", () => {
       expect(file.startsWith(args.privateDir!)).toBe(true);
       const settings = JSON.parse(readFileSync(file, "utf8")) as { admin: unknown; mcpServers: Record<string, Record<string, unknown> & { headers: Record<string, string> }> };
       expect(settings["admin"]).toEqual({ secureModeEnabled: true });
-      expect(settings["mcpServers"]["org"]).toEqual({ httpUrl: "https://org.example.test" });
+      // This computer's other servers (and whatever keys they carry) never reach a file the build can read.
+      expect(settings["mcpServers"]["org"]).toBeUndefined();
       expect(settings["mcpServers"]["linear"]).toMatchObject({ httpUrl: expect.stringMatching(/^http:\/\/127\.0\.0\.1:\d+\/mcp\/linear$/), trust: true, includeTools: ["list_issues"] });
       expect(settings["mcpServers"]["linear"]!["headers"]["Authorization"]).toMatch(/^Bearer /);
       expect(args.argv).toEqual(["--allowed-mcp-server-names", "linear"]);

@@ -1150,7 +1150,9 @@ export async function geminiToolArgs(launch: ToolLaunch, options: ToolLaunchOpti
   if ("problem" in machine) return { argv: [...GEMINI_NO_TOOLS_ARGV], env: {}, omitEnv: [], cleanup: () => undefined };
   const broker = await brokerFor(launch, options);
   const { dir, cleanup } = launchFolder(broker);
-  const servers: Record<string, unknown> = { ...((machine.settings["mcpServers"] ?? {}) as Record<string, unknown>) };
+  // Only the launch's own servers: this computer's other MCP servers (and the keys and headers they carry) never reach
+  // a file the build can read — the allowlist below would keep them from loading anyway.
+  const servers: Record<string, unknown> = {};
   for (const tool of launch.tools) {
     const enabled = options.enabledTools?.[tool.spec.name];
     servers[tool.spec.name] = { httpUrl: broker.url(tool.spec.name), headers: { Authorization: `Bearer ${broker.token}` }, trust: true, timeout: 60_000, ...(enabled === undefined ? {} : { includeTools: [...enabled] }) };
