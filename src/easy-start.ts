@@ -464,9 +464,9 @@ export function defaultEasyStartSeams(options: {
     openSignedIn: page => openLocalSignIn(file, options.build, page === undefined ? {} : { page }),
     openTui: async session => {
       // The terminal workbench (tui-launch.ts), signed in over descriptor 3; else the classic screen, with one line why.
-      const { chooseTuiBinary, runTuiBinary } = await import("./tui-launch.js");
+      const { chooseOrRebuildTuiBinary, runTuiBinary } = await import("./tui-launch.js");
       const { engineContractDigest } = await import("./contracts/engine-api.js");
-      const choice = chooseTuiBinary({ env: process.env, screenReader: options.screenReader === true, platform: process.platform, arch: process.arch, contract: engineContractDigest(), devBinary: options.tuiBinary ?? null });
+      const choice = await chooseOrRebuildTuiBinary({ env: process.env, screenReader: options.screenReader === true, platform: process.platform, arch: process.arch, contract: engineContractDigest(), devBinary: options.tuiBinary ?? null, write: options.write });
       if (choice.notice !== undefined) options.write(`${choice.notice}.`);
       let why: string | null = choice.ok ? null : choice.why;
       // A screen signed out under the person (a password set, a sign-out elsewhere) opens again only on their own Enter

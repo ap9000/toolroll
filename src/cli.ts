@@ -1749,14 +1749,15 @@ async function runRemoteTuiCommand(argv: readonly string[], write: Write, connec
     saveCentralBinding(connectOptions, profile.name, { workspaceId, recoveryGeneration, label: probed.workspace.label });
   }
   const { engineContractDigest } = await import("./contracts/engine-api.js");
-  const { chooseTuiBinary, formatCentralBootstrapPayload, runTuiBinary } = await import("./tui-launch.js");
-  const chosen = chooseTuiBinary({
+  const { chooseOrRebuildTuiBinary, formatCentralBootstrapPayload, runTuiBinary } = await import("./tui-launch.js");
+  const chosen = await chooseOrRebuildTuiBinary({
     env: process.env,
     screenReader: false,
     platform: process.platform,
     arch: process.arch,
     contract: engineContractDigest(),
     devBinary,
+    write,
   });
   if (!chosen.ok) {
     write(`Could not start the terminal workbench: ${chosen.why}.`);
