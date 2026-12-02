@@ -430,7 +430,9 @@ export class DirectChatHost {
     if (thread !== null && held !== null && held.held !== null && held.held !== undefined && input.prompt.trim() !== "") {
       const dup = this.turnForRequest(thread.id, input.requestId);
       if (dup !== null) return { ok: true, turn: dup, created: false };
-      return this.sendMessage({ ...input, prompt: `${held.prompt}\n\n${input.prompt.trim()}`, queueIfRunning: false, carry: held });
+      // A retry of a message that is itself held sends the held messages once, not that one twice.
+      const alreadyHeld = queuedParts(held).some(one => one.requestId === input.requestId);
+      return this.sendMessage({ ...input, prompt: alreadyHeld ? held.prompt : `${held.prompt}\n\n${input.prompt.trim()}`, queueIfRunning: false, carry: held });
     }
     if (thread === null || thread.provider !== "claude" || thread.isLegacy || this.fenceTurnFn === null) return this.sendMessageNow(input, null, null);
     if (thread.gitDir === null) return { ok: false, status: 409, error: "This chat has no isolated Git folder, so its agent can't be fenced. Start a new chat instead." };
@@ -464,8 +466,6 @@ export class DirectChatHost {
     const args = buildProviderCommand({ provider: thread.provider, modelId: thread.modelId, effort: thread.effort, prompt, sessionId: thread.providerSessionId });
     const stamp = this.now().toISOString(), beforeImages = snapshotWorkspaceImages(thread.clonePath), binding = this.bindingOf(thread), beforeTree = binding ? snapshotCloneTree(binding) : null;
     this.qRun("INSERT INTO direct_chat_turn (id, thread_id, seq, request_id, user_prompt, switched_from_provider, log_path, stderr_path, byte_offset, pid, start_identity, pgid, boot_id, status, stop_requested_at, assistant_text, error_text, created_at, finished_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, NULL, NULL, ?, 'running', NULL, '', NULL, ?, NULL)", turnId, thread.id, nextSeq, input.requestId, trimmed, this.pendingSwitchFrom.get(thread.id) ?? null, logPath, stderrPath, this.bootId(), stamp);
-    // The queued messages this turn carries leave the queue now that the turn is written (newer ones stay queued).
-    if (input.carry !== undefined) this.consumeQueued(thread.id, input.carry, turnId);
     let launched: { pid: number; pgid: number; startIdentity: string | null };
     try {
       const childEnv: NodeJS.ProcessEnv = { ...buildSanitizedChildEnv(thread.provider), ...identityEnv(cloneCommitIdentity(binding)) };
@@ -477,6 +477,9 @@ export class DirectChatHost {
       this.qRun("UPDATE direct_chat_turn SET status = 'failed', error_text = ?, finished_at = ? WHERE id = ?", msg, this.now().toISOString(), turnId);
       return { ok: false, status: 500, error: msg };
     }
+    // The queued messages this turn carries leave the queue once it is running (newer ones stay queued); a launch that
+    // failed above left them queued, to be held for the next message.
+    if (input.carry !== undefined) this.consumeQueued(thread.id, input.carry, turnId);
     this.pendingSwitchFrom.delete(thread.id); this.pendingHandoffPrompt.delete(thread.id); this.preTurnImages.set(turnId, beforeImages);
     if (beforeTree !== null) this.preTurnTreeSha.set(turnId, beforeTree);
     if (fence !== null) this.turnFences.set(turnId, fence.close);
@@ -659,7 +662,6 @@ export class DirectChatHost {
       if (settled.status === "completed") {
         // Sent as the next turn. It stays queued until that turn is written; a refusal holds whatever is queued then
         // (newer messages included), with why: it goes out with the next message.
-        const first = queuedParts(queuedFollowUp)[0]!;
         this.dispatchingFollowUps.add(thread.id);
         const keep = (why: string) => {
           const now = this.queuedFollowUp(thread.id);
@@ -667,7 +669,8 @@ export class DirectChatHost {
           this.onNotify({ threadId: thread.id, turnId: turn.id, event: "change" });
         };
         this.trackCleanup(
-          this.sendMessage({ owner: queuedFollowUp.owner, threadId: thread.id, requestId: first.requestId, prompt: queuedFollowUp.prompt, carry: queuedFollowUp })
+          // Its own request id: each queued message's id stays free until a turn really carries it (consumeQueued).
+          this.sendMessage({ owner: queuedFollowUp.owner, threadId: thread.id, requestId: randomBytes(16).toString("hex"), prompt: queuedFollowUp.prompt, carry: queuedFollowUp })
             .then(
               sent => {
                 if (!sent.ok) keep(`Your queued message couldn't be sent (${sent.error}). It goes out with your next message.`);
@@ -944,10 +947,13 @@ export function writeDirectChatLogFixture(logPath: string, lines: readonly strin
 
 /** A queue's messages one by one (a queue saved before `parts` existed is one message). */
 function queuedParts(queued: DirectChatQueuedFollowUp): { requestId: string; prompt: string }[] {
-  return queued.parts !== undefined && queued.parts.length > 0 ? queued.parts : [{ requestId: queued.requestId, prompt: queued.prompt }];
+  if (queued.parts !== undefined && queued.parts.length > 0) return queued.parts;
+  // Saved before `parts`: the joined text rides with the first id, and every later id is kept (with no text of its own).
+  const ids = queued.requestIds !== undefined && queued.requestIds.length > 0 ? queued.requestIds : [queued.requestId];
+  return ids.map((requestId, index) => ({ requestId, prompt: index === 0 ? queued.prompt : "" }));
 }
 
 /** A queue holding `parts`, oldest first. */
 function queueOf(owner: string, queuedAt: string, parts: { requestId: string; prompt: string }[], held: string | null): DirectChatQueuedFollowUp {
-  return { owner, requestId: parts[0]!.requestId, prompt: parts.map(one => one.prompt).join("\n\n"), queuedAt, requestIds: parts.map(one => one.requestId), parts, held };
+  return { owner, requestId: parts[0]!.requestId, prompt: parts.map(one => one.prompt).filter(one => one !== "").join("\n\n"), queuedAt, requestIds: parts.map(one => one.requestId), parts, held };
 }

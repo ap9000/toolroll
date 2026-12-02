@@ -791,6 +791,79 @@ describe("Mid-turn in-chat harness switching (Claude -> Codex, Claude -> Pi) & W
     }
   });
 
+  test("a held message retried sends once; a launch that fails keeps the queue held; a queue saved before parts keeps every id", async () => {
+    const root = tempDir("dc-queue-edges-");
+    const repo = makeGitRepo(root);
+    const store = openStore(join(root, "state.db"));
+    const custody = new FakeCustody();
+    let pidSeq = 520;
+    let failLaunch = false;
+    const spawned: Array<{ logPath: string; pid: number }> = [];
+    const seams = {
+      stateRoot: join(root, "state"),
+      custody,
+      bootId: () => "boot-1",
+      locateBinary: (p: string) => `/fake/${p}`,
+      spawnTurn: (i: { binary: string; args: string[]; logPath: string }) => {
+        if (failLaunch) throw new Error("no such file");
+        mkdirSync(dirname(i.logPath), { recursive: true });
+        writeFileSync(i.logPath, "", { mode: 0o600 });
+        const pid = fakePid(pidSeq++);
+        custody.add(pid, pid, `s-${pid}`);
+        spawned.push({ logPath: i.logPath, pid });
+        return { pid, pgid: pid, startIdentity: `s-${pid}` };
+      },
+    };
+    const ids = (c: string) => c.repeat(32);
+    let host = new DirectChatHost(store, seams);
+    try {
+      const started = await host.createThread({ owner: "alex", localGeneration: 1, accountGeneration: 1, requestId: ids("1"), repo, provider: "claude", modelId: "opus", prompt: "Start" });
+      if (!started.ok) throw new Error(started.error);
+      const id = started.thread.id;
+      const queue = (requestId: string, prompt: string) => host.sendMessage({ owner: "alex", threadId: id, requestId, prompt, queueIfRunning: true });
+      const settle = async (pid: number, result: boolean) => {
+        if (result) appendFileSync(spawned.at(-1)!.logPath, `${JSON.stringify({ type: "result", subtype: "success", result: "Done." })}\n`);
+        custody.kill(pid);
+        host.reconcileRunningTurns();
+        await host.drainPendingCleanups();
+      };
+
+      // Held, then its own send retried (the answer was lost): it goes out once.
+      await queue(ids("2"), "Held message");
+      host.stopThread("alex", id);
+      await settle(started.turn.pid!, false);
+      const retried = await queue(ids("2"), "Held message");
+      if (!retried.ok || !("turn" in retried)) throw new Error(JSON.stringify(retried));
+      expect(retried.turn.userPrompt).toBe("Held message");
+      expect(host.getThread("alex", id)!.queuedFollowUp).toBeNull();
+
+      // A queue whose send can't launch stays queued, held, and its ids stay free for the next send.
+      await queue(ids("3"), "Will fail to launch");
+      failLaunch = true;
+      await settle(retried.turn.pid!, true);
+      expect(host.getThread("alex", id)!.queuedFollowUp).toMatchObject({ prompt: "Will fail to launch", held: expect.stringContaining("couldn't be sent") });
+      failLaunch = false;
+      const next = await host.sendMessage({ owner: "alex", threadId: id, requestId: ids("4"), prompt: "Try again" });
+      if (!next.ok) throw new Error(next.error);
+      expect(next.turn.userPrompt).toBe("Will fail to launch\n\nTry again");
+      expect(await queue(ids("3"), "Will fail to launch")).toMatchObject({ ok: true, created: false, turn: { id: next.turn.id } });
+
+      // A queue saved before `parts` (prompt + requestIds): every id is carried with it.
+      await settle(next.turn.pid!, true);
+      host.close();
+      const file = join(root, "state", "direct-chat", "queued-follow-ups.json");
+      writeFileSync(file, JSON.stringify({ [id]: { owner: "alex", requestId: ids("5"), prompt: "Old A\n\nOld B", queuedAt: new Date().toISOString(), requestIds: [ids("5"), ids("6")], held: "You stopped the agent before your queued message went out. It goes out with your next message." } }));
+      host = new DirectChatHost(store, seams);
+      const carried = await host.sendMessage({ owner: "alex", threadId: id, requestId: ids("7"), prompt: "And this" });
+      if (!carried.ok) throw new Error(carried.error);
+      expect(carried.turn.userPrompt).toBe("Old A\n\nOld B\n\nAnd this");
+      expect(await queue(ids("6"), "Old B")).toMatchObject({ ok: true, created: false, turn: { id: carried.turn.id } });
+    } finally {
+      host.close();
+      store.close();
+    }
+  });
+
   test("HTTP /engine/direct-chats/:id/model, GET /engine/direct-chats/:id, and WebUI /direct-chats/:id expose Pi tabs, queued switch notice, and inline divider", async () => {
     const root = realpathSync(tempDir("dc-http-switch-"));
     const repo = makeGitRepo(root, "demo-app");
