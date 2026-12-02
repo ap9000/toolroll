@@ -221,6 +221,8 @@ pub struct ThreadTurn {
     pub end_words: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub billing: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub switched_from_provider: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

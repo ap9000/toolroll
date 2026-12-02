@@ -1190,6 +1190,20 @@ impl Client {
         model: Option<&str>,
         request: &str,
     ) -> Result<DirectChatStarted, ApiError> {
+        self.start_direct_chat_with_effort(project, prompt, provider, model, None, request)
+            .await
+    }
+
+    /// Start a new Direct Chat session on any ready agent with optional reasoning effort (`POST /engine/direct-chats`).
+    pub async fn start_direct_chat_with_effort(
+        &self,
+        project: &str,
+        prompt: &str,
+        provider: &str,
+        model: Option<&str>,
+        effort: Option<&str>,
+        request: &str,
+    ) -> Result<DirectChatStarted, ApiError> {
         let mut fields: Vec<(&str, &str)> = vec![
             ("project", project),
             ("prompt", prompt),
@@ -1198,6 +1212,9 @@ impl Client {
         ];
         if let Some(m) = model.filter(|m| !m.trim().is_empty()) {
             fields.push(("model", m));
+        }
+        if let Some(e) = effort.filter(|e| !e.trim().is_empty()) {
+            fields.push(("effort", e));
         }
         let text = match self.post_form_json("/engine/direct-chats", &fields).await {
             Ok(t) => t,
@@ -1212,6 +1229,36 @@ impl Client {
         };
         serde_json::from_str::<DirectChatStarted>(&text).map_err(|_| {
             ApiError::Contract("The direct chat start answer isn't what this version expects.".into())
+        })
+    }
+
+    /// Switch the provider, model, and optional reasoning effort for an existing Direct Chat session
+    /// (`POST /engine/direct-chats/<id>/model`). Works both idle and mid-turn (engine queues the switch for the next turn).
+    pub async fn switch_direct_chat_model(
+        &self,
+        thread_id: &str,
+        provider: &str,
+        model: &str,
+        effort: Option<&str>,
+    ) -> Result<DirectChatMutated, ApiError> {
+        let path = format!("/engine/direct-chats/{}/model", encode(thread_id));
+        let mut fields: Vec<(&str, &str)> = vec![("provider", provider), ("model", model)];
+        if let Some(e) = effort.filter(|e| !e.trim().is_empty()) {
+            fields.push(("effort", e));
+        }
+        let text = match self.post_form_json(&path, &fields).await {
+            Ok(t) => t,
+            Err(ApiError::Refused(words)) => {
+                return Ok(DirectChatMutated::Refused {
+                    ok: FalseOnly,
+                    error: words,
+                    code: None,
+                })
+            }
+            Err(e) => return Err(e),
+        };
+        serde_json::from_str::<DirectChatMutated>(&text).map_err(|_| {
+            ApiError::Contract("The direct chat model answer isn't what this version expects.".into())
         })
     }
 

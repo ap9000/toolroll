@@ -525,6 +525,8 @@ pub enum Mode {
     /// Typing a message to the central Lead (`s`/`i` while Lead chat is focused).
     ChatCompose(String),
     LeadProviders(Option<crate::chat_providers::CoordinatorProvider>),
+    /// Orca-style Agent-Tabs-on-Top Model & Harness Switcher (`Ctrl-M` / `m`).
+    ModelSwitcher(crate::chat_providers::ModelSwitcher),
     /// 1-Key Agent Handoff modal (`H`): hand a task or Direct Chat session to another agent.
     AgentHandoff(crate::handoff::HandoffModal),
     /// Confirming a Lead proposal card (pinned lines, `seen_end` gate, and explicit arming if irreversible).
@@ -1001,7 +1003,16 @@ pub enum Effect {
         prompt: String,
         provider: String,
         model: Option<String>,
+        effort: Option<String>,
         request: String,
+    },
+    /// Switch harness, model, and optional reasoning effort on a Direct Chat session
+    /// (`POST /engine/direct-chats/<id>/model`), working both idle and mid-turn.
+    SwitchDirectChatModel {
+        thread_id: String,
+        provider: String,
+        model: String,
+        effort: Option<String>,
     },
     /// An agent's own sign-in, or its confirmed install (`confirm`: the exact command shown), in a pane: started by
     /// the console from its own command for that agent (POST /term/agent/<kind>), then attached.
@@ -1160,6 +1171,14 @@ pub enum Msg {
     DirectChatStarted {
         provider: String,
         result: Result<DirectChatStarted, ApiError>,
+    },
+    /// Outcome of switching a Direct Chat session's provider/model/effort (`POST /engine/direct-chats/<id>/model`).
+    DirectChatModelSwitched {
+        thread_id: String,
+        provider: String,
+        model: String,
+        effort: Option<String>,
+        result: Result<toolroll_api::DirectChatMutated, ApiError>,
     },
     ChatSent(Result<ChatSendOutcome, ApiError>),
     /// Central Lead proposal confirm/dismiss outcome.

@@ -64,6 +64,7 @@ pub fn agent_display_name(id: &str) -> String {
         "neon" => "Neon".into(),
         "claude" | "claude-code" => "Claude".into(),
         "codex" | "openai" => "Codex".into(),
+        "pi" | "pi-coding-agent" => "Pi".into(),
         "grok" | "xai" => "Grok".into(),
         "copilot" | "github-copilot" => "Copilot".into(),
         "kiro" => "Kiro".into(),
@@ -93,6 +94,7 @@ pub fn relay_chip_name(id: &str) -> String {
         "gemini" | "neon" | "antigravity" | "gemini 4 neon" | "gemini / neon" => "Neon".into(),
         "claude" | "claude code" | "claude-code" => "Claude".into(),
         "codex" => "Codex".into(),
+        "pi" | "pi-coding-agent" => "Pi".into(),
         "grok" => "Grok".into(),
         "copilot" => "Copilot".into(),
         "kiro" => "Kiro".into(),
@@ -120,6 +122,7 @@ pub fn coordinator_display_name(id: &str, name: Option<&str>, model: Option<&str
         }
         "claude" => "Claude".into(),
         "codex" => "Codex".into(),
+        "pi" | "pi-coding-agent" => "Pi".into(),
         "grok" => "Grok".into(),
         "copilot" => "Copilot".into(),
         "kiro" => "Kiro".into(),

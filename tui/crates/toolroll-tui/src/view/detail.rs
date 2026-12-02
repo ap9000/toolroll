@@ -671,14 +671,18 @@ pub(super) fn draw_first_run(f: &mut Frame, app: &App, area: Rect) {
             // The agents read: each one ready, signed in or out (the ones not installed counted).
             let mut row: Vec<Span<'static>> = vec![];
             let mut missing = 0;
+            let hide_legacy_gemini = agents.agents.iter().any(|r| r.id == "antigravity");
             for a in &agents.agents {
+                if hide_legacy_gemini && a.id == "gemini" {
+                    continue;
+                }
                 let name = fit(&clean(&a.name), 24);
                 let (words, role) = match (a.state.as_str(), a.ready) {
-                    ("signed-in", true) => (
+                    (_, true) | ("signed-in", _) => (
                         format!("{} {name} ready", marks().passed),
                         crate::theme::Role::Passed,
                     ),
-                    ("signed-in", false) => {
+                    ("unknown", _) => {
                         (format!("{name} · needs a check"), crate::theme::Role::Fill)
                     }
                     ("signed-out", _) => (format!("{name} · signed out"), crate::theme::Role::Fill),
@@ -765,10 +769,23 @@ pub(super) fn new_thread_hint(app: &App, w: usize) -> Line<'static> {
             };
             spans.push(Span::styled(text, style));
         }
-        spans.push(Span::styled(
-            format!(" · Tab switch · {} start", marks().enter),
-            dim(),
-        ));
+        if let Some(cur) = picker.current() {
+            if let Some(eff) = cur.effort.as_deref().filter(|e| !e.is_empty()) {
+                spans.push(Span::styled(format!(" · {eff}"), dim()));
+            }
+        }
+        let full_suffix = format!(" · Ctrl-M models · Tab switch · {} start", marks().enter);
+        let compact_suffix = format!(" · Ctrl-M · Tab · {} start", marks().enter);
+        let min_suffix = format!(" · Tab switch · {} start", marks().enter);
+        let used = sheet::spans_width(&spans);
+        let suffix = if used + width(&full_suffix) <= w {
+            full_suffix
+        } else if used + width(&compact_suffix) <= w {
+            compact_suffix
+        } else {
+            min_suffix
+        };
+        spans.push(Span::styled(suffix, dim()));
     } else {
         let agent_name = picker
             .current()

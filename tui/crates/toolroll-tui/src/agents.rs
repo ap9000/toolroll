@@ -363,6 +363,13 @@ pub fn key(app: &mut App, key: KeyEvent) -> Vec<Effect> {
             }
             vec![]
         }
+        KeyCode::Char('M') => {
+            if let Some(s) = app.agents_screen.as_mut() {
+                s.focus = Focus::Models;
+                s.row = 1;
+            }
+            vec![]
+        }
         KeyCode::Char('r') if focus == Some(Focus::Models) => vec![Effect::FetchModels],
         KeyCode::Char('r') => check_again(app),
         KeyCode::Char('w') => vec![Effect::OpenBrowser],
@@ -1287,6 +1294,7 @@ fn draw_models(f: &mut Frame, screen: &Screen, area: Rect) {
             "claude" => "Claude Code".to_string(),
             "codex" => "Codex".to_string(),
             "antigravity" => "Antigravity".to_string(),
+            "pi" | "pi-coding-agent" => "Pi".to_string(),
             other => clean(other),
         })
         .unwrap_or_else(|| "not chosen yet".into());

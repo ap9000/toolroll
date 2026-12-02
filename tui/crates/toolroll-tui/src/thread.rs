@@ -95,11 +95,46 @@ pub struct ThreadAgentOption {
     pub id: String,
     pub name: String,
     pub model: Option<String>,
+    pub effort: Option<String>,
     pub ready: bool,
 }
 
+/// A harness/model switch requested while a Direct Session turn is running; applied once the turn completes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingSwitch {
+    pub from_provider: String,
+    pub to_provider: String,
+    pub to_model: String,
+    pub to_effort: Option<String>,
+}
+
+/// Crisp inline status note shown while a Direct Session turn finishes before switching harnesses.
+pub fn pending_switch_note(pending: &PendingSwitch) -> String {
+    format!(
+        "Switching to {} after this turn…",
+        toolroll_api::agent_display_name(&pending.to_provider)
+    )
+}
+
+/// Inline timeline divider text shown when a Direct Session switched harnesses (`switched_from_provider`).
+pub fn switch_divider_text(from_provider: &str, to_provider: &str) -> String {
+    format!(
+        "── Switched from {} → {} ──",
+        toolroll_api::agent_display_name(from_provider),
+        toolroll_api::agent_display_name(to_provider)
+    )
+}
+
+/// Inline timeline divider styled in `dim()` (zero amber, `DRAWN_PAIRS` compliant).
+pub fn switch_divider_line(from_provider: &str, to_provider: &str, w: usize) -> Line<'static> {
+    Line::from(Span::styled(
+        fit(&switch_divider_text(from_provider, to_provider), w),
+        dim(),
+    ))
+}
+
 /// Multi-agent picker state for `T` (`Mode::NewThread`): populated from ready agents
-/// (`1` Claude, `2` Codex, `3` Gemini / Neon, `4` Grok, …) so any ready agent can launch a Direct Chat.
+/// (`1` Claude, `2` Codex, `3` Gemini / Neon, `4` Pi, …) so any ready agent can launch a Direct Chat.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ThreadAgentPicker {
     pub options: Vec<ThreadAgentOption>,
@@ -136,6 +171,35 @@ impl ThreadAgentPicker {
             None
         }
     }
+
+    /// Select or insert a harness/model/effort choice (used by the Orca-style `Ctrl-M` Model Switcher).
+    pub fn select_provider_model_effort(
+        &mut self,
+        provider: &str,
+        name: &str,
+        model: Option<String>,
+        effort: Option<String>,
+    ) {
+        self.explicit = true;
+        if let Some(pos) = self
+            .options
+            .iter()
+            .position(|o| o.id.eq_ignore_ascii_case(provider))
+        {
+            self.options[pos].model = model;
+            self.options[pos].effort = effort;
+            self.selected = pos;
+        } else {
+            self.options.push(ThreadAgentOption {
+                id: provider.to_string(),
+                name: name.to_string(),
+                model,
+                effort,
+                ready: true,
+            });
+            self.selected = self.options.len() - 1;
+        }
+    }
 }
 
 fn thread_agent_order(id: &str) -> u8 {
@@ -143,13 +207,14 @@ fn thread_agent_order(id: &str) -> u8 {
         "claude" => 0,
         "codex" => 1,
         "gemini" | "neon" | "antigravity" => 2,
-        "grok" => 3,
-        "copilot" => 4,
-        "kiro" => 5,
-        "amp" => 6,
-        "droid" => 7,
-        "openrouter" => 8,
-        _ => 9,
+        "pi" | "pi-coding-agent" => 3,
+        "grok" => 4,
+        "copilot" => 5,
+        "kiro" => 6,
+        "amp" => 7,
+        "droid" => 8,
+        "openrouter" => 9,
+        _ => 10,
     }
 }
 
@@ -170,6 +235,12 @@ pub struct Threads {
     pub agent_picker: ThreadAgentPicker,
     pub rows: Vec<ThreadRow>,
     pub view: Option<ThreadView>,
+    /// Queued mid-turn harness/model switches by thread id (rendered inline while the current turn finishes).
+    pub pending_switches: std::collections::BTreeMap<String, PendingSwitch>,
+    /// Recorded harness switches `(from_provider, to_provider)` per thread id for inline timeline dividers.
+    pub switch_events: std::collections::BTreeMap<String, (String, String)>,
+    /// Optional Direct Chat turns keyed by thread id (when populated, turns with `switched_from_provider` render inline dividers).
+    pub direct_turns: std::collections::BTreeMap<String, Vec<toolroll_api::DirectChatTurn>>,
     /// What the person has looked at, per thread: the news key (news_key) of its latest turn and Ship when it was last
     /// selected or its view open. Kept in the workbench's own view state (viewstate.rs), like task unread marks.
     pub seen: std::collections::BTreeMap<String, String>,
@@ -233,38 +304,57 @@ pub struct ThreadPin {
 impl Threads {
     /// Rebuild the `T` multi-agent picker from detected ready agents and any Direct Chat models.
     pub fn refresh_agent_picker(&mut self, agents: Option<&toolroll_api::AgentsRead>) {
-        let prev_id = self.agent_picker.current().map(|a| a.id.clone());
+        let prev = self.agent_picker.current().cloned();
+        let prev_id = prev.as_ref().map(|a| a.id.clone());
         let mut options: Vec<ThreadAgentOption> = vec![];
-        let model_for = |provider: &str| -> Option<String> {
-            self.direct_models
+        let model_for = |provider: &str| -> (Option<String>, Option<String>) {
+            if let Some(m) = self
+                .direct_models
                 .iter()
                 .find(|m| m.provider.eq_ignore_ascii_case(provider))
-                .map(|m| m.id.clone())
-                .or_else(|| {
-                    provider
-                        .eq_ignore_ascii_case("gemini")
-                        .then(|| "gemini-4-neon".to_string())
-                })
+            {
+                return (Some(m.id.clone()), m.default_effort.clone());
+            }
+            match provider.to_ascii_lowercase().as_str() {
+                "gemini" | "antigravity" | "neon" => (Some("gemini-4-neon".to_string()), None),
+                "pi" | "pi-coding-agent" => (Some("default".to_string()), None),
+                _ => (None, None),
+            }
         };
         if let Some(read) = agents {
+            let hide_legacy_gemini = read.agents.iter().any(|a| a.id == "antigravity");
+            let ready_count = read
+                .agents
+                .iter()
+                .filter(|a| !(hide_legacy_gemini && a.id == "gemini"))
+                .filter(|a| a.ready || a.state == "signed-in")
+                .count();
             for row in &read.agents {
+                if hide_legacy_gemini && row.id == "gemini" {
+                    continue;
+                }
                 if row.ready || row.state == "signed-in" {
-                    let name = if row.id.eq_ignore_ascii_case("claude")
-                        && read
-                            .agents
-                            .iter()
-                            .filter(|a| a.ready || a.state == "signed-in")
-                            .count()
-                            == 1
-                    {
+                    let name = if row.id.eq_ignore_ascii_case("claude") && ready_count == 1 {
                         clean(&row.name)
                     } else {
                         toolroll_api::agent_display_name(&row.id)
                     };
+                    let (mut model, mut effort) = model_for(&row.id);
+                    if let Some(ref p) = prev {
+                        if p.id.eq_ignore_ascii_case(&row.id) {
+                            if p.model.is_some() {
+                                model = p.model.clone();
+                            }
+                            if p.effort.is_some() {
+                                effort = p.effort.clone();
+                            }
+                        }
+                    }
                     options.push(ThreadAgentOption {
                         id: row.id.clone(),
                         name,
-                        model: model_for(&row.id),
+                        model,
+                        effort,
                         ready: row.ready,
                     });
                 }
@@ -279,6 +369,7 @@ impl Threads {
                     id: m.provider.clone(),
                     name: toolroll_api::agent_display_name(&m.provider),
                     model: Some(m.id.clone()),
+                    effort: m.default_effort.clone(),
                     ready: true,
                 });
             }
@@ -297,10 +388,49 @@ impl Threads {
             .min(self.agent_picker.options.len().saturating_sub(1));
     }
 
+    /// Promote any queued mid-turn harness switch once the turn is no longer running.
+    pub fn settle_pending_switch(&mut self, thread_id: &str, still_running: bool) {
+        if still_running {
+            return;
+        }
+        if let Some(pending) = self.pending_switches.remove(thread_id) {
+            if !pending
+                .from_provider
+                .eq_ignore_ascii_case(&pending.to_provider)
+            {
+                self.switch_events.insert(
+                    thread_id.to_string(),
+                    (pending.from_provider.clone(), pending.to_provider.clone()),
+                );
+            }
+            if let Some(view) = self.view.as_mut().filter(|v| v.id == thread_id) {
+                if let Some(facts) = view.facts.as_mut() {
+                    facts.agent = Some(toolroll_api::ThreadAgent {
+                        provider: pending.to_provider,
+                        model: pending.to_model,
+                    });
+                }
+            }
+        }
+    }
+
     /// The list's rows from the console's answer.
     pub fn listed(&mut self, list: LiveThreads) {
         self.fetching = false;
         self.rows = list.threads;
+        let ids: Vec<(String, bool)> = self
+            .rows
+            .iter()
+            .map(|r| {
+                (
+                    r.id.clone(),
+                    matches!(r.turn.as_deref(), Some("admitted" | "running")),
+                )
+            })
+            .collect();
+        for (id, running) in ids {
+            self.settle_pending_switch(&id, running);
+        }
     }
 
     /// The thread items for the left column: waiting on you, or working.
@@ -1022,9 +1152,16 @@ pub fn draw_panel(f: &mut Frame, app: &mut App, item: &Item, area: Rect) {
         _ => 0,
     };
     let note = end_note(facts.as_ref(), w);
-    let [head, content, note_row, qa, input_row] = Layout::vertical([
+    let pending_note = app
+        .threads
+        .pending_switches
+        .get(&item.id)
+        .map(pending_switch_note);
+    let pending_h = u16::from(pending_note.is_some());
+    let [head, content, pending_row, note_row, qa, input_row] = Layout::vertical([
         Constraint::Length(2),
         Constraint::Min(1),
+        Constraint::Length(pending_h),
         Constraint::Length(note.len() as u16),
         Constraint::Length(q_lines),
         Constraint::Length(input_h),
@@ -1049,8 +1186,38 @@ pub fn draw_panel(f: &mut Frame, app: &mut App, item: &Item, area: Rect) {
         ]),
         head,
     );
+    // Collect any inline harness-switch dividers (`switched_from_provider` on turns or recorded switch events).
+    let active_provider = facts
+        .as_ref()
+        .and_then(|f| f.agent.as_ref())
+        .map(|a| a.provider.clone())
+        .unwrap_or_else(|| "claude".into());
+    let mut switch_dividers: Vec<Line<'static>> = vec![];
+    if let Some(turns) = app.threads.direct_turns.get(&item.id) {
+        for turn in turns {
+            if let Some(from) = turn
+                .switched_from_provider
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+            {
+                switch_dividers.push(switch_divider_line(from, &active_provider, w));
+            }
+        }
+    }
+    if switch_dividers.is_empty() {
+        if let Some(from) = facts
+            .as_ref()
+            .and_then(|f| f.turn.as_ref())
+            .and_then(|t| t.switched_from_provider.as_deref())
+            .filter(|s| !s.trim().is_empty())
+        {
+            switch_dividers.push(switch_divider_line(from, &active_provider, w));
+        } else if let Some((from, to)) = app.threads.switch_events.get(&item.id) {
+            switch_dividers.push(switch_divider_line(from, to, w));
+        }
+    }
     // The transcript: the same cards as a build's live output.
-    let lines: Vec<Line<'static>> = match app.threads.view.as_mut().filter(|v| v.id == item.id) {
+    let mut lines: Vec<Line<'static>> = match app.threads.view.as_mut().filter(|v| v.id == item.id) {
         Some(v) if !v.transcript.main.is_empty() => {
             // Laid out again only when a record arrived or the width moved: an unchanged poll rebuilds nothing.
             let version = v.transcript.version;
@@ -1067,15 +1234,29 @@ pub fn draw_panel(f: &mut Frame, app: &mut App, item: &Item, area: Rect) {
             }
             let all = &v.lines.as_ref().unwrap().3;
             let h = content.height as usize;
-            all[all.len().saturating_sub(h)..].to_vec()
+            let keep = h.saturating_sub(switch_dividers.len());
+            all[all.len().saturating_sub(keep)..].to_vec()
         }
         Some(v) if v.facts.is_none() => vec![Line::raw("Reading…")],
+        _ if !switch_dividers.is_empty() => vec![],
         _ => wrap("No output from the agent yet.", w)
             .into_iter()
             .map(Line::raw)
             .collect(),
     };
+    if !switch_dividers.is_empty() {
+        lines.extend(switch_dividers);
+    }
     f.render_widget(Paragraph::new(lines), content);
+    if let Some(pending_text) = pending_note {
+        f.render_widget(
+            Paragraph::new(Line::from(vec![
+                Span::styled(format!("{} ", marks().running), running()),
+                Span::styled(fit(&pending_text, w.saturating_sub(2)), running()),
+            ])),
+            pending_row,
+        );
+    }
     // Toolroll's own note on the turn's end, in Toolroll's voice (never the agent's): under its transcript.
     if !note.is_empty() {
         f.render_widget(

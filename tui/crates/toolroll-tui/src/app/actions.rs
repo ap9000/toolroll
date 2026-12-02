@@ -766,6 +766,16 @@ impl App {
             Action::Directions => crate::directions::open(self),
             Action::Agents => crate::agents::open(self),
             Action::TaskBuilder => {
+                if let Some(thread_id) = self.thread_selected() {
+                    let target = self.direct_session_switcher_target(&thread_id, None);
+                    return crate::chat_providers::open_model_switcher(self, target);
+                }
+                if self.chat_focused() {
+                    return crate::chat_providers::open_model_switcher(
+                        self,
+                        crate::chat_providers::SwitcherTarget::Coordinator,
+                    );
+                }
                 let Some(task) = self.builder_task() else {
                     self.say(
                         Tone::Refused,
@@ -1094,6 +1104,7 @@ impl App {
             | Mode::Goto
             | Mode::Directions(_)
             | Mode::AgentHandoff(_)
+            | Mode::ModelSwitcher(_)
             | Mode::PickModel(_)
             | Mode::Search(_)
             | Mode::ListFilter(_)
@@ -2051,6 +2062,7 @@ impl App {
                     prompt: message,
                     provider: chosen.id,
                     model: chosen.model,
+                    effort: chosen.effort,
                     request,
                 }];
             }
@@ -2068,6 +2080,46 @@ impl App {
             fields,
             "The thread started.".into(),
         )
+    }
+
+    /// Build a `SwitcherTarget::DirectSession` from the currently viewed/listed thread state.
+    pub(crate) fn direct_session_switcher_target(
+        &self,
+        thread_id: &str,
+        reply_draft: Option<String>,
+    ) -> crate::chat_providers::SwitcherTarget {
+        let title = self
+            .threads
+            .view
+            .as_ref()
+            .filter(|v| v.id == thread_id)
+            .and_then(|v| v.facts.as_ref())
+            .map(|f| f.title.clone())
+            .or_else(|| {
+                self.threads
+                    .rows
+                    .iter()
+                    .find(|r| r.id == thread_id)
+                    .map(|r| r.title.clone())
+            })
+            .unwrap_or_else(|| thread_id.to_string());
+        let from_provider = self
+            .threads
+            .view
+            .as_ref()
+            .filter(|v| v.id == thread_id)
+            .and_then(|v| v.facts.as_ref())
+            .and_then(|f| f.agent.as_ref())
+            .map(|a| a.provider.clone())
+            .unwrap_or_else(|| "claude".into());
+        let turn_running = crate::thread::turn_working(self, thread_id);
+        crate::chat_providers::SwitcherTarget::DirectSession {
+            thread_id: thread_id.to_string(),
+            title,
+            from_provider,
+            turn_running,
+            reply_draft,
+        }
     }
 
     // ---- mouse -----------------------------------------------------------------------------------------------------

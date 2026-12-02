@@ -632,20 +632,48 @@ impl Loop {
                 prompt,
                 provider,
                 model,
+                effort,
                 request,
             } => {
                 if remote.is_none() {
                     drop(tokio::spawn(async move {
                         let result = client
-                            .start_direct_chat(
+                            .start_direct_chat_with_effort(
                                 &project,
                                 &prompt,
                                 &provider,
                                 model.as_deref(),
+                                effort.as_deref(),
                                 &request,
                             )
                             .await;
                         let _ = tx.send(Msg::DirectChatStarted { provider, result });
+                    }));
+                }
+            }
+            Effect::SwitchDirectChatModel {
+                thread_id,
+                provider,
+                model,
+                effort,
+            } => {
+                if remote.is_none() {
+                    drop(tokio::spawn(async move {
+                        let result = client
+                            .switch_direct_chat_model(
+                                &thread_id,
+                                &provider,
+                                &model,
+                                effort.as_deref(),
+                            )
+                            .await;
+                        let _ = tx.send(Msg::DirectChatModelSwitched {
+                            thread_id,
+                            provider,
+                            model,
+                            effort,
+                            result,
+                        });
                     }));
                 }
             }
