@@ -9,7 +9,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { tmpdir } from "node:os";
 import { delimiter, join, relative } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import { DETECT_TIMEOUT_MS, detectAgents, detectionLines, detectionReport, firstRunAgentLines, npmRegistryOf, type AgentDetection } from "./agent-detect.js";
+import { AGENT_SETUP, DETECT_TIMEOUT_MS, detectAgents, detectionLines, detectionReport, firstRunAgentLines, notInstalledWords, npmRegistryOf, withNext, type AgentDetection } from "./agent-detect.js";
 import { agentsReadOf } from "./engine-reads.js";
 import { agentsReadSchema } from "./contracts/engine-api.js";
 import { answerStandsMs, createConnectionChecker, SIGNED_OUT_RECHECK_MS, signInFacts } from "./provider-connection.js";
@@ -232,8 +232,8 @@ describe("the other agents: looked at, never run", () => {
     expect(ran()).toEqual([]);
     // Signed in but not checked: it can't take the first task yet, and its line says what to do.
     expect(detection.firstTask).toBeNull();
-    expect(detectionLines(detection)).toContain("OpenCode is signed in. To give it tasks, check it once: run `toolroll agents check opencode --model <model>`.");
-    expect(detectionLines(detection)).toContain("Grok Build is signed in. To give it tasks, check it once: run `toolroll agents check grok --model <model>`.");
+    expect(detectionLines(detection)).toContain("OpenCode is signed in. To give it tasks, check it once with one of its models: run `toolroll agents check opencode --model` followed by the model's name.");
+    expect(detectionLines(detection)).toContain("Grok Build is signed in. To give it tasks, check it once with one of its models: run `toolroll agents check grok --model` followed by the model's name.");
     // An empty login file isn't a sign-in.
     writeFileSync(join(home, ".qwen", "oauth_creds.json"), "");
     writeFileSync(join(home, ".grok", "auth.json"), "");
@@ -570,4 +570,22 @@ describe("the registry an install's confirm names (npmRegistryOf mirrors npm's o
     // A token line is never read as a registry, and never makes it unsure.
     expect(withNpmrc("//npm.example/:_authToken=secret\nregistry=https://npm.example/\n", "opencode-ai")).toEqual({ url: "https://npm.example/", unsure: false });
   });
+});
+
+test("no setup text shows a placeholder: a check names a real model where Toolroll knows one, and says what to add where it doesn't", () => {
+  for (const [id, setup] of Object.entries(AGENT_SETUP)) {
+    for (const words of [setup.install, setup.signIn, setup.key, setup.check, setup.note]) expect(words ?? "", id).not.toMatch(/<[a-z]+>/);
+  }
+  expect(AGENT_SETUP.antigravity.check).toBe("toolroll agents check antigravity --model gemini-4-neon");
+  expect(AGENT_SETUP.opencode.check).toBe("toolroll agents check opencode --model, then one of its models");
+  const next = (id: "antigravity" | "grok") => withNext({ id, name: id, state: "signed-in", how: "login file", signIn: null, ready: false, next: null }, null, () => false).next;
+  expect(next("antigravity")).toBe("To give it tasks, check it once: run `toolroll agents check antigravity --model gemini-4-neon`.");
+  expect(next("grok")).toBe("To give it tasks, check it once with one of its models: run `toolroll agents check grok --model` followed by the model's name.");
+});
+
+test("a task waiting for a missing agent names it as people know it, with its exact install command", () => {
+  expect(notInstalledWords("gemini")).toEqual({ title: "Gemini isn't installed", sentence: "Gemini isn't installed on this computer: run `npm install -g @google/gemini-cli`, and the task starts by itself." });
+  expect(notInstalledWords("openrouter")?.sentence).toBe("OpenRouter runs through Codex, which isn't installed on this computer: run `npm install -g @openai/codex`, and the task starts by itself.");
+  expect(notInstalledWords("claude")?.title).toBe("Claude Code isn't installed");
+  expect(notInstalledWords("nobody")).toBeNull();
 });

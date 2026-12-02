@@ -243,7 +243,7 @@ export function withNext(agent: DetectedAgent, routed: string | null, acpChecked
   if (isAcpProvider(agent.id)) {
     const checked = acpChecked?.(agent.id) ?? false;
     const ready = checked && routed === agent.id && agent.state !== "signed-out";
-    const next = ready ? null : !checked ? `To give it tasks, check it once: run \`toolroll agents check ${agent.id} --model <model>\`.` : routed !== agent.id ? CHOOSE_MODELS : null;
+    const next = ready ? null : !checked ? checkOnceWords(agent.id) : routed !== agent.id ? CHOOSE_MODELS : null;
     return { ...agent, ready, next };
   }
   const ready = agent.state === "signed-in" && routed === agent.id;
@@ -338,7 +338,13 @@ export type AgentSetup = {
 };
 
 const npm = (pkg: string): { install: string; installRun: AgentCommand } => ({ install: `npm install -g ${pkg}`, installRun: { binary: "npm", args: ["install", "-g", pkg] } });
-const ACP_CHECK = (id: string): string => `toolroll agents check ${id} --model <model>`;
+/** A model each ACP agent is known to offer, for its one-time check's example: only where Toolroll knows the agent's own
+ * model ids (Antigravity runs Gemini; acp-check.ts checks the model given against the agent's own list). */
+const ACP_EXAMPLE_MODEL: Readonly<Partial<Record<AcpProviderId, string>>> = { antigravity: "gemini-4-neon" };
+/** An ACP agent's one-time check, as a command a person can run (a real model where one is known), never a placeholder. */
+const ACP_CHECK = (id: AcpProviderId): string => ACP_EXAMPLE_MODEL[id] === undefined
+  ? `toolroll agents check ${id} --model, then one of its models`
+  : `toolroll agents check ${id} --model ${ACP_EXAMPLE_MODEL[id]}`;
 
 export const AGENT_SETUP: Readonly<Record<DetectedAgentId, AgentSetup>> = Object.freeze({
   claude: { ...npm("@anthropic-ai/claude-code"), signIn: "claude auth login", signInRun: { binary: "claude", args: ["auth", "login"] }, key: null, check: null,
@@ -445,4 +451,12 @@ export function notInstalledWords(provider: string): { title: string; sentence: 
     : `run \`${setup.install}\``;
   const what = provider === "openrouter" ? "OpenRouter runs through Codex, which isn't installed on this computer" : `${name} isn't installed on this computer`;
   return { title: `${provider === "openrouter" ? "Codex" : name} isn't installed`, sentence: `${what}: ${install}, and the task starts by itself.` };
+}
+
+/** What an ACP agent still needs before it takes tasks, in one sentence: its one-time check, with a real model. */
+function checkOnceWords(id: AcpProviderId): string {
+  const example = ACP_EXAMPLE_MODEL[id];
+  return example === undefined
+    ? `To give it tasks, check it once with one of its models: run \`toolroll agents check ${id} --model\` followed by the model's name.`
+    : `To give it tasks, check it once: run \`toolroll agents check ${id} --model ${example}\`.`;
 }

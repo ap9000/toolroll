@@ -96,7 +96,7 @@
         "signIn": "opencode auth login",
         "canSignIn": true,
         "key": null,
-        "check": "toolroll agents check opencode --model <model>",
+        "check": "toolroll agents check opencode --model, then one of its models",
         "note": null,
         "registry": null,
         "registryUnsure": false
@@ -116,7 +116,7 @@
         "signIn": "cursor-agent login",
         "canSignIn": true,
         "key": null,
-        "check": "toolroll agents check cursor --model <model>",
+        "check": "toolroll agents check cursor --model, then one of its models",
         "note": null,
         "registry": null,
         "registryUnsure": false
@@ -136,7 +136,7 @@
         "signIn": "cline auth",
         "canSignIn": true,
         "key": null,
-        "check": "toolroll agents check cline --model <model>",
+        "check": "toolroll agents check cline --model, then one of its models",
         "note": null,
         "registry": null,
         "registryUnsure": false
@@ -156,7 +156,7 @@
         "signIn": "qwen (then /auth)",
         "canSignIn": true,
         "key": null,
-        "check": "toolroll agents check qwen --model <model>",
+        "check": "toolroll agents check qwen --model, then one of its models",
         "note": "Its sign-in starts Qwen Code: type /auth and finish in the browser, then /quit.",
         "registry": null,
         "registryUnsure": false
@@ -176,7 +176,7 @@
         "signIn": "goose configure",
         "canSignIn": true,
         "key": null,
-        "check": "toolroll agents check goose --model <model>",
+        "check": "toolroll agents check goose --model, then one of its models",
         "note": null,
         "registry": null,
         "registryUnsure": false
