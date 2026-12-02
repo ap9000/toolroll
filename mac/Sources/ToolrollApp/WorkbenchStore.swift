@@ -3068,7 +3068,7 @@ public final class WorkbenchStore {
             async let rowsReq = client.fetchWorkRows(order: order)
             async let presReq = client.fetchPresence()
             async let termsReq = client.fetchTerminals()
-            async let leadReq = client.fetchLeadChat(project: selectedProject)
+            async let leadReq = client.fetchLeadChat(project: resolvedProjectPath(for: selectedProject))
             async let agentsReq = client.fetchAgents()
             async let modelsReq = client.fetchModels()
             async let archivedReq = client.fetchWorkRows(view: "archived")
@@ -4198,9 +4198,18 @@ public final class WorkbenchStore {
         Task { await refreshLeadChat() }
     }
 
+    public func resolvedProjectPath(for nameOrPath: String?) -> String? {
+        guard let raw = nameOrPath?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
+        if raw.hasPrefix("/") { return raw }
+        if let matched = (projectsRead?.projects ?? []).first(where: { $0.name.caseInsensitiveCompare(raw) == .orderedSame }) {
+            return matched.path
+        }
+        return localFolderPath(for: raw)
+    }
+
     public func refreshLeadChat() async {
         guard let client, !activeProfile.isDemo else { return }
-        if let refreshed = try? await client.fetchLeadChat(project: selectedProject) {
+        if let refreshed = try? await client.fetchLeadChat(project: resolvedProjectPath(for: selectedProject)) {
             leadChat = refreshed
             startLeadBusyPollingIfNeeded()
         }
@@ -4453,7 +4462,9 @@ public final class WorkbenchStore {
             return nil
         }
         guard let client else { return "Not connected to Toolroll." }
-        let targetProject = projectOverride ?? selectedProject
+        let scopedProjectPath = resolvedProjectPath(for: selectedProject)
+        let composerProjectName = (projectOverride ?? activeProject ?? selectedProject)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
 
         var attachmentIds: [String] = []
         var fallbackAttachments = attachments
@@ -4465,6 +4476,13 @@ public final class WorkbenchStore {
 
         let imageUploads = encodeLeadImages(from: fallbackAttachments)
         var finalMessage = baseMessage
+        if scopedProjectPath == nil,
+           let proj = composerProjectName,
+           !proj.isEmpty,
+           !finalMessage.localizedCaseInsensitiveContains(proj),
+           !finalMessage.hasPrefix("[Project:") {
+            finalMessage = "[Project: \(proj)] \(finalMessage)"
+        }
         if !fallbackAttachments.isEmpty && !finalMessage.contains("Attached context:") {
             let block = ComposerAttachmentStore.formatContextBlock(for: fallbackAttachments)
             if !block.isEmpty {
@@ -4476,12 +4494,12 @@ public final class WorkbenchStore {
             leadTurnStartedAt = Date()
             _ = try await client.sendLeadMessage(
                 message: finalMessage,
-                project: targetProject,
+                project: scopedProjectPath,
                 session: leadChat.session,
                 images: imageUploads,
                 attachmentIds: attachmentIds
             )
-            if let refreshed = try? await client.fetchLeadChat(project: selectedProject) {
+            if let refreshed = try? await client.fetchLeadChat(project: scopedProjectPath) {
                 leadChat = refreshed
                 if !refreshed.busy {
                     liveLeadTurn = nil
@@ -4511,7 +4529,7 @@ public final class WorkbenchStore {
             liveLeadTurn = nil
             leadTurnStartedAt = nil
             notice = WorkbenchNotice(kind: .info, message: reply)
-            if let refreshed = try? await client.fetchLeadChat(project: selectedProject) {
+            if let refreshed = try? await client.fetchLeadChat(project: resolvedProjectPath(for: selectedProject)) {
                 leadChat = refreshed
             }
         } catch {
@@ -4556,7 +4574,7 @@ public final class WorkbenchStore {
             leadDraft = restored
             leadDraftSeed = restored
             composerFocusTick += 1
-            if let refreshed = try? await client.fetchLeadChat(project: selectedProject) {
+            if let refreshed = try? await client.fetchLeadChat(project: resolvedProjectPath(for: selectedProject)) {
                 leadChat = refreshed
             }
             return true
@@ -5333,7 +5351,7 @@ public final class WorkbenchStore {
             liveLeadTurn = turn
         }
         if turn.done, let client {
-            if let chat = try? await client.fetchLeadChat(project: selectedProject) {
+            if let chat = try? await client.fetchLeadChat(project: resolvedProjectPath(for: selectedProject)) {
                 leadChat = chat
                 if !chat.busy {
                     leadBusyPollTask?.cancel()
@@ -5355,7 +5373,7 @@ public final class WorkbenchStore {
                 await pollLiveRunIncremental(runId: runId, includeDiff: true)
             }
         } else if room == "chat" || room.hasPrefix("chat?"), let client {
-            if let chat = try? await client.fetchLeadChat(project: selectedProject) {
+            if let chat = try? await client.fetchLeadChat(project: resolvedProjectPath(for: selectedProject)) {
                 leadChat = chat
                 if !chat.busy {
                     leadBusyPollTask?.cancel()

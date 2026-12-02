@@ -1344,7 +1344,7 @@ struct WorkHomeView: View {
 
         switch currentGear {
         case .lead:
-            Task { _ = await store.sendLeadMessage(composed.combinedMessage, attachments: attachments) }
+            Task { _ = await store.sendLeadMessage(composed.combinedMessage, attachments: attachments, projectOverride: targetProject) }
         case .task:
             let planFirst = store.workDraftPlanFirst
             Task {
