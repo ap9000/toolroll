@@ -15,4 +15,5 @@ export * from "./reply-blocks.js";
 export * from "./plan-sheet.js";
 export * from "./before-after-proof.js";
 export * from "./task-parts.js";
+export * from "./task-overview-card.js";
 export * from "./kit/index.js";

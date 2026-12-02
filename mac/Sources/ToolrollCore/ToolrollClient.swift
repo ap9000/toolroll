@@ -460,6 +460,15 @@ public actor ToolrollClient {
         return try await send(try makeRequest(path: "/t/\(enc)/result\(q)"), as: TaskResultResponse.self)
     }
 
+    public func fetchTaskOverview(taskId: String) async throws -> TaskOverviewResponse? {
+        let enc = taskId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? taskId
+        do {
+            return try await send(try makeRequest(path: "/engine/tasks/\(enc)/overview"), as: TaskOverviewResponse.self)
+        } catch ToolrollClientError.httpStatus(404, _) {
+            return nil
+        }
+    }
+
     public func fetchAuthenticatedBytes(path: String) async throws -> Data {
         let req = try makeRequest(path: path, accept: "*/*")
         let (data, response) = try await session.data(for: req)

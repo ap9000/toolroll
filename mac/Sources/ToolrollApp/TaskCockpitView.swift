@@ -81,8 +81,22 @@ public struct TaskCockpitView: View {
                             HairlineDivider()
                         }
 
+                        if let overview = store.taskOverview,
+                           overview.taskId == row.id,
+                           let nowDoing = overview.nowDoing {
+                            livingNowDoingStrip(nowDoing)
+                            HairlineDivider()
+                        }
+
                         ScrollView {
                             VStack(alignment: .leading, spacing: 18) {
+                                if let overview = store.taskOverview,
+                                   overview.taskId == row.id,
+                                   hasLivingOverviewBody(overview) {
+                                    livingOverviewCard(row: row, overview: overview)
+                                        .id("living-overview-card")
+                                }
+
                                 if let question = store.stepCards?.question ?? row.need?.question {
                                     questionCard(row: row, question: question)
                                         .id("question-card")
@@ -191,6 +205,19 @@ public struct TaskCockpitView: View {
                     confirmLabel: "Approve & build"
                 )
             }
+        }
+        .onChange(of: store.composerFocusTick) { _, _ in
+            steerFocused = true
+        }
+        .onChange(of: store.pendingSendBackPrefill) { _, prefill in
+            guard let prefill else { return }
+            if store.stepCards?.review != nil {
+                if !prefill.isEmpty {
+                    sendBackNote = prefill
+                }
+                sendBackOpen = true
+            }
+            store.pendingSendBackPrefill = nil
         }
         .sheet(item: $selectedEvidenceShot) { shot in
             TaskEvidenceLightbox(store: store, caption: shot.caption, urlPath: shot.urlPath)
@@ -579,6 +606,328 @@ public struct TaskCockpitView: View {
         .padding(.horizontal, 20)
         .padding(.vertical, 8)
         .background(notice.kind == .refusal ? ToolrollPalette.danger.opacity(0.06) : ToolrollPalette.raised)
+    }
+
+    private func hasLivingOverviewBody(_ overview: TaskOverviewResponse) -> Bool {
+        if let checklist = overview.checklist, !checklist.items.isEmpty { return true }
+        if overview.summary != nil && overview.nowDoing == nil { return true }
+        if !overview.snags.isEmpty { return true }
+        if !overview.nextSteps.isEmpty { return true }
+        return false
+    }
+
+    private func formatOverviewElapsed(_ seconds: Int) -> String {
+        let clamped = max(0, seconds)
+        if clamped < 60 { return "\(clamped)s" }
+        let mins = clamped / 60
+        let secs = clamped % 60
+        if mins < 60 { return secs > 0 ? "\(mins)m \(secs)s" : "\(mins)m" }
+        let hrs = mins / 60
+        let remMins = mins % 60
+        return remMins > 0 ? "\(hrs)h \(remMins)m" : "\(hrs)h"
+    }
+
+    private func overviewAgentPillText(_ nowDoing: OverviewNowDoing) -> String? {
+        let parts = [nowDoing.agent, nowDoing.model]
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    private func livingNowDoingStrip(_ nowDoing: OverviewNowDoing) -> some View {
+        let isBlocked = nowDoing.phase == "worktree-blocked"
+        let accentColor = isBlocked ? ToolrollPalette.danger : ToolrollPalette.live
+        let pillText = overviewAgentPillText(nowDoing)
+        let primaryLabel = nowDoing.label.isEmpty ? (nowDoing.activeStep ?? "Working") : nowDoing.label
+        let detailText: String? = {
+            guard let detail = nowDoing.detail?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !detail.isEmpty,
+                  detail != primaryLabel
+            else { return nil }
+            return detail
+        }()
+
+        return HStack(spacing: 10) {
+            Circle()
+                .fill(accentColor)
+                .frame(width: 7, height: 7)
+
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(primaryLabel)
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(isBlocked ? ToolrollPalette.danger : ToolrollPalette.ink)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+
+                    if let pillText {
+                        Text(pillText)
+                            .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                            .foregroundStyle(ToolrollPalette.muted)
+                            .lineLimit(1)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(ToolrollPalette.raised, in: Capsule())
+                            .overlay(Capsule().strokeBorder(ToolrollPalette.line, lineWidth: 1))
+                    }
+                }
+
+                if let detailText {
+                    Text(detailText)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(ToolrollPalette.muted)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+            }
+
+            Spacer(minLength: 8)
+
+            HStack(spacing: 8) {
+                if nowDoing.filesEdited > 0 {
+                    Text("\(nowDoing.filesEdited) \(nowDoing.filesEdited == 1 ? "file" : "files")")
+                        .font(.system(size: 11, weight: .medium, design: .monospaced))
+                        .foregroundStyle(ToolrollPalette.ink)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2.5)
+                        .background(ToolrollPalette.raised, in: Capsule())
+                        .overlay(Capsule().strokeBorder(ToolrollPalette.line, lineWidth: 1))
+                }
+                if let elapsed = nowDoing.elapsedSec {
+                    Text(formatOverviewElapsed(elapsed))
+                        .font(.system(size: 11, weight: .medium, design: .monospaced))
+                        .foregroundStyle(ToolrollPalette.muted)
+                        .monospacedDigit()
+                }
+            }
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 9)
+        .background(isBlocked ? ToolrollPalette.danger.opacity(0.06) : ToolrollPalette.live.opacity(0.06))
+    }
+
+    private func livingOverviewCard(row: WorkRow, overview: TaskOverviewResponse) -> some View {
+        let showCompletionSummary = overview.summary != nil && overview.nowDoing == nil
+        let showChecklist = (overview.checklist?.items.isEmpty == false)
+        let showSnags = !overview.snags.isEmpty
+        let showNextSteps = !overview.nextSteps.isEmpty
+
+        return VStack(alignment: .leading, spacing: 14) {
+            if showChecklist, let checklist = overview.checklist {
+                livingOverviewChecklistSection(checklist)
+            }
+
+            if showCompletionSummary, let summary = overview.summary {
+                if showChecklist { HairlineDivider() }
+                livingOverviewSummarySection(summary)
+            }
+
+            if showSnags {
+                if showChecklist || showCompletionSummary { HairlineDivider() }
+                livingOverviewSnagsSection(overview.snags)
+            }
+
+            if showNextSteps {
+                if showChecklist || showCompletionSummary || showSnags { HairlineDivider() }
+                livingOverviewNextStepsSection(row: row, steps: overview.nextSteps)
+            }
+        }
+        .padding(16)
+        .background(ToolrollPalette.paper, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(ToolrollPalette.line, lineWidth: 1)
+        )
+    }
+
+    private func livingOverviewChecklistSection(_ checklist: OverviewChecklist) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Text("Progress")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(ToolrollPalette.muted)
+                Text("\(checklist.done)/\(checklist.total)")
+                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(ToolrollPalette.ink)
+                    .monospacedDigit()
+                Spacer()
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(Array(checklist.items.enumerated()), id: \.offset) { _, item in
+                    HStack(alignment: .center, spacing: 8) {
+                        overviewChecklistStatusIcon(item.status)
+                        Text(item.text)
+                            .font(.system(size: 12.5, weight: item.status == "active" ? .semibold : .regular))
+                            .foregroundStyle(
+                                item.status == "done"
+                                    ? ToolrollPalette.muted
+                                    : (item.status == "active" ? ToolrollPalette.ink : ToolrollPalette.muted)
+                            )
+                            .strikethrough(item.status == "done", color: ToolrollPalette.muted.opacity(0.6))
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func overviewChecklistStatusIcon(_ status: String) -> some View {
+        switch status {
+        case "done":
+            Image(systemName: "checkmark.circle.fill")
+                .font(.system(size: 12))
+                .foregroundStyle(ToolrollPalette.success)
+                .frame(width: 14, height: 14)
+        case "active":
+            ProgressView()
+                .controlSize(.mini)
+                .tint(ToolrollPalette.live)
+                .frame(width: 14, height: 14)
+        default:
+            Image(systemName: "circle")
+                .font(.system(size: 11.5))
+                .foregroundStyle(ToolrollPalette.muted.opacity(0.65))
+                .frame(width: 14, height: 14)
+        }
+    }
+
+    private func livingOverviewSummarySection(_ summary: OverviewSummary) -> some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(alignment: .center, spacing: 8) {
+                Text("What landed")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(ToolrollPalette.muted)
+                Spacer(minLength: 6)
+                if summary.sourceFilesCount > 0 || summary.additions > 0 || summary.deletions > 0 {
+                    HStack(spacing: 5) {
+                        Text("\(summary.sourceFilesCount) \(summary.sourceFilesCount == 1 ? "file" : "files")")
+                            .foregroundStyle(ToolrollPalette.ink)
+                        Text("·")
+                            .foregroundStyle(ToolrollPalette.muted)
+                        Text("+\(summary.additions)")
+                            .foregroundStyle(ToolrollPalette.success)
+                        Text("/")
+                            .foregroundStyle(ToolrollPalette.muted)
+                        Text("−\(summary.deletions)")
+                            .foregroundStyle(ToolrollPalette.danger)
+                    }
+                    .font(.system(size: 11, weight: .medium, design: .monospaced))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(ToolrollPalette.raised, in: Capsule())
+                    .overlay(Capsule().strokeBorder(ToolrollPalette.line, lineWidth: 1))
+                }
+                if summary.hiddenBloatCount > 0 {
+                    Text("\(summary.hiddenBloatCount) temp \(summary.hiddenBloatCount == 1 ? "file" : "files") hidden")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(ToolrollPalette.muted)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(ToolrollPalette.raised, in: Capsule())
+                        .overlay(Capsule().strokeBorder(ToolrollPalette.line, lineWidth: 1))
+                }
+            }
+
+            if !summary.headline.isEmpty {
+                Text(summary.headline)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(ToolrollPalette.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+            }
+
+            let bullets = Array(summary.shippedBullets.prefix(3))
+            if !bullets.isEmpty {
+                VStack(alignment: .leading, spacing: 5) {
+                    ForEach(Array(bullets.enumerated()), id: \.offset) { _, bullet in
+                        HStack(alignment: .firstTextBaseline, spacing: 7) {
+                            Circle()
+                                .fill(ToolrollPalette.success)
+                                .frame(width: 4.5, height: 4.5)
+                            Text(bullet)
+                                .font(.system(size: 12.5))
+                                .foregroundStyle(ToolrollPalette.ink)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .textSelection(.enabled)
+                        }
+                    }
+                }
+            }
+
+            if let verification = summary.verificationLine?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !verification.isEmpty {
+                HStack(spacing: 6) {
+                    Image(systemName: "checkmark.shield")
+                        .font(.system(size: 11))
+                        .foregroundStyle(ToolrollPalette.success)
+                    Text(verification)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(ToolrollPalette.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                }
+            }
+        }
+    }
+
+    private func livingOverviewSnagsSection(_ snags: [OverviewSnag]) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Snags hit")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(ToolrollPalette.danger)
+
+            VStack(alignment: .leading, spacing: 7) {
+                ForEach(Array(snags.enumerated()), id: \.offset) { _, snag in
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(snag.title)
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(ToolrollPalette.ink)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if !snag.detail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            Text(snag.detail)
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(ToolrollPalette.muted)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .textSelection(.enabled)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 8)
+                    .background(ToolrollPalette.danger.opacity(0.05), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .strokeBorder(ToolrollPalette.danger.opacity(0.32), lineWidth: 1)
+                    )
+                }
+            }
+        }
+    }
+
+    private func livingOverviewNextStepsSection(row: WorkRow, steps: [OverviewNextStep]) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Next steps")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(ToolrollPalette.muted)
+
+            OverviewActionFlowLayout(spacing: 8) {
+                ForEach(steps) { step in
+                    Button {
+                        if step.kind == "accept" {
+                            triggerAcceptFromCard()
+                        } else {
+                            Task { await store.handleOverviewNextStep(step, taskId: row.id) }
+                        }
+                    } label: {
+                        Text(step.label)
+                    }
+                    .buttonStyle(KitButtonStyle(step.primary ? .primary : .ghost, compact: true))
+                    .help(step.description)
+                }
+            }
+        }
     }
 
     private var approvalStatusLabel: some View {
@@ -3444,6 +3793,54 @@ private struct TaskEvidenceLightbox: View {
             if imageData == nil {
                 imageData = await store.loadTaskEvidenceImage(urlPath: urlPath)
             }
+        }
+    }
+}
+
+private struct OverviewActionFlowLayout: Layout {
+    let spacing: CGFloat
+
+    init(spacing: CGFloat = 8) {
+        self.spacing = spacing
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let maxWidth = proposal.width ?? .infinity
+        var currentX: CGFloat = 0
+        var currentY: CGFloat = 0
+        var lineHeight: CGFloat = 0
+        var totalWidth: CGFloat = 0
+
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            if currentX > 0 && currentX + size.width > maxWidth {
+                currentX = 0
+                currentY += lineHeight + spacing
+                lineHeight = 0
+            }
+            currentX += size.width + spacing
+            totalWidth = max(totalWidth, currentX - spacing)
+            lineHeight = max(lineHeight, size.height)
+        }
+
+        return CGSize(width: totalWidth, height: currentY + lineHeight)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var currentX = bounds.minX
+        var currentY = bounds.minY
+        var lineHeight: CGFloat = 0
+
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            if currentX > bounds.minX && currentX + size.width > bounds.maxX {
+                currentX = bounds.minX
+                currentY += lineHeight + spacing
+                lineHeight = 0
+            }
+            subview.place(at: CGPoint(x: currentX, y: currentY), proposal: ProposedViewSize(size))
+            currentX += size.width + spacing
+            lineHeight = max(lineHeight, size.height)
         }
     }
 }
