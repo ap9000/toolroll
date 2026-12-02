@@ -110,7 +110,7 @@ const ORPHAN_NOTE_MS = 10 * 60_000;
 /**
  * The worker's sweep of waiting notes (end of applyPendingAgentChanges): a note already filed, or replaced by a newer
  * pending change, comes off the sidecar; one with no pending change left for ten minutes is dropped. A note whose change
- * is still pending stays.
+ * is still pending stays, and so does one newer than the pending change (its own handoff is about to replace it).
  */
 export function sweepWaitingHandoffNotes(store: Store, now: Date): void {
   const state = readRelayState(store);
@@ -120,8 +120,9 @@ export function sweepWaitingHandoffNotes(store: Store, now: Date): void {
     if (note === null) continue;
     const ref = store.lookupRef(taskId);
     const pending = ref === null ? undefined : store.handle.prepare("SELECT at FROM pending_agent_change WHERE task_ref = ?").get(ref.id) as { at?: unknown } | undefined;
+    // A note newer than the pending change is a handoff still writing its own change (it replaces that one): kept.
     const keep = pending !== undefined
-      ? String(pending.at) === note.at && !handoffNoteFiled(store, taskId, note)
+      ? String(pending.at) <= note.at && !handoffNoteFiled(store, taskId, note)
       : !handoffNoteFiled(store, taskId, note) && now.getTime() - Date.parse(note.at) < ORPHAN_NOTE_MS;
     if (keep) continue;
     state.tasks[taskId] = { ...entry, waitingNote: null };
@@ -134,4 +135,9 @@ function handoffNoteFiled(store: Store, taskId: string, note: WaitingHandoffNote
   const ref = store.lookupRef(taskId);
   if (ref === null) return false;
   return store.handle.prepare("SELECT 1 AS hit FROM task_steer WHERE task_ref = ? AND note = ? AND created_at >= ? LIMIT 1").get(ref.id, note.body, note.at) !== undefined;
+}
+
+/** Whether `note` is done waiting once `appliedAt`'s pick applied: filed with it, or bound to a pick it replaced. */
+export function noteSettledBy(note: WaitingHandoffNote, appliedAt: string): boolean {
+  return note.at <= appliedAt;
 }

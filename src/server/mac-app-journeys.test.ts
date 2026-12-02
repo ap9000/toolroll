@@ -26,7 +26,7 @@ import { saveScript } from "../flow-scripts.js";
 import { activeUnattendedGrant, signUnattended } from "../flow-unattended.js";
 import { validateFlowDefinition } from "../flows.js";
 import { NO_OS_FENCE } from "../../test/inside-fence.js";
-import { fileWaitingHandoffNote, waitingHandoffNoteOf } from "../handoff-relay.js";
+import { fileWaitingHandoffNote, holdHandoffNote, waitingHandoffNoteOf } from "../handoff-relay.js";
 import { AGENTS_DRIFTED, AGENTS_PICK_AGAIN, applyPendingAgentChanges, LOCAL_AGENT_CHANGE_ACTION, TASK_RUNNING_NOW } from "../local-owner-acts.js";
 
 type Answer = { status: number; body: string; headers: IncomingHttpHeaders };
@@ -618,6 +618,20 @@ test("HO2: a handoff's packet is filed only for its own pick — a planner pick 
     applyPendingAgentChanges(world.store, now());
   }
   expect(world.store.listSteerNotes(ref).filter(one => one.note.includes("Second try, for the builder."))).toHaveLength(1);
+});
+
+test("HO3: a second handoff's packet, held while the first one's change still waits, is never swept away", async () => {
+  opusConfigured(world);
+  const ref = placed(world, "ho3");
+  building(world, ref);
+  const headers = { accept: "application/json", "x-toolroll-client": "terminal", cookie: mac.cookie, origin: world.origin, "x-csrf-token": mac.csrf, "x-toolroll-key": mac.key, "x-toolroll-act": "in-place", "content-type": "application/json" };
+  const first = await world.send("/engine/tasks/ho3/handoff", "POST", headers, JSON.stringify({ csrf: mac.csrf, toAgent: "claude", toModel: "opus", note: "First handoff." }));
+  expect(JSON.parse(first.body)).toMatchObject({ ok: true, state: "restarting" });
+  // A second handoff has held its packet but not yet written its own change (the moment the worker could run).
+  const firstNote = waitingHandoffNoteOf(world.store, "ho3")!;
+  holdHandoffNote(world.store, "ho3", { ...firstNote, body: "Second handoff.", at: new Date(Date.parse(firstNote.at) + 1_000).toISOString() });
+  applyPendingAgentChanges(world.store, now());
+  expect(waitingHandoffNoteOf(world.store, "ho3")?.body).toBe("Second handoff.");
 });
 
 test("MO4: a pending pick that can't apply when its run ends keeps its words in the steps read (and a restart keeps the run's stop)", async () => {

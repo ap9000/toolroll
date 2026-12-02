@@ -17,7 +17,7 @@ import { agentChoicesFor, routeOfTask } from "./agentconfig.js";
 import { legOf, routeFromJson } from "./phase-routing.js";
 import { providerName } from "./provider-auth.js";
 import { requestTaskStop } from "./task-control.js";
-import { clearWaitingHandoffNote, fileWaitingHandoffNote, noteBelongsTo, sweepWaitingHandoffNotes, waitingHandoffNoteOf, type WaitingHandoffNote } from "./handoff-relay.js";
+import { clearWaitingHandoffNote, fileWaitingHandoffNote, noteBelongsTo, noteSettledBy, sweepWaitingHandoffNotes, waitingHandoffNoteOf, type WaitingHandoffNote } from "./handoff-relay.js";
 import type { ProviderId } from "./provider.js";
 import { activeRemote } from "./remote-run.js";
 import { currentActor } from "./actor.js";
@@ -537,7 +537,8 @@ export function applyPendingAgentChanges(store: Store, now: Date): number {
     if (done.ok) {
       applied++;
       // Filed with it, or bound to a pick this one replaced: either way it is done waiting.
-      if (held !== null) clearWaitingHandoffNote(store, taskId, held);
+      // A newer note (a handoff writing its own change right now) keeps waiting for that change.
+      if (held !== null && noteSettledBy(held, pending.at)) clearWaitingHandoffNote(store, taskId, held);
       continue;
     }
     // Outside the owner's chain (a lapsed owner can't write there): the words stay on exactly this pick.
