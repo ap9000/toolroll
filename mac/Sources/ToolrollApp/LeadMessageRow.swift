@@ -322,17 +322,30 @@ struct LeadMessageRow: View {
         let isPending = card.state == "pending"
         let isConfirmed = card.state == "confirmed"
         let isRefused = card.state == "refused"
+        let isConfirmPrimary = card.primary?.kind == "confirm"
+        let isApprovalPending = isPending && isConfirmPrimary
+        let showPrimary = isPending && card.primary != nil
+        let filteredLinks: [LeadChatLink] = card.links.filter { link in
+            guard showPrimary, let primary = card.primary else { return true }
+            if let primaryHref = primary.href, !primaryHref.isEmpty, link.href == primaryHref {
+                return false
+            }
+            if link.label.caseInsensitiveCompare(primary.label) == .orderedSame {
+                return false
+            }
+            return true
+        }
 
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 7) {
                 Circle()
-                    .fill(cardDotColor(state: card.state, isData: card.data))
+                    .fill(cardDotColor(state: card.state, isData: card.data, isApprovalPending: isApprovalPending))
                     .frame(width: 6, height: 6)
                 Text(card.label.isEmpty ? card.kind.capitalized : card.label)
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(ToolrollPalette.ink)
                 Spacer(minLength: 6)
-                if !card.data {
+                if !card.data && (!isPending || isConfirmPrimary) {
                     Text(cardStateLabel(card.state))
                         .font(.system(size: 10.5, weight: .medium))
                         .foregroundStyle(isConfirmed ? ToolrollPalette.success : (isRefused ? ToolrollPalette.danger : ToolrollPalette.muted))
@@ -363,23 +376,39 @@ struct LeadMessageRow: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            if (isPending && card.primary != nil) || card.dismissable || !card.links.isEmpty {
+            if showPrimary || card.dismissable || !filteredLinks.isEmpty {
                 HStack(spacing: 8) {
                     if let primary = card.primary, isPending {
-                        Button {
-                            if primary.kind == "confirm" {
+                        if primary.kind == "confirm" {
+                            Button {
                                 onConfirmProposal?(card)
-                            } else if let href = primary.href {
-                                onOpenLink?(LeadChatLink(label: primary.label, href: href, task: primary.task, tab: primary.tab))
+                            } label: {
+                                Text(primary.label)
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .padding(.horizontal, 11)
+                                    .frame(height: 26)
+                                    .contentShape(Capsule())
                             }
-                        } label: {
-                            Text(primary.label)
-                                .font(.system(size: 11.5, weight: .semibold))
-                                .padding(.horizontal, 11)
+                            .buttonStyle(KitButtonStyle(.primary, compact: true))
+                        } else if let href = primary.href {
+                            Button {
+                                onOpenLink?(LeadChatLink(label: primary.label, href: href, task: primary.task, tab: primary.tab))
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Text(primary.label)
+                                    Image(systemName: "arrow.up.right")
+                                        .font(.system(size: 9, weight: .semibold))
+                                }
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(ToolrollPalette.ink)
+                                .padding(.horizontal, 10)
                                 .frame(height: 26)
+                                .background(ToolrollPalette.ground, in: Capsule())
+                                .overlay(Capsule().strokeBorder(ToolrollPalette.line, lineWidth: 1))
                                 .contentShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
                         }
-                        .buttonStyle(KitButtonStyle(.primary, compact: true))
                     }
 
                     if card.dismissable && isPending {
@@ -397,7 +426,7 @@ struct LeadMessageRow: View {
                         .toolrollHoverSurface(cornerRadius: 6, isSelected: false)
                     }
 
-                    ForEach(card.links) { link in
+                    ForEach(filteredLinks) { link in
                         Button {
                             onOpenLink?(link)
                         } label: {
@@ -426,7 +455,7 @@ struct LeadMessageRow: View {
         .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 11, style: .continuous)
-                .strokeBorder(isPending && !card.data ? ToolrollPalette.inputLine : ToolrollPalette.line, lineWidth: 1)
+                .strokeBorder(isApprovalPending && !card.data ? ToolrollPalette.inputLine : ToolrollPalette.line, lineWidth: 1)
         )
     }
 
@@ -474,10 +503,10 @@ struct LeadMessageRow: View {
         .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(ask.open ? ToolrollPalette.inputLine : ToolrollPalette.line, lineWidth: 1))
     }
 
-    private func cardDotColor(state: String, isData: Bool) -> Color {
+    private func cardDotColor(state: String, isData: Bool, isApprovalPending: Bool = true) -> Color {
         if isData { return ToolrollPalette.muted }
         switch state {
-        case "pending": return ToolrollPalette.live
+        case "pending": return isApprovalPending ? ToolrollPalette.live : ToolrollPalette.muted
         case "confirmed": return ToolrollPalette.success
         case "refused": return ToolrollPalette.danger
         default: return ToolrollPalette.muted

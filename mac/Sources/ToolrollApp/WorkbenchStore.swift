@@ -2490,7 +2490,23 @@ public final class WorkbenchStore {
             notice = WorkbenchNotice(kind: .info, message: reply)
             await refreshAll()
         } catch {
-            notice = WorkbenchNotice(kind: .refusal, message: error.localizedDescription)
+            let message = error.localizedDescription
+            let lower = message.lowercased()
+            let outsideProjectsRoot = lower.contains("projects folder") || lower.contains("signed in with a password")
+            if isLocalSession && outsideProjectsRoot {
+                do {
+                    let cliReply = try await LocalDaemonBootstrapper.addLocalRepositoryViaCLI(path: folderPath)
+                    activeProject = folderName
+                    notice = WorkbenchNotice(kind: .info, message: cliReply)
+                    try? await Task.sleep(nanoseconds: 350_000_000)
+                    await refreshAll()
+                    return
+                } catch {
+                    notice = WorkbenchNotice(kind: .refusal, message: error.localizedDescription)
+                    return
+                }
+            }
+            notice = WorkbenchNotice(kind: .refusal, message: message)
         }
     }
 
