@@ -17,7 +17,7 @@ import { agentChoicesFor, routeOfTask } from "./agentconfig.js";
 import { legOf, routeFromJson } from "./phase-routing.js";
 import { providerName } from "./provider-auth.js";
 import { requestTaskStop } from "./task-control.js";
-import { deliverWaitingHandoffNote } from "./handoff-relay.js";
+import { clearWaitingHandoffNote, fileWaitingHandoffNote, noteBelongsTo, sweepWaitingHandoffNotes, waitingHandoffNoteOf, type WaitingHandoffNote } from "./handoff-relay.js";
 import type { ProviderId } from "./provider.js";
 import { activeRemote } from "./remote-run.js";
 import { currentActor } from "./actor.js";
@@ -523,9 +523,12 @@ export function applyPendingAgentChanges(store: Store, now: Date): number {
       principal: { account: String(row["by"]), localGeneration: Number(row["local_generation"]), accountGeneration: Number(row["account_generation"]),
         transport: row["transport"] === "terminal" ? "terminal" : "browser", act: "change-task-agents", sessionHash: null, request: null },
     };
+    // A handoff's packet waits for exactly this pick (handoff-relay.ts): it is filed in the same write that lets the task go.
+    const held = waitingHandoffNoteOf(store, taskId);
+    const note = held !== null && noteBelongsTo(held, { ...pending.pick, at: pending.at }) ? held : null;
     let done: AgentChangeResult | "wait";
     try {
-      done = asLocalOwner(pending.principal, () => applyPendingAsOwner(store, pending, now));
+      done = asLocalOwner(pending.principal, () => applyPendingAsOwner(store, pending, note, now));
     } catch (error) {
       // One pick that can't be applied never stops the worker's pass: it keeps the reason, said, on that pick.
       done = { ok: false, status: 500, message: `This change couldn't be applied: ${error instanceof Error ? error.message : String(error)}` };
@@ -533,20 +536,21 @@ export function applyPendingAgentChanges(store: Store, now: Date): number {
     if (done === "wait") continue;
     if (done.ok) {
       applied++;
-      // A handoff's packet waited for this restart (handoff-relay.ts): the new builder reads it on its first run.
-      deliverWaitingHandoffNote(store, taskId, { provider: pending.pick.provider, model: pending.pick.model }, now);
+      // Filed with it, or bound to a pick this one replaced: either way it is done waiting.
+      if (held !== null) clearWaitingHandoffNote(store, taskId, held);
       continue;
     }
     // Outside the owner's chain (a lapsed owner can't write there): the words stay on exactly this pick.
     const words = done.message.slice(0, 500);
     store.transact(() => store.handle.prepare("UPDATE pending_agent_change SET problem = ? WHERE task_ref = ? AND at = ? AND problem IS NULL").run(words, taskRef, pending.at));
   }
+  sweepWaitingHandoffNotes(store, now);
   return applied;
 }
 
 /** One waiting pick, applied as its person (inside asLocalOwner): see applyPendingAgentChanges. `wait`: its run holds the
  * task again, or its stop hasn't settled, read inside the write (it is tried again on a later pass, never a problem). */
-function applyPendingAsOwner(store: Store, pending: PendingRow, now: Date): AgentChangeResult | "wait" {
+function applyPendingAsOwner(store: Store, pending: PendingRow, note: WaitingHandoffNote | null, now: Date): AgentChangeResult | "wait" {
   try {
     return store.transact((): AgentChangeResult | "wait" => {
       const local = localActNow(store, "change-task-agents");
@@ -559,6 +563,8 @@ function applyPendingAsOwner(store: Store, pending: PendingRow, now: Date): Agen
       if (stop !== null && stop.resumedAt === null && (stop.settledAt === null || store.getRun(pending.run!)?.outcome == null)) return "wait";
       const done = applyPickInside(store, local, pending.taskId, pending.pick, pending.when, now);
       if (!done.ok) throw new Unpicked(done);
+      // The handoff packet for this pick, filed before the task is let go: the new builder's first run reads it.
+      if (note !== null) fileWaitingHandoffNote(store, pending.taskId, note, now);
       if (stop !== null && stop.resumedAt === null) {
         const resumed = store.resumeRunStop({ runId: pending.run!, taskRef: pending.taskRef, by: local.account, via: local.transport === "terminal" ? "cli" : "web" }, now);
         if (!resumed.ok) throw new Unpicked({ ok: false, status: 409, message: `The stopped run can't start again yet: ${resumed.detail}.` });

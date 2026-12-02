@@ -15,7 +15,7 @@ import { localActNow } from "./local-owner.js";
 import { localOwnerChangeAgents } from "./local-owner-acts.js";
 import { wasInterrupted } from "./run-ending.js";
 import { listStandingDirections } from "./standing-directions.js";
-import { holdHandoffNote, readRelayState, writeRelayState, type HandoffRelayHop } from "./handoff-relay.js";
+import { clearWaitingHandoffNote, holdHandoffNote, readRelayState, writeRelayState, type HandoffRelayHop } from "./handoff-relay.js";
 import { verifiedAuthor, type Run, type Store, type TaskRef } from "./store.js";
 
 /** Hard UTF-8 byte ceiling for any serialized HandoffPacket JSON payload. */
@@ -804,8 +804,13 @@ export function executeTaskHandoff(store: Store, input: ExecuteTaskHandoffInput)
   let words: string;
   const local = localActNow(store, "change-task-agents");
   const scope = store.getScope(input.taskId);
+  // Held before the change is asked for, bound to it (its `at` is this `now`): the worker can apply the change the moment
+  // it is written, and must find the packet already there.
+  const waiting = { body: noteBody, by: input.by, at: now.toISOString(), toAgent, toModel };
   if (local !== null && scope !== null) {
+    if (running) holdHandoffNote(store, input.taskId, waiting);
     const done = localOwnerChangeAgents(store, input.taskId, { phase: "build", provider: toAgent, model: toModel, sawDigest: scope.digest }, running ? "restart" : "now", now);
+    if (running && (!done.ok || done.outcome !== "pending")) clearWaitingHandoffNote(store, input.taskId, waiting);
     if (!done.ok) return refuse(done.status, "refused", done.message);
     state = done.outcome === "pending" ? "restarting" : done.outcome === "approve-again" || done.outcome === "drifted" ? "approve-again" : "switched";
     words = state === "restarting" ? `Stopping ${agentLabel(ctx.currentAgent)}; ${label} picks up the same worktree.`
@@ -828,9 +833,7 @@ export function executeTaskHandoff(store: Store, input: ExecuteTaskHandoffInput)
   }
 
   let steerNoteId: number | null = null;
-  if (state === "restarting") {
-    holdHandoffNote(store, input.taskId, { body: noteBody, by: input.by, at: now.toISOString(), toAgent, toModel });
-  } else {
+  if (state !== "restarting") {
     const filed = store.fileSteerNote(input.taskId, verifiedAuthor(input.by), noteBody, now);
     if (filed.ok) steerNoteId = filed.id;
   }
