@@ -16573,11 +16573,9 @@ async function resolveLocalOrAuthedActor(
     if (!authed.ok) return { ok: false, code: fail(write, json, command, "not-an-approver", "that is not an approver, or the token does not match", EXIT.refused) };
     return { ok: true, name: acting.name };
   }
-  // Local solo shell ergonomics: when running locally on a single-approver or passwordless DB, attribute to that owner.
-  const accounts = store.accountFacts().filter(a => a.revokedAt === null && a.role === "approver");
-  if (accounts.length === 1 && accounts[0]) return { ok: true, name: accounts[0].name };
-  if (accounts.length === 0) return { ok: true, name: "operator" };
-  return { ok: false, code: fail(write, json, command, "usage", `multiple approvers exist — pass \`--as <you> --token <t>\``, EXIT.usage) };
+  // On a laptop install the CLI already runs as the local owner (above), with no password. Anywhere else a person
+  // says who they are.
+  return { ok: false, code: fail(write, json, command, "usage", "say who you are: `--as <you> --token <t>`", EXIT.usage) };
 }
 
 /** `toolroll task send <id> "<note>" [--json]` */

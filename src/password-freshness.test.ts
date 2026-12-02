@@ -558,8 +558,8 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/operate.ts#regateTaskCommand@36": 1,
     "src/operate.ts#repairTaskCommand@100": 2,
     "src/operate.ts#requeueTask@35": 1,
-    // `task send` / `task handoff` (live parity): `--as/--token` is the ordinary approver check; without it the local
-    // owner, or the one approver of a solo install, acts (owner's call 2026-12-02: a smooth CLI over a password here).
+    // `task send` / `task handoff` (live parity): the laptop's local owner acts with no password; anyone else passes
+    // `--as/--token`, the ordinary approver check.
     "src/operate.ts#resolveLocalOrAuthedActor@309": 1,
     "src/operate.ts#resolveUpApprover@62": 3,
     "src/operate.ts#resumeTaskCommand@139": 1,

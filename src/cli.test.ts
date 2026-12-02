@@ -151,7 +151,8 @@ describe("missing paths", () => {
       store.placeTask(ref.id, dir, {}, now);
       // One approver, and Claude and Codex configured as builders: the handoff's target must be one of them.
       const { addApprover } = await import("./scope.js");
-      if (!addApprover(store, "operator", now).ok) throw new Error("approver");
+      const op = addApprover(store, "operator", now);
+      if (!op.ok) throw new Error("approver");
       for (const phase of ["plan", "build", "review"]) store.setPhaseConfig("installation", phase, "claude", "claude-opus-5-5", "test", now);
       store.setPhaseTierConfig("installation", "build", "strong", "codex", "gpt-6-astra", "test", now);
       const leaseId = "lease-cli-1";
@@ -193,13 +194,17 @@ describe("missing paths", () => {
 
       // 3. task send <id> "<note>" --json
       const sendLines: string[] = [];
-      expect(await main(["task", "send", "t-cli-1", "Please keep diff minimal", "--json", "--db", dbFile], l => sendLines.push(l))).toBe(0);
+      // Off a laptop install a person says who they are; without it the command says how.
+      const anonymous: string[] = [];
+      expect(await main(["task", "send", "t-cli-1", "Please keep diff minimal", "--json", "--db", dbFile], l => anonymous.push(l))).not.toBe(0);
+      expect(anonymous.join("\n")).toContain("--as <you> --token <t>");
+      expect(await main(["task", "send", "t-cli-1", "Please keep diff minimal", "--as", "operator", "--token", op.token, "--json", "--db", dbFile], l => sendLines.push(l))).toBe(0);
       const sendPayload = JSON.parse(sendLines.join("\n"));
       expect(sendPayload).toMatchObject({ ok: true, command: "task send", task: "t-cli-1" });
 
       // 4. task handoff <id> --to codex --model gpt-6-astra --note "..." --json
       const handoffLines: string[] = [];
-      expect(await main(["task", "handoff", "t-cli-1", "--to", "codex", "--model", "gpt-6-astra", "--note", "Verify edge cases", "--json", "--db", dbFile], l => handoffLines.push(l))).toBe(0);
+      expect(await main(["task", "handoff", "t-cli-1", "--to", "codex", "--model", "gpt-6-astra", "--note", "Verify edge cases", "--as", "operator", "--token", op.token, "--json", "--db", dbFile], l => handoffLines.push(l))).toBe(0);
       const handoffPayload = JSON.parse(handoffLines.join("\n"));
       expect(handoffPayload).toMatchObject({
         ok: true,
