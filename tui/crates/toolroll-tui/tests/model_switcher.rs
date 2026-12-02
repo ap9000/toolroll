@@ -4,7 +4,7 @@
 //! 2. First-class Pi (`pi` / `pi-coding-agent`) harness support across Coordinator Switcher (`Ctrl-M`),
 //!    1-Key Handoff (`H`), Multi-Agent Direct Sessions (`T`), and the Agent-Tabs Model Switcher.
 //! 3. Orca-style Agent-Tabs-on-Top Model & Harness Switcher (`Ctrl-M` / `m`):
-//!    `←`/`→`/`Tab`/`Shift-Tab` across `[Claude] [Codex] [Gemini / Neon] [Pi]`, `j`/`k` model picking,
+//!    `←`/`→`/`Tab`/`Shift-Tab` across `[Claude] [Codex] [Gemini] [Pi]`, `j`/`k` model picking,
 //!    `e` effort cycling (`low / medium / high / xhigh / max`), idle + mid-turn switching with
 //!    `Switching to Codex after this turn…` and inline `── Switched from Claude → Codex ──` dividers.
 //! 4. 1-key global model setup (`M` from anywhere & inside `A` Agents, plus `:models` in Command Palette).
@@ -87,7 +87,7 @@ fn agents_with_antigravity_and_pi() -> AgentsRead {
         "agents": [
             agent_row("claude", "Claude Code", "signed-in", true),
             agent_row("codex", "Codex", "signed-in", false),
-            agent_row("antigravity", "Antigravity", "signed-in", false),
+            agent_row("antigravity", "Gemini", "signed-in", false),
             agent_row("gemini", "Gemini CLI", "signed-in", true),
             agent_row("opencode", "OpenCode", "signed-in", false),
             agent_row("pi", "Pi", "signed-in", false),
@@ -113,7 +113,7 @@ fn welcome_chips_show_green_ready_for_signed_in_agents_hide_legacy_gemini_and_ke
     for chip in [
         "✓ Claude Code ready",
         "✓ Codex ready",
-        "✓ Antigravity ready",
+        "✓ Gemini ready",
         "✓ OpenCode ready",
         "✓ Pi ready",
     ] {
@@ -136,7 +136,7 @@ fn welcome_chips_show_green_ready_for_signed_in_agents_hide_legacy_gemini_and_ke
     );
     assert!(
         !shown.contains("Codex · needs a check")
-            && !shown.contains("Antigravity · needs a check")
+            && !shown.contains("Gemini · needs a check")
             && !shown.contains("OpenCode · needs a check")
             && !shown.contains("Pi · needs a check"),
         "signed-in agents must not say 'needs a check':\n{shown}"
@@ -157,7 +157,7 @@ fn welcome_chips_show_green_ready_for_signed_in_agents_hide_legacy_gemini_and_ke
         .count();
     assert!(
         passed_cells >= 5,
-        "expected >= 5 green ✓ ready chips (Claude, Codex, Antigravity, OpenCode, Pi), found {passed_cells}"
+        "expected >= 5 green ✓ ready chips (Claude, Codex, Gemini, OpenCode, Pi), found {passed_cells}"
     );
 }
 
@@ -257,13 +257,13 @@ fn orca_agent_tabs_switcher_navigates_tabs_models_and_efforts_in_new_direct_sess
         Mode::ModelSwitcher(ref m) if matches!(m.target, SwitcherTarget::NewDirectSession { .. })
     ));
 
-    // Verify Agent Tabs across the top: Claude, Codex, Gemini / Neon, Pi — zero amber & full contrast!
+    // Verify Agent Tabs across the top: Claude, Codex, Gemini, Pi — zero amber & full contrast!
     let shown = check_all_themes(&mut app, 120, 32);
     for expected in [
         "Model & Harness",
         "Claude",
         "Codex",
-        "Gemini / Neon",
+        "Gemini",
         "Pi",
         "Effort (e):",
         "low",
@@ -273,7 +273,7 @@ fn orca_agent_tabs_switcher_navigates_tabs_models_and_efforts_in_new_direct_sess
         assert!(shown.contains(expected), "missing {expected:?}:\n{shown}");
     }
 
-    // Tab / Right moves across agent tabs immediately: Claude -> Codex -> Gemini / Neon -> Pi!
+    // Tab / Right moves across agent tabs immediately: Claude -> Codex -> Gemini -> Pi!
     let active_id = |app: &App| -> String {
         match &app.mode {
             Mode::ModelSwitcher(m) => m.current_tab().unwrap().id.clone(),

@@ -201,7 +201,7 @@ export function providerOnlyNetwork(provider: string): NetworkProfile {
  * can't admit one such port without admitting every local service, so these run on a Mac only where the project
  * itself allows local services (or an open network); elsewhere they are refused, never widened.
  */
-const NEEDS_LOCAL_SERVICES: Readonly<Record<string, string>> = { antigravity: "Antigravity" };
+const NEEDS_LOCAL_SERVICES: Readonly<Record<string, string>> = { antigravity: "Gemini" };
 
 /** Why `provider` can't start under `network` on `platform`, in plain words, or null when it can. */
 export function localServicesRefusal(provider: string, network: { mode: "open" } | { mode: "allowlist"; loopback: LoopbackMode } | undefined, platform: NodeJS.Platform = process.platform): string | null {

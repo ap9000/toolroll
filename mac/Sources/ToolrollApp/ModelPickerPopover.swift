@@ -100,7 +100,7 @@ public struct ModelPickerPopover: View {
             if installedIds.contains("antigravity") || Self.hasExecutable("agy") {
                 list.append(ModelChoice(
                     provider: "antigravity",
-                    label: "Gemini (Antigravity)",
+                    label: "Gemini",
                     models: [
                         ModelOption(value: "gemini-4-neon", label: "Gemini 4 Neon"),
                         ModelOption(value: "gemini-4-carbon", label: "Gemini 4 Carbon"),
@@ -136,9 +136,9 @@ public struct ModelPickerPopover: View {
         switch provider.lowercased() {
         case "claude": return "Claude Code"
         case "codex": return "Codex"
-        case "antigravity": return "Gemini (Antigravity)"
+        case "antigravity": return "Gemini"
         case "pi": return "Pi"
-        case "gemini": return "Gemini (Antigravity)"
+        case "gemini": return "Gemini"
         default: return provider.prefix(1).uppercased() + provider.dropFirst()
         }
     }

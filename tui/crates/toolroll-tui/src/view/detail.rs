@@ -732,7 +732,7 @@ pub(super) fn draw_first_run(f: &mut Frame, app: &App, area: Rect) {
 }
 
 /// The context line above a new thread / Direct Chat session's first message:
-/// project + multi-agent quick picker (`1` Claude, `2` Codex, `3` Gemini / Neon, `4` Grok, …) + Enter action.
+/// project + multi-agent quick picker (`1` Claude, `2` Codex, `3` Gemini, `4` Grok, …) + Enter action.
 pub(super) fn new_thread_hint(app: &App, w: usize) -> Line<'static> {
     let project = app
         .project

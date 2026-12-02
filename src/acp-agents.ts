@@ -79,7 +79,8 @@ export const ACP_AGENTS: Readonly<Record<AcpProviderId, AcpAgent>> = {
     configSurface: ["~/.config/goose (providers, extensions)", "repository .goosehints", "its own sign-in"],
   },
   antigravity: {
-    name: "Antigravity",
+    // Gemini is what people choose; Antigravity (`agy`) is the CLI that runs it, named only to install or run it.
+    name: "Gemini",
     binary: "agy",
     argv: ["acp"],
     authMethod: "oauth-personal",

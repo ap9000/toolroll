@@ -1454,7 +1454,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     if (config === null) return null;
     if (config.provider === "claude-subscription") return "your Claude Code sign-in";
     if (config.provider === "codex-subscription") return "your Codex sign-in";
-    if (config.provider === "gemini-subscription") return "your Gemini / Neon sign-in";
+    if (config.provider === "gemini-subscription") return "your Gemini sign-in";
     if (config.provider === "grok-subscription") return "your Grok sign-in";
     return null;
   }

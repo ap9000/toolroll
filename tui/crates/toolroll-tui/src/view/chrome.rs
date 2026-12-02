@@ -971,7 +971,7 @@ fn quota_provider_order(id: &str) -> u8 {
     }
 }
 
-/// Compact quota headroom summary from `WorkRows.limits` (e.g. `"Claude 74% · Codex 88% · Neon 95%"`).
+/// Compact quota headroom summary from `WorkRows.limits` (e.g. `"Claude 74% · Codex 88% · Gemini 95%"`).
 /// Returns `None` when no provider limits are reported by the engine.
 pub fn quota_headroom_line(app: &App) -> Option<String> {
     quota_headroom_pill(app).map(|(text, _)| text)

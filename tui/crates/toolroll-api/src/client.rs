@@ -2392,7 +2392,7 @@ impl TaskPresence {
             let prog = match self.terminal_program.as_deref() {
                 Some("claude") => "Claude",
                 Some("codex") => "Codex",
-                Some("antigravity") => "Antigravity",
+                Some("antigravity") => "Gemini",
                 Some("shell") | None => "terminal",
                 Some(other) => other,
             };

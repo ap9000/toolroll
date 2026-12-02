@@ -356,7 +356,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
         repoName: projectName(project),
         projects: consoleProjects().map(r => ({ repo: r, name: projectName(r) })),
         provider: asked,
-        providers: PROVIDER_IDS.map(id => [id, ASSISTANTS[id]?.name ?? id] as const),
+        providers: PROVIDER_IDS.map(id => [id, id === "gemini" ? "Gemini CLI" : ASSISTANTS[id]?.name ?? id] as const),
         connectionState: connection?.state ?? "unchecked",
         connectionDetail: connection ? connectionWords(connection) : "Not checked yet",
         model: inputs.model,
@@ -2670,14 +2670,14 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     // The promise leaving the list says it was cancelled; only a refusal needs words.
     return redirect(response, done ? "/settings/lead" : chatReturnWithSaid("/settings/lead", "That promise was already closed."));
   }
-  // Turn the lead on with any ready coding agent provider (Claude Code, Codex, Gemini / Neon, Grok, OpenRouter, or Anthropic).
+  // Turn the lead on with any ready coding agent provider (Claude Code, Codex, Gemini, Grok, OpenRouter, or Anthropic).
   async function leadOn(ctx: HandlerContext): Promise<void> {
     const { who, response, now, posted } = ctx;
     const body = readForm(posted, CONSOLE_FORMS.leadOn);
     const asked = body.get("agent");
     const requested = asked === null ? null : normalizeLeadProvider(asked);
     if (body.sent.getAll("agent").length > 1 || (asked !== null && requested === null)) {
-      return refuse(response, who, 400, "Choose Claude Code, Codex, Gemini / Neon, Grok, OpenRouter, or Anthropic.", "/settings/lead");
+      return refuse(response, who, 400, "Choose Claude Code, Codex, Gemini, Grok, OpenRouter, or Anthropic.", "/settings/lead");
     }
     const back = body.get("return") === "/welcome" ? "/welcome" : null;
     await checkLocalAgents(true);
@@ -3890,7 +3890,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     switch (provider) {
       case "claude-subscription": return "Claude Code";
       case "codex-subscription": return "Codex";
-      case "gemini-subscription": return "Gemini / Neon";
+      case "gemini-subscription": return "Gemini";
       case "grok-subscription": return "Grok";
       case "openrouter-api": return "OpenRouter";
       case "anthropic-api": return "Anthropic API";
@@ -3904,7 +3904,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     return [
       { provider: "claude-subscription", agent: "claude", label: "Claude Code", billing: "subscription", ready: states?.claude === "connected" || detectedReady("claude") },
       { provider: "codex-subscription", agent: "codex", label: "Codex", billing: "subscription", ready: states?.codex === "connected" || detectedReady("codex") },
-      { provider: "gemini-subscription", agent: "gemini", label: "Gemini / Neon", billing: "subscription", ready: detectedReady("gemini") || detectedReady("antigravity") },
+      { provider: "gemini-subscription", agent: "gemini", label: "Gemini", billing: "subscription", ready: detectedReady("gemini") || detectedReady("antigravity") },
       { provider: "grok-subscription", agent: "grok", label: "Grok", billing: "subscription", ready: detectedReady("grok") },
       { provider: "openrouter-api", agent: "openrouter", label: "OpenRouter", billing: "metered", ready: chatKeyFor("openrouter-api") !== null },
       { provider: "anthropic-api", agent: "anthropic", label: "Anthropic API", billing: "metered", ready: chatKeyFor("anthropic-api") !== null },

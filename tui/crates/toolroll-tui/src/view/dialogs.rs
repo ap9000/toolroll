@@ -320,7 +320,7 @@ pub(super) fn draw_dialog(f: &mut Frame, app: &mut App, area: Rect) {
                 ("shell", "1 Shell"),
                 ("claude", "2 Claude Code"),
                 ("codex", "3 Codex"),
-                ("antigravity", "4 Antigravity"),
+                ("antigravity", "4 Gemini"),
             ]
             .into_iter()
             .enumerate()
@@ -367,7 +367,7 @@ pub(super) fn draw_dialog(f: &mut Frame, app: &mut App, area: Rect) {
             let title = match program.as_str() {
                 "claude" => " Open Claude Code ",
                 "codex" => " Open Codex ",
-                "antigravity" => " Open Antigravity ",
+                "antigravity" => " Open Gemini ",
                 _ => " Open build shell ",
             };
             (title, lines)

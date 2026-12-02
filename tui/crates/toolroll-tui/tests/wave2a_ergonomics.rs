@@ -3,7 +3,7 @@
 //! 2. Disambiguated Diff keys (`)`/`(` for review notes, `]`/`[` for hunks, `n` never hijacked) & Direct Sessions explicit footer hints (`H handoff`, `i attach`, `s send`, `Esc back`)
 //! 3. 60s Take Back in Lead Chat (`Ctrl-Z`, affordance visibility, restore to composer, 404/405 fallback, 60s expiry)
 //! 4. Standing Directions Quick Viewer/Adder (`:directions` palette action, list, add, scope toggle, 404/405 fallback)
-//! 5. Quota-Aware Routing Headroom Pill (`Claude 74% · Codex 88% · Neon 95%`, zero amber/yellow even when low/exhausted)
+//! 5. Quota-Aware Routing Headroom Pill (`Claude 74% · Codex 88% · Gemini 95%`, zero amber/yellow even when low/exhausted)
 //! 6. Session & Layout Persistence via `TOOLROLL_TUI_LAYOUT_PATH` (never touches `$HOME`)
 //!
 //! All views verified with `screen_no_amber` and `pairs::check` across Light/Dark/HighContrast/ASCII!
@@ -517,11 +517,11 @@ fn quota_headroom_pill_renders_in_bottom_chrome_with_zero_amber() {
 
     assert_eq!(
         quota_headroom_line(&app).as_deref(),
-        Some("Claude 74% · Codex 88% · Neon 95%")
+        Some("Claude 74% · Codex 88% · Gemini 95%")
     );
     let shown = check_all_themes(&mut app, 160, 32);
     assert!(
-        shown.contains("Claude 74% · Codex 88% · Neon 95%"),
+        shown.contains("Claude 74% · Codex 88% · Gemini 95%"),
         "expected quota headroom pill in bottom chrome:\n{shown}"
     );
 
@@ -530,11 +530,11 @@ fn quota_headroom_pill_renders_in_bottom_chrome_with_zero_amber() {
     app.update(Msg::Work(Ok(parse(work))));
     assert_eq!(
         quota_headroom_line(&app).as_deref(),
-        Some("Claude 4% · Codex 88% · Neon 95%")
+        Some("Claude 4% · Codex 88% · Gemini 95%")
     );
     let low_shown = check_all_themes(&mut app, 160, 32);
     assert!(
-        low_shown.contains("Claude 4% · Codex 88% · Neon 95%"),
+        low_shown.contains("Claude 4% · Codex 88% · Gemini 95%"),
         "{low_shown}"
     );
 }

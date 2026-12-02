@@ -134,7 +134,7 @@ pub fn switch_divider_line(from_provider: &str, to_provider: &str, w: usize) -> 
 }
 
 /// Multi-agent picker state for `T` (`Mode::NewThread`): populated from ready agents
-/// (`1` Claude, `2` Codex, `3` Gemini / Neon, `4` Pi, …) so any ready agent can launch a Direct Chat.
+/// (`1` Claude, `2` Codex, `3` Gemini, `4` Pi, …) so any ready agent can launch a Direct Chat.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ThreadAgentPicker {
     pub options: Vec<ThreadAgentOption>,

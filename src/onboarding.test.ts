@@ -302,7 +302,7 @@ test("the welcome: Use this one turns on exactly the agent named, only when it i
   expect(store.getChatConfig()?.provider).toBe("claude-subscription");
   expect((await use("codex")).headers.get("location")).toBe("/welcome");
   expect(store.getChatConfig()?.provider).toBe("codex-subscription");
-  // Gemini is a choice now (the branch's Gemini / Neon lead), but it isn't ready here: nothing changes.
+  // Gemini is a choice now (the branch's Gemini lead), but it isn't ready here: nothing changes.
   expect((await use("gemini")).status).toBe(303);
   expect(store.getChatConfig()?.provider).toBe("codex-subscription");
   expect((await use("nonsense")).status).toBe(400);

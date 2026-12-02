@@ -31,7 +31,7 @@ export type TeamFilter = "everyone" | "mine" | "team" | "unassigned";
 const PROGRAM_LABEL: Readonly<Record<string, string>> = {
   claude: "Claude",
   codex: "Codex",
-  antigravity: "Antigravity",
+  antigravity: "Gemini",
   shell: "terminal",
 };
 

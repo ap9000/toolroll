@@ -77,7 +77,7 @@ fn universal_coordinator_switcher_sorts_ready_first_and_updates_lead_header() {
     assert_eq!(fx, vec![Effect::CheckLeadProviders]);
     assert_eq!(app.mode, Mode::LeadProviders(None));
 
-    // Deliver multi-agent list: Ready agents must appear FIRST (Gemini / Neon, Claude, Codex, Grok before Copilot & Droid).
+    // Deliver multi-agent list: Ready agents must appear FIRST (Gemini, Claude, Codex, Grok before Copilot & Droid).
     app.update(Msg::LeadProvidersChecked(Ok(multi_agent_read())));
     let providers = available_providers(&app);
     let ids: Vec<&str> = providers.iter().map(|p| p.id()).collect();
@@ -91,12 +91,12 @@ fn universal_coordinator_switcher_sorts_ready_first_and_updates_lead_header() {
         app.prefs.theme = Theme::build(theme, Depth::TrueColor, None, &[]).0;
         let shown = screen_no_amber(&mut app, 100, 30);
         assert!(shown.contains("Switch Coordinator"), "{shown}");
-        assert!(shown.contains("Gemini / Neon · Ready"), "{shown}");
+        assert!(shown.contains("Gemini · Ready"), "{shown}");
         assert!(shown.contains("Grok · Ready"), "{shown}");
         pairs::check(&mut app, 100, 30);
     }
 
-    // Quick-pick `1` (Gemini / Neon), confirm with Enter -> emits SwitchLead(gemini).
+    // Quick-pick `1` (Gemini), confirm with Enter -> emits SwitchLead(gemini).
     app.key(key('1'));
     assert!(
         matches!(&app.mode, Mode::LeadProviders(Some(p)) if p.id == "gemini"),
@@ -111,7 +111,7 @@ fn universal_coordinator_switcher_sorts_ready_first_and_updates_lead_header() {
     let fx = app.key(code(KeyCode::Enter));
     let expected = CoordinatorProvider::new(
         "gemini",
-        "Gemini / Neon",
+        "Gemini",
         Some("gemini-4-neon".into()),
         "signed-in",
         true,
@@ -169,7 +169,7 @@ fn one_key_agent_handoff_modal_preview_note_fallback_and_relay_chain_header() {
         "readyAgents": [
             { "id": "claude", "name": "Claude", "model": "sonnet" },
             { "id": "codex", "name": "Codex", "model": "o3" },
-            { "id": "gemini", "name": "Gemini / Neon", "model": "gemini-4-neon" },
+            { "id": "gemini", "name": "Gemini", "model": "gemini-4-neon" },
             { "id": "grok", "name": "Grok", "model": null }
         ]
     }));
@@ -188,11 +188,11 @@ fn one_key_agent_handoff_modal_preview_note_fallback_and_relay_chain_header() {
         assert!(shown.contains("4 files"), "{shown}");
         assert!(shown.contains("+120"), "{shown}");
         assert!(shown.contains("−18"), "{shown}");
-        assert!(shown.contains("Neon ▸ Claude"), "{shown}");
+        assert!(shown.contains("Gemini ▸ Claude"), "{shown}");
         pairs::check(&mut app, 120, 34);
     }
 
-    // Quick-pick `3` (Gemini / Neon), then `2` (Codex), then `Tab` to type a 1-line steering note.
+    // Quick-pick `3` (Gemini), then `2` (Codex), then `Tab` to type a 1-line steering note.
     app.key(key('3'));
     if let Mode::AgentHandoff(ref m) = app.mode {
         assert_eq!(m.current_agent().map(|a| a.id.as_str()), Some("gemini"));
@@ -213,7 +213,7 @@ fn one_key_agent_handoff_modal_preview_note_fallback_and_relay_chain_header() {
         }]
     );
 
-    // Server returns updated relay chain -> modal closes & task detail header renders `Neon ▸ Claude ▸ Codex`!
+    // Server returns updated relay chain -> modal closes & task detail header renders `Gemini ▸ Claude ▸ Codex`!
     let outcome: AgentHandoffOutcome = parse(json!({
         "ok": true,
         "taskId": "t-live",
@@ -227,7 +227,7 @@ fn one_key_agent_handoff_modal_preview_note_fallback_and_relay_chain_header() {
     assert!(fx.contains(&Effect::FetchSteps("t-live".into())));
     let detail_screen = screen_no_amber(&mut app, 140, 32);
     assert!(
-        detail_screen.contains("Neon ▸ Claude ▸ Codex"),
+        detail_screen.contains("Gemini ▸ Claude ▸ Codex"),
         "expected Agent Relay Chain in task detail header:\n{detail_screen}"
     );
 
@@ -257,11 +257,11 @@ fn multi_agent_direct_session_picker_launches_any_ready_agent_via_direct_chats()
     let shown = screen_no_amber(&mut app, 140, 30);
     assert!(shown.contains("1 Claude"), "{shown}");
     assert!(shown.contains("2 Codex"), "{shown}");
-    assert!(shown.contains("3 Gemini / Neon"), "{shown}");
+    assert!(shown.contains("3 Gemini"), "{shown}");
     assert!(shown.contains("4 Grok"), "{shown}");
     pairs::check(&mut app, 140, 30);
 
-    // Quick-pick `3` (Gemini / Neon) while input is empty, then type prompt and press Enter.
+    // Quick-pick `3` (Gemini) while input is empty, then type prompt and press Enter.
     app.key(key('3'));
     assert_eq!(
         app.threads.agent_picker.current().map(|a| a.id.as_str()),
@@ -295,7 +295,7 @@ fn multi_agent_direct_session_picker_launches_any_ready_agent_via_direct_chats()
     assert!(app
         .status
         .as_ref()
-        .is_some_and(|(_, s)| s.contains("Gemini / Neon")));
+        .is_some_and(|(_, s)| s.contains("Gemini")));
 }
 
 #[test]
@@ -349,11 +349,11 @@ fn live_fleet_coordinator_tree_renders_hierarchy_relay_chips_and_supports_h_and_
     }));
     app.update(Msg::LiveFleet(Ok(fleet)));
 
-    // Renders Coordinator Tree header (`Neon (Lead)`), tree branches (`├─`, `└─`), file counts, states, and relay chain chips!
+    // Renders Coordinator Tree header (`Gemini (Lead)`), tree branches (`├─`, `└─`), file counts, states, and relay chain chips!
     for theme in [ThemeName::Light, ThemeName::Dark, ThemeName::HighContrast] {
         app.prefs.theme = Theme::build(theme, Depth::TrueColor, None, &[]).0;
         let shown = screen_no_amber(&mut app, 140, 32);
-        assert!(shown.contains("Neon (Lead)"), "{shown}");
+        assert!(shown.contains("Gemini (Lead)"), "{shown}");
         assert!(shown.contains("├─"), "{shown}");
         assert!(shown.contains("└─"), "{shown}");
         assert!(shown.contains("Codex"), "{shown}");
@@ -361,7 +361,7 @@ fn live_fleet_coordinator_tree_renders_hierarchy_relay_chips_and_supports_h_and_
         assert!(shown.contains("+2 files"), "{shown}");
         assert!(shown.contains("+4 files"), "{shown}");
         assert!(shown.contains("Claude ▸ Codex"), "{shown}");
-        assert!(shown.contains("Neon ▸ Claude"), "{shown}");
+        assert!(shown.contains("Gemini ▸ Claude"), "{shown}");
         assert!(shown.contains("hand off"), "{shown}");
         assert!(shown.contains("agent PTY"), "{shown}");
         pairs::check(&mut app, 140, 32);

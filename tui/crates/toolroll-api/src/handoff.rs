@@ -68,11 +68,11 @@ pub struct AgentHandoffOutcome {
     pub message: Option<String>,
 }
 
-/// Canonical short display label for an agent id (`"gemini"` -> `"Gemini / Neon"`, `"claude"` -> `"Claude"`, etc.).
+/// Canonical short display label for an agent id (`"gemini"` -> `"Gemini"`, `"claude"` -> `"Claude"`, etc.). Gemini is the
+/// agent people choose; Antigravity is only the CLI that runs it, so it is never the agent's name.
 pub fn agent_display_name(id: &str) -> String {
     match id.trim().to_ascii_lowercase().as_str() {
-        "gemini" | "antigravity" => "Gemini / Neon".into(),
-        "neon" => "Neon".into(),
+        "gemini" | "antigravity" | "neon" => "Gemini".into(),
         "claude" | "claude-code" => "Claude".into(),
         "codex" | "openai" => "Codex".into(),
         "pi" | "pi-coding-agent" => "Pi".into(),
@@ -98,11 +98,11 @@ pub fn agent_display_name(id: &str) -> String {
     }
 }
 
-/// Compact relay-chip label for an agent id (`"gemini"` / `"neon"` -> `"Neon"`, `"claude"` -> `"Claude"`, etc.).
+/// Compact relay-chip label for an agent id (`"gemini"` / `"neon"` -> `"Gemini"`, `"claude"` -> `"Claude"`, etc.).
 pub fn relay_chip_name(id: &str) -> String {
     let trimmed = id.trim();
     match trimmed.to_ascii_lowercase().as_str() {
-        "gemini" | "neon" | "antigravity" | "gemini 4 neon" | "gemini / neon" => "Neon".into(),
+        "gemini" | "neon" | "antigravity" | "gemini 4 neon" | "gemini / neon" => "Gemini".into(),
         "claude" | "claude code" | "claude-code" => "Claude".into(),
         "codex" => "Codex".into(),
         "pi" | "pi-coding-agent" => "Pi".into(),
@@ -148,7 +148,7 @@ pub fn coordinator_display_name(id: &str, name: Option<&str>, model: Option<&str
     }
 }
 
-/// Format an agent relay chain as `"Neon ▸ Claude ▸ Codex"`.
+/// Format an agent relay chain as `"Gemini ▸ Claude ▸ Codex"`.
 pub fn format_relay_chain(chain: &[String]) -> String {
     chain
         .iter()

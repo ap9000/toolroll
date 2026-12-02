@@ -271,7 +271,7 @@ public enum DemoFixtures {
         agents: [
             AgentRow(id: "claude", name: "Claude Code", state: "signed-in", how: "subscription", ready: true),
             AgentRow(id: "codex", name: "Codex", state: "signed-in", how: "subscription", ready: true),
-            AgentRow(id: "antigravity", name: "Antigravity", state: "signed-out", ready: false, setup: AgentSetup(signIn: "agy login")),
+            AgentRow(id: "antigravity", name: "Gemini", state: "signed-out", ready: false, setup: AgentSetup(signIn: "agy login")),
             AgentRow(id: "opencode", name: "OpenCode", state: "not-installed", ready: false, setup: AgentSetup(install: "brew install opencode")),
         ],
         firstTask: FirstTaskAgent(id: "claude", name: "Claude Code"),

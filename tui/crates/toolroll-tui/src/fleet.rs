@@ -1,5 +1,5 @@
 //! Compact `L` Live Fleet Overview: lists all active agents (`Role`, `Project`, `Task`, `Now`, `Helpers`, `Files`,
-//! `Elapsed`) with visual Coordinator Tree grouping (`Neon (Lead)` → `├─ Claude · +4 files · working` /
+//! `Elapsed`) with visual Coordinator Tree grouping (`Gemini (Lead)` → `├─ Claude · +4 files · working` /
 //! `└─ Codex · +2 files · needs you`), relay chain chips (`Claude ▸ Codex`), `j`/`k` selection, `Enter` to focus,
 //! `v`/`h` to pin into split view, `H` to hand off to another agent, `i` to jump directly into the live agent PTY,
 //! and `p`/`s`/`x` for Pause/Steer/Stop (`Esc`/`L` closes).

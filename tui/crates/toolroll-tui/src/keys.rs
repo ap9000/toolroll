@@ -77,7 +77,7 @@ actions! {
     Land = "land", Global, Act, "Land accepted work on your branch (shows what lands first)", ["B"];
     RunChecks = "run-checks", Global, Act, "Run checks again (failed or out of date)", [];
     TakeOver = "take-over", Global, Act, "Open build shell", ["t"];
-    TakeOverAgent = "take-over-agent", Global, Act, "Open live agent (Claude / Codex / Antigravity)", ["i"];
+    TakeOverAgent = "take-over-agent", Global, Act, "Open live agent (Claude / Codex / Gemini)", ["i"];
     NewTask = "new-task", Global, Act, "New task", ["n"];
     NewThread = "new-thread", Global, Act, "New thread", ["T"];
     LeadChat = "lead-chat", Global, Act, "Central Lead chat (open / focus)", ["C"];

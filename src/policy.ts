@@ -70,7 +70,9 @@ export function readPolicy(db: Database): SavedPolicy {
 
 // ---- words -------------------------------------------------------------------------------
 
-export const PROVIDER_NAMES: Record<PolicyProvider, string> = withAcp<KeyedProviderId, string>({ claude: "Claude", codex: "Codex", gemini: "Gemini", openrouter: "OpenRouter" }, agent => agent.name);
+// Gemini runs in two CLIs here: Antigravity is the one people mean by Gemini (acp-agents.ts), Gemini CLI the older one,
+// named for its CLI so a list of both never says Gemini twice.
+export const PROVIDER_NAMES: Record<PolicyProvider, string> = withAcp<KeyedProviderId, string>({ claude: "Claude", codex: "Codex", gemini: "Gemini CLI", openrouter: "OpenRouter" }, agent => agent.name);
 export const LEVEL_NAMES: Record<PermissionLevel, string> = { safe: "Safe", standard: "Standard", escalated: "Escalated" };
 export const LEVEL_HINTS: Record<PermissionLevel, string> = {
   safe: "Edits in the project only. Codex and OpenRouter can't run this low.",

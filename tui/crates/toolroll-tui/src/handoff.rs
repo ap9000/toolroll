@@ -1,5 +1,5 @@
 //! 1-Key Agent Handoff modal (`H`): hand any task worktree or Direct Chat session from one coding
-//! agent to another (e.g. Claude → Codex, Claude → Gemini / Neon) with a compact Handoff Packet
+//! agent to another (e.g. Claude → Codex, Claude → Gemini) with a compact Handoff Packet
 //! summary (`Branch`, `Files`, `Checks`, `Relay chain`), `1`–`8` / `j`/`k` target picker, and
 //! optional 1-line steering note (`Tab` to type note, `Enter` to confirm, `Esc` to cancel).
 use crate::app::{App, Effect, Mode, Tone};
@@ -139,7 +139,7 @@ pub fn fallback_ready_agents(app: &App) -> Vec<HandoffReadyAgent> {
         },
         HandoffReadyAgent {
             id: "gemini".into(),
-            name: "Gemini / Neon".into(),
+            name: "Gemini".into(),
             model: Some("gemini-4-neon".into()),
         },
         HandoffReadyAgent {

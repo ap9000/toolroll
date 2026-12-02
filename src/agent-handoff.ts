@@ -656,7 +656,7 @@ function readTaskContextForHandoff(
 
 /** A provider's everyday name, for the words a handoff says. */
 function agentLabel(id: string): string {
-  const names: Record<string, string> = { claude: "Claude", codex: "Codex", gemini: "Gemini", antigravity: "Antigravity", openrouter: "OpenRouter", grok: "Grok", opencode: "OpenCode", cursor: "Cursor", copilot: "Copilot" };
+  const names: Record<string, string> = { claude: "Claude", codex: "Codex", gemini: "Gemini", antigravity: "Gemini", openrouter: "OpenRouter", grok: "Grok", opencode: "OpenCode", cursor: "Cursor", copilot: "Copilot" };
   return names[id] ?? (id.charAt(0).toUpperCase() + id.slice(1));
 }
 

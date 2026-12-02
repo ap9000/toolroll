@@ -1,5 +1,5 @@
 //! Universal Coordinator (Lead provider) switcher: dynamically lists all detected local/API agents
-//! from `GET /engine/agents` (Gemini / Neon, Claude, Codex, Grok, Copilot, Kiro, Amp, Droid, OpenRouter, …),
+//! from `GET /engine/agents` (Gemini, Claude, Codex, Grok, Copilot, Kiro, Amp, Droid, OpenRouter, …),
 //! showing Ready agents first, and switches the active Coordinator live via `POST /engine/lead/provider`
 //! (with graceful fallback to legacy `POST /settings/lead/on`).
 use crate::app::{App, Effect, Mode, Tone};
@@ -94,7 +94,7 @@ fn state_tier(ready: bool, state: &str) -> u8 {
 
 fn display_name_for_row(id: &str, raw_name: &str) -> String {
     match id.to_ascii_lowercase().as_str() {
-        "gemini" | "neon" | "antigravity" => "Gemini / Neon".into(),
+        "gemini" | "neon" | "antigravity" => "Gemini".into(),
         "claude" => "Claude".into(),
         "codex" => "Codex".into(),
         "pi" | "pi-coding-agent" => "Pi".into(),
@@ -481,7 +481,7 @@ pub struct HarnessModel {
     pub default_effort: Option<String>,
 }
 
-/// One top-level agent/harness tab in the Orca-style Model & Harness Switcher (`[Claude] [Codex] [Gemini / Neon] [Pi]`).
+/// One top-level agent/harness tab in the Orca-style Model & Harness Switcher (`[Claude] [Codex] [Gemini] [Pi]`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HarnessTab {
     pub id: String,
@@ -711,7 +711,7 @@ pub fn default_models_for_harness(provider: &str) -> Vec<HarnessModel> {
     }
 }
 
-/// Build the Orca-style agent tabs (`[Claude] [Codex] [Gemini / Neon] [Pi]` + any other ready agents),
+/// Build the Orca-style agent tabs (`[Claude] [Codex] [Gemini] [Pi]` + any other ready agents),
 /// merging live engine `direct_models` with default per-harness catalogs.
 pub fn harness_tabs(app: &App) -> Vec<HarnessTab> {
     let agents = app.agents.as_ref().or(app.chat.checked_providers.as_ref());
@@ -761,7 +761,7 @@ pub fn harness_tabs(app: &App) -> Vec<HarnessTab> {
         });
     };
 
-    // Always seed the 4 first-class Orca tabs so Claude, Codex, Gemini / Neon, and Pi are immediately reachable.
+    // Always seed the 4 first-class Orca tabs so Claude, Codex, Gemini, and Pi are immediately reachable.
     for core in ["claude", "codex", "gemini", "pi"] {
         upsert(core, "unknown", false);
     }
@@ -1079,7 +1079,7 @@ pub fn draw_model_switcher(f: &mut Frame, app: &mut App, area: Rect) {
     let m = marks();
     let mut rows: Vec<Line<'static>> = vec![];
 
-    // Top row: Agent tabs across the top (`[Claude] [Codex] [Gemini / Neon] [Pi]`)
+    // Top row: Agent tabs across the top (`[Claude] [Codex] [Gemini] [Pi]`)
     let mut tab_spans: Vec<Span<'static>> = vec![];
     for (i, tab) in modal.tabs.iter().enumerate() {
         if i > 0 {

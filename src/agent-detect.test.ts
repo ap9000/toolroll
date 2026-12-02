@@ -587,5 +587,7 @@ test("a task waiting for a missing agent names it as people know it, with its ex
   expect(notInstalledWords("gemini")).toEqual({ title: "Gemini isn't installed", sentence: "Gemini isn't installed on this computer: run `npm install -g @google/gemini-cli`, and the task starts by itself." });
   expect(notInstalledWords("openrouter")?.sentence).toBe("OpenRouter runs through Codex, which isn't installed on this computer: run `npm install -g @openai/codex`, and the task starts by itself.");
   expect(notInstalledWords("claude")?.title).toBe("Claude Code isn't installed");
+  // Gemini is the agent; Antigravity is named only as the CLI to install.
+  expect(notInstalledWords("antigravity")).toEqual({ title: "Gemini isn't installed", sentence: "Gemini isn't installed on this computer: install the Antigravity CLI (`agy`), and the task starts by itself." });
   expect(notInstalledWords("nobody")).toBeNull();
 });
