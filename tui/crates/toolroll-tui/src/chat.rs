@@ -100,6 +100,10 @@ pub struct LeadChatState {
     pub switching_provider: bool,
     pub checked_providers: Option<toolroll_api::AgentsRead>,
     pub provider_problem: Option<String>,
+    /// Selected index in the Switch Coordinator dialog.
+    pub provider_selected: usize,
+    /// Active Coordinator display label shown in the Lead Chat header (e.g. `"Gemini 4 Neon"`).
+    pub active_coordinator: Option<String>,
     /// Clickable hitboxes captured during the last draw.
     pub hits: Vec<(Rect, ChatHit)>,
     pub numbered_choices: Vec<ChatHit>,
@@ -124,6 +128,22 @@ impl LeadChatState {
             .map(|d| clean(&d.lead_name))
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "Lead".into())
+    }
+
+    /// Lead Chat header title including active Coordinator when known (`"Lead · Gemini 4 Neon"`).
+    pub fn header_title(&self) -> String {
+        let base = self.lead_name();
+        match &self.active_coordinator {
+            Some(coord)
+                if !coord.is_empty()
+                    && !base
+                        .to_ascii_lowercase()
+                        .contains(&coord.to_ascii_lowercase()) =>
+            {
+                format!("{base} · {coord}")
+            }
+            _ => base,
+        }
     }
 
     pub fn room(&self) -> String {
@@ -393,8 +413,9 @@ pub fn draw(f: &mut Frame, app: &mut App, area: Rect, docked: bool) {
 
     // ---- Header (2 rows) ----
     let lead_name = app.chat.lead_name();
+    let header_title = app.chat.header_title();
     let mut head_spans: Vec<Span<'static>> = vec![Span::styled(
-        format!("◆ {lead_name}"),
+        format!("◆ {header_title}"),
         ink().add_modifier(Modifier::BOLD),
     )];
     if let Some(proj) = app
@@ -429,7 +450,7 @@ pub fn draw(f: &mut Frame, app: &mut App, area: Rect, docked: bool) {
             head_spans.push(Span::styled("Loading…", dim()));
         }
     }
-    let providers = sheet::button("Providers", "F2", false);
+    let providers = sheet::button("Switch", "Ctrl-M", false);
     let header_w = w.saturating_sub(providers.width() + 1);
     let header = crate::view::fit_line(Line::from(head_spans), header_w);
     let mut head_spans = header.spans;

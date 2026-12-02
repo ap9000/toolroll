@@ -81,7 +81,9 @@ actions! {
     NewTask = "new-task", Global, Act, "New task", ["n"];
     NewThread = "new-thread", Global, Act, "New thread", ["T"];
     LeadChat = "lead-chat", Global, Act, "Central Lead chat (open / focus)", ["C"];
+    SwitchLead = "switch-lead", Global, Act, "Switch active Coordinator (Lead provider)", [];
     DockChat = "dock-chat", Global, Layout, "Dock Lead chat beside task", ["D"];
+    HandoffAgent = "handoff-agent", Global, Act, "Hand off to another agent", ["H"];
     ThreadReply = "thread-reply", Global, Act, "Reply to the thread (s on a thread)", [];
     ThreadStop = "thread-stop", Global, Act, "Stop the thread's agent (x on a thread)", [];
     ThreadEnd = "thread-end", Global, Act, "End the thread, for good (X on a thread; asks first)", [];
@@ -235,6 +237,11 @@ const PAIRS: &[(Action, Action, &str)] = &[
         "Open build shell / live agent",
     ),
     (Action::Agents, Action::Models, "Agents / model assignments"),
+    (
+        Action::TaskBuilder,
+        Action::HandoffAgent,
+        "Change builder / hand off agent",
+    ),
     (
         Action::NewThread,
         Action::ThreadSave,

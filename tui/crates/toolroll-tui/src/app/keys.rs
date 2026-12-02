@@ -23,7 +23,9 @@ impl App {
                 return vec![];
             }
         }
-        if key.code == KeyCode::F(2)
+        let switch_lead_key = key.code == KeyCode::F(2)
+            || (key.code == KeyCode::Char('m') && key.modifiers.contains(KeyModifiers::CONTROL));
+        if switch_lead_key
             && self.agents_screen.is_none()
             && self.chat_focused()
             && matches!(self.mode, Mode::Normal | Mode::ChatCompose(_))
@@ -32,6 +34,7 @@ impl App {
         }
         match self.mode.clone() {
             Mode::LeadProviders(plan) => crate::chat_providers::provider_key(self, plan, key.code),
+            Mode::AgentHandoff(modal) => crate::handoff::key(self, modal, key),
             Mode::Fatal(_, code) => vec![Effect::Exit(code)],
             Mode::Copied => {
                 self.mode = Mode::Normal;
@@ -712,12 +715,46 @@ impl App {
                 }
             }
             Mode::StartThread(terms) => crate::thread::start_key(self, terms, key),
-            Mode::NewThread(text) => self.typing(
-                key,
-                text,
-                |app, text| app.mode = Mode::NewThread(text),
-                |app, text| app.new_thread(text),
-            ),
+            Mode::NewThread(text) => match key.code {
+                KeyCode::Tab | KeyCode::BackTab if !self.threads.agent_picker.options.is_empty() => {
+                    if let Some(chosen) = self
+                        .threads
+                        .agent_picker
+                        .cycle(key.code == KeyCode::BackTab)
+                        .cloned()
+                    {
+                        self.say(
+                            Tone::Said,
+                            format!("Direct Chat agent: {}", chosen.name),
+                        );
+                    }
+                    self.mode = Mode::NewThread(text);
+                    vec![]
+                }
+                KeyCode::Char(d @ '1'..='8')
+                    if text.is_empty()
+                        && !key
+                            .modifiers
+                            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+                        && ((d as u8 - b'1') as usize) < self.threads.agent_picker.options.len() =>
+                {
+                    let idx = (d as u8 - b'1') as usize;
+                    if let Some(chosen) = self.threads.agent_picker.select_index(idx).cloned() {
+                        self.say(
+                            Tone::Said,
+                            format!("Direct Chat agent: {} — type prompt, Enter to start.", chosen.name),
+                        );
+                    }
+                    self.mode = Mode::NewThread(text);
+                    vec![]
+                }
+                _ => self.typing(
+                    key,
+                    text,
+                    |app, text| app.mode = Mode::NewThread(text),
+                    |app, text| app.new_thread(text),
+                ),
+            },
             Mode::ThreadSendBack(thread, text) => {
                 let (kept, sent) = (thread.clone(), thread);
                 self.typing(
@@ -938,6 +975,9 @@ impl App {
             Mode::ChatCompose(t) => {
                 grow(t);
                 self.chat.draft = t.clone();
+            }
+            Mode::AgentHandoff(m) if m.editing_note => {
+                grow(&mut m.note);
             }
             Mode::Steer(t)
             | Mode::NewTask(t, _)

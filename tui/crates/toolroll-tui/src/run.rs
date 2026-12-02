@@ -583,13 +583,69 @@ impl Loop {
                 if remote.is_none() {
                     drop(tokio::spawn(async move {
                         let result = client
-                            .act(
-                                "/settings/lead/on",
-                                &[("agent", plan.id()), ("return", "/chat")],
-                                "Lead membership saved.",
-                            )
+                            .switch_lead_provider(plan.id(), plan.model.as_deref())
                             .await;
                         let _ = tx.send(Msg::LeadSwitched(plan, result));
+                    }));
+                }
+            }
+            Effect::FetchHandoffPreview(task_id) => drop(tokio::spawn(async move {
+                let result = client.handoff_preview(&task_id).await;
+                let _ = tx.send(Msg::HandoffPreview(task_id, result));
+            })),
+            Effect::HandoffTask {
+                task_id,
+                to_agent,
+                to_model,
+                note,
+            } => drop(tokio::spawn(async move {
+                let result = client
+                    .handoff_task(&task_id, &to_agent, to_model.as_deref(), note.as_deref())
+                    .await;
+                let _ = tx.send(Msg::AgentHandedOff(result));
+            })),
+            Effect::HandoffDirectChat {
+                thread_id,
+                to_agent,
+                to_model,
+                note,
+            } => drop(tokio::spawn(async move {
+                let result = client
+                    .handoff_direct_chat(
+                        &thread_id,
+                        &to_agent,
+                        to_model.as_deref(),
+                        note.as_deref(),
+                    )
+                    .await;
+                let _ = tx.send(Msg::AgentHandedOff(result));
+            })),
+            Effect::FetchDirectChats => {
+                if remote.is_none() {
+                    drop(tokio::spawn(async move {
+                        let _ = tx.send(Msg::DirectChats(client.direct_chats().await));
+                    }));
+                }
+            }
+            Effect::StartDirectChat {
+                project,
+                prompt,
+                provider,
+                model,
+                request,
+            } => {
+                if remote.is_none() {
+                    drop(tokio::spawn(async move {
+                        let result = client
+                            .start_direct_chat(
+                                &project,
+                                &prompt,
+                                &provider,
+                                model.as_deref(),
+                                &request,
+                            )
+                            .await;
+                        let _ = tx.send(Msg::DirectChatStarted { provider, result });
                     }));
                 }
             }

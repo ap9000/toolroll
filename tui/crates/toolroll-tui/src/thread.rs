@@ -89,6 +89,70 @@ pub const THREAD_ANSWER_ELSEWHERE: &str =
 /// The look a thread's laid-out lines were coloured with.
 pub type ThreadLook = (crate::theme::Theme, crate::theme::Glyphs);
 
+/// One ready agent selectable in `T` (New thread / Direct Chat session).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThreadAgentOption {
+    pub id: String,
+    pub name: String,
+    pub model: Option<String>,
+    pub ready: bool,
+}
+
+/// Multi-agent picker state for `T` (`Mode::NewThread`): populated from ready agents
+/// (`1` Claude, `2` Codex, `3` Gemini / Neon, `4` Grok, …) so any ready agent can launch a Direct Chat.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ThreadAgentPicker {
+    pub options: Vec<ThreadAgentOption>,
+    pub selected: usize,
+    /// True once the operator explicitly picks an agent (`1`–`8` or `Tab`) or Direct Chats are active.
+    pub explicit: bool,
+}
+
+impl ThreadAgentPicker {
+    pub fn current(&self) -> Option<&ThreadAgentOption> {
+        self.options.get(self.selected)
+    }
+
+    pub fn cycle(&mut self, reverse: bool) -> Option<&ThreadAgentOption> {
+        if self.options.is_empty() {
+            return None;
+        }
+        let len = self.options.len();
+        self.selected = if reverse {
+            (self.selected + len - 1) % len
+        } else {
+            (self.selected + 1) % len
+        };
+        self.explicit = true;
+        self.options.get(self.selected)
+    }
+
+    pub fn select_index(&mut self, idx: usize) -> Option<&ThreadAgentOption> {
+        if idx < self.options.len() {
+            self.selected = idx;
+            self.explicit = true;
+            self.options.get(self.selected)
+        } else {
+            None
+        }
+    }
+}
+
+fn thread_agent_order(id: &str) -> u8 {
+    match id.to_ascii_lowercase().as_str() {
+        "claude" => 0,
+        "codex" => 1,
+        "gemini" | "neon" | "antigravity" => 2,
+        "grok" => 3,
+        "copilot" => 4,
+        "kiro" => 5,
+        "amp" => 6,
+        "droid" => 7,
+        "openrouter" => 8,
+        _ => 9,
+    }
+}
+
 /// The threads the console listed, and the one being watched.
 #[derive(Debug, Default)]
 pub struct Threads {
@@ -98,6 +162,12 @@ pub struct Threads {
     /// The console has answered at least once (on or off): until then the settings screen says it isn't known.
     pub answered: bool,
     pub fetching: bool,
+    /// Whether `/engine/direct-chats` reported Direct Chats as available (works on any ready agent without Claude-only `flexible-sign-in`).
+    pub direct_chats_available: bool,
+    /// Multi-agent Direct Chat models reported by `/engine/direct-chats`.
+    pub direct_models: Vec<toolroll_api::DirectChatModelOption>,
+    /// Multi-agent picker for `T` (`NewThread`).
+    pub agent_picker: ThreadAgentPicker,
     pub rows: Vec<ThreadRow>,
     pub view: Option<ThreadView>,
     /// What the person has looked at, per thread: the news key (news_key) of its latest turn and Ship when it was last
@@ -161,6 +231,72 @@ pub struct ThreadPin {
 }
 
 impl Threads {
+    /// Rebuild the `T` multi-agent picker from detected ready agents and any Direct Chat models.
+    pub fn refresh_agent_picker(&mut self, agents: Option<&toolroll_api::AgentsRead>) {
+        let prev_id = self.agent_picker.current().map(|a| a.id.clone());
+        let mut options: Vec<ThreadAgentOption> = vec![];
+        let model_for = |provider: &str| -> Option<String> {
+            self.direct_models
+                .iter()
+                .find(|m| m.provider.eq_ignore_ascii_case(provider))
+                .map(|m| m.id.clone())
+                .or_else(|| {
+                    provider
+                        .eq_ignore_ascii_case("gemini")
+                        .then(|| "gemini-4-neon".to_string())
+                })
+        };
+        if let Some(read) = agents {
+            for row in &read.agents {
+                if row.ready || row.state == "signed-in" {
+                    let name = if row.id.eq_ignore_ascii_case("claude")
+                        && read
+                            .agents
+                            .iter()
+                            .filter(|a| a.ready || a.state == "signed-in")
+                            .count()
+                            == 1
+                    {
+                        clean(&row.name)
+                    } else {
+                        toolroll_api::agent_display_name(&row.id)
+                    };
+                    options.push(ThreadAgentOption {
+                        id: row.id.clone(),
+                        name,
+                        model: model_for(&row.id),
+                        ready: row.ready,
+                    });
+                }
+            }
+        }
+        for m in &self.direct_models {
+            if !options
+                .iter()
+                .any(|o| o.id.eq_ignore_ascii_case(&m.provider))
+            {
+                options.push(ThreadAgentOption {
+                    id: m.provider.clone(),
+                    name: toolroll_api::agent_display_name(&m.provider),
+                    model: Some(m.id.clone()),
+                    ready: true,
+                });
+            }
+        }
+        options.sort_by_key(|o| (!o.ready, thread_agent_order(&o.id), o.name.clone()));
+        options.truncate(8);
+        self.agent_picker.options = options;
+        self.agent_picker.selected = prev_id
+            .and_then(|id| {
+                self.agent_picker
+                    .options
+                    .iter()
+                    .position(|o| o.id.eq_ignore_ascii_case(&id))
+            })
+            .unwrap_or(0)
+            .min(self.agent_picker.options.len().saturating_sub(1));
+    }
+
     /// The list's rows from the console's answer.
     pub fn listed(&mut self, list: LiveThreads) {
         self.fetching = false;
@@ -898,10 +1034,14 @@ pub fn draw_panel(f: &mut Frame, app: &mut App, item: &Item, area: Rect) {
         .as_ref()
         .map(|f| clean(&f.title))
         .unwrap_or_else(|| item.title.clone());
-    let second = facts
+    let mut second = facts
         .as_ref()
         .map(facts_line)
         .unwrap_or_else(|| item.detail.clone());
+    if let Some(chain) = app.relay_chains.get(&item.id).filter(|c| !c.is_empty()) {
+        second.push_str(" · ");
+        second.push_str(&toolroll_api::format_relay_chain(chain));
+    }
     f.render_widget(
         Paragraph::new(vec![
             Line::from(Span::styled(fit(&title, w), ink())),

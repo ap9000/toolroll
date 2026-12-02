@@ -141,6 +141,10 @@ pub struct LiveFleetTile {
     pub parent_run: Option<i64>,
     #[serde(default)]
     pub task_href: Option<String>,
+    #[serde(default)]
+    pub coordinator: Option<String>,
+    #[serde(default)]
+    pub relay_chain: Vec<String>,
 }
 
 /// Fleet snapshot returned by `GET /agents/live`.
