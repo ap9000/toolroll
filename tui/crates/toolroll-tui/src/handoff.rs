@@ -393,7 +393,7 @@ pub fn on_preview(
             // The engine answered with the project's configured builders, and there are none to pick: say so
             // rather than offering agents a task can't run on.
             modal.error = Some(
-                "No other agent is set up to build in this project. Add one in Settings → Models.".into(),
+                "No other builder is set up for this project. Add one in Settings → Models (w opens it).".into(),
             );
         } else if preview.ready_agents.is_empty() {
             preview.ready_agents = fallback_ready_agents(app);

@@ -16556,25 +16556,32 @@ async function logTaskCommand(
   return EXIT.ok;
 }
 
-/** Resolve an operator identity for ergonomic local CLI commands (`task send`, `task handoff`). */
+/**
+ * Who runs `task send` / `task handoff`: the terminal UI's local owner (its own door); else `--as/--token`, the ordinary
+ * approver check; else, on a laptop install (local mode on), the person at this computer's terminal (an interactive
+ * terminal, not an agent: laptopSeamsOf) as the local owner, with no password. Anything else says who to be.
+ */
 async function resolveLocalOrAuthedActor(
   command: string,
   flags: Map<string, string | true>,
   context: Context,
-): Promise<{ ok: true; name: string } | { ok: false; code: number }> {
+): Promise<{ ok: true; name: string; principal: LocalPrincipal | null } | { ok: false; code: number }> {
   const { store, write, json } = context;
   const local = currentLocalOwner();
-  if (local !== null) return { ok: true, name: local.account };
+  if (local !== null) return { ok: true, name: local.account, principal: null };
   const hasExplicitCreds = text(flags, "as") !== undefined || text(flags, "token") !== undefined || context.principal !== undefined || context.leadToken !== undefined;
   if (hasExplicitCreds) {
     const acting = await askCredentials(flags, context);
     if (acting === null) return { ok: false, code: fail(write, json, command, "usage", "pass `--as <you> --token <t>`", EXIT.usage) };
     const authed = authenticateApprover(store, acting.name, acting.token);
     if (!authed.ok) return { ok: false, code: fail(write, json, command, "not-an-approver", "that is not an approver, or the token does not match", EXIT.refused) };
-    return { ok: true, name: acting.name };
+    return { ok: true, name: acting.name, principal: null };
   }
-  // On a laptop install the CLI already runs as the local owner (above), with no password. Anywhere else a person
-  // says who they are.
+  if (localModeOn(store) && laptopSeamsOf(context).terminal) {
+    const [verb, sub] = command.split(" ");
+    const admitted = localOwnerCommand(store, verb!, sub === undefined ? [] : [sub], flags);
+    if (admitted.ok) return { ok: true, name: admitted.principal.account, principal: admitted.principal };
+  }
   return { ok: false, code: fail(write, json, command, "usage", "say who you are: `--as <you> --token <t>`", EXIT.usage) };
 }
 
@@ -16592,7 +16599,8 @@ async function sendTaskCommand(
   }
   const actor = await resolveLocalOrAuthedActor("task send", flags, context);
   if (!actor.ok) return actor.code;
-  const filed = store.fileSteerNote(id, verifiedAuthor(actor.name), note, context.now, mutationFrom(flags, context.now));
+  const file = () => store.fileSteerNote(id, verifiedAuthor(actor.name), note, context.now, mutationFrom(flags, context.now));
+  const filed = actor.principal === null ? file() : asLocalOwner(actor.principal, file);
   if (!filed.ok) {
     const detail =
       filed.reason === "unknown-task"
@@ -16626,7 +16634,7 @@ async function handoffTaskCommand(
   }
   const actor = await resolveLocalOrAuthedActor("task handoff", flags, context);
   if (!actor.ok) return actor.code;
-  const res = executeTaskHandoff(store, {
+  const handOff = () => executeTaskHandoff(store, {
     taskId: id,
     toAgent,
     ...(toModel !== undefined ? { toModel } : {}),
@@ -16635,6 +16643,7 @@ async function handoffTaskCommand(
     evidenceRoot,
     now,
   });
+  const res = actor.principal === null ? handOff() : asLocalOwner(actor.principal, handOff);
   if (!res.ok) {
     return fail(write, json, "task handoff", res.reason, res.error, res.status === 400 ? EXIT.usage : EXIT.refused);
   }

@@ -243,6 +243,11 @@ describe("task worktree handoff, relay chains, and live tiles", () => {
       expect(steers[0]!.note).toContain("[Agent Handoff Packet v1]");
       expect(steers[0]!.note).toContain("Harden edge-case tests");
 
+      // Handing it to the builder it already has changes nothing, and says so; the preview doesn't offer it.
+      expect(executeTaskHandoff(store, { taskId: "t-handoff", toAgent: "codex", by: "operator", now })).toMatchObject({ ok: false, error: "Codex (gpt-6-astra) is already this task's builder." });
+      expect(previewTaskHandoff(store, "t-handoff", { now })!.readyAgents.map(one => one.id)).not.toContain("codex");
+      expect(store.listSteerNotes(ref.id)).toHaveLength(1);
+
       // Hop 2: codex -> gemini, no model named: the configured one is used.
       const hop2 = executeTaskHandoff(store, {
         taskId: "t-handoff",

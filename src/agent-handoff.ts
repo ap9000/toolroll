@@ -665,12 +665,12 @@ export function handoffTargetsOf(store: Store, taskId: string, ref: TaskRef, now
 
 /** A project's configured builders (one entry per provider), under `route` when a task has one. */
 export function buildTargetsOf(store: Store, repo: string | null, route: Parameters<typeof agentChoicesFor>[2] = null): HandoffReadyAgent[] {
-  const choices = agentChoicesFor(store, repo, route).build.filter(one => one.selectable);
+  // The builder the task already has isn't a handoff target: handing a task to the agent it's on changes nothing.
+  const choices = agentChoicesFor(store, repo, route).build.filter(one => one.selectable && !one.current);
   const byProvider = new Map<string, HandoffReadyAgent>();
   for (const one of choices) {
     const entry = byProvider.get(one.provider) ?? { id: one.provider, name: agentLabel(one.provider), model: one.model, models: [] };
     if (!entry.models.includes(one.model)) entry.models.push(one.model);
-    if (one.current) entry.model = one.model;
     byProvider.set(one.provider, entry);
   }
   return [...byProvider.values()];
@@ -757,6 +757,11 @@ export function executeTaskHandoff(store: Store, input: ExecuteTaskHandoffInput)
   }
   const targets = handoffTargetsOf(store, input.taskId, ref, now);
   const target = targets.find(one => one.id === toAgent);
+  const routed = routeOfTask(store, input.taskId, ref, now);
+  const builder = routed !== null && routed.kind === "route" ? routed.route.legs.find(leg => leg.phase === "build") ?? null : null;
+  if (builder !== null && builder.provider === toAgent && (askedModel === null ? target === undefined : builder.model === askedModel || (builder.model ?? "").includes(askedModel))) {
+    return refuse(409, "refused", `${agentLabel(toAgent)} (${builder.model}) is already this task's builder.`);
+  }
   if (target === undefined) {
     const others = targets.map(one => one.name).join(", ");
     return refuse(409, "not-configured", `${agentLabel(toAgent)} isn't set up to build in this project${others === "" ? "" : ` (you can hand off to ${others})`}. Add it in Settings → Models.`);

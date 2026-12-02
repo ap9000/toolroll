@@ -442,6 +442,17 @@ pub(super) fn layout_steps(
         for l in wrap(&clean(headline), w) {
             lines.push(Line::from(Span::styled(l, ink())));
         }
+        // "Needs you" on a task with no plan asked for yet: nothing else on the screen says what to do, so say it
+        // (every other step that needs you explains itself in its own card).
+        if headline.eq_ignore_ascii_case("Needs you") && app.live_run().is_none() && app.plan_pins().is_some() {
+            let key = app.prefs.settings.keymap.key_words(crate::keys::Action::Pause);
+            if !key.is_empty() {
+                lines.push(Line::from(Span::styled(
+                    format!("No plan yet. Press {key} to ask for one."),
+                    dim(),
+                )));
+            }
+        }
         // Work already on its branch says so under its headline, as the task page leads with it.
         if let Some(landing) = &steps.landing {
             for l in wrap(&clean(&landing.words), w) {
