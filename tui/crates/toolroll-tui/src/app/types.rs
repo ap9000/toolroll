@@ -1243,7 +1243,7 @@ impl StepLink {
                     .as_ref()
                     .map(|terms| StepDestination::Plan(terms.key.clone()))
             }
-            "build" if card.mark == "live" => steps.live_run.map(StepDestination::Live),
+            "build" if card.mark == "live" => Some(StepDestination::Live(steps.live_run.unwrap_or(0))),
             "ready" => steps
                 .review
                 .as_ref()

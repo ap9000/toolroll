@@ -3958,7 +3958,14 @@ public final class WorkbenchStore {
             return
         }
         guard let client else { return }
-        let targetProject = selectedRow?.project ?? selectedProject ?? allProjects.first
+        let taskRow = workRowsResponse.rows.first(where: { $0.id == taskId })
+            ?? archivedRows.first(where: { $0.id == taskId })
+        let stepProject = stepCards?.task.id == taskId ? stepCards?.task.project : nil
+        let rawProject = [taskRow?.project, stepProject, selectedRow?.project, selectedProject, allProjects.first]
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first(where: { !$0.isEmpty })
+        let targetProject = rawProject.flatMap { resolvedProjectPath(for: $0) } ?? rawProject
+        let targetProjectName = rawProject.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "the project"
         let buildStepRun = stepCards?.cards
             .first(where: { $0.label.lowercased().contains("build") })?
             .runs.max()
@@ -3983,7 +3990,7 @@ public final class WorkbenchStore {
                 let why = started.note.map { " \($0)" } ?? " This task has no saved build to open yet."
                 notice = WorkbenchNotice(
                     kind: .info,
-                    message: "Opened a scratch shell on \(targetProject ?? "the project")'s own branch.\(why) Agents run in the background; watch them in Activity."
+                    message: "Opened a scratch shell on \(targetProjectName)'s own branch.\(why) Agents run in the background; watch them in Activity."
                 )
             } else {
                 notice = WorkbenchNotice(

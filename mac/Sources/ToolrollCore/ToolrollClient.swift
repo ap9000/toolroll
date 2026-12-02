@@ -2064,10 +2064,22 @@ public actor ToolrollClient {
             }
 
             let resolvedRepo: String? = {
-                guard let projects = state?.projects else { return nil }
-                if let p = project, !p.isEmpty,
-                   let match = projects.first(where: { $0.name.lowercased() == p.lowercased() || $0.path.hasSuffix("/\(p)") }) {
-                    return match.path
+                guard let projects = state?.projects else {
+                    if let p = project, p.hasPrefix("/") { return p }
+                    return nil
+                }
+                if let p = project, !p.isEmpty {
+                    let pLower = p.lowercased()
+                    let pBase = URL(fileURLWithPath: p).lastPathComponent.lowercased()
+                    if let match = projects.first(where: {
+                        $0.path == p
+                            || $0.name.lowercased() == pLower
+                            || $0.name.lowercased() == pBase
+                            || $0.path.hasSuffix("/\(p)")
+                    }) {
+                        return match.path
+                    }
+                    if p.hasPrefix("/") { return p }
                 }
                 return projects.first?.path
             }()
@@ -2086,8 +2098,11 @@ public actor ToolrollClient {
             }
 
             // 3. No committed build available to take over yet: reuse or start a repo-level scratch shell
+            let projectBase = project.map { URL(fileURLWithPath: $0).lastPathComponent.lowercased() }
             if let existingForProject = state?.sessions.first(where: {
-                $0.endedAt == nil && $0.program == program && $0.task == nil && project != nil && $0.project == project
+                $0.endedAt == nil && $0.program == program && $0.task == nil && project != nil
+                    && ($0.project.lowercased() == project!.lowercased()
+                        || $0.project.lowercased() == projectBase)
             }) {
                 return StartRemoteTerminalResponse(
                     ok: true,

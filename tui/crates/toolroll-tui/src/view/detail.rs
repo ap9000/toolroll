@@ -916,6 +916,13 @@ pub fn live_head(app: &App, item: &Item, room: Room) -> (Vec<Line<'static>>, boo
         "Reading…".to_string()
     } else if !item.is_task {
         format!("{} Press w to open it in the browser.", item.detail)
+    } else if app.steps.as_ref().is_some_and(|s| {
+        s.cards
+            .iter()
+            .flatten()
+            .any(|c| c.key == "build" && c.mark == "live")
+    }) {
+        "Preparing git worktree and starting the builder… Live output will stream here once the agent starts. If this stays stuck, check the repo's git state (for iCloud-synced folders, make sure .git/objects are downloaded locally).".to_string()
     } else {
         "Nothing is building on this task.".to_string()
     };
