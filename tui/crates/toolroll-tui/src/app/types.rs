@@ -1267,6 +1267,15 @@ pub struct StepNavigation {
     pub reveal: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NextStepAction {
+    Accept,
+    SendBack,
+    ViewDiff,
+    OpenTerminal,
+    OpenLead,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Areas {
     pub builder_button: Option<(Rect, String)>,
@@ -1276,6 +1285,9 @@ pub struct Areas {
     pub builder_controls: Vec<(Rect, BuilderControl)>,
     pub list: Rect,
     pub steps: Vec<(Rect, Tab, StepLink)>,
+    pub diff_files: Vec<(Rect, usize)>,
+    pub diff_files_rail: Rect,
+    pub next_step_actions: Vec<(Rect, NextStepAction)>,
     pub approval_dialog: Rect,
     pub approval_controls: Vec<(Rect, KeyCode)>,
     pub steer_targets: Vec<(Rect, i64, ComposerClick)>,

@@ -135,6 +135,12 @@ pub(crate) fn draw_diff(f: &mut Frame, app: &mut App, area: Rect) {
             .saturating_sub(shown_files / 2)
             .min(n.saturating_sub(shown_files));
         for (i, file) in diff.files.iter().enumerate().skip(first).take(shown_files) {
+            let row_y = code_area.y + head.len() as u16;
+            if row_y < code_area.bottom() {
+                app.areas
+                    .diff_files
+                    .push((Rect::new(code_area.x, row_y, code_area.width, 1), i));
+            }
             let here = i == app.diff_index;
             let style = if here {
                 selected().add_modifier(Modifier::BOLD)
@@ -320,7 +326,8 @@ pub(crate) fn draw_diff(f: &mut Frame, app: &mut App, area: Rect) {
 
 /// The changed files as a column: each file's name, then its folder and counts, the one on screen lit (a window of
 /// them around it when they don't all fit).
-pub(super) fn draw_files(f: &mut Frame, app: &App, diff: &toolroll_api::ResultDiff, area: Rect) {
+pub(super) fn draw_files(f: &mut Frame, app: &mut App, diff: &toolroll_api::ResultDiff, area: Rect) {
+    app.areas.diff_files_rail = area;
     let fills = crate::theme::fills();
     if fills {
         sheet::paint(f.buffer_mut(), area, base().patch(crate::theme::raised()));
@@ -357,6 +364,13 @@ pub(super) fn draw_files(f: &mut Frame, app: &App, diff: &toolroll_api::ResultDi
         .saturating_sub(shown / 2)
         .min(n.saturating_sub(shown));
     for (i, file) in diff.files.iter().enumerate().skip(first).take(shown) {
+        let entry_y = inner.y + lines.len() as u16;
+        let entry_h = (per_file as u16).min(inner.bottom().saturating_sub(entry_y));
+        if entry_h > 0 {
+            app.areas
+                .diff_files
+                .push((Rect::new(area.x, entry_y, area.width, entry_h), i));
+        }
         let here = i == app.diff_index;
         let path = clean(&file.path);
         let (dir, name) = match path.rsplit_once('/') {
@@ -400,9 +414,9 @@ pub(super) fn draw_files(f: &mut Frame, app: &App, diff: &toolroll_api::ResultDi
     f.render_widget(Paragraph::new(lines), inner);
 }
 
-/// The decision row under a result waiting for you: the needs-you chip, what it is, and its two acts (Accept the one
-/// ink verb), all inside an ink outline.
-pub(super) fn draw_decision(f: &mut Frame, app: &App, area: Rect) {
+/// The decision row under a result waiting for you: the needs-you chip, what it is, and its clickable acts (Accept the
+/// one ink verb, plus guided next-step buttons when blockers exist), all inside an ink outline.
+pub(super) fn draw_decision(f: &mut Frame, app: &mut App, area: Rect) {
     sheet::outline(f.buffer_mut(), area, needs_you());
     let inner = Rect {
         x: area.x + 2,
@@ -410,25 +424,62 @@ pub(super) fn draw_decision(f: &mut Frame, app: &App, area: Rect) {
         width: area.width.saturating_sub(4),
         height: 1,
     };
-    let mut acts = vec![];
+    let has_blockers = app
+        .steps_here()
+        .and_then(|s| s.review.as_ref())
+        .is_some_and(|r| !r.accept.blockers.is_empty());
+    let mut acts: Vec<(Span<'static>, Option<crate::app::NextStepAction>)> = vec![];
     let accept = key_name(app, Action::Accept);
     let back = key_name(app, Action::SendBack);
+    if has_blockers && inner.width >= 76 {
+        acts.push((
+            sheet::button("Ask Lead", "", false),
+            Some(crate::app::NextStepAction::OpenLead),
+        ));
+        acts.push((Span::raw(" "), None));
+        acts.push((
+            sheet::button("Terminal", "t", false),
+            Some(crate::app::NextStepAction::OpenTerminal),
+        ));
+        acts.push((Span::raw(" "), None));
+    }
     if !accept.is_empty() {
-        acts.push(sheet::button("Accept", &accept, true));
+        acts.push((
+            sheet::button("Accept", &accept, true),
+            Some(crate::app::NextStepAction::Accept),
+        ));
     }
     if !back.is_empty() {
-        acts.push(Span::raw(" "));
-        acts.push(sheet::button("Send back", &back, false));
+        acts.push((Span::raw(" "), None));
+        acts.push((
+            sheet::button("Send back", &back, false),
+            Some(crate::app::NextStepAction::SendBack),
+        ));
     }
-    let acts_w = sheet::spans_width(&acts);
+    let act_spans: Vec<Span<'static>> = acts.iter().map(|(s, _)| s.clone()).collect();
+    let acts_w = sheet::spans_width(&act_spans);
     let mut spans = vec![sheet::chip("Needs you"), Span::raw("  ")];
     let room = (inner.width as usize).saturating_sub(acts_w + 14);
-    spans.push(Span::styled(fit("Check this result", room), ink()));
+    let prompt = if has_blockers {
+        "Hit snags · pick next step"
+    } else {
+        "Check this result"
+    };
+    spans.push(Span::styled(fit(prompt, room), ink()));
     let used = sheet::spans_width(&spans);
-    spans.push(Span::raw(
-        " ".repeat((inner.width as usize).saturating_sub(used + acts_w)),
-    ));
-    spans.extend(acts);
+    let pad = (inner.width as usize).saturating_sub(used + acts_w);
+    spans.push(Span::raw(" ".repeat(pad)));
+    let mut cursor_x = inner.x + (used + pad) as u16;
+    for (span, action) in acts {
+        let sw = width(&span.content) as u16;
+        if let Some(act) = action {
+            app.areas
+                .next_step_actions
+                .push((Rect::new(cursor_x, inner.y, sw, 1), act));
+        }
+        cursor_x = cursor_x.saturating_add(sw);
+        spans.push(span);
+    }
     f.render_widget(Paragraph::new(Line::from(spans)), inner);
 }
 

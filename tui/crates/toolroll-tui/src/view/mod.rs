@@ -168,6 +168,9 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     crate::theme::set_look(app.prefs.theme, app.prefs.settings.glyphs);
     app.areas.links.clear();
     app.areas.steps.clear();
+    app.areas.diff_files.clear();
+    app.areas.diff_files_rail = Rect::default();
+    app.areas.next_step_actions.clear();
     app.areas.builder_button = None;
     app.areas.builder_controls.clear();
     app.areas.lead_providers_button = Rect::default();
