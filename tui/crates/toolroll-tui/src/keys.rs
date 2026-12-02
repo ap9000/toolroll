@@ -92,6 +92,7 @@ actions! {
     NextNeedsYou = "next-needs-you", Global, Move, "Next thing that needs you (oldest first)", ["!"];
     PreviousNeedsYou = "previous-needs-you", Global, Move, "Previous thing that needs you", ["@"];
     JumpBack = "jump-back", Global, Move, "Back to where each jump left from (again right away: forward)", ["'"];
+    Goto = "goto", Global, Move, "Go to view or filter (n/w/f/d/p/a/l/c/b/g)", ["g"];
     Search = "search", Global, Act, "Filter the list (or search this pane when focused)", ["/"];
     OpenInEditor = "open-in-editor", Global, Act, "Open this pane's text in your $EDITOR", ["ctrl-e"];
     Palette = "palette", Global, Act, "Every action, task, project and setting", [":", "ctrl-k"];
@@ -134,18 +135,19 @@ actions! {
     Costs = "costs", Global, Setting, "Show or hide costs, for this session", [];
     KeyBar = "key-bar", Global, Setting, "Show or hide the key bar, for this session", [];
     Settings = "settings", Global, Setting, "Settings in use", [];
+    Directions = "directions", Global, Setting, "Standing directions (view / add rules)", [];
     TaskBuilder = "change-task-builder", Global, Act, "Change builder for this task", ["m"];
     Models = "models", Global, Setting, "Models for new tasks: change role assignments", ["M"];
     Agents = "agents", Global, Act, "Agents: add one, sign in, choose models", ["A"];
     LineDown = "line-down", Diff, Diff, "Next line", ["j", "down"];
     LineUp = "line-up", Diff, Diff, "Previous line", ["k", "up"];
-    Top = "top", Diff, Diff, "First line of the file", ["home", "g"];
+    Top = "top", Diff, Diff, "First line of the file", ["home"];
     NextHunk = "next-hunk", Diff, Diff, "Next hunk", ["]"];
     PreviousHunk = "previous-hunk", Diff, Diff, "Previous hunk", ["["];
     NextFile = "next-file", Diff, Diff, "Next file", ["}"];
     PreviousFile = "previous-file", Diff, Diff, "Previous file", ["{"];
-    NextNote = "next-note", Diff, Diff, "Next note", ["n"];
-    PreviousNote = "previous-note", Diff, Diff, "Previous note", ["N"];
+    NextNote = "next-note", Diff, Diff, "Next note", [")"];
+    PreviousNote = "previous-note", Diff, Diff, "Previous note", ["("];
     Note = "note", Diff, Diff, "A note on the line or hunk (kept here until you send)", ["c"];
     RemoveNote = "remove-note", Diff, Diff, "Remove the note under the cursor", ["backspace", "delete"];
     MoreAbove = "more-above", Diff, Diff, "More lines above the hunk", ["e"];
@@ -274,6 +276,11 @@ const PAIRS: &[(Action, Action, &str)] = &[
         "Next / previous that needs you",
     ),
     (
+        Action::JumpBack,
+        Action::Goto,
+        "Jump back / go to view or filter",
+    ),
+    (
         Action::ListNarrower,
         Action::ListWider,
         "Narrower / wider list (or split)",
@@ -363,6 +370,7 @@ fn help_words(a: Action) -> Option<&'static str> {
         Action::SendBack => "Send back with a note; retry if failed",
         Action::TakeOver => "Open build shell",
         Action::JumpBack => "Jump back (again: forward)",
+        Action::Goto => "Go to view or filter (gg: top)",
         Action::Search => "Filter list / search focused pane",
         Action::OpenInEditor => "Open this pane in $EDITOR",
         Action::Equalize => "Even splits, usual list width",

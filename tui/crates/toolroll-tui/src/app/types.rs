@@ -531,6 +531,10 @@ pub enum Mode {
     ConfirmProposal(crate::chat::ProposalPin),
     /// Compact Live Fleet Overview modal (`L`): active agents, selection, focus/split/pause/steer/stop.
     LiveFleet,
+    /// Fast `g` Goto & State-Filter popup (`goto.rs`).
+    Goto,
+    /// Standing Directions quick viewer & adder (`:directions`, `directions.rs`).
+    Directions(crate::directions::DirectionsModal),
     Help,
     /// The settings in use and their file (settings.rs): read-only, but `t` changes the theme for the session.
     Settings,
@@ -1023,6 +1027,18 @@ pub enum Effect {
     },
     /// Remove a queued follow-up message (POST /chat/queued/<id>/remove).
     QueuedRemove(i64),
+    /// Take back the most recently sent Lead Chat message within 60s (`POST /engine/chat/take-back`).
+    ChatTakeBack {
+        project: Option<String>,
+        message_id: Option<i64>,
+    },
+    /// Fetch Standing Directions (`GET /engine/directions`).
+    FetchDirections,
+    /// Add a Standing Direction (`POST /engine/directions`).
+    AddDirection {
+        text: String,
+        scope: Option<String>,
+    },
 }
 
 /// One read of a task's changes: which task, which build (None: the newest), and the request's generation. Its answer
@@ -1151,6 +1167,16 @@ pub enum Msg {
         id: i64,
         op: &'static str,
         result: Result<ProposalActOutcome, ApiError>,
+    },
+    /// 60s Lead Chat Take Back outcome (`POST /engine/chat/take-back`).
+    ChatTakenBack(Result<toolroll_api::ChatTakeBackOutcome, ApiError>),
+    /// Standing Directions list read (`GET /engine/directions`).
+    Directions(Result<toolroll_api::DirectionsListOutcome, ApiError>),
+    /// Standing Direction add outcome (`POST /engine/directions`).
+    DirectionAdded {
+        text: String,
+        scope: Option<String>,
+        result: Result<toolroll_api::DirectionAddOutcome, ApiError>,
     },
 }
 

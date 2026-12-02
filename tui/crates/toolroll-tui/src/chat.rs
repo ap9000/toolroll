@@ -70,6 +70,18 @@ pub struct ProposalPin {
     pub seen_end: bool,
 }
 
+/// Duration (in seconds) during which a sent Lead Chat message can be taken back with `Ctrl-Z`.
+pub const TAKE_BACK_WINDOW_SECS: i64 = 60;
+
+/// Metadata for a recently sent Lead Chat message eligible for 60s `Ctrl-Z` Take Back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TakeBackWindow {
+    pub text: String,
+    pub sent_at: i64,
+    pub project: Option<String>,
+    pub message_id: Option<i64>,
+}
+
 /// State of the central Lead chat panel.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct LeadChatState {
@@ -95,6 +107,10 @@ pub struct LeadChatState {
     /// Optimistically displayed operator message immediately after hitting Enter, cleared once synced from server.
     pub optimistic_sent: Option<String>,
     pub last_submission: Option<String>,
+    /// Active 60s Take Back window for the most recently sent operator message (`Ctrl-Z`).
+    pub take_back: Option<TakeBackWindow>,
+    /// True while a `POST /engine/chat/take-back` request is in flight.
+    pub taking_back: bool,
     pub seen_provider_issue: Option<(String, Option<i64>, Option<i64>, String)>,
     pub checking_providers: bool,
     pub switching_provider: bool,
@@ -163,6 +179,17 @@ impl LeadChatState {
 
     pub fn pending_proposals(&self) -> i64 {
         self.data.as_ref().map(|d| d.pending_proposals).unwrap_or(0)
+    }
+
+    /// Seconds remaining in the 60s Take Back window (`Ctrl-Z`), or `None` if unavailable/expired.
+    pub fn take_back_remaining(&self, now: i64) -> Option<i64> {
+        let tb = self.take_back.as_ref()?;
+        let elapsed = now.saturating_sub(tb.sent_at);
+        if elapsed < 0 {
+            return Some(TAKE_BACK_WINDOW_SECS);
+        }
+        let remaining = TAKE_BACK_WINDOW_SECS - elapsed;
+        (remaining > 0).then_some(remaining)
     }
 
     pub fn apply_data(&mut self, chat: LeadChat) {
@@ -990,18 +1017,46 @@ fn draw_chatbox(
     }
 
     let can_submit = can_send && !app.chat.sending && !app.chat.draft.trim().is_empty();
+    let take_back_rem = app.chat.take_back_remaining(app.now);
     let bottom = if can_submit {
         let label = if busy { " Queue " } else { " Send " };
-        let fill = inner_w - width(label) - 1;
+        let tb_hint = take_back_rem
+            .map(|r| format!(" Ctrl-Z Take back ({r}s) "))
+            .filter(|h| inner_w >= width(h) + width(label) + 4);
+        let fill = inner_w.saturating_sub(width(label) + 1);
         app.areas.lead_send = Rect::new(
             area.x + 1 + fill as u16,
             area.bottom() - 1,
             width(label) as u16,
             1,
         );
+        if let Some(hint) = tb_hint {
+            let mid = fill.saturating_sub(width(&hint) + 1);
+            Line::from(vec![
+                Span::styled("╰─", border_style),
+                Span::styled(hint, dim()),
+                Span::styled("─".repeat(mid), border_style),
+                Span::styled(label, selected()),
+                Span::styled("─╯", border_style),
+            ])
+        } else {
+            Line::from(vec![
+                Span::styled(format!("╰{}", "─".repeat(fill)), border_style),
+                Span::styled(label, selected()),
+                Span::styled("─╯", border_style),
+            ])
+        }
+    } else if let Some(rem) = take_back_rem {
+        let hint = if app.chat.taking_back {
+            " Taking back… ".to_string()
+        } else {
+            format!(" Ctrl-Z Take back ({rem}s) ")
+        };
+        let hint_fit = fit(&hint, inner_w.saturating_sub(2));
+        let left_fill = inner_w.saturating_sub(width(&hint_fit) + 1);
         Line::from(vec![
-            Span::styled(format!("╰{}", "─".repeat(fill)), border_style),
-            Span::styled(label, selected()),
+            Span::styled(format!("╰{}", "─".repeat(left_fill)), border_style),
+            Span::styled(hint_fit, dim()),
             Span::styled("─╯", border_style),
         ])
     } else if typing && !app.chat.hits.is_empty() && inner_w >= 20 {

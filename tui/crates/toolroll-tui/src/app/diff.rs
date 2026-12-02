@@ -446,13 +446,8 @@ impl App {
             }
             None => {
                 let words = if self.drafts.get(&(task, run)).is_none_or(Vec::is_empty) {
-                    // `n` here is the next note, not New task: say how to get to that too.
-                    let keymap = &self.prefs.settings.keymap;
-                    let (note, new) = (
-                        keymap.key_words(Action::Note),
-                        keymap.key_words(Action::NewTask),
-                    );
-                    format!("No notes yet: {note} leaves one on a line. Esc leaves the diff; then {new} is a new task.")
+                    let note = self.prefs.settings.keymap.key_words(Action::Note);
+                    format!("No notes yet: {note} leaves one on a line.")
                 } else if forward {
                     "No more notes after this one.".to_string()
                 } else {

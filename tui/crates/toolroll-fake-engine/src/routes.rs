@@ -8,6 +8,10 @@ pub(super) fn router(shared: Shared) -> Router {
         .route("/engine/agents", get(agents))
         .route("/engine/models", get(models))
         .route("/engine/chat", get(lead_chat))
+        .route("/engine/chat/take-back", post(chat_take_back))
+        .route("/chat/take-back", post(chat_take_back))
+        .route("/engine/directions", get(directions_list).post(directions_add))
+        .route("/api/directions", get(directions_list).post(directions_add))
         .route("/engine/lead/provider", post(lead_provider))
         .route("/engine/tasks/{task}/handoff-preview", get(handoff_preview))
         .route("/engine/tasks/{task}/handoff", post(task_handoff))
@@ -610,4 +614,77 @@ async fn direct_chat_start(
             "room": room,
         }),
     )
+}
+
+async fn chat_take_back(
+    AxState(s): AxState<Shared>,
+    uri: axum::http::Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if let Err(r) = admitted(&s, &headers, uri.path()) {
+        return r;
+    }
+    let payload: Value = serde_json::from_slice(&body).unwrap_or_else(|_| json!({}));
+    let mut st = s.state.lock().unwrap();
+    st.json_posts.push((uri.path().to_string(), payload));
+    if st.take_back_unsupported {
+        return json_answer(404, json!({ "error": "not found" }));
+    }
+    json_answer(
+        200,
+        json!({
+            "ok": true,
+            "messageId": 77,
+            "restoredText": st.take_back_text,
+        }),
+    )
+}
+
+async fn directions_list(
+    AxState(s): AxState<Shared>,
+    uri: axum::http::Uri,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(r) = admitted(&s, &headers, uri.path()) {
+        return r;
+    }
+    let st = s.state.lock().unwrap();
+    if st.directions_unsupported {
+        return json_answer(404, json!({ "error": "not found" }));
+    }
+    json_answer(200, json!({ "directions": st.directions }))
+}
+
+async fn directions_add(
+    AxState(s): AxState<Shared>,
+    uri: axum::http::Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if let Err(r) = admitted(&s, &headers, uri.path()) {
+        return r;
+    }
+    let payload: Value = serde_json::from_slice(&body).unwrap_or_else(|_| json!({}));
+    let mut st = s.state.lock().unwrap();
+    st.json_posts.push((uri.path().to_string(), payload.clone()));
+    if st.directions_unsupported {
+        return json_answer(404, json!({ "error": "not found" }));
+    }
+    let text = payload["text"].as_str().unwrap_or("").trim().to_string();
+    if text.is_empty() {
+        return json_answer(400, json!({ "error": "Direction text is required." }));
+    }
+    let scope = payload["scope"].as_str().unwrap_or("global").to_string();
+    let dir = json!({
+        "id": format!("dir_{}", st.directions.len() + 1),
+        "scope": scope,
+        "text": text,
+        "enabled": true,
+        "source": "user",
+        "createdAt": AT,
+        "updatedAt": AT
+    });
+    st.directions.push(dir.clone());
+    json_answer(201, json!({ "direction": dir }))
 }

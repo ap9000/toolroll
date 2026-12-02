@@ -1,6 +1,7 @@
 //! Toolroll's engine API, typed: the client the terminal workbench reads and acts through (src/contracts/engine-api.ts).
 pub mod client;
 pub mod connection;
+pub mod ergonomics;
 pub mod handoff;
 pub mod live_fleet;
 pub mod model_helpers;
@@ -8,6 +9,9 @@ pub mod models;
 pub mod sse;
 pub mod task_builder;
 pub mod term;
+pub use ergonomics::{
+    ChatTakeBackOutcome, DirectionAddOutcome, DirectionsListOutcome, StandingDirection,
+};
 pub use handoff::{
     agent_display_name, coordinator_display_name, format_relay_chain, relay_chip_name,
     AgentHandoffOutcome, AgentHandoffPreview, HandoffReadyAgent,

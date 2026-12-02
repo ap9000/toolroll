@@ -635,12 +635,23 @@ impl App {
                 self.chat.sending = false;
                 match result {
                     Ok(ChatSendOutcome::Accepted { queued, .. }) => {
+                        if let Some(ref mut tb) = self.chat.take_back {
+                            tb.sent_at = self.now;
+                        } else if let Some(text) = self.chat.last_submission.clone() {
+                            let project = self.chat.data.as_ref().and_then(|d| d.project.clone());
+                            self.chat.take_back = Some(crate::chat::TakeBackWindow {
+                                text,
+                                sent_at: self.now,
+                                project,
+                                message_id: None,
+                            });
+                        }
                         self.say(
                             Tone::Said,
                             if queued {
-                                "Queued for Lead."
+                                "Queued for Lead (Ctrl-Z takes back for 60s)."
                             } else {
-                                "Submitted to Lead."
+                                "Submitted to Lead (Ctrl-Z takes back for 60s)."
                             },
                         );
                         self.chat.loading = true;
@@ -649,16 +660,65 @@ impl App {
                     Ok(ChatSendOutcome::Refused(words)) => {
                         crate::chat_providers::restore_submission(self);
                         self.chat.optimistic_sent = None;
+                        self.chat.take_back = None;
                         self.say(Tone::Refused, words);
                         vec![Effect::FetchLeadChat]
                     }
                     Err(e) => {
                         crate::chat_providers::restore_submission(self);
                         self.chat.optimistic_sent = None;
+                        self.chat.take_back = None;
                         self.failed(e)
                     }
                 }
             }
+            Msg::ChatTakenBack(result) => {
+                self.chat.taking_back = false;
+                match result {
+                    Ok(toolroll_api::ChatTakeBackOutcome::TakenBack { restored_text, .. }) => {
+                        let fallback = self.chat.take_back.take().map(|t| t.text).unwrap_or_default();
+                        let text = if restored_text.trim().is_empty() {
+                            fallback
+                        } else {
+                            restored_text
+                        };
+                        self.chat.optimistic_sent = None;
+                        self.chat.draft = text.clone();
+                        if self.chat_focused() {
+                            self.mode = Mode::ChatCompose(text);
+                        }
+                        self.say(Tone::Said, "Message taken back — restored to composer.");
+                        vec![Effect::FetchLeadChat]
+                    }
+                    Ok(toolroll_api::ChatTakeBackOutcome::Unsupported) => {
+                        let fallback = self.chat.take_back.take().map(|t| t.text).unwrap_or_default();
+                        self.chat.optimistic_sent = None;
+                        if !fallback.is_empty() && self.chat.draft.trim().is_empty() {
+                            self.chat.draft = fallback.clone();
+                            if self.chat_focused() {
+                                self.mode = Mode::ChatCompose(fallback);
+                            }
+                        }
+                        self.say(
+                            Tone::Said,
+                            "Server does not support take-back — copied last message back into composer.",
+                        );
+                        vec![]
+                    }
+                    Ok(toolroll_api::ChatTakeBackOutcome::Refused(words)) => {
+                        self.chat.take_back = None;
+                        self.say(Tone::Refused, clean(&words));
+                        vec![Effect::FetchLeadChat]
+                    }
+                    Err(e) => self.failed(e),
+                }
+            }
+            Msg::Directions(result) => crate::directions::on_listed(self, result),
+            Msg::DirectionAdded {
+                text,
+                scope,
+                result,
+            } => crate::directions::on_added(self, text, scope, result),
             Msg::ProposalActed { result, .. } => match result {
                 Ok(ProposalActOutcome::Done { said, task_id }) => {
                     self.say(Tone::Said, said);
@@ -746,6 +806,7 @@ impl App {
         self.work_needs = (rows.needs_count - covered).max(0);
         self.needs_count = self.work_needs;
         self.spend = rows.spend.clone();
+        self.limits = rows.limits.clone().unwrap_or_default();
         let was: std::collections::HashMap<String, Seen> = self
             .all_items
             .iter()

@@ -11,8 +11,8 @@ mod terminal;
 
 pub(in crate::view) use chrome::key_name;
 pub use chrome::{
-    cost_line, list_width_drawn, list_width_max, look_of, TopItem, LIST_MIN, NARROW_WIDTH,
-    RAIL_WIDTH,
+    cost_line, list_width_drawn, list_width_max, look_of, quota_headroom_line, TopItem, LIST_MIN,
+    NARROW_WIDTH, RAIL_WIDTH,
 };
 pub(crate) use chrome::{draw_keys, draw_list, draw_rail, draw_status, draw_top};
 pub(in crate::view) use detail::draw_transcript_body;
