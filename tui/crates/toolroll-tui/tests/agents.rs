@@ -478,7 +478,9 @@ fn a_second_builder_is_added_for_small_tasks_through_settings_models() {
     app.key(code(KeyCode::Enter));
     let shown = screen(&mut app, 120, 34);
     assert!(
-        shown.contains("Builder for small tasks: Same as the routine builder → Codex · GPT-6 Luna · $"),
+        shown.contains(
+            "Builder for small tasks: Same as the routine builder → Codex · GPT-6 Luna · $"
+        ),
         "{shown}"
     );
     let fx = app.key(code(KeyCode::Enter));
@@ -488,16 +490,23 @@ fn a_second_builder_is_added_for_small_tasks_through_settings_models() {
     // The web's own write, with only that role: the routine builder stays.
     assert_eq!(path, "/settings/models/agent");
     assert!(fields.contains(&("build-light".into(), "codex|gpt-6-luna".into())));
-    assert!(!fields.iter().any(|(k, _)| k == "build" || k == "plan" || k == "review"));
+    assert!(!fields
+        .iter()
+        .any(|(k, _)| k == "build" || k == "plan" || k == "review"));
     assert_eq!(fields.len(), 4);
     // Saved: the row says its builder; choosing "Same as the routine builder" takes it away again.
     let mut read: ModelsRead = parse(fake::fixture("models.json"));
-    let light = read.roles.iter_mut().find(|r| r.key == "build-light").unwrap();
+    let light = read
+        .roles
+        .iter_mut()
+        .find(|r| r.key == "build-light")
+        .unwrap();
     light.current = "codex|gpt-6-luna".into();
     let mut app = open(fake::fixture("agents.json"));
     app.update(Msg::Models(Ok(read)));
     app.key(code(KeyCode::Tab));
-    assert!(screen(&mut app, 120, 34).contains("Builder for small tasks           Codex · GPT-6 Luna · $"));
+    assert!(screen(&mut app, 120, 34)
+        .contains("Builder for small tasks           Codex · GPT-6 Luna · $"));
     for _ in 0..3 {
         app.key(key('j'));
     }
@@ -513,8 +522,11 @@ fn a_second_builder_is_added_for_small_tasks_through_settings_models() {
     assert!(screen(&mut app, 120, 34)
         .contains("Builder for small tasks: Codex · GPT-6 Luna · $ → Same as the routine builder"));
     let fx = app.key(code(KeyCode::Enter));
-    assert!(matches!(fx.as_slice(), [Effect::Act { fields, .. }]
-        if fields.contains(&("build-light".into(), "clear".into()))), "{fx:?}");
+    assert!(
+        matches!(fx.as_slice(), [Effect::Act { fields, .. }]
+        if fields.contains(&("build-light".into(), "clear".into()))),
+        "{fx:?}"
+    );
 }
 
 #[test]
