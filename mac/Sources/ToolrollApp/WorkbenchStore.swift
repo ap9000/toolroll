@@ -249,6 +249,8 @@ public final class WorkbenchStore {
     public private(set) var selectedTaskId: String?
     public private(set) var stepCards: StepCardsResponse?
     public private(set) var taskResult: TaskResultResponse? = nil
+    public var taskOverview: TaskOverviewResponse? = nil
+    public var pendingSendBackPrefill: String? = nil
     public private(set) var taskEvidenceImages: [String: Data] = [:]
     public private(set) var selectedLiveRunId: Int? = nil
     public private(set) var liveRunRecords: [LiveAgentRecord] = []
@@ -3116,6 +3118,8 @@ public final class WorkbenchStore {
         selectedTaskId = taskId
         taskViewMode = .activity
         taskResult = nil
+        taskOverview = nil
+        pendingSendBackPrefill = nil
         selectedLiveRunId = nil
         liveRunRecords = []
         liveRunRecordsById = [:]
@@ -3271,6 +3275,7 @@ public final class WorkbenchStore {
 
     public func loadSelectedTaskDetails(taskId: String) async {
         if activeProfile.isDemo {
+            taskOverview = nil
             stepCards = DemoFixtures.steps(for: taskId)
             liveRunRecords = (taskId == "t-handoff-rebase") ? DemoFixtures.liveRunRecords : []
             liveRunSubRecords = (taskId == "t-handoff-rebase")
@@ -3310,6 +3315,7 @@ public final class WorkbenchStore {
         async let candsReq = client.fetchCandidates(taskId: taskId)
         async let diffReq = client.fetchDiff(taskId: taskId)
         async let resultReq = client.fetchTaskResult(taskId: taskId)
+        async let overviewReq = client.fetchTaskOverview(taskId: taskId)
 
         var activeLiveRun: Int? = nil
         if let steps = try? await stepsReq {
@@ -3355,6 +3361,10 @@ public final class WorkbenchStore {
         } else if selectedTaskId == taskId {
             taskResult = nil
         }
+        let fetchedOverview = (try? await overviewReq) ?? nil
+        if selectedTaskId == taskId {
+            taskOverview = fetchedOverview
+        }
         if let cands = try? await candsReq { candidatesResponse = cands }
         if let diff = try? await diffReq {
             diffResponse = diff
@@ -3371,6 +3381,47 @@ public final class WorkbenchStore {
         }
         restartSSE()
         syncTaskArtifacts()
+    }
+
+    public func handleOverviewNextStep(_ step: OverviewNextStep, taskId: String) async {
+        switch step.kind {
+        case "diff":
+            inspectorTab = .diff
+            isInspectorVisible = true
+        case "terminal":
+            await attachOrStartTerminal(taskId: taskId, program: "shell", openDrawer: true)
+        case "send-back":
+            let trimmed = step.prefill?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !trimmed.isEmpty {
+                taskSteerDrafts[taskId] = trimmed
+                pendingSendBackPrefill = trimmed
+            } else {
+                pendingSendBackPrefill = ""
+            }
+            composerFocusTick &+= 1
+        case "ask-lead":
+            let trimmed = step.prefill?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !trimmed.isEmpty {
+                leadDraft = trimmed
+            }
+            inspectorTab = .lead
+            isInspectorVisible = true
+        case "accept":
+            await acceptSelectedResultFromCard()
+        case "settings-agents":
+            isSetupOpen = true
+        case "retry":
+            if stepCards?.retry != nil {
+                await retrySelectedTask()
+            } else if stepCards?.planStopped?.again != nil || stepCards?.plan != nil {
+                await planAgainSelectedTask()
+            } else if let prefill = step.prefill, !prefill.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                taskSteerDrafts[taskId] = prefill
+                composerFocusTick &+= 1
+            }
+        default:
+            break
+        }
     }
 
     public func loadTaskEvidenceImage(urlPath: String) async -> Data? {

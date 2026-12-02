@@ -2153,3 +2153,258 @@ public struct LeadAttachmentUploadResponse: Codable, Sendable, Equatable {
         problem = try c.decodeIfPresent(String.self, forKey: .problem)
     }
 }
+
+public struct OverviewNowDoing: Codable, Sendable, Equatable {
+    public let phase: String
+    public let label: String
+    public let detail: String?
+    public let agent: String?
+    public let model: String?
+    public let startedAt: String?
+    public let elapsedSec: Int?
+    public let filesEdited: Int
+    public let activeStep: String?
+
+    enum CodingKeys: String, CodingKey {
+        case phase, label, detail, agent, model, startedAt, elapsedSec, filesEdited, activeStep
+    }
+
+    public init(
+        phase: String,
+        label: String,
+        detail: String? = nil,
+        agent: String? = nil,
+        model: String? = nil,
+        startedAt: String? = nil,
+        elapsedSec: Int? = nil,
+        filesEdited: Int = 0,
+        activeStep: String? = nil
+    ) {
+        self.phase = phase
+        self.label = label
+        self.detail = detail
+        self.agent = agent
+        self.model = model
+        self.startedAt = startedAt
+        self.elapsedSec = elapsedSec
+        self.filesEdited = filesEdited
+        self.activeStep = activeStep
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        phase = try c.decodeIfPresent(String.self, forKey: .phase) ?? ""
+        label = try c.decodeIfPresent(String.self, forKey: .label) ?? ""
+        detail = try c.decodeIfPresent(String.self, forKey: .detail)
+        agent = try c.decodeIfPresent(String.self, forKey: .agent)
+        model = try c.decodeIfPresent(String.self, forKey: .model)
+        startedAt = try c.decodeIfPresent(String.self, forKey: .startedAt)
+        elapsedSec = try c.decodeIfPresent(Int.self, forKey: .elapsedSec)
+        filesEdited = try c.decodeIfPresent(Int.self, forKey: .filesEdited) ?? 0
+        activeStep = try c.decodeIfPresent(String.self, forKey: .activeStep)
+    }
+}
+
+public struct OverviewChecklistItem: Codable, Sendable, Equatable {
+    public let text: String
+    public let status: String
+
+    public init(text: String, status: String) {
+        self.text = text
+        self.status = status
+    }
+}
+
+public struct OverviewChecklist: Codable, Sendable, Equatable {
+    public let done: Int
+    public let total: Int
+    public let items: [OverviewChecklistItem]
+
+    enum CodingKeys: String, CodingKey {
+        case done, total, items
+    }
+
+    public init(done: Int = 0, total: Int = 0, items: [OverviewChecklistItem] = []) {
+        self.done = done
+        self.total = total
+        self.items = items
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        items = try c.decodeIfPresent([OverviewChecklistItem].self, forKey: .items) ?? []
+        done = try c.decodeIfPresent(Int.self, forKey: .done) ?? items.filter { $0.status == "done" }.count
+        total = try c.decodeIfPresent(Int.self, forKey: .total) ?? items.count
+    }
+}
+
+public struct OverviewSummary: Codable, Sendable, Equatable {
+    public let headline: String
+    public let shippedBullets: [String]
+    public let verificationLine: String?
+    public let sourceFilesCount: Int
+    public let additions: Int
+    public let deletions: Int
+    public let hiddenBloatCount: Int
+
+    enum CodingKeys: String, CodingKey {
+        case headline, shippedBullets, verificationLine, sourceFilesCount, additions, deletions, hiddenBloatCount
+    }
+
+    public init(
+        headline: String,
+        shippedBullets: [String] = [],
+        verificationLine: String? = nil,
+        sourceFilesCount: Int = 0,
+        additions: Int = 0,
+        deletions: Int = 0,
+        hiddenBloatCount: Int = 0
+    ) {
+        self.headline = headline
+        self.shippedBullets = shippedBullets
+        self.verificationLine = verificationLine
+        self.sourceFilesCount = sourceFilesCount
+        self.additions = additions
+        self.deletions = deletions
+        self.hiddenBloatCount = hiddenBloatCount
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        headline = try c.decodeIfPresent(String.self, forKey: .headline) ?? ""
+        shippedBullets = try c.decodeIfPresent([String].self, forKey: .shippedBullets) ?? []
+        verificationLine = try c.decodeIfPresent(String.self, forKey: .verificationLine)
+        sourceFilesCount = try c.decodeIfPresent(Int.self, forKey: .sourceFilesCount) ?? 0
+        additions = try c.decodeIfPresent(Int.self, forKey: .additions) ?? 0
+        deletions = try c.decodeIfPresent(Int.self, forKey: .deletions) ?? 0
+        hiddenBloatCount = try c.decodeIfPresent(Int.self, forKey: .hiddenBloatCount) ?? 0
+    }
+}
+
+public struct OverviewSnag: Codable, Sendable, Equatable {
+    public let kind: String
+    public let title: String
+    public let detail: String
+    public let rawRequirement: String?
+
+    enum CodingKeys: String, CodingKey {
+        case kind, title, detail, rawRequirement
+    }
+
+    public init(kind: String, title: String, detail: String, rawRequirement: String? = nil) {
+        self.kind = kind
+        self.title = title
+        self.detail = detail
+        self.rawRequirement = rawRequirement
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        kind = try c.decodeIfPresent(String.self, forKey: .kind) ?? "other"
+        title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+        detail = try c.decodeIfPresent(String.self, forKey: .detail) ?? ""
+        rawRequirement = try c.decodeIfPresent(String.self, forKey: .rawRequirement)
+    }
+}
+
+public struct OverviewNextStep: Codable, Sendable, Equatable, Identifiable {
+    public let id: String
+    public let label: String
+    public let description: String
+    public let kind: String
+    public let primary: Bool
+    public let prefill: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id, label, description, kind, primary, prefill
+    }
+
+    public init(
+        id: String,
+        label: String,
+        description: String = "",
+        kind: String,
+        primary: Bool = false,
+        prefill: String? = nil
+    ) {
+        self.id = id
+        self.label = label
+        self.description = description
+        self.kind = kind
+        self.primary = primary
+        self.prefill = prefill
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        label = try c.decodeIfPresent(String.self, forKey: .label) ?? ""
+        description = try c.decodeIfPresent(String.self, forKey: .description) ?? ""
+        kind = try c.decodeIfPresent(String.self, forKey: .kind) ?? ""
+        primary = try c.decodeIfPresent(Bool.self, forKey: .primary) ?? false
+        prefill = try c.decodeIfPresent(String.self, forKey: .prefill)
+    }
+}
+
+public struct TaskOverviewResponse: Codable, Sendable, Equatable {
+    public let ok: Bool
+    public let version: Int
+    public let taskId: String
+    public let title: String
+    public let project: String?
+    public let state: String
+    public let runId: Int?
+    public let nowDoing: OverviewNowDoing?
+    public let checklist: OverviewChecklist?
+    public let summary: OverviewSummary?
+    public let snags: [OverviewSnag]
+    public let nextSteps: [OverviewNextStep]
+
+    enum CodingKeys: String, CodingKey {
+        case ok, version, taskId, title, project, state, runId, nowDoing, checklist, summary, snags, nextSteps
+    }
+
+    public init(
+        ok: Bool = true,
+        version: Int = 1,
+        taskId: String,
+        title: String,
+        project: String? = nil,
+        state: String,
+        runId: Int? = nil,
+        nowDoing: OverviewNowDoing? = nil,
+        checklist: OverviewChecklist? = nil,
+        summary: OverviewSummary? = nil,
+        snags: [OverviewSnag] = [],
+        nextSteps: [OverviewNextStep] = []
+    ) {
+        self.ok = ok
+        self.version = version
+        self.taskId = taskId
+        self.title = title
+        self.project = project
+        self.state = state
+        self.runId = runId
+        self.nowDoing = nowDoing
+        self.checklist = checklist
+        self.summary = summary
+        self.snags = snags
+        self.nextSteps = nextSteps
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        ok = try c.decodeIfPresent(Bool.self, forKey: .ok) ?? true
+        version = try c.decodeIfPresent(Int.self, forKey: .version) ?? 1
+        taskId = try c.decode(String.self, forKey: .taskId)
+        title = try c.decodeIfPresent(String.self, forKey: .title) ?? taskId
+        project = try c.decodeIfPresent(String.self, forKey: .project)
+        state = try c.decodeIfPresent(String.self, forKey: .state) ?? ""
+        runId = try c.decodeIfPresent(Int.self, forKey: .runId)
+        nowDoing = try c.decodeIfPresent(OverviewNowDoing.self, forKey: .nowDoing)
+        checklist = try c.decodeIfPresent(OverviewChecklist.self, forKey: .checklist)
+        summary = try c.decodeIfPresent(OverviewSummary.self, forKey: .summary)
+        snags = try c.decodeIfPresent([OverviewSnag].self, forKey: .snags) ?? []
+        nextSteps = try c.decodeIfPresent([OverviewNextStep].self, forKey: .nextSteps) ?? []
+    }
+}
