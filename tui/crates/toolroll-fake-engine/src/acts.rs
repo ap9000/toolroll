@@ -288,6 +288,9 @@ pub(super) async fn act(
                 if key == "review" && value == "clear" {
                     role["current"] = json!("");
                     role["words"] = json!("Follows the planner");
+                } else if key.starts_with("build-") && value == "clear" {
+                    role["current"] = json!("");
+                    role["words"] = json!("Uses the routine one");
                 } else {
                     let choice = role["choices"]
                         .as_array()

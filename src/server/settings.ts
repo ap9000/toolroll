@@ -3168,7 +3168,8 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     const operator = store.isInstanceOperator(who.name) && !store.isDemo();
     const canChange = operator && (who.authority === "full" || soloNow(store));
     const view = modelsView(canChange, who.session.csrf, now, null, null);
-    const keys = ["plan", "build", "review"] as const;
+    // The builders for small and for large or risky tasks too: the terminal workbench adds a second builder here.
+    const keys = ["plan", "build", "build-light", "build-strong", "review"] as const;
     const roles = keys.map(key => {
       const role = view.roles.find(one => one.key === key)!;
       return { key, label: role.label, current: role.current, words: role.words,

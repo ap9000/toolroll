@@ -153,7 +153,7 @@ async fn the_agents_screens_roads() {
     let engine = FakeEngine::start(scenario(), 0).await;
     let client = redeem(&engine.link()).await.expect("redeem");
     let models = client.models().await.unwrap();
-    assert!(models.can_change && models.roles.len() == 3);
+    assert!(models.can_change && models.roles.len() == 5);
     let read = client.agents_check().await.unwrap();
     assert_eq!(read.agents.len(), 9);
     assert_eq!(engine.state.lock().unwrap().agent_checks, 1);

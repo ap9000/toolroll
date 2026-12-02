@@ -509,7 +509,8 @@ export const agentsReadSchema = z.object({
 });
 
 /** `GET /engine/models`: the installation's model choices as Settings → Models shows them (server/settings.ts): the
- * planner, the builder and the reviewer, each with what it is now and what it may be set to, the state digest a change
+ * planner, the builder, the builders for small and for large or risky tasks (`build-light`, `build-strong`: "" until
+ * one is added) and the reviewer, each with what it is now and what it may be set to, the state digest a change
  * posts back (POST /settings/models/agent), and each default agent's preset (every role, as one change). `canChange`:
  * this session may change them (an instance operator; a local owner on a solo install). */
 export const modelsReadSchema = z.object({
@@ -518,7 +519,7 @@ export const modelsReadSchema = z.object({
   digest: z.string(),
   problem: z.string().nullable(),
   roles: z.array(z.object({
-    key: z.enum(["plan", "build", "review"]),
+    key: z.enum(["plan", "build", "build-light", "build-strong", "review"]),
     label: z.string(),
     /** "provider|model" as the form posts it; "" when not set. */
     current: z.string(),
