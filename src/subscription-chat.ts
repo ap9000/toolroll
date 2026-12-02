@@ -331,6 +331,7 @@ function genericJsonOutput(stdout: string): HarnessOutput {
 export async function performSubscriptionLeadRequest(
   request: SubscriptionLeadRequest,
   runner: CommandRunner = run,
+  locate: (binary: string) => string | null = resolveExecutable,
 ): Promise<{ ok: true; answer: LeadProviderAnswer } | { ok: false; problem: string; quiet?: boolean }> {
   // An eval world (eval-gate.ts): each request takes one of the attempt's dispatch slots; past the limit nothing is
   // sent ("status-": nothing billed).
@@ -369,7 +370,7 @@ export async function performSubscriptionLeadRequest(
         "-c", 'approval_policy="never"', "-c", 'web_search="disabled"',
         "-c", "features.shell_tool=false", "-c", "features.unified_exec=false",
         "-c", "features.multi_agent=false", "-c", "features.skill_mcp_dependency_install=false",
-        "-c", "apps._default.enabled=false",
+        ...LEAD_NATIVE_TOOLS_OFF.codex,
         ...(request.model === "default" ? [] : ["--model", request.model]),
         "-",
       ];
@@ -377,20 +378,23 @@ export async function performSubscriptionLeadRequest(
       cwd = scratchDir!;
       const prompt = `${parts.systemPrompt}\n\nREQUIRED JSON SCHEMA:\n${JSON.stringify(schema)}\n\n${parts.userMessage}`;
       stdinPayload = "";
-      const agyBin = resolveExecutable("agy");
+      const agyBin = locate("agy");
       if (agyBin !== null) {
         command = agyBin;
         args = [
           "-p", prompt.startsWith("-") ? ` ${prompt}` : prompt,
           "--output-format", "stream-json",
-          "--sandbox",
+          ...LEAD_NATIVE_TOOLS_OFF.agy,
           ...(request.model === "default" ? [] : ["--model", request.model]),
         ];
       } else {
         command = "gemini";
+        const policy = join(cwd, "lead-policy.toml");
+        writeFileSync(policy, GEMINI_LEAD_POLICY, { mode: 0o600 });
         args = [
           "-p", prompt.startsWith("-") ? ` ${prompt}` : prompt,
           "--output-format", "json",
+          ...geminiLeadToolsOff(policy),
           ...(request.model === "default" ? [] : ["-m", request.model]),
         ];
       }
@@ -401,6 +405,7 @@ export async function performSubscriptionLeadRequest(
       command = "grok";
       args = [
         "-p", prompt.startsWith("-") ? ` ${prompt}` : prompt,
+        ...LEAD_NATIVE_TOOLS_OFF.grok,
         ...(request.model === "default" ? [] : ["--model", request.model]),
       ];
     } else {
@@ -421,7 +426,7 @@ export async function performSubscriptionLeadRequest(
         "--system-prompt-file", systemPromptFile,
         "--exclude-dynamic-system-prompt-sections",
         "--json-schema", JSON.stringify(schema),
-        ...CLAUDE_NO_TOOLS_ARGS, ...claudeModelArgs(request.model),
+        ...LEAD_NATIVE_TOOLS_OFF.claude, ...claudeModelArgs(request.model),
         "--effort", effort,
       ];
       stdinPayload = hasImages
@@ -496,4 +501,44 @@ export async function performSubscriptionLeadRequest(
   } finally {
     if (scratchDir !== null) rmSync(scratchDir, { recursive: true, force: true });
   }
+}
+
+/**
+ * Lead parity (one definition, every harness): whatever runs the lead, its model's only tools are the host tools
+ * listed in its prompt — the same set, the same skills (get_skills) and the same confirmation cards for every
+ * provider — and none of the harness's own. Each entry is that harness's strongest per-run way to switch its own
+ * tools, MCP servers, extensions and subagents off; the run also starts in an empty folder with every credential left
+ * out. What a harness can't switch off per run is said here, plainly:
+ *
+ * - agy (Antigravity) has no per-run flag or file for its tools: its deny rules live only in the operator's own
+ *   settings. It keeps its tools, confined to the empty folder it starts in (its default keeps it out of every
+ *   other folder) with its terminal sandboxed; MCP servers in the operator's own Antigravity config still load.
+ * - grok's `--deny *` refuses every call; the tools are still described to the model, which is told never to use them.
+ */
+export const LEAD_NATIVE_TOOLS_OFF = {
+  claude: CLAUDE_NO_TOOLS_ARGS,
+  codex: [
+    "-c", 'approval_policy="never"', "-c", 'web_search="disabled"',
+    "-c", "features.shell_tool=false", "-c", "features.unified_exec=false",
+    "-c", "features.multi_agent=false", "-c", "features.skill_mcp_dependency_install=false",
+    "-c", "apps._default.enabled=false", "-c", "features.plugins=false", "-c", "features.hooks=false",
+  ],
+  agy: ["--sandbox"],
+  grok: ["--deny", "*", "--no-subagents", "--disable-web-search", "--no-memory"],
+} as const satisfies Record<string, readonly string[]>;
+
+/** Gemini CLI's admin-tier policy (its highest): every tool, built-in or MCP, denied — and so never offered to the model. */
+export const GEMINI_LEAD_POLICY = [
+  "# Toolroll lead: the only tools are the host tools in the prompt.",
+  "[[rule]]",
+  'toolName = "*"',
+  'decision = "deny"',
+  "priority = 999",
+  'denyMessage = "This chat uses only the host tools in its prompt."',
+  "",
+].join("\n");
+
+/** Gemini CLI with no tools of its own: the deny-all policy above, no MCP server, no extension. */
+function geminiLeadToolsOff(policyFile: string): string[] {
+  return ["--admin-policy", policyFile, "--allowed-mcp-server-names", "standing-orders-none", "--extensions", "none"];
 }

@@ -8,6 +8,8 @@ import {
   composeSubscriptionLeadParts,
   composeSubscriptionLeadPrompt,
   parseSubscriptionLeadAnswer,
+  GEMINI_LEAD_POLICY,
+  LEAD_NATIVE_TOOLS_OFF,
   performSubscriptionLeadRequest,
   type SubscriptionLeadRequest,
 } from "./subscription-chat.js";
@@ -264,5 +266,67 @@ describe("subscription chat's isolated harness adapter", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("lead parity: every harness gets the same host tools and none of its own", () => {
+  type Seen = { file: string; args: readonly string[]; cwd: string; prompt: string; policy: string | null };
+  const reply = (provider: SubscriptionLeadRequest["provider"]) => {
+    const answer = JSON.stringify({ text: "Ready.", calls: [] });
+    return provider === "codex-subscription"
+      ? [JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: answer } }), JSON.stringify({ type: "turn.completed", usage: {} })].join("\n")
+      : provider === "claude-subscription"
+        ? JSON.stringify({ type: "result", subtype: "success", is_error: false, structured_output: { text: "Ready.", calls: [] } })
+        : JSON.stringify({ response: answer });
+  };
+  const launch = async (provider: SubscriptionLeadRequest["provider"], agy: string | null = null): Promise<Seen> => {
+    let seen: Seen | null = null;
+    const result = await performSubscriptionLeadRequest(request(provider), async (file, args, options) => {
+      const policyAt = args.indexOf("--admin-policy"), systemAt = args.indexOf("--system-prompt-file");
+      const system = systemAt < 0 ? "" : readFileSync(args[systemAt + 1]!, "utf8");
+      seen = { file, args, cwd: options?.cwd ?? "", prompt: `${system}${options?.stdin ?? ""}${args.join(" ")}`, policy: policyAt < 0 ? null : readFileSync(args[policyAt + 1]!, "utf8") };
+      return { code: 0, stdout: reply(provider), stderr: "", timedOut: false, notFound: false };
+    }, binary => (binary === "agy" ? agy : null));
+    expect(result).toMatchObject({ ok: true, answer: { text: "Ready." } });
+    return seen!;
+  };
+
+  test.each([
+    ["claude-subscription", null],
+    ["codex-subscription", null],
+    ["gemini-subscription", null],
+    ["gemini-subscription", "/opt/agy"],
+    ["grok-subscription", null],
+  ] as const)("%s (agy: %s) is offered exactly the lead's host tools", async (provider, agy) => {
+    const seen = await launch(provider, agy);
+    expect(seen.prompt).toContain(`AVAILABLE HOST TOOLS:\n${JSON.stringify(TOOLS)}`);
+    expect(seen.prompt).toContain("Do not use any harness tools or inspect the computer");
+    expect(seen.cwd).not.toBe("");
+  });
+
+  test("each harness renders its own tools-off switches from the one shared table", async () => {
+    const claude = await launch("claude-subscription");
+    expect(claude.args).toEqual(expect.arrayContaining([...LEAD_NATIVE_TOOLS_OFF.claude]));
+    expect(claude.args.join(" ")).toContain('--tools  --permission-mode dontAsk');
+    const codex = await launch("codex-subscription");
+    expect(codex.args).toEqual(expect.arrayContaining([...LEAD_NATIVE_TOOLS_OFF.codex, "--sandbox", "read-only", "--ignore-user-config", "--ignore-rules"]));
+    expect(codex.args).toEqual(expect.arrayContaining(["features.plugins=false", "features.hooks=false", "features.shell_tool=false"]));
+    const grok = await launch("grok-subscription");
+    expect(grok.file).toBe("grok");
+    expect(grok.args).toEqual(expect.arrayContaining(["--deny", "*", "--no-subagents", "--disable-web-search", "--no-memory"]));
+    const agy = await launch("gemini-subscription", "/opt/agy");
+    expect(agy.file).toBe("/opt/agy");
+    expect(agy.args).toContain("--sandbox");
+  });
+
+  test("the Gemini CLI lead runs under an admin policy that denies every tool, with no MCP server or extension", async () => {
+    const gemini = await launch("gemini-subscription");
+    expect(gemini.file).toBe("gemini");
+    expect(gemini.args).toEqual(expect.arrayContaining(["--allowed-mcp-server-names", "standing-orders-none", "--extensions", "none"]));
+    expect(gemini.policy).toBe(GEMINI_LEAD_POLICY);
+    expect(GEMINI_LEAD_POLICY).toMatch(/toolName = "\*"\ndecision = "deny"\npriority = 999/);
+    // No mcpName: the rule covers MCP tools too. The policy file goes with the scratch folder.
+    expect(GEMINI_LEAD_POLICY).not.toContain("mcpName");
+    expect(existsSync(gemini.cwd)).toBe(false);
   });
 });
