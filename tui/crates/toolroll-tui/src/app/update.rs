@@ -11,6 +11,7 @@ impl App {
                         self.agents = Some(read);
                         crate::agents::on_agents(self);
                         crate::handoff::on_agents_loaded(self);
+                        crate::chat_providers::on_agents_loaded(self);
                         self.threads.refresh_agent_picker(self.agents.as_ref());
                     }
                     // Only an ended session matters here: the lines are a first-run nicety, never a reason to stop.
@@ -631,6 +632,43 @@ impl App {
                 }
                 Err(e) => self.failed(e),
             },
+            Msg::DirectChatModelSwitched {
+                thread_id,
+                provider,
+                model,
+                effort,
+                result,
+            } => match result {
+                Ok(toolroll_api::DirectChatMutated::Ok { said, .. }) => {
+                    let name = toolroll_api::agent_display_name(&provider);
+                    let eff_tag = effort
+                        .as_deref()
+                        .filter(|e| !e.trim().is_empty())
+                        .map(|e| format!(" ({e})"))
+                        .unwrap_or_default();
+                    let msg = if said.trim().is_empty() {
+                        format!("Switched to {name} · {model}{eff_tag}.")
+                    } else {
+                        clean(&said)
+                    };
+                    self.say(Tone::Said, msg);
+                    if !crate::thread::turn_working(self, &thread_id) {
+                        self.threads.settle_pending_switch(&thread_id, false);
+                    }
+                    vec![Effect::FetchThreads]
+                }
+                Ok(toolroll_api::DirectChatMutated::Refused { error, .. }) => {
+                    self.threads.pending_switches.remove(&thread_id);
+                    self.say(Tone::Refused, clean(&error));
+                    vec![]
+                }
+                Err(ApiError::SessionEnded) => self.failed(ApiError::SessionEnded),
+                Err(e) => {
+                    self.threads.pending_switches.remove(&thread_id);
+                    self.say(Tone::Refused, clean(&e.to_string()));
+                    vec![]
+                }
+            },
             Msg::ChatSent(result) => {
                 self.chat.sending = false;
                 match result {
@@ -1041,12 +1079,19 @@ impl App {
         // New facts (a turn ended, a commit, a Ship moved): a Diff already read for this thread is read again, so it
         // never stays on what it said before the turn (stranger 13: it did until the thread was left and reopened).
         let mut facts_moved = false;
+        let mut settled_still_running: Option<bool> = None;
         if let Some(facts) = window.thread {
             if view.facts.as_ref().map(|f| &f.version) != Some(&facts.version) {
                 if let Some(row) = self.threads.rows.iter_mut().find(|t| t.id == id) {
                     row_moved |= crate::thread::follow_facts(row, &facts);
                 }
                 facts_moved = view.facts.is_some();
+                settled_still_running = Some(
+                    facts
+                        .turn
+                        .as_ref()
+                        .is_some_and(|t| matches!(t.status.as_str(), "admitted" | "running")),
+                );
                 view.facts = Some(facts);
                 changed = true;
             }
@@ -1072,6 +1117,9 @@ impl App {
         }
         view.quiet = if changed { 0 } else { (view.quiet + 1).min(3) };
         view.due = (1u32 << view.quiet) - 1;
+        if let Some(still_running) = settled_still_running {
+            self.threads.settle_pending_switch(&id, still_running);
+        }
         crate::thread::check_pin(self);
         if row_moved {
             // Its place and word in the list, from the row as it stands now.

@@ -83,13 +83,14 @@ fn canonical_agent_order(id: &str) -> u8 {
         "claude" => 0,
         "codex" => 1,
         "gemini" | "neon" | "antigravity" => 2,
-        "grok" => 3,
-        "copilot" => 4,
-        "kiro" => 5,
-        "amp" => 6,
-        "droid" => 7,
-        "openrouter" => 8,
-        _ => 9,
+        "pi" | "pi-coding-agent" => 3,
+        "grok" => 4,
+        "copilot" => 5,
+        "kiro" => 6,
+        "amp" => 7,
+        "droid" => 8,
+        "openrouter" => 9,
+        _ => 10,
     }
 }
 
@@ -101,15 +102,23 @@ pub fn fallback_ready_agents(app: &App) -> Vec<HandoffReadyAgent> {
         .as_ref()
         .or(app.chat.checked_providers.as_ref())
     {
+        let hide_legacy_gemini = agents.agents.iter().any(|a| a.id == "antigravity");
         let mut ready: Vec<HandoffReadyAgent> = agents
             .agents
             .iter()
+            .filter(|a| !(hide_legacy_gemini && a.id == "gemini"))
             .filter(|a| a.ready || a.state == "signed-in")
             .map(|a| HandoffReadyAgent {
                 id: a.id.clone(),
                 name: agent_display_name(&a.id),
-                model: if a.id.eq_ignore_ascii_case("gemini") {
+                model: if a.id.eq_ignore_ascii_case("gemini")
+                    || a.id.eq_ignore_ascii_case("antigravity")
+                {
                     Some("gemini-4-neon".into())
+                } else if a.id.eq_ignore_ascii_case("pi")
+                    || a.id.eq_ignore_ascii_case("pi-coding-agent")
+                {
+                    Some("default".into())
                 } else {
                     None
                 },
@@ -136,6 +145,11 @@ pub fn fallback_ready_agents(app: &App) -> Vec<HandoffReadyAgent> {
             id: "gemini".into(),
             name: "Gemini / Neon".into(),
             model: Some("gemini-4-neon".into()),
+        },
+        HandoffReadyAgent {
+            id: "pi".into(),
+            name: "Pi".into(),
+            model: Some("default".into()),
         },
         HandoffReadyAgent {
             id: "grok".into(),

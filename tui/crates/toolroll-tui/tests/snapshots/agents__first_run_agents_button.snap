@@ -17,7 +17,7 @@ expression: shown
 " │                                            │ │                                                                     │ "
 " │                                            │ │  New task  n   [Agents  A]                                          │ "
 " │                                            │ │                                                                     │ "
-" │                                            │ │ ✓ Claude Code ready  Codex · signed out  OpenCode · needs a check   │ "
+" │                                            │ │ ✓ Claude Code ready  Codex · signed out  ✓ OpenCode ready           │ "
 " │                                            │ │   6 more not installed                                              │ "
 " │                                            │ │                                                                     │ "
 " │                                            │ │ Your first task goes to Claude Code.                                │ "

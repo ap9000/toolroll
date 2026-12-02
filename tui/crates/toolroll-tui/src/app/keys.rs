@@ -25,15 +25,37 @@ impl App {
         }
         let switch_lead_key = key.code == KeyCode::F(2)
             || (key.code == KeyCode::Char('m') && key.modifiers.contains(KeyModifiers::CONTROL));
-        if switch_lead_key
-            && self.agents_screen.is_none()
-            && self.chat_focused()
-            && matches!(self.mode, Mode::Normal | Mode::ChatCompose(_))
-        {
-            return crate::chat_providers::open_providers(self);
+        if switch_lead_key && self.agents_screen.is_none() {
+            if self.chat_focused() && matches!(self.mode, Mode::Normal | Mode::ChatCompose(_)) {
+                return crate::chat_providers::open_providers(self);
+            }
+            match self.mode.clone() {
+                Mode::NewThread(draft) => {
+                    return crate::chat_providers::open_model_switcher(
+                        self,
+                        crate::chat_providers::SwitcherTarget::NewDirectSession { draft },
+                    );
+                }
+                Mode::ThreadReply(thread_id, draft) => {
+                    let target = self.direct_session_switcher_target(&thread_id, Some(draft));
+                    return crate::chat_providers::open_model_switcher(self, target);
+                }
+                Mode::Normal => {
+                    if let Some(thread_id) = self.thread_selected() {
+                        let target = self.direct_session_switcher_target(&thread_id, None);
+                        return crate::chat_providers::open_model_switcher(self, target);
+                    }
+                    return crate::chat_providers::open_model_switcher(
+                        self,
+                        crate::chat_providers::SwitcherTarget::Coordinator,
+                    );
+                }
+                _ => {}
+            }
         }
         match self.mode.clone() {
             Mode::LeadProviders(plan) => crate::chat_providers::provider_key(self, plan, key.code),
+            Mode::ModelSwitcher(modal) => crate::chat_providers::switcher_key(self, modal, key),
             Mode::AgentHandoff(modal) => crate::handoff::key(self, modal, key),
             Mode::Fatal(_, code) => vec![Effect::Exit(code)],
             Mode::Copied => {

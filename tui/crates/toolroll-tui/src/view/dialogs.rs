@@ -226,6 +226,7 @@ pub(crate) fn draw_overlay(f: &mut Frame, app: &mut App, area: Rect) {
 pub(super) fn draw_dialog(f: &mut Frame, app: &mut App, area: Rect) {
     let (title, lines): (&str, Vec<Line<'static>>) = match &app.mode {
         Mode::LeadProviders(_) => return crate::chat_providers::draw_providers(f, app, area),
+        Mode::ModelSwitcher(_) => return crate::chat_providers::draw_model_switcher(f, app, area),
         Mode::AgentHandoff(_) => return crate::handoff::draw(f, app, area),
         Mode::Goto => return crate::goto::draw(f, app, area),
         Mode::Directions(ref modal) => return crate::directions::draw(f, app, modal, area),
