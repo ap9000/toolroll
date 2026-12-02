@@ -138,6 +138,20 @@
       { "action": "screenshot", "session": "br-work" },
       { "action": "request_human_takeover", "session": "br-work", "reason": "2FA login required" },
       { "action": "close", "session": "br-work" }
+    ],
+    "handoff_task": [
+      { "task": "t-42", "toAgent": "codex" },
+      { "task": "t-42", "toAgent": "gemini", "toModel": "gemini-3-pro", "note": "Tests are half written; finish the footer spec." }
+    ],
+    "orchestrate_workflow": [
+      { "repo": "r1", "title": "Footer refresh", "goal": "Rebuild the footer and harden its tests.", "steps": [
+        { "title": "Build the footer", "agent": "claude", "instructions": "Rebuild the footer to match the new layout." },
+        { "title": "Review the footer", "agent": "codex", "instructions": "Review the footer change and add missing tests." }
+      ] },
+      { "repo": "r1", "title": "Footer refresh", "mode": "sequential", "goal": "Rebuild the footer and harden its tests.", "steps": [
+        { "title": "Build the footer", "agent": "claude", "model": "claude-opus-4-1", "role": "build", "instructions": "Rebuild the footer to match the new layout.", "handoffFromPrevious": false },
+        { "title": "Review the footer", "agent": "codex", "role": "review", "instructions": "Review the footer change and add missing tests.", "handoffFromPrevious": true }
+      ], "acceptance": [{ "id": "c1", "statement": "The footer tests pass", "evidence": ["check"] }] }
     ]
   },
   "gateway": {

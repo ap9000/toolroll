@@ -16685,7 +16685,8 @@ async function attachTaskCommand(
   const snap = run === null ? { lines: [], totalLines: 0, path: null } : readTaskLogSnapshot(evidenceRoot, run, false, maxLines);
   const live = run !== null && run.outcome === null;
 
-  if (json || !live) {
+  // A remote caller gets the snapshot: following would hold its request open until the run ends.
+  if (json || !live || activeRemote() !== null) {
     return succeed(write, json, "task attach", {
       task: id,
       title: task.title,

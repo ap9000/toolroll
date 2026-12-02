@@ -863,8 +863,7 @@
     {
       "action": "top",
       "keys": [
-        "home",
-        "g"
+        "home"
       ],
       "feature": "First line of the file",
       "reason": "Outside this runtime slice; listed here as a coverage gap. The Rust keymap and workbench tests remain separate."
@@ -904,7 +903,7 @@
     {
       "action": "next-note",
       "keys": [
-        "n"
+        ")"
       ],
       "feature": "Next note",
       "reason": "Outside this runtime slice; listed here as a coverage gap. The Rust keymap and workbench tests remain separate."
@@ -912,7 +911,7 @@
     {
       "action": "previous-note",
       "keys": [
-        "N"
+        "("
       ],
       "feature": "Previous note",
       "reason": "Outside this runtime slice; listed here as a coverage gap. The Rust keymap and workbench tests remain separate."
@@ -1083,6 +1082,34 @@
       ],
       "feature": "Configure default agent models",
       "reason": "Covered by Rust agents/models snapshot tests; outside this PTY feature slice."
+    },
+    {
+      "action": "switch-lead",
+      "keys": [],
+      "feature": "Switch active Coordinator (Lead provider)",
+      "reason": "Palette-only Lead coordinator switcher; covered by Rust tests/wave1b_pure_agent.rs and the engine route test in src/agent-handoff.test.ts."
+    },
+    {
+      "action": "handoff-agent",
+      "keys": [
+        "H"
+      ],
+      "feature": "Hand off to another agent",
+      "reason": "Needs a task with a live worktree; covered by Rust tests/wave1b_pure_agent.rs and src/agent-handoff.test.ts."
+    },
+    {
+      "action": "goto",
+      "keys": [
+        "g"
+      ],
+      "feature": "Go to view or filter",
+      "reason": "Covered by Rust tests/wave2a_ergonomics.rs (goto picker, gg top jump); outside this PTY feature slice."
+    },
+    {
+      "action": "directions",
+      "keys": [],
+      "feature": "Standing directions (view / add rules)",
+      "reason": "Palette-only Standing Directions modal; covered by Rust tests/wave2a_ergonomics.rs and src/standing-directions.test.ts."
     }
   ]
 }

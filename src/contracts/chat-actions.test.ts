@@ -90,6 +90,14 @@ const REQUESTS: Record<ChatActionOperation, Record<string, unknown>> = {
   direct_chat_reply: { repo: "/work/app", chat: "0123456789abcdef0123456789abcdef", prompt: "Check mobile layout too" },
   direct_chat_promote: { repo: "/work/app", chat: "0123456789abcdef0123456789abcdef", title: "Fix mobile header", goal: "Resolve sticky overlap at 375px.", planning: "auto" },
   direct_chat_ship: { repo: "/work/app", chat: "0123456789abcdef0123456789abcdef", mode: "ship", title: "Ship mobile header fix" },
+  task_handoff: { task: "fix-footer", toAgent: "codex", toModel: "gpt-6-astra", note: "Tests are half written." },
+  workflow_orchestrate: {
+    repo: "/work/app", title: "Footer refresh", mode: "sequential", goal: "Rebuild the footer and harden its tests.",
+    steps: [
+      { title: "Build the footer", agent: "claude", role: "build", instructions: "Rebuild the footer." },
+      { title: "Review the footer", agent: "codex", role: "review", instructions: "Review it and add tests.", handoffFromPrevious: true },
+    ],
+  },
 };
 
 /** Values the 0.9.36 preparation branches ignored, defaulted or delegated to their owning reader. */

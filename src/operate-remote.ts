@@ -69,7 +69,7 @@ export const REMOTE_SCOPES: ReadonlyMap<string, RemoteScope> = new Map<string, R
   ["status", listing], ["integrations", installation], ["ready", listing], ["grants", installation], ["sync", installation],
   ["gaps", repo], ["task add", repo],
   ...["ask", "checks", "ship", "ready", "add-tests", "show", "wait", "complete", "revise", "state", "block", "unblock", "next", "steer", "pause", "continue", "assign", "scope", "plan", "hold",
-    "unhold", "require", "requeue", "review", "repair", "route", "reopen", "stop", "resume"].map(action => [`task ${action}`, references] as [string, RemoteScope]),
+    "unhold", "require", "requeue", "review", "repair", "route", "reopen", "stop", "resume", "log", "send", "handoff", "attach"].map(action => [`task ${action}`, references] as [string, RemoteScope]),
   ["check-progress", references],
   ["task list", listing],
   ["runner list", installation], ["coordinator list", installation], ["outbox list", installation], ["incident list", installation], ["incident resolve", installation],

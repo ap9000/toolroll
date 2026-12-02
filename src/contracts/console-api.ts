@@ -288,6 +288,12 @@ export const CONSOLE_FORMS = {
   browserClose: formContract("POST /api/browser/close, /engine/browser/close", ["all", "session", "profile"]),
   // Easy-start C1 (N1): what a page load used to write, now a keyed POST from the shell.
   agentSeen: formContract("POST /agents/seen", ["run"]),
+  // Agent-to-agent hand-offs (a JSON body becomes these fields): a task's live worktree, or a Direct Chat, moves to
+  // another coding agent. `agent` and `provider` are the older names for the target.
+  taskHandoff: formContract("POST /api/tasks/<task>/handoff, /engine/tasks/<task>/handoff", ["toAgent", "agent", "toModel", "model", "note"]),
+  directChatHandoff: formContract("POST /api/direct-chats/<id>/handoff, /engine/direct-chats/<id>/handoff", ["toAgent", "provider", "toModel", "model", "effort", "note"]),
+  // Switching the Lead's coordinator from the terminal UI or the engine API (`agent` is the older name).
+  leadProvider: formContract("POST /engine/lead/provider", ["provider", "agent", "model"]),
   agentWatch: formContract("POST /agents/watch", ["run", "view", "op"]),
   leadProposal: formContract("POST /chat/proposal/<id>/confirm|dismiss", ["return", "nonce", "confirm", "token"]),
   coordinatorProposal: formContract("POST /proposals/<id>/confirm|dismiss", ["return", "confirm"]),
