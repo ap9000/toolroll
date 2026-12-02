@@ -5,6 +5,7 @@ public enum AgentChatProvider: String, Codable, CaseIterable, Identifiable, Send
     case claude
     case codex
     case gemini
+    case pi
 
     public var id: String { rawValue }
 
@@ -13,6 +14,7 @@ public enum AgentChatProvider: String, Codable, CaseIterable, Identifiable, Send
         case .claude: return "Claude"
         case .codex: return "Codex"
         case .gemini: return "Gemini"
+        case .pi: return "Pi"
         }
     }
 
@@ -21,6 +23,7 @@ public enum AgentChatProvider: String, Codable, CaseIterable, Identifiable, Send
         case .claude: return "CL"
         case .codex: return "CX"
         case .gemini: return "GM"
+        case .pi: return "PI"
         }
     }
 
@@ -29,6 +32,7 @@ public enum AgentChatProvider: String, Codable, CaseIterable, Identifiable, Send
         case .claude: return "opus"
         case .codex: return "gpt-6-astra"
         case .gemini: return "gemini-4-neon-high"
+        case .pi: return "default"
         }
     }
 
@@ -51,6 +55,10 @@ public enum AgentChatProvider: String, Codable, CaseIterable, Identifiable, Send
                 ("gemini-4-neon-high", "Gemini 4 Neon"),
                 ("gemini-4-carbon-high", "Gemini 4 Carbon"),
                 ("gemini-3.8-flash-high", "Gemini 3.8 Flash"),
+            ]
+        case .pi:
+            return [
+                ("default", "Pi Default"),
             ]
         }
     }
@@ -208,6 +216,12 @@ public extension DirectChatPosture {
                 summary: "Runs commands without asking",
                 detail: "Uses Antigravity auto mode with sandbox inside this chat's isolated clone.",
                 sandboxed: true
+            )
+        case .pi:
+            return DirectChatPosture(
+                summary: "Runs commands without asking",
+                detail: "Uses Pi headless RPC/JSON harness inside this chat's isolated clone.",
+                sandboxed: false
             )
         }
     }

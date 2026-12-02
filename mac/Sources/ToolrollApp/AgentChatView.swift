@@ -22,6 +22,8 @@ public struct AgentChatView: View {
     @State private var isDiffBatchExpanded: Bool = false
     @State private var isPosturePopoverOpen: Bool = false
     @State private var isUsagePopoverOpen: Bool = false
+    @State private var isHarnessSwitcherOpen: Bool = false
+    @State private var switcherTab: AgentChatProvider = .claude
     @State private var lightboxSelection: DirectChatGallerySelection? = nil
     @State private var localAttachmentPreview: ([ParsedMessageAttachment], Int)? = nil
     @State private var isLocalLightboxOpen = false
@@ -1198,6 +1200,49 @@ public struct AgentChatView: View {
                 ComposerAttachMenuButton(compact: true) { incoming in
                     addChatAttachments(incoming)
                 }
+
+                Button {
+                    switcherTab = store.queuedChatSwitchByThread[thread.id]?.provider ?? thread.provider
+                    isHarnessSwitcherOpen.toggle()
+                } label: {
+                    HStack(spacing: 5) {
+                        ProviderBrandGlyph(provider: thread.provider.rawValue, size: 12, tinted: true)
+                        Text(store.directChatModelLabel(provider: thread.provider, modelId: thread.modelId))
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(ToolrollPalette.ink)
+                            .lineLimit(1)
+                        if let eff = thread.effort, !eff.isEmpty {
+                            Text("· \(eff)")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(ToolrollPalette.muted)
+                        }
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 8.5, weight: .semibold))
+                            .foregroundStyle(ToolrollPalette.muted)
+                    }
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 5)
+                    .background(ToolrollPalette.ground, in: Capsule())
+                    .overlay(Capsule().strokeBorder(ToolrollPalette.line, lineWidth: 1))
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .popover(isPresented: $isHarnessSwitcherOpen, arrowEdge: .top) {
+                    inChatHarnessSwitcherPopover
+                }
+
+                if let queued = store.queuedChatSwitchByThread[thread.id], isRunning {
+                    HStack(spacing: 4) {
+                        Circle()
+                            .fill(ToolrollPalette.live)
+                            .frame(width: 5, height: 5)
+                        Text("Switching to \(queued.provider.displayName) after this turn…")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(ToolrollPalette.muted)
+                            .lineLimit(1)
+                    }
+                }
+
                 Spacer()
                 if isRunning {
                     Button {
@@ -1246,6 +1291,129 @@ public struct AgentChatView: View {
         .padding(.top, 6)
         .frame(maxWidth: 868)
         .frame(maxWidth: .infinity)
+    }
+
+    private var inChatHarnessSwitcherPopover: some View {
+        let activeModels = store.directChatModels(for: switcherTab)
+        let selectedModelId = (thread.provider == switcherTab) ? thread.modelId : (activeModels.first?.id ?? switcherTab.defaultModelId)
+        let activeEfforts = store.directChatAvailableEfforts(provider: switcherTab, modelId: selectedModelId)
+        let activeEffort = (thread.provider == switcherTab) ? (thread.effort ?? store.defaultChatEffort) : store.defaultChatEffort
+
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 4) {
+                ForEach(AgentChatProvider.allCases) { provider in
+                    let isSelected = switcherTab == provider
+                    Button {
+                        switcherTab = provider
+                    } label: {
+                        HStack(spacing: 5) {
+                            ProviderBrandGlyph(provider: provider.rawValue, size: 11, tinted: isSelected)
+                            Text(provider.displayName)
+                                .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
+                        }
+                        .foregroundStyle(isSelected ? ToolrollPalette.ink : ToolrollPalette.muted)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
+                        .background(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill(isSelected ? ToolrollPalette.raised : Color.clear)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .strokeBorder(isSelected ? ToolrollPalette.inputLine : Color.clear, lineWidth: 1)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(3)
+            .background(ToolrollPalette.ground, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+
+            if isRunning {
+                Text("Mid-turn switch: finishes the current turn, then hands off with full context.")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(ToolrollPalette.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            VStack(spacing: 2) {
+                ForEach(activeModels) { option in
+                    let isCurrent = thread.provider == switcherTab && thread.modelId == option.id
+                    Button {
+                        store.updateChatThreadModel(
+                            threadId: thread.id,
+                            provider: switcherTab,
+                            modelId: option.id,
+                            effort: option.defaultEffort ?? activeEffort
+                        )
+                        isHarnessSwitcherOpen = false
+                    } label: {
+                        HStack(spacing: 8) {
+                            Text(option.label)
+                                .font(.system(size: 12, weight: isCurrent ? .semibold : .regular))
+                                .foregroundStyle(ToolrollPalette.ink)
+                            Spacer(minLength: 8)
+                            if let ctx = option.contextWindow, ctx > 0 {
+                                Text(DirectChatEffortDisplay.formatTokens(ctx))
+                                    .font(.system(size: 10, design: .monospaced))
+                                    .foregroundStyle(ToolrollPalette.muted)
+                            }
+                            if isCurrent {
+                                Image(systemName: "checkmark")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(ToolrollPalette.success)
+                            }
+                        }
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 6)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(isCurrent ? ToolrollPalette.raised : Color.clear)
+                        )
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            if !activeEfforts.isEmpty {
+                HairlineDivider()
+                HStack(spacing: 5) {
+                    Text("Effort")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(ToolrollPalette.muted)
+                    Spacer()
+                    ForEach(activeEfforts, id: \.self) { level in
+                        let selected = activeEffort == level
+                        Button {
+                            store.updateChatThreadModel(
+                                threadId: thread.id,
+                                provider: switcherTab,
+                                modelId: selectedModelId,
+                                effort: level
+                            )
+                            isHarnessSwitcherOpen = false
+                        } label: {
+                            Text(level)
+                                .font(.system(size: 10.5, weight: selected ? .semibold : .regular))
+                                .foregroundStyle(selected ? ToolrollPalette.ink : ToolrollPalette.muted)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(
+                                    Capsule().fill(selected ? ToolrollPalette.raised : ToolrollPalette.ground)
+                                )
+                                .overlay(
+                                    Capsule().strokeBorder(selected ? ToolrollPalette.inputLine : ToolrollPalette.line, lineWidth: 1)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+        .padding(12)
+        .frame(width: 320)
+        .background(ToolrollPalette.paper)
     }
 
     private func sendReply() {

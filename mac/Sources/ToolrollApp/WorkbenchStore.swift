@@ -155,6 +155,9 @@ public final class WorkbenchStore {
     public var isPairSheetOpen: Bool = false
     public var isNewTaskSheetOpen: Bool = false
     public var isAddProjectSheetOpen: Bool = false
+    public private(set) var isAutoConnectingLocal: Bool = false
+    public private(set) var queuedChatSwitchByThread: [String: (provider: AgentChatProvider, modelId: String, effort: String)] = [:]
+    private var localReconnectTask: Task<Void, Never>? = nil
     private var pendingLeadResumePrompt: String? = nil
     private var returnToLeadAfterProjectAdd: Bool = false
     public var isForkSheetOpen: Bool = false
@@ -1295,6 +1298,7 @@ public final class WorkbenchStore {
         case .claude: return ["low", "medium", "high", "xhigh", "max"]
         case .codex: return ["low", "medium", "high", "xhigh", "max", "ultra"]
         case .gemini: return ["low", "medium", "high", "xhigh"]
+        case .pi: return ["low", "medium", "high", "xhigh"]
         }
     }
 
@@ -1813,6 +1817,13 @@ public final class WorkbenchStore {
             return
         }
         guard let client, isLocalSession else { return }
+        let isCurrentlyRunning = runningChatThreadIds.contains(threadId)
+            || (chatThreads.first(where: { $0.id == threadId })?.running ?? false)
+        if isCurrentlyRunning {
+            queuedChatSwitchByThread[threadId] = (provider: provider, modelId: modelId, effort: effectiveEffort)
+        } else {
+            queuedChatSwitchByThread.removeValue(forKey: threadId)
+        }
         Task {
             do {
                 let res = try await client.updateDirectChatModel(
@@ -1822,11 +1833,16 @@ public final class WorkbenchStore {
                     effort: effectiveEffort
                 )
                 if !res.ok {
+                    queuedChatSwitchByThread.removeValue(forKey: threadId)
                     notice = WorkbenchNotice(kind: .refusal, message: res.error ?? "Could not switch model.")
                     return
                 }
+                if !isCurrentlyRunning {
+                    queuedChatSwitchByThread.removeValue(forKey: threadId)
+                }
                 await refreshDirectChatDetail(threadId: threadId)
             } catch {
+                queuedChatSwitchByThread.removeValue(forKey: threadId)
                 notice = WorkbenchNotice(kind: .refusal, message: error.localizedDescription)
             }
         }
@@ -2742,20 +2758,25 @@ public final class WorkbenchStore {
             self.selectChatThread(threadId)
         }
         if !activeProfile.isDemo && client == nil {
+            isAutoConnectingLocal = true
             if await connectToLocalConsoleIfAvailable(silent: true) {
+                isAutoConnectingLocal = false
                 return
             }
             if !attemptedAutoBootstrap {
                 attemptedAutoBootstrap = true
-                if LocalDaemonBootstrapper.canAutoStart() {
+                if LocalDaemonBootstrapper.canAutoStartLocally() {
                     await startLocalEngine(silent: true, allowNpxFallback: false)
                     if isLocalSession {
+                        isAutoConnectingLocal = false
                         return
                     }
                 } else if case .missingRuntime(let installCmd) = LocalDaemonBootstrapper.resolvePlan() {
                     missingRuntimeInstallCommand = installCmd
                 }
             }
+            isAutoConnectingLocal = false
+            startLocalReconnectLoopIfNeeded()
         }
         await refreshAll()
         if selectedTaskId == nil, let first = needsRows.first ?? runningRows.first ?? failedRows.first ?? workRowsResponse.rows.first {
@@ -2902,6 +2923,9 @@ public final class WorkbenchStore {
         let loaded = profileStore.load()
         self.profiles = [localProf] + loaded.profiles.filter { $0.name != "local" }
         self.activeProfile = localProf
+        localReconnectTask?.cancel()
+        localReconnectTask = nil
+        isAutoConnectingLocal = false
         self.isLocalSession = true
         self.localDatabasePath = creds.databasePath
         self.missingRuntimeInstallCommand = nil
@@ -2924,6 +2948,24 @@ public final class WorkbenchStore {
         self.notice = silent ? nil : WorkbenchNotice(kind: .info, message: "Connected to Local Toolroll at \(creds.origin) as \(creds.account).")
         await refreshAll()
         restartSSE()
+    }
+
+    private func startLocalReconnectLoopIfNeeded() {
+        guard !activeProfile.isDemo, client == nil, localReconnectTask == nil else { return }
+        localReconnectTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                guard let self, !Task.isCancelled else { return }
+                if self.activeProfile.isDemo || self.client != nil {
+                    self.localReconnectTask = nil
+                    return
+                }
+                if let creds = await LocalConsoleConnector.discoverAndConnect() {
+                    await self.adoptConnectedLocalSession(creds, silent: true)
+                    return
+                }
+            }
+        }
     }
 
     @discardableResult

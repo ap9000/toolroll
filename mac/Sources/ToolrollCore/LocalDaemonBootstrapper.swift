@@ -190,6 +190,17 @@ public enum LocalDaemonBootstrapper {
         resolvePlan(home: home, bundleResourcePath: bundleResourcePath).supportsSilentAutoStart
     }
 
+    public static func canAutoStartLocally(
+        home: String = FileManager.default.homeDirectoryForCurrentUser.path,
+        bundleResourcePath: String? = Bundle.main.resourcePath,
+        env: [String: String] = ProcessInfo.processInfo.environment
+    ) -> Bool {
+        if canAutoStart(home: home, bundleResourcePath: bundleResourcePath) {
+            return true
+        }
+        return locateToolrollBinary(home: home, env: env) != nil
+    }
+
     public static func defaultDatabasePath(
         home: String = FileManager.default.homeDirectoryForCurrentUser.path,
         env: [String: String] = ProcessInfo.processInfo.environment,
@@ -242,6 +253,7 @@ public enum LocalDaemonBootstrapper {
 
     public static func startAndConnect(
         allowNpxFallback: Bool = false,
+        allowLocalCLIFallback: Bool = true,
         timeoutSeconds: Double = 10.0,
         session: URLSession = .shared
     ) async -> LocalDaemonBootstrapResult {
@@ -256,7 +268,16 @@ public enum LocalDaemonBootstrapper {
 
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         let env = ProcessInfo.processInfo.environment
-        let plan = resolvePlan(home: home, bundleResourcePath: Bundle.main.resourcePath, env: env)
+        let resolvedPlan = resolvePlan(home: home, bundleResourcePath: Bundle.main.resourcePath, env: env)
+        let plan: LocalDaemonLaunchPlan
+        if !resolvedPlan.supportsSilentAutoStart,
+           allowLocalCLIFallback,
+           let localBin = locateToolrollBinary(home: home, env: env)
+        {
+            plan = .cliBinary(path: localBin)
+        } else {
+            plan = resolvedPlan
+        }
 
         if case .missingRuntime(let installCmd) = plan {
             return LocalDaemonBootstrapResult(

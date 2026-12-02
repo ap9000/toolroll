@@ -50,27 +50,36 @@ struct WorkHomeView: View {
                 HairlineDivider()
             } else if !store.activeProfile.isDemo && store.client == nil {
                 HStack(spacing: 10) {
-                    Circle()
-                        .fill(ToolrollPalette.muted)
-                        .frame(width: 6, height: 6)
-                    Text(store.busyLabel ?? "Local Toolroll isn't running.")
-                        .font(.system(size: 12))
-                        .foregroundStyle(ToolrollPalette.muted)
-                    Spacer()
-                    Button {
-                        Task { await store.startLocalEngine(silent: false) }
-                    } label: {
-                        Text("Start Toolroll")
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(ToolrollPalette.onSignal)
-                            .padding(.horizontal, 11)
-                            .padding(.vertical, 5)
-                            .background(
-                                Capsule().fill(ToolrollPalette.signal)
-                            )
+                    if store.isAutoConnectingLocal || store.busyLabel != nil {
+                        ProgressView()
+                            .controlSize(.mini)
+                        Text(store.busyLabel ?? "Starting Local Toolroll…")
+                            .font(.system(size: 12))
+                            .foregroundStyle(ToolrollPalette.muted)
+                    } else {
+                        Circle()
+                            .fill(ToolrollPalette.muted)
+                            .frame(width: 6, height: 6)
+                        Text("Local Toolroll isn't running.")
+                            .font(.system(size: 12))
+                            .foregroundStyle(ToolrollPalette.muted)
                     }
-                    .buttonStyle(.plain)
-                    .disabled(store.busyLabel != nil)
+                    Spacer()
+                    if !store.isAutoConnectingLocal && store.busyLabel == nil {
+                        Button {
+                            Task { await store.startLocalEngine(silent: false) }
+                        } label: {
+                            Text("Start Toolroll")
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(ToolrollPalette.onSignal)
+                                .padding(.horizontal, 11)
+                                .padding(.vertical, 5)
+                                .background(
+                                    Capsule().fill(ToolrollPalette.signal)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 8)

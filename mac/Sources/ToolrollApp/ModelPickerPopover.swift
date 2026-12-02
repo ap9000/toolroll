@@ -57,7 +57,7 @@ public struct ModelPickerPopover: View {
             }
         }
         var list = activeRole?.choices ?? []
-        let installedIds = Set(store.agentsRead.agents.filter(\.ready).map { $0.id.lowercased() })
+        let installedIds = Set(store.agentsRead.agents.filter { $0.ready || $0.state == "signed-in" }.map { $0.id.lowercased() })
 
         if !list.contains(where: { $0.provider == "claude" }) {
             let claudeInstalled = installedIds.contains("claude")
@@ -110,21 +110,23 @@ public struct ModelPickerPopover: View {
             }
         }
 
-        if targetRoleKey != "review", !list.contains(where: { $0.provider == "gemini" }) {
-            let geminiInstalled = installedIds.contains("gemini") || Self.hasExecutable("gemini")
-            if geminiInstalled {
+        if targetRoleKey != "review", !list.contains(where: { $0.provider == "pi" }) {
+            if installedIds.contains("pi") || Self.hasExecutable("pi") {
                 list.append(ModelChoice(
-                    provider: "gemini",
-                    label: "Google Gemini",
+                    provider: "pi",
+                    label: "Pi",
                     models: [
-                        ModelOption(value: "gemini-4-argon", label: "Gemini 4 Argon"),
-                        ModelOption(value: "gemini-3.8-flash", label: "Gemini 3.8 Flash"),
-                        ModelOption(value: "gemini-3.6-flash", label: "Gemini 3.6 Flash"),
-                        ModelOption(value: "gemini-3.5-flash-lite", label: "Gemini 3.5 Flash-Lite"),
-                        ModelOption(value: "gemini-3.1-pro-preview", label: "Gemini 3.1 Pro"),
+                        ModelOption(value: "default", label: "Pi Default"),
                     ]
                 ))
             }
+        }
+
+        let hasAntigravity = list.contains(where: { $0.provider == "antigravity" })
+            || installedIds.contains("antigravity")
+            || Self.hasExecutable("agy")
+        if hasAntigravity {
+            list.removeAll(where: { $0.provider == "gemini" })
         }
 
         return list
@@ -135,7 +137,8 @@ public struct ModelPickerPopover: View {
         case "claude": return "Claude Code"
         case "codex": return "Codex"
         case "antigravity": return "Gemini (Antigravity)"
-        case "gemini": return "Google Gemini"
+        case "pi": return "Pi"
+        case "gemini": return "Gemini (Antigravity)"
         default: return provider.prefix(1).uppercased() + provider.dropFirst()
         }
     }
