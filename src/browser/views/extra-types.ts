@@ -945,9 +945,20 @@ export type BrowserCodeNoticeView = {
   backHref: string;
 };
 
+export type BrowserDirectChatModelItem = {
+  provider: "claude" | "codex" | "gemini" | "pi";
+  id: string;
+  label: string;
+  efforts: string[];
+  defaultEffort: string | null;
+};
+
 export type BrowserDirectChatsListView = {
   kind: "direct-chats-list";
   problem: string | null;
+  projects?: { path: string; name: string }[];
+  models?: BrowserDirectChatModelItem[];
+  requestId?: string;
   threads: { id: string; title: string; project: string; provider: string; running: boolean; statusLabel: string | null; changedFilesCount: number }[];
 };
 
@@ -956,11 +967,25 @@ export type BrowserDirectChatDetailView = {
   id: string;
   title: string;
   project: string;
+  provider?: "claude" | "codex" | "gemini" | "pi";
   providerLabel: string;
   modelId: string;
+  effort?: string | null;
+  models?: BrowserDirectChatModelItem[];
+  queuedSwitch?: { provider: "claude" | "codex" | "gemini" | "pi"; providerLabel: string; modelId: string; effort: string | null } | null;
+  queuedFollowUp?: { prompt: string; queuedAt: string } | null;
   running: boolean;
   isLegacy: boolean;
-  turns: { id: string; statusLabel: string; userPrompt: string; assistantText: string; errorText: string | null }[];
+  turns: {
+    id: string;
+    statusLabel: string;
+    userPrompt: string;
+    assistantText: string;
+    errorText: string | null;
+    providerLabel?: string;
+    switchedFromProvider?: string | null;
+    switchedFromLabel?: string | null;
+  }[];
   diff: { unread: boolean; changedFiles: string[]; diffText: string; truncated: boolean };
   ships: {
     mode: "ship" | "keep-branch";

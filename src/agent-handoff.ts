@@ -120,12 +120,17 @@ export type ExecuteTaskHandoffInput = {
   readyAgents?: readonly string[];
 };
 
+export type HandoffTargetAgent = ProviderId | "pi";
+const HANDOFF_TARGET_AGENTS: readonly HandoffTargetAgent[] = [...PROVIDER_IDS, "pi"];
+const isHandoffTargetAgent = (value: string): value is HandoffTargetAgent =>
+  isProviderId(value) || value === "pi";
+
 export type ExecuteTaskHandoffResult =
   | {
       ok: true;
       taskId: string;
       fromAgent: string;
-      toAgent: ProviderId;
+      toAgent: HandoffTargetAgent;
       toModel: string | null;
       branch: string | null;
       headSha: string | null;
@@ -194,6 +199,7 @@ export function coordinatorAgentOf(provider: string | null | undefined): string 
   if (lower === "claude-subscription" || lower === "anthropic-api" || lower === "claude") return "claude";
   if (lower === "codex-subscription" || lower === "codex") return "codex";
   if (lower === "gemini-subscription" || lower === "gemini" || lower === "neon") return "gemini";
+  if (lower === "pi" || lower === "pi-coding-agent") return "pi";
   if (lower === "grok-subscription" || lower === "grok") return "grok";
   if (lower === "openrouter-api" || lower === "openrouter") return "openrouter";
   return lower;
@@ -698,7 +704,7 @@ export function previewTaskHandoff(
   const { insertions, deletions } = parseDiffCounts(ctx.diffStat, ctx.diffExcerpt);
   const readyAgents = opts.readyAgents && opts.readyAgents.length > 0
     ? [...new Set(opts.readyAgents)]
-    : ["claude", "codex", "gemini", "openrouter", "grok"];
+    : ["claude", "codex", "gemini", "pi", "openrouter", "grok"];
   return {
     taskId,
     title: task.title,
@@ -730,12 +736,12 @@ export function previewTaskHandoff(
 export function executeTaskHandoff(store: Store, input: ExecuteTaskHandoffInput): ExecuteTaskHandoffResult {
   const now = input.now ?? new Date();
   const toAgentRaw = input.toAgent.trim().toLowerCase();
-  if (!isProviderId(toAgentRaw)) {
+  if (!isHandoffTargetAgent(toAgentRaw)) {
     return {
       ok: false,
       status: 400,
       reason: "invalid-agent",
-      error: `Unsupported target agent "${input.toAgent}". Choose one of: ${PROVIDER_IDS.join(", ")}.`,
+      error: `Unsupported target agent "${input.toAgent}". Choose one of: ${HANDOFF_TARGET_AGENTS.join(", ")}.`,
     };
   }
   const toModel = input.toModel === undefined || input.toModel === null || input.toModel.trim() === ""
@@ -799,10 +805,12 @@ export function executeTaskHandoff(store: Store, input: ExecuteTaskHandoffInput)
   store.transact(() => {
     const currentRef = store.refForId(ref.id);
     const existingOverrides: RouteOverride[] = currentRef?.routeOverrides ?? [];
-    const nextOverrides: RouteOverride[] = [
-      ...existingOverrides.filter(o => o.phase !== "build"),
-      { phase: "build", provider: toAgentRaw, model: toModel ?? "default", by: input.by, at: now.toISOString() },
-    ];
+    const nextOverrides: RouteOverride[] = isProviderId(toAgentRaw)
+      ? [
+          ...existingOverrides.filter(o => o.phase !== "build"),
+          { phase: "build", provider: toAgentRaw, model: toModel ?? "default", by: input.by, at: now.toISOString() },
+        ]
+      : existingOverrides.filter(o => o.phase !== "build");
     store.handle.prepare("UPDATE task_ref SET agent_provider = ?, agent_model = ?, route_overrides_json = ? WHERE id = ?")
       .run(toAgentRaw, toModel, canonicalOverridesJson(nextOverrides), ref.id);
 

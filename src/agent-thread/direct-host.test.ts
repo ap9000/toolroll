@@ -92,7 +92,7 @@ describe("DirectChatHost, workspace isolation, artifacts & Direct Chat Ship", ()
     } finally { hostB.close(); storeB.close(); }
   });
 
-  test("idempotent requestId, 409 switchModel while running, stopThread SIGTERM, switchModel handoff, and deleteThread 409/keepClone", async () => {
+  test("idempotent requestId, queued mid-turn switchModel while running, stopThread SIGTERM, switchModel handoff, and deleteThread 409/keepClone", async () => {
     const root = tempDir(), repo = makeGitRepo(root), store = openStore(join(root, "state.db")), custody = new FakeCustody(), prompts: string[] = [];
     let pidSeq = 120;
     const host = makeHost(store, join(root, "state"), custody, i => { prompts.push(i.args.join(" ")); const pid = fakePid(pidSeq++); custody.add(pid, pid, `start-${pid}`); return { pid, pgid: pid, startIdentity: `start-${pid}` }; }, { locateBinary: () => "/fake/bin" });
@@ -101,14 +101,20 @@ describe("DirectChatHost, workspace isolation, artifacts & Direct Chat Ship", ()
       expect(s.ok).toBe(true); if (!s.ok) return;
       expect((await host.createThread({ owner: "alex", localGeneration: 1, accountGeneration: 1, requestId: "3".repeat(32), repo, provider: "claude", prompt: "First question" })).ok).toBe(true);
       expect(prompts).toHaveLength(1);
-      const blockedSwitch = host.switchModel({ owner: "alex", threadId: s.thread.id, provider: "codex", modelId: "gpt-5.4" });
-      expect(blockedSwitch.ok).toBe(false); if (!blockedSwitch.ok) expect(blockedSwitch.status).toBe(409);
+      const queuedSwitch = host.switchModel({ owner: "alex", threadId: s.thread.id, provider: "codex", modelId: "gpt-5.4" });
+      expect(queuedSwitch.ok).toBe(true);
+      if (queuedSwitch.ok) {
+        expect(queuedSwitch.queued).toBe(true);
+        expect(queuedSwitch.queuedSwitch).toMatchObject({ provider: "codex", modelId: "gpt-5.4", fromProvider: "claude" });
+      }
+      expect(host.getThread("alex", s.thread.id)?.queuedSwitch).toMatchObject({ provider: "codex", modelId: "gpt-5.4" });
       expect(host.stopThread("alex", s.thread.id)).toEqual({ ok: true, stopped: true, stopping: false });
       expect(custody.signaled).toEqual([{ targets: [{ pid: fakePid(120), start: `start-${fakePid(120)}` }], signal: "SIGTERM" }]);
-      expect(host.switchModel({ owner: "alex", threadId: s.thread.id, provider: "codex", modelId: "gpt-5.4" }).ok).toBe(true);
+      expect(host.getThread("alex", s.thread.id)?.queuedSwitch).toBeNull();
+      expect(host.getThread("alex", s.thread.id)?.thread.provider).toBe("codex");
       const f = await host.sendMessage({ owner: "alex", threadId: s.thread.id, requestId: "4".repeat(32), prompt: "Continue with Codex" });
       expect(f.ok).toBe(true); if (f.ok) expect(f.turn.switchedFromProvider).toBe("claude");
-      expect(prompts[1]).toContain("[Context handed off from earlier turns in this chat:]"); expect(prompts[1]).toContain("First question"); expect(prompts[1]).toContain("Continue with Codex");
+      expect(prompts[1]).toContain("[Agent Handoff Packet v1]"); expect(prompts[1]).toContain("First question"); expect(prompts[1]).toContain("Continue with Codex");
       host.stopThread("alex", s.thread.id); writeFileSync(join(s.thread.clonePath, "new-feature.ts"), "export const x = 1;\n");
       const delBlocked = host.deleteThread({ owner: "alex", threadId: s.thread.id });
       expect(delBlocked.ok).toBe(false); if (!delBlocked.ok) expect(delBlocked).toMatchObject({ status: 409, code: "unmerged_changes" });

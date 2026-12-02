@@ -41,7 +41,7 @@ export function createHandoffHandlers(runtime: ServerRuntime, deps: { bus?: Live
     const fallback: string[] = [];
     if (states?.claude === "connected") fallback.push("claude");
     if (states?.codex === "connected") fallback.push("codex");
-    return fallback.length > 0 ? fallback : ["claude", "codex", "gemini", "openrouter", "grok"];
+    return fallback.length > 0 ? fallback : ["claude", "codex", "gemini", "pi", "openrouter", "grok"];
   }
 
   function canAccessTask(whoName: string, taskId: string): boolean {

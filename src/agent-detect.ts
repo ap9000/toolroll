@@ -44,9 +44,10 @@ import { createConnectionChecker, type ConnectionChecker, type ProviderConnectio
 export const DETECT_TIMEOUT_MS = STATUS_TIMEOUT_MS;
 
 export type DetectedState = "signed-in" | "signed-out" | "unknown" | "not-installed";
+export type DetectedAgentId = ProviderId | "pi";
 
 export type DetectedAgent = {
-  id: ProviderId;
+  id: DetectedAgentId;
   name: string;
   state: DetectedState;
   /** How it is signed in, in fixed words ("Claude account", "API key", "login file"); null when it isn't. */
@@ -62,7 +63,7 @@ export type DetectedAgent = {
 export type AgentDetection = {
   agents: DetectedAgent[];
   /** The agent the first task goes to (preference order above), or null when none can take it yet. */
-  firstTask: ProviderId | null;
+  firstTask: DetectedAgentId | null;
   /** Where builds go when that isn't the pick (DetectOptions.routed), as asked. */
   routed: string | null;
   checkedAt: string;
@@ -74,13 +75,14 @@ type LoginCheck =
   /** The connection checker: its own status command on a sign-in, key presence on an API key. */
   | { kind: "checker" }
   | { kind: "gemini" }
+  | { kind: "pi" }
   | { kind: "key" }
   /** A login file's presence (stat only), from the home folder and environment. */
   | { kind: "file"; path: (home: string, env: Env) => string; how: string }
   | { kind: "none" };
 
 type Env = Readonly<Record<string, string | undefined>>;
-type Row = { id: ProviderId; name: string; binary: string; signIn: string; install: string | null; login: LoginCheck };
+type Row = { id: DetectedAgentId; name: string; binary: string; signIn: string; install: string | null; login: LoginCheck };
 
 /** Under an XDG base folder when the environment names an absolute one, else the usual folder in the home. */
 const xdg = (env: Env, name: string, home: string, fallback: string): string => {
@@ -107,11 +109,12 @@ const DETECTED_AGENTS: readonly Row[] = [
   { id: "claude", name: "Claude Code", binary: "claude", signIn: "claude auth login", install: "npm install -g @anthropic-ai/claude-code", login: { kind: "checker" } },
   { id: "codex", name: "Codex", binary: "codex", signIn: "codex login", install: "npm install -g @openai/codex", login: { kind: "checker" } },
   { id: "gemini", name: "Gemini CLI", binary: "gemini", signIn: "gemini", install: null, login: { kind: "gemini" } },
+  { id: "pi", name: "Pi", binary: "pi", signIn: "pi /login", install: null, login: { kind: "pi" } },
   { id: "openrouter", name: "OpenRouter", binary: "codex", signIn: "toolroll keys set openrouter --key-file <file>", install: null, login: { kind: "key" } },
   ...ACP_PROVIDER_IDS.map((id): Row => ({ id, name: ACP_AGENTS[id].name, binary: ACP_AGENTS[id].binary, signIn: ACP_AGENTS[id].signIn, install: null, login: ACP_LOGIN[id] })),
 ];
 /** The agents Toolroll can give a first task with nothing else to choose, in order. */
-const FIRST_TASK_ORDER: readonly ProviderId[] = ["claude", "codex"];
+const FIRST_TASK_ORDER: readonly DetectedAgentId[] = ["claude", "codex"];
 const GEMINI_KEY_SIGN_IN = "toolroll keys set gemini --key-file <file>";
 const CHOOSE_MODELS = "To give it tasks, choose its models in Settings → Models.";
 const CHOOSE_AGENT = "To give it tasks, choose it in Settings → Models.";
@@ -197,8 +200,16 @@ export async function detectAgents(options: DetectOptions = {}): Promise<AgentDe
       if (readAuthMode("gemini", home) === "api-key") return keySet("gemini", home, env) ? out("signed-in", "API key") : { ...out("signed-out"), signIn: GEMINI_KEY_SIGN_IN };
       return present(join(home, ".gemini", "oauth_creds.json")) ? out("signed-in", "Google account") : out("signed-out");
     }
+    if (row.login.kind === "pi") {
+      if (resolved === null) return out("not-installed");
+      const envDir = env["PI_CODING_AGENT_DIR"];
+      const piDir = envDir !== undefined && isAbsolute(envDir) ? envDir : join(home, ".pi", "agent");
+      if (present(join(piDir, "auth.json"))) return out("signed-in", "login file");
+      if (["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY"].some(name => (env[name] ?? "") !== "")) return out("signed-in", "API key");
+      return out("signed-out");
+    }
     // Claude Code and Codex: their own status command, or key presence on an API key.
-    const answer = await within(check(row.id).then(value => value as ProviderConnection | null), timeoutMs, null);
+    const answer = await within(check(row.id as ProviderId).then(value => value as ProviderConnection | null), timeoutMs, null);
     /** Unknown: with why Toolroll won't run its status command, and the repair, when its install fails the trust check. */
     const unknown = async (): Promise<DetectedAgent> => {
       const why = await (options.trustProblem ?? defaultTrustProblem)(row.binary);
@@ -241,7 +252,7 @@ export function withNext(agent: DetectedAgent, routed: string | null, acpChecked
 
 /** The agent a first task goes to: the one its build is routed to when it can take tasks now (none, when it can't: the
  * task would wait for it), else the first of Claude Code and Codex that is signed in. */
-export function firstTaskOf(agents: readonly Pick<DetectedAgent, "id" | "ready">[], routed: string | null): ProviderId | null {
+export function firstTaskOf(agents: readonly Pick<DetectedAgent, "id" | "ready">[], routed: string | null): DetectedAgentId | null {
   if (routed !== null) return agents.find(one => one.id === routed && one.ready)?.id ?? null;
   for (const id of FIRST_TASK_ORDER) if (agents.some(one => one.id === id && one.ready)) return id;
   return null;
@@ -329,13 +340,16 @@ export type AgentSetup = {
 const npm = (pkg: string): { install: string; installRun: AgentCommand } => ({ install: `npm install -g ${pkg}`, installRun: { binary: "npm", args: ["install", "-g", pkg] } });
 const ACP_CHECK = (id: string): string => `toolroll agents check ${id} --model <model>`;
 
-export const AGENT_SETUP: Readonly<Record<ProviderId, AgentSetup>> = Object.freeze({
+export const AGENT_SETUP: Readonly<Record<DetectedAgentId, AgentSetup>> = Object.freeze({
   claude: { ...npm("@anthropic-ai/claude-code"), signIn: "claude auth login", signInRun: { binary: "claude", args: ["auth", "login"] }, key: null, check: null,
     note: "Flexible threads (off for now) need `claude setup-token`." },
   codex: { ...npm("@openai/codex"), signIn: "codex login", signInRun: { binary: "codex", args: ["login"] }, key: null, check: null, note: null },
   gemini: { ...npm("@google/gemini-cli"), signIn: "gemini", signInRun: { binary: "gemini", args: [] },
     key: "Or run it on an API key: switch it with `toolroll keys auth gemini api-key`, then pipe the key in with `toolroll keys set gemini < key.txt` (or paste it in Settings → Agents in the browser).", check: null,
     note: "Its sign-in starts Gemini CLI: choose Login with Google, finish in the browser, then type /quit." },
+  pi: { ...npm("@mariozechner/pi-coding-agent"), signIn: "pi /login", signInRun: { binary: "pi", args: [] },
+    key: "Or set ANTHROPIC_API_KEY, OPENAI_API_KEY, or GEMINI_API_KEY in your environment.", check: null,
+    note: "Pi coding agent (`@mariozechner/pi-coding-agent`) runs in JSON/RPC mode for Direct Chats." },
   openrouter: { install: null, installRun: null, signIn: null, signInRun: null,
     key: "It runs on an OpenRouter key through Codex: pipe the key in with `toolroll keys set openrouter < key.txt` (or paste it in Settings → Agents in the browser), then choose its models.", check: null,
     note: "Install Codex first: OpenRouter runs through it." },
@@ -361,7 +375,7 @@ export const AGENT_SETUP: Readonly<Record<ProviderId, AgentSetup>> = Object.free
 
 /** An agent's setup, or null for an id Toolroll doesn't support. */
 export function agentSetupOf(id: string): AgentSetup | null {
-  return Object.prototype.hasOwnProperty.call(AGENT_SETUP, id) ? AGENT_SETUP[id as ProviderId] : null;
+  return Object.prototype.hasOwnProperty.call(AGENT_SETUP, id) ? AGENT_SETUP[id as DetectedAgentId] : null;
 }
 
 /** Where npm would fetch `pkg` from, as the person's own `~/.npmrc` says (an install's confirm says it), mirroring npm's
