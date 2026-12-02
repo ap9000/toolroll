@@ -15,7 +15,7 @@ export const HELP = `Toolroll: local-first workbench for coding agents.
   toolroll task log <id> [-f]            tail a task's live output (--sub: subagents)
   toolroll task handoff <id> --to <ag>   hand a task's worktree to another coding agent
   toolroll update                        update to the latest release
-
+Workbench keys: n new task · a accept · r send back · A agents · H handoff · g goto · ? all keys
 More: toolroll <command> --help (task, repos, flows, view, lead, card, handoff) · toolroll internals`;
 
 /** Dedicated per-noun help for `toolroll repos --help`. */

@@ -1512,8 +1512,11 @@ pub fn draw_start(f: &mut Frame, app: &mut App, area: Rect) {
         } else {
             indent
         };
-        let start = start.min(inner / 2);
-        let (lead, words) = shown.split_at(shown.floor_char_boundary(start));
+        let mut start = start.min(inner / 2).min(shown.len());
+        while start > 0 && !shown.is_char_boundary(start) {
+            start -= 1;
+        }
+        let (lead, words) = shown.split_at(start);
         let labelled = indent == 2;
         for (i, piece) in wrap(words, inner.saturating_sub(lead.len()).max(8))
             .into_iter()

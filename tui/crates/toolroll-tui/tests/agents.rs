@@ -60,7 +60,6 @@ fn every_agent_grouped_with_how_to_add_it() {
     for words in [
         "Ready",
         "Needs sign-in",
-        "Needs a check",
         "Not installed",
         "Sign in again",
         "Models",
@@ -69,6 +68,13 @@ fn every_agent_grouped_with_how_to_add_it() {
     ] {
         assert!(shown.contains(words), "{words}\n{shown}");
     }
+    let groups = toolroll_tui::agents::groups(app.agents.as_ref().unwrap());
+    let ready_ids: Vec<&str> = groups
+        .iter()
+        .find(|(name, _)| *name == "Ready")
+        .map(|(_, rows)| rows.iter().map(|r| r.id.as_str()).collect())
+        .unwrap_or_default();
+    assert!(ready_ids.contains(&"claude") && ready_ids.contains(&"opencode"), "{ready_ids:?}");
     // Installed already: no install line (y still copies it).
     assert!(
         !shown.contains("npm install -g @anthropic-ai/claude-code"),

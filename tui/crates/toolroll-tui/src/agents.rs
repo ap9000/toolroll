@@ -99,7 +99,7 @@ pub fn groups(read: &AgentsRead) -> Vec<(&'static str, Vec<&AgentRow>)> {
         ("Not installed", vec![]),
     ];
     for a in &read.agents {
-        let at = if a.ready {
+        let at = if a.ready || a.state == "signed-in" {
             0
         } else if a.state == "not-installed" {
             3
@@ -110,6 +110,7 @@ pub fn groups(read: &AgentsRead) -> Vec<(&'static str, Vec<&AgentRow>)> {
         };
         out[at].1.push(a);
     }
+    out[0].1.sort_by_key(|a| !a.ready);
     out.into_iter().filter(|(_, v)| !v.is_empty()).collect()
 }
 
@@ -143,11 +144,11 @@ pub fn status_of(a: &AgentRow) -> (String, &'static str, Option<Role>) {
         ),
         ("signed-in", false) => (
             format!(
-                "Signed in{}, not taking tasks yet",
-                how.map(|h| format!(" ({h})")).unwrap_or_default()
+                "Signed in{}",
+                how.map(|h| format!(" · {h}")).unwrap_or_default()
             ),
-            m.needs,
-            None,
+            m.passed,
+            Some(Role::Passed),
         ),
         ("signed-out", _) => ("Installed, not signed in".into(), m.needs, None),
         ("unknown", _) => (
@@ -386,7 +387,7 @@ pub fn key(app: &mut App, key: KeyEvent) -> Vec<Effect> {
             let Some(a) = current(app).cloned() else {
                 return vec![];
             };
-            if a.ready && a.setup.can_sign_in {
+            if (a.ready || a.state == "signed-in") && a.setup.can_sign_in {
                 // Already signed in: a new sign-in replaces it, so it is asked first.
                 app.mode = Mode::ConfirmSignInAgain {
                     agent: a.id.clone(),
@@ -948,7 +949,7 @@ pub fn bar_keys(app: &App) -> Vec<(String, &'static str)> {
             } else if a.setup.can_sign_in {
                 keys.push((
                     "s".into(),
-                    if a.ready { "sign in again" } else { "sign in" },
+                    if a.ready || a.state == "signed-in" { "sign in again" } else { "sign in" },
                 ));
             }
         }
@@ -1150,7 +1151,7 @@ fn draw_agent(f: &mut Frame, app: &mut App, a: &AgentRow, area: Rect) {
     }
     if let Some(c) = &a.setup.sign_in {
         let wants = a.state == "signed-out";
-        let label = if a.ready { "Sign in again" } else { "Sign in" };
+        let label = if a.ready || a.state == "signed-in" { "Sign in again" } else { "Sign in" };
         let act = (a.setup.can_sign_in && a.state != "not-installed")
             .then(|| sheet::button(label, "s", wants));
         command(&mut lines, "Sign in", c, act);
