@@ -21,7 +21,8 @@ import { rereadBrowser } from "./live.js";
 import type { ServerRuntime } from "./runtime.js";
 import type { Who } from "./session.js";
 
-const THREAD_PATH = /^\/engine\/direct-chats\/([a-f0-9]{32})(?:\/(messages|stop|model|delete|attachments|apply-main-edits|repair|ship-preview|ship|ship-cancel))?$/;
+const THREAD_PATH = /^\/engine\/direct-chats\/([a-f0-9]{32})(?:\/(messages|stop|model|delete|attachments|apply-main-edits|repair|ship-preview|ship|ship-cancel|handoff))?$/;
+const DIRECT_CHAT_HANDOFF_PATH = /^\/(?:api|engine)\/direct-chats\/([a-f0-9]{32})\/handoff$/;
 const ARTIFACT_PATH = /^\/engine\/direct-chats\/([a-f0-9]{32})\/artifacts\/([a-f0-9]{32})$/;
 const PAGE_PATH = /^\/direct-chats\/([a-f0-9]{32})(?:\/(ship-review|ship|reply))?$/;
 const HEX32 = /^[0-9a-f]{32}$/;
@@ -206,6 +207,42 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
       const res = host.switchModel({ owner: a.who.name, threadId: a.threadId, provider: providerRaw, modelId: ctx.posted.get("model") ?? "", ...(effortParam !== undefined ? { effort: effortParam } : {}) });
       return res.ok ? { ok: true, said: "Model updated." } : res;
     });
+  }
+
+  async function handoff(ctx: HandlerContext): Promise<void> {
+    const gate = admit(ctx, "direct-chat-manage");
+    if (!gate.ok) return respond(ctx.response, gate.status, "application/json", JSON.stringify({ ok: false, error: gate.error }));
+    const threadId = DIRECT_CHAT_HANDOFF_PATH.exec(ctx.url.pathname)?.[1] ?? "";
+    const thread = host.getThreadRecord(gate.who.name, threadId);
+    if (thread === null || !canReachThread(gate.who.name, thread)) {
+      return respond(ctx.response, 404, "application/json", JSON.stringify({ ok: false, error: "Chat thread not found." }));
+    }
+    const toAgentRaw = (ctx.posted.get("toAgent") ?? ctx.posted.get("provider") ?? "").trim().toLowerCase();
+    if (!isDirectChatProvider(toAgentRaw)) {
+      return respond(ctx.response, 400, "application/json", JSON.stringify({ ok: false, error: "Choose Claude, Codex, or Gemini for Direct Chat handoff." }));
+    }
+    const toModel = ctx.posted.get("toModel") ?? ctx.posted.get("model") ?? undefined;
+    const effort = ctx.posted.has("effort") ? (ctx.posted.get("effort") ?? "") : undefined;
+    const note = ctx.posted.get("note") ?? undefined;
+    const res = host.handoffThread({
+      owner: gate.who.name,
+      threadId,
+      toAgent: toAgentRaw,
+      ...(toModel !== undefined ? { toModel } : {}),
+      ...(effort !== undefined ? { effort } : {}),
+      ...(note !== undefined ? { note } : {}),
+    });
+    if (!res.ok) return respond(ctx.response, res.status, "application/json", JSON.stringify({ ok: false, error: res.error }));
+    return respond(ctx.response, 200, "application/json", JSON.stringify({
+      ok: true,
+      threadId,
+      fromAgent: res.fromAgent,
+      toAgent: res.toAgent,
+      toModel: res.toModel,
+      branch: res.thread.branch,
+      relayChain: res.relayChain,
+      packetSummary: res.packetSummary,
+    }));
   }
 
   async function remove(ctx: HandlerContext): Promise<void> {
@@ -427,6 +464,7 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
       "direct-chat.send": send, "direct-chat.stop": stop, "direct-chat.model": switchModel, "direct-chat.delete": remove,
       "direct-chat.artifact": artifact, "direct-chat.attach": attach, "direct-chat.apply-main": applyMain,
       "direct-chat.repair": repair, "direct-chat.ship-preview": shipPreview, "direct-chat.ship": ship, "direct-chat.ship-cancel": shipCancel,
+      "api.direct-chats.handoff": ctx => handoff(ctx), "engine.direct-chats.handoff": ctx => handoff(ctx),
     }),
     close(): void { host.close(); },
   };

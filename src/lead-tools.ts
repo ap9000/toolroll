@@ -26,7 +26,7 @@ import { searchMemory } from "./project-memory.js";
 import { integrationsNow, STATE_WORDS, type Integration } from "./integrations.js";
 import { CAPABILITIES_UNREAD, capabilitiesOf, needsCapabilities } from "./lead-capabilities.js";
 import type { AuthMode } from "./keys.js";
-import type { ProviderId } from "./provider.js";
+import { isProviderId, validModelId, type ProviderId } from "./provider.js";
 import { feedbackImageProblem } from "./result-actions.js";
 import { readChatResult, reviewInputProblem, type ReviewSnapshot } from "./chat-review.js";
 import { RESULT_IMAGES_PER_TURN_CAP, selectResultImages, type ResultImagePick } from "./chat-evidence.js";
@@ -592,6 +592,8 @@ const LEAD_TOOL_KEYWORDS: Partial<Record<LeadToolName, readonly string[]>> = {
   release_commitment: ["promise", "commitment", "release", "forget"],
   get_person: ["person", "people", "who", "member", "teammate"],
   shared_browser: ["browser", "shared browser", "login", "sign in", "1password", "screenshot", "takeover", "human takeover", "before after", "before-after", "2fa", "mfa", "visual proof", "web page", "navigate"],
+  handoff_task: ["handoff", "hand off", "transfer", "relay", "switch agent", "claude", "codex", "gemini", "neon", "grok", "worktree", "branch", "pass to"],
+  orchestrate_workflow: ["orchestrate", "workflow", "multi-agent", "pipeline", "stage", "stages", "parallel", "sequential", "handoff", "claude", "codex", "gemini", "neon", "coordinate"],
 };
 
 /** At most this many find_tools searches per reply, results per search, and bytes of found tool schemas per reply. */
@@ -2751,6 +2753,87 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
       } catch (err) {
         return { ok: false, message: err instanceof Error ? err.message : "Shared browser action failed." };
       }
+    },
+  },
+  handoff_task: {
+    description: "Draft a confirmable agent-to-agent handoff card for an existing task, transferring its live worktree/branch and a bounded Handoff Packet to another agent (e.g. claude -> codex or gemini) without discarding uncommitted changes.",
+    handle: (ctx, args) => {
+      const target = requireAdmittedRef(ctx, { task: args.task });
+      if (!target.ok) return target.result;
+      const toAgent = args.toAgent.trim().toLowerCase();
+      if (!isProviderId(toAgent)) {
+        return { ok: false, message: `Unsupported target agent "${args.toAgent}". Choose a configured provider such as claude, codex, gemini, openrouter, or grok.` };
+      }
+      const toModel = args.toModel?.trim();
+      if (toModel !== undefined && toModel !== "" && !validModelId(toModel)) {
+        return { ok: false, message: "Invalid target model id." };
+      }
+      const noteText = args.note?.trim() ?? "";
+      if (noteText !== "" && scanForSecrets(noteText).length > 0) {
+        return { ok: false, message: "Handoff note cannot contain credentials." };
+      }
+      return draftSharedAction(
+        ctx,
+        "task_handoff",
+        {
+          task: target.taskId,
+          toAgent,
+          ...(toModel ? { toModel } : {}),
+          ...(noteText !== "" ? { note: noteText } : {}),
+        },
+        { awaiting: "human confirmation", fallback: "That handoff could not be drafted." },
+      );
+    },
+  },
+  orchestrate_workflow: {
+    description: "Draft a confirmable multi-stage or parallel workflow plan assigning explicit coding agents per step (e.g. Stage 1: claude builds -> Handoff -> Stage 2: codex reviews & hardens tests). Surfaces one proposal card for the operator to confirm.",
+    handle: (ctx, args) => {
+      const repo = repoPathOf(ctx.who, args.repo);
+      if (repo === null) return { ok: false, message: "repo must be one of the ids from list_repos" };
+      const mode = args.mode ?? "sequential";
+      const badRoot = validateTaskText({ title: args.title, goal: args.goal, outOfScope: null });
+      if (badRoot !== null) return { ok: false, message: badRoot.message };
+      if (scanForSecrets(args.title).length > 0 || scanForSecrets(args.goal).length > 0) {
+        return { ok: false, message: "Workflow text cannot contain credentials." };
+      }
+      const normalizedSteps = [];
+      for (let i = 0; i < args.steps.length; i += 1) {
+        const step = args.steps[i]!;
+        const agent = step.agent.trim().toLowerCase();
+        if (!isProviderId(agent)) {
+          return { ok: false, message: `Step ${i + 1}: unsupported agent "${step.agent}".` };
+        }
+        const model = step.model?.trim();
+        if (model !== undefined && model !== "" && !validModelId(model)) {
+          return { ok: false, message: `Step ${i + 1}: invalid model id.` };
+        }
+        const badStep = validateTaskText({ title: step.title, goal: step.instructions, outOfScope: null });
+        if (badStep !== null) return { ok: false, message: `Step ${i + 1}: ${badStep.message}` };
+        if (scanForSecrets(step.title).length > 0 || scanForSecrets(step.instructions).length > 0) {
+          return { ok: false, message: `Step ${i + 1}: cannot contain credentials.` };
+        }
+        normalizedSteps.push({
+          title: step.title,
+          agent,
+          ...(model ? { model } : {}),
+          ...(step.role ? { role: step.role } : {}),
+          instructions: step.instructions,
+          ...(step.handoffFromPrevious !== undefined ? { handoffFromPrevious: step.handoffFromPrevious } : {}),
+        });
+      }
+      return draftSharedAction(
+        ctx,
+        "workflow_orchestrate",
+        {
+          repo,
+          title: args.title,
+          mode,
+          goal: args.goal,
+          steps: normalizedSteps,
+          ...(args.acceptance !== undefined ? { acceptance: args.acceptance } : {}),
+        },
+        { awaiting: "human confirmation", fallback: "That workflow plan could not be drafted." },
+      );
     },
   },
 };

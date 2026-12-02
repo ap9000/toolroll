@@ -68,7 +68,7 @@ const CLAUDE_FAMILIES = ["opus", "sonnet", "haiku", "fable"];
 const catalogSource = (provider: string): string | null =>
   provider === "claude" || provider === "claude-subscription" || provider === "anthropic-api" ? "claude"
     : provider === "codex" || provider === "codex-subscription" ? "codex"
-    : provider === "gemini" ? "gemini"
+    : provider === "gemini" || provider === "gemini-subscription" ? "gemini"
     : provider === "openrouter" || provider === "openrouter-api" ? "openrouter" : null;
 
 /** A model's catalogue price (US dollars per million tokens), or null when the catalogue doesn't list one. A

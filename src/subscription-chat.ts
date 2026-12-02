@@ -31,6 +31,7 @@ import {
 import { run } from "./exec.js";
 import { CLAUDE_NO_TOOLS_ARGS, claudeModelArgs, ensureFixedEmptyDir, ensureStaticPromptFile, type CommandRunner } from "./claude-print.js";
 import { claudeStreamReader } from "./lead-progress.js";
+import { resolveExecutable } from "./attest.js";
 import { ALL_CREDENTIAL_ENV } from "./provider.js";
 import type { SubscriptionChatProviderId } from "./store.js";
 import { claudeLimitsOf, noteLimits } from "./provider-limits.js";
@@ -287,6 +288,45 @@ function lastResultLine(stdout: string): string {
   return "";
 }
 
+function genericJsonOutput(stdout: string): HarnessOutput {
+  let text: string | null = null;
+  let tokensIn = 0;
+  let tokensOut = 0;
+  const trimmed = stdout.trim();
+  if (trimmed === "") return { text: null, tokensIn: 0, tokensOut: 0, report: null };
+  // Try NDJSON / event-stream lines (agy / gemini --output-format stream-json or json).
+  for (const rawLine of trimmed.split("\n")) {
+    const line = rawLine.trim();
+    if (line === "") continue;
+    try {
+      const obj = JSON.parse(line) as Record<string, unknown>;
+      if (obj === null || typeof obj !== "object" || Array.isArray(obj)) continue;
+      if (obj["event"] === "result" && obj["result"] && typeof obj["result"] === "object") {
+        const res = obj["result"] as Record<string, unknown>;
+        if (typeof res["response"] === "string") text = res["response"];
+        const stats = (res["usage"] ?? res["stats"]) as Record<string, unknown> | undefined;
+        if (stats) {
+          const tin = Number(stats["input_tokens"] ?? stats["prompt_tokens"] ?? 0);
+          const tout = Number(stats["output_tokens"] ?? stats["completion_tokens"] ?? 0);
+          if (tokenCount(tin)) tokensIn = tin;
+          if (tokenCount(tout)) tokensOut = tout;
+        }
+      } else if (typeof obj["response"] === "string") {
+        text = obj["response"];
+      } else if (typeof obj["result"] === "string") {
+        text = obj["result"];
+      } else if (typeof obj["text"] === "string" && Array.isArray(obj["calls"])) {
+        text = line;
+      }
+    } catch { /* fall through to whole-output parse */ }
+  }
+  if (text === null) text = trimmed;
+  // Unwrap a fenced ```json ... ``` reply if the harness wrapped its structured JSON in markdown fences.
+  const fenced = /^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(text.trim());
+  if (fenced && fenced[1]) text = fenced[1].trim();
+  return { text, tokensIn, tokensOut, report: null };
+}
+
 /** Production runner; injectable so tests never consume a subscription turn. */
 export async function performSubscriptionLeadRequest(
   request: SubscriptionLeadRequest,
@@ -296,12 +336,13 @@ export async function performSubscriptionLeadRequest(
   // sent ("status-": nothing billed).
   const evalSlot = takeEvalDispatch(`chat:${request.provider}`);
   if (evalSlot.active && !evalSlot.ok) return { ok: false, problem: "status-eval-dispatch-limit" };
-  const scratchDir = request.provider === "codex-subscription" ? mkdtempSync(join(tmpdir(), "standing-orders-mate-")) : null;
+  const needsScratch = request.provider === "codex-subscription" || request.provider === "gemini-subscription" || request.provider === "grok-subscription";
+  const scratchDir = needsScratch ? mkdtempSync(join(tmpdir(), "standing-orders-mate-")) : null;
   try {
     const parts = composeSubscriptionLeadParts(request);
     const images = request.images ?? [];
     const hasImages = images.length > 0;
-    const streaming = request.provider !== "codex-subscription" && (request.onText !== undefined || hasImages);
+    const streaming = request.provider === "claude-subscription" && (request.onText !== undefined || hasImages);
     const schema = request.outputSchema ?? outputSchema(request.tools);
     let command: string;
     let args: string[];
@@ -331,6 +372,36 @@ export async function performSubscriptionLeadRequest(
         "-c", "apps._default.enabled=false",
         ...(request.model === "default" ? [] : ["--model", request.model]),
         "-",
+      ];
+    } else if (request.provider === "gemini-subscription") {
+      cwd = scratchDir!;
+      const prompt = `${parts.systemPrompt}\n\nREQUIRED JSON SCHEMA:\n${JSON.stringify(schema)}\n\n${parts.userMessage}`;
+      stdinPayload = "";
+      const agyBin = resolveExecutable("agy");
+      if (agyBin !== null) {
+        command = agyBin;
+        args = [
+          "-p", prompt.startsWith("-") ? ` ${prompt}` : prompt,
+          "--output-format", "stream-json",
+          "--sandbox",
+          ...(request.model === "default" ? [] : ["--model", request.model]),
+        ];
+      } else {
+        command = "gemini";
+        args = [
+          "-p", prompt.startsWith("-") ? ` ${prompt}` : prompt,
+          "--output-format", "json",
+          ...(request.model === "default" ? [] : ["-m", request.model]),
+        ];
+      }
+    } else if (request.provider === "grok-subscription") {
+      cwd = scratchDir!;
+      const prompt = `${parts.systemPrompt}\n\nREQUIRED JSON SCHEMA:\n${JSON.stringify(schema)}\n\n${parts.userMessage}`;
+      stdinPayload = "";
+      command = "grok";
+      args = [
+        "-p", prompt.startsWith("-") ? ` ${prompt}` : prompt,
+        ...(request.model === "default" ? [] : ["--model", request.model]),
       ];
     } else {
       // Static prefix + deterministic empty cwd (docs/plans/token-efficiency.md #1): the contract, protocol and core
@@ -411,7 +482,11 @@ export async function performSubscriptionLeadRequest(
       billingReported = billing;
     }
     if (result.code !== 0) return { ok: false, problem: `status-${result.code}` };
-    const output = request.provider === "codex-subscription" ? codexOutput(result.stdout) : claudeOutput(streaming ? lastResultLine(result.stdout) : result.stdout, init);
+    const output = request.provider === "codex-subscription"
+      ? codexOutput(result.stdout)
+      : request.provider === "gemini-subscription" || request.provider === "grok-subscription"
+        ? genericJsonOutput(result.stdout)
+        : claudeOutput(streaming ? lastResultLine(result.stdout) : result.stdout, init);
     if (output.text === null) return { ok: false, problem: "malformed-reply" };
     if (request.outputSchema !== undefined) {
       return { ok: true, answer: { text: output.text, calls: [], tokensIn: output.tokensIn, tokensOut: output.tokensOut, reportedCostMicrousd: null, ...reportFields(output.report), billingReported } };

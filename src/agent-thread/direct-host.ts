@@ -12,7 +12,9 @@ import { projectName } from "../project.js";
 import { effectiveSkillsForRepo, materializeProjectSkills } from "../project-skills.js";
 import { formatSkillsBrief } from "../skill-library.js";
 import type { SkillsManifest } from "../skills-manifest.js";
+import { listStandingDirections } from "../standing-directions.js";
 import type { Store } from "../store.js";
+import { buildHandoffPacket, renderHandoffPrompt, summarizeHandoffPacket, type HandoffPacket, type HandoffPacketSummary } from "../agent-handoff.js";
 import { captureNewWorkspaceArtifacts, extractBase64ImagesFromLine, getDirectChatArtifact, listArtifactsForThread, saveDirectChatArtifact, snapshotWorkspaceImages, type WorkspaceImageSnapshot } from "./artifacts.js";
 import { assessProcessCustody, defaultCustodyIO, lookupProcessSpawn, type CustodyIO, type ProcRow } from "./custody.js";
 import { directChatFence, type DirectChatFenceFn, type DirectChatTurnFence } from "./fence.js";
@@ -25,12 +27,14 @@ const HEX32 = /^[0-9a-f]{32}$/, MAX_LINE_BYTES = 8 * 1024 * 1024, MAX_DIFF_BYTES
 const EMPTY_DIFF: DirectChatDiffSummary = Object.freeze({ changedFiles: [], diffText: "", dirty: false });
 const UNREAD_DIFF: DirectChatDiffSummary = Object.freeze({ changedFiles: [], diffText: "", dirty: false, unread: true });
 
-export function buildTurnPrompt(input: { userPrompt: string; branch: string; isFirstTurnForProvider: boolean; priorTurns: readonly Pick<DirectChatTurnRow, "userPrompt" | "assistantText">[]; skillsPrompt?: string }): string {
+export function buildTurnPrompt(input: { userPrompt: string; branch: string; isFirstTurnForProvider: boolean; priorTurns: readonly Pick<DirectChatTurnRow, "userPrompt" | "assistantText">[]; skillsPrompt?: string; handoffPrompt?: string }): string {
   const parts: string[] = [];
   if (input.isFirstTurnForProvider) {
     parts.push(`[Workspace boundary: you are working in an isolated local clone on branch ${input.branch} with no remote. Work only inside this directory; never push, force-reset, or delete files outside this workspace. Leave your changes in the working tree — do not run git commit or git push, because Toolroll commits and ships snapshots for you.]`);
     if (input.skillsPrompt && input.skillsPrompt.trim() !== "") parts.push(input.skillsPrompt.trim());
-    if (input.priorTurns.length > 0) {
+    if (input.handoffPrompt && input.handoffPrompt.trim() !== "") {
+      parts.push(input.handoffPrompt.trim());
+    } else if (input.priorTurns.length > 0) {
       let handoff = "[Context handed off from earlier turns in this chat:]\n";
       for (const turn of input.priorTurns.slice(-6)) {
         const entry = `User: ${turn.userPrompt.slice(0, 600)}\nAssistant: ${turn.assistantText.slice(0, 800)}\n`;
@@ -39,6 +43,8 @@ export function buildTurnPrompt(input: { userPrompt: string; branch: string; isF
       }
       parts.push(handoff.trim());
     }
+  } else if (input.handoffPrompt && input.handoffPrompt.trim() !== "") {
+    parts.push(input.handoffPrompt.trim());
   }
   parts.push(input.userPrompt);
   return parts.join("\n\n");
@@ -131,7 +137,7 @@ export class DirectChatHost {
   private readonly prepareCloneFn: NonNullable<DirectChatHostSeams["prepareClone"]>; private readonly readDiffFn: NonNullable<DirectChatHostSeams["readDiff"]>;
   private readonly hasCustomReadDiff: boolean; private readonly onNotify: (note: DirectChatNotification) => void;
   private readonly sawTerminalByTurn = new Set<string>(); private readonly resetOnNextTextDelta = new Set<string>(); private readonly leadNotifiedTurnIds = new Set<string>();
-  private readonly pendingSwitchFrom = new Map<string, DirectChatProvider>(); private readonly preTurnImages = new Map<string, WorkspaceImageSnapshot>(); private readonly preTurnTreeSha = new Map<string, string>();
+  private readonly pendingSwitchFrom = new Map<string, DirectChatProvider>(); private readonly pendingHandoffPrompt = new Map<string, string>(); private readonly threadRelayChains = new Map<string, string[]>(); private readonly preTurnImages = new Map<string, WorkspaceImageSnapshot>(); private readonly preTurnTreeSha = new Map<string, string>();
   private readonly inFlightCreates = new Map<string, Promise<{ ok: true; thread: DirectChatThreadRow; turn: DirectChatTurnRow; created: boolean } | { ok: false; status: number; error: string }>>();
   private readonly pendingCleanups = new Set<Promise<void>>(); private pollTimer: ReturnType<typeof setInterval> | null = null; private pollTicks = 0;
 
@@ -350,7 +356,8 @@ export class DirectChatHost {
     const priorTurns = this.loadTurns(thread.id), nextSeq = (priorTurns.at(-1)?.seq ?? 0) + 1, turnId = randomBytes(16).toString("hex");
     const logPath = join(this.stateRoot, "direct-chat", "turns", thread.id, `${turnId}.jsonl`), stderrPath = join(this.stateRoot, "direct-chat", "turns", thread.id, `${turnId}.stderr`);
     const turnSkills = prebuiltSkills ?? this.prepareTurnSkills(thread.repo, `dc-${turnId.slice(0, 12)}`);
-    const prompt = buildTurnPrompt({ userPrompt: trimmed, branch: thread.branch, isFirstTurnForProvider: !thread.providerSessionId, priorTurns: priorTurns.filter(t => t.assistantText !== "" || t.userPrompt !== ""), ...(turnSkills.prompt !== "" ? { skillsPrompt: turnSkills.prompt } : {}) });
+    const handoffPrompt = this.pendingHandoffPrompt.get(thread.id);
+    const prompt = buildTurnPrompt({ userPrompt: trimmed, branch: thread.branch, isFirstTurnForProvider: !thread.providerSessionId, priorTurns: priorTurns.filter(t => t.assistantText !== "" || t.userPrompt !== ""), ...(turnSkills.prompt !== "" ? { skillsPrompt: turnSkills.prompt } : {}), ...(handoffPrompt !== undefined ? { handoffPrompt } : {}) });
     const args = buildProviderCommand({ provider: thread.provider, modelId: thread.modelId, effort: thread.effort, prompt, sessionId: thread.providerSessionId });
     const stamp = this.now().toISOString(), beforeImages = snapshotWorkspaceImages(thread.clonePath), binding = this.bindingOf(thread), beforeTree = binding ? snapshotCloneTree(binding) : null;
     this.qRun("INSERT INTO direct_chat_turn (id, thread_id, seq, request_id, user_prompt, switched_from_provider, log_path, stderr_path, byte_offset, pid, start_identity, pgid, boot_id, status, stop_requested_at, assistant_text, error_text, created_at, finished_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, NULL, NULL, ?, 'running', NULL, '', NULL, ?, NULL)", turnId, thread.id, nextSeq, input.requestId, trimmed, this.pendingSwitchFrom.get(thread.id) ?? null, logPath, stderrPath, this.bootId(), stamp);
@@ -365,7 +372,7 @@ export class DirectChatHost {
       this.qRun("UPDATE direct_chat_turn SET status = 'failed', error_text = ?, finished_at = ? WHERE id = ?", msg, this.now().toISOString(), turnId);
       return { ok: false, status: 500, error: msg };
     }
-    this.pendingSwitchFrom.delete(thread.id); this.preTurnImages.set(turnId, beforeImages);
+    this.pendingSwitchFrom.delete(thread.id); this.pendingHandoffPrompt.delete(thread.id); this.preTurnImages.set(turnId, beforeImages);
     if (beforeTree !== null) this.preTurnTreeSha.set(turnId, beforeTree);
     if (fence !== null) this.turnFences.set(turnId, fence.close);
     if (turnSkills.dir !== null) this.turnSkillDirs.set(turnId, turnSkills.dir);
@@ -382,6 +389,64 @@ export class DirectChatHost {
       vals: [input.provider, input.modelId.trim() || defaultModelForProvider(input.provider), input.effort !== undefined ? (normalizeDirectChatEffort(input.effort, input.provider) ?? "") : (thread.effort ?? ""), changed ? null : thread.providerSessionId],
     });
     return { ok: true, thread: this.mapThread(this.qGet("SELECT * FROM direct_chat_thread WHERE id = ?", thread.id)!) };
+  }
+  handoffThread(input: { owner: string; threadId: string; toAgent: DirectChatProvider; toModel?: string | null; effort?: string | null; note?: string | null }):
+    | { ok: true; thread: DirectChatThreadRow; fromAgent: DirectChatProvider; toAgent: DirectChatProvider; toModel: string; relayChain: string[]; packet: HandoffPacket; packetSummary: HandoffPacketSummary }
+    | { ok: false; status: number; error: string } {
+    const found = this.lookupOwned(input.owner, input.threadId); if ("error" in found) return { ok: false, ...found };
+    const thread = found.thread;
+    if (thread.isLegacy) return { ok: false, status: 409, error: "Imported chats are read-only history." };
+    if (this.isTurnRunning(thread.id)) return { ok: false, status: 409, error: "Stop the running turn before handing off this chat." };
+    const fromAgent = thread.provider;
+    const toModel = input.toModel?.trim() || defaultModelForProvider(input.toAgent);
+    const diff = this.refreshDiffCache(thread);
+    const turns = this.loadTurns(thread.id);
+    const priorSummary = turns
+      .filter(t => t.assistantText.trim() !== "")
+      .slice(-3)
+      .map(t => `Turn ${t.seq}: ${t.assistantText.trim().slice(0, 400)}`)
+      .join("\n");
+    const standingDirections = listStandingDirections(this.store, { project: thread.repo, includeGlobal: true, enabledOnly: true }).map(d => d.text);
+    const existingChain = this.threadRelayChains.get(thread.id) ?? [fromAgent];
+    const packet = buildHandoffPacket({
+      fromAgent,
+      toAgent: input.toAgent,
+      toModel,
+      branch: thread.branch,
+      headSha: thread.baseSha,
+      goal: thread.title,
+      standingDirections,
+      changedFiles: diff.changedFiles,
+      diffStat: diff.changedFiles.length > 0 ? `${diff.changedFiles.length} ${diff.changedFiles.length === 1 ? "file" : "files"} changed` : "",
+      diffExcerpt: diff.diffText.slice(0, 3_600),
+      checkSummary: { status: "none", command: null, summary: null },
+      priorSummary,
+      note: input.note ?? "",
+      relayChain: existingChain,
+    });
+    const switched = this.switchModel({
+      owner: input.owner,
+      threadId: thread.id,
+      provider: input.toAgent,
+      modelId: toModel,
+      ...(input.effort !== undefined ? { effort: input.effort } : {}),
+    });
+    if (!switched.ok) return switched;
+    // Always reset provider_session_id on handoff so the receiving agent opens a clean session on the same clone/branch with the Handoff Packet.
+    this.qRun("UPDATE direct_chat_thread SET provider_session_id = NULL WHERE id = ?", thread.id);
+    this.pendingSwitchFrom.set(thread.id, fromAgent);
+    this.pendingHandoffPrompt.set(thread.id, renderHandoffPrompt(packet));
+    this.threadRelayChains.set(thread.id, packet.relayChain);
+    return {
+      ok: true,
+      thread: this.mapThread(this.qGet("SELECT * FROM direct_chat_thread WHERE id = ?", thread.id)!),
+      fromAgent,
+      toAgent: input.toAgent,
+      toModel,
+      relayChain: packet.relayChain,
+      packet,
+      packetSummary: summarizeHandoffPacket(packet),
+    };
   }
   stopThread(owner: string, threadId: string): { ok: true; stopped: boolean; stopping: boolean } | { ok: false; status: number; error: string } {
     const found = this.lookupOwned(owner, threadId); if ("error" in found) return { ok: false, ...found };

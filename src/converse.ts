@@ -149,7 +149,12 @@ export function settleForPrice(price: ModelPrice, tokensIn: number, tokensOut: n
 // ---------------------------------------------------------------- keys
 
 export const DIRECT_CHAT_PROVIDERS: readonly DirectChatProviderId[] = ["anthropic-api", "openrouter-api"];
-const SUBSCRIPTION_CHAT_PROVIDERS: readonly SubscriptionChatProviderId[] = ["claude-subscription", "codex-subscription"];
+export const SUBSCRIPTION_CHAT_PROVIDERS: readonly SubscriptionChatProviderId[] = [
+  "claude-subscription",
+  "codex-subscription",
+  "gemini-subscription",
+  "grok-subscription",
+];
 
 export function isDirectChatProvider(provider: ChatProviderId): provider is DirectChatProviderId {
   return (DIRECT_CHAT_PROVIDERS as readonly string[]).includes(provider);

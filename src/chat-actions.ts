@@ -21,7 +21,9 @@ import { CHECK_ACTION, checkFindingAt, cleanFindingText, familyInReach, FINDING_
 import { lessonNoteOf } from "./lesson-notes.js";
 import { decideProposal, listProposals } from "./memory-pass.js";
 import { authPauseOf, liftAuthPause } from "./provider-auth.js";
-import { isProviderId } from "./provider.js";
+import { isProviderId, validModelId } from "./provider.js";
+import { executeTaskHandoff, previewTaskHandoff } from "./agent-handoff.js";
+import { canonicalOverridesJson, type RouteOverride } from "./phase-routing.js";
 import { approverStandsNow, familyRepoOf } from "./tidy.js";
 import { chatApproveMode, effectiveChatApproval, type ChatApprovalLimits } from "./chat-approval.js";
 import { cardTermsDigest, chatLimitProblem, scopeTermsText, shownAsWritten, type CardChannel } from "./chat-terms.js";
@@ -218,6 +220,8 @@ export const CHAT_ACTIONS = {
   direct_chat_reply: { label: "Send to Direct Chat", protected: false, password: false },
   direct_chat_promote: { label: "Promote to Task", protected: false, password: false },
   direct_chat_ship: { label: "Open Ship preview", protected: false, password: false },
+  task_handoff: { label: "Hand off task", protected: false, password: false },
+  workflow_orchestrate: { label: "Orchestrate workflow", protected: false, password: false },
 } as const;
 /** Shared actions that add what builds run or reach (a tool, a flow's browser): credential acts. Their secure screen
  * takes a password typed now or a one-use identity-provider re-check, never the session (solo or Passwordless). */
@@ -398,7 +402,7 @@ type ActionSpec = { prepare: (ctx: PrepareCtx) => PreparedActionData; run: (ctx:
 
 const TASK_TARGET_ACTIONS: ReadonlySet<ChatAction> = new Set<ChatAction>([
   "finding_send", "task_archive", "task_restore", "task_reopen", "revision_accept", "revision_reject",
-  "scope_approve", "task_resume", "task_cancel", "result_accept",
+  "scope_approve", "task_resume", "task_cancel", "result_accept", "task_handoff",
 ]);
 const approvalRoad = (options: SharedActionOptions): string => `via ${options.via}${options.binding === undefined ? "" : ` · chat binding #${options.binding}`}`;
 const authModeTerms = (authority: { profile: ExecutionProfile; authMode: string | null }) =>
@@ -1853,6 +1857,134 @@ const ACTION_HANDLERS: Record<ChatAction, ActionSpec> = {
       const row = store.handle.prepare("SELECT title FROM direct_chat_thread WHERE id = ? AND owner = ?").get(chatId, actor) as Record<string, unknown> | undefined;
       const label = typeof row?.["title"] === "string" && row["title"].trim() !== "" ? row["title"].trim() : "Direct Chat";
       return actionDone(`Ready to ship "${label}". Review and confirm in the Ship sheet.`, `/direct-chats/${encodeURIComponent(chatId)}/ship`);
+    },
+  },
+  // ---- Multi-agent Handoff & Workflow Orchestration ----
+  task_handoff: {
+    prepare: ({ store, repo, input, root, now }) => {
+      const taskId = text(input, "task", 64);
+      const toAgent = text(input, "toAgent", 40).toLowerCase();
+      if (!isProviderId(toAgent)) throw Error(`Unsupported target agent "${toAgent}".`);
+      const toModel = typeof input["toModel"] === "string" && input["toModel"].trim() !== "" ? input["toModel"].trim() : null;
+      if (toModel !== null && !validModelId(toModel)) throw Error("Invalid target model id.");
+      const note = typeof input["note"] === "string" ? input["note"].trim().slice(0, 1000) : "";
+      if (note !== "" && scanForSecrets(note).length > 0) throw Error("Handoff note cannot contain credentials.");
+      const preview = previewTaskHandoff(store, taskId, { ...(root !== undefined ? { evidenceRoot: root } : {}), now });
+      if (preview === null) throw Error(`Task ${taskId} was not found.`);
+      return {
+        state: { repo, task: taskId, currentAgent: preview.currentAgent, branch: preview.branch ?? "", headSha: preview.headSha ?? "" },
+        title: `Hand off ${taskId} to ${toAgent}${toModel ? ` (${toModel})` : ""}`,
+        terms: [
+          `Task: ${preview.title} (${taskId})`,
+          `Relay: ${preview.currentAgent} -> ${toAgent}${toModel ? ` · ${toModel}` : ""}`,
+          preview.branch ? `Branch: ${preview.branch} (uncommitted worktree changes preserved)` : "Preserves the task's live branch and worktree without discarding changes.",
+          `Changes: ${preview.changedFilesCount} ${preview.changedFilesCount === 1 ? "file" : "files"} (+${preview.insertions}/-${preview.deletions}) · checks: ${preview.checkStatus}`,
+          ...(note !== "" ? [`Note: ${note.slice(0, 280)}${note.length > 280 ? "…" : ""}`] : []),
+        ],
+      };
+    },
+    run: ({ store, req, actor, options, now }) => {
+      const taskId = String(req["task"] ?? "");
+      const toAgent = String(req["toAgent"] ?? "");
+      const toModel = typeof req["toModel"] === "string" && req["toModel"].trim() !== "" ? req["toModel"].trim() : null;
+      const note = typeof req["note"] === "string" ? req["note"] : "";
+      const done = executeTaskHandoff(store, {
+        taskId,
+        toAgent,
+        toModel,
+        note,
+        by: actor,
+        ...(options.root !== undefined ? { evidenceRoot: options.root } : {}),
+        now,
+      });
+      if (!done.ok) throw Error(done.error);
+      return actionDone(
+        `Handed off ${done.taskId} from ${done.fromAgent} to ${done.toAgent}${done.toModel ? ` (${done.toModel})` : ""}. Relay: ${done.relayChain.join(" -> ")}.`,
+        `/t/${encodeURIComponent(done.taskId)}`,
+        done.taskId,
+      );
+    },
+  },
+  workflow_orchestrate: {
+    prepare: ({ repo, input }) => {
+      const title = text(input, "title", 160);
+      const goal = text(input, "goal", 4000);
+      const mode = input["mode"] === "parallel" ? "parallel" : "sequential";
+      const rawSteps = Array.isArray(input["steps"]) ? input["steps"] as Record<string, unknown>[] : [];
+      if (rawSteps.length < 2 || rawSteps.length > 8) throw Error("Workflow requires 2 to 8 steps.");
+      if (scanForSecrets(title).length > 0 || scanForSecrets(goal).length > 0) throw Error("Workflow text cannot contain credentials.");
+      const stageTerms: string[] = [];
+      for (let i = 0; i < rawSteps.length; i += 1) {
+        const s = rawSteps[i]!;
+        const sTitle = text(s, "title", 160);
+        const sAgent = text(s, "agent", 40).toLowerCase();
+        const sModel = typeof s["model"] === "string" && s["model"].trim() !== "" ? s["model"].trim() : null;
+        const sRole = typeof s["role"] === "string" ? s["role"] : "build";
+        const sInstr = text(s, "instructions", 4000);
+        if (!isProviderId(sAgent)) throw Error(`Step ${i + 1}: unsupported agent "${sAgent}".`);
+        if (sModel !== null && !validModelId(sModel)) throw Error(`Step ${i + 1}: invalid model id.`);
+        if (scanForSecrets(sTitle).length > 0 || scanForSecrets(sInstr).length > 0) throw Error(`Step ${i + 1}: cannot contain credentials.`);
+        const handoff = mode === "sequential" && i > 0 && s["handoffFromPrevious"] !== false ? " (handoff from previous stage)" : "";
+        stageTerms.push(`Stage ${i + 1}: ${sAgent}${sModel ? ` · ${sModel}` : ""} [${sRole}]${handoff} — ${sTitle}`);
+      }
+      return {
+        state: { repo, mode, stepCount: rawSteps.length },
+        title: `Orchestrate ${mode} workflow: ${title.slice(0, 60)}`,
+        terms: [
+          `Goal: ${goal.slice(0, 280)}${goal.length > 280 ? "…" : ""}`,
+          `Mode: ${mode === "sequential" ? "Sequential multi-stage pipeline with agent handoffs" : "Parallel fan-out across assigned agents"}`,
+          ...stageTerms,
+          "Files each stage as a task assigned to its chosen agent; building still respects your approval policy.",
+        ],
+      };
+    },
+    run: ({ store, who, req, repo, actor, now }) => {
+      const mode = req["mode"] === "parallel" ? "parallel" : "sequential";
+      const rawSteps = Array.isArray(req["steps"]) ? req["steps"] as Record<string, unknown>[] : [];
+      const createdIds: string[] = [];
+      let prevId: string | null = null;
+      for (let i = 0; i < rawSteps.length; i += 1) {
+        const s = rawSteps[i]!;
+        const sTitle = String(s["title"] ?? "").trim();
+        const sAgent = String(s["agent"] ?? "").trim().toLowerCase();
+        const sModel = typeof s["model"] === "string" && s["model"].trim() !== "" ? s["model"].trim() : null;
+        const sRole = typeof s["role"] === "string" ? s["role"] : "build";
+        const sInstr = String(s["instructions"] ?? "").trim();
+        const handoffNote = mode === "sequential" && prevId !== null && s["handoffFromPrevious"] !== false
+          ? `\n\n[Workflow Stage ${i + 1}/${rawSteps.length} — receives handoff from ${prevId} (${sRole})]`
+          : `\n\n[Workflow Stage ${i + 1}/${rawSteps.length} (${sRole})]`;
+        const filed = fileTaskProposal(store, {
+          title: sTitle,
+          repo,
+          goal: `${sInstr}${handoffNote}`,
+          outOfScope: null,
+          touches: [],
+          acceptance: [{ id: "c1", statement: sTitle, evidence: ["manual-review"] }],
+          planning: "auto",
+          filedVia: "mate",
+          filedBy: { name: actor, kind: "person" as const },
+          proposedVia: "mate",
+          admittedRepos: [...who.repos],
+        }, now);
+        if (!filed.ok) throw Error(`Stage ${i + 1} could not be filed: ${filed.message}`);
+        const ref = store.lookupRef(filed.id);
+        if (ref !== null && isProviderId(sAgent)) {
+          const override: RouteOverride = { phase: "build", provider: sAgent, model: sModel ?? "default", by: actor, at: now.toISOString() };
+          store.handle.prepare("UPDATE task_ref SET agent_provider = ?, agent_model = ?, route_overrides_json = ? WHERE id = ?")
+            .run(sAgent, sModel, canonicalOverridesJson([override]), ref.id);
+        }
+        if (mode === "sequential" && prevId !== null) {
+          store.addEdge(filed.id, prevId);
+        }
+        createdIds.push(filed.id);
+        prevId = filed.id;
+      }
+      const firstId = createdIds[0];
+      return actionDone(
+        `Created ${createdIds.length}-stage ${mode} workflow (${createdIds.join(" -> ")}).`,
+        firstId ? `/t/${encodeURIComponent(firstId)}` : "/tasks",
+        firstId,
+      );
     },
   },
 };

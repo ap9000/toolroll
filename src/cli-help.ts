@@ -5,18 +5,106 @@
 
 import { DEFAULT_MAX_DEPTH } from "./scan.js";
 
-export const HELP = `Toolroll — your agents build. You decide.
+export const HELP = `Toolroll: local-first workbench for coding agents.
 
-  toolroll                     start here, in this terminal (--web: in the browser)
-                               keys: n new task · a accept · r send back · A agents · ? all keys
-  toolroll demo                try it first: sample tasks, no model calls, no cost
-  toolroll repos add <folder>  add another project
-  toolroll task add "<change>" --repo .
-                               add a task to this project from a shell
-  toolroll task show <id>      where a task is, and its result once it's Ready
-  toolroll update              update to the latest release
+  toolroll                               open the terminal workbench (--web: browser)
+  toolroll demo                          try sample tasks with no model calls or cost
+  toolroll repos add <folder>            connect a local repository
+  toolroll task add "<change>" --repo .  queue a task from the shell
+  toolroll task show <id>                state, diff summary, checks, and next step
+  toolroll task log <id> [-f]            tail a task's live output (--sub: subagents)
+  toolroll task handoff <id> --to <ag>   hand a task's worktree to another coding agent
+  toolroll update                        update to the latest release
 
-More: toolroll task --help · toolroll internals (everything else)`;
+More: toolroll <command> --help (task, repos, flows, view, lead, card, handoff) · toolroll internals`;
+
+/** Dedicated per-noun help for `toolroll repos --help`. */
+export const REPOS_HELP = `toolroll repos: manage connected local repositories
+
+  toolroll repos                              list connected repositories
+  toolroll repos add <folder> [--remote <url>]
+                                              connect a local git repository
+  toolroll repos remove <folder>              disconnect a repository (tasks and results stay)
+  toolroll repos add-from-github <owner/name> --root <dir> [--yes]
+                                              preview, then clone and connect a GitHub repo
+
+Options
+  --json      emit a machine-readable JSON envelope
+  --token <t> pass a lead token when adding from an agent
+  -h, --help  show this`;
+
+/** Dedicated per-noun help for `toolroll flows --help`. */
+export const FLOWS_HELP = `toolroll flows: inspect and manage automated workflows
+
+  toolroll flows list [--repo <path>]         list saved flows
+  toolroll flows show <id>                    show stages, triggers, scripts, and active cards
+  toolroll flows create --repo <path> ...     preview or create a flow (--yes to apply)
+  toolroll flows edit <id> ...                preview or edit a flow (--yes to apply)
+  toolroll flows trigger add|pause|resume|remove ...
+                                              manage a flow's triggers
+  toolroll flows script save|approve ...      manage flow script zones
+  toolroll flows card add|move|approve|send-back|cancel ...
+                                              manage cards moving through a flow
+  toolroll flows archive <id>                 archive a flow
+
+Options
+  --json      emit a machine-readable JSON envelope
+  --yes       apply a previewed change
+  -h, --help  show this`;
+
+/** Dedicated per-noun help for `toolroll view --help`. */
+export const VIEW_HELP = `toolroll view: customize the terminal workbench look
+
+  toolroll view                               show current theme, density, and saved themes
+  toolroll view theme set <name>              switch to a built-in or saved theme
+  toolroll view reset                         restore defaults (keeps tui.toml.bak)
+
+Built-in themes: terminal, light, dark, high-contrast
+Options: -h, --help`;
+
+/** Dedicated per-noun help for `toolroll lead --help`. */
+export const LEAD_HELP = `toolroll lead: configure and speak as the Lead coordinator
+
+  toolroll lead token [--revoke]              mint or revoke your Lead agent credential
+  toolroll lead say "<text>" [--task <id>]    post one short Lead update to chat
+
+The Lead coordinator can run on any ready provider (Claude, Codex, Gemini / Neon,
+Grok, OpenRouter, or Anthropic) via Settings -> Lead or POST /engine/lead/provider.
+
+Options
+  --json      emit a machine-readable JSON envelope
+  -h, --help  show this`;
+
+/** Dedicated per-noun help for `toolroll card --help`. */
+export const CARD_HELP = `toolroll card: read live workspace data cards
+
+  toolroll card <source> [--repo <path>] [--days <n>] [--limit <n>] [--json]
+
+Sources
+  tasks, results, flows, spend, projects, builders, mode,
+  integrations, providers, findings, handover
+
+Options
+  --json      emit a machine-readable JSON envelope
+  -h, --help  show this`;
+
+/** Dedicated per-noun help for `toolroll handoff --help`. */
+export const HANDOFF_HELP = `toolroll handoff: pull/push remote worktrees or hand off tasks between agents
+
+Remote worktree sync (central <-> local)
+  toolroll handoff pull <task> [--repo <dir>] [--profile <name>]
+                                              open a central task in an isolated local worktree
+  toolroll handoff push [<task>] [--note "<summary>"] [--profile <name>]
+                                              upload your local diff back as a revision candidate
+  toolroll handoff rebase [<task>] [--push]   rebase your handoff worktree onto central head
+  toolroll handoff status [<task>]            show local diff and central check/PR state
+  toolroll handoff clean [<task>] [--force]   remove an isolated local handoff worktree
+
+Agent-to-agent task handoff (local worktree preserved)
+  toolroll task handoff <id> --to <agent> [--model <m>] [--note "<text>"] [--json]
+                                              transfer a task's live worktree to another agent
+
+Options: -h, --help`;
 
 /** The scan's own usage: \`toolroll scan --help\`. Bare \`toolroll\` outside a repository, and \`toolroll <path...>\`, scan too. */
 export const SCAN_HELP = `toolroll scan [path...] — report what is in flight below a folder
