@@ -431,7 +431,7 @@ export function agentTrustWords(diagnosis: { why: string; repair: import("./trus
 }
 
 /** An agent's name as a person reads it (Gemini, never the harness that runs it); the id itself when unknown. */
-export function agentNameOf(provider: string): string {
+function agentNameOf(provider: string): string {
   const names: Readonly<Record<string, string>> = { claude: "Claude Code", codex: "Codex", gemini: "Gemini", openrouter: "OpenRouter" };
   if (Object.prototype.hasOwnProperty.call(names, provider)) return names[provider]!;
   return isAcpProvider(provider) ? ACP_AGENTS[provider].name : provider;
