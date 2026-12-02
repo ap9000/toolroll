@@ -13,10 +13,10 @@ import { cleanLiveText, HIDDEN_LINE, liveSecretHit } from "./live-records.js";
 import { isProviderId, validModelId, type ProviderId } from "./provider.js";
 import { localActNow } from "./local-owner.js";
 import { localOwnerChangeAgents } from "./local-owner-acts.js";
+import { wasInterrupted } from "./run-ending.js";
 import { listStandingDirections } from "./standing-directions.js";
 import { holdHandoffNote, readRelayState, writeRelayState, type HandoffRelayHop } from "./handoff-relay.js";
 import { verifiedAuthor, type Run, type Store, type TaskRef } from "./store.js";
-export type { HandoffRelayHop } from "./handoff-relay.js";
 
 /** Hard UTF-8 byte ceiling for any serialized HandoffPacket JSON payload. */
 export const HANDOFF_PACKET_MAX_BYTES = 8 * 1024;
@@ -24,9 +24,9 @@ const GIT_TIMEOUT_MS = 4_000;
 const GIT_MAX_BUFFER = 512 * 1024;
 const MAX_RELAY_HISTORY = 24;
 
-export type HandoffCheckStatus = "passed" | "failed" | "running" | "none";
+type HandoffCheckStatus = "passed" | "failed" | "running" | "none";
 
-export type HandoffCheckSummary = {
+type HandoffCheckSummary = {
   status: HandoffCheckStatus;
   command: string | null;
   summary: string | null;
@@ -118,7 +118,7 @@ export type ExecuteTaskHandoffInput = {
   now?: Date;
 };
 
-export type HandoffTargetAgent = ProviderId;
+type HandoffTargetAgent = ProviderId;
 
 export type ExecuteTaskHandoffResult =
   | {
@@ -200,7 +200,7 @@ export function coordinatorAgentOf(provider: string | null | undefined): string 
 }
 
 /** Normalize a relay chain by removing empty strings, deduplicating consecutive hops, and keeping recent entries. */
-export function normalizeRelayChain(
+function normalizeRelayChain(
   existing: readonly string[] | undefined,
   fromAgent?: string | null,
   toAgent?: string | null,
@@ -219,7 +219,7 @@ export function normalizeRelayChain(
 }
 
 /** Parse insertions and deletions from `git diff --stat` output (or raw unified diff). */
-export function parseDiffCounts(diffStat: string, diffExcerpt = ""): { insertions: number; deletions: number } {
+function parseDiffCounts(diffStat: string, diffExcerpt = ""): { insertions: number; deletions: number } {
   const insMatch = /(\d+)\s+insertion(?:s)?\(\+\)/.exec(diffStat);
   const delMatch = /(\d+)\s+deletion(?:s)?\(-\)/.exec(diffStat);
   if (insMatch !== null || delMatch !== null) {
@@ -565,10 +565,10 @@ function readTaskContextForHandoff(
     ? inspectWorktreeDir(candidateWorktreePath, latest?.baseRevision ?? null)
     : null;
 
-  let branch = liveSnapshot?.branch ?? latest?.branch ?? null;
-  let headSha = liveSnapshot?.headSha ?? latest?.headRevision ?? latest?.baseRevision ?? null;
+  const branch = liveSnapshot?.branch ?? latest?.branch ?? null;
+  const headSha = liveSnapshot?.headSha ?? latest?.headRevision ?? latest?.baseRevision ?? null;
   let changedFiles = liveSnapshot?.changedFiles ?? [];
-  let diffStat = liveSnapshot?.diffStat ?? "";
+  const diffStat = liveSnapshot?.diffStat ?? "";
   let diffExcerpt = liveSnapshot?.diffExcerpt ?? "";
   let priorSummary = latest?.reason ?? "";
 
@@ -618,7 +618,7 @@ function readTaskContextForHandoff(
       } else {
         checkSummaryText = `Run #${latest.id} finished (${latest.outcome}); no passing check is recorded for it.`;
       }
-    } else if (latest.outcome === "failed" || latest.outcome === "refused" || latest.outcome === "interrupted") {
+    } else if (latest.outcome === "failed" || latest.outcome === "refused" || wasInterrupted(latest)) {
       checkStatus = "failed";
       checkSummaryText = latest.reason ?? `Latest run #${latest.id} ended (${latest.outcome}).`;
     }
@@ -665,7 +665,7 @@ function agentLabel(id: string): string {
  * task's current route, one entry per provider, its model the one already in use for that provider or else the first
  * offered.
  */
-export function handoffTargetsOf(store: Store, taskId: string, ref: TaskRef, now: Date): HandoffReadyAgent[] {
+function handoffTargetsOf(store: Store, taskId: string, ref: TaskRef, now: Date): HandoffReadyAgent[] {
   const routed = routeOfTask(store, taskId, ref, now);
   return buildTargetsOf(store, ref.repo, routed !== null && routed.kind === "route" ? routed.route : null);
 }

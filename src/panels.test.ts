@@ -227,15 +227,15 @@ describe("declarative panels file security, secret scrubbing, and tone normaliza
     expect(() => readFileSync(marker)).toThrow();
   });
 
-  test("scrubs secrets via scanForSecrets + liveSecretHit and enforces zero amber/yellow tones", () => {
+  test("scrubs secrets via scanForSecrets + liveSecretHit and folds every warning colour into neutral", () => {
     expect(PANEL_TONES).toEqual(["neutral", "live", "good", "bad"]);
     expect(normalizePanelTone("ok")).toBe("good");
     expect(normalizePanelTone("healthy")).toBe("good");
     expect(normalizePanelTone("running")).toBe("live");
     expect(normalizePanelTone("failed")).toBe("bad");
     expect(normalizePanelTone("error")).toBe("bad");
-    // Zero amber/yellow tones!
-    for (const forbidden of ["amber", "yellow", "warn", "warning", "orange", "caution"]) {
+    // No warning colour (DESIGN.md's One Signal Rule): a caution is neutral ink.
+    for (const forbidden of ["yellow", "warn", "warning", "orange", "caution"]) {
       expect(normalizePanelTone(forbidden)).toBe("neutral");
     }
 

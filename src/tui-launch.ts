@@ -261,7 +261,7 @@ const STALE_WORKBENCH_WHY = "the terminal workbench is from another Toolroll ver
 const MISSING_WORKBENCH_WHY = "the terminal workbench isn't installed on this computer";
 const REBUILD_STDERR_CAP = 8_192;
 
-export type TuiRebuildResult = { ok: true } | { ok: false; why: string };
+type TuiRebuildResult = { ok: true } | { ok: false; why: string };
 export type TuiEnsureInput = TuiChoiceInput & {
   /** One-line progress notice before rebuilding a stale or missing source-checkout binary. */
   write?: (line: string) => void;

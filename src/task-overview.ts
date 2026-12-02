@@ -10,7 +10,7 @@ import type { Run, Store } from "./store.js";
 import { viewedGitSync } from "./teardown-git.js";
 import type { WorkSummaryAccess } from "./work-summary.js";
 
-export type OverviewNextStepKind =
+type OverviewNextStepKind =
   | "diff"
   | "terminal"
   | "send-back"
@@ -19,7 +19,7 @@ export type OverviewNextStepKind =
   | "settings-agents"
   | "retry";
 
-export interface OverviewNowDoing {
+interface OverviewNowDoing {
   readonly phase: string;
   readonly label: string;
   readonly detail: string | null;
@@ -31,13 +31,13 @@ export interface OverviewNowDoing {
   readonly activeStep: string | null;
 }
 
-export interface OverviewChecklist {
+interface OverviewChecklist {
   readonly done: number;
   readonly total: number;
   readonly items: readonly LiveChecklistItem[];
 }
 
-export interface OverviewSummary {
+interface OverviewSummary {
   readonly headline: string;
   readonly shippedBullets: readonly string[];
   readonly verificationLine: string | null;
@@ -47,14 +47,14 @@ export interface OverviewSummary {
   readonly hiddenBloatCount: number;
 }
 
-export interface OverviewSnag {
+interface OverviewSnag {
   readonly kind: "browser" | "auth" | "git" | "checks" | "requirement" | "other";
   readonly title: string;
   readonly detail: string;
   readonly rawRequirement: string | null;
 }
 
-export interface OverviewNextStep {
+interface OverviewNextStep {
   readonly id: string;
   readonly label: string;
   readonly description: string;
@@ -89,12 +89,12 @@ function verbOf(kind: LiveActivityKind): string {
     case "plan": return "Planning";
     case "delegate": return "Delegating";
     case "tool": return "Using tool";
-    default: return "Working";
+    case "message": case "session": return "Working";
   }
 }
 
 function phaseLabelOf(phase: string | null | undefined, role: string): string {
-  switch (phase) {
+  switch (phase ?? "") {
     case "capturing-evidence": return "Saving diff & artifacts";
     case "verifying-proof": return "Checking requirements";
     case "committing": return "Committing changes";

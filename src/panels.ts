@@ -11,7 +11,7 @@
  *   no redirects, a short timeout, and a 64 KiB body cap.
  * - All rendered labels, titles, subtitles, values, and errors are cleaned and scrubbed via
  *   scanForSecrets + liveSecretHit + sensitive key checks.
- * - Normalized card tones are strictly "neutral" | "live" | "good" | "bad" (zero amber/yellow tones).
+ * - Normalized card tones are strictly "neutral" | "live" | "good" | "bad" (no warning colour: DESIGN.md's One Signal Rule).
  */
 import {
   chmodSync,
@@ -34,14 +34,14 @@ import { basename, dirname, extname, isAbsolute, join, resolve, sep } from "node
 import { scanForSecrets } from "./evidence.js";
 import { cleanLiveText, liveSecretHit } from "./live-records.js";
 
-export const PANEL_KINDS = ["json-file", "status-url", "command-snapshot"] as const;
-export type PanelKind = (typeof PANEL_KINDS)[number];
+const PANEL_KINDS = ["json-file", "status-url", "command-snapshot"] as const;
+type PanelKind = (typeof PANEL_KINDS)[number];
 
-/** Strictly four tones — zero amber or yellow tones. */
+/** Strictly four tones — no warning colour. */
 export const PANEL_TONES = ["neutral", "live", "good", "bad"] as const;
 export type PanelTone = (typeof PANEL_TONES)[number];
 
-export type PanelRow = {
+type PanelRow = {
   label: string;
   value: string;
 };
@@ -94,15 +94,15 @@ export type PanelsReadOptions = {
   visibleProjects?: readonly string[] | null;
 };
 
-export const PANEL_ID_PATTERN = /^[a-z0-9_-]{1,48}$/;
+const PANEL_ID_PATTERN = /^[a-z0-9_-]{1,48}$/;
 export const MAX_PANEL_BYTES = 64 * 1024;
-export const MAX_PANELS = 32;
-export const MAX_CARDS_PER_PANEL = 32;
-export const MAX_ROWS_PER_CARD = 24;
-export const MAX_COLUMNS = 16;
-export const DEFAULT_REFRESH_SECONDS = 30;
-export const MIN_REFRESH_SECONDS = 5;
-export const MAX_REFRESH_SECONDS = 3600;
+const MAX_PANELS = 32;
+const MAX_CARDS_PER_PANEL = 32;
+const MAX_ROWS_PER_CARD = 24;
+const MAX_COLUMNS = 16;
+const DEFAULT_REFRESH_SECONDS = 30;
+const MIN_REFRESH_SECONDS = 5;
+const MAX_REFRESH_SECONDS = 3600;
 const DEFAULT_FETCH_TIMEOUT_MS = 5_000;
 const MAX_FIELD_CHARS = 160;
 const REDACTED = "[redacted]";
@@ -152,7 +152,7 @@ const SENSITIVE_KEY_PATTERN =
   /(?:^|[_\-.])(?:pass(?:word|wd)?|secret|token|api[_-]?key|apikey|authorization|auth|bearer|credentials?|private[_-]?key|access[_-]?key|session(?:[_-]?(?:id|key|token))?|cookie|client[_-]?secret)(?:$|[_\-.])/i;
 
 /** Resolve the declarative panels TOML path (~/.toolroll/panels.toml or TOOLROLL_PANELS_FILE). */
-export function panelsFilePath(options?: { file?: string; env?: NodeJS.ProcessEnv; home?: string }): string {
+function panelsFilePath(options?: { file?: string; env?: NodeJS.ProcessEnv; home?: string }): string {
   if (options?.file !== undefined && options.file.trim() !== "") return resolve(options.file.trim());
   const env = options?.env ?? process.env;
   const override = env["TOOLROLL_PANELS_FILE"]?.trim();
@@ -171,7 +171,7 @@ export function clampRefreshSeconds(value: unknown): number {
 }
 
 /** Slugify any free text (e.g., filename stem) into a valid panel id (`[a-z0-9_-]{1,48}`). */
-export function slugifyPanelId(input: string): string {
+function slugifyPanelId(input: string): string {
   const stem = input
     .trim()
     .toLowerCase()
@@ -181,7 +181,7 @@ export function slugifyPanelId(input: string): string {
   return stem === "" ? "panel" : stem;
 }
 
-/** Normalize any tone/status indicator into one of the four allowed tones (never amber/yellow). */
+/** Normalize any tone/status indicator into one of the four allowed tones (never a warning colour). */
 export function normalizePanelTone(raw: unknown): PanelTone {
   if (typeof raw === "boolean") return raw ? "good" : "bad";
   if (typeof raw !== "string") return "neutral";
@@ -195,7 +195,7 @@ export function normalizePanelTone(raw: unknown): PanelTone {
   if (value === "bad" || value === "error" || value === "err" || value === "fail" || value === "failed" || value === "failing" || value === "red" || value === "down" || value === "critical" || value === "broken" || value === "offline" || value === "unhealthy") {
     return "bad";
   }
-  // Explicitly fold warn/warning/amber/yellow/orange/idle/unknown into neutral (zero amber/yellow tones).
+  // Explicitly fold warn/warning/caution colours/idle/unknown into neutral (no warning colour).
   return "neutral";
 }
 
@@ -204,7 +204,7 @@ function isSensitiveKey(key: string): boolean {
 }
 
 /** Clean terminal control characters and redact any secret-shaped text. */
-export function scrubPanelText(raw: string, keyHint?: string): string {
+function scrubPanelText(raw: string, keyHint?: string): string {
   const cleaned = cleanLiveText(raw).replace(/\s+/g, " ").trim();
   if (cleaned === "") return "";
   if (keyHint !== undefined && isSensitiveKey(keyHint)) return REDACTED;
@@ -611,7 +611,7 @@ function writeFileAtomically(filePath: string, content: string): void {
 }
 
 /** Validate a single PanelDefinition before saving. */
-export function validatePanelDefinition(panel: PanelDefinition): string | null {
+function validatePanelDefinition(panel: PanelDefinition): string | null {
   if (!PANEL_ID_PATTERN.test(panel.id)) return `Panel id "${panel.id}" must match [a-z0-9_-]{1,48}.`;
   if (panel.title.trim() === "") return "Panel title must not be empty.";
   if (!(PANEL_KINDS as readonly string[]).includes(panel.kind)) {
@@ -1141,7 +1141,7 @@ export function isPanelCardCliInvocation(
 }
 
 /** Human-readable preview lines for a set of PanelCards. */
-export function formatPanelCardsPlain(cards: readonly PanelCard[]): string[] {
+function formatPanelCardsPlain(cards: readonly PanelCard[]): string[] {
   const lines: string[] = [];
   for (const card of cards) {
     const header = `${card.title} [${card.tone}]${card.subtitle !== undefined ? ` — ${card.subtitle}` : ""}`;

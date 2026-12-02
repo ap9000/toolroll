@@ -392,7 +392,7 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
     if (found === null || !canReachThread(gate.who.name, found.thread)) return pageRefusal(ctx, 404, "That Direct Chat isn't here.");
     const { thread, turns, diff, running, queuedSwitch, queuedFollowUp } = found;
     const providerLabel = directChatProviderLabel(thread.provider);
-    const turnProviders: DirectChatProvider[] = new Array(turns.length);
+    const turnProviders: DirectChatProvider[] = Array.from({ length: turns.length }, () => thread.provider);
     let cursorProvider: DirectChatProvider = thread.provider;
     for (let i = turns.length - 1; i >= 0; i -= 1) {
       turnProviders[i] = cursorProvider;

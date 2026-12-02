@@ -185,7 +185,8 @@ describe("HTTP take-back endpoints (/chat/mate/take-back and /engine/chat/take-b
       name: "act",
       secretHash: minted.hash,
       access: "act",
-      expiresAt: new Date(nowDate.getTime() + 86_400_000).toISOString(),
+      // A bearer token's expiry is read on the wall clock (guards.ts identify), not the test's clock.
+      expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
       by: "alex",
     }, nowDate);
     actToken = minted.token;

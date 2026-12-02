@@ -14,11 +14,11 @@ import { resolveExecutable } from "./attest.js";
 import { cleanLiveText, HIDDEN_LINE, liveSecretHit } from "./live-records.js";
 
 /** Maximum byte length of a single incoming Pi JSONL line. */
-export const MAX_PI_RPC_LINE_BYTES = 8 * 1024 * 1024;
+const MAX_PI_RPC_LINE_BYTES = 8 * 1024 * 1024;
 /** Maximum byte length of a single outgoing Pi RPC command frame. */
 export const MAX_PI_RPC_COMMAND_BYTES = 4 * 1024 * 1024;
 /** Maximum concurrent in-flight RPC command acknowledgements. */
-export const MAX_PI_RPC_PENDING = 64;
+const MAX_PI_RPC_PENDING = 64;
 const DEFAULT_STOP_GRACE_MS = 1_500;
 const MAX_RESULT_PREVIEW_CHARS = 2_000;
 
@@ -29,7 +29,7 @@ export type PiRpcCommand =
   | { id: string; type: "abort" }
   | { id: string; type: "get_state" };
 
-export type PiRpcUsage = {
+type PiRpcUsage = {
   inputTokens: number;
   outputTokens: number;
   cacheReadTokens: number;
@@ -165,7 +165,7 @@ function extractMessageText(message: Record<string, unknown> | null): string | n
 }
 
 /** Normalize a Pi usage object into Toolroll's standard token/cost accounting fields. */
-export function extractPiUsage(raw: unknown): PiRpcUsage | null {
+function extractPiUsage(raw: unknown): PiRpcUsage | null {
   const u = objOrNull(raw);
   if (!u) return null;
   const inputTokens = finiteNonNeg(u["input"] ?? u["inputTokens"] ?? u["input_tokens"]);

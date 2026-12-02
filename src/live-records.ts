@@ -29,7 +29,7 @@ export const LIVE_ACTIVITY_KINDS: readonly LiveActivityKind[] = ["session", "mes
 /** What a run's live file may hold: the base tier, or commands too (the project setting, read at open). */
 type LiveDetail = "base" | "commands";
 
-export type LiveChecklistStatus = "done" | "active" | "todo";
+type LiveChecklistStatus = "done" | "active" | "todo";
 export type LiveChecklistItem = { text: string; status: LiveChecklistStatus };
 
 /** One record. `at` is when the recorder saw it (ISO). */

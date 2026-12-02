@@ -22,7 +22,7 @@ import { verifyApproverStanding } from "./principal.js";
 import { addApprover } from "./scope.js";
 import { createDecisionServer } from "./serve.js";
 import { addStandingDirection } from "./standing-directions.js";
-import { openStore, type Store } from "./store.js";
+import { openStore, type LeadProposalKind, type Store } from "./store.js";
 
 const tempDirs: string[] = [];
 
@@ -524,7 +524,7 @@ describe("Lead deferred tools: handoff_task & orchestrate_workflow", () => {
         readDecisions: new Map(),
         searchedMemory: new Map([["*", 1]]),
         checkedCapabilities: new Map([[repo, 1]]),
-        draft: (kind: "action", payload: Record<string, unknown>) => {
+        draft: (kind: LeadProposalKind, payload: Record<string, unknown>) => {
           const id = store.draftLeadProposal(
             { thread, turn: turn.id, kind, payload, ceilingDigest: who.ceilingDigest },
             now,

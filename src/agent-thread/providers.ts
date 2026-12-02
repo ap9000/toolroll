@@ -596,7 +596,11 @@ function parsePiJson(line: string): DirectChatStreamEvent[] {
       case "error":
         events.push({ kind: "failed", message: ev.message });
         break;
-      default:
+      // Nothing a Direct Chat shows: Pi's own response frames, thinking, tool progress and its exit.
+      case "response":
+      case "thinking_delta":
+      case "tool_execution_update":
+      case "exit":
         break;
     }
   }
