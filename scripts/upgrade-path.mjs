@@ -106,18 +106,22 @@ export function upgradeVersions(published) {
   return lastPublished(published).filter(version => atLeast(version, FIRST_RELEASE));
 }
 
-/** Recent release tags plus a release that creates the current baseline, and the first release.
+/** Recent release tags plus a release that creates the current baseline, and the first release. A baseline newer than
+ * every release (the candidate rebased it) has no such release: the oldest release at the candidate's floor
+ * (`floorVersion`, MIN_COMPAT_SCHEMA_VERSION) stands in, the first that upgrades in place, and the first release takes
+ * the bridge road from below the floor.
  * @param {string[]} tags
  * @param {number} baselineVersion
  * @param {unknown} schemaAt
- * @param {{ full?: boolean, published?: string[] | null }} [options]
+ * @param {{ full?: boolean, published?: string[] | null, floorVersion?: number | null }} [options]
  */
-export function selectedVersions(tags, baselineVersion, schemaAt, { full = false, published = null } = {}) {
+export function selectedVersions(tags, baselineVersion, schemaAt, { full = false, published = null, floorVersion = null } = {}) {
   // A tag whose release never reached npm (its publish stopped) is no version anyone can upgrade from.
   const versions = upgradeVersions(tags.map(tag => tag.replace(/^v/, "")).filter(version => published === null || published.includes(version)));
   if (full) return versions;
-  const baseline = versions.find(version => schemaAt(`v${version}`) === baselineVersion);
-  if (!baseline) throw Error(`No release tag has baseline schema v${baselineVersion}`);
+  const baseline = versions.find(version => schemaAt(`v${version}`) === baselineVersion)
+    ?? (floorVersion === null ? undefined : versions.find(version => schemaAt(`v${version}`) === floorVersion));
+  if (!baseline) throw Error(`No release tag has baseline schema v${baselineVersion}${floorVersion === null ? "" : ` or floor schema v${floorVersion}`}`);
   return lastPublished([...new Set([...versions.slice(-5), baseline, FIRST_RELEASE])]);
 }
 
@@ -143,9 +147,10 @@ function versionsFor(candidate) {
     try {
       const git = (...argv) => execFileSync("git", ["-C", candidate, ...argv], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] });
       const baseline = Number(/BASELINE_SCHEMA_VERSION\s*=\s*(\d+)/.exec(readFileSync(join(candidate, "src/store-baseline.ts"), "utf8"))?.[1]);
+      const floor = /MIN_COMPAT_SCHEMA_VERSION\s*=\s*(\d+)/.exec(readFileSync(join(candidate, "src/store.ts"), "utf8"))?.[1];
       const published = JSON.parse(must(sh("npm", ["view", "toolroll", "versions", "--json"], { parent: true }), "npm view toolroll versions"));
       return selectedVersions(git("tag", "--merged", "HEAD", "--list", "v*").trim().split("\n"), baseline,
-        tag => historicalSchema(candidate, tag), { published });
+        tag => historicalSchema(candidate, tag), { published, floorVersion: floor === undefined ? null : Number(floor) });
     } catch (error) { console.log(`Upgrade selection unreadable; checking every published release: ${error.message}`); }
   }
   return upgradeVersions(JSON.parse(must(sh("npm", ["view", "toolroll", "versions", "--json"], { parent: true }), "npm view toolroll versions")));

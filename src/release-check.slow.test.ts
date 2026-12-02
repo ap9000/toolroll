@@ -557,6 +557,10 @@ describe("release check speed without weakening checks", () => {
     const unpublished = tags.map(tag => tag.replace(/^v/, "")).filter(version => version !== "0.9.7");
     expect(selectedVersions(tags, 107, schema, { published: unpublished })).toEqual(["0.5.0", "0.9.2", "0.9.3", "0.9.4", "0.9.5", "0.9.6"]);
     expect(() => selectedVersions(tags, 999, schema)).toThrow("No release tag");
+    // A baseline newer than every release (the candidate rebased it): the oldest release at the floor stands in.
+    expect(selectedVersions(tags, 999, schema, { floorVersion: 108 })).toEqual(["0.5.0", "0.9.1", "0.9.3", "0.9.4", "0.9.5", "0.9.6", "0.9.7"]);
+    expect(selectedVersions(tags, 999, schema, { floorVersion: 120 })).toEqual(["0.5.0", "0.9.0", "0.9.3", "0.9.4", "0.9.5", "0.9.6", "0.9.7"]);
+    expect(() => selectedVersions(tags, 999, schema, { floorVersion: 998 })).toThrow("or floor schema v998");
     expect(upgradeLanes("8", 4)).toBe(3);
     expect(upgradeLanes("8", 1)).toBe(1);
     expect(() => upgradeLanes("0", 4)).toThrow();
