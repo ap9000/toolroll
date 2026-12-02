@@ -2696,6 +2696,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
       return redirect(response, back ?? chatReturnWithSaid("/settings/lead", words));
     }
     const fromLeadChat = body.get("return") === "/chat";
+    let switched: string | null = null;
     store.transact(() => {
       const current = store.getChatConfig();
       if (current?.provider !== provider) {
@@ -2704,13 +2705,17 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
         } else {
           const defaultModel = provider === "openrouter-api" ? "anthropic/claude-sonnet-5" : "claude-sonnet-5";
           const price = priceOf(defaultModel) ?? { inMicrousd: 3, outMicrousd: 15 };
-          store.setChatConfig({ provider, model: defaultModel, dailyTurns: (fromLeadChat ? current?.dailyTurns : undefined) ?? 50, weeklyCeilingMicrousd: 25_000_000, priceInMicrousd: price.inMicrousd, priceOutMicrousd: price.outMicrousd }, who.name, now);
+          // A cap already set is kept (switching providers never raises it); a first paid lead starts at $25 a week.
+          const ceiling = current !== null && current.weeklyCeilingMicrousd > 0 ? current.weeklyCeilingMicrousd : 25_000_000;
+          store.setChatConfig({ provider, model: defaultModel, dailyTurns: (fromLeadChat ? current?.dailyTurns : undefined) ?? 50, weeklyCeilingMicrousd: ceiling, priceInMicrousd: price.inMicrousd, priceOutMicrousd: price.outMicrousd }, who.name, now);
+          switched = leadSwitchWords(provider, defaultModel, ceiling, price);
         }
       }
       const agent = defaultAgentOf(provider);
       if (!fromLeadChat && who.via === "cookie" && who.authority === "local-owner" && agent !== null) fillDefaultRouting(store, agent, who.name, { kind: "local-owner" }, now);
     });
-    return redirect(response, back ?? "/chat");
+    // A paid lead says what it costs and its weekly cap, in the words the page shows.
+    return redirect(response, switched === null ? back ?? "/chat" : chatReturnWithSaid(back ?? "/chat", switched));
   }
 
   /** Settings → Models, read from the saved catalog and the role rows at the scope being edited (the installation,
@@ -3870,6 +3875,12 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     return null;
   }
 
+  /** "The lead now uses OpenRouter (anthropic/claude-sonnet-5): $3 in / $15 out per million tokens, up to $25 a week." */
+  function leadSwitchWords(provider: ChatProviderId, model: string, ceilingMicrousd: number, price: { inMicrousd: number; outMicrousd: number }): string {
+    const dollars = (micro: number) => `$${(micro / 1_000_000).toFixed(micro % 1_000_000 === 0 ? 0 : 2)}`;
+    return `The lead now uses ${leadProviderLabel(provider)} (${model}): $${price.inMicrousd} in / $${price.outMicrousd} out per million tokens, up to ${dollars(ceilingMicrousd)} a week. Change the cap in Settings → Lead.`;
+  }
+
   function leadProviderLabel(provider: ChatProviderId): string {
     switch (provider) {
       case "claude-subscription": return "Claude Code";
@@ -3960,8 +3971,13 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
       });
     }
     const saved = store.getChatConfig();
+    const savedProvider = saved?.provider ?? provider;
+    const message = subscription
+      ? `The lead now uses ${leadProviderLabel(savedProvider)}, on your subscription.`
+      : leadSwitchWords(savedProvider, saved?.model ?? model, saved?.weeklyCeilingMicrousd ?? 0, { inMicrousd: saved?.priceInMicrousd ?? 0, outMicrousd: saved?.priceOutMicrousd ?? 0 });
     return respond(response, 200, "application/json", JSON.stringify({
       ok: true,
+      message,
       provider: saved?.provider ?? provider,
       agent: coordinatorAgentOf(saved?.provider ?? provider) ?? rawProvider,
       model: saved?.model ?? model,

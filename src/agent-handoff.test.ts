@@ -329,6 +329,8 @@ describe("HTTP/Engine handoff & universal coordinator endpoints", () => {
       store,
       evidenceRoot: join(stateRoot, "evidence"),
       repo,
+      // A placeholder OpenRouter key, so a paid lead is a choice here (nothing is ever called).
+      chatEnv: { OPENROUTER_API_KEY: "test-openrouter-placeholder" },
       directChatSeams: {
         stateRoot,
         locateBinary: () => "/usr/bin/true",
@@ -411,6 +413,22 @@ describe("HTTP/Engine handoff & universal coordinator endpoints", () => {
     });
     expect(handedJson.message).toContain("Codex (gpt-6-astra) is the builder now");
     expect(handedJson.packetSummary.bytes).toBeLessThanOrEqual(HANDOFF_PACKET_MAX_BYTES);
+  });
+
+  test("switching the lead to a paid provider keeps the weekly cap already set, and says the price and cap", async () => {
+    await bootServer(makeTempDir("toolroll-http-cap-"));
+    const now = new Date();
+    store.setChatConfig({ provider: "anthropic-api", model: "claude-sonnet-5", dailyTurns: 50, weeklyCeilingMicrousd: 1_000_000, priceInMicrousd: 3, priceOutMicrousd: 15 }, "operator", now);
+    const answer = await sendHttp(port, "/settings/lead/on", "POST", { cookie, form: new URLSearchParams({ csrf, agent: "openrouter", return: "/chat" }) });
+    expect(answer.status).toBe(303);
+    expect(store.getChatConfig()).toMatchObject({ provider: "openrouter-api", weeklyCeilingMicrousd: 1_000_000 });
+    expect(decodeURIComponent(String(answer.headers.location))).toContain("up to $1 a week");
+
+    // The JSON door says the same, and never raises a cap either.
+    const viaEngine = await sendHttp(port, "/engine/lead/provider", "POST", { token: actToken, body: { provider: "openrouter", model: "anthropic/claude-sonnet-5" } });
+    expect(viaEngine.status).toBe(200);
+    expect(JSON.parse(viaEngine.body).message).toContain("up to $1 a week");
+    expect(store.getChatConfig()?.weeklyCeilingMicrousd).toBe(1_000_000);
   });
 
   test("hands off a Direct Chat thread in-place on the exact same clone/branch and injects Handoff Packet on next turn", async () => {
