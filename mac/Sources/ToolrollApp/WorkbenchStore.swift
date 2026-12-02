@@ -155,6 +155,8 @@ public final class WorkbenchStore {
     public var isPairSheetOpen: Bool = false
     public var isNewTaskSheetOpen: Bool = false
     public var isAddProjectSheetOpen: Bool = false
+    private var pendingLeadResumePrompt: String? = nil
+    private var returnToLeadAfterProjectAdd: Bool = false
     public var isForkSheetOpen: Bool = false
     public var isPhonePairSheetOpen: Bool = false
     public var isAppearanceSheetOpen: Bool = false
@@ -2474,6 +2476,50 @@ public final class WorkbenchStore {
         return discoveredGitRepos.first(where: { $0.name.caseInsensitiveCompare(projectName) == .orderedSame })?.path
     }
 
+    public func cancelPendingLeadProjectResume() {
+        pendingLeadResumePrompt = nil
+        returnToLeadAfterProjectAdd = false
+    }
+
+    private func waitForConnectedProject(_ folderName: String, path folderPath: String, client: ToolrollClient) async {
+        let targetPath = URL(fileURLWithPath: folderPath).standardizedFileURL.path.lowercased()
+        for _ in 0..<8 {
+            if let fetched = try? await client.fetchProjects() {
+                projectsRead = fetched
+                let found = fetched.projects.contains { proj in
+                    proj.name.caseInsensitiveCompare(folderName) == .orderedSame
+                        || URL(fileURLWithPath: proj.path).standardizedFileURL.path.lowercased() == targetPath
+                }
+                if found {
+                    return
+                }
+            }
+            try? await Task.sleep(nanoseconds: 350_000_000)
+        }
+    }
+
+    private func finishLocalProjectAdd(folderName: String, folderPath: String, reply: String, client: ToolrollClient) async {
+        let shouldReturnToLead = returnToLeadAfterProjectAdd || (isShowingWorkHome && preferredOrchestrationMode == "lead")
+        let resumePrompt = pendingLeadResumePrompt
+        pendingLeadResumePrompt = nil
+        returnToLeadAfterProjectAdd = false
+
+        activeProject = folderName
+        notice = WorkbenchNotice(kind: .info, message: reply)
+        await waitForConnectedProject(folderName, path: folderPath, client: client)
+        await refreshAll()
+
+        if shouldReturnToLead {
+            isSetupOpen = false
+            openLeadCanvas()
+            await refreshLeadChat()
+            if let resumePrompt, !resumePrompt.isEmpty {
+                let continuation = "I just connected the \(folderName) project (\(folderPath)). Please continue with my previous request:\n\n\(resumePrompt)"
+                _ = await sendLeadMessage(continuation)
+            }
+        }
+    }
+
     public func addLocalProject(path folderPath: String) async {
         busyLabel = "Adding project…"
         defer { busyLabel = nil }
@@ -2486,9 +2532,7 @@ public final class WorkbenchStore {
         guard let client else { return }
         do {
             let reply = try await client.openLocalProject(path: folderPath)
-            activeProject = folderName
-            notice = WorkbenchNotice(kind: .info, message: reply)
-            await refreshAll()
+            await finishLocalProjectAdd(folderName: folderName, folderPath: folderPath, reply: reply, client: client)
         } catch {
             let message = error.localizedDescription
             let lower = message.lowercased()
@@ -2496,16 +2540,15 @@ public final class WorkbenchStore {
             if isLocalSession && outsideProjectsRoot {
                 do {
                     let cliReply = try await LocalDaemonBootstrapper.addLocalRepositoryViaCLI(path: folderPath)
-                    activeProject = folderName
-                    notice = WorkbenchNotice(kind: .info, message: cliReply)
-                    try? await Task.sleep(nanoseconds: 350_000_000)
-                    await refreshAll()
+                    await finishLocalProjectAdd(folderName: folderName, folderPath: folderPath, reply: cliReply, client: client)
                     return
                 } catch {
+                    cancelPendingLeadProjectResume()
                     notice = WorkbenchNotice(kind: .refusal, message: error.localizedDescription)
                     return
                 }
             }
+            cancelPendingLeadProjectResume()
             notice = WorkbenchNotice(kind: .refusal, message: message)
         }
     }
@@ -4170,6 +4213,12 @@ public final class WorkbenchStore {
             return
         }
         if href == "/projects" {
+            let lastUserPrompt = leadChat.messages
+                .last(where: { $0.role == "user" && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })?
+                .text
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            pendingLeadResumePrompt = lastUserPrompt
+            returnToLeadAfterProjectAdd = true
             isAddProjectSheetOpen = true
             return
         }
