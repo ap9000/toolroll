@@ -29,13 +29,16 @@ export const LIVE_ACTIVITY_KINDS: readonly LiveActivityKind[] = ["session", "mes
 /** What a run's live file may hold: the base tier, or commands too (the project setting, read at open). */
 type LiveDetail = "base" | "commands";
 
+export type LiveChecklistStatus = "done" | "active" | "todo";
+export type LiveChecklistItem = { text: string; status: LiveChecklistStatus };
+
 /** One record. `at` is when the recorder saw it (ISO). */
 export type LiveRecord =
   /** The file's first record: what this run's project allowed when it started, kept with the run. */
   | { k: "open"; at: string; detail: LiveDetail }
   | { k: "start"; at: string }
   | { k: "say"; at: string; t: string[] }
-  | { k: "step"; at: string; id: string; kind: LiveActivityKind; target?: string; once?: true }
+  | { k: "step"; at: string; id: string; kind: LiveActivityKind; target?: string; once?: true; checklist?: LiveChecklistItem[] }
   | { k: "done"; at: string; id: string; ok: boolean | null; out?: string[] }
   | { k: "cut"; at: string }
   | { k: "cap"; at: string };
@@ -369,11 +372,64 @@ function liveHost(given: unknown): string | null {
 
 const short = (given: unknown): string | null => (typeof given === "string" ? liveTarget(given.split(/\r?\n/)[0] ?? "", SHORT_CAP) : null);
 
+const CHECKLIST_CAP = 12;
+
+function normalizeChecklistStatus(raw: unknown): LiveChecklistStatus {
+  const s = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+  if (s === "completed" || s === "done" || s === "passed") return "done";
+  if (s === "in_progress" || s === "in-progress" || s === "active" || s === "running") return "active";
+  return "todo";
+}
+
+/** Extracts a sanitized, bounded checklist from Claude TodoWrite/TaskUpdate or Codex plan updates. */
+export function extractChecklistItems(input: Record<string, unknown>): LiveChecklistItem[] {
+  const rawList = Array.isArray(input["todos"])
+    ? input["todos"]
+    : Array.isArray(input["plan"])
+      ? input["plan"]
+      : Array.isArray(input["items"])
+        ? input["items"]
+        : Array.isArray(input["steps"])
+          ? input["steps"]
+          : null;
+  if (rawList !== null) {
+    const items: LiveChecklistItem[] = [];
+    for (const entry of rawList) {
+      if (items.length >= CHECKLIST_CAP) break;
+      const rec = object(entry);
+      if (rec === null) continue;
+      const status = normalizeChecklistStatus(rec["status"]);
+      const rawText = status === "active" && typeof rec["activeForm"] === "string" && rec["activeForm"].trim() !== ""
+        ? rec["activeForm"]
+        : rec["content"] ?? rec["step"] ?? rec["title"] ?? rec["subject"] ?? rec["text"];
+      const cleaned = short(rawText);
+      if (cleaned !== null && cleaned !== "") {
+        items.push({ text: cleaned, status });
+      }
+    }
+    return items;
+  }
+  // Single-item TaskCreate / TaskUpdate
+  const single = short(input["activeForm"] ?? input["subject"] ?? input["title"] ?? input["content"]);
+  if (single !== null && single !== "") {
+    return [{ text: single, status: normalizeChecklistStatus(input["status"]) }];
+  }
+  return [];
+}
+
+function checklistTarget(items: readonly LiveChecklistItem[]): string | null {
+  if (items.length === 0) return null;
+  const done = items.filter(one => one.status === "done").length;
+  const active = items.find(one => one.status === "active") ?? items.find(one => one.status === "todo");
+  if (active !== undefined) return liveTarget(`${done}/${items.length} · ${active.text}`, SHORT_CAP);
+  return liveTarget(`${done}/${items.length} steps done`, SHORT_CAP);
+}
+
 /** Claude tools: our kind, and whether it is a command. */
 const CLAUDE_KINDS: ReadonlyMap<string, LiveActivityKind> = new Map([
   ["Edit", "edit"], ["Write", "edit"], ["MultiEdit", "edit"], ["NotebookEdit", "edit"],
   ["Bash", "command"], ["Read", "read"], ["LS", "read"], ["Glob", "search"], ["Grep", "search"],
-  ["WebFetch", "lookup"], ["WebSearch", "lookup"], ["TodoWrite", "plan"], ["Task", "delegate"],
+  ["WebFetch", "lookup"], ["WebSearch", "lookup"], ["TodoWrite", "plan"], ["TaskCreate", "plan"], ["TaskUpdate", "plan"], ["Task", "delegate"],
 ]);
 
 function claudeTarget(name: string, input: Record<string, unknown>, base: string | null, commands: boolean): string | null {
@@ -390,6 +446,8 @@ function claudeTarget(name: string, input: Record<string, unknown>, base: string
       return short(input["query"]);
     case "Task":
       return short(input["description"]);
+    case "TodoWrite": case "TaskCreate": case "TaskUpdate":
+      return checklistTarget(extractChecklistItems(input));
     case "Bash":
       return commands ? liveCommand(input["command"]) : null;
     default:
@@ -451,11 +509,24 @@ export function createLiveRecorder(given: LiveRecorderOptions): LiveRecorder {
     open.clear();
     return closed;
   };
-  const openStep = (at: string, call: string | null, kind: LiveActivityKind, target: string | null): LiveRecord[] => {
+  const openStep = (
+    at: string,
+    call: string | null,
+    kind: LiveActivityKind,
+    target: string | null,
+    checklist?: LiveChecklistItem[],
+  ): LiveRecord[] => {
     if (call !== null && open.has(call)) return []; // a duplicate open is ignored
     const id = `s${++sequence}`;
     const keyed = keyedTarget(target, keyState);
-    const step: LiveRecord = { k: "step", at, id, kind, ...(keyed === null ? {} : { target: keyed }) };
+    const step: LiveRecord = {
+      k: "step",
+      at,
+      id,
+      kind,
+      ...(keyed === null ? {} : { target: keyed }),
+      ...(checklist && checklist.length > 0 ? { checklist } : {}),
+    };
     // Detached: called with no receiver, so it never sees (or changes) the settings above.
     try { if (notifyStep !== undefined) notifyStep(call, id, keyed); } catch { /* observation only */ }
     if (call === null) return [{ ...step, once: true } as LiveRecord];
@@ -498,7 +569,9 @@ export function createLiveRecorder(given: LiveRecorderOptions): LiveRecorder {
       } else if (type === "assistant" && block["type"] === "tool_use") {
         const name = typeof block["name"] === "string" ? block["name"] : "";
         const kind = CLAUDE_KINDS.get(name) ?? "tool";
-        records.push(...openStep(at, providerId(block["id"]), kind, claudeTarget(name, object(block["input"]) ?? {}, options.base, options.commands)));
+        const input = object(block["input"]) ?? {};
+        const checklist = kind === "plan" ? extractChecklistItems(input) : undefined;
+        records.push(...openStep(at, providerId(block["id"]), kind, claudeTarget(name, input, options.base, options.commands), checklist));
       } else if (type === "user" && block["type"] === "tool_result") {
         const call = providerId(block["tool_use_id"]);
         const step = call === null ? undefined : open.get(call);
@@ -512,13 +585,16 @@ export function createLiveRecorder(given: LiveRecorderOptions): LiveRecorder {
   };
 
   const codexKind = (type: unknown): LiveActivityKind | null =>
-    type === "command_execution" ? "command" : type === "file_change" ? "edit" : type === "web_search" ? "lookup" : type === "mcp_tool_call" ? "tool" : null;
+    type === "command_execution" ? "command" : type === "file_change" ? "edit" : type === "web_search" ? "lookup" : type === "mcp_tool_call" ? "tool" : (type === "todo_list" || type === "plan_update") ? "plan" : null;
   const codexTarget = (item: Record<string, unknown>): string | null => {
     switch (item["type"]) {
       case "command_execution":
         return options.commands ? liveCommand(item["command"]) : null;
       case "web_search":
         return short(item["query"]);
+      case "todo_list":
+      case "plan_update":
+        return checklistTarget(extractChecklistItems(item));
       case "file_change": {
         const changes = Array.isArray(item["changes"]) ? item["changes"].map(object).filter(one => one !== null) : [];
         const first = changes.length === 0 ? null : livePath(options.base, changes[0]!["path"]);
@@ -529,6 +605,8 @@ export function createLiveRecorder(given: LiveRecorderOptions): LiveRecorder {
         return null;
     }
   };
+  const codexChecklist = (item: Record<string, unknown>): LiveChecklistItem[] | undefined =>
+    item["type"] === "todo_list" || item["type"] === "plan_update" ? extractChecklistItems(item) : undefined;
   const codexOk = (item: Record<string, unknown>): boolean | null => {
     if (item["type"] === "command_execution") {
       const code = item["exit_code"];
@@ -549,14 +627,14 @@ export function createLiveRecorder(given: LiveRecorderOptions): LiveRecorder {
     const kind = codexKind(item["type"]);
     if (kind === null) return [];
     const call = providerId(item["id"]);
-    if (type === "item.started") return openStep(at, call, kind, codexTarget(item));
+    if (type === "item.started") return openStep(at, call, kind, codexTarget(item), codexChecklist(item));
     if (type !== "item.completed") return [];
     const records: LiveRecord[] = [];
     let step = call === null ? undefined : open.get(call);
     // An item that completes without having started (a file change) opens and closes at once.
     if (step === undefined) {
-      if (call === null || open.size >= OPEN_STEPS_CAP) return openStep(at, null, kind, codexTarget(item));
-      records.push(...openStep(at, call, kind, codexTarget(item)));
+      if (call === null || open.size >= OPEN_STEPS_CAP) return openStep(at, null, kind, codexTarget(item), codexChecklist(item));
+      records.push(...openStep(at, call, kind, codexTarget(item), codexChecklist(item)));
       step = open.get(call);
       if (step === undefined) return records;
     }
@@ -838,7 +916,28 @@ export function parseLiveRecord(line: string, keys: KeyState = { inKey: false })
       if (typeof id !== "string" || !STEP_ID.test(id) || typeof kind !== "string" || !KINDS.has(kind)) return null;
       if (target !== undefined && typeof target !== "string") return null;
       const shown = target === undefined ? null : keyedTarget(target === HIDDEN_TARGET ? HIDDEN_TARGET : liveTarget(target, COMMAND_CAP + 4), keys);
-      return { k: "step", at, id, kind: kind as LiveActivityKind, ...(shown === null ? {} : { target: shown }), ...(record["once"] === true ? { once: true as const } : {}) };
+      let checklist: LiveChecklistItem[] | undefined;
+      if (Array.isArray(record["checklist"])) {
+        const items: LiveChecklistItem[] = [];
+        for (const raw of record["checklist"]) {
+          if (items.length >= CHECKLIST_CAP) break;
+          const entry = object(raw);
+          if (entry === null || typeof entry["text"] !== "string") continue;
+          const cleaned = keyedTarget(liveTarget(entry["text"], SHORT_CAP), keys);
+          if (cleaned === null || cleaned === "") continue;
+          items.push({ text: cleaned, status: normalizeChecklistStatus(entry["status"]) });
+        }
+        if (items.length > 0) checklist = items;
+      }
+      return {
+        k: "step",
+        at,
+        id,
+        kind: kind as LiveActivityKind,
+        ...(shown === null ? {} : { target: shown }),
+        ...(record["once"] === true ? { once: true as const } : {}),
+        ...(checklist ? { checklist } : {}),
+      };
     }
     case "done": {
       const id = record["id"], ok = record["ok"];

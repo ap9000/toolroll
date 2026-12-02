@@ -544,6 +544,8 @@ del("settings", "engine.directions.remove", `^\\/engine\\/directions\\/${DIR_ID}
 // Agent-to-agent task handoff API (Web + CLI/bearer + TUI engine mirror).
 get("tasks", "api.tasks.handoff-preview", `^\\/api\\/tasks\\/${TASK}\\/handoff-preview$`, { callers: ["cookie", "bearer"], project: "none", limited: "unscoped", sample: "/api/tasks/one/handoff-preview", ...free });
 get("tasks", "engine.tasks.handoff-preview", `^\\/engine\\/tasks\\/${TASK}\\/handoff-preview$`, { callers: ["cookie", "bearer"], project: "none", limited: "unscoped", sample: "/engine/tasks/one/handoff-preview", ...free });
+get("tasks", "api.tasks.overview", `^\\/api\\/tasks\\/${TASK}\\/overview$`, { callers: ["cookie", "bearer"], project: "none", limited: "unscoped", sample: "/api/tasks/one/overview", ...free });
+get("tasks", "engine.tasks.overview", `^\\/engine\\/tasks\\/${TASK}\\/overview$`, { callers: ["cookie", "bearer"], project: "none", limited: "unscoped", sample: "/engine/tasks/one/overview", ...free });
 post("tasks", "api.tasks.handoff", `^\\/api\\/tasks\\/${TASK}\\/handoff$`, { callers: ["cookie", "bearer"], project: "none", limited: "unscoped", jsonBody: true, sample: "/api/tasks/one/handoff", ...anyApprover("Sign in as an approver to hand off a task.", "/tasks") });
 post("tasks", "engine.tasks.handoff", `^\\/engine\\/tasks\\/${TASK}\\/handoff$`, { callers: ["cookie", "bearer"], project: "none", limited: "unscoped", jsonBody: true, sample: "/engine/tasks/one/handoff", ...anyApprover("Sign in as an approver to hand off a task.", "/tasks") });
 // Universal Lead coordinator selection via JSON (TUI / CLI / Engine).

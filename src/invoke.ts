@@ -661,7 +661,12 @@ export async function invokeAgent(
     // environment points the build around it. A program that ignores them is refused by the OS fence instead.
     ...(egress === null || !("policy" in network) ? {} : proxyEnv(egress, network.policy.loopback)),
     // Its own temp folder, where its tools' sockets may live (the only one its fence admits besides its checkout).
-    ...(runTemp === null ? {} : { TMPDIR: runTemp, TMP: runTemp, TEMP: runTemp }),
+    ...(runTemp === null ? {} : {
+      TMPDIR: runTemp,
+      TMP: runTemp,
+      TEMP: runTemp,
+      ...(fenceOf.cache === undefined ? { npm_config_cache: join(runTemp, "npm-cache"), XDG_CACHE_HOME: join(runTemp, "cache") } : {}),
+    }),
     // Claude's own working folder goes there too (it is otherwise the shared /tmp/claude-<uid>).
     ...(runTemp === null || spec.provider !== "claude" ? {} : { CLAUDE_CODE_TMPDIR: runTemp }),
     // A workspace build's package managers keep their caches in its project's own folder (arc 2).

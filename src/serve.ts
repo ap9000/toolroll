@@ -62,6 +62,7 @@ import { createSharedGuards } from "./server/guards.js";
 import { createDirectionHandlers } from "./server/directions.js";
 import { createPanelHandlers } from "./server/panels.js";
 import { createHandoffHandlers } from "./server/handoff.js";
+import { createTaskOverviewHandlers } from "./server/task-overview.js";
 import { createSharedBrowserHandlers, createSharedBrowserLeadRunner } from "./server/shared-browser.js";
 import { BrowserControlManager } from "./browser-control.js";
 import { CredentialBroker } from "./credential-broker.js";
@@ -2537,6 +2538,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     ...createDirectionHandlers(handlerRuntime).registrations,
     ...createPanelHandlers(handlerRuntime).registrations,
     ...createHandoffHandlers(handlerRuntime, { bus: liveBus }).registrations,
+    ...createTaskOverviewHandlers(handlerRuntime).registrations,
     ...sharedBrowserHandlers.registrations,
   ]);
   /** The row's role, after admission and before its one handler. */
