@@ -8,7 +8,9 @@ import { readStoredGeminiStatus, refreshSubscriptions } from "./subscription-usa
 import { liveCommandsShown } from "./live-detail.js";
 import { directChatArmedPass, flexibleArmedPass, flexibleSavedWords, flexibleUncommittedFiles, saveFlexibleBranch } from "./agent-thread/ship.js";
 import { closeFlexibleThread, flexibleShipNeedsFor, flexibleThreadRecords, flexibleThreadShipTerms, flexibleThreadTitleOf, latestFlexibleShip, removeFlexibleThreadCopy, shipFlexibleThread, stopFlexibleThreadsEverywhere, type FlexibleStopReport } from "./agent-thread/session.js";
+import { CARD_SOURCES } from "./card-catalog.js";
 import { runCardCommand } from "./card-cli.js";
+import { CARD_PANEL_VALUE_FLAGS, isPanelCardCliInvocation, runPanelCardCommand } from "./panels.js";
 import type { OperateCommand } from "./operate-commands.js";
 import { mintSecret } from "./secret-mint.js";
 import { ACP_AGENTS, ACP_PROVIDER_IDS, isAcpProvider, isKeyedProvider } from "./acp-agents.js";
@@ -1109,6 +1111,8 @@ export const OPERATE_BOOLEAN_FLAGS: ReadonlySet<string> = new Set([
   "live",
   // task log --sub: read subagent helper stream.
   "sub",
+  // card --list: list registered declarative panels.
+  "list",
 ]);
 
 /** `project network` reads --remove <hosts> and --local any|none as values, where every other verb's --remove and
@@ -13150,6 +13154,7 @@ async function knownProject(context: Context, repoFlag: string, match: { listed:
 /** The value flags a verb reads under a global switch's name, for parseOperateArgs. */
 export function ownValueFlags(command: string, argv: readonly string[]): ReadonlySet<string> | undefined {
   if (command === "flows") return FLOWS_VALUE_FLAGS;
+  if (command === "card") return CARD_PANEL_VALUE_FLAGS;
   if (command === "project" && argv.find(arg => !arg.startsWith("-")) === "network") return PROJECT_NETWORK_VALUE_FLAGS;
   return undefined;
 }
@@ -15132,6 +15137,15 @@ export async function refreshLearning(store: Store, now: () => Date, reads?: GhR
 
 /** `toolroll card <source>`: reads only, for the remembered local login (or --as/--token) and its projects. */
 async function cardCommand(positional: readonly string[], flags: Map<string, string | true>, context: Context): Promise<number> {
+  if (activeRemote() === null && isPanelCardCliInvocation(positional, flags, CARD_SOURCES)) {
+    return runPanelCardCommand(positional, flags, {
+      json: context.json,
+      now: context.clock(),
+      repos: context.store.knownRepos(),
+      ok: (result, lines) => succeed(context.write, context.json, "card", result, lines),
+      no: (reason, message) => fail(context.write, context.json, "card", reason, message, reason === "usage" ? EXIT.usage : EXIT.refused),
+    });
+  }
   const acting = await askCredentials(flags, context);
   const verified = acting === null || currentLocalOwner() !== null ? null : verifyApproverByPassword(context.store, acting.name, acting.token, context.store.knownRepos().filter(repo => context.store.accountCanAccess(acting.name, repo)));
   const who = currentLocalOwner() !== null ? localReader(context) : verified !== null && verified.ok ? verified.who : null;

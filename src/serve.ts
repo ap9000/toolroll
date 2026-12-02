@@ -60,6 +60,7 @@ import { isEdgeAddress,refuseEdge } from "./server/edge-refusal.js";
 import { announcePasswordBearer, isPasswordBearer, PASSWORD_BEARER_REFUSED, passwordBearerAccepted } from "./password-bearer.js";
 import { createSharedGuards } from "./server/guards.js";
 import { createDirectionHandlers } from "./server/directions.js";
+import { createPanelHandlers } from "./server/panels.js";
 import { createHandoffHandlers } from "./server/handoff.js";
 import { createSharedBrowserHandlers, createSharedBrowserLeadRunner } from "./server/shared-browser.js";
 import { BrowserControlManager } from "./browser-control.js";
@@ -2534,6 +2535,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     ...remoteHandlers.registrations, ...phoneSettingsHandlers.registrations, ...liveHandlers.registrations, ...terminalHandlers.registrations, ...directChatHandlers.registrations, ...createSweepHandlers(handlerRuntime).registrations,
     ...createWelcomeHandlers(handlerRuntime).registrations, ...engineHandlers.registrations,
     ...createDirectionHandlers(handlerRuntime).registrations,
+    ...createPanelHandlers(handlerRuntime).registrations,
     ...createHandoffHandlers(handlerRuntime, { bus: liveBus }).registrations,
     ...sharedBrowserHandlers.registrations,
   ]);

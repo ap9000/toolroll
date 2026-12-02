@@ -135,6 +135,8 @@ const GUIDE_ROWS: readonly GuideRow[] = [
   ...KNOWLEDGE_DESCRIPTORS.map(spec => ({ invocation: `knowledge ${spec.action}`, synopsis: spec.synopsis, audience: "audience" in spec ? spec.audience : "agent" as const, agentMayInvoke: !("audience" in spec), mutation: spec.mutation, flags: spec.flags, ...(spec.takesQuery ? { positionals: [{ name: "query", required: true, meaning: "search text or source file for impact" }] } : {}) })),
   ...MEMORY_DESCRIPTORS.map(spec => ({ invocation: `memory ${spec.action}`, synopsis: spec.synopsis, audience: "audience" in spec ? spec.audience : "agent" as const, agentMayInvoke: !("audience" in spec), mutation: spec.mutation, flags: spec.flags, ...(spec.takesQuery ? { positionals: [{ name: "query", required: true, meaning: "search text, a decision id, or the decision sentence" }] } : {}) })),
   { invocation: CARD_DESCRIPTOR.invocation, synopsis: CARD_DESCRIPTOR.synopsis, audience: "agent" as const, agentMayInvoke: true, mutation: "none" as const, flags: CARD_DESCRIPTOR.flags, positionals: [{ name: "source", required: true, meaning: "which data to show" }] },
+  { invocation: "card list", synopsis: "list registered declarative TUI panels (~/.toolroll/panels.toml) and their live card previews (read only)", audience: "agent" as const, agentMayInvoke: true, mutation: "none" as const, flags: [jsonFlag, { name: "list", takesValue: false, meaning: "list registered declarative panels" }] },
+  { invocation: "card remove", synopsis: "remove a declarative TUI panel from ~/.toolroll/panels.toml by id", audience: "operator" as const, agentMayInvoke: false, mutation: "identity-idempotent" as const, positionals: [{ name: "id", required: true, meaning: "panel id slug to remove" }], flags: [jsonFlag, { name: "remove", takesValue: true, meaning: "panel id slug to remove" }] },
   ...FLAKY_DESCRIPTORS.map(spec => ({ invocation: `flaky ${spec.action}`, synopsis: spec.synopsis, audience: "agent" as const, agentMayInvoke: true, mutation: spec.mutation, flags: spec.flags, ...(spec.takesQuery ? { positionals: [{ name: "identity", required: true, meaning: "a row's key from flaky list" }] } : {}) })),
   // Flow writes carry an approver's credential: an agent runs them only as the person asked, after showing the preview.
   // Letting a flow run on its own raises authority: the owner's own password ceremony, never an agent's act.
@@ -583,6 +585,8 @@ const REMOTE_NO: readonly string[] = [
   "flows browser",
   // Reads this machine owner's own Claude and Codex session files (~/.claude, ~/.codex).
   "memory propose",
+  // Declarative TUI panels live in this machine's ~/.toolroll/panels.toml.
+  "card list", "card remove",
 ];
 const REMOTE_FOLLOW_THROUGH: readonly string[] = [
   // On the server's machine or in the console: each writes through a verified person, and they read saved model text.
@@ -638,7 +642,7 @@ export const REMOTE_POLICY_COUNT: number = REMOTE_NO.length + REMOTE_FOLLOW_THRO
 const LOCAL_ALLOW: Readonly<Record<string, LocalOwnerAct>> = {
   // Reads.
   pulls: "read", graph: "read", repos: "read", map: "read", "map area": "read", "map file": "read", "map search": "read", status: "read", ready: "read", gaps: "read", contract: "read", "skills list": "read", "skills get": "read",
-  "flaky list": "read", "flaky show": "read", card: "read", "memory review": "read", "memory status": "read", "memory decisions": "read", "memory show": "read",
+  "flaky list": "read", "flaky show": "read", card: "read", "card list": "read", "memory review": "read", "memory status": "read", "memory decisions": "read", "memory show": "read",
   // Learning loops (D3): a lesson note or a clean-up, decided by a person at the laptop (the writers check the act).
   "memory apply": "memory-review", "memory tidy": "memory-review", "memory restore": "memory-review", "memory unmerge": "memory-review",
   "task list": "read", "task show": "read", "task state": "read", "task wait": "read", "task log": "read", "task attach": "read", "check-progress": "read", "review show": "read", welcome: "read",

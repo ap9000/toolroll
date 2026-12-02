@@ -401,6 +401,32 @@ async function dispatch(
     write(CARD_HELP);
     return 0;
   }
+  if (first === "card" && !rest.includes("--help") && !rest.includes("-h")) {
+    const [{ CARD_SOURCES }, { CARD_PANEL_VALUE_FLAGS, isPanelCardCliInvocation, runPanelCardCommand }, { parseOperateArgs }] = await Promise.all([
+      import("./card-catalog.js"),
+      import("./panels.js"),
+      import("./operate.js"),
+    ]);
+    const parsed = parseOperateArgs(rest, CARD_PANEL_VALUE_FLAGS);
+    if (!("error" in parsed) && isPanelCardCliInvocation(parsed.positional, parsed.flags, CARD_SOURCES)) {
+      const json = parsed.flags.has("json");
+      const registered = await loadRepos(configPath(process.env, homedir())).catch(() => ({ error: "unreadable" as const }));
+      const repos = "error" in registered ? [] : registered.repos;
+      return runPanelCardCommand(parsed.positional, parsed.flags, {
+        json,
+        now: mainOptions.operate?.now ?? new Date(),
+        repos,
+        ok: (result, lines) => {
+          write(json ? envelopeJson({ ok: true, command: "card", ...result }) : lines().join("\n"));
+          return 0;
+        },
+        no: (reason, message) => {
+          write(json ? envelopeJson({ ok: false, command: "card", reason, message }) : message);
+          return reason === "usage" ? 2 : 3;
+        },
+      });
+    }
+  }
   if (first === "graph") return runGraphCommand(rest, write);
   if (first !== undefined && OPERATE_COMMANDS.has(first)) {
     return runOperate(first, rest, write, mainOptions.operate ?? {});

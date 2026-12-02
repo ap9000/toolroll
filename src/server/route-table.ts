@@ -528,6 +528,9 @@ get("pages", "engine.hello", "/engine/hello", { limited: "unscoped", ...free });
 get("pages", "engine.agents", "/engine/agents", { limited: "unscoped", callers: ["cookie"], ...free });
 // The installation's model choices as data (Settings → Models' own view), for a browser or terminal session.
 get("settings", "engine.models", "/engine/models", { limited: "unscoped", callers: ["cookie"], ...free });
+// Declarative read-only TUI panels (~/.toolroll/panels.toml): read-only, never executes commands.
+get("pages", "api.panels.list", "/api/panels", { callers: ["cookie", "bearer"], project: "none", limited: "unscoped", ...free });
+get("pages", "engine.panels.list", "/engine/panels", { callers: ["cookie", "bearer"], project: "none", limited: "unscoped", ...free });
 // Standing Directions API (Web + CLI/bearer + macOS engine mirror).
 const DIR_ID = "[A-Za-z0-9_-]{1,64}";
 get("settings", "api.directions.list", "/api/directions", { callers: ["cookie", "bearer"], project: "none", limited: "unscoped", ...free });
