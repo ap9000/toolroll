@@ -350,20 +350,31 @@ describe.skipIf(!unix)("which screen opens", () => {
       },
     });
     expect(missingRes).toMatchObject({ ok: true, binary: builtPath });
-    expect(notices).toEqual(["Rebuilding terminal workbench…"]);
+    expect(notices).toEqual([expect.stringMatching(/^Building the terminal workbench for this Toolroll version \(.+; Ctrl-C stops it\)…$/)]);
     expect(rebuildCalls).toEqual([join(root, "tui")]);
 
-    // Stale checkout binary (wrong contract): rebuilds and succeeds.
+    // Stale checkout binary (wrong contract): rebuilds and succeeds, saying it's still going every 20 seconds.
     currentDigest = "e".repeat(64);
-    const staleRes = await chooseOrRebuildTuiBinary({
-      ...base({ packageRoot: root, selfCheck: () => ({ status: 0, stdout: `toolroll-tui 0.1.0 contract ${currentDigest}\n` }) }),
-      rebuild: async tuiDir => {
-        rebuildCalls.push(tuiDir);
-        currentDigest = CONTRACT;
-        return { ok: true };
-      },
-    });
+    const progress: string[] = [];
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
+    let staleRes;
+    try {
+      staleRes = await chooseOrRebuildTuiBinary({
+        ...base({ packageRoot: root, selfCheck: () => ({ status: 0, stdout: `toolroll-tui 0.1.0 contract ${currentDigest}\n` }) }),
+        write: line => progress.push(line),
+        rebuild: async tuiDir => {
+          rebuildCalls.push(tuiDir);
+          vi.advanceTimersByTime(41_000);
+          currentDigest = CONTRACT;
+          return { ok: true };
+        },
+      });
+    } finally {
+      vi.useRealTimers();
+    }
     expect(staleRes).toMatchObject({ ok: true, binary: builtPath });
+    expect(progress.slice(1)).toEqual(["  still building… 20s", "  still building… 40s"]);
+    expect(progress[0]).toContain("usually under a minute");
     expect(rebuildCalls).toHaveLength(2);
 
     // Failed rebuild surfaces the reason cleanly.

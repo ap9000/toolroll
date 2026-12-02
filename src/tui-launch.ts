@@ -260,6 +260,7 @@ export function chooseTuiBinary(input: TuiChoiceInput): TuiChoice {
 const STALE_WORKBENCH_WHY = "the terminal workbench is from another Toolroll version";
 const MISSING_WORKBENCH_WHY = "the terminal workbench isn't installed on this computer";
 const REBUILD_STDERR_CAP = 8_192;
+const REBUILD_TICK_MS = 20_000;
 
 type TuiRebuildResult = { ok: true } | { ok: false; why: string };
 export type TuiEnsureInput = TuiChoiceInput & {
@@ -339,8 +340,16 @@ export async function chooseOrRebuildTuiBinary(input: TuiEnsureInput): Promise<T
       why: "the terminal workbench source is out of date with this build (run `node scripts/gen-client-models.mjs`)",
     };
   }
-  input.write?.("Rebuilding terminal workbench…");
-  const rebuilt = await (input.rebuild ?? (dir => defaultRebuildCheckoutTui(dir, input.env)))(realTuiDir);
+  input.write?.(`Building the terminal workbench for this Toolroll version (${first.why === MISSING_WORKBENCH_WHY ? "first build: a few minutes" : "usually under a minute"}; Ctrl-C stops it)…`);
+  // A build says it's still going every 20 seconds, so a slow first build never looks hung.
+  const started = Date.now();
+  const ticker = input.write === undefined ? null : setInterval(() => input.write?.(`  still building… ${Math.round((Date.now() - started) / 1000)}s`), REBUILD_TICK_MS);
+  let rebuilt: TuiRebuildResult;
+  try {
+    rebuilt = await (input.rebuild ?? (dir => defaultRebuildCheckoutTui(dir, input.env)))(realTuiDir);
+  } finally {
+    if (ticker !== null) clearInterval(ticker);
+  }
   if (!rebuilt.ok) return { ...first, why: `${first.why} (auto-rebuild failed: ${rebuilt.why})` };
   return chooseTuiBinary(input);
 }
