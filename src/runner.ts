@@ -581,7 +581,7 @@ export async function observeProviderReadiness(
         const seen = inspectAcpAgent(provider, env);
         return seen.found
           ? { provider, state: "unavailable" as const, reason: `${inspectionWords(seen)}; not checked on this computer — run \`toolroll agents check ${provider}\``, probe: "version" }
-          : { provider, state: "unavailable" as const, reason: inspectionWords(seen), probe: "version" };
+          : { provider, state: "unavailable" as const, reason: inspectionWords(seen), probe: PATH_PROBE };
       }
       const facts = inspectionOf(provider);
       const version = await probe(facts.binary, ["--version"], { timeoutMs: READINESS_PROBE_TIMEOUT_MS, omitEnv: ALL_CREDENTIAL_ENV });

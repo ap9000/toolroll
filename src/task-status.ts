@@ -400,7 +400,7 @@ export function taskStatusOf(facts: TaskStatusFacts): TaskStatus {
 
 /** Codes that read Needs you whoever asks (their reason is a person's by nature). Any other need reads Needs you
  * only when the caller says a person is needed; otherwise it waits in the queue. */
-const ALWAYS_NEEDS: ReadonlySet<string> = new Set(["planner-source", "signed-out", "needs-approval", "waiting-decision", "decision-queue"]);
+const ALWAYS_NEEDS: ReadonlySet<string> = new Set(["planner-source", "signed-out", "agent-not-installed", "needs-approval", "waiting-decision", "decision-queue"]);
 
 /** Queue reasons worth a sentence of their own; any other queued or
  * building reason is scheduler wording, and the default sentence is plainer. */

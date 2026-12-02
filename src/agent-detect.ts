@@ -423,3 +423,26 @@ export function agentTrustWords(diagnosis: { why: string; repair: import("./trus
     : " Reinstall it into a folder only you can change.";
   return shownText(`Toolroll won't run its sign-in check: ${diagnosis.why}.${fix}`);
 }
+
+/** An agent's name as a person reads it (Gemini, never the harness that runs it); the id itself when unknown. */
+export function agentNameOf(provider: string): string {
+  const names: Readonly<Record<string, string>> = { claude: "Claude Code", codex: "Codex", gemini: "Gemini", openrouter: "OpenRouter" };
+  if (Object.prototype.hasOwnProperty.call(names, provider)) return names[provider]!;
+  return isAcpProvider(provider) ? ACP_AGENTS[provider].name : provider;
+}
+
+/**
+ * A task waiting for an agent that isn't installed where it builds (dispatch.ts, work-index.ts): a short title, and one
+ * sentence with the exact install command (OpenRouter runs through Codex, so Codex's). Null for an id Toolroll doesn't
+ * know.
+ */
+export function notInstalledWords(provider: string): { title: string; sentence: string } | null {
+  const setup = agentSetupOf(provider === "openrouter" ? "codex" : provider);
+  if (setup === null) return null;
+  const name = agentNameOf(provider);
+  const install = setup.install === null
+    ? provider === "antigravity" ? "install the Antigravity CLI (`agy`)" : `install ${name}`
+    : `run \`${setup.install}\``;
+  const what = provider === "openrouter" ? "OpenRouter runs through Codex, which isn't installed on this computer" : `${name} isn't installed on this computer`;
+  return { title: `${provider === "openrouter" ? "Codex" : name} isn't installed`, sentence: `${what}: ${install}, and the task starts by itself.` };
+}

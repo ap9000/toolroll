@@ -2724,12 +2724,16 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     const runtimes = runtimeStates(store);
     const installed = new Set(runtimes.map(one => one.tool));
     const openrouter = (readProviderKey("openrouter", providerHome) ?? process.env["OPENROUTER_API_KEY"] ?? "") !== "";
-    const makers: { label: string; provider: ProviderId; on: boolean }[] = [
-      { label: "Claude", provider: "claude", on: installed.has("claude") || runtimes.length === 0 },
-      { label: "Codex", provider: "codex", on: installed.has("codex") },
-      { label: "Gemini", provider: "gemini", on: installed.has("gemini") },
+    // Every agent can be chosen, installed or not: one this computer doesn't have says so in the picker (the console's
+    // own detection, else the CLI check), and a task routed to it says how to install it (dispatch.ts agent-not-installed).
+    const detected = runtime.localAgents?.agents ?? null;
+    const missing = (id: ProviderId): boolean => detected !== null ? detected.some(one => one.id === id && one.state === "not-installed") : runtimes.length > 0 && !(installed as ReadonlySet<string>).has(id);
+    const makers: { label: string; provider: ProviderId; on: boolean }[] = ([
+      { label: "Claude", provider: "claude", on: true },
+      { label: "Codex", provider: "codex", on: true },
+      { label: "Gemini", provider: "gemini", on: true },
       { label: "OpenRouter", provider: "openrouter", on: openrouter },
-    ];
+    ] as const).map(one => ({ ...one, label: one.provider !== "openrouter" && missing(one.provider) ? `${one.label} (not installed)` : one.label }));
     const projects = consoleProjects();
     const asked = query.get("scope") ?? INSTALLATION_SCOPE;
     const scope = asked !== INSTALLATION_SCOPE && projects.includes(asked) ? asked : INSTALLATION_SCOPE;
