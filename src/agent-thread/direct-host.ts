@@ -873,7 +873,7 @@ export class DirectChatHost {
     const left = now === null ? [] : queuedParts(now).filter(one => !ids.has(one.requestId));
     this.setQueuedFollowUp(threadId, now === null || left.length === 0 ? null : queueOf(now.owner, now.queuedAt, left, null));
     const all = this.absorbedRequests();
-    const mine = { ...(all[threadId] ?? {}) };
+    const mine = { ...all[threadId] };
     for (const id of ids) mine[id] = turnId;
     // Only the latest few hundred are kept: a retry comes within seconds, not weeks.
     all[threadId] = Object.fromEntries(Object.entries(mine).slice(-200));
