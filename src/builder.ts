@@ -87,6 +87,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { fencedCommands, invokeAgent, type AgentOutcome, type InvokeResult } from "./invoke.js";
 import { TELEGRAM_TOKEN_ENVS } from "./names.js";
 import { OPENROUTER_ENV_KEY, auditOf, ALL_CREDENTIAL_ENV } from "./provider.js";
+import { postBuildDebriefToTaskLead } from "./lead-debrief.js";
 import { liveLogContext } from "./live-detail.js";
 import { openLiveLog } from "./live.js";
 import { fence } from "./brief-fence.js";
@@ -2351,6 +2352,15 @@ async function settleProviderOutcome(captured: CapturedBuild, result: AgentOutco
           store.addRunNote(request.runId, "Toolroll", `The check's result could not be saved: ${error instanceof Error ? error.message : String(error)}`.slice(0, 500), clock());
         } catch { /* the missing verdict still says enough */ }
       }
+      postBuildDebriefToTaskLead(store, {
+        taskId,
+        title: store.getTask(taskId)?.title ?? taskId,
+        runId: request.runId,
+        conclusion: handoff.conclusion,
+        verification: handoff.verification,
+        notDone: handoff.notDone,
+        risks: handoff.risks,
+      }, clock());
     }
   }
   return made;

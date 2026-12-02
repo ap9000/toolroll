@@ -30,7 +30,7 @@ import { parseReport } from "./scout-report.js";
 import { revisionSourceOf } from "./result-review.js";
 import { DIFF_CONTEXT_MAX, ENGINE_API_VERSION, type AgentsRead, type ResultDiff, type ResultDiffContext, type ResultDiffFile, type StepCard, type StepCards, type TaskResult } from "./contracts/engine-api.js";
 import { agentSetupOf, detectionLines, NO_AGENT_YET, npmRegistryOf, type AgentDetection } from "./agent-detect.js";
-import { readVerifiedArtifact, reportShotsOf, scanPatchForSecrets } from "./evidence.js";
+import { isTransientDiffBloat, readVerifiedArtifact, redactSecretLines, reportShotsOf, scanPatchForSecrets } from "./evidence.js";
 import { fastCompletionProblem } from "./fast-start.js";
 import { cleanLiveText, HIDDEN_LINE } from "./live-records.js";
 import { keyShaped } from "./agent-thread/session.js";
@@ -362,11 +362,44 @@ export function patchFiles(text: string): string[] {
 
 type DiffSource = { ok: true; patch: string; truncated: boolean; stat: ReturnType<typeof terminalDiffView> } | { ok: false; problem: string };
 
+function liveFallbackDiffOf(store: Store, run: Run, view: NonNullable<ReturnType<typeof terminalDiffView>>): DiffSource | null {
+  const base = validSha(run.baseRevision);
+  const head = validSha(run.headRevision);
+  if (base === null || head === null) return null;
+  let repo: string | null = null;
+  try { repo = store.refById(run.taskRef)?.repo ?? null; } catch { repo = null; }
+  if (repo === null) return null;
+  const stat = view.stat;
+  if (stat === null || "problem" in stat) return null;
+  const cleanPaths = stat.files
+    .filter(one => one.additions !== null && !isTransientDiffBloat(one.path))
+    .map(one => one.path)
+    .slice(0, 200);
+  if (cleanPaths.length === 0) return null;
+  try {
+    const ran = viewedGitSync(
+      repo,
+      ["--no-replace-objects", "--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv", "--no-color", base, head, "--", ...cleanPaths],
+      { timeoutMs: 10_000, maxBuffer: 4 * 1024 * 1024, binding: { repo } },
+    );
+    if (ran.status !== 0 || typeof ran.stdout !== "string" || ran.stdout.trim() === "") return null;
+    const hits = scanPatchForSecrets(ran.stdout);
+    const patch = hits.length > 0 ? redactSecretLines(ran.stdout, hits) : ran.stdout;
+    return { ok: true, patch, truncated: true, stat: view };
+  } catch {
+    return null;
+  }
+}
+
 function diffSourceOf(store: Store, evidenceRoot: string, run: Run): DiffSource {
   const view = terminalDiffView(store.artifactsFor(run.id), evidenceRoot);
   if (view === null) return { ok: false, problem: "This result recorded no changes." };
   if (view.patch === null) return { ok: false, problem: "This result's changes weren't saved." };
-  if ("problem" in view.patch) return { ok: false, problem: `This result's changes can't be shown: ${view.patch.problem}.` };
+  if ("problem" in view.patch) {
+    const fallback = liveFallbackDiffOf(store, run, view);
+    if (fallback !== null) return fallback;
+    return { ok: false, problem: `This result's changes can't be shown: ${view.patch.problem}.` };
+  }
   return { ok: true, patch: view.patch.text, truncated: view.patch.truncated, stat: view };
 }
 
