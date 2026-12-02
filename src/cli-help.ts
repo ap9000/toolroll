@@ -16,7 +16,7 @@ export const HELP = `Toolroll: local-first workbench for coding agents.
   toolroll task handoff <id> --to <ag>   hand a task's worktree to another coding agent
   toolroll update                        update to the latest release
 Workbench keys: n new task · a accept · r send back · A agents · H handoff · g goto · ? all keys
-More: toolroll <command> --help (task, repos, view, card, handoff) · toolroll internals`;
+More: toolroll <command> --help (task, repos, config, models, view, card, handoff) · toolroll internals`;
 
 /** Dedicated per-noun help for `toolroll repos --help`. */
 export const REPOS_HELP = `toolroll repos: manage connected local repositories
@@ -68,8 +68,8 @@ export const LEAD_HELP = `toolroll lead: configure and speak as the Lead coordin
   toolroll lead token [--revoke]              mint or revoke your Lead agent credential
   toolroll lead say "<text>" [--task <id>]    post one short Lead update to chat
 
-The Lead coordinator can run on any ready provider (Claude, Codex, Gemini / Neon,
-Grok, OpenRouter, or Anthropic) via Settings -> Lead or POST /engine/lead/provider.
+The Lead coordinator can run on any ready provider (Claude, Codex, Gemini, Grok,
+OpenRouter, or Anthropic) via Settings -> Lead or POST /engine/lead/provider.
 
 Options
   --json      emit a machine-readable JSON envelope
@@ -251,3 +251,54 @@ Machine
   toolroll doctor           check that Toolroll's service holds no key a build could read
   toolroll reconcile        recover what the last stretch left behind`;
 
+/** Dedicated per-noun help for `toolroll config --help`. */
+export const CONFIG_HELP = `toolroll config: which agent and model plan, build and review
+
+  toolroll config show [--repo <path>]        which agent and model each role uses
+  toolroll config set <phase> --provider <p> [--model <m>] [--repo <path>]
+                                              choose the planner, builder or repairer
+                                              (phase: plan | build | repair; --repo: one project)
+  toolroll config set <phase> --tier strong --provider <p> --model <m>
+                                              the agent large or risky tasks use
+  toolroll config set build --tier light --provider <p> --model <m>
+                                              the agent small tasks build on, with no plan
+  toolroll config set <plan|build> [--tier light|strong] --also --provider <p> --model <m>
+                                              a second agent for the same size of task;
+                                              each task runs on the one with more room
+  toolroll config clear <phase> [--tier light|strong] [--also] [--repo <path>]
+                                              go back to the default
+  toolroll config set chat --provider <p> [--model <m>]
+                                              the agent the lead and chat run on
+  toolroll config set task-sizing on|off      size each new task with a quick model call
+  toolroll config set flexible on|off         interactive agent threads (beta)
+  toolroll config unconfined-agents [allow|refuse]
+                                              whether builds run where this computer can't confine them
+
+Providers: claude, codex, gemini, openrouter. Settings -> Models in the browser
+changes the same choices.
+
+Options
+  --as <you> --token <t>  who is changing it, and their password
+  --json      emit a machine-readable JSON envelope
+  -h, --help  show this`;
+
+/** Dedicated per-noun help for `toolroll models --help`. */
+export const MODELS_HELP = `toolroll models: the models each agent can run, and the agent CLIs
+
+  toolroll models                             installed CLI versions, updates and new models
+  toolroll models list --provider <p>         models a provider can run, newest first, with prices
+  toolroll models check                       fetch the model lists and check CLI versions now
+  toolroll models update claude|codex|gemini  update one CLI while no work is running
+  toolroll models watch on|off                the check every 6 hours, and its messages
+  toolroll models results [--repo <path>]     which model built each finished task
+  toolroll models suggestions [--repo <path>] cheaper models a project's results suggest
+  toolroll models accept|dismiss|try <id> --repo <path>
+                                              act on a suggestion
+  toolroll models turn-off|keep <rule>        turn an earned rule off, or keep a paused one
+  toolroll models stop <trial>                stop a trial
+
+To choose which model plans, builds and reviews: \`toolroll config --help\`.
+
+Options
+  --json      emit a machine-readable JSON envelope
+  -h, --help  show this`;

@@ -116,7 +116,7 @@ describe("missing paths", () => {
     expect(help.length).toBeLessThanOrEqual(12);
   });
 
-  test("dedicated per-noun --help covers task, repos, flows, view, lead, card, and handoff", async () => {
+  test("dedicated per-noun --help covers task, repos, flows, view, lead, card, config, models, and handoff", async () => {
     const cases: Array<[string[], string]> = [
       [["task", "--help"], "toolroll task handoff <id> --to <agent>"],
       [["task", "--help"], "toolroll task log <id>"],
@@ -127,6 +127,10 @@ describe("missing paths", () => {
       [["view", "--help"], "toolroll view: customize the terminal workbench look"],
       [["lead", "--help"], "toolroll lead: configure and speak as the Lead coordinator"],
       [["card", "--help"], "toolroll card: read live workspace data cards"],
+      [["config", "--help"], "toolroll config: which agent and model plan, build and review"],
+      [["config", "-h"], "toolroll config set build --tier light"],
+      [["models", "--help"], "toolroll models: the models each agent can run, and the agent CLIs"],
+      [["models", "-h"], "toolroll models update claude|codex|gemini"],
       [["handoff", "--help"], "toolroll handoff: pull/push remote worktrees or hand off tasks between agents"],
     ];
     for (const [argv, expected] of cases) {

@@ -1,6 +1,6 @@
 import { FLEXIBLE_CANDIDATE_FIXED, FLEXIBLE_FILED_PREFIX, flexibleMergeRefusal } from "./agent-thread/guards.js";
 import { executeTaskHandoff } from "./agent-handoff.js";
-import { CARD_HELP, FLOWS_HELP, LEAD_HELP } from "./cli-help.js";
+import { CARD_HELP, CONFIG_HELP, FLOWS_HELP, LEAD_HELP, MODELS_HELP } from "./cli-help.js";
 import { legacyLiveLogPath, liveLogPath, liveSubLogPath } from "./live.js";
 import { parseLiveRecords } from "./live-records.js";
 import { clearResolvedAgentRequests, fileAgentRequest, listAgentRequests, resolveAgentRequest, waitForAgentRequest, type AgentRequest } from "./agent-requests.js";
@@ -1223,7 +1223,11 @@ async function runOperateLocal(
             ? LEAD_HELP
             : command === "card"
               ? CARD_HELP
-              : OPERATE_HELP;
+              : command === "config"
+                ? CONFIG_HELP
+                : command === "models"
+                  ? MODELS_HELP
+                  : OPERATE_HELP;
     if (json) {
       write(envelopeJson({ ok: true, command: "help", help: helpText }));
     } else {
