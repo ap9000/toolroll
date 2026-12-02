@@ -277,6 +277,27 @@ describe("task worktree handoff, relay chains, and live tiles", () => {
   });
 });
 
+describe("the packet's check status", () => {
+  test("a finished build without a passing check is never reported as passed", () => {
+    const store = openStore(":memory:");
+    try {
+      const now = new Date("2026-12-02T10:00:00.000Z");
+      store.createTask({ id: "t-checks", title: "Checks honesty" }, now);
+      const ref = store.refFor("built-in", "t-checks");
+      store.handle.prepare("INSERT INTO claim (lease_id, task_ref, lease_generation, runner, acquired_at, expires_at, heartbeat_at) VALUES ('l-c', ?, 1, 'r', ?, ?, ?)")
+        .run(ref.id, now.toISOString(), now.toISOString(), now.toISOString());
+      store.handle.prepare("INSERT INTO run (task_ref, lease_id, runner, role, provider, model, branch, worktree, started_at, finished_at, outcome) VALUES (?, 'l-c', 'r', 'builder', 'claude', 'opus', 'b', '/nowhere', ?, ?, 'built')")
+        .run(ref.id, now.toISOString(), now.toISOString());
+      const preview = previewTaskHandoff(store, "t-checks", { now });
+      expect(preview!.checkStatus).toBe("none");
+      expect(preview!.checkSummary.command).toBeNull();
+      expect(preview!.checkSummary.summary).toContain("no passing check is recorded");
+    } finally {
+      store.close();
+    }
+  });
+});
+
 describe("HTTP/Engine handoff & universal coordinator endpoints", () => {
   let store: Store;
   let server: Server;

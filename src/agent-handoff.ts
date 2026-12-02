@@ -609,8 +609,15 @@ function readTaskContextForHandoff(
     if (latest.outcome === null) {
       checkStatus = "running";
     } else if (latest.outcome === "built" || latest.outcome === "no-change") {
-      checkStatus = "passed";
-      checkSummaryText = latest.reason ? latest.reason.slice(0, 240) : `Latest run #${latest.id} finished (${latest.outcome}).`;
+      // Passed only on the run's own machine verdict: a finished build isn't a passed check (checks may have been
+      // off, or never recorded), and the next agent must not be told otherwise.
+      const verdict = store.proofVerdictFor(latest.id);
+      if ((verdict?.machineVerdict ?? verdict?.verdict) === "verified") {
+        checkStatus = "passed";
+        checkSummaryText = `Checks passed on run #${latest.id}.`;
+      } else {
+        checkSummaryText = `Run #${latest.id} finished (${latest.outcome}); no passing check is recorded for it.`;
+      }
     } else if (latest.outcome === "failed" || latest.outcome === "refused" || latest.outcome === "interrupted") {
       checkStatus = "failed";
       checkSummaryText = latest.reason ?? `Latest run #${latest.id} ended (${latest.outcome}).`;
@@ -638,7 +645,7 @@ function readTaskContextForHandoff(
     diffExcerpt,
     checkSummary: {
       status: checkStatus,
-      command: verifyCmd,
+      command: checkStatus === "none" ? null : verifyCmd,
       summary: checkSummaryText,
     },
     priorSummary,
