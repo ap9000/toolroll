@@ -500,6 +500,12 @@ export type OperateOptions = {
   upRole?: UpRoleHost;
   /** Injected by tests: how the console looks at project folders off its thread (folder-look.ts). */
   folderLook?: FolderLookOptions;
+  /**
+   * Injected by tests: whether this process runs under a coding agent (prompt.ts underAgent; default: this process's
+   * environment and parents, and always under the test runner). A person's own shell on a laptop install acts as the
+   * local owner; an agent's never does.
+   */
+  underAgent?: boolean;
 };
 
 export type OnboardSeams = Partial<Pick<OnboardIo, "home" | "env" | "cwd" | "interactive" | "confirm" | "findRepo" | "checkConnection" | "pullRequests" | "youiyoux">>;
@@ -1275,7 +1281,9 @@ async function runOperateLocal(
   if (file !== ":memory:") startToolSecrets(store, file, () => new Date(), { eager: SECRETS_FIRST.has(command) });
   // Easy-start C3: the terminal UI's commands run as the local owner (runAsLocalOwner; never argv or the environment):
   // bound here from local mode as it reads now, and only a command marked for the local owner (surface.ts LOCAL_ALLOW).
-  if (localOwnerRequested()) {
+  // A person's own shell on a laptop install is the same door as the terminal UI: no password for what the workbench
+  // does without one (shellActsAsLocalOwner). Credentials named, a lead or remote caller, or an agent: the old road.
+  if (localOwnerRequested() || shellActsAsLocalOwner(store, command, positional, flags, options)) {
     const admitted = localOwnerCommand(store, command, positional, flags);
     if (!admitted.ok) {
       store.close();
@@ -5537,6 +5545,11 @@ async function configCommand(
   // Global dollar thresholds (v15, operator request): defaults for filings
   // and an installation-wide backstop. Authenticated like every spend
   // routing act; the per-task digest stays the authority.
+  // Spend (budgets, the lead's paid provider and weekly cap) stays credentialed: the local owner's no-password door
+  // (the workbench, or a person's own shell) changes which agents run, never what may be spent.
+  if ((phase === "budgets" || phase === "chat") && currentLocalOwner() !== null) {
+    return fail(write, json, `config ${action}`, "local-owner", "Spend settings need your password: change them in Settings → Spend (or Settings → Lead), or pass `--as <you> --token <t>`.", EXIT.refused);
+  }
   if (phase === "budgets") {
     const acting = await askCredentials(flags, context);
     if (acting === null) return fail(write, json, `config ${action}`, "usage", "changing spend defaults takes `--as <you> --token <t>`", EXIT.usage);
@@ -5626,12 +5639,15 @@ async function configCommand(
 
   if (phase === undefined || !["plan", "build", "repair", "review"].includes(phase)) return fail(write, json, `config ${action}`, "usage", "which phase? plan, build, repair, review — or chat", EXIT.usage);
 
-  const acting = await askCredentials(flags, context);
+  // This laptop's local owner (the workbench, or a person's own shell) changes models with no password, as Settings →
+  // Models does: model-choices.ts re-checks it as exactly `change-models` inside the write.
+  const owner = currentLocalOwner();
+  const acting = owner !== null ? { name: owner.account, token: "" } : await askCredentials(flags, context);
   // The credential generation the proof below is checked against, read BEFORE it: a rotation after this read makes
   // the write refuse (model-choices.ts re-checks it inside the transaction), never borrow the new generation.
   const provedGeneration = acting === null ? -1 : store.accountOf(acting.name)?.generation ?? -1;
-  const verified = acting === null ? null : authenticateApprover(store, acting.name, acting.token);
-  if (acting === null || !verified?.ok) return refuseApprover(context, `config ${action}`, verified, "changing spend routing takes `--as <you> --token <t>`", phase);
+  const verified = owner !== null ? { ok: true as const, method: "local-owner" } : acting === null ? null : authenticateApprover(store, acting.name, acting.token);
+  if (acting === null || verified === null || !verified.ok) return refuseApprover(context, `config ${action}`, verified, "changing spend routing takes `--as <you> --token <t>`", phase);
 
   // The STRONG tier (v47): a second, named row per phase the routing policy
   // reaches for when size, quality, evidence, or publication demand it.
@@ -16712,4 +16728,21 @@ async function attachTaskCommand(
   const followFlags = new Map(flags);
   followFlags.set("follow", true);
   return logTaskCommand([id], followFlags, context);
+}
+
+/**
+ * Whether a command typed in a shell runs as this laptop's local owner, as the terminal UI's would (Alex, 2026-12-02:
+ * the shell needs no password where the workbench needs none): local mode on, a row marked for the local owner
+ * (surface.ts LOCAL_ALLOW), no credentials named, and no lead, remote caller or coding agent behind it. Everything else
+ * keeps its own road, unchanged.
+ */
+function shellActsAsLocalOwner(store: Store, command: string, positional: readonly string[], flags: Map<string, string | true>, options: OperateOptions): boolean {
+  if (machineActing() || currentActor() !== null) return false;
+  if (envValue(process.env, "LEAD_TOKEN") !== undefined) return false;
+  // Toolroll's own agent runs carry one of these: whatever runs inside one is never the person.
+  if (["TOOLROLL_SKILLS_DIR", "TOOLROLL_REMOTE_TOKEN", "TOOLROLL_SESSION_SECRET"].some(name => (process.env[name] ?? "") !== "")) return false;
+  // Under the test runner the shell is nobody's door unless a test says so (underAgent: false): the same on every machine.
+  if (options.underAgent ?? (process.env["VITEST"] !== undefined || underAgent(process.env))) return false;
+  if (!localModeOn(store)) return false;
+  return localOwnerRowAct(command, positional, flags) !== null;
 }

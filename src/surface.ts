@@ -679,6 +679,12 @@ const LOCAL_ALLOW: Readonly<Record<string, LocalOwnerAct>> = {
   "models stop": "trial-stop",
   "map on": "code-map-switch",
   "map off": "code-map-switch",
+  // Alex, 2026-12-02: what the workbench does with no password, the shell does too. A note to a task's agent is the
+  // steer's act; a handoff is the per-task model change's; the phase agents are Settings → Models' (spend stays credentialed).
+  "task send": "lead-send",
+  "task handoff": "change-task-agents",
+  "config set": "change-models",
+  "config clear": "change-models",
 };
 /** Every guide row's local-owner mark, by invocation: `allow` with its act, else `deny`. Exported for the inventory test. */
 export const LOCAL_POLICY: ReadonlyMap<string, { local: "allow"; act: LocalOwnerAct } | { local: "deny" }> = new Map(GUIDE_ROWS.map(row => [row.invocation,
