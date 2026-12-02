@@ -19,12 +19,18 @@ public struct SetupWorkbenchView: View {
         Host.current().localizedName ?? "this Mac"
     }
 
+    private var visibleAgents: [AgentRow] {
+        let all = store.agentsRead.agents
+        let hasAntigravity = all.contains { $0.id == "antigravity" }
+        return hasAntigravity ? all.filter { $0.id != "gemini" } : all
+    }
+
     private var readyAgents: [AgentRow] {
-        store.agentsRead.agents.filter(\.ready)
+        visibleAgents.filter { $0.ready || $0.state == "signed-in" }
     }
 
     private var otherAgents: [AgentRow] {
-        store.agentsRead.agents.filter { !$0.ready }
+        visibleAgents.filter { !$0.ready && $0.state != "signed-in" }
     }
 
     public var body: some View {

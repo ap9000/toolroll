@@ -98,7 +98,11 @@ pub fn groups(read: &AgentsRead) -> Vec<(&'static str, Vec<&AgentRow>)> {
         ("Needs a check", vec![]),
         ("Not installed", vec![]),
     ];
+    let hide_legacy_gemini = read.agents.iter().any(|a| a.id == "antigravity");
     for a in &read.agents {
+        if hide_legacy_gemini && a.id == "gemini" {
+            continue;
+        }
         let at = if a.ready || a.state == "signed-in" {
             0
         } else if a.state == "not-installed" {

@@ -599,7 +599,10 @@ function setupOf(id: string, home: string | null = null): AgentsRead["agents"][n
 export function agentsReadOf(detection: AgentDetection | null, view: "full" | "summary" = "full", home: string | null = null,
   /** Claude's note as this person's own live status for threads (their sign-in, the switch), in place of the setup's. */
   claudeNote: string | null = null): AgentsRead {
-  const agents = (detection?.agents ?? []).map(one => {
+  const rawAgents = detection?.agents ?? [];
+  const hasAntigravity = rawAgents.some(one => one.id === "antigravity");
+  const visibleAgents = hasAntigravity ? rawAgents.filter(one => one.id !== "gemini") : rawAgents;
+  const agents = visibleAgents.map(one => {
     const setup = setupOf(one.id, home);
     return { id: one.id, name: one.name, state: one.state, how: one.how, signIn: one.signIn, ready: one.ready, next: one.next, setup: one.id === "claude" && claudeNote !== null ? { ...setup, note: claudeNote } : setup };
   });
