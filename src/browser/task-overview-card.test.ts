@@ -107,7 +107,7 @@ describe("TaskOverviewCard", () => {
     expect(html).not.toContain("c4-visual-playthrough");
     expect(html).toContain("Next steps");
     expect(html).toContain("Review 11 changed files");
-    expect(html).toContain("is-primary");
+    expect(html).toMatch(/class="k-btn k-btn-primary k-btn-sm"[^>]*data-overview-step=/);
     expect(html).toContain("Send back with follow-up");
   });
 });

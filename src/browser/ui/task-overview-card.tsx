@@ -1,9 +1,9 @@
 import { useEffect, useState } from "react";
 import { WORKSPACE_NUDGE } from "../live-task.js";
-import { usePasswordAsked } from "./kit/index.js";
+import { KButton, usePasswordAsked } from "./kit/index.js";
 import { cn } from "./utils.js";
 
-export interface WebOverviewNowDoing {
+interface WebOverviewNowDoing {
   readonly phase: string;
   readonly label: string;
   readonly detail: string | null;
@@ -15,18 +15,18 @@ export interface WebOverviewNowDoing {
   readonly activeStep: string | null;
 }
 
-export interface WebOverviewChecklistItem {
+interface WebOverviewChecklistItem {
   readonly text: string;
-  readonly status: "done" | "active" | "todo" | string;
+  readonly status: "done" | "active" | "todo";
 }
 
-export interface WebOverviewChecklist {
+interface WebOverviewChecklist {
   readonly done: number;
   readonly total: number;
   readonly items: readonly WebOverviewChecklistItem[];
 }
 
-export interface WebOverviewSummary {
+interface WebOverviewSummary {
   readonly headline: string;
   readonly shippedBullets: readonly string[];
   readonly verificationLine: string | null;
@@ -36,7 +36,7 @@ export interface WebOverviewSummary {
   readonly hiddenBloatCount: number;
 }
 
-export interface WebOverviewSnag {
+interface WebOverviewSnag {
   readonly kind: string;
   readonly title: string;
   readonly detail: string;
@@ -135,7 +135,7 @@ export function TaskOverviewCardBody({
 
   return (
     <section
-      className={cn("so-overview-card", className)}
+      className={cn("card", "so-overview-card", className)}
       data-task-overview={overview.taskId}
       aria-label="Task overview"
     >
@@ -145,13 +145,13 @@ export function TaskOverviewCardBody({
           <div className="so-overview-now-copy">
             <div className="so-overview-now-row">
               <strong className="so-overview-now-label">{nowLabel}</strong>
-              {agentPill !== "" && <span className="so-overview-pill k-mono">{agentPill}</span>}
+              {agentPill !== "" && <span className="k-chip nodot k-mono">{agentPill}</span>}
             </div>
             {nowDetail !== null && <p className="so-overview-now-detail">{nowDetail}</p>}
           </div>
           <div className="so-overview-now-meta">
             {nowDoing.filesEdited > 0 && (
-              <span className="so-overview-pill k-mono">
+              <span className="k-chip nodot k-mono">
                 {nowDoing.filesEdited} {nowDoing.filesEdited === 1 ? "file" : "files"}
               </span>
             )}
@@ -187,7 +187,7 @@ export function TaskOverviewCardBody({
                 <span className="so-overview-heading">What landed</span>
                 <div className="so-overview-badges">
                   {(summary.sourceFilesCount > 0 || summary.additions > 0 || summary.deletions > 0) && (
-                    <span className="so-overview-pill k-mono" data-overview-diff-stat="">
+                    <span className="k-chip nodot k-mono" data-overview-diff-stat="">
                       <span>{summary.sourceFilesCount} {summary.sourceFilesCount === 1 ? "file" : "files"}</span>
                       <span className="so-overview-sep">·</span>
                       <span className="so-overview-add">+{summary.additions}</span>
@@ -196,7 +196,7 @@ export function TaskOverviewCardBody({
                     </span>
                   )}
                   {summary.hiddenBloatCount > 0 && (
-                    <span className="so-overview-pill" data-overview-bloat-hidden="">
+                    <span className="k-chip nodot" data-overview-bloat-hidden="">
                       {summary.hiddenBloatCount} temp {summary.hiddenBloatCount === 1 ? "file" : "files"} hidden
                     </span>
                   )}
@@ -233,17 +233,16 @@ export function TaskOverviewCardBody({
               <span className="so-overview-heading">Next steps</span>
               <div className="so-overview-actions">
                 {nextSteps.map(step => (
-                  <button
+                  <KButton
                     key={step.id}
-                    type="button"
-                    className={cn("so-overview-btn", step.primary ? "is-primary" : "is-secondary")}
+                    sm
+                    variant={step.primary ? "primary" : "outline"}
+                    label={step.label}
                     title={step.description}
                     data-overview-step={step.id}
                     data-overview-step-kind={step.kind}
                     onClick={() => onAction?.(step)}
-                  >
-                    {step.label}
-                  </button>
+                  />
                 ))}
               </div>
             </div>

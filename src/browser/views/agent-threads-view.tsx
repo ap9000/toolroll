@@ -1,6 +1,6 @@
 import { useContext, useEffect, useRef, useState, type ReactElement } from "react";
 import { keyed } from "../mutation-key.js";
-import { KActs, KButton, KLinkButton, KNotice, KNote } from "../ui/kit/index.js";
+import { KActs, KButton, KLinkButton, KNotice, KNote, KTextarea } from "../ui/kit/index.js";
 import { FormToken, PostForm, ReauthProof, StepUpField } from "../ui/index.js";
 import type {
   BrowserCodeNoticeView, BrowserCodeShippingView, BrowserCodeThreadView,
@@ -439,12 +439,12 @@ function DirectChatHarnessPicker({
         {DIRECT_CHAT_AGENT_TABS.map(tab => {
           const active = tab.id === provider;
           return (
-            <button
+            <KButton
               key={tab.id}
-              type="button"
               role="tab"
               aria-selected={active}
-              className={active ? "k-btn k-btn-primary" : "k-btn k-btn-ghost"}
+              variant={active ? "primary" : "ghost"}
+              label={tab.label}
               data-direct-chat-provider-tab={tab.id}
               disabled={disabled}
               onClick={() => {
@@ -453,9 +453,7 @@ function DirectChatHarnessPicker({
                 const nextEffort = firstForTab?.defaultEffort ?? "high";
                 onSelect({ provider: tab.id, modelId: nextModel, effort: nextEffort });
               }}
-            >
-              {tab.label}
-            </button>
+            />
           );
         })}
       </div>
@@ -574,7 +572,7 @@ export function DirectChatsListView({ view }: { view: BrowserDirectChatsListView
               </div>
               <div className="k-field">
                 <label className="k-label" htmlFor="dc-new-prompt">Message</label>
-                <textarea id="dc-new-prompt" className="k-textarea" rows={3} value={prompt} onChange={e => setPrompt(e.target.value)} required maxLength={20000} disabled={busy} placeholder="Start a Direct Chat in an isolated clone…" />
+                <KTextarea id="dc-new-prompt" rows={3} value={prompt} onChange={e => setPrompt(e.target.value)} required maxLength={20000} disabled={busy} placeholder="Start a Direct Chat in an isolated clone…" />
               </div>
               {error !== null && <KNotice>{error}</KNotice>}
               <KButton variant="primary" type="submit" label={busy ? "Starting…" : `Start with ${providerTabLabel(provider)}`} disabled={busy} />
@@ -718,7 +716,7 @@ export function DirectChatDetailView({ view }: { view: BrowserDirectChatDetailVi
               <input type="hidden" name="request" value={view.requestId} />
               <div className="k-field">
                 <label className="k-label" htmlFor="direct-chat-reply">Reply</label>
-                <textarea className="k-textarea" id="direct-chat-reply" name="prompt" rows={3} required maxLength={20000} />
+                <KTextarea id="direct-chat-reply" name="prompt" rows={3} required maxLength={20000} />
               </div>
               <KButton variant="primary" type="submit" label="Send" />
             </PostForm>

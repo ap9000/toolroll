@@ -14,7 +14,7 @@
         "dark": "dark"
       },
       "components": "src/design/system/components",
-      "implementations": "src/browser/kit",
+      "implementations": "src/browser/ui/kit",
       "support": [
         "behavior.ts",
         "utils.ts",

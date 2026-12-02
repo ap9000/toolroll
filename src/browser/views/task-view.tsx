@@ -1071,9 +1071,8 @@ export function TaskView({ view, chat = null, csrf = "", result }: { view: Brows
       if (el === null) return false;
       el.scrollIntoView({ block: "center", behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
       if ((el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement) && prefill !== "") {
-        const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), "value")?.set;
-        if (setter) setter.call(el, prefill);
-        else el.value = prefill;
+        // The prototype's own value setter, run on the element, so React's controlled input hears the change.
+        if (!Reflect.set(Object.getPrototypeOf(el) as object, "value", prefill, el)) el.value = prefill;
         el.dispatchEvent(new Event("input", { bubbles: true }));
       }
       el.focus({ preventScroll: true });
