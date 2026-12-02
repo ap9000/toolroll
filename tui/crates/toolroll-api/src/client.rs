@@ -926,7 +926,9 @@ impl Client {
             directions: Vec<crate::StandingDirection>,
         }
         let parsed: Resp = serde_json::from_str(&text).map_err(|_| {
-            ApiError::Contract("The standing directions answer isn't what this version expects.".into())
+            ApiError::Contract(
+                "The standing directions answer isn't what this version expects.".into(),
+            )
         })?;
         Ok(crate::DirectionsListOutcome::Listed(parsed.directions))
     }
@@ -962,15 +964,17 @@ impl Client {
             if let Ok(parsed) = serde_json::from_str::<Resp>(&text) {
                 return Ok(crate::DirectionAddOutcome::Added(parsed.direction));
             }
-            return Ok(crate::DirectionAddOutcome::Added(crate::StandingDirection {
-                id: String::new(),
-                scope: scope.unwrap_or("global").to_string(),
-                text: text_body.to_string(),
-                enabled: true,
-                source: "user".into(),
-                created_at: String::new(),
-                updated_at: String::new(),
-            }));
+            return Ok(crate::DirectionAddOutcome::Added(
+                crate::StandingDirection {
+                    id: String::new(),
+                    scope: scope.unwrap_or("global").to_string(),
+                    text: text_body.to_string(),
+                    enabled: true,
+                    source: "user".into(),
+                    created_at: String::new(),
+                    updated_at: String::new(),
+                },
+            ));
         }
         let msg = serde_json::from_str::<serde_json::Value>(&text)
             .ok()
@@ -1160,9 +1164,12 @@ impl Client {
                 .unwrap_or_else(|| format!("Agent handoff refused (status {status})."));
             return Err(ApiError::Refused(msg));
         }
-        let mut outcome = serde_json::from_str::<crate::AgentHandoffOutcome>(&text).map_err(|_| {
-            ApiError::Contract("The agent handoff answer isn't what this version expects.".into())
-        })?;
+        let mut outcome =
+            serde_json::from_str::<crate::AgentHandoffOutcome>(&text).map_err(|_| {
+                ApiError::Contract(
+                    "The agent handoff answer isn't what this version expects.".into(),
+                )
+            })?;
         if outcome.task_id.is_empty() {
             outcome.task_id = fallback_id.to_string();
         }
@@ -1228,7 +1235,9 @@ impl Client {
             Err(e) => return Err(e),
         };
         serde_json::from_str::<DirectChatStarted>(&text).map_err(|_| {
-            ApiError::Contract("The direct chat start answer isn't what this version expects.".into())
+            ApiError::Contract(
+                "The direct chat start answer isn't what this version expects.".into(),
+            )
         })
     }
 
@@ -1258,7 +1267,9 @@ impl Client {
             Err(e) => return Err(e),
         };
         serde_json::from_str::<DirectChatMutated>(&text).map_err(|_| {
-            ApiError::Contract("The direct chat model answer isn't what this version expects.".into())
+            ApiError::Contract(
+                "The direct chat model answer isn't what this version expects.".into(),
+            )
         })
     }
 

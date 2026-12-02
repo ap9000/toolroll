@@ -1217,7 +1217,8 @@ pub fn draw_panel(f: &mut Frame, app: &mut App, item: &Item, area: Rect) {
         }
     }
     // The transcript: the same cards as a build's live output.
-    let mut lines: Vec<Line<'static>> = match app.threads.view.as_mut().filter(|v| v.id == item.id) {
+    let mut lines: Vec<Line<'static>> = match app.threads.view.as_mut().filter(|v| v.id == item.id)
+    {
         Some(v) if !v.transcript.main.is_empty() => {
             // Laid out again only when a record arrived or the width moved: an unchanged poll rebuilds nothing.
             let version = v.transcript.version;

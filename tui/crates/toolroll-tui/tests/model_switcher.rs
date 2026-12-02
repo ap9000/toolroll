@@ -8,6 +8,7 @@
 //!    `e` effort cycling (`low / medium / high / xhigh / max`), idle + mid-turn switching with
 //!    `Switching to Codex after this turn…` and inline `── Switched from Claude → Codex ──` dividers.
 //! 4. 1-key global model setup (`M` from anywhere & inside `A` Agents, plus `:models` in Command Palette).
+//!
 //! All screens verified with `screen_no_amber` and `pairs::check` across Light/Dark/HighContrast/ASCII.
 mod common;
 use common::{app_with_prefs, code, key, pairs, parse, screen_no_amber, NOW};
@@ -99,8 +100,8 @@ fn agents_with_antigravity_and_pi() -> AgentsRead {
 }
 
 #[test]
-fn welcome_chips_show_green_ready_for_signed_in_agents_hide_legacy_gemini_and_keep_unknown_needs_check()
-{
+fn welcome_chips_show_green_ready_for_signed_in_agents_hide_legacy_gemini_and_keep_unknown_needs_check(
+) {
     let mut app = App::new(false, Some("/home/me/shop".into()));
     app.now = NOW;
     app.update(Msg::Work(Ok(parse(fake::empty_work()))));
@@ -146,7 +147,8 @@ fn welcome_chips_show_green_ready_for_signed_in_agents_hide_legacy_gemini_and_ke
     let passed_fg = theme.passed().fg.expect("passed fg color");
     app.prefs.theme = theme;
     let mut term = Terminal::new(TestBackend::new(130, 32)).unwrap();
-    term.draw(|f| toolroll_tui::view::draw(f, &mut app)).unwrap();
+    term.draw(|f| toolroll_tui::view::draw(f, &mut app))
+        .unwrap();
     let buf = term.backend().buffer();
     let passed_cells = buf
         .content()

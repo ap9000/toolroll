@@ -1,6 +1,7 @@
 //! Wave 2A ergonomics & parity models:
 //! - 60s Lead Chat Take Back (`POST /engine/chat/take-back` / `POST /chat/take-back`)
 //! - Standing Directions (`GET /engine/directions`, `POST /engine/directions`)
+//!
 //! Decoded defensively without `deny_unknown_fields` so server additions never break older clients.
 use serde::{Deserialize, Serialize};
 

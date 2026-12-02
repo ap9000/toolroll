@@ -209,9 +209,7 @@ pub fn draw(f: &mut Frame, app: &App, area: Rect) {
         .and_then(|i| i.project.as_deref())
         .map(clean)
         .filter(|p| !p.is_empty())
-        .or_else(|| {
-            (!app.project_name.is_empty()).then(|| app.project_name.clone())
-        });
+        .or_else(|| (!app.project_name.is_empty()).then(|| app.project_name.clone()));
 
     let project_label = match project_hint {
         Some(ref p) => format!("This project ({})", fit(p, 16)),
@@ -224,13 +222,14 @@ pub fn draw(f: &mut Frame, app: &App, area: Rect) {
         "Shared Browser (unavailable)"
     };
 
-    let top_label = if app.effective_focus() == Focus::Detail && !app.chat_focused() && app.tab == Tab::Diff {
-        "Jump to top of diff (gg)"
-    } else if app.chat_focused() {
-        "Jump to top of chat (gg)"
-    } else {
-        "Jump to top (gg)"
-    };
+    let top_label =
+        if app.effective_focus() == Focus::Detail && !app.chat_focused() && app.tab == Tab::Diff {
+            "Jump to top of diff (gg)"
+        } else if app.chat_focused() {
+            "Jump to top of chat (gg)"
+        } else {
+            "Jump to top (gg)"
+        };
 
     let make_row = |k: &str, label: &str, active: bool| -> Line<'static> {
         let cap = sheet::keycap(k);

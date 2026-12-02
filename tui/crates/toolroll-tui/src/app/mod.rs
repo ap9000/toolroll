@@ -594,7 +594,8 @@ impl App {
 
     /// Capture the current TUI workspace layout for persistence (`layout_state.rs`).
     pub fn layout_snapshot(&self) -> crate::layout_state::LayoutSnapshot {
-        let (filter, filter_project) = crate::layout_state::LayoutSnapshot::filter_parts(&self.filter);
+        let (filter, filter_project) =
+            crate::layout_state::LayoutSnapshot::filter_parts(&self.filter);
         crate::layout_state::LayoutSnapshot {
             version: 1,
             chat_open: self.chat_open,

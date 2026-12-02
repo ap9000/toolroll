@@ -3,6 +3,7 @@
 //! 2. 1-Key Agent Handoff modal (`H` on tasks & Direct Chats, Handoff Packet summary, `1`–`8`/`j`/`k` picker, `Tab` steering note, graceful 404 fallback, Relay Chain in detail header)
 //! 3. Multi-Agent Direct Sessions (`T` quick-pick `1`–`8` & `Tab` across ready agents without Claude-only `flexible-sign-in`)
 //! 4. Live Fleet Coordinator Tree (`L` grouped under Coordinator headers with `├─`/`└─`, relay chain chips, `H` handoff, `i` live agent PTY jump)
+//!
 //! All views verified with zero amber/yellow (`screen_no_amber`) and `pairs::check` contrast across Light/Dark/HighContrast/ASCII!
 mod common;
 use common::{app_with_prefs, code, key, pairs, parse, screen_no_amber, NOW};

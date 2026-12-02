@@ -343,7 +343,12 @@ pub(crate) fn draw_diff(f: &mut Frame, app: &mut App, area: Rect) {
 
 /// The changed files as a column: each file's name, then its folder and counts, the one on screen lit (a window of
 /// them around it when they don't all fit).
-pub(super) fn draw_files(f: &mut Frame, app: &mut App, diff: &toolroll_api::ResultDiff, area: Rect) {
+pub(super) fn draw_files(
+    f: &mut Frame,
+    app: &mut App,
+    diff: &toolroll_api::ResultDiff,
+    area: Rect,
+) {
     app.areas.diff_files_rail = area;
     let fills = crate::theme::fills();
     if fills {

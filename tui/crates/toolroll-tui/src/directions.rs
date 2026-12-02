@@ -327,9 +327,8 @@ pub fn draw(f: &mut Frame, app: &App, modal: &DirectionsModal, area: Rect) {
             dim(),
         )));
     } else {
-        let mut shown = 0usize;
         for (idx, dir) in modal.directions.iter().enumerate() {
-            if shown >= list_budget.max(2) {
+            if idx >= list_budget.max(2) {
                 let more = modal.directions.len().saturating_sub(idx);
                 lines.push(Line::from(Span::styled(
                     format!("↓ {more} more · j/k scroll"),
@@ -365,7 +364,6 @@ pub fn draw(f: &mut Frame, app: &App, modal: &DirectionsModal, area: Rect) {
                 row = sheet::band(row, inner_w, selected());
             }
             lines.push(row);
-            shown += 1;
         }
     }
 

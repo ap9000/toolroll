@@ -97,11 +97,7 @@ fn canonical_agent_order(id: &str) -> u8 {
 /// Build fallback target agents from `app.agents` (ready/signed-in first), or standard multi-agent targets
 /// if `/engine/agents` hasn't answered yet.
 pub fn fallback_ready_agents(app: &App) -> Vec<HandoffReadyAgent> {
-    if let Some(agents) = app
-        .agents
-        .as_ref()
-        .or(app.chat.checked_providers.as_ref())
-    {
+    if let Some(agents) = app.agents.as_ref().or(app.chat.checked_providers.as_ref()) {
         let hide_legacy_gemini = agents.agents.iter().any(|a| a.id == "antigravity");
         let mut ready: Vec<HandoffReadyAgent> = agents
             .agents
@@ -510,7 +506,8 @@ pub fn key(app: &mut App, mut modal: HandoffModal, key: KeyEvent) -> Vec<Effect>
         }
         KeyCode::Enter => {
             let Some(chosen) = modal.current_agent().cloned() else {
-                modal.error = Some("No agent to hand this to yet. Add one in Settings → Models.".into());
+                modal.error =
+                    Some("No agent to hand this to yet. Add one in Settings → Models.".into());
                 app.mode = Mode::AgentHandoff(modal);
                 return vec![];
             };
@@ -647,7 +644,10 @@ pub fn draw(f: &mut Frame, app: &mut App, area: Rect) {
     };
     lines.push(Line::from(vec![
         label("Checks"),
-        Span::styled(fit(&clean(checks_raw), inner_w.saturating_sub(12)), checks_style),
+        Span::styled(
+            fit(&clean(checks_raw), inner_w.saturating_sub(12)),
+            checks_style,
+        ),
     ]));
     let chain_text = if p.relay_chain.is_empty() {
         agent_display_name(&p.from_agent)
@@ -681,13 +681,7 @@ pub fn draw(f: &mut Frame, app: &mut App, area: Rect) {
     let from_lower = p.from_agent.trim().to_ascii_lowercase();
     let max_agents = usize::from(area.height.saturating_sub(15)).clamp(2, 8);
     let top = modal.selected.saturating_sub(max_agents.saturating_sub(1));
-    for (i, agent) in p
-        .ready_agents
-        .iter()
-        .enumerate()
-        .skip(top)
-        .take(max_agents)
-    {
+    for (i, agent) in p.ready_agents.iter().enumerate().skip(top).take(max_agents) {
         let here = i == modal.selected;
         let is_current = !from_lower.is_empty() && agent.id.to_ascii_lowercase() == from_lower;
         let display = if agent.name.trim().is_empty() {

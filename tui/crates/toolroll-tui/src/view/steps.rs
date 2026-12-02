@@ -65,6 +65,8 @@ pub(crate) fn pipeline_at(
 }
 
 type StageRanges<'a> = Vec<(std::ops::Range<usize>, &'a StepCard)>;
+/// The Ready card's clickable next steps: the row they sit on, and each one's column span and action.
+type ReadyActions = (usize, Vec<(u16, u16, crate::app::NextStepAction)>);
 
 pub(super) fn strip_with_mark<'a>(
     app: &App,
@@ -363,12 +365,7 @@ pub(crate) fn draw_steps(f: &mut Frame, app: &mut App, area: Rect) {
     app.step_nav.offset = offset;
     for (row_idx, col_x, col_w, act) in next_buttons {
         if row_idx >= offset && row_idx < offset + visible_h {
-            let rect = Rect::new(
-                area.x + col_x,
-                area.y + (row_idx - offset) as u16,
-                col_w,
-                1,
-            );
+            let rect = Rect::new(area.x + col_x, area.y + (row_idx - offset) as u16, col_w, 1);
             app.areas.next_step_actions.push((rect, act));
         }
     }
@@ -444,8 +441,15 @@ pub(super) fn layout_steps(
         }
         // "Needs you" on a task with no plan asked for yet: nothing else on the screen says what to do, so say it
         // (every other step that needs you explains itself in its own card).
-        if headline.eq_ignore_ascii_case("Needs you") && app.live_run().is_none() && app.plan_pins().is_some() {
-            let key = app.prefs.settings.keymap.key_words(crate::keys::Action::Pause);
+        if headline.eq_ignore_ascii_case("Needs you")
+            && app.live_run().is_none()
+            && app.plan_pins().is_some()
+        {
+            let key = app
+                .prefs
+                .settings
+                .keymap
+                .key_words(crate::keys::Action::Pause);
             if !key.is_empty() {
                 lines.push(Line::from(Span::styled(
                     format!("No plan yet. Press {key} to ask for one."),
@@ -690,7 +694,7 @@ pub(super) fn layout_steps(
             ));
         }
         // The result waiting for you: what Accept and Send back act on, said on the Ready card.
-        let mut ready_actions: Option<(usize, Vec<(u16, u16, crate::app::NextStepAction)>)> = None;
+        let mut ready_actions: Option<ReadyActions> = None;
         if card.key == "ready" {
             if let Some(review) = &steps.review {
                 let who = upper_first(&app.attempt_words(review.run));
@@ -717,11 +721,24 @@ pub(super) fn layout_steps(
                 }
                 if room.hints && !review.accept.blockers.is_empty() {
                     c.push(Line::raw(""));
-                    c.push(Line::from(Span::styled("  Next steps (click or press key):", ink())));
+                    c.push(Line::from(Span::styled(
+                        "  Next steps (click or press key):",
+                        ink(),
+                    )));
                     let options = [
                         ("View diff", "", false, crate::app::NextStepAction::ViewDiff),
-                        ("Terminal", "t", false, crate::app::NextStepAction::OpenTerminal),
-                        ("Send back", "r", false, crate::app::NextStepAction::SendBack),
+                        (
+                            "Terminal",
+                            "t",
+                            false,
+                            crate::app::NextStepAction::OpenTerminal,
+                        ),
+                        (
+                            "Send back",
+                            "r",
+                            false,
+                            crate::app::NextStepAction::SendBack,
+                        ),
                         ("Ask Lead", "", true, crate::app::NextStepAction::OpenLead),
                         ("Accept", "a", false, crate::app::NextStepAction::Accept),
                     ];

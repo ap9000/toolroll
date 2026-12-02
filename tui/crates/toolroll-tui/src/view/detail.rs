@@ -682,9 +682,7 @@ pub(super) fn draw_first_run(f: &mut Frame, app: &App, area: Rect) {
                         format!("{} {name} ready", marks().passed),
                         crate::theme::Role::Passed,
                     ),
-                    ("unknown", _) => {
-                        (format!("{name} · needs a check"), crate::theme::Role::Fill)
-                    }
+                    ("unknown", _) => (format!("{name} · needs a check"), crate::theme::Role::Fill),
                     ("signed-out", _) => (format!("{name} · signed out"), crate::theme::Role::Fill),
                     _ => {
                         missing += 1;
@@ -743,10 +741,7 @@ pub(super) fn new_thread_hint(app: &App, w: usize) -> Line<'static> {
         .map(|n| clean(&n.to_string_lossy()))
         .unwrap_or_else(|| "no project".into());
     let picker = &app.threads.agent_picker;
-    let mut spans = vec![
-        Span::styled("In ", dim()),
-        Span::styled(project, ink()),
-    ];
+    let mut spans = vec![Span::styled("In ", dim()), Span::styled(project, ink())];
     if picker.options.len() > 1 {
         spans.push(Span::styled(" · ", dim()));
         let fills = crate::theme::fills();
@@ -923,12 +918,7 @@ fn overview_head_lines(
         let blocked = nd.phase == "worktree-blocked";
         let badge_label = if blocked {
             format!("{} Blocked", marks().failed)
-        } else if let Some(agent) = nd
-            .agent
-            .as_deref()
-            .map(clean)
-            .filter(|s| !s.is_empty())
-        {
+        } else if let Some(agent) = nd.agent.as_deref().map(clean).filter(|s| !s.is_empty()) {
             format!("{} {agent}", marks().running)
         } else if nd.phase == "preparing-worktree" {
             format!("{} Preparing", marks().running)
@@ -944,7 +934,10 @@ fn overview_head_lines(
         let label = clean(&nd.label);
         if !label.is_empty() {
             strip.push(Span::styled(" · ", dim()));
-            strip.push(Span::styled(label.clone(), if blocked { failed() } else { ink() }));
+            strip.push(Span::styled(
+                label.clone(),
+                if blocked { failed() } else { ink() },
+            ));
         }
         if let Some(sec) = nd.elapsed_sec {
             strip.push(Span::styled(format!(" · {}", duration(sec)), dim()));
@@ -954,7 +947,11 @@ fn overview_head_lines(
                 format!(
                     " · {} {} edited",
                     nd.files_edited,
-                    if nd.files_edited == 1 { "file" } else { "files" }
+                    if nd.files_edited == 1 {
+                        "file"
+                    } else {
+                        "files"
+                    }
                 ),
                 dim(),
             ));

@@ -2048,9 +2048,7 @@ impl App {
                             .map(|n| n.to_string_lossy().to_string())
                     })
                     .filter(|s| !s.is_empty())
-                    .or_else(|| {
-                        (!self.project_name.is_empty()).then(|| self.project_name.clone())
-                    })
+                    .or_else(|| (!self.project_name.is_empty()).then(|| self.project_name.clone()))
                     .unwrap_or_else(|| "default".into());
                 let request = self.token(32);
                 self.say(

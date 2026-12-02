@@ -200,7 +200,8 @@ fn live_checklist_rendering_and_todowrite_step_deserialization() {
             { "text": "Verify 60fps build", "status": "todo" }
         ]
     });
-    let rec: LiveRecord = serde_json::from_value(with_checklist_json).expect("parse TodoWrite step");
+    let rec: LiveRecord =
+        serde_json::from_value(with_checklist_json).expect("parse TodoWrite step");
     match &rec {
         LiveRecord::Step { checklist, .. } => {
             let items = checklist.as_ref().expect("checklist present");
@@ -219,7 +220,8 @@ fn live_checklist_rendering_and_todowrite_step_deserialization() {
         "kind": "edit",
         "target": "src/main.rs"
     });
-    let legacy: LiveRecord = serde_json::from_value(legacy_json.clone()).expect("parse legacy step");
+    let legacy: LiveRecord =
+        serde_json::from_value(legacy_json.clone()).expect("parse legacy step");
     assert_eq!(serde_json::to_value(&legacy).unwrap(), legacy_json);
 
     // 2. Checklist extracted straight from LiveRecord::Step renders even before overview arrives.
@@ -360,7 +362,10 @@ fn completion_overview_card_snags_clickable_next_steps_and_diff_bloat_hint() {
     assert!(shown.contains("−26"), "{shown}");
     assert!(shown.contains("748 temp/cache files hidden"), "{shown}");
     assert!(shown.contains("Upgraded hitstop"), "{shown}");
-    assert!(shown.contains("npm run build && npm test passed"), "{shown}");
+    assert!(
+        shown.contains("npm run build && npm test passed"),
+        "{shown}"
+    );
     assert!(shown.contains("Snags hit"), "{shown}");
     assert!(
         shown.contains("Browser preview & screenshots blocked in sandbox"),
@@ -407,7 +412,10 @@ fn completion_overview_card_snags_clickable_next_steps_and_diff_bloat_hint() {
     // On Diff tab (wide enough for the "Changed files" rail), verify the subtle dim bloat hint appears with zero amber!
     let diff_shown = check_all_themes(&mut app, 160, 38);
     assert!(diff_shown.contains("Changed files"), "{diff_shown}");
-    assert!(diff_shown.contains("+748 temp files hidden"), "{diff_shown}");
+    assert!(
+        diff_shown.contains("+748 temp files hidden"),
+        "{diff_shown}"
+    );
 
     // Switch back to Live and verify clicking `settings-agents` opens the Agents screen.
     app.tab = Tab::Live;
@@ -454,11 +462,17 @@ fn expandable_worked_steps_folds_toggle_on_click() {
 
     // Replace transcript with 3 completed steps followed by an agent summary message.
     app.transcript.main = vec![
-        parse(json!({ "k": "step", "at": "2026-12-02T11:30:01Z", "id": "s1", "kind": "read", "target": "src/alpha.rs" })),
+        parse(
+            json!({ "k": "step", "at": "2026-12-02T11:30:01Z", "id": "s1", "kind": "read", "target": "src/alpha.rs" }),
+        ),
         parse(json!({ "k": "done", "at": "2026-12-02T11:30:02Z", "id": "s1", "ok": true })),
-        parse(json!({ "k": "step", "at": "2026-12-02T11:30:03Z", "id": "s2", "kind": "edit", "target": "src/beta.rs" })),
+        parse(
+            json!({ "k": "step", "at": "2026-12-02T11:30:03Z", "id": "s2", "kind": "edit", "target": "src/beta.rs" }),
+        ),
         parse(json!({ "k": "done", "at": "2026-12-02T11:30:04Z", "id": "s2", "ok": true })),
-        parse(json!({ "k": "step", "at": "2026-12-02T11:30:05Z", "id": "s3", "kind": "command", "target": "cargo test" })),
+        parse(
+            json!({ "k": "step", "at": "2026-12-02T11:30:05Z", "id": "s3", "kind": "command", "target": "cargo test" }),
+        ),
         parse(json!({ "k": "done", "at": "2026-12-02T11:30:06Z", "id": "s3", "ok": true })),
         parse(json!({ "k": "say", "at": "2026-12-02T11:30:07Z", "t": ["All checks look good."] })),
     ];

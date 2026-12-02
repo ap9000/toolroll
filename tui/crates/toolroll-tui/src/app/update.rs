@@ -601,7 +601,9 @@ impl App {
                         let words = if said.starts_with("The lead now uses") {
                             said
                         } else {
-                            format!("Coordinator switched to {label}. Send your message when ready.")
+                            format!(
+                                "Coordinator switched to {label}. Send your message when ready."
+                            )
                         };
                         self.say(Tone::Said, words);
                         vec![Effect::FetchLeadChat]
@@ -619,7 +621,9 @@ impl App {
                     }
                 }
             }
-            Msg::HandoffPreview(task_id, result) => crate::handoff::on_preview(self, task_id, result),
+            Msg::HandoffPreview(task_id, result) => {
+                crate::handoff::on_preview(self, task_id, result)
+            }
             Msg::AgentHandedOff(result) => crate::handoff::on_handed_off(self, result),
             Msg::DirectChats(result) => {
                 match result {
@@ -731,7 +735,12 @@ impl App {
                 self.chat.taking_back = false;
                 match result {
                     Ok(toolroll_api::ChatTakeBackOutcome::TakenBack { restored_text, .. }) => {
-                        let fallback = self.chat.take_back.take().map(|t| t.text).unwrap_or_default();
+                        let fallback = self
+                            .chat
+                            .take_back
+                            .take()
+                            .map(|t| t.text)
+                            .unwrap_or_default();
                         let text = if restored_text.trim().is_empty() {
                             fallback
                         } else {
@@ -746,7 +755,12 @@ impl App {
                         vec![Effect::FetchLeadChat]
                     }
                     Ok(toolroll_api::ChatTakeBackOutcome::Unsupported) => {
-                        let fallback = self.chat.take_back.take().map(|t| t.text).unwrap_or_default();
+                        let fallback = self
+                            .chat
+                            .take_back
+                            .take()
+                            .map(|t| t.text)
+                            .unwrap_or_default();
                         self.chat.optimistic_sent = None;
                         if !fallback.is_empty() && self.chat.draft.trim().is_empty() {
                             self.chat.draft = fallback.clone();

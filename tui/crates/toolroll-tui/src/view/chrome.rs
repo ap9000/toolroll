@@ -886,10 +886,8 @@ pub(super) fn bar_keys(app: &App) -> Vec<(String, &'static str)> {
                 ]
             }
             _ if is_direct_session => {
-                let mut v: Vec<(&[Action], &str)> = vec![
-                    (&[HandoffAgent], "handoff"),
-                    (&[TakeOverAgent], "attach"),
-                ];
+                let mut v: Vec<(&[Action], &str)> =
+                    vec![(&[HandoffAgent], "handoff"), (&[TakeOverAgent], "attach")];
                 let id = app.thread_selected().unwrap_or_default();
                 let ended = app.threads.rows.iter().any(|t| t.id == id && t.ended);
                 if crate::thread::shipping(app) {
@@ -1016,7 +1014,9 @@ fn quota_headroom_pill(app: &App) -> Option<(String, crate::theme::Role)> {
         return None;
     }
     per_provider.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-    let critical = per_provider.iter().any(|(_, _, rem, reached)| *reached || *rem <= 10);
+    let critical = per_provider
+        .iter()
+        .any(|(_, _, rem, reached)| *reached || *rem <= 10);
     let text = per_provider
         .into_iter()
         .take(4)

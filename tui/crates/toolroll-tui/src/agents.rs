@@ -960,7 +960,11 @@ pub fn bar_keys(app: &App) -> Vec<(String, &'static str)> {
             } else if a.setup.can_sign_in {
                 keys.push((
                     "s".into(),
-                    if a.ready || a.state == "signed-in" { "sign in again" } else { "sign in" },
+                    if a.ready || a.state == "signed-in" {
+                        "sign in again"
+                    } else {
+                        "sign in"
+                    },
                 ));
             }
         }
@@ -1162,7 +1166,11 @@ fn draw_agent(f: &mut Frame, app: &mut App, a: &AgentRow, area: Rect) {
     }
     if let Some(c) = &a.setup.sign_in {
         let wants = a.state == "signed-out";
-        let label = if a.ready || a.state == "signed-in" { "Sign in again" } else { "Sign in" };
+        let label = if a.ready || a.state == "signed-in" {
+            "Sign in again"
+        } else {
+            "Sign in"
+        };
         let act = (a.setup.can_sign_in && a.state != "not-installed")
             .then(|| sheet::button(label, "s", wants));
         command(&mut lines, "Sign in", c, act);

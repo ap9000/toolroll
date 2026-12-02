@@ -118,12 +118,7 @@ fn display_name_for_row(id: &str, raw_name: &str) -> String {
 /// Build the ordered list of Coordinator providers from the latest `GET /engine/agents` check,
 /// sorting `Ready` agents first and capping at 9 quick-pick entries.
 pub fn available_providers(app: &App) -> Vec<CoordinatorProvider> {
-    let Some(agents) = app
-        .chat
-        .checked_providers
-        .as_ref()
-        .or(app.agents.as_ref())
-    else {
+    let Some(agents) = app.chat.checked_providers.as_ref().or(app.agents.as_ref()) else {
         return vec![];
     };
     let hide_legacy_gemini = agents.agents.iter().any(|r| r.id == "antigravity");
@@ -396,7 +391,11 @@ pub(crate) fn draw_providers(f: &mut Frame, app: &mut App, area: Rect) {
             .min(providers.len().saturating_sub(1));
         app.chat.provider_selected = sel;
         if providers.is_empty() && !app.chat.checking_providers {
-            add("No agents detected yet. Press r to check again.".into(), dim(), None);
+            add(
+                "No agents detected yet. Press r to check again.".into(),
+                dim(),
+                None,
+            );
         }
         let max_shown = usize::from(area.height.saturating_sub(11)).clamp(2, 9);
         let top = sel.saturating_sub(max_shown.saturating_sub(1));
@@ -715,12 +714,8 @@ pub fn default_models_for_harness(provider: &str) -> Vec<HarnessModel> {
 /// Build the Orca-style agent tabs (`[Claude] [Codex] [Gemini / Neon] [Pi]` + any other ready agents),
 /// merging live engine `direct_models` with default per-harness catalogs.
 pub fn harness_tabs(app: &App) -> Vec<HarnessTab> {
-    let agents = app
-        .agents
-        .as_ref()
-        .or(app.chat.checked_providers.as_ref());
-    let hide_legacy_gemini = agents
-        .is_some_and(|a| a.agents.iter().any(|r| r.id == "antigravity"));
+    let agents = app.agents.as_ref().or(app.chat.checked_providers.as_ref());
+    let hide_legacy_gemini = agents.is_some_and(|a| a.agents.iter().any(|r| r.id == "antigravity"));
     let mut tabs: Vec<HarnessTab> = vec![];
     let mut upsert = |raw_id: &str, state: &str, ready: bool| {
         let id = canonical_switcher_id(raw_id);
@@ -832,11 +827,7 @@ pub fn open_model_switcher(app: &mut App, target: SwitcherTarget) -> Vec<Effect>
                     cur.and_then(|a| a.effort.clone()),
                 )
             }
-            SwitcherTarget::Coordinator => (
-                app.chat.active_coordinator.clone(),
-                None,
-                None,
-            ),
+            SwitcherTarget::Coordinator => (app.chat.active_coordinator.clone(), None, None),
         };
 
     let active_tab = want_provider
@@ -1012,20 +1003,21 @@ pub fn switcher_key(app: &mut App, mut modal: ModelSwitcher, key: KeyEvent) -> V
                     } else {
                         app.threads.pending_switches.remove(&thread_id);
                         if switched_harness {
-                            app.threads.switch_events.insert(
-                                thread_id.clone(),
-                                (from_provider.clone(), tab.id.clone()),
-                            );
+                            app.threads
+                                .switch_events
+                                .insert(thread_id.clone(), (from_provider.clone(), tab.id.clone()));
                             let entry = app
                                 .relay_chains
                                 .entry(thread_id.clone())
                                 .or_insert_with(|| vec![from_provider.clone()]);
-                            if !entry.last().is_some_and(|p| p.eq_ignore_ascii_case(&tab.id)) {
+                            if !entry
+                                .last()
+                                .is_some_and(|p| p.eq_ignore_ascii_case(&tab.id))
+                            {
                                 entry.push(tab.id.clone());
                             }
                         }
-                        if let Some(view) =
-                            app.threads.view.as_mut().filter(|v| v.id == thread_id)
+                        if let Some(view) = app.threads.view.as_mut().filter(|v| v.id == thread_id)
                         {
                             if let Some(facts) = view.facts.as_mut() {
                                 facts.agent = Some(toolroll_api::ThreadAgent {
@@ -1036,10 +1028,7 @@ pub fn switcher_key(app: &mut App, mut modal: ModelSwitcher, key: KeyEvent) -> V
                         }
                         app.say(
                             Tone::Said,
-                            format!(
-                                "Switched to {} · {} ({effort}).",
-                                tab.name, model.label
-                            ),
+                            format!("Switched to {} · {} ({effort}).", tab.name, model.label),
                         );
                     }
                     app.mode = match reply_draft {
@@ -1109,7 +1098,10 @@ pub fn draw_model_switcher(f: &mut Frame, app: &mut App, area: Rect) {
         } else {
             format!("{ready_prefix}{}", tab.name)
         };
-        tab_spans.push(Span::styled(label, if active { tab_on() } else { tab_off() }));
+        tab_spans.push(Span::styled(
+            label,
+            if active { tab_on() } else { tab_off() },
+        ));
     }
     rows.push(crate::view::fit_line(Line::from(tab_spans), inner_w));
     rows.push(Line::from(Span::styled("─".repeat(inner_w), line())));
@@ -1196,7 +1188,10 @@ pub fn draw_model_switcher(f: &mut Frame, app: &mut App, area: Rect) {
         } else {
             eff.clone()
         };
-        effort_spans.push(Span::styled(text, if active { tab_on() } else { tab_off() }));
+        effort_spans.push(Span::styled(
+            text,
+            if active { tab_on() } else { tab_off() },
+        ));
     }
     rows.push(crate::view::fit_line(Line::from(effort_spans), inner_w));
 

@@ -79,7 +79,12 @@ fn coordinator_label(raw: &str) -> String {
 /// Resolve the display group key for a tile in Coordinator Tree view.
 /// `Some(label)` nests the tile under that Coordinator header; `None` is a standalone run.
 fn tile_group_key(tile: &LiveFleetTile, all: &[LiveFleetTile]) -> Option<String> {
-    if let Some(coord) = tile.coordinator.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
+    if let Some(coord) = tile
+        .coordinator
+        .as_deref()
+        .map(str::trim)
+        .filter(|c| !c.is_empty())
+    {
         return Some(coordinator_label(coord));
     }
     if let Some(parent_id) = tile.parent_run {
@@ -440,16 +445,19 @@ fn state_mark(state: &str) -> (&'static str, Style) {
 }
 
 enum VisualRow {
-    Header { label: String, count: usize },
-    Tile { idx: usize, branch: Option<&'static str> },
+    Header {
+        label: String,
+        count: usize,
+    },
+    Tile {
+        idx: usize,
+        branch: Option<&'static str>,
+    },
 }
 
 fn build_tree_rows(tiles: &[LiveFleetTile]) -> Vec<VisualRow> {
     let mut rows = vec![];
-    let groups: Vec<Option<String>> = tiles
-        .iter()
-        .map(|t| tile_group_key(t, tiles))
-        .collect();
+    let groups: Vec<Option<String>> = tiles.iter().map(|t| tile_group_key(t, tiles)).collect();
     let mut i = 0;
     while i < tiles.len() {
         let key = &groups[i];
@@ -598,10 +606,7 @@ pub fn lines(app: &App, area: Rect) -> Vec<Line<'static>> {
                         let mut spans = vec![
                             Span::styled(format!("  {connector}"), dim()),
                             Span::styled(format!("{mark} "), mark_style),
-                            Span::styled(
-                                clean(&provider_name),
-                                ink().add_modifier(Modifier::BOLD),
-                            ),
+                            Span::styled(clean(&provider_name), ink().add_modifier(Modifier::BOLD)),
                             Span::styled(format!(" · {files_str} · "), dim()),
                             Span::styled(state_word.to_string(), mark_style),
                             Span::styled(" · ", dim()),

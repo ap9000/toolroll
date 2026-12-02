@@ -743,9 +743,7 @@ impl Loop {
                 project,
                 message_id,
             } => drop(tokio::spawn(async move {
-                let res = client
-                    .chat_take_back(project.as_deref(), message_id)
-                    .await;
+                let res = client.chat_take_back(project.as_deref(), message_id).await;
                 let _ = tx.send(Msg::ChatTakenBack(res));
             })),
             Effect::FetchDirections => drop(tokio::spawn(async move {

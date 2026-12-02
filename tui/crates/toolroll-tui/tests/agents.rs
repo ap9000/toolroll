@@ -74,7 +74,10 @@ fn every_agent_grouped_with_how_to_add_it() {
         .find(|(name, _)| *name == "Ready")
         .map(|(_, rows)| rows.iter().map(|r| r.id.as_str()).collect())
         .unwrap_or_default();
-    assert!(ready_ids.contains(&"claude") && ready_ids.contains(&"opencode"), "{ready_ids:?}");
+    assert!(
+        ready_ids.contains(&"claude") && ready_ids.contains(&"opencode"),
+        "{ready_ids:?}"
+    );
     // Installed already: no install line (y still copies it).
     assert!(
         !shown.contains("npm install -g @anthropic-ai/claude-code"),

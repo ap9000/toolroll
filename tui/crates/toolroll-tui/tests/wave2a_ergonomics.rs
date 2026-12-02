@@ -5,6 +5,7 @@
 //! 4. Standing Directions Quick Viewer/Adder (`:directions` palette action, list, add, scope toggle, 404/405 fallback)
 //! 5. Quota-Aware Routing Headroom Pill (`Claude 74% · Codex 88% · Neon 95%`, zero amber/yellow even when low/exhausted)
 //! 6. Session & Layout Persistence via `TOOLROLL_TUI_LAYOUT_PATH` (never touches `$HOME`)
+//!
 //! All views verified with `screen_no_amber` and `pairs::check` across Light/Dark/HighContrast/ASCII!
 mod common;
 use common::{answer, app_with_prefs, code, key, pairs, parse, screen_no_amber, NOW};
@@ -25,7 +26,6 @@ use toolroll_tui::settings::Prefs;
 use toolroll_tui::theme::{Depth, Glyphs, Theme, ThemeName};
 use toolroll_tui::view::quota_headroom_line;
 use toolroll_tui::viewstate::{ListState, Side};
-
 
 fn on(select: &str) -> App {
     app_with_prefs(Prefs::default(), None, select)
@@ -561,13 +561,18 @@ fn layout_persistence_round_trips_via_explicit_path_without_touching_home() {
     app.panes.ratio_x = 64;
     app.panes.ratio_y = 42;
 
-    app.save_layout_to(&layout_file).expect("save layout snapshot");
+    app.save_layout_to(&layout_file)
+        .expect("save layout snapshot");
     assert!(layout_file.exists(), "layout file should be created");
 
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(&layout_file).unwrap().permissions().mode() & 0o777;
+        let mode = std::fs::metadata(&layout_file)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
         assert_eq!(mode, 0o600, "layout file must be owner-only 0600");
     }
 

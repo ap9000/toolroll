@@ -10,13 +10,22 @@ pub(super) fn router(shared: Shared) -> Router {
         .route("/engine/chat", get(lead_chat))
         .route("/engine/chat/take-back", post(chat_take_back))
         .route("/chat/take-back", post(chat_take_back))
-        .route("/engine/directions", get(directions_list).post(directions_add))
+        .route(
+            "/engine/directions",
+            get(directions_list).post(directions_add),
+        )
         .route("/api/directions", get(directions_list).post(directions_add))
         .route("/engine/lead/provider", post(lead_provider))
         .route("/engine/tasks/{task}/handoff-preview", get(handoff_preview))
         .route("/engine/tasks/{task}/handoff", post(task_handoff))
-        .route("/engine/direct-chats", get(direct_chats).post(direct_chat_start))
-        .route("/engine/direct-chats/{id}/handoff", post(direct_chat_handoff))
+        .route(
+            "/engine/direct-chats",
+            get(direct_chats).post(direct_chat_start),
+        )
+        .route(
+            "/engine/direct-chats/{id}/handoff",
+            post(direct_chat_handoff),
+        )
         .route("/t/{task}/steps", get(steps))
         .route("/t/{task}/approval", get(approval))
         .route("/t/{task}/diff", get(diff))
@@ -327,20 +336,16 @@ async fn direct_chats(AxState(s): AxState<Shared>, headers: HeaderMap) -> Respon
     serve_state_json(&s, &headers, "/engine/direct-chats", |st| &st.direct_chats).await
 }
 
+/// The keyed-JSON check every engine POST makes: 401 once the session ended, 403 without cookie, key and CSRF.
+#[allow(clippy::result_large_err)]
 fn check_json_post_auth(s: &Shared, headers: &HeaderMap, path: &str) -> Result<(), Response> {
     let mut st = s.state.lock().unwrap();
     st.bump(path);
     if st.session_ended {
         return Err(json_answer(401, json!({ "error": "session" })));
     }
-    let keyed = headers
-        .get("x-toolroll-key")
-        .and_then(|v| v.to_str().ok())
-        == Some(KEY);
-    let csrf_ok = headers
-        .get("x-csrf-token")
-        .and_then(|v| v.to_str().ok())
-        == Some(CSRF);
+    let keyed = headers.get("x-toolroll-key").and_then(|v| v.to_str().ok()) == Some(KEY);
+    let csrf_ok = headers.get("x-csrf-token").and_then(|v| v.to_str().ok()) == Some(CSRF);
     if !cookie_ok(headers) || !keyed || !csrf_ok {
         return Err(json_answer(
             403,
@@ -350,11 +355,7 @@ fn check_json_post_auth(s: &Shared, headers: &HeaderMap, path: &str) -> Result<(
     Ok(())
 }
 
-async fn lead_provider(
-    AxState(s): AxState<Shared>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
+async fn lead_provider(AxState(s): AxState<Shared>, headers: HeaderMap, body: Bytes) -> Response {
     if let Err(r) = check_json_post_auth(&s, &headers, "/engine/lead/provider") {
         return r;
     }
@@ -467,7 +468,10 @@ async fn task_handoff(
     };
     let to_agent = v["toAgent"].as_str().unwrap_or("").trim().to_string();
     if to_agent.is_empty() {
-        return json_answer(400, json!({ "ok": false, "error": "Choose a target agent." }));
+        return json_answer(
+            400,
+            json!({ "ok": false, "error": "Choose a target agent." }),
+        );
     }
     let mut st = s.state.lock().unwrap();
     st.json_posts.push((path, v));
@@ -515,7 +519,10 @@ async fn direct_chat_handoff(
     };
     let to_agent = v["toAgent"].as_str().unwrap_or("").trim().to_string();
     if to_agent.is_empty() {
-        return json_answer(400, json!({ "ok": false, "error": "Choose a target agent." }));
+        return json_answer(
+            400,
+            json!({ "ok": false, "error": "Choose a target agent." }),
+        );
     }
     let mut st = s.state.lock().unwrap();
     st.json_posts.push((path, v));
@@ -667,7 +674,8 @@ async fn directions_add(
     }
     let payload: Value = serde_json::from_slice(&body).unwrap_or_else(|_| json!({}));
     let mut st = s.state.lock().unwrap();
-    st.json_posts.push((uri.path().to_string(), payload.clone()));
+    st.json_posts
+        .push((uri.path().to_string(), payload.clone()));
     if st.directions_unsupported {
         return json_answer(404, json!({ "error": "not found" }));
     }

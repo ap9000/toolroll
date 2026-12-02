@@ -745,17 +745,16 @@ impl App {
             }
             Mode::StartThread(terms) => crate::thread::start_key(self, terms, key),
             Mode::NewThread(text) => match key.code {
-                KeyCode::Tab | KeyCode::BackTab if !self.threads.agent_picker.options.is_empty() => {
+                KeyCode::Tab | KeyCode::BackTab
+                    if !self.threads.agent_picker.options.is_empty() =>
+                {
                     if let Some(chosen) = self
                         .threads
                         .agent_picker
                         .cycle(key.code == KeyCode::BackTab)
                         .cloned()
                     {
-                        self.say(
-                            Tone::Said,
-                            format!("Direct Chat agent: {}", chosen.name),
-                        );
+                        self.say(Tone::Said, format!("Direct Chat agent: {}", chosen.name));
                     }
                     self.mode = Mode::NewThread(text);
                     vec![]
@@ -765,13 +764,17 @@ impl App {
                         && !key
                             .modifiers
                             .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
-                        && ((d as u8 - b'1') as usize) < self.threads.agent_picker.options.len() =>
+                        && ((d as u8 - b'1') as usize)
+                            < self.threads.agent_picker.options.len() =>
                 {
                     let idx = (d as u8 - b'1') as usize;
                     if let Some(chosen) = self.threads.agent_picker.select_index(idx).cloned() {
                         self.say(
                             Tone::Said,
-                            format!("Direct Chat agent: {} — type prompt, Enter to start.", chosen.name),
+                            format!(
+                                "Direct Chat agent: {} — type prompt, Enter to start.",
+                                chosen.name
+                            ),
                         );
                     }
                     self.mode = Mode::NewThread(text);

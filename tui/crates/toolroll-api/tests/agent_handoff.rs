@@ -17,7 +17,10 @@ async fn switch_lead_provider_posts_json_and_falls_back_to_legacy_form_on_404() 
         .switch_lead_provider("gemini", Some("gemini-4-neon"))
         .await
         .expect("switch_lead_provider");
-    assert!(matches!(res, ActOutcome::Done(ref w) if w.contains("Gemini 4 Neon")), "{res:?}");
+    assert!(
+        matches!(res, ActOutcome::Done(ref w) if w.contains("Gemini 4 Neon")),
+        "{res:?}"
+    );
     {
         let st = engine.state.lock().unwrap();
         assert_eq!(
@@ -65,7 +68,12 @@ async fn handoff_preview_and_task_handoff_round_trip_with_relay_chain() {
     assert_eq!(preview.relay_chain, vec!["neon", "claude"]);
 
     let outcome = client
-        .handoff_task("t-live", "codex", Some("o3"), Some("Finish the vitest migration"))
+        .handoff_task(
+            "t-live",
+            "codex",
+            Some("o3"),
+            Some("Finish the vitest migration"),
+        )
         .await
         .expect("handoff_task");
     assert!(outcome.ok);

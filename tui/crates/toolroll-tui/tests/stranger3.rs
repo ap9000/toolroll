@@ -323,10 +323,7 @@ fn the_new_thread_composer_says_where_and_with_whom() {
     insta::assert_snapshot!("new_thread_composer", shown);
     // Multi-agent threads replace the old Claude-only restriction and show all ready agents clearly.
     let wide = screen(&mut app, 200, 30);
-    assert!(
-        wide.contains("Tab switch · ⏎ start"),
-        "{wide}"
-    );
+    assert!(wide.contains("Tab switch · ⏎ start"), "{wide}");
     assert!(!wide.contains("Codex threads come later"), "{wide}");
 }
 

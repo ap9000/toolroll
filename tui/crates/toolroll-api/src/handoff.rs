@@ -171,11 +171,15 @@ mod preview_contract {
             "changedFiles":["a.ts","b.ts"],"changedFilesCount":2,"insertions":3,"deletions":1,"diffStat":"","checkStatus":"none",
             "checkSummary":{"status":"none","command":null,"summary":null},"standingDirectionsCount":0,"relayChain":["claude"],
             "readyAgents":[{"id":"codex","name":"Codex","model":"gpt-6-astra","models":["gpt-6-astra"]}]}"#;
-        let preview: AgentHandoffPreview = serde_json::from_str(body).expect("the engine preview decodes");
+        let preview: AgentHandoffPreview =
+            serde_json::from_str(body).expect("the engine preview decodes");
         assert_eq!(preview.from_agent, "claude");
         assert_eq!(preview.changed_files, 2);
         assert_eq!(preview.ready_agents.len(), 1);
         assert_eq!(preview.ready_agents[0].id, "codex");
-        assert_eq!(preview.ready_agents[0].model.as_deref(), Some("gpt-6-astra"));
+        assert_eq!(
+            preview.ready_agents[0].model.as_deref(),
+            Some("gpt-6-astra")
+        );
     }
 }
