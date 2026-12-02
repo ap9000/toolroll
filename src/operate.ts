@@ -16741,8 +16741,11 @@ function shellActsAsLocalOwner(store: Store, command: string, positional: readon
   if (envValue(process.env, "LEAD_TOKEN") !== undefined) return false;
   // Toolroll's own agent runs carry one of these: whatever runs inside one is never the person.
   if (["TOOLROLL_SKILLS_DIR", "TOOLROLL_REMOTE_TOKEN", "TOOLROLL_SESSION_SECRET"].some(name => (process.env[name] ?? "") !== "")) return false;
-  // Under the test runner the shell is nobody's door unless a test says so (underAgent: false): the same on every machine.
-  if (options.underAgent ?? (process.env["VITEST"] !== undefined || underAgent(process.env))) return false;
+  // A person types at a real terminal: no terminal on stdin (a script, a pipe, most agents' shells) is nobody's door,
+  // and neither is a known coding agent. Under the test runner it stays shut unless a test says so (underAgent: false).
+  const person = options.underAgent !== undefined ? !options.underAgent
+    : process.env["VITEST"] === undefined && process.stdin.isTTY === true && !underAgent(process.env);
+  if (!person) return false;
   if (!localModeOn(store)) return false;
   return localOwnerRowAct(command, positional, flags) !== null;
 }
