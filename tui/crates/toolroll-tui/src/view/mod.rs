@@ -171,6 +171,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     app.areas.diff_files.clear();
     app.areas.diff_files_rail = Rect::default();
     app.areas.next_step_actions.clear();
+    app.areas.fold_toggles.clear();
     app.areas.builder_button = None;
     app.areas.builder_controls.clear();
     app.areas.lead_providers_button = Rect::default();

@@ -94,16 +94,37 @@ impl App {
                 .next_step_actions
                 .iter()
                 .find(|(r, _)| inside(*r))
-                .copied()
+                .cloned()
             {
                 self.focus = Focus::Detail;
                 return match act {
                     NextStepAction::Accept => self.run_action(Action::Accept),
                     NextStepAction::SendBack => self.run_action(Action::SendBack),
+                    NextStepAction::SendBackPrefill(prefill) => {
+                        self.open_send_back_prefill(prefill)
+                    }
                     NextStepAction::ViewDiff => self.set_tab(Tab::Diff),
                     NextStepAction::OpenTerminal => self.set_tab(Tab::Terminal),
                     NextStepAction::OpenLead => self.open_lead_chat(),
+                    NextStepAction::SettingsAgents => self.run_action(Action::Agents),
+                    NextStepAction::Retry => self.run_action(Action::Retry),
                 };
+            }
+            if self.tab == Tab::Live {
+                if let Some((_, fold_id)) = self
+                    .areas
+                    .fold_toggles
+                    .iter()
+                    .find(|(r, _)| inside(*r))
+                    .copied()
+                {
+                    self.focus = Focus::Detail;
+                    if !self.expanded_folds.remove(&fold_id) {
+                        self.expanded_folds.insert(fold_id);
+                    }
+                    self.line_cache = None;
+                    return vec![];
+                }
             }
             if self.tab == Tab::Diff {
                 if let Some((_, idx)) = self

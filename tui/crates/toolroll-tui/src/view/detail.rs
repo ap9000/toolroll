@@ -876,13 +876,356 @@ pub fn situation_lines(app: &App, room: Room) -> Vec<Line<'static>> {
     waiting_lines(app, room)
 }
 
-/// Live's head: the task's situation (situation_lines) when it has one, above its output; else, with no output, what
-/// the pane says instead. The bool: the output follows.
+/// Active live checklist from `overview.checklist`, or extracted from the latest `LiveRecord::Step.checklist`.
+fn effective_checklist(app: &App) -> Option<toolroll_api::OverviewChecklist> {
+    if let Some(cl) = app
+        .overview_here()
+        .and_then(|o| o.checklist.as_ref())
+        .filter(|c| !c.items.is_empty())
+    {
+        return Some(cl.clone());
+    }
+    app.transcript.main.iter().rev().find_map(|r| match r {
+        toolroll_api::LiveRecord::Step {
+            checklist: Some(items),
+            ..
+        } if !items.is_empty() => {
+            let done = items.iter().filter(|i| i.status == "done").count();
+            Some(toolroll_api::OverviewChecklist {
+                done,
+                total: items.len(),
+                items: items.clone(),
+            })
+        }
+        _ => None,
+    })
+}
+
+/// Render the Living Overview header sections for `Live`:
+/// 1. Sticky "Now Doing" strip (running blue badge or blocked red badge + detail).
+/// 2. Live Checklist (`Progress done/total`, `✓ / ◐ / ○`).
+/// 3. 3-Part Completion Overview card ("What landed / Snags hit / Next steps").
+fn overview_head_lines(
+    app: &App,
+    room: Room,
+    next_buttons: &mut Vec<(usize, u16, u16, crate::app::NextStepAction)>,
+) -> Vec<Line<'static>> {
+    let w = room.w;
+    let overview = app.overview_here();
+    let checklist = effective_checklist(app);
+    if overview.is_none() && checklist.is_none() {
+        return vec![];
+    }
+    let mut lines: Vec<Line<'static>> = vec![];
+
+    // 1. Sticky "Now Doing" strip
+    if let Some(nd) = overview.and_then(|o| o.now_doing.as_ref()) {
+        let blocked = nd.phase == "worktree-blocked";
+        let badge_label = if blocked {
+            format!("{} Blocked", marks().failed)
+        } else if let Some(agent) = nd
+            .agent
+            .as_deref()
+            .map(clean)
+            .filter(|s| !s.is_empty())
+        {
+            format!("{} {agent}", marks().running)
+        } else if nd.phase == "preparing-worktree" {
+            format!("{} Preparing", marks().running)
+        } else {
+            format!("{} Working", marks().running)
+        };
+        let badge_role = if blocked {
+            crate::theme::Role::Failed
+        } else {
+            crate::theme::Role::Running
+        };
+        let mut strip = vec![sheet::badge(&badge_label, badge_role)];
+        let label = clean(&nd.label);
+        if !label.is_empty() {
+            strip.push(Span::styled(" · ", dim()));
+            strip.push(Span::styled(label.clone(), if blocked { failed() } else { ink() }));
+        }
+        if let Some(sec) = nd.elapsed_sec {
+            strip.push(Span::styled(format!(" · {}", duration(sec)), dim()));
+        }
+        if nd.files_edited > 0 {
+            strip.push(Span::styled(
+                format!(
+                    " · {} {} edited",
+                    nd.files_edited,
+                    if nd.files_edited == 1 { "file" } else { "files" }
+                ),
+                dim(),
+            ));
+        }
+        lines.push(fit_line(Line::from(strip), w));
+        if blocked || nd.phase == "preparing-worktree" {
+            if let Some(detail) = nd
+                .detail
+                .as_deref()
+                .map(clean)
+                .filter(|s| !s.is_empty() && s != &label)
+            {
+                for l in wrap(&detail, w.saturating_sub(2).max(8)) {
+                    lines.push(Line::from(Span::styled(format!("  {l}"), dim())));
+                }
+            }
+        }
+    }
+
+    // 2. Live Checklist
+    if let Some(cl) = checklist {
+        if !lines.is_empty() {
+            lines.push(Line::raw(""));
+        }
+        lines.push(Line::from(vec![
+            Span::styled("Progress ", dim().add_modifier(Modifier::BOLD)),
+            Span::styled(
+                format!("{}/{}", cl.done, cl.total),
+                ink().add_modifier(Modifier::BOLD),
+            ),
+        ]));
+        for item in cl.items.iter().take(8) {
+            let (mark, mark_style, text_style) = match item.status.as_str() {
+                "done" => (marks().passed, passed(), dim()),
+                "active" => (marks().running, running(), ink()),
+                _ => (marks().todo, dim(), dim()),
+            };
+            lines.push(Line::from(vec![
+                Span::raw("  "),
+                Span::styled(format!("{mark} "), mark_style),
+                Span::styled(fit(&clean(&item.text), w.saturating_sub(4)), text_style),
+            ]));
+        }
+        if cl.items.len() > 8 {
+            lines.push(Line::from(Span::styled(
+                format!("  +{} more", cl.items.len() - 8),
+                dim(),
+            )));
+        }
+    }
+
+    // 3. 3-Part Completion Overview card ("What landed / Snags hit / Next steps")
+    if let Some(ov) = overview.filter(|o| o.now_doing.is_none()) {
+        if let Some(sum) = ov.summary.as_ref() {
+            let fills = crate::theme::fills() && room.hints && w < EXPORT_WIDTH;
+            let inner_w = if fills {
+                w.saturating_sub(4).max(8)
+            } else {
+                w.saturating_sub(2).max(8)
+            };
+            let mut c: Vec<Line<'static>> = vec![];
+            let mut card_hits: Vec<(usize, u16, u16, crate::app::NextStepAction)> = vec![];
+
+            // Part 1: What landed
+            let mut landed_head = vec![Span::styled(
+                "What landed",
+                ink().add_modifier(Modifier::BOLD),
+            )];
+            if sum.source_files_count > 0 || sum.additions > 0 || sum.deletions > 0 {
+                landed_head.push(Span::styled(
+                    format!(
+                        "  {} source {} · ",
+                        sum.source_files_count,
+                        if sum.source_files_count == 1 {
+                            "file"
+                        } else {
+                            "files"
+                        }
+                    ),
+                    dim(),
+                ));
+                landed_head.push(Span::styled(format!("+{}", sum.additions), passed()));
+                landed_head.push(Span::raw(" "));
+                landed_head.push(Span::styled(format!("−{}", sum.deletions), failed()));
+                if sum.hidden_bloat_count > 0 {
+                    landed_head.push(Span::styled(
+                        format!(
+                            " ({} temp/cache {} hidden)",
+                            sum.hidden_bloat_count,
+                            if sum.hidden_bloat_count == 1 {
+                                "file"
+                            } else {
+                                "files"
+                            }
+                        ),
+                        dim(),
+                    ));
+                }
+            }
+            c.push(fit_line(Line::from(landed_head), inner_w));
+            let headline = clean(&sum.headline);
+            if !headline.is_empty() {
+                for l in wrap(&headline, inner_w) {
+                    c.push(Line::from(Span::styled(l, ink())));
+                }
+            }
+            for bullet in sum.shipped_bullets.iter().take(4) {
+                let text = clean(bullet);
+                if text.is_empty() {
+                    continue;
+                }
+                for (i, l) in wrap(&text, inner_w.saturating_sub(2).max(8))
+                    .into_iter()
+                    .enumerate()
+                {
+                    let prefix = if i == 0 { "· " } else { "  " };
+                    c.push(Line::from(vec![
+                        Span::styled(prefix, dim()),
+                        Span::styled(l, dim()),
+                    ]));
+                }
+            }
+            if let Some(ver) = sum
+                .verification_line
+                .as_deref()
+                .map(clean)
+                .filter(|s| !s.is_empty())
+            {
+                c.push(Line::from(vec![
+                    Span::styled(format!("{} ", marks().passed), passed()),
+                    Span::styled(fit(&ver, inner_w.saturating_sub(2)), dim()),
+                ]));
+            }
+
+            // Part 2: Snags hit
+            if !ov.snags.is_empty() {
+                c.push(Line::raw(""));
+                c.push(Line::from(Span::styled(
+                    format!("{} Snags hit", marks().failed),
+                    failed().add_modifier(Modifier::BOLD),
+                )));
+                for snag in ov.snags.iter().take(4) {
+                    let title = clean(&snag.title);
+                    if !title.is_empty() {
+                        c.push(Line::from(vec![
+                            Span::styled(format!("  {} ", marks().failed), failed()),
+                            Span::styled(fit(&title, inner_w.saturating_sub(4)), failed()),
+                        ]));
+                    }
+                    let detail = clean(&snag.detail);
+                    if !detail.is_empty() && detail != title {
+                        for l in wrap(&detail, inner_w.saturating_sub(4).max(8))
+                            .into_iter()
+                            .take(2)
+                        {
+                            c.push(Line::from(Span::styled(format!("    {l}"), dim())));
+                        }
+                    }
+                }
+            }
+
+            // Part 3: Next steps (clickable button pills)
+            if !ov.next_steps.is_empty() {
+                c.push(Line::raw(""));
+                c.push(Line::from(Span::styled(
+                    "Next steps",
+                    ink().add_modifier(Modifier::BOLD),
+                )));
+                let mut row_spans: Vec<Span<'static>> = vec![];
+                let mut col: usize = 0;
+                let mut row_hits: Vec<(u16, u16, crate::app::NextStepAction)> = vec![];
+                for step in &ov.next_steps {
+                    let Some(act) = crate::app::NextStepAction::from_overview_step(step) else {
+                        continue;
+                    };
+                    let label = clean(&step.label);
+                    if label.is_empty() {
+                        continue;
+                    }
+                    let max_label = inner_w.saturating_sub(4).max(8);
+                    let btn = sheet::button(&fit(&label, max_label), "", step.primary);
+                    let bw = width(&btn.content);
+                    let sep_w = if row_spans.is_empty() { 0 } else { 1 };
+                    if !row_spans.is_empty() && col + sep_w + bw > inner_w {
+                        let rel_row = c.len();
+                        c.push(Line::from(std::mem::take(&mut row_spans)));
+                        for (hx, hw, hact) in std::mem::take(&mut row_hits) {
+                            card_hits.push((rel_row, hx, hw, hact));
+                        }
+                        col = 0;
+                    }
+                    if !row_spans.is_empty() {
+                        row_spans.push(Span::raw(" "));
+                        col += 1;
+                    }
+                    row_hits.push((col as u16, bw as u16, act));
+                    row_spans.push(btn);
+                    col += bw;
+                }
+                if !row_spans.is_empty() {
+                    let rel_row = c.len();
+                    c.push(Line::from(row_spans));
+                    for (hx, hw, hact) in row_hits {
+                        card_hits.push((rel_row, hx, hw, hact));
+                    }
+                }
+            }
+
+            if !lines.is_empty() {
+                lines.push(Line::raw(""));
+            }
+            if fills {
+                let raised = crate::theme::raised();
+                lines.push(sheet::band(Line::raw(""), w, raised));
+                let base_row = lines.len();
+                for l in c {
+                    let mut spans = vec![Span::raw("  ")];
+                    spans.extend(l.spans);
+                    lines.push(sheet::band(Line::from(spans), w, raised));
+                }
+                for (rel_row, col_x, col_w, act) in card_hits {
+                    next_buttons.push((base_row + rel_row, col_x + 2, col_w, act));
+                }
+                lines.push(sheet::band(Line::raw(""), w, raised));
+            } else {
+                let base_row = lines.len();
+                for l in c {
+                    let mut spans = vec![Span::raw("  ")];
+                    spans.extend(l.spans);
+                    lines.push(Line::from(spans));
+                }
+                for (rel_row, col_x, col_w, act) in card_hits {
+                    next_buttons.push((base_row + rel_row, col_x + 2, col_w, act));
+                }
+            }
+        }
+    }
+
+    lines
+}
+
+/// Live's head: the task's Living Overview (Now Doing / Checklist / Completion Card) and situation (situation_lines)
+/// when it has one, above its output; else, with no output, what the pane says instead. The bool: the output follows.
 pub fn live_head(app: &App, item: &Item, room: Room) -> (Vec<Line<'static>>, bool) {
+    live_head_with_hits(app, item, room, &mut Vec::new())
+}
+
+fn live_head_with_hits(
+    app: &App,
+    item: &Item,
+    room: Room,
+    next_buttons: &mut Vec<(usize, u16, u16, crate::app::NextStepAction)>,
+) -> (Vec<Line<'static>>, bool) {
     let w = room.w;
     let t = &app.transcript;
     let has_output = t.run.is_some() && !(t.main.is_empty() && t.sub.is_empty());
+    let mut ov_lines = overview_head_lines(app, room, next_buttons);
     let situation = situation_lines(app, room);
+    if !ov_lines.is_empty() {
+        if !situation.is_empty() {
+            ov_lines.push(Line::raw(""));
+            ov_lines.extend(situation);
+        }
+        if has_output {
+            if room.hints {
+                ov_lines.push(Line::from(Span::styled("─".repeat(w), line())));
+            }
+            return (ov_lines, true);
+        }
+        return (ov_lines, false);
+    }
     if has_output {
         if situation.is_empty() {
             return (vec![], true);
@@ -932,18 +1275,35 @@ pub fn live_head(app: &App, item: &Item, room: Room) -> (Vec<Line<'static>>, boo
 pub(super) fn draw_live(f: &mut Frame, app: &mut App, item: &Item, area: Rect) {
     let w = area.width as usize;
     // Why it stopped and what the agent said first (live_head), the output under it.
-    let (head, output) = live_head(app, item, Room::screen(w));
+    let mut next_buttons = vec![];
+    let (head, output) = live_head_with_hits(app, item, Room::screen(w), &mut next_buttons);
     if !output {
+        for (row_idx, col_x, col_w, act) in next_buttons {
+            if row_idx < area.height as usize {
+                let rect = Rect::new(area.x + col_x, area.y + row_idx as u16, col_w, 1);
+                app.areas.next_step_actions.push((rect, act));
+            }
+        }
         f.render_widget(Paragraph::new(head), area);
         return;
     }
     let area = if head.is_empty() {
         area
     } else {
-        // At most two thirds of the pane (its rule included), so some of the output always shows under it.
-        let h = (head.len() as u16)
-            .min(area.height * 2 / 3)
-            .min(area.height);
+        // When Living Overview is active, give the card enough height for its Next Steps pills while still leaving
+        // room for transcript lines underneath; otherwise preserve the exact 2/3 split for legacy snapshots.
+        let max_h = if app.overview_here().is_some() {
+            area.height.saturating_sub(3).max(area.height * 2 / 3)
+        } else {
+            area.height * 2 / 3
+        };
+        let h = (head.len() as u16).min(max_h).min(area.height);
+        for (row_idx, col_x, col_w, act) in next_buttons {
+            if row_idx < h as usize {
+                let rect = Rect::new(area.x + col_x, area.y + row_idx as u16, col_w, 1);
+                app.areas.next_step_actions.push((rect, act));
+            }
+        }
         f.render_widget(Paragraph::new(head), Rect { height: h, ..area });
         Rect {
             y: area.y + h,
@@ -969,36 +1329,71 @@ pub(super) fn draw_transcript_body(f: &mut Frame, app: &mut App, area: Rect) {
     } else {
         0
     };
+    let folds_enabled = app.tab == Tab::Live && app.overview_here().is_some();
+    let mut expanded_snapshot: Vec<usize> = if folds_enabled {
+        app.expanded_folds.iter().copied().collect()
+    } else {
+        vec![]
+    };
+    expanded_snapshot.sort_unstable();
     let look = (app.prefs.theme, app.prefs.settings.glyphs);
     let stale = match &app.line_cache {
         Some(c) => {
             c.look != look
                 || c.width != w
                 || c.from != from
+                || c.folds_enabled != folds_enabled
+                || c.expanded_folds != expanded_snapshot
                 || (c.version != t.version
                     && (app.follow || c.built.elapsed() > std::time::Duration::from_millis(500)))
         }
         None => true,
     };
     if stale {
+        let (lines, fold_toggles) = if folds_enabled {
+            transcript::lines_folded(t, w, from, &app.expanded_folds)
+        } else {
+            (transcript::lines(t, w, from), vec![])
+        };
         app.line_cache = Some(crate::app::LineCache {
             version: t.version,
             look,
             width: w,
             from,
+            folds_enabled,
+            expanded_folds: expanded_snapshot,
             built: std::time::Instant::now(),
-            lines: transcript::lines(t, w, from),
+            lines,
+            fold_toggles,
         });
     }
-    let lines = &app.line_cache.as_ref().unwrap().lines;
+    let cache = app.line_cache.as_ref().unwrap();
+    let lines = &cache.lines;
     let max_scroll = lines.len().saturating_sub(h);
     if app.scroll > max_scroll {
         app.scroll = max_scroll;
     }
     let end = lines.len() - if app.follow { 0 } else { app.scroll };
     let start = end.saturating_sub(h);
+    let shown_count = end.saturating_sub(start);
     let mut shown: Vec<Line<'static>> = lines[start..end].to_vec();
-    if !app.follow && app.scroll > 0 && h > 1 {
+    let clipped_footer = !app.follow && app.scroll > 0 && h > 1;
+    let visible_rows = if clipped_footer {
+        shown_count.saturating_sub(1)
+    } else {
+        shown_count
+    };
+    if folds_enabled {
+        for &(line_idx, fold_id) in &cache.fold_toggles {
+            if line_idx >= start && line_idx < start + visible_rows {
+                let row_y = area.y + (line_idx - start) as u16;
+                app.areas
+                    .fold_toggles
+                    .push((Rect::new(area.x, row_y, area.width, 1), fold_id));
+            }
+        }
+    }
+    if clipped_footer {
         shown.pop();
         shown.push(Line::from(Span::styled(
             format!("↓ {} newer lines · End follows", app.scroll),

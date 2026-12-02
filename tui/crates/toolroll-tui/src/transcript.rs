@@ -231,6 +231,27 @@ fn sub_lines(
 /// The transcript's lines at this width, from main record `from` on (the Live tab lays out only the tail it shows
 /// while it follows the newest; a step's answer always comes after it, so the tail holds every answer it needs).
 pub fn lines(t: &Transcript, width: usize, from: usize) -> Vec<Line<'static>> {
+    layout_lines(t, width, from, None).0
+}
+
+/// Fold-aware transcript layout for the Live tab when Living Overview is active: completed `"Worked · N steps"`
+/// tool groups start collapsed as clickable `"▸ Worked · N steps"` rows and expand on click (`expanded_folds`).
+/// Returns `(lines, fold_toggles)` where each toggle is `(line_index, fold_id)`.
+pub fn lines_folded(
+    t: &Transcript,
+    width: usize,
+    from: usize,
+    expanded_folds: &std::collections::HashSet<usize>,
+) -> (Vec<Line<'static>>, Vec<(usize, usize)>) {
+    layout_lines(t, width, from, Some(expanded_folds))
+}
+
+fn layout_lines(
+    t: &Transcript,
+    width: usize,
+    from: usize,
+    expanded_folds: Option<&std::collections::HashSet<usize>>,
+) -> (Vec<Line<'static>>, Vec<(usize, usize)>) {
     let tail = &t.main[from.min(t.main.len())..];
     let mut done: HashMap<(Option<i64>, String), Done> = HashMap::new();
     for r in tail.iter().chain(t.sub.iter()) {
@@ -272,25 +293,54 @@ pub fn lines(t: &Transcript, width: usize, from: usize) -> Vec<Line<'static>> {
     }
     let main: Vec<&LiveRecord> = tail.iter().filter(|r| r.stream().is_none()).collect();
     let mut out = vec![];
+    let mut fold_toggles: Vec<(usize, usize)> = vec![];
+    let mut fold_id = 0usize;
     // The agent's words as paragraphs; the steps between them grouped into one raised card, "Worked · 3 steps".
     let inner = width.saturating_sub(4).max(8);
     let mut group: Vec<Line<'static>> = vec![];
     let mut steps = 0usize;
     let mut working = false;
     let flush = |out: &mut Vec<Line<'static>>,
+                 fold_toggles: &mut Vec<(usize, usize)>,
+                 fold_id: &mut usize,
                  group: &mut Vec<Line<'static>>,
                  steps: &mut usize,
                  working: &mut bool| {
         if group.is_empty() {
             return;
         }
-        let head = format!(
-            "{} · {} {}",
-            if *working { "Working" } else { "Worked" },
-            steps,
-            if *steps == 1 { "step" } else { "steps" }
-        );
-        card(out, head, std::mem::take(group), width);
+        let step_word = if *steps == 1 { "step" } else { "steps" };
+        match expanded_folds {
+            None => {
+                let head = format!(
+                    "{} · {} {step_word}",
+                    if *working { "Working" } else { "Worked" },
+                    steps
+                );
+                card(out, head, std::mem::take(group), width);
+            }
+            Some(expanded) if !*working => {
+                let id = *fold_id;
+                *fold_id += 1;
+                if expanded.contains(&id) {
+                    let head = format!("▾ Worked · {} {step_word}", steps);
+                    let fills = crate::theme::fills() && width < crate::view::EXPORT_WIDTH;
+                    let header_row = out.len() + usize::from(fills);
+                    fold_toggles.push((header_row, id));
+                    card(out, head, std::mem::take(group), width);
+                } else {
+                    let head = format!("▸ Worked · {} {step_word}", steps);
+                    let row = out.len();
+                    fold_toggles.push((row, id));
+                    collapsed_card(out, head, width);
+                    group.clear();
+                }
+            }
+            Some(_) => {
+                let head = format!("Working · {} {step_word}", steps);
+                card(out, head, std::mem::take(group), width);
+            }
+        }
         *steps = 0;
         *working = false;
     };
@@ -298,7 +348,14 @@ pub fn lines(t: &Transcript, width: usize, from: usize) -> Vec<Line<'static>> {
         match r {
             // What the person said: marked as theirs, never as the agent's words.
             LiveRecord::You { t: said, .. } => {
-                flush(&mut out, &mut group, &mut steps, &mut working);
+                flush(
+                    &mut out,
+                    &mut fold_toggles,
+                    &mut fold_id,
+                    &mut group,
+                    &mut steps,
+                    &mut working,
+                );
                 out.push(Line::from(Span::styled(
                     "You",
                     ink().add_modifier(ratatui::style::Modifier::BOLD),
@@ -311,7 +368,14 @@ pub fn lines(t: &Transcript, width: usize, from: usize) -> Vec<Line<'static>> {
                 out.push(Line::raw(""));
             }
             LiveRecord::Say { t: said, .. } => {
-                flush(&mut out, &mut group, &mut steps, &mut working);
+                flush(
+                    &mut out,
+                    &mut fold_toggles,
+                    &mut fold_id,
+                    &mut group,
+                    &mut steps,
+                    &mut working,
+                );
                 for text in said {
                     for l in wrap(&clean(text), width.max(8)) {
                         out.push(Line::raw(l));
@@ -347,16 +411,45 @@ pub fn lines(t: &Transcript, width: usize, from: usize) -> Vec<Line<'static>> {
                 if said.is_empty() {
                     continue;
                 }
-                flush(&mut out, &mut group, &mut steps, &mut working);
+                flush(
+                    &mut out,
+                    &mut fold_toggles,
+                    &mut fold_id,
+                    &mut group,
+                    &mut steps,
+                    &mut working,
+                );
                 out.extend(said);
             }
         }
     }
-    flush(&mut out, &mut group, &mut steps, &mut working);
+    flush(
+        &mut out,
+        &mut fold_toggles,
+        &mut fold_id,
+        &mut group,
+        &mut steps,
+        &mut working,
+    );
     for s in orphans {
         sub_lines(&mut out, s, &subs, &done, "", width, !t.live);
     }
-    out
+    (out, fold_toggles)
+}
+
+/// A collapsed `"▸ Worked · N steps"` fold row on a raised band (clickable to expand).
+fn collapsed_card(out: &mut Vec<Line<'static>>, head: String, width: usize) {
+    let fills = crate::theme::fills() && width < crate::view::EXPORT_WIDTH;
+    let l = Line::from(vec![
+        Span::raw("  "),
+        Span::styled(head, dim().add_modifier(ratatui::style::Modifier::BOLD)),
+    ]);
+    if fills {
+        out.push(crate::sheet::band(l, width, crate::theme::raised()));
+    } else {
+        out.push(l);
+    }
+    out.push(Line::raw(""));
 }
 
 /// A card of steps: its head, then its lines two columns in, on a raised block a row taller than its words (without

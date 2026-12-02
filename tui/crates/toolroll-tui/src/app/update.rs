@@ -89,6 +89,8 @@ impl App {
                         run,
                         ..Transcript::default()
                     };
+                    self.expanded_folds.clear();
+                    self.line_cache = None;
                     self.follow = true;
                     self.scroll = 0;
                     self.fetching_live = false;
@@ -104,6 +106,9 @@ impl App {
                             cursor: None,
                         });
                         self.fetching_live = true;
+                    }
+                    if run != before {
+                        fx.push(Effect::FetchOverview(task.clone()));
                     }
                 }
                 // The Diff tab follows the result waiting or the live running build (and falls back cleanly once finished).
@@ -161,6 +166,15 @@ impl App {
             }
             Msg::Steps(task, Err(ApiError::Contract(_))) => self.steps_unreadable(task),
             Msg::Steps(_, Err(e)) => self.read_failed(e),
+            Msg::Overview(task, overview) => {
+                if self.selected_id().as_deref() == Some(task.as_str())
+                    && self.selected_item().is_some_and(|i| i.is_task && !i.thread)
+                {
+                    self.overview = overview;
+                    self.line_cache = None;
+                }
+                vec![]
+            }
             Msg::Approval(task, read) => self.approval_read(task, read),
             Msg::Presence(snapshot) => {
                 self.presence = snapshot;
@@ -809,10 +823,11 @@ impl App {
         fx.extend(self.poll_thread());
         if let Some(id) = self
             .selected_item()
-            .filter(|i| i.is_task)
+            .filter(|i| i.is_task && !i.thread)
             .map(|i| i.id.clone())
         {
             fx.push(Effect::FetchSteps(id.clone()));
+            fx.push(Effect::FetchOverview(id.clone()));
             if self.tab == Tab::Diff {
                 fx.push(self.ask_diff(id));
             }
@@ -917,10 +932,11 @@ impl App {
             fx.extend(self.selection_changed());
         } else if let Some(id) = self
             .selected_item()
-            .filter(|i| i.is_task)
+            .filter(|i| i.is_task && !i.thread)
             .map(|i| i.id.clone())
         {
-            fx.push(Effect::FetchSteps(id));
+            fx.push(Effect::FetchSteps(id.clone()));
+            fx.push(Effect::FetchOverview(id));
         }
         if std::mem::take(&mut self.work_again) {
             fx.extend(self.fetch_work());
@@ -1303,7 +1319,16 @@ impl App {
                 let mut fx = self.watch_changed(&room);
                 let mine = self.steps.as_ref().is_none_or(|s| s.room == room) || fx.is_empty();
                 if mine {
-                    fx.extend(self.selected_id().map(Effect::FetchSteps));
+                    if let Some(id) = self
+                        .selected_item()
+                        .filter(|i| i.is_task && !i.thread)
+                        .map(|i| i.id.clone())
+                    {
+                        fx.push(Effect::FetchSteps(id.clone()));
+                        fx.push(Effect::FetchOverview(id));
+                    } else if let Some(id) = self.selected_id() {
+                        fx.push(Effect::FetchSteps(id));
+                    }
                 }
                 fx
             }
@@ -1510,6 +1535,9 @@ impl App {
         self.take_over_wanted = None;
         self.steps = None;
         self.steps_unreadable = None;
+        self.overview = None;
+        self.expanded_folds.clear();
+        self.line_cache = None;
         self.transcript = Transcript::default();
         self.diff = None;
         self.diff_is_live = false;
@@ -1573,7 +1601,11 @@ impl App {
             return fx;
         };
         let mut fx = detached;
-        fx.extend([Effect::FetchSteps(id.clone()), Effect::Watch(vec![])]);
+        fx.extend([
+            Effect::FetchSteps(id.clone()),
+            Effect::FetchOverview(id.clone()),
+            Effect::Watch(vec![]),
+        ]);
         if self.tab == Tab::Diff {
             fx.push(self.ask_diff(id));
         }

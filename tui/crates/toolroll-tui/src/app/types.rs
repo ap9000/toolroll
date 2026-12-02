@@ -814,8 +814,12 @@ pub struct LineCache {
     pub look: (crate::theme::Theme, crate::theme::Glyphs),
     pub width: usize,
     pub from: usize,
+    pub folds_enabled: bool,
+    pub expanded_folds: Vec<usize>,
     pub built: std::time::Instant,
     pub lines: Vec<ratatui::text::Line<'static>>,
+    /// `(line_index, fold_id)` for expandable `"Worked · N steps"` fold headers in `lines`.
+    pub fold_toggles: Vec<(usize, usize)>,
 }
 
 /// A task's situation as its steps say it, for following a status line about it: its state, the build running, a wait
@@ -873,6 +877,8 @@ pub enum Effect {
     /// The agents on this computer (GET /engine/agents), read while there are no tasks: the first run's lines.
     FetchAgents,
     FetchSteps(String),
+    /// Unified Living Task Overview (`GET /engine/tasks/<id>/overview`).
+    FetchOverview(String),
     /// The approval waiting on a task (GET /t/<task>/approval), asked when the person presses Approve.
     FetchApproval(String),
     /// Remote TUI out-of-band approval step-up ping (`POST /api/handoff/task/<task>/approval-ping`).
@@ -1108,6 +1114,8 @@ pub enum Msg {
     Work(Result<WorkRows, ApiError>),
     Agents(Result<AgentsRead, ApiError>),
     Steps(String, Result<StepCards, ApiError>),
+    /// Unified Living Task Overview (`GET /engine/tasks/<id>/overview`), `None` when unavailable / 404.
+    Overview(String, Option<toolroll_api::TaskOverview>),
     Approval(String, Result<ApprovalCard, ApiError>),
     /// Observational workspace presence & task ownership snapshot (`GET /api/presence`).
     Presence(toolroll_api::PresenceSnapshot),
@@ -1267,13 +1275,41 @@ pub struct StepNavigation {
     pub reveal: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NextStepAction {
     Accept,
     SendBack,
+    SendBackPrefill(String),
     ViewDiff,
     OpenTerminal,
     OpenLead,
+    SettingsAgents,
+    Retry,
+}
+
+pub type OverviewAction = NextStepAction;
+
+impl NextStepAction {
+    pub fn from_overview_step(step: &toolroll_api::OverviewNextStep) -> Option<Self> {
+        match step.kind.as_str() {
+            "diff" => Some(Self::ViewDiff),
+            "terminal" => Some(Self::OpenTerminal),
+            "send-back" => match step
+                .prefill
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                Some(text) => Some(Self::SendBackPrefill(text.to_string())),
+                None => Some(Self::SendBack),
+            },
+            "ask-lead" => Some(Self::OpenLead),
+            "accept" => Some(Self::Accept),
+            "settings-agents" => Some(Self::SettingsAgents),
+            "retry" => Some(Self::Retry),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -1288,6 +1324,7 @@ pub struct Areas {
     pub diff_files: Vec<(Rect, usize)>,
     pub diff_files_rail: Rect,
     pub next_step_actions: Vec<(Rect, NextStepAction)>,
+    pub fold_toggles: Vec<(Rect, usize)>,
     pub approval_dialog: Rect,
     pub approval_controls: Vec<(Rect, KeyCode)>,
     pub steer_targets: Vec<(Rect, i64, ComposerClick)>,

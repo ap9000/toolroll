@@ -295,6 +295,19 @@ impl Loop {
                     }
                 }));
             }
+            Effect::FetchOverview(task) => drop(tokio::spawn(async move {
+                match client.fetch_task_overview(&task).await {
+                    Ok(overview) => {
+                        let _ = tx.send(Msg::Overview(task, overview));
+                    }
+                    Err(ApiError::SessionEnded) => {
+                        let _ = tx.send(Msg::Work(Err(ApiError::SessionEnded)));
+                    }
+                    Err(_) => {
+                        let _ = tx.send(Msg::Overview(task, None));
+                    }
+                }
+            })),
             Effect::FetchApproval(task) => {
                 if remote.is_some() {
                     let _ = tx.send(Msg::Approval(

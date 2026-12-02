@@ -166,6 +166,23 @@ pub(crate) fn draw_diff(f: &mut Frame, app: &mut App, area: Rect) {
                 dim(),
             )));
         }
+        if let Some(hidden) = app
+            .overview_here()
+            .and_then(|o| o.summary.as_ref())
+            .map(|s| s.hidden_bloat_count)
+            .filter(|&c| c > 0)
+        {
+            head.push(Line::from(Span::styled(
+                fit(
+                    &format!(
+                        "  +{hidden} temp {} hidden",
+                        if hidden == 1 { "file" } else { "files" }
+                    ),
+                    w,
+                ),
+                dim(),
+            )));
+        }
     }
     let foot = Rect {
         y: main.bottom() + 1,
@@ -345,15 +362,30 @@ pub(super) fn draw_files(f: &mut Frame, app: &mut App, diff: &toolroll_api::Resu
         height: area.height.saturating_sub(1),
     };
     let w = inner.width as usize;
-    let mut lines = vec![
-        Line::from(Span::styled(
-            "Changed files",
-            dim().add_modifier(Modifier::BOLD),
-        )),
-        Line::raw(""),
-    ];
+    let mut lines = vec![Line::from(Span::styled(
+        "Changed files",
+        dim().add_modifier(Modifier::BOLD),
+    ))];
+    let hidden_bloat = app
+        .overview_here()
+        .and_then(|o| o.summary.as_ref())
+        .map(|s| s.hidden_bloat_count)
+        .filter(|&c| c > 0);
+    if let Some(hidden) = hidden_bloat {
+        let full = format!(
+            "+{hidden} temp {} hidden",
+            if hidden == 1 { "file" } else { "files" }
+        );
+        let label = if width(&full) <= w {
+            full
+        } else {
+            fit(&format!("+{hidden} temp hidden"), w)
+        };
+        lines.push(Line::from(Span::styled(label, dim())));
+    }
+    lines.push(Line::raw(""));
     let n = diff.files.len();
-    let avail_rows = (inner.height as usize).saturating_sub(3);
+    let avail_rows = (inner.height as usize).saturating_sub(lines.len() + 1);
     // Use compact 2-row file entries when spacing would push files off-screen, so more changed files stay visible.
     let compact = n * 3 > avail_rows;
     let per_file = if compact { 2 } else { 3 };

@@ -1564,6 +1564,67 @@ impl Client {
         )
     }
 
+    /// Unified Living Task Overview (`GET /engine/tasks/<id>/overview`).
+    /// Gracefully returns `Ok(None)` on 404 (older servers or non-task items) or non-fatal incompatibilities.
+    pub async fn fetch_task_overview(
+        &self,
+        task_id: &str,
+    ) -> Result<Option<TaskOverview>, ApiError> {
+        let path = format!("/engine/tasks/{}/overview", encode(task_id));
+        let mut req = self
+            .http
+            .get(format!("{}{}", self.origin, path))
+            .header("accept", "application/json");
+        match &*self.auth {
+            ClientAuth::Local(creds) => {
+                req = req.header("cookie", creds.cookie.as_str());
+            }
+            ClientAuth::Remote(remote) => {
+                req = req
+                    .header("authorization", remote.bearer.as_str())
+                    .header("x-toolroll-client", "terminal-remote")
+                    .header("x-toolroll-workspace", remote.workspace_id.as_str())
+                    .header("x-toolroll-recovery", remote.recovery_generation.as_str());
+            }
+        }
+        let res = req
+            .timeout(Duration::from_secs(15))
+            .send()
+            .await
+            .map_err(|e| ApiError::Unreachable(e.to_string()))?;
+        let status = res.status().as_u16();
+        if session_gone(
+            status,
+            res.headers().get("location").and_then(|v| v.to_str().ok()),
+        ) {
+            return Err(ApiError::SessionEnded);
+        }
+        if status == 404 {
+            return Ok(None);
+        }
+        let text = res
+            .text()
+            .await
+            .map_err(|e| ApiError::Unreachable(e.to_string()))?;
+        if status != 200 {
+            if let Ok(code) = parse_connection_refusal(&text) {
+                if matches!(
+                    code,
+                    ConnectionRefusal::Unauthenticated
+                        | ConnectionRefusal::RecoveryChanged
+                        | ConnectionRefusal::WorkspaceMismatch
+                ) {
+                    return Err(ApiError::SessionEnded);
+                }
+            }
+            return Ok(None);
+        }
+        match serde_json::from_str::<TaskOverview>(&text) {
+            Ok(overview) => Ok(Some(overview)),
+            Err(_) => Ok(None),
+        }
+    }
+
     /// The approval waiting on a task (asked when the person presses Approve: it mints the form's one-time nonce).
     pub async fn approval(&self, task: &str) -> Result<ApprovalCard, ApiError> {
         versioned(

@@ -78,6 +78,10 @@ pub struct App {
     pub steps: Option<StepCards>,
     /// The selected task whose steps this version couldn't read (steps_unreadable): said once, shown on its tabs.
     pub steps_unreadable: Option<String>,
+    /// Living Task Overview (`GET /engine/tasks/<id>/overview`), cleared on task switch.
+    pub overview: Option<toolroll_api::TaskOverview>,
+    /// Expanded `"Worked · N steps"` fold IDs in the Live tab (cleared on task switch).
+    pub expanded_folds: HashSet<usize>,
     pub transcript: Transcript,
     /// Follow the newest record (scrolling up stops it; End starts it again).
     pub follow: bool,
@@ -273,6 +277,8 @@ impl App {
             mode: Mode::Normal,
             steps: None,
             steps_unreadable: None,
+            overview: None,
+            expanded_folds: HashSet::new(),
             transcript: Transcript::default(),
             follow: true,
             scroll: 0,
@@ -366,6 +372,30 @@ impl App {
 
     pub fn selected_item(&self) -> Option<&Item> {
         self.items.get(self.selected)
+    }
+
+    /// The loaded `TaskOverview` when it matches the currently selected task (never for threads or non-tasks).
+    pub fn overview_here(&self) -> Option<&toolroll_api::TaskOverview> {
+        let item = self.selected_item().filter(|i| i.is_task && !i.thread)?;
+        self.overview.as_ref().filter(|o| o.task_id == item.id)
+    }
+
+    /// Open the Send Back note dialog pre-populated with `prefill` (from an Overview `nextSteps` action).
+    pub fn open_send_back_prefill(&mut self, prefill: String) -> Vec<Effect> {
+        if self.thread_selected().is_some() {
+            return self.run_action(Action::SendBack);
+        }
+        if let Some(pin) = self.pin_review() {
+            self.status = None;
+            self.mode = Mode::SendBack(pin, prefill);
+            return vec![];
+        }
+        if let Some((pin, _)) = self.behind_main_pin() {
+            self.status = None;
+            self.mode = Mode::SendBack(pin, prefill);
+            return vec![];
+        }
+        self.run_action(Action::SendBack)
     }
 
     /// Which sheet owns navigation keys (`j`/`k`, `/`, Diff keys): narrow view binds focus to whichever column is
