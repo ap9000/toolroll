@@ -295,6 +295,12 @@ impl Loop {
                     }
                 }));
             }
+            // A remote connection's token isn't admitted to the overview route (terminal-connection.ts
+            // REMOTE_TUI_READ_ROUTES): asking would come back 401 and end a session that is fine. The task
+            // screen shows its steps without the overview card there.
+            Effect::FetchOverview(task) if remote.is_some() => {
+                let _ = tx.send(Msg::Overview(task, None));
+            }
             Effect::FetchOverview(task) => drop(tokio::spawn(async move {
                 match client.fetch_task_overview(&task).await {
                     Ok(overview) => {
