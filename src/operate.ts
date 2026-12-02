@@ -10664,296 +10664,6 @@ async function steerTask(
   ]);
 }
 
-function formatLiveLogLines(raw: string, sub: boolean): string[] {
-  const out: string[] = [];
-  if (sub) {
-    for (const line of raw.split("\n")) {
-      const trimmed = line.trim();
-      if (trimmed === "") continue;
-      try {
-        const parsed = JSON.parse(trimmed) as Record<string, unknown>;
-        const stream = typeof parsed["s"] === "number" ? `sub#${parsed["s"]}` : "sub";
-        const kind = typeof parsed["k"] === "string" ? parsed["k"] : "";
-        const textVal = typeof parsed["t"] === "string" ? parsed["t"] : typeof parsed["n"] === "string" ? parsed["n"] : typeof parsed["w"] === "string" ? parsed["w"] : "";
-        if (textVal !== "") out.push(`[${stream}] ${kind ? `${kind}: ` : ""}${textVal}`);
-        else if (kind !== "") out.push(`[${stream}] ${kind}`);
-      } catch {
-        out.push(trimmed);
-      }
-    }
-    return out;
-  }
-  const records = parseLiveRecords(raw);
-  if (records.length > 0) {
-    for (const rec of records) {
-      if (rec.k === "say") {
-        for (const line of rec.t) {
-          if (line.trim() !== "") out.push(line);
-        }
-      } else if (rec.k === "step") {
-        out.push(`[${rec.kind}]${rec.target ? ` ${rec.target}` : ""}`);
-      } else if (rec.k === "done") {
-        if (rec.out && rec.out.length > 0) {
-          for (const line of rec.out) if (line.trim() !== "") out.push(line);
-        } else {
-          out.push(`[done] ${rec.ok === false ? "failed" : "ok"}`);
-        }
-      }
-    }
-    return out;
-  }
-  return raw.split("\n").map(l => l.trimEnd()).filter(l => l !== "");
-}
-
-function readTaskLogSnapshot(evidenceRoot: string, run: { id: number; reason: string | null }, sub: boolean, maxLines: number): { lines: string[]; totalLines: number; path: string | null } {
-  const candidates = sub
-    ? [liveSubLogPath(evidenceRoot, run.id)]
-    : [liveLogPath(evidenceRoot, run.id), legacyLiveLogPath(evidenceRoot, run.id)];
-  for (const filePath of candidates) {
-    if (!existsSync(filePath)) continue;
-    try {
-      const raw = readFileSync(filePath, "utf8");
-      const all = formatLiveLogLines(raw, sub);
-      const sliced = all.length > maxLines ? all.slice(all.length - maxLines) : all;
-      return { lines: sliced, totalLines: all.length, path: filePath };
-    } catch { /* fall through */ }
-  }
-  if (!sub && run.reason && run.reason.trim() !== "") {
-    const reasonLines = run.reason.trim().split("\n");
-    return { lines: reasonLines.slice(-maxLines), totalLines: reasonLines.length, path: null };
-  }
-  return { lines: [], totalLines: 0, path: null };
-}
-
-/** `toolroll task log <id> [--follow|-f] [--sub] [--lines <n>] [--json]` */
-async function logTaskCommand(
-  positional: readonly string[],
-  flags: Map<string, string | true>,
-  context: Context,
-): Promise<number> {
-  const { store, write, json, evidenceRoot } = context;
-  const id = positional[0];
-  if (id === undefined) {
-    return fail(write, json, "task log", "usage", "`toolroll task log <id> [--follow|-f] [--sub] [--lines <n>] [--json]`", EXIT.usage);
-  }
-  const task = store.getTask(id);
-  const ref = store.lookupRef(id);
-  if (task === null || ref === null) return fail(write, json, "task log", "unknown-task", `no task \`${id}\``, EXIT.refused);
-
-  const linesRaw = text(flags, "lines");
-  let maxLines = 50;
-  if (linesRaw !== undefined) {
-    const parsed = Number(linesRaw);
-    if (!Number.isInteger(parsed) || parsed <= 0 || parsed > 1_000) {
-      return fail(write, json, "task log", "usage", "--lines must be a whole number between 1 and 1000", EXIT.usage);
-    }
-    maxLines = parsed;
-  }
-  const sub = flags.has("sub");
-  const follow = flags.has("follow");
-  const runFlag = text(flags, "run");
-  const runs = store.runsFor(ref.id);
-  const run = runFlag !== undefined
-    ? runs.find(r => String(r.id) === runFlag) ?? null
-    : runs.find(r => r.outcome === null) ?? runs[0] ?? null;
-
-  if (run === null) {
-    return succeed(write, json, "task log", { task: id, runId: null, agent: null, model: null, sub, live: false, lines: [], totalLines: 0 }, () => [
-      `${id}: no runs recorded yet.`,
-    ]);
-  }
-
-  const snap = readTaskLogSnapshot(evidenceRoot, run, sub, maxLines);
-  if (json || !follow || run.outcome !== null) {
-    return succeed(write, json, "task log", {
-      task: id,
-      runId: run.id,
-      agent: run.provider,
-      model: run.model,
-      sub,
-      live: run.outcome === null,
-      lines: snap.lines,
-      totalLines: snap.totalLines,
-    }, () => (snap.lines.length === 0
-      ? [`${id} (run #${run.id} · ${run.provider}${sub ? " · subagents" : ""}): no log output yet.`]
-      : snap.lines));
-  }
-
-  // Follow live output until the run finishes or --timeout elapses.
-  const timeoutRaw = text(flags, "timeout");
-  const timeoutMs = timeoutRaw !== undefined && Number.isFinite(Number(timeoutRaw)) && Number(timeoutRaw) > 0 ? Number(timeoutRaw) * 1_000 : null;
-  for (const line of snap.lines) write(line);
-  let seenTotal = snap.totalLines;
-  const startedAt = Date.now();
-  while (true) {
-    const current = store.getRun(run.id);
-    const next = readTaskLogSnapshot(evidenceRoot, current ?? run, sub, 1_000);
-    if (next.totalLines > seenTotal) {
-      const delta = next.lines.slice(Math.max(0, next.lines.length - (next.totalLines - seenTotal)));
-      for (const line of delta) write(line);
-      seenTotal = next.totalLines;
-    }
-    if (current === null || current.outcome !== null) break;
-    if (timeoutMs !== null && Date.now() - startedAt >= timeoutMs) break;
-    await new Promise<void>(resolve => setTimeout(resolve, 250));
-  }
-  return EXIT.ok;
-}
-
-/** Resolve an operator identity for ergonomic local CLI commands (`task send`, `task handoff`). */
-async function resolveLocalOrAuthedActor(
-  command: string,
-  flags: Map<string, string | true>,
-  context: Context,
-): Promise<{ ok: true; name: string } | { ok: false; code: number }> {
-  const { store, write, json } = context;
-  const local = currentLocalOwner();
-  if (local !== null) return { ok: true, name: local.account };
-  const hasExplicitCreds = text(flags, "as") !== undefined || text(flags, "token") !== undefined || context.principal !== undefined || context.leadToken !== undefined;
-  if (hasExplicitCreds) {
-    const acting = await askCredentials(flags, context);
-    if (acting === null) return { ok: false, code: fail(write, json, command, "usage", "pass `--as <you> --token <t>`", EXIT.usage) };
-    const authed = authenticateApprover(store, acting.name, acting.token);
-    if (!authed.ok) return { ok: false, code: fail(write, json, command, "not-an-approver", "that is not an approver, or the token does not match", EXIT.refused) };
-    return { ok: true, name: acting.name };
-  }
-  // Local solo shell ergonomics: when running locally on a single-approver or passwordless DB, attribute to that owner.
-  const accounts = store.accountFacts().filter(a => a.revokedAt === null && a.role === "approver");
-  if (accounts.length === 1 && accounts[0]) return { ok: true, name: accounts[0].name };
-  if (accounts.length === 0) return { ok: true, name: "operator" };
-  return { ok: false, code: fail(write, json, command, "usage", `multiple approvers exist — pass \`--as <you> --token <t>\``, EXIT.usage) };
-}
-
-/** `toolroll task send <id> "<note>" [--json]` */
-async function sendTaskCommand(
-  positional: readonly string[],
-  flags: Map<string, string | true>,
-  context: Context,
-): Promise<number> {
-  const { store, write, json } = context;
-  const id = positional[0];
-  const note = (positional.slice(1).join(" ").trim() || text(flags, "note") || "").trim();
-  if (id === undefined || note === "") {
-    return fail(write, json, "task send", "usage", "`toolroll task send <id> \"<note>\" [--json]`", EXIT.usage);
-  }
-  const actor = await resolveLocalOrAuthedActor("task send", flags, context);
-  if (!actor.ok) return actor.code;
-  const filed = store.fileSteerNote(id, verifiedAuthor(actor.name), note, context.now, mutationFrom(flags, context.now));
-  if (!filed.ok) {
-    const detail =
-      filed.reason === "unknown-task"
-        ? `no task \`${id}\``
-        : filed.reason === "task-finished"
-          ? `${id} is finished — a message has no active or next attempt to reach`
-          : (filed.problem ?? "that message could not be stored");
-    return fail(write, json, "task send", filed.reason, detail, EXIT.refused);
-  }
-  const steered = store.lookupRef(id);
-  const live = steered !== null && store.steeringLiveBuild(steered.id, context.now) !== null;
-  const liveInput = steered !== null && store.liveInputRun(steered.id, context.now) !== null;
-  return succeed(write, json, "task send", { task: id, note: filed.id, standing: live ? "waiting" : "next-attempt" }, () => [
-    `Sent to ${id}. ${steerDestinationWords(live, liveInput)}`,
-  ]);
-}
-
-/** `toolroll task handoff <id> --to <agent> [--model <m>] [--note "<text>"] [--json]` */
-async function handoffTaskCommand(
-  positional: readonly string[],
-  flags: Map<string, string | true>,
-  context: Context,
-): Promise<number> {
-  const { store, write, json, evidenceRoot, now } = context;
-  const id = positional[0];
-  const toAgent = text(flags, "to") ?? text(flags, "agent");
-  const toModel = text(flags, "model");
-  const note = text(flags, "note") ?? "";
-  if (id === undefined || toAgent === undefined) {
-    return fail(write, json, "task handoff", "usage", "`toolroll task handoff <id> --to <agent> [--model <m>] [--note \"<text>\"] [--json]`", EXIT.usage);
-  }
-  const actor = await resolveLocalOrAuthedActor("task handoff", flags, context);
-  if (!actor.ok) return actor.code;
-  const res = executeTaskHandoff(store, {
-    taskId: id,
-    toAgent,
-    ...(toModel !== undefined ? { toModel } : {}),
-    note,
-    by: actor.name,
-    evidenceRoot,
-    now,
-  });
-  if (!res.ok) {
-    return fail(write, json, "task handoff", res.reason, res.error, res.status === 400 ? EXIT.usage : EXIT.refused);
-  }
-  return succeed(write, json, "task handoff", {
-    taskId: res.taskId,
-    fromAgent: res.fromAgent,
-    toAgent: res.toAgent,
-    toModel: res.toModel,
-    branch: res.branch,
-    headSha: res.headSha,
-    relayChain: res.relayChain,
-    packetSummary: res.packetSummary,
-    state: res.state,
-    message: res.words,
-  }, () => [
-    res.words,
-    `  relay    ${res.relayChain.join(" -> ")}`,
-    ...(res.branch ? [`  branch   ${res.branch}${res.headSha ? ` @ ${res.headSha.slice(0, 10)}` : ""}`] : []),
-    `  changes  ${res.packetSummary.changedFilesCount} files (+${res.packetSummary.insertions}/-${res.packetSummary.deletions}) · packet ${res.packetSummary.bytes} B`,
-    ...(note !== "" ? [`  note     ${note}`] : []),
-  ]);
-}
-
-/** `toolroll task attach <id>` */
-async function attachTaskCommand(
-  positional: readonly string[],
-  flags: Map<string, string | true>,
-  context: Context,
-): Promise<number> {
-  const { store, write, json, evidenceRoot } = context;
-  const id = positional[0];
-  if (id === undefined) {
-    return fail(write, json, "task attach", "usage", "`toolroll task attach <id> [--lines <n>] [--json]`", EXIT.usage);
-  }
-  const task = store.getTask(id);
-  const ref = store.lookupRef(id);
-  if (task === null || ref === null) return fail(write, json, "task attach", "unknown-task", `no task \`${id}\``, EXIT.refused);
-  const runs = store.runsFor(ref.id);
-  const run = runs.find(r => r.outcome === null) ?? runs[0] ?? null;
-  const worktree = store.listWorktrees().find(w => w.taskRef === ref.id)?.path ?? run?.worktree ?? null;
-  const maxLinesRaw = text(flags, "lines");
-  const maxLines = maxLinesRaw !== undefined && Number.isInteger(Number(maxLinesRaw)) && Number(maxLinesRaw) > 0 ? Math.min(Number(maxLinesRaw), 500) : 40;
-  const snap = run === null ? { lines: [], totalLines: 0, path: null } : readTaskLogSnapshot(evidenceRoot, run, false, maxLines);
-  const live = run !== null && run.outcome === null;
-
-  if (json || !live) {
-    return succeed(write, json, "task attach", {
-      task: id,
-      title: task.title,
-      state: task.state,
-      runId: run?.id ?? null,
-      agent: run?.provider ?? ref.agentProvider ?? null,
-      model: run?.model ?? ref.agentModel ?? null,
-      live,
-      branch: run?.branch ?? null,
-      worktree,
-      lines: snap.lines,
-    }, () => [
-      `${id} (${task.state}) · ${task.title}`,
-      ...(run !== null ? [`  run      #${run.id} · ${run.provider}${run.model ? ` (${run.model})` : ""} · ${run.outcome ?? "running"}`] : ["  run      none yet"]),
-      ...(run?.branch ? [`  branch   ${run.branch}`] : []),
-      ...(worktree ? [`  worktree ${worktree}`] : []),
-      ...(snap.lines.length > 0 ? ["", ...snap.lines] : []),
-    ]);
-  }
-
-  write(`Attached to ${id} · run #${run.id} · ${run.provider}${run.model ? ` (${run.model})` : ""}${run.branch ? ` · ${run.branch}` : ""}`);
-  if (worktree) write(`worktree: ${worktree}`);
-  const followFlags = new Map(flags);
-  followFlags.set("follow", true);
-  return logTaskCommand([id], followFlags, context);
-}
-
 /**
  * `toolroll task pause <id> [--run <n>] --as <you> --token <t>` (live steering): stop a running Claude build's
  * current turn and keep the build — its session waits for the next note. Never a stop: nothing ends, holds or
@@ -16705,4 +16415,297 @@ function longCommandProgress(write: Write, json: boolean): (line: string) => voi
     if (json) process.stderr.write(`${line}\n`);
     else write(line);
   };
+}
+
+// ---- Live parity CLI commands (task log, send, handoff, attach). Appended last: src/password-freshness.test.ts pins
+// this file's functions by position.
+
+function formatLiveLogLines(raw: string, sub: boolean): string[] {
+  const out: string[] = [];
+  if (sub) {
+    for (const line of raw.split("\n")) {
+      const trimmed = line.trim();
+      if (trimmed === "") continue;
+      try {
+        const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+        const stream = typeof parsed["s"] === "number" ? `sub#${parsed["s"]}` : "sub";
+        const kind = typeof parsed["k"] === "string" ? parsed["k"] : "";
+        const textVal = typeof parsed["t"] === "string" ? parsed["t"] : typeof parsed["n"] === "string" ? parsed["n"] : typeof parsed["w"] === "string" ? parsed["w"] : "";
+        if (textVal !== "") out.push(`[${stream}] ${kind ? `${kind}: ` : ""}${textVal}`);
+        else if (kind !== "") out.push(`[${stream}] ${kind}`);
+      } catch {
+        out.push(trimmed);
+      }
+    }
+    return out;
+  }
+  const records = parseLiveRecords(raw);
+  if (records.length > 0) {
+    for (const rec of records) {
+      if (rec.k === "say") {
+        for (const line of rec.t) {
+          if (line.trim() !== "") out.push(line);
+        }
+      } else if (rec.k === "step") {
+        out.push(`[${rec.kind}]${rec.target ? ` ${rec.target}` : ""}`);
+      } else if (rec.k === "done") {
+        if (rec.out && rec.out.length > 0) {
+          for (const line of rec.out) if (line.trim() !== "") out.push(line);
+        } else {
+          out.push(`[done] ${rec.ok === false ? "failed" : "ok"}`);
+        }
+      }
+    }
+    return out;
+  }
+  return raw.split("\n").map(l => l.trimEnd()).filter(l => l !== "");
+}
+
+function readTaskLogSnapshot(evidenceRoot: string, run: { id: number; reason: string | null }, sub: boolean, maxLines: number): { lines: string[]; totalLines: number; path: string | null } {
+  const candidates = sub
+    ? [liveSubLogPath(evidenceRoot, run.id)]
+    : [liveLogPath(evidenceRoot, run.id), legacyLiveLogPath(evidenceRoot, run.id)];
+  for (const filePath of candidates) {
+    if (!existsSync(filePath)) continue;
+    try {
+      const raw = readFileSync(filePath, "utf8");
+      const all = formatLiveLogLines(raw, sub);
+      const sliced = all.length > maxLines ? all.slice(all.length - maxLines) : all;
+      return { lines: sliced, totalLines: all.length, path: filePath };
+    } catch { /* fall through */ }
+  }
+  if (!sub && run.reason && run.reason.trim() !== "") {
+    const reasonLines = run.reason.trim().split("\n");
+    return { lines: reasonLines.slice(-maxLines), totalLines: reasonLines.length, path: null };
+  }
+  return { lines: [], totalLines: 0, path: null };
+}
+
+/** `toolroll task log <id> [--follow|-f] [--sub] [--lines <n>] [--json]` */
+async function logTaskCommand(
+  positional: readonly string[],
+  flags: Map<string, string | true>,
+  context: Context,
+): Promise<number> {
+  const { store, write, json, evidenceRoot } = context;
+  const id = positional[0];
+  if (id === undefined) {
+    return fail(write, json, "task log", "usage", "`toolroll task log <id> [--follow|-f] [--sub] [--lines <n>] [--json]`", EXIT.usage);
+  }
+  const task = store.getTask(id);
+  const ref = store.lookupRef(id);
+  if (task === null || ref === null) return fail(write, json, "task log", "unknown-task", `no task \`${id}\``, EXIT.refused);
+
+  const linesRaw = text(flags, "lines");
+  let maxLines = 50;
+  if (linesRaw !== undefined) {
+    const parsed = Number(linesRaw);
+    if (!Number.isInteger(parsed) || parsed <= 0 || parsed > 1_000) {
+      return fail(write, json, "task log", "usage", "--lines must be a whole number between 1 and 1000", EXIT.usage);
+    }
+    maxLines = parsed;
+  }
+  const sub = flags.has("sub");
+  const follow = flags.has("follow");
+  const runFlag = text(flags, "run");
+  const runs = store.runsFor(ref.id);
+  const run = runFlag !== undefined
+    ? runs.find(r => String(r.id) === runFlag) ?? null
+    : runs.find(r => r.outcome === null) ?? runs[0] ?? null;
+
+  if (run === null) {
+    return succeed(write, json, "task log", { task: id, runId: null, agent: null, model: null, sub, live: false, lines: [], totalLines: 0 }, () => [
+      `${id}: no runs recorded yet.`,
+    ]);
+  }
+
+  const snap = readTaskLogSnapshot(evidenceRoot, run, sub, maxLines);
+  if (json || !follow || run.outcome !== null) {
+    return succeed(write, json, "task log", {
+      task: id,
+      runId: run.id,
+      agent: run.provider,
+      model: run.model,
+      sub,
+      live: run.outcome === null,
+      lines: snap.lines,
+      totalLines: snap.totalLines,
+    }, () => (snap.lines.length === 0
+      ? [`${id} (run #${run.id} · ${run.provider}${sub ? " · subagents" : ""}): no log output yet.`]
+      : snap.lines));
+  }
+
+  // Follow live output until the run finishes or --timeout elapses.
+  const timeoutRaw = text(flags, "timeout");
+  const timeoutMs = timeoutRaw !== undefined && Number.isFinite(Number(timeoutRaw)) && Number(timeoutRaw) > 0 ? Number(timeoutRaw) * 1_000 : null;
+  for (const line of snap.lines) write(line);
+  let seenTotal = snap.totalLines;
+  const startedAt = Date.now();
+  while (true) {
+    const current = store.getRun(run.id);
+    const next = readTaskLogSnapshot(evidenceRoot, current ?? run, sub, 1_000);
+    if (next.totalLines > seenTotal) {
+      const delta = next.lines.slice(Math.max(0, next.lines.length - (next.totalLines - seenTotal)));
+      for (const line of delta) write(line);
+      seenTotal = next.totalLines;
+    }
+    if (current === null || current.outcome !== null) break;
+    if (timeoutMs !== null && Date.now() - startedAt >= timeoutMs) break;
+    await new Promise<void>(resolve => setTimeout(resolve, 250));
+  }
+  return EXIT.ok;
+}
+
+/** Resolve an operator identity for ergonomic local CLI commands (`task send`, `task handoff`). */
+async function resolveLocalOrAuthedActor(
+  command: string,
+  flags: Map<string, string | true>,
+  context: Context,
+): Promise<{ ok: true; name: string } | { ok: false; code: number }> {
+  const { store, write, json } = context;
+  const local = currentLocalOwner();
+  if (local !== null) return { ok: true, name: local.account };
+  const hasExplicitCreds = text(flags, "as") !== undefined || text(flags, "token") !== undefined || context.principal !== undefined || context.leadToken !== undefined;
+  if (hasExplicitCreds) {
+    const acting = await askCredentials(flags, context);
+    if (acting === null) return { ok: false, code: fail(write, json, command, "usage", "pass `--as <you> --token <t>`", EXIT.usage) };
+    const authed = authenticateApprover(store, acting.name, acting.token);
+    if (!authed.ok) return { ok: false, code: fail(write, json, command, "not-an-approver", "that is not an approver, or the token does not match", EXIT.refused) };
+    return { ok: true, name: acting.name };
+  }
+  // Local solo shell ergonomics: when running locally on a single-approver or passwordless DB, attribute to that owner.
+  const accounts = store.accountFacts().filter(a => a.revokedAt === null && a.role === "approver");
+  if (accounts.length === 1 && accounts[0]) return { ok: true, name: accounts[0].name };
+  if (accounts.length === 0) return { ok: true, name: "operator" };
+  return { ok: false, code: fail(write, json, command, "usage", `multiple approvers exist — pass \`--as <you> --token <t>\``, EXIT.usage) };
+}
+
+/** `toolroll task send <id> "<note>" [--json]` */
+async function sendTaskCommand(
+  positional: readonly string[],
+  flags: Map<string, string | true>,
+  context: Context,
+): Promise<number> {
+  const { store, write, json } = context;
+  const id = positional[0];
+  const note = (positional.slice(1).join(" ").trim() || text(flags, "note") || "").trim();
+  if (id === undefined || note === "") {
+    return fail(write, json, "task send", "usage", "`toolroll task send <id> \"<note>\" [--json]`", EXIT.usage);
+  }
+  const actor = await resolveLocalOrAuthedActor("task send", flags, context);
+  if (!actor.ok) return actor.code;
+  const filed = store.fileSteerNote(id, verifiedAuthor(actor.name), note, context.now, mutationFrom(flags, context.now));
+  if (!filed.ok) {
+    const detail =
+      filed.reason === "unknown-task"
+        ? `no task \`${id}\``
+        : filed.reason === "task-finished"
+          ? `${id} is finished — a message has no active or next attempt to reach`
+          : (filed.problem ?? "that message could not be stored");
+    return fail(write, json, "task send", filed.reason, detail, EXIT.refused);
+  }
+  const steered = store.lookupRef(id);
+  const live = steered !== null && store.steeringLiveBuild(steered.id, context.now) !== null;
+  const liveInput = steered !== null && store.liveInputRun(steered.id, context.now) !== null;
+  return succeed(write, json, "task send", { task: id, note: filed.id, standing: live ? "waiting" : "next-attempt" }, () => [
+    `Sent to ${id}. ${steerDestinationWords(live, liveInput)}`,
+  ]);
+}
+
+/** `toolroll task handoff <id> --to <agent> [--model <m>] [--note "<text>"] [--json]` */
+async function handoffTaskCommand(
+  positional: readonly string[],
+  flags: Map<string, string | true>,
+  context: Context,
+): Promise<number> {
+  const { store, write, json, evidenceRoot, now } = context;
+  const id = positional[0];
+  const toAgent = text(flags, "to") ?? text(flags, "agent");
+  const toModel = text(flags, "model");
+  const note = text(flags, "note") ?? "";
+  if (id === undefined || toAgent === undefined) {
+    return fail(write, json, "task handoff", "usage", "`toolroll task handoff <id> --to <agent> [--model <m>] [--note \"<text>\"] [--json]`", EXIT.usage);
+  }
+  const actor = await resolveLocalOrAuthedActor("task handoff", flags, context);
+  if (!actor.ok) return actor.code;
+  const res = executeTaskHandoff(store, {
+    taskId: id,
+    toAgent,
+    ...(toModel !== undefined ? { toModel } : {}),
+    note,
+    by: actor.name,
+    evidenceRoot,
+    now,
+  });
+  if (!res.ok) {
+    return fail(write, json, "task handoff", res.reason, res.error, res.status === 400 ? EXIT.usage : EXIT.refused);
+  }
+  return succeed(write, json, "task handoff", {
+    taskId: res.taskId,
+    fromAgent: res.fromAgent,
+    toAgent: res.toAgent,
+    toModel: res.toModel,
+    branch: res.branch,
+    headSha: res.headSha,
+    relayChain: res.relayChain,
+    packetSummary: res.packetSummary,
+    state: res.state,
+    message: res.words,
+  }, () => [
+    res.words,
+    `  relay    ${res.relayChain.join(" -> ")}`,
+    ...(res.branch ? [`  branch   ${res.branch}${res.headSha ? ` @ ${res.headSha.slice(0, 10)}` : ""}`] : []),
+    `  changes  ${res.packetSummary.changedFilesCount} files (+${res.packetSummary.insertions}/-${res.packetSummary.deletions}) · packet ${res.packetSummary.bytes} B`,
+    ...(note !== "" ? [`  note     ${note}`] : []),
+  ]);
+}
+
+/** `toolroll task attach <id>` */
+async function attachTaskCommand(
+  positional: readonly string[],
+  flags: Map<string, string | true>,
+  context: Context,
+): Promise<number> {
+  const { store, write, json, evidenceRoot } = context;
+  const id = positional[0];
+  if (id === undefined) {
+    return fail(write, json, "task attach", "usage", "`toolroll task attach <id> [--lines <n>] [--json]`", EXIT.usage);
+  }
+  const task = store.getTask(id);
+  const ref = store.lookupRef(id);
+  if (task === null || ref === null) return fail(write, json, "task attach", "unknown-task", `no task \`${id}\``, EXIT.refused);
+  const runs = store.runsFor(ref.id);
+  const run = runs.find(r => r.outcome === null) ?? runs[0] ?? null;
+  const worktree = store.listWorktrees().find(w => w.taskRef === ref.id)?.path ?? run?.worktree ?? null;
+  const maxLinesRaw = text(flags, "lines");
+  const maxLines = maxLinesRaw !== undefined && Number.isInteger(Number(maxLinesRaw)) && Number(maxLinesRaw) > 0 ? Math.min(Number(maxLinesRaw), 500) : 40;
+  const snap = run === null ? { lines: [], totalLines: 0, path: null } : readTaskLogSnapshot(evidenceRoot, run, false, maxLines);
+  const live = run !== null && run.outcome === null;
+
+  if (json || !live) {
+    return succeed(write, json, "task attach", {
+      task: id,
+      title: task.title,
+      state: task.state,
+      runId: run?.id ?? null,
+      agent: run?.provider ?? ref.agentProvider ?? null,
+      model: run?.model ?? ref.agentModel ?? null,
+      live,
+      branch: run?.branch ?? null,
+      worktree,
+      lines: snap.lines,
+    }, () => [
+      `${id} (${task.state}) · ${task.title}`,
+      ...(run !== null ? [`  run      #${run.id} · ${run.provider}${run.model ? ` (${run.model})` : ""} · ${run.outcome ?? "running"}`] : ["  run      none yet"]),
+      ...(run?.branch ? [`  branch   ${run.branch}`] : []),
+      ...(worktree ? [`  worktree ${worktree}`] : []),
+      ...(snap.lines.length > 0 ? ["", ...snap.lines] : []),
+    ]);
+  }
+
+  write(`Attached to ${id} · run #${run.id} · ${run.provider}${run.model ? ` (${run.model})` : ""}${run.branch ? ` · ${run.branch}` : ""}`);
+  if (worktree) write(`worktree: ${worktree}`);
+  const followFlags = new Map(flags);
+  followFlags.set("follow", true);
+  return logTaskCommand([id], followFlags, context);
 }

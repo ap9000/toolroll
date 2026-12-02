@@ -10,7 +10,6 @@ mod common;
 use common::{answer, app_with_prefs, code, key, pairs, parse, screen_no_amber, NOW};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use serde_json::json;
-use std::sync::Mutex;
 use toolroll_api::{
     ChatSendOutcome, ChatTakeBackOutcome, DirectionAddOutcome, DirectionsListOutcome,
     StandingDirection,
@@ -18,7 +17,7 @@ use toolroll_api::{
 use toolroll_fake_engine as fake;
 use toolroll_tui::app::{App, Effect, Filter, Focus, Mode, Msg, Tab};
 use toolroll_tui::keys::Action;
-use toolroll_tui::layout_state::{self, ENV_LAYOUT_PATH};
+use toolroll_tui::layout_state;
 use toolroll_tui::palette::{self, Pick};
 use toolroll_tui::panes::Layout;
 use toolroll_tui::review::Row;
@@ -27,7 +26,6 @@ use toolroll_tui::theme::{Depth, Glyphs, Theme, ThemeName};
 use toolroll_tui::view::quota_headroom_line;
 use toolroll_tui::viewstate::{ListState, Side};
 
-static ENV_LOCK: Mutex<()> = Mutex::new(());
 
 fn on(select: &str) -> App {
     app_with_prefs(Prefs::default(), None, select)
@@ -542,8 +540,7 @@ fn quota_headroom_pill_renders_in_bottom_chrome_with_zero_amber() {
 }
 
 #[test]
-fn layout_persistence_round_trips_via_env_override_without_touching_home() {
-    let _guard = ENV_LOCK.lock().unwrap();
+fn layout_persistence_round_trips_via_explicit_path_without_touching_home() {
     let dir = std::env::temp_dir().join(format!(
         "toolroll-wave2a-layout-{}-{}",
         std::process::id(),
@@ -551,7 +548,6 @@ fn layout_persistence_round_trips_via_env_override_without_touching_home() {
     ));
     let _ = std::fs::remove_dir_all(&dir);
     let layout_file = dir.join("nested").join("tui-layout.json");
-    std::env::set_var(ENV_LAYOUT_PATH, &layout_file);
 
     let mut app = on("t-live");
     app.chat_open = true;
@@ -565,7 +561,7 @@ fn layout_persistence_round_trips_via_env_override_without_touching_home() {
     app.panes.ratio_x = 64;
     app.panes.ratio_y = 42;
 
-    app.save_layout_to_env().expect("save layout snapshot");
+    app.save_layout_to(&layout_file).expect("save layout snapshot");
     assert!(layout_file.exists(), "layout file should be created");
 
     #[cfg(unix)]
@@ -577,7 +573,7 @@ fn layout_persistence_round_trips_via_env_override_without_touching_home() {
 
     // Restore into a brand-new App instance!
     let mut restored = on("t-live");
-    assert!(restored.load_layout_from_env());
+    assert!(restored.load_layout_from(&layout_file));
     assert!(restored.chat_open);
     assert!(restored.chat_docked);
     assert_eq!(restored.filter, Filter::Working);
@@ -591,15 +587,14 @@ fn layout_persistence_round_trips_via_env_override_without_touching_home() {
 
     // Also verify Filter::Project round-trips cleanly.
     restored.filter = Filter::Project("shop".into());
-    restored.save_layout_to_env().unwrap();
+    restored.save_layout_to(&layout_file).unwrap();
     let mut restored_proj = on("t-live");
-    assert!(restored_proj.load_layout_from_env());
+    assert!(restored_proj.load_layout_from(&layout_file));
     assert_eq!(restored_proj.filter, Filter::Project("shop".into()));
 
     // Corrupt JSON is rejected cleanly (returns None, never panics).
     std::fs::write(&layout_file, "{not valid json").unwrap();
     assert!(layout_state::load(&layout_file).is_none());
 
-    std::env::remove_var(ENV_LAYOUT_PATH);
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -256,10 +256,11 @@ describe("Pi RPC framing, JSONL parsing, secret scrubbing, and live client", () 
     expect(receivedFrames.map(f => f["type"])).toEqual(["get_state", "prompt", "steer", "follow_up", "abort"]);
 
     // Secret split across two text_delta chunks must be redacted by rolling line check.
+    const ended = new Promise<void>(resolve => { client.onEvent(ev => { if (ev.kind === "agent_end") resolve(); }); });
     fakeChild.stdout.write(`${JSON.stringify({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "ANTHROPIC_API_KEY=" } })}\n`);
     fakeChild.stdout.write(`${JSON.stringify({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "sk-ant-api03-splitsecretvalue1234567890" } })}\n`);
     fakeChild.stdout.write(`${JSON.stringify({ type: "agent_end", messages: [] })}\n`);
-    await new Promise(r => setTimeout(r, 20));
+    await ended;
 
     const combinedText = events.filter(e => e.kind === "text_delta").map(e => e.delta).join("");
     expect(combinedText).not.toContain("sk-ant-api03-splitsecret");

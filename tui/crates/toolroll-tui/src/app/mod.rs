@@ -646,7 +646,12 @@ impl App {
         let Some(path) = crate::layout_state::resolve_path() else {
             return Ok(());
         };
-        crate::layout_state::save(&path, &self.layout_snapshot())
+        self.save_layout_to(&path)
+    }
+
+    /// Save the current layout snapshot to `path`.
+    pub fn save_layout_to(&self, path: &std::path::Path) -> std::io::Result<()> {
+        crate::layout_state::save(path, &self.layout_snapshot())
     }
 
     /// Load and apply the layout snapshot from `layout_state::resolve_path()`, returning true if restored.
@@ -654,7 +659,12 @@ impl App {
         let Some(path) = crate::layout_state::resolve_path() else {
             return false;
         };
-        let Some(snap) = crate::layout_state::load(&path) else {
+        self.load_layout_from(&path)
+    }
+
+    /// Load and apply the layout snapshot saved at `path`, returning true if restored.
+    pub fn load_layout_from(&mut self, path: &std::path::Path) -> bool {
+        let Some(snap) = crate::layout_state::load(path) else {
             return false;
         };
         self.apply_layout_snapshot(snap);

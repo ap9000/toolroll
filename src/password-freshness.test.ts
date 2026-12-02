@@ -408,7 +408,7 @@ describe("where freshness may be honoured", () => {
       // nightly-github: turning GitHub's nightly on, a lane alias and a lane's retirement, each a person proved now.
       "src/nightly-github.ts": 1,
       // config show|clear flexible-sign-in: your own sign-in's status, and its removal, each a person proved now.
-      "src/operate.ts": 70, "src/pull-request-flow.ts": 1,
+      "src/operate.ts": 71, "src/pull-request-flow.ts": 1,
       // server/flows.ts: allowing browser use in a flow's script zones (flow-browser.ts) is a person's own step-up.
       // release-cli: ask-every-commit, unsandboxed-carry, and publish-ok (auto-approve-green: a person lets a held release go on).
       // server/settings.ts 27: results routing's raising rule acts (accept a suggestion, keep a paused rule, turn
@@ -558,6 +558,9 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/operate.ts#regateTaskCommand@36": 1,
     "src/operate.ts#repairTaskCommand@100": 2,
     "src/operate.ts#requeueTask@35": 1,
+    // `task send` / `task handoff` (live parity): `--as/--token` is the ordinary approver check; without it the local
+    // owner, or the one approver of a solo install, acts (owner's call 2026-12-02: a smooth CLI over a password here).
+    "src/operate.ts#resolveLocalOrAuthedActor@309": 1,
     "src/operate.ts#resolveUpApprover@62": 3,
     "src/operate.ts#resumeTaskCommand@139": 1,
     "src/operate.ts#retentionCommand@156": 1,

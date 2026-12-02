@@ -2670,43 +2670,6 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     // The promise leaving the list says it was cancelled; only a refusal needs words.
     return redirect(response, done ? "/settings/lead" : chatReturnWithSaid("/settings/lead", "That promise was already closed."));
   }
-  function normalizeLeadProvider(raw: string | null | undefined): ChatProviderId | null {
-    if (typeof raw !== "string") return null;
-    const key = raw.trim().toLowerCase();
-    if (key === "claude" || key === "claude-subscription") return "claude-subscription";
-    if (key === "codex" || key === "codex-subscription") return "codex-subscription";
-    if (key === "gemini" || key === "neon" || key === "gemini-neon" || key === "gemini-subscription") return "gemini-subscription";
-    if (key === "grok" || key === "grok-subscription") return "grok-subscription";
-    if (key === "openrouter" || key === "openrouter-api") return "openrouter-api";
-    if (key === "anthropic" || key === "anthropic-api") return "anthropic-api";
-    return null;
-  }
-
-  function leadProviderLabel(provider: ChatProviderId): string {
-    switch (provider) {
-      case "claude-subscription": return "Claude Code";
-      case "codex-subscription": return "Codex";
-      case "gemini-subscription": return "Gemini / Neon";
-      case "grok-subscription": return "Grok";
-      case "openrouter-api": return "OpenRouter";
-      case "anthropic-api": return "Anthropic API";
-    }
-  }
-
-  function availableLeadProviders(): Array<{ provider: ChatProviderId; agent: string; label: string; billing: "subscription" | "metered"; ready: boolean }> {
-    const states = runtime.localSignIn?.states;
-    const detected = runtime.localAgents?.agents ?? [];
-    const detectedReady = (id: string) => detected.some(a => a.id === id && a.state === "signed-in");
-    return [
-      { provider: "claude-subscription", agent: "claude", label: "Claude Code", billing: "subscription", ready: states?.claude === "connected" || detectedReady("claude") },
-      { provider: "codex-subscription", agent: "codex", label: "Codex", billing: "subscription", ready: states?.codex === "connected" || detectedReady("codex") },
-      { provider: "gemini-subscription", agent: "gemini", label: "Gemini / Neon", billing: "subscription", ready: detectedReady("gemini") || detectedReady("antigravity") },
-      { provider: "grok-subscription", agent: "grok", label: "Grok", billing: "subscription", ready: detectedReady("grok") },
-      { provider: "openrouter-api", agent: "openrouter", label: "OpenRouter", billing: "metered", ready: chatKeyFor("openrouter-api") !== null },
-      { provider: "anthropic-api", agent: "anthropic", label: "Anthropic API", billing: "metered", ready: chatKeyFor("anthropic-api") !== null },
-    ];
-  }
-
   // Turn the lead on with any ready coding agent provider (Claude Code, Codex, Gemini / Neon, Grok, OpenRouter, or Anthropic).
   async function leadOn(ctx: HandlerContext): Promise<void> {
     const { who, response, now, posted } = ctx;
@@ -2748,82 +2711,6 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
       if (!fromLeadChat && who.via === "cookie" && who.authority === "local-owner" && agent !== null) fillDefaultRouting(store, agent, who.name, { kind: "local-owner" }, now);
     });
     return redirect(response, back ?? "/chat");
-  }
-
-  /** POST /engine/lead/provider: switch Lead's coordinator provider/model cleanly via JSON (TUI / CLI / Web). */
-  async function leadProvider(ctx: HandlerContext): Promise<void> {
-    const { who, response, now, posted } = ctx;
-    if (store.isDemo()) {
-      return respond(response, 403, "application/json", JSON.stringify({ ok: false, error: "Lead provider cannot be changed in demo mode." }));
-    }
-    const rawProvider = posted.get("provider") ?? posted.get("agent") ?? "";
-    const provider = normalizeLeadProvider(rawProvider);
-    if (provider === null) {
-      return respond(response, 400, "application/json", JSON.stringify({
-        ok: false,
-        error: `Unsupported coordinator provider "${rawProvider}". Choose claude, codex, gemini, grok, openrouter, or anthropic.`,
-        available: availableLeadProviders(),
-      }));
-    }
-    const requestedModel = (posted.get("model") ?? "").trim();
-    const subscription = isSubscriptionChatProvider(provider);
-    const model = requestedModel !== ""
-      ? requestedModel
-      : subscription
-        ? "default"
-        : provider === "openrouter-api"
-          ? "anthropic/claude-sonnet-5"
-          : "claude-sonnet-5";
-    if (!validModelId(model)) {
-      return respond(response, 400, "application/json", JSON.stringify({ ok: false, error: "Invalid model id." }));
-    }
-    if (!subscription) {
-      const apiProvider = provider as DirectChatProviderId;
-      if (chatKeyFor(apiProvider) === null) {
-        return respond(response, 409, "application/json", JSON.stringify({
-          ok: false,
-          error: `No API key configured for ${leadProviderLabel(provider)} (set ${CHAT_KEY_ENV[apiProvider]} or save a key in Settings → Lead).`,
-          available: availableLeadProviders(),
-        }));
-      }
-      const price = priceOf(model);
-      if (price === null) {
-        return respond(response, 400, "application/json", JSON.stringify({ ok: false, error: `Model "${model}" has no pinned price for ${leadProviderLabel(provider)}.` }));
-      }
-      store.transact(() => {
-        const current = store.getChatConfig();
-        store.setChatConfig({
-          provider,
-          model,
-          dailyTurns: current?.dailyTurns ?? 50,
-          weeklyCeilingMicrousd: current && current.weeklyCeilingMicrousd > 0 ? current.weeklyCeilingMicrousd : 25_000_000,
-          priceInMicrousd: price.inMicrousd,
-          priceOutMicrousd: price.outMicrousd,
-        }, who.name, now);
-      });
-    } else {
-      store.transact(() => {
-        const current = store.getChatConfig();
-        store.setChatConfig({
-          provider,
-          model,
-          dailyTurns: current?.dailyTurns ?? 50,
-          weeklyCeilingMicrousd: 0,
-          priceInMicrousd: 0,
-          priceOutMicrousd: 0,
-        }, who.name, now);
-      });
-    }
-    const saved = store.getChatConfig();
-    return respond(response, 200, "application/json", JSON.stringify({
-      ok: true,
-      provider: saved?.provider ?? provider,
-      agent: coordinatorAgentOf(saved?.provider ?? provider) ?? rawProvider,
-      model: saved?.model ?? model,
-      label: leadProviderLabel(saved?.provider ?? provider),
-      billing: subscription ? "subscription" : "metered",
-      available: availableLeadProviders(),
-    }));
   }
 
   /** Settings → Models, read from the saved catalog and the role rows at the scope being edited (the installation,
@@ -3968,6 +3855,122 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     if (["npx", "source", "desktop"].includes(method.kind)) return null;
     try { return consoleDriftWords({ version: current, dist: options.updates?.dist ?? currentRuntime(current).dist }, (options.updates?.command ?? commandRuntime)()); } catch { return null; }
   }
+  // ---- Lead coordinator providers (TUI / CLI / Engine). Kept last: src/password-freshness.test.ts pins this
+  // closure's functions by position.
+
+  function normalizeLeadProvider(raw: string | null | undefined): ChatProviderId | null {
+    if (typeof raw !== "string") return null;
+    const key = raw.trim().toLowerCase();
+    if (key === "claude" || key === "claude-subscription") return "claude-subscription";
+    if (key === "codex" || key === "codex-subscription") return "codex-subscription";
+    if (key === "gemini" || key === "neon" || key === "gemini-neon" || key === "gemini-subscription") return "gemini-subscription";
+    if (key === "grok" || key === "grok-subscription") return "grok-subscription";
+    if (key === "openrouter" || key === "openrouter-api") return "openrouter-api";
+    if (key === "anthropic" || key === "anthropic-api") return "anthropic-api";
+    return null;
+  }
+
+  function leadProviderLabel(provider: ChatProviderId): string {
+    switch (provider) {
+      case "claude-subscription": return "Claude Code";
+      case "codex-subscription": return "Codex";
+      case "gemini-subscription": return "Gemini / Neon";
+      case "grok-subscription": return "Grok";
+      case "openrouter-api": return "OpenRouter";
+      case "anthropic-api": return "Anthropic API";
+    }
+  }
+
+  function availableLeadProviders(): Array<{ provider: ChatProviderId; agent: string; label: string; billing: "subscription" | "metered"; ready: boolean }> {
+    const states = runtime.localSignIn?.states;
+    const detected = runtime.localAgents?.agents ?? [];
+    const detectedReady = (id: string) => detected.some(a => a.id === id && a.state === "signed-in");
+    return [
+      { provider: "claude-subscription", agent: "claude", label: "Claude Code", billing: "subscription", ready: states?.claude === "connected" || detectedReady("claude") },
+      { provider: "codex-subscription", agent: "codex", label: "Codex", billing: "subscription", ready: states?.codex === "connected" || detectedReady("codex") },
+      { provider: "gemini-subscription", agent: "gemini", label: "Gemini / Neon", billing: "subscription", ready: detectedReady("gemini") || detectedReady("antigravity") },
+      { provider: "grok-subscription", agent: "grok", label: "Grok", billing: "subscription", ready: detectedReady("grok") },
+      { provider: "openrouter-api", agent: "openrouter", label: "OpenRouter", billing: "metered", ready: chatKeyFor("openrouter-api") !== null },
+      { provider: "anthropic-api", agent: "anthropic", label: "Anthropic API", billing: "metered", ready: chatKeyFor("anthropic-api") !== null },
+    ];
+  }
+
+  /** POST /engine/lead/provider: switch Lead's coordinator provider/model cleanly via JSON (TUI / CLI / Web). */
+  async function leadProvider(ctx: HandlerContext): Promise<void> {
+    const { who, response, now, posted } = ctx;
+    if (store.isDemo()) {
+      return respond(response, 403, "application/json", JSON.stringify({ ok: false, error: "Lead provider cannot be changed in demo mode." }));
+    }
+    const rawProvider = posted.get("provider") ?? posted.get("agent") ?? "";
+    const provider = normalizeLeadProvider(rawProvider);
+    if (provider === null) {
+      return respond(response, 400, "application/json", JSON.stringify({
+        ok: false,
+        error: `Unsupported coordinator provider "${rawProvider}". Choose claude, codex, gemini, grok, openrouter, or anthropic.`,
+        available: availableLeadProviders(),
+      }));
+    }
+    const requestedModel = (posted.get("model") ?? "").trim();
+    const subscription = isSubscriptionChatProvider(provider);
+    const model = requestedModel !== ""
+      ? requestedModel
+      : subscription
+        ? "default"
+        : provider === "openrouter-api"
+          ? "anthropic/claude-sonnet-5"
+          : "claude-sonnet-5";
+    if (!validModelId(model)) {
+      return respond(response, 400, "application/json", JSON.stringify({ ok: false, error: "Invalid model id." }));
+    }
+    if (!subscription) {
+      const apiProvider = provider as DirectChatProviderId;
+      if (chatKeyFor(apiProvider) === null) {
+        return respond(response, 409, "application/json", JSON.stringify({
+          ok: false,
+          error: `No API key configured for ${leadProviderLabel(provider)} (set ${CHAT_KEY_ENV[apiProvider]} or save a key in Settings → Lead).`,
+          available: availableLeadProviders(),
+        }));
+      }
+      const price = priceOf(model);
+      if (price === null) {
+        return respond(response, 400, "application/json", JSON.stringify({ ok: false, error: `Model "${model}" has no pinned price for ${leadProviderLabel(provider)}.` }));
+      }
+      store.transact(() => {
+        const current = store.getChatConfig();
+        store.setChatConfig({
+          provider,
+          model,
+          dailyTurns: current?.dailyTurns ?? 50,
+          weeklyCeilingMicrousd: current && current.weeklyCeilingMicrousd > 0 ? current.weeklyCeilingMicrousd : 25_000_000,
+          priceInMicrousd: price.inMicrousd,
+          priceOutMicrousd: price.outMicrousd,
+        }, who.name, now);
+      });
+    } else {
+      store.transact(() => {
+        const current = store.getChatConfig();
+        store.setChatConfig({
+          provider,
+          model,
+          dailyTurns: current?.dailyTurns ?? 50,
+          weeklyCeilingMicrousd: 0,
+          priceInMicrousd: 0,
+          priceOutMicrousd: 0,
+        }, who.name, now);
+      });
+    }
+    const saved = store.getChatConfig();
+    return respond(response, 200, "application/json", JSON.stringify({
+      ok: true,
+      provider: saved?.provider ?? provider,
+      agent: coordinatorAgentOf(saved?.provider ?? provider) ?? rawProvider,
+      model: saved?.model ?? model,
+      label: leadProviderLabel(saved?.provider ?? provider),
+      billing: subscription ? "subscription" : "metered",
+      available: availableLeadProviders(),
+    }));
+  }
+
   return { registrations, modelsView };
 }
 
