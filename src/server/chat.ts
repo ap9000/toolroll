@@ -832,9 +832,10 @@ export function createChatHandlers(
     const body = readForm(posted, CONSOLE_FORMS.leadStop);
     if (who.via !== "cookie") return refuse(response, who, 403, "the lead is a browser surface");
     const back = safeChatReturn(body.get("return"));
-    const wanted = Number(body.get("turn") ?? "");
+    const rawTurn = (body.get("turn") ?? "").trim();
+    const wanted = rawTurn === "" ? null : Number(rawTurn);
     const live = store.liveLeadTurnFor(who.name);
-    if (!Number.isInteger(wanted) || live === null || live.id !== wanted) {
+    if (live === null || (wanted !== null && (!Number.isInteger(wanted) || live.id !== wanted))) {
       noteLead(who.session.csrf, null, "that turn has already finished");
       return redirect(response, chatReturnWithLatest(back));
     }

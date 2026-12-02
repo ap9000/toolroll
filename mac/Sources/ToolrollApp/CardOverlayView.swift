@@ -1027,28 +1027,31 @@ struct CardOverlayView: View {
                             HStack(spacing: 6) {
                                 ProgressView()
                                     .controlSize(.mini)
-                                Text(store.liveLeadTurn?.status.isEmpty == false ? store.liveLeadTurn!.status : "\(store.leadChat.leadName) is working…")
-                                    .font(.system(size: 11.5, weight: .medium))
-                                    .foregroundStyle(ToolrollPalette.muted)
-                                Spacer()
-                                if store.liveLeadTurn?.turnId != nil {
-                                    Button {
-                                        Task { await store.stopLeadTurn() }
-                                    } label: {
-                                        HStack(spacing: 3) {
-                                            Image(systemName: "stop.fill")
-                                                .font(.system(size: 8.5))
-                                            Text("Stop")
-                                                .font(.system(size: 10.5, weight: .semibold))
-                                        }
-                                        .foregroundStyle(ToolrollPalette.ink)
-                                        .padding(.horizontal, 7)
-                                        .padding(.vertical, 3)
-                                        .background(ToolrollPalette.raised, in: Capsule())
-                                        .overlay(Capsule().strokeBorder(ToolrollPalette.line, lineWidth: 1))
-                                    }
-                                    .buttonStyle(.plain)
+                                TimelineView(.periodic(from: .now, by: 1)) { context in
+                                    let base = store.liveLeadTurn?.status.isEmpty == false ? store.liveLeadTurn!.status : "\(store.leadChat.leadName) is working…"
+                                    let elapsed = store.leadTurnStartedAt.map { max(0, Int(context.date.timeIntervalSince($0))) } ?? 0
+                                    Text(elapsed >= 3 ? "\(base) · \(elapsed)s" : base)
+                                        .font(.system(size: 11.5, weight: .medium))
+                                        .foregroundStyle(ToolrollPalette.muted)
+                                        .monospacedDigit()
                                 }
+                                Spacer()
+                                Button {
+                                    Task { await store.stopLeadTurn() }
+                                } label: {
+                                    HStack(spacing: 3) {
+                                        Image(systemName: "stop.fill")
+                                            .font(.system(size: 8.5))
+                                        Text("Stop")
+                                            .font(.system(size: 10.5, weight: .semibold))
+                                    }
+                                    .foregroundStyle(ToolrollPalette.ink)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 3)
+                                    .background(ToolrollPalette.raised, in: Capsule())
+                                    .overlay(Capsule().strokeBorder(ToolrollPalette.line, lineWidth: 1))
+                                }
+                                .buttonStyle(.plain)
                             }
 
                             if let tools = store.liveLeadTurn?.tools, !tools.isEmpty {

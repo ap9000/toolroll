@@ -202,6 +202,7 @@ public final class WorkbenchStore {
     public var pendingDroppedFolderURL: URL? = nil
     public private(set) var isTakingBackLeadMessage: Bool = false
     public var liveLeadTurn: LiveLeadTurn? = nil
+    public var leadTurnStartedAt: Date? = nil
     public var lastNotifiedTaskId: String? = nil
     public var chatReplyDrafts: [String: String] = [:]
     public var chatReplyAttachments: [String: [ComposerAttachment]] = [:]
@@ -4365,6 +4366,7 @@ public final class WorkbenchStore {
         }
 
         do {
+            leadTurnStartedAt = Date()
             _ = try await client.sendLeadMessage(
                 message: finalMessage,
                 project: targetProject,
@@ -4376,11 +4378,13 @@ public final class WorkbenchStore {
                 leadChat = refreshed
                 if !refreshed.busy {
                     liveLeadTurn = nil
+                    leadTurnStartedAt = nil
                 }
             }
             startLeadBusyPollingIfNeeded()
             return nil
         } catch {
+            leadTurnStartedAt = nil
             let words = error.localizedDescription
             notice = WorkbenchNotice(kind: .refusal, message: words)
             return words
@@ -4390,13 +4394,15 @@ public final class WorkbenchStore {
     public func stopLeadTurn() async {
         if activeProfile.isDemo {
             liveLeadTurn = nil
+            leadTurnStartedAt = nil
             return
         }
         guard let client else { return }
-        guard let turnId = liveLeadTurn?.turnId else { return }
+        guard leadChat.busy || liveLeadTurn != nil else { return }
         do {
-            let reply = try await client.stopLeadTurn(turnId: turnId)
+            let reply = try await client.stopLeadTurn(turnId: liveLeadTurn?.turnId)
             liveLeadTurn = nil
+            leadTurnStartedAt = nil
             notice = WorkbenchNotice(kind: .info, message: reply)
             if let refreshed = try? await client.fetchLeadChat(project: selectedProject) {
                 leadChat = refreshed
@@ -5214,7 +5220,9 @@ public final class WorkbenchStore {
         guard room == "chat" || room.hasPrefix("chat?") else { return }
         if turn.done && !turn.ok {
             liveLeadTurn = nil
+            leadTurnStartedAt = nil
         } else {
+            if leadTurnStartedAt == nil { leadTurnStartedAt = Date() }
             liveLeadTurn = turn
         }
         if turn.done, let client {
@@ -5223,6 +5231,7 @@ public final class WorkbenchStore {
                 if !chat.busy {
                     leadBusyPollTask?.cancel()
                     liveLeadTurn = nil
+                    leadTurnStartedAt = nil
                 }
             }
         }

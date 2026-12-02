@@ -767,7 +767,7 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
     },
   },
   get_project_context: {
-    description: 'Find source excerpts or advisory import impact. Read-only; unavailable indexing falls back to source search.',
+    description: 'Find source excerpts or advisory import impact. Read-only; call once per topic with a focused query instead of repeating similar searches.',
     handle: (ctx, args) => {
       const repo = repoPathOf(ctx.who, args['repo']);
       if (!repo || !ctx.store.accountCanAccess(ctx.who.name, repo)) return { ok: false, message: 'Choose an available project from list_repos.' };

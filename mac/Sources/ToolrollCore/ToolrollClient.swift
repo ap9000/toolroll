@@ -1662,10 +1662,14 @@ public actor ToolrollClient {
         )
     }
 
-    public func stopLeadTurn(turnId: Int) async throws -> String {
+    public func stopLeadTurn(turnId: Int?) async throws -> String {
+        var fields: [(String, String)] = [("return", "/chat")]
+        if let turnId {
+            fields.append(("turn", String(turnId)))
+        }
         return try await sendFormAct(
             path: "/chat/mate/stop",
-            fields: [("return", "/chat"), ("turn", String(turnId))],
+            fields: fields,
             defaultDone: "Stopped."
         )
     }
@@ -2233,22 +2237,49 @@ public actor ToolrollClient {
                     }
                     var eventName = ""
                     var dataLines: [String] = []
-                    for try await line in bytes.lines {
-                        if Task.isCancelled { break }
+                    var lineBytes: [UInt8] = []
+                    lineBytes.reserveCapacity(512)
+                    func flushLine() {
+                        if lineBytes.last == 0x0D {
+                            lineBytes.removeLast()
+                        }
+                        let line = String(decoding: lineBytes, as: UTF8.self)
+                        lineBytes.removeAll(keepingCapacity: true)
                         if line.isEmpty {
-                            if let sig = SSEParser.parseFrame(event: eventName, data: dataLines.joined(separator: "\n")) {
-                                continuation.yield(sig)
+                            if !eventName.isEmpty || !dataLines.isEmpty {
+                                if let sig = SSEParser.parseFrame(event: eventName, data: dataLines.joined(separator: "\n")) {
+                                    continuation.yield(sig)
+                                }
                             }
                             eventName = ""
                             dataLines.removeAll(keepingCapacity: true)
                         } else if line.hasPrefix("event:") {
                             eventName = line.dropFirst(6).trimmingCharacters(in: .whitespaces)
                         } else if line.hasPrefix("data:") {
-                            dataLines.append(line.dropFirst(5).trimmingCharacters(in: .whitespaces))
+                            var value = String(line.dropFirst(5))
+                            if value.hasPrefix(" ") {
+                                value.removeFirst()
+                            }
+                            dataLines.append(value)
+                        }
+                    }
+                    for try await byte in bytes {
+                        if Task.isCancelled { break }
+                        if byte == 0x0A {
+                            flushLine()
+                        } else {
+                            lineBytes.append(byte)
+                        }
+                    }
+                    if !lineBytes.isEmpty {
+                        flushLine()
+                    }
+                    if !eventName.isEmpty || !dataLines.isEmpty {
+                        if let sig = SSEParser.parseFrame(event: eventName, data: dataLines.joined(separator: "\n")) {
+                            continuation.yield(sig)
                         }
                     }
                 } catch {
-                    // Network drop ends this stream; WorkbenchStore reconnects cleanly.
                 }
                 continuation.yield(.ended)
                 continuation.finish()

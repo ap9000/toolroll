@@ -36,7 +36,7 @@ export const REPLY_CAP_BYTES = 32_768;
 const MAX_PROPOSALS = 3;
 export const MAX_DEPTH = 6;
 export const MAX_OUTPUT_TOKENS = 2_048;
-export const TURN_WALL_CLOCK_MS = 120_000;
+export const TURN_WALL_CLOCK_MS = 240_000;
 
 // ---------------------------------------------------------------- pricing
 
