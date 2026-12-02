@@ -32,9 +32,14 @@ export type DirectChatQueuedSwitch = {
 
 export type DirectChatQueuedFollowUp = {
   owner: string;
+  /** The first message's request id; every queued message's id is in requestIds. */
   requestId: string;
+  /** Every message typed while the agent worked, oldest first, joined with a blank line. */
   prompt: string;
   queuedAt: string;
+  requestIds?: string[];
+  /** Why it hasn't gone out (the turn stopped or failed, or the send was refused): it goes out with the next message. */
+  held?: string | null;
 };
 
 export type DirectChatSwitchModelResult =
@@ -337,7 +342,7 @@ export class DirectChatHost {
       diff: thread.diffCache,
       running: turns.some(t => t.status === "running"),
       queuedSwitch: this.queuedSwitchByThread.get(thread.id) ?? null,
-      queuedFollowUp: this.queuedFollowUpByThread.get(thread.id) ?? null,
+      queuedFollowUp: this.queuedFollowUp(thread.id),
     };
   }
   attachFile(input: { owner: string; threadId: string; filename: string; mimeType?: string | undefined; bytes: Buffer }) {
@@ -406,10 +411,26 @@ export class DirectChatHost {
       const managed = assertManagedClonePath(this.stateRoot, thread.clonePath); if (!managed.ok) return { ok: false, status: 409, error: managed.error };
       const dup = this.qGet("SELECT * FROM direct_chat_turn WHERE thread_id = ? AND request_id = ?", thread.id, input.requestId);
       if (dup) return { ok: true, turn: this.mapTurn(dup), created: false };
-      const queuedFollowUp: DirectChatQueuedFollowUp = { owner: input.owner, requestId: input.requestId, prompt: trimmed, queuedAt: this.now().toISOString() };
-      this.queuedFollowUpByThread.set(thread.id, queuedFollowUp);
+      // A second message while the agent works joins the first (oldest first) instead of replacing it; a repeated
+      // request id hands back what is queued.
+      const existing = this.queuedFollowUp(thread.id);
+      const ids = existing === null ? [] : existing.requestIds ?? [existing.requestId];
+      if (existing !== null && ids.includes(input.requestId)) return { ok: true, queued: true, queuedFollowUp: existing };
+      const queuedFollowUp: DirectChatQueuedFollowUp = existing === null
+        ? { owner: input.owner, requestId: input.requestId, prompt: trimmed, queuedAt: this.now().toISOString(), requestIds: [input.requestId], held: null }
+        : { ...existing, prompt: `${existing.prompt}\n\n${trimmed}`, requestIds: [...ids, input.requestId] };
+      this.setQueuedFollowUp(thread.id, queuedFollowUp);
       this.touchAndNotify(thread.id);
       return { ok: true, queued: true, queuedFollowUp };
+    }
+    // A message held back from an earlier turn (it stopped or failed first) goes out ahead of this one.
+    const held = thread !== null && !this.isTurnRunning(thread.id) ? this.queuedFollowUp(thread.id) : null;
+    if (held !== null && held.held !== null && held.held !== undefined && input.prompt.trim() !== "") {
+      // Taken off the queue first (the send below must not find it again); put back if this send is refused.
+      this.setQueuedFollowUp(thread!.id, null);
+      const sent = await this.sendMessage({ ...input, prompt: `${held.prompt}\n\n${input.prompt.trim()}`, queueIfRunning: false });
+      if (!sent.ok) this.setQueuedFollowUp(thread!.id, held);
+      return sent;
     }
     if (thread === null || thread.provider !== "claude" || thread.isLegacy || this.fenceTurnFn === null) return this.sendMessageNow(input, null, null);
     if (thread.gitDir === null) return { ok: false, status: 409, error: "This chat has no isolated Git folder, so its agent can't be fenced. Start a new chat instead." };
@@ -602,7 +623,7 @@ export class DirectChatHost {
     if (this.isTurnRunning(thread.id)) { const stopAttempt = this.stopThread(input.owner, thread.id); if (!stopAttempt.ok) return stopAttempt; if (stopAttempt.stopping) return { ok: false, status: 409, code: "turn_stopping", error: "This chat's agent is still stopping. Wait a moment for it to exit, then delete." }; }
     if (!input.discardChanges && !input.keepClone && this.hasUnmergedChanges(thread)) return { ok: false, status: 409, code: "unmerged_changes", error: "This chat has unmerged changes. Confirm discarding changes or choose to keep the branch." };
     this.queuedSwitchByThread.delete(thread.id);
-    this.queuedFollowUpByThread.delete(thread.id);
+    this.setQueuedFollowUp(thread.id, null);
     this.pendingSwitchFrom.delete(thread.id);
     this.pendingHandoffPrompt.delete(thread.id);
     this.setProviderOverride(thread.id, "claude");
@@ -631,21 +652,52 @@ export class DirectChatHost {
         this.applyModelSwitchNow(currentThread, queuedSwitch, { diff });
       }
     }
-    const queuedFollowUp = this.queuedFollowUpByThread.get(thread.id);
-    if (queuedFollowUp !== undefined) {
-      this.queuedFollowUpByThread.delete(thread.id);
+    const queuedFollowUp = this.queuedFollowUp(thread.id);
+    if (queuedFollowUp !== null && (queuedFollowUp.held === null || queuedFollowUp.held === undefined)) {
       if (settled.status === "completed") {
+        // Sent as the next turn. A refusal keeps the message, held, with why: it goes out with the next message.
+        this.setQueuedFollowUp(thread.id, null);
+        const keep = (why: string) => { this.setQueuedFollowUp(thread.id, { ...queuedFollowUp, held: why }); this.onNotify({ threadId: thread.id, turnId: turn.id, event: "change" }); };
         this.trackCleanup(
           this.sendMessage({
             owner: queuedFollowUp.owner,
             threadId: thread.id,
             requestId: queuedFollowUp.requestId,
             prompt: queuedFollowUp.prompt,
-          }).then(() => undefined, () => undefined),
+          }).then(
+            sent => { if (!sent.ok) keep(`Your queued message couldn't be sent (${sent.error}). It goes out with your next message.`); },
+            error => keep(`Your queued message couldn't be sent (${error instanceof Error ? error.message : String(error)}). It goes out with your next message.`),
+          ),
         );
+      } else {
+        // Stopped or failed first: never dropped, and never sent on its own after a stop.
+        this.setQueuedFollowUp(thread.id, { ...queuedFollowUp, held: settled.status === "failed" ? "The agent hit an error before your queued message went out. It goes out with your next message." : "You stopped the agent before your queued message went out. It goes out with your next message." });
       }
     }
     this.onNotify({ threadId: thread.id, turnId: turn.id, event: "change" });
+  }
+  private queuedFollowUpsLoaded = false;
+  private get queuedFollowUpsFile(): string { return join(this.stateRoot, "direct-chat", "queued-follow-ups.json"); }
+  /** The thread's queued follow-up, read from the sidecar once per host so a restart keeps it. */
+  private queuedFollowUp(threadId: string): DirectChatQueuedFollowUp | null {
+    if (!this.queuedFollowUpsLoaded) {
+      this.queuedFollowUpsLoaded = true;
+      try {
+        const saved = JSON.parse(readFileSync(this.queuedFollowUpsFile, "utf8")) as Record<string, DirectChatQueuedFollowUp>;
+        for (const [id, one] of Object.entries(saved)) if (HEX32.test(id) && typeof one?.prompt === "string" && typeof one.requestId === "string") this.queuedFollowUpByThread.set(id, one);
+      } catch { /* none saved yet */ }
+    }
+    return this.queuedFollowUpByThread.get(threadId) ?? null;
+  }
+  private setQueuedFollowUp(threadId: string, value: DirectChatQueuedFollowUp | null): void {
+    this.queuedFollowUp(threadId);
+    if (value === null) this.queuedFollowUpByThread.delete(threadId); else this.queuedFollowUpByThread.set(threadId, value);
+    try {
+      mkdirSync(dirname(this.queuedFollowUpsFile), { recursive: true, mode: 0o700 });
+      const tmp = `${this.queuedFollowUpsFile}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+      writeFileSync(tmp, JSON.stringify(Object.fromEntries(this.queuedFollowUpByThread)), { mode: 0o600 });
+      renameSync(tmp, this.queuedFollowUpsFile);
+    } catch { /* kept in memory; the next write tries again */ }
   }
   private runningTurnPairs() {
     return this.qAll("SELECT t.* FROM direct_chat_turn t JOIN direct_chat_thread th ON th.id = t.thread_id WHERE t.status = 'running' AND th.archived_at IS NULL")

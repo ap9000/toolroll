@@ -357,23 +357,18 @@ describe("Pi Direct Chat provider, catalog, agent detection, and task handoff", 
     expect(viaFile.agents.find(a => a.id === "pi")).toMatchObject({ state: "signed-in", how: "login file" });
     expect(JSON.stringify(viaFile)).not.toContain("sk-ant-never-read");
 
-    // Task handoff to pi
+    // Tasks can't be built by Pi yet (it isn't a task provider): a task handoff to Pi says so and changes nothing,
+    // and Pi isn't offered as a task's handoff target. Direct Chat still hands off to Pi.
     const store = openStore(":memory:");
     try {
       const now = new Date("2026-12-02T12:00:00.000Z");
       store.createTask({ id: "t-pi-handoff", title: "Hand off to Pi" }, now);
-      const ref = store.refFor("built-in", "t-pi-handoff");
-      store.pinTaskAgent(ref.id, "claude", "opus");
       const preview = previewTaskHandoff(store, "t-pi-handoff", { now });
-      expect(preview?.readyAgents).toContain("pi");
+      expect(preview?.readyAgents.map(one => one.id)).not.toContain("pi");
       const res = executeTaskHandoff(store, { taskId: "t-pi-handoff", toAgent: "pi", toModel: "default", note: "Continue with Pi.", by: "alex", now });
-      expect(res.ok).toBe(true);
-      if (res.ok) {
-        expect(res.fromAgent).toBe("claude");
-        expect(res.toAgent).toBe("pi");
-        expect(res.relayChain).toEqual(["claude", "pi"]);
-      }
-      expect(store.lookupRef("t-pi-handoff")?.agentProvider).toBe("pi");
+      expect(res).toMatchObject({ ok: false, reason: "invalid-agent" });
+      if (!res.ok) expect(res.error).toContain("Direct Chat");
+      expect(store.lookupRef("t-pi-handoff")?.agentProvider).toBeNull();
     } finally {
       store.close();
     }
@@ -637,6 +632,66 @@ describe("Mid-turn in-chat harness switching (Claude -> Codex, Claude -> Pi) & W
       expect(spawned[1]?.args[3]).toContain("[Agent Handoff Packet v1]");
       expect(spawned[1]?.args[3]).toContain("Relay: claude -> pi");
       expect(spawned[1]?.args[3]).toContain("Now polish with Pi");
+    } finally {
+      host.close();
+      store.close();
+    }
+  });
+
+  test("messages typed while the agent works are never lost: they join, survive a restart, and a stop holds them for the next send", async () => {
+    const root = tempDir("dc-queue-keep-");
+    const repo = makeGitRepo(root);
+    const store = openStore(join(root, "state.db"));
+    const custody = new FakeCustody();
+    let pidSeq = 450;
+    const spawned: Array<{ binary: string; args: string[]; logPath: string }> = [];
+    const seams = {
+      stateRoot: join(root, "state"),
+      custody,
+      bootId: () => "boot-1",
+      locateBinary: (p: string) => `/fake/${p}`,
+      spawnTurn: (i: { binary: string; args: string[]; logPath: string }) => {
+        spawned.push({ binary: i.binary, args: i.args, logPath: i.logPath });
+        mkdirSync(dirname(i.logPath), { recursive: true });
+        writeFileSync(i.logPath, "", { mode: 0o600 });
+        const pid = fakePid(pidSeq++);
+        custody.add(pid, pid, `s-${pid}`);
+        return { pid, pgid: pid, startIdentity: `s-${pid}` };
+      },
+    };
+    const host = new DirectChatHost(store, seams);
+    try {
+      const started = await host.createThread({ owner: "alex", localGeneration: 1, accountGeneration: 1, requestId: "c".repeat(32), repo, provider: "claude", modelId: "opus", prompt: "Scaffold CLI handler" });
+      if (!started.ok) throw new Error(started.error);
+      const id = started.thread.id;
+      const queue = (requestId: string, prompt: string) => host.sendMessage({ owner: "alex", threadId: id, requestId, prompt, queueIfRunning: true });
+
+      // Two messages while the agent works: the second joins the first; a repeated send changes nothing.
+      expect(await queue("d".repeat(32), "Also add a --json flag")).toMatchObject({ ok: true, queued: true });
+      expect(await queue("e".repeat(32), "And a test for it")).toMatchObject({ ok: true, queued: true });
+      expect(await queue("d".repeat(32), "Also add a --json flag")).toMatchObject({ ok: true, queued: true });
+      expect(host.getThread("alex", id)!.queuedFollowUp).toMatchObject({ prompt: "Also add a --json flag\n\nAnd a test for it", held: null });
+
+      // Toolroll restarts: the queue is still there.
+      const restarted = new DirectChatHost(store, seams);
+      expect(restarted.getThread("alex", id)!.queuedFollowUp).toMatchObject({ prompt: "Also add a --json flag\n\nAnd a test for it" });
+      restarted.close();
+
+      // The person stops the agent: the messages aren't sent on their own, and aren't dropped.
+      host.stopThread("alex", id);
+      custody.kill(started.turn.pid!);
+      host.reconcileRunningTurns();
+      await host.drainPendingCleanups();
+      const stopped = host.getThread("alex", id)!;
+      expect(stopped.turns).toHaveLength(1);
+      expect(stopped.queuedFollowUp?.held).toContain("You stopped the agent");
+
+      // The next message carries them, oldest first.
+      const next = await host.sendMessage({ owner: "alex", threadId: id, requestId: "f".repeat(32), prompt: "Then run the tests" });
+      expect(next.ok).toBe(true);
+      const after = host.getThread("alex", id)!;
+      expect(after.queuedFollowUp).toBeNull();
+      expect(after.turns.at(-1)?.userPrompt).toBe("Also add a --json flag\n\nAnd a test for it\n\nThen run the tests");
     } finally {
       host.close();
       store.close();

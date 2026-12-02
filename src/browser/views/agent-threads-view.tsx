@@ -710,7 +710,7 @@ export function DirectChatDetailView({ view }: { view: BrowserDirectChatDetailVi
             <>
               <KNote>It's working on your last message. You can pick the next harness above while it finishes.</KNote>
               {view.queuedFollowUp !== null && view.queuedFollowUp !== undefined && (
-                <p className="k-note" data-direct-chat-queued-followup="">Queued follow-up: {view.queuedFollowUp.prompt}</p>
+                <p className="k-note" data-direct-chat-queued-followup="">{view.queuedFollowUp.held ? `${view.queuedFollowUp.held} ` : "Sends when the agent finishes: "}{view.queuedFollowUp.prompt}</p>
               )}
             </>
           ) : (
