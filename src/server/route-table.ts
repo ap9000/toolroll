@@ -243,8 +243,8 @@ const LOCAL_POSTS: Readonly<Record<string, LocalOwnerAct>> = Object.freeze({
   "api.direct-chats.handoff": "direct-chat-manage",
   "engine.direct-chats.handoff": "direct-chat-manage",
   // Agent-to-agent task handoff: transfer a live task's worktree/branch to another agent.
-  "api.tasks.handoff": "handoff-task",
-  "engine.tasks.handoff": "handoff-task",
+  "api.tasks.handoff": "change-task-agents",
+  "engine.tasks.handoff": "change-task-agents",
   // Universal Lead coordinator selection from the TUI / Engine API.
   "engine.lead.provider": "choose-default-agent",
   // The Agents screen (terminal workbench): an agent's own sign-in or install in a pane, looking for agents again, and

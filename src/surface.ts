@@ -652,7 +652,7 @@ const LOCAL_ALLOW: Readonly<Record<string, LocalOwnerAct>> = {
   chat: "lead-send",
   "task steer": "lead-send",
   "task send": "lead-send",
-  "task handoff": "handoff-task",
+  "task handoff": "change-task-agents",
   "task approve": "approve-plan",
   decide: "answer-question",
   "task stop": "stop-run",

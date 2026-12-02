@@ -156,8 +156,6 @@ export const LOCAL_OWNER_ACTS = Object.freeze([
   "manage-directions",
   // Shared Browser (`browser.v1`): open, take over, forward human input, trigger host-side 1Password fill, and close.
   "shared-browser",
-  // Agent-to-agent task handoff: transfer a task's live worktree/branch to another configured agent with a compact Handoff Packet.
-  "handoff-task",
 ] as const);
 export type LocalOwnerAct = (typeof LOCAL_OWNER_ACTS)[number];
 /**
@@ -341,7 +339,7 @@ export const CHAT_ACTION_LOCAL_ACTS: Readonly<Record<ChatAction, LocalOwnerAct |
   direct_chat_reply: "direct-chat-send",
   direct_chat_promote: "file-task",
   direct_chat_ship: "direct-chat-ship",
-  task_handoff: "handoff-task",
+  task_handoff: "change-task-agents",
   workflow_orchestrate: "file-task",
 });
 

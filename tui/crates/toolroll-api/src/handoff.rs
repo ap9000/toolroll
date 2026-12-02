@@ -25,7 +25,8 @@ pub struct AgentHandoffPreview {
     pub from_agent: String,
     #[serde(default)]
     pub branch: Option<String>,
-    #[serde(default)]
+    /// How many files changed: the server sends the file list (`changedFiles`); a number decodes too.
+    #[serde(default, deserialize_with = "count_or_list")]
     pub changed_files: usize,
     #[serde(default)]
     pub insertions: i64,
@@ -37,6 +38,16 @@ pub struct AgentHandoffPreview {
     pub relay_chain: Vec<String>,
     #[serde(default)]
     pub ready_agents: Vec<HandoffReadyAgent>,
+}
+
+/// A count given as a number, or as a list whose length is the count.
+fn count_or_list<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<usize, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(match value {
+        serde_json::Value::Number(n) => n.as_u64().unwrap_or(0) as usize,
+        serde_json::Value::Array(items) => items.len(),
+        _ => 0,
+    })
 }
 
 /// Outcome returned by `POST /engine/tasks/:id/handoff` or `POST /engine/direct-chats/:id/handoff`.
@@ -145,4 +156,26 @@ pub fn format_relay_chain(chain: &[String]) -> String {
         .filter(|s| !s.is_empty())
         .collect::<Vec<_>>()
         .join(" ▸ ")
+}
+
+#[cfg(test)]
+mod preview_contract {
+    use super::*;
+
+    /// The preview exactly as the engine sends it (src/agent-handoff.ts previewTaskHandoff): it must decode whole,
+    /// or the handoff picker silently falls back to guessed agents.
+    #[test]
+    fn decodes_the_engine_preview() {
+        let body = r#"{"ok":true,"taskId":"t-1","title":"Fix it","repo":"/r","currentAgent":"claude","fromAgent":"claude",
+            "currentModel":"claude-opus-5-5","coordinator":null,"branch":"toolroll/t-1","headSha":"abc","worktreeActive":true,
+            "changedFiles":["a.ts","b.ts"],"changedFilesCount":2,"insertions":3,"deletions":1,"diffStat":"","checkStatus":"none",
+            "checkSummary":{"status":"none","command":null,"summary":null},"standingDirectionsCount":0,"relayChain":["claude"],
+            "readyAgents":[{"id":"codex","name":"Codex","model":"gpt-6-astra","models":["gpt-6-astra"]}]}"#;
+        let preview: AgentHandoffPreview = serde_json::from_str(body).expect("the engine preview decodes");
+        assert_eq!(preview.from_agent, "claude");
+        assert_eq!(preview.changed_files, 2);
+        assert_eq!(preview.ready_agents.len(), 1);
+        assert_eq!(preview.ready_agents[0].id, "codex");
+        assert_eq!(preview.ready_agents[0].model.as_deref(), Some("gpt-6-astra"));
+    }
 }

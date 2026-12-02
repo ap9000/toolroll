@@ -25,6 +25,13 @@ import { addStandingDirection } from "./standing-directions.js";
 import { openStore, type Store } from "./store.js";
 
 const tempDirs: string[] = [];
+
+/** Codex and Gemini configured as builders (the strong and light tiers): the targets a handoff may pick. */
+function configureBuilders(store: Store, now: Date): void {
+  for (const phase of ["plan", "build", "review"]) store.setPhaseConfig("installation", phase, "claude", "claude-opus-5-5", "test", now);
+  store.setPhaseTierConfig("installation", "build", "strong", "codex", "gpt-6-astra", "test", now);
+  store.setPhaseTierConfig("installation", "build", "light", "gemini", "gemini-4-neon", "test", now);
+}
 function makeTempDir(prefix: string): string {
   const dir = mkdtempSync(join(tmpdir(), prefix));
   tempDirs.push(dir);
@@ -153,13 +160,15 @@ describe("task worktree handoff, relay chains, and live tiles", () => {
       store.createTask({ id: "t-handoff", title: "Ship handoff engine" }, now);
       const ref = store.refFor("built-in", "t-handoff");
       store.placeTask(ref.id, repoDir, {}, now);
-      store.pinTaskAgent(ref.id, "claude", "opus");
+      const op = addApprover(store, "operator", now);
+      if (!op.ok) throw new Error("approver failed");
       store.setChatConfig(
         { provider: "gemini-subscription", model: "gemini-4-neon", dailyTurns: 50, weeklyCeilingMicrousd: 0, priceInMicrousd: 0, priceOutMicrousd: 0 },
         "operator",
         now,
       );
       addStandingDirection(store, { scope: "global", text: "Always run unit tests before handoff.", enabled: true }, now);
+      configureBuilders(store, now);
 
       // Record a running builder run pointing at this live worktree.
       const leaseId = "lease-handoff-1";
@@ -178,6 +187,31 @@ describe("task worktree handoff, relay chains, and live tiles", () => {
       expect(preview!.insertions).toBeGreaterThanOrEqual(2);
       expect(preview!.standingDirectionsCount).toBe(1);
 
+      // The preview offers exactly the configured builders, each with the model a handoff uses.
+      expect(preview!.readyAgents).toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: "codex", model: "gpt-6-astra" }),
+        expect.objectContaining({ id: "gemini", model: "gemini-4-neon" }),
+      ]));
+      expect(preview!.readyAgents.map(one => one.id)).not.toContain("pi");
+
+      // Off this computer, a running task isn't switched under its run: the person is told what to do.
+      const whileRunning = executeTaskHandoff(store, { taskId: "t-handoff", toAgent: "codex", by: "operator", now });
+      expect(whileRunning).toMatchObject({ ok: false, reason: "running" });
+      expect(store.listSteerNotes(ref.id)).toHaveLength(0);
+      // The run lets the task go.
+      store.handle.prepare("DELETE FROM claim WHERE task_ref = ?").run(ref.id);
+
+      // Pi and an agent that isn't set up are refused in words, and nothing changes.
+      expect(executeTaskHandoff(store, { taskId: "t-handoff", toAgent: "pi", by: "operator", now })).toMatchObject({ ok: false, reason: "invalid-agent" });
+      const unset = executeTaskHandoff(store, { taskId: "t-handoff", toAgent: "grok", by: "operator", now });
+      expect(unset).toMatchObject({ ok: false, reason: "not-configured" });
+      if (!unset.ok) expect(unset.error).toContain("Settings → Models");
+      expect(executeTaskHandoff(store, { taskId: "t-handoff", toAgent: "codex", toModel: "gpt-1", by: "operator", now })).toMatchObject({ ok: false, reason: "invalid-model" });
+      // A flow's pin wins over any handoff, so the handoff says so instead of seeming to work.
+      store.pinTaskAgent(ref.id, "claude", "claude-opus-5-5");
+      expect(executeTaskHandoff(store, { taskId: "t-handoff", toAgent: "codex", by: "operator", now })).toMatchObject({ ok: false, reason: "pinned" });
+      store.handle.prepare("UPDATE task_ref SET agent_provider = NULL, agent_model = NULL WHERE id = ?").run(ref.id);
+
       // Hop 1: claude -> codex
       const hop1 = executeTaskHandoff(store, {
         taskId: "t-handoff",
@@ -187,12 +221,14 @@ describe("task worktree handoff, relay chains, and live tiles", () => {
         by: "operator",
         now,
       });
-      expect(hop1.ok).toBe(true);
+      expect(hop1, JSON.stringify(hop1).slice(0, 400)).toMatchObject({ ok: true });
       if (!hop1.ok) throw new Error("expected hop1 ok");
       expect(hop1.fromAgent).toBe("claude");
       expect(hop1.toAgent).toBe("codex");
       expect(hop1.toModel).toBe("gpt-6-astra");
       expect(hop1.relayChain).toEqual(["claude", "codex"]);
+      expect(hop1.state).toBe("switched");
+      expect(hop1.words).toContain("Codex (gpt-6-astra) is the builder now");
       expect(hop1.packetSummary.bytes).toBeLessThanOrEqual(HANDOFF_PACKET_MAX_BYTES);
 
       // Uncommitted changes must still be intact on disk!
@@ -201,19 +237,16 @@ describe("task worktree handoff, relay chains, and live tiles", () => {
 
       // Task ref updated & steering note attached.
       const updatedRef = store.lookupRef("t-handoff")!;
-      expect(updatedRef.agentProvider).toBe("codex");
-      expect(updatedRef.agentModel).toBe("gpt-6-astra");
       expect(updatedRef.routeOverrides?.find(o => o.phase === "build")).toMatchObject({ provider: "codex", model: "gpt-6-astra" });
       const steers = store.listSteerNotes(ref.id);
       expect(steers.length).toBe(1);
       expect(steers[0]!.note).toContain("[Agent Handoff Packet v1]");
       expect(steers[0]!.note).toContain("Harden edge-case tests");
 
-      // Hop 2: codex -> gemini
+      // Hop 2: codex -> gemini, no model named: the configured one is used.
       const hop2 = executeTaskHandoff(store, {
         taskId: "t-handoff",
         toAgent: "gemini",
-        toModel: "gemini-4-neon",
         note: "Final architecture polish.",
         by: "operator",
         now: new Date(now.getTime() + 1_000),
@@ -221,6 +254,12 @@ describe("task worktree handoff, relay chains, and live tiles", () => {
       expect(hop2.ok).toBe(true);
       if (!hop2.ok) throw new Error("expected hop2 ok");
       expect(hop2.relayChain).toEqual(["claude", "codex", "gemini"]);
+      expect(hop2.toModel).toBe("gemini-4-neon");
+      expect(store.lookupRef("t-handoff")!.routeOverrides?.find(o => o.phase === "build")).toMatchObject({ provider: "gemini", model: "gemini-4-neon" });
+
+      // A new run takes the task again.
+      store.handle.prepare("INSERT INTO claim (lease_id, task_ref, lease_generation, runner, acquired_at, expires_at, heartbeat_at) VALUES (?, ?, 2, ?, ?, ?, ?)")
+        .run(leaseId, ref.id, "local-mac", now.toISOString(), new Date(now.getTime() + 60_000).toISOString(), now.toISOString());
 
       // Live tile includes coordinator + relayChain for the TUI Fleet tree.
       const tiles = agentsLiveOf(store, new Date(now.getTime() + 2_000), { canSee: () => true, localRunner: "local-mac" });
@@ -299,7 +338,7 @@ describe("HTTP/Engine handoff & universal coordinator endpoints", () => {
     store.createTask({ id: "t-api-1", title: "API handoff task" }, now);
     const ref = store.refFor("built-in", "t-api-1");
     store.placeTask(ref.id, repoDir, {}, now);
-    store.pinTaskAgent(ref.id, "claude", "sonnet");
+    configureBuilders(store, now);
 
     // 1. Switch Lead coordinator to Gemini 4 Neon via POST /engine/lead/provider
     const switchLead = await sendHttp(port, "/engine/lead/provider", "POST", {
@@ -324,7 +363,8 @@ describe("HTTP/Engine handoff & universal coordinator endpoints", () => {
       expect(res.status).toBe(200);
       const parsed = JSON.parse(res.body);
       expect(parsed).toMatchObject({ ok: true, taskId: "t-api-1", currentAgent: "claude", coordinator: "gemini" });
-      expect(Array.isArray(parsed.readyAgents)).toBe(true);
+      expect(parsed.readyAgents).toEqual(expect.arrayContaining([expect.objectContaining({ id: "codex", name: "Codex", model: "gpt-6-astra" })]));
+      expect(parsed.fromAgent).toBe("claude");
     }
 
     // 3. Execute task handoff via POST /engine/tasks/:id/handoff
@@ -341,7 +381,9 @@ describe("HTTP/Engine handoff & universal coordinator endpoints", () => {
       toAgent: "codex",
       toModel: "gpt-6-astra",
       relayChain: ["claude", "codex"],
+      state: "switched",
     });
+    expect(handedJson.message).toContain("Codex (gpt-6-astra) is the builder now");
     expect(handedJson.packetSummary.bytes).toBeLessThanOrEqual(HANDOFF_PACKET_MAX_BYTES);
   });
 
@@ -411,7 +453,7 @@ describe("Lead deferred tools: handoff_task & orchestrate_workflow", () => {
       store.createTask({ id: "t-lead-1", title: "Build auth middleware" }, now);
       const ref = store.refFor("built-in", "t-lead-1");
       store.placeTask(ref.id, repo, {}, now);
-      store.pinTaskAgent(ref.id, "claude", "opus");
+      configureBuilders(store, now);
 
       const verified = verifyApproverStanding(store, "operator", 1, [repo]);
       if (!verified.ok) throw new Error("verified approver failed");
@@ -477,7 +519,7 @@ describe("Lead deferred tools: handoff_task & orchestrate_workflow", () => {
 
       const exec1 = confirmLeadProposal(store, who, drafted[0]!.id, now, { authority: "full", via: "web", confirm: true, person: true });
       expect(exec1.ok, JSON.stringify(exec1)).toBe(true);
-      expect(store.lookupRef("t-lead-1")?.agentProvider).toBe("codex");
+      expect(store.lookupRef("t-lead-1")?.routeOverrides?.find(o => o.phase === "build")).toMatchObject({ provider: "codex" });
 
       const wfPayload = drafted[1]!.payload;
       const action2 = prepareSharedAction(store, who, "workflow_orchestrate", wfPayload["request"] as Record<string, unknown>, undefined, now);
@@ -490,8 +532,10 @@ describe("Lead deferred tools: handoff_task & orchestrate_workflow", () => {
       const stage2 = allTasks.find(t => t.title === "Review & harden billing tests");
       expect(stage1).toBeDefined();
       expect(stage2).toBeDefined();
-      expect(store.lookupRef(stage1!.id)?.agentProvider).toBe("claude");
-      expect(store.lookupRef(stage2!.id)?.agentProvider).toBe("codex");
+      // Each stage's builder is an override on a configured choice ("opus" names claude-opus-5-5), never a pin.
+      expect(store.lookupRef(stage1!.id)?.agentProvider).toBeNull();
+      expect(store.lookupRef(stage1!.id)?.routeOverrides?.find(o => o.phase === "build")).toMatchObject({ provider: "claude", model: "claude-opus-5-5" });
+      expect(store.lookupRef(stage2!.id)?.routeOverrides?.find(o => o.phase === "build")).toMatchObject({ provider: "codex", model: "gpt-6-astra" });
       expect(store.blockers(stage2!.id)).toContain(stage1!.id);
     } finally {
       store.close();

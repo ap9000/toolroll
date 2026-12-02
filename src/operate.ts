@@ -10893,8 +10893,10 @@ async function handoffTaskCommand(
     headSha: res.headSha,
     relayChain: res.relayChain,
     packetSummary: res.packetSummary,
+    state: res.state,
+    message: res.words,
   }, () => [
-    `Handed off ${res.taskId}: ${res.fromAgent} -> ${res.toAgent}${res.toModel ? ` (${res.toModel})` : ""}`,
+    res.words,
     `  relay    ${res.relayChain.join(" -> ")}`,
     ...(res.branch ? [`  branch   ${res.branch}${res.headSha ? ` @ ${res.headSha.slice(0, 10)}` : ""}`] : []),
     `  changes  ${res.packetSummary.changedFilesCount} files (+${res.packetSummary.insertions}/-${res.packetSummary.deletions}) · packet ${res.packetSummary.bytes} B`,

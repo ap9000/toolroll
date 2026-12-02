@@ -50,7 +50,7 @@ test("every route row is marked for the local owner; an allow names one of its a
     "api.direct-chats.handoff=direct-chat-manage",
     // Standing Directions: global and project rules managed via HTTP / Engine API.
     "api.directions.add=manage-directions", "api.directions.remove=manage-directions", "api.directions.update=manage-directions",
-    "api.tasks.handoff=handoff-task",
+    "api.tasks.handoff=change-task-agents",
     "chat.attachments=lead-send", "chat.file=file-task", "chat.mate-end=lead-send", "chat.mate-follow=lead-send", "chat.mate-mint=lead-send",
     "chat.mate-stop=lead-send", "chat.mate-take-back=lead-send", "chat.proposal.confirm=lead-send", "chat.proposal.dismiss=lead-send", "chat.queued-remove=lead-send", "chat.send=lead-send",
     "decision.answer=answer-question",
@@ -66,7 +66,7 @@ test("every route row is marked for the local owner; an allow names one of its a
     "engine.direct-chats.handoff=direct-chat-manage",
     "engine.directions.add=manage-directions", "engine.directions.remove=manage-directions", "engine.directions.update=manage-directions",
     "engine.lead.provider=choose-default-agent",
-    "engine.tasks.handoff=handoff-task",
+    "engine.tasks.handoff=change-task-agents",
     // The Mac app's Automations screen: pause, resume and run now (check or press) of an existing trigger, each its own act
     // (flows.ts triggerAct re-checks it); share, renew, secret, setup, sender, scope, remove, unshare and dropped stay denied.
     "flow.trigger.check=trigger-run", "flow.trigger.pause=trigger-pause", "flow.trigger.press=trigger-run", "flow.trigger.resume=trigger-resume",
@@ -158,7 +158,7 @@ test("every lead proposal kind and chat operation is decided, and the decisions 
   expect(Object.keys(CHAT_TASK_ACTION_LOCAL_ACTS).sort()).toEqual(Object.keys(CHAT_TASK_ACTIONS).sort());
   expect(Object.entries(CHAT_ACTION_LOCAL_ACTS).filter(([, act]) => act !== null).sort()).toEqual([
     ["code_map_switch", "code-map-switch"], ["direct_chat_promote", "file-task"], ["direct_chat_reply", "direct-chat-send"], ["direct_chat_ship", "direct-chat-ship"], ["direct_chat_start", "direct-chat-start"],
-    ["result_accept", "complete-task"], ["scope_approve", "approve-plan"], ["suggestion_not_now", "dismiss-suggestion"], ["task_cancel", "stop-run"], ["task_handoff", "handoff-task"], ["task_resume", "resume-run"],
+    ["result_accept", "complete-task"], ["scope_approve", "approve-plan"], ["suggestion_not_now", "dismiss-suggestion"], ["task_cancel", "stop-run"], ["task_handoff", "change-task-agents"], ["task_resume", "resume-run"],
     // A Start card is the fast start's own act: the console's tasks.fast route, said in chat.
     ["task_start", "build-now"], ["trial_stop", "trial-stop"], ["workflow_orchestrate", "file-task"]]);
 });

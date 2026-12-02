@@ -22,8 +22,7 @@ import { lessonNoteOf } from "./lesson-notes.js";
 import { decideProposal, listProposals } from "./memory-pass.js";
 import { authPauseOf, liftAuthPause } from "./provider-auth.js";
 import { isProviderId, validModelId } from "./provider.js";
-import { executeTaskHandoff, previewTaskHandoff } from "./agent-handoff.js";
-import { canonicalOverridesJson, type RouteOverride } from "./phase-routing.js";
+import { buildTargetsOf, configuredModelNamed, executeTaskHandoff, previewTaskHandoff } from "./agent-handoff.js";
 import { approverStandsNow, familyRepoOf } from "./tidy.js";
 import { chatApproveMode, effectiveChatApproval, type ChatApprovalLimits } from "./chat-approval.js";
 import { cardTermsDigest, chatLimitProblem, scopeTermsText, shownAsWritten, type CardChannel } from "./chat-terms.js";
@@ -1864,7 +1863,7 @@ const ACTION_HANDLERS: Record<ChatAction, ActionSpec> = {
     prepare: ({ store, repo, input, root, now }) => {
       const taskId = text(input, "task", 64);
       const toAgent = text(input, "toAgent", 40).toLowerCase();
-      if (!isProviderId(toAgent)) throw Error(`Unsupported target agent "${toAgent}".`);
+      if (!isProviderId(toAgent)) throw Error(toAgent === "pi" ? "Pi works in Direct Chat. Tasks can't be built by Pi yet." : `"${toAgent}" isn't an agent Toolroll can hand a task to.`);
       const toModel = typeof input["toModel"] === "string" && input["toModel"].trim() !== "" ? input["toModel"].trim() : null;
       if (toModel !== null && !validModelId(toModel)) throw Error("Invalid target model id.");
       const note = typeof input["note"] === "string" ? input["note"].trim().slice(0, 1000) : "";
@@ -1899,14 +1898,14 @@ const ACTION_HANDLERS: Record<ChatAction, ActionSpec> = {
       });
       if (!done.ok) throw Error(done.error);
       return actionDone(
-        `Handed off ${done.taskId} from ${done.fromAgent} to ${done.toAgent}${done.toModel ? ` (${done.toModel})` : ""}. Relay: ${done.relayChain.join(" -> ")}.`,
+        done.words,
         `/t/${encodeURIComponent(done.taskId)}`,
         done.taskId,
       );
     },
   },
   workflow_orchestrate: {
-    prepare: ({ repo, input }) => {
+    prepare: ({ store, repo, input }) => {
       const title = text(input, "title", 160);
       const goal = text(input, "goal", 4000);
       const mode = input["mode"] === "parallel" ? "parallel" : "sequential";
@@ -1921,8 +1920,12 @@ const ACTION_HANDLERS: Record<ChatAction, ActionSpec> = {
         const sModel = typeof s["model"] === "string" && s["model"].trim() !== "" ? s["model"].trim() : null;
         const sRole = typeof s["role"] === "string" ? s["role"] : "build";
         const sInstr = text(s, "instructions", 4000);
-        if (!isProviderId(sAgent)) throw Error(`Step ${i + 1}: unsupported agent "${sAgent}".`);
+        if (!isProviderId(sAgent)) throw Error(`Step ${i + 1}: "${sAgent}" isn't an agent Toolroll can build with.`);
         if (sModel !== null && !validModelId(sModel)) throw Error(`Step ${i + 1}: invalid model id.`);
+        // Each stage runs on one of the project's configured builders, so no stage is filed that can't start.
+        const builder = buildTargetsOf(store, repo).find(one => one.id === sAgent);
+        if (builder === undefined) throw Error(`Step ${i + 1}: ${sAgent} isn't set up to build in this project. Add it in Settings → Models, or pick another agent.`);
+        if (sModel !== null && configuredModelNamed(builder, sModel) === null) throw Error(`Step ${i + 1}: ${builder.name} builds with ${builder.models.join(" or ")} here, not ${sModel}.`);
         if (scanForSecrets(sTitle).length > 0 || scanForSecrets(sInstr).length > 0) throw Error(`Step ${i + 1}: cannot contain credentials.`);
         const handoff = mode === "sequential" && i > 0 && s["handoffFromPrevious"] !== false ? " (handoff from previous stage)" : "";
         stageTerms.push(`Stage ${i + 1}: ${sAgent}${sModel ? ` · ${sModel}` : ""} [${sRole}]${handoff} — ${sTitle}`);
@@ -1968,10 +1971,12 @@ const ACTION_HANDLERS: Record<ChatAction, ActionSpec> = {
         }, now);
         if (!filed.ok) throw Error(`Stage ${i + 1} could not be filed: ${filed.message}`);
         const ref = store.lookupRef(filed.id);
-        if (ref !== null && isProviderId(sAgent)) {
-          const override: RouteOverride = { phase: "build", provider: sAgent, model: sModel ?? "default", by: actor, at: now.toISOString() };
-          store.handle.prepare("UPDATE task_ref SET agent_provider = ?, agent_model = ?, route_overrides_json = ? WHERE id = ?")
-            .run(sAgent, sModel, canonicalOverridesJson([override]), ref.id);
+        const builder = buildTargetsOf(store, repo).find(one => one.id === sAgent);
+        if (ref !== null && builder !== undefined && isProviderId(sAgent)) {
+          // The stage's builder is a route override (configured choices only), never a pin: a person can still hand
+          // the stage to another agent later.
+          const edited = store.editTaskRoute(ref.id, { by: actor, authenticate: () => ({ ok: true }), override: { phase: "build", provider: sAgent, model: (sModel === null ? null : configuredModelNamed(builder, sModel)) ?? builder.model }, configured: true }, now);
+          if (!edited.ok) throw Error(`Stage ${i + 1} was filed, but its builder couldn't be set: ${edited.detail}`);
         }
         if (mode === "sequential" && prevId !== null) {
           store.addEdge(filed.id, prevId);

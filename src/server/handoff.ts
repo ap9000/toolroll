@@ -31,18 +31,6 @@ function decodeSegment(raw: string | undefined): string | null {
 export function createHandoffHandlers(runtime: ServerRuntime, deps: { bus?: LiveBus } = {}) {
   const { store, clock, liveCeiling, evidenceRoot } = runtime;
 
-  function readyAgentsNow(): string[] {
-    const detected = runtime.localAgents?.agents ?? [];
-    const ready = detected
-      .filter(one => one.state === "signed-in")
-      .map(one => one.id);
-    if (ready.length > 0) return [...new Set(ready)];
-    const states = runtime.localSignIn?.states;
-    const fallback: string[] = [];
-    if (states?.claude === "connected") fallback.push("claude");
-    if (states?.codex === "connected") fallback.push("codex");
-    return fallback.length > 0 ? fallback : ["claude", "codex", "gemini", "pi", "openrouter", "grok"];
-  }
 
   function canAccessTask(whoName: string, taskId: string): boolean {
     const ref = store.lookupRef(taskId);
@@ -60,7 +48,6 @@ export function createHandoffHandlers(runtime: ServerRuntime, deps: { bus?: Live
     const summary = previewTaskHandoff(store, taskId, {
       ...(evidenceRoot !== undefined ? { evidenceRoot } : {}),
       now: clock(),
-      readyAgents: readyAgentsNow(),
     });
     if (summary === null) {
       json(ctx.response, 404, { ok: false, error: "Task not found." });
@@ -94,10 +81,9 @@ export function createHandoffHandlers(runtime: ServerRuntime, deps: { bus?: Live
       by: ctx.who.name,
       ...(evidenceRoot !== undefined ? { evidenceRoot } : {}),
       now: clock(),
-      readyAgents: readyAgentsNow(),
     });
     if (!res.ok) {
-      json(ctx.response, res.status, { ok: false, reason: res.reason, error: res.error });
+      json(ctx.response, res.status, { ok: false, reason: res.reason, error: res.error, message: res.error });
       return;
     }
     deps.bus?.publish({ revision: `handoff:${taskId}:${Date.now()}` });
@@ -111,6 +97,8 @@ export function createHandoffHandlers(runtime: ServerRuntime, deps: { bus?: Live
       headSha: res.headSha,
       relayChain: res.relayChain,
       packetSummary: res.packetSummary,
+      state: res.state,
+      message: res.words,
     });
   }
 

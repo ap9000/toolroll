@@ -388,7 +388,14 @@ pub fn on_preview(
         if preview.task_id.is_empty() {
             preview.task_id = task_id.clone();
         }
-        if preview.ready_agents.is_empty() {
+        let for_task = matches!(modal.target, HandoffTarget::Task { .. });
+        if preview.ready_agents.is_empty() && for_task {
+            // The engine answered with the project's configured builders, and there are none to pick: say so
+            // rather than offering agents a task can't run on.
+            modal.error = Some(
+                "No other agent is set up to build in this project. Add one in Settings → Models.".into(),
+            );
+        } else if preview.ready_agents.is_empty() {
             preview.ready_agents = fallback_ready_agents(app);
         } else {
             for a in &mut preview.ready_agents {
@@ -503,7 +510,7 @@ pub fn key(app: &mut App, mut modal: HandoffModal, key: KeyEvent) -> Vec<Effect>
         }
         KeyCode::Enter => {
             let Some(chosen) = modal.current_agent().cloned() else {
-                modal.error = Some("No ready target agent available.".into());
+                modal.error = Some("No agent to hand this to yet. Add one in Settings → Models.".into());
                 app.mode = Mode::AgentHandoff(modal);
                 return vec![];
             };

@@ -561,6 +561,33 @@ test("MO4: restart — the run is asked to stop, the pick applies once it has st
   if (again.ok) release(world.store, again.claim.leaseId, now());
 });
 
+test("HO1: handing off a running task stops it, starts again on the new builder, and its packet waits for that run", async () => {
+  opusConfigured(world);
+  const ref = placed(world, "ho1");
+  const build = building(world, ref);
+  const headers = { accept: "application/json", "x-toolroll-client": "terminal", cookie: mac.cookie, origin: world.origin, "x-csrf-token": mac.csrf, "x-toolroll-key": mac.key, "x-toolroll-act": "in-place", "content-type": "application/json" };
+  // "opus" is the short name of the configured claude-opus-5-5.
+  const answer = await world.send("/engine/tasks/ho1/handoff", "POST", headers, JSON.stringify({ csrf: mac.csrf, toAgent: "claude", toModel: "opus", note: "Pick up the failing date test." }));
+  expect(answer.status, answer.body).toBe(200);
+  expect(JSON.parse(answer.body)).toMatchObject({ ok: true, state: "restarting", toModel: "claude-opus-5-5" });
+  expect(JSON.parse(answer.body).message).toMatch(/^Stopping Claude; Claude \(claude-opus-5-5\) picks up the same worktree\.$/);
+  // The run is asked to stop, and the packet is held back so the stopping run never reads it.
+  expect(world.store.stopOf(build.run)).not.toBeNull();
+  expect(world.store.listSteerNotes(ref)).toHaveLength(0);
+  expect(finalize(world.store, build.lease, { kind: "interrupted", runId: build.run, taskId: "ho1", stopRun: build.run, now: now() })).toMatchObject({ ok: true });
+  if (world.store.stopOf(build.run)?.settledAt == null) world.store.settleRunStop(build.run, "interrupted", now());
+  expect(applyPendingAgentChanges(world.store, now())).toBe(1);
+  // Now the builder is the new agent, still approved, and the packet is waiting for its first run.
+  const scope = world.store.getScope("ho1")!;
+  expect(scope.approvedDigest).toBe(scope.digest);
+  expect(JSON.parse(scope.approvedRouteJson!).legs.find((one: { phase: string }) => one.phase === "build")).toMatchObject({ provider: "claude", model: "claude-opus-5-5" });
+  const notes = world.store.listSteerNotes(ref);
+  expect(notes).toHaveLength(1);
+  expect(notes[0]!.note).toContain("[Agent Handoff Packet v1]");
+  expect(notes[0]!.note).toContain("Pick up the failing date test.");
+  expect(world.store.stopOf(build.run)?.resumedAt).not.toBeNull();
+});
+
 test("MO4: a pending pick that can't apply when its run ends keeps its words in the steps read (and a restart keeps the run's stop)", async () => {
   opusConfigured(world);
   const nextRef = placed(world, "mo4-problem");

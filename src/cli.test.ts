@@ -149,7 +149,11 @@ describe("missing paths", () => {
       store.createTask({ id: "t-cli-1", title: "CLI parity check" }, now);
       const ref = store.refFor("built-in", "t-cli-1");
       store.placeTask(ref.id, dir, {}, now);
-      store.pinTaskAgent(ref.id, "claude", "opus");
+      // One approver, and Claude and Codex configured as builders: the handoff's target must be one of them.
+      const { addApprover } = await import("./scope.js");
+      if (!addApprover(store, "operator", now).ok) throw new Error("approver");
+      for (const phase of ["plan", "build", "review"]) store.setPhaseConfig("installation", phase, "claude", "claude-opus-5-5", "test", now);
+      store.setPhaseTierConfig("installation", "build", "strong", "codex", "gpt-6-astra", "test", now);
       const leaseId = "lease-cli-1";
       store.handle.prepare("INSERT INTO claim (lease_id, task_ref, lease_generation, runner, acquired_at, expires_at, heartbeat_at) VALUES (?, ?, 1, ?, ?, ?, ?)")
         .run(leaseId, ref.id, "local-cli", now.toISOString(), new Date(now.getTime() + 60_000).toISOString(), now.toISOString());
@@ -205,6 +209,8 @@ describe("missing paths", () => {
         toAgent: "codex",
         toModel: "gpt-6-astra",
         relayChain: ["claude", "codex"],
+        state: "switched",
+        message: "Codex (gpt-6-astra) is the builder now.",
       });
 
       // 5. task attach <id> --json

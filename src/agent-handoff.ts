@@ -5,16 +5,18 @@
  * so the next run continues on the exact same branch/worktree.
  */
 import { execFileSync } from "node:child_process";
-import { randomBytes } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { routeOfTask } from "./agentconfig.js";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { agentChoicesFor, routeOfTask } from "./agentconfig.js";
 import { readVerifiedArtifact, scanForSecrets } from "./evidence.js";
 import { cleanLiveText, HIDDEN_LINE, liveSecretHit } from "./live-records.js";
-import { canonicalOverridesJson, type RouteOverride } from "./phase-routing.js";
-import { isProviderId, PROVIDER_IDS, validModelId, type ProviderId } from "./provider.js";
+import { isProviderId, validModelId, type ProviderId } from "./provider.js";
+import { localActNow } from "./local-owner.js";
+import { localOwnerChangeAgents } from "./local-owner-acts.js";
 import { listStandingDirections } from "./standing-directions.js";
+import { holdHandoffNote, readRelayState, writeRelayState, type HandoffRelayHop } from "./handoff-relay.js";
 import { verifiedAuthor, type Run, type Store, type TaskRef } from "./store.js";
+export type { HandoffRelayHop } from "./handoff-relay.js";
 
 /** Hard UTF-8 byte ceiling for any serialized HandoffPacket JSON payload. */
 export const HANDOFF_PACKET_MAX_BYTES = 8 * 1024;
@@ -78,15 +80,6 @@ export type HandoffPacketSummary = {
   relayChain: string[];
 };
 
-export type HandoffRelayHop = {
-  fromAgent: string;
-  toAgent: string;
-  toModel: string | null;
-  note: string;
-  by: string;
-  at: string;
-};
-
 export type TaskHandoffPreview = {
   taskId: string;
   title: string;
@@ -106,8 +99,14 @@ export type TaskHandoffPreview = {
   checkSummary: HandoffCheckSummary;
   standingDirectionsCount: number;
   relayChain: string[];
-  readyAgents: string[];
+  /** The agents this task can be handed to: the project's configured builders, each with the model a handoff picks. */
+  readyAgents: HandoffReadyAgent[];
+  /** Alias of currentAgent, for the terminal workbench's preview decoder. */
+  fromAgent: string;
 };
+
+/** One handoff target: a configured builder and the exact model a handoff to it uses unless another is named. */
+export type HandoffReadyAgent = { id: string; name: string; model: string; models: string[] };
 
 export type ExecuteTaskHandoffInput = {
   taskId: string;
@@ -117,13 +116,9 @@ export type ExecuteTaskHandoffInput = {
   by: string;
   evidenceRoot?: string;
   now?: Date;
-  readyAgents?: readonly string[];
 };
 
-export type HandoffTargetAgent = ProviderId | "pi";
-const HANDOFF_TARGET_AGENTS: readonly HandoffTargetAgent[] = [...PROVIDER_IDS, "pi"];
-const isHandoffTargetAgent = (value: string): value is HandoffTargetAgent =>
-  isProviderId(value) || value === "pi";
+export type HandoffTargetAgent = ProviderId;
 
 export type ExecuteTaskHandoffResult =
   | {
@@ -138,20 +133,19 @@ export type ExecuteTaskHandoffResult =
       steerNoteId: number | null;
       packet: HandoffPacket;
       packetSummary: HandoffPacketSummary;
+      /** switched: the builder is the new agent now; restarting: the run is stopping and starts again on it;
+       * approve-again: switched, but the task waits for a new yes. */
+      state: "switched" | "restarting" | "approve-again";
+      /** What happened, in one sentence for the person. */
+      words: string;
     }
   | {
       ok: false;
       status: number;
-      reason: "unknown-task" | "invalid-agent" | "invalid-model" | "invalid-note" | "task-finished";
+      reason: "unknown-task" | "invalid-agent" | "invalid-model" | "invalid-note" | "task-finished" | "not-configured" | "running" | "refused" | "pinned";
       error: string;
     };
 
-type StoredRelayState = {
-  version: 1;
-  tasks: Record<string, { coordinator?: string | null; relayChain: string[]; hops: HandoffRelayHop[] }>;
-};
-
-const memoryRelayStores = new WeakMap<Store, StoredRelayState>();
 
 function sanitizePlainLine(raw: unknown): string {
   if (typeof raw !== "string") return "";
@@ -412,45 +406,6 @@ export function renderHandoffPrompt(packet: HandoffPacket): string {
   return lines.join("\n").trim();
 }
 
-// ---------------------------------------------------------------------------
-// Relay persistence (atomic JSON sidecar beside DB, WeakMap for :memory:)
-// ---------------------------------------------------------------------------
-
-function relayStorePath(store: Store): string | null {
-  const dbFile = store.databaseFile();
-  if (dbFile === null || dbFile === ":memory:") return null;
-  return join(dirname(dbFile), "agent-handoffs.json");
-}
-
-function readRelayState(store: Store): StoredRelayState {
-  const file = relayStorePath(store);
-  if (file === null) {
-    const existing = memoryRelayStores.get(store);
-    return existing ? structuredClone(existing) : { version: 1, tasks: {} };
-  }
-  if (!existsSync(file)) return { version: 1, tasks: {} };
-  try {
-    const parsed = JSON.parse(readFileSync(file, "utf8")) as Partial<StoredRelayState>;
-    if (parsed && parsed.version === 1 && parsed.tasks && typeof parsed.tasks === "object") {
-      return { version: 1, tasks: parsed.tasks };
-    }
-  } catch { /* ignore corrupted file */ }
-  return { version: 1, tasks: {} };
-}
-
-function writeRelayState(store: Store, state: StoredRelayState): void {
-  const file = relayStorePath(store);
-  if (file === null) {
-    memoryRelayStores.set(store, structuredClone(state));
-    return;
-  }
-  mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
-  const tmp = `${file}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
-  writeFileSync(tmp, JSON.stringify(state, null, 2) + "\n", { mode: 0o600 });
-  chmodSync(tmp, 0o600);
-  renameSync(tmp, file);
-}
-
 /** Read a task's recorded relay chain, merged with distinct providers seen across its runs. */
 export function relayChainForTask(store: Store, taskId: string, runs?: readonly Run[]): string[] {
   const state = readRelayState(store);
@@ -492,6 +447,7 @@ function recordTaskRelayHop(
   const prev = state.tasks[taskId] ?? { relayChain: [], hops: [] };
   const hops = [...prev.hops, hop].slice(-MAX_RELAY_HISTORY);
   state.tasks[taskId] = {
+    ...prev,
     coordinator: coordinator ?? prev.coordinator ?? null,
     relayChain: [...relayChain],
     hops,
@@ -691,25 +647,62 @@ function readTaskContextForHandoff(
   };
 }
 
+/** A provider's everyday name, for the words a handoff says. */
+function agentLabel(id: string): string {
+  const names: Record<string, string> = { claude: "Claude", codex: "Codex", gemini: "Gemini", antigravity: "Antigravity", openrouter: "OpenRouter", grok: "Grok", opencode: "OpenCode", cursor: "Cursor", copilot: "Copilot" };
+  return names[id] ?? (id.charAt(0).toUpperCase() + id.slice(1));
+}
+
+/**
+ * The builders this task can be handed to right now: the project's configured, selectable build choices under the
+ * task's current route, one entry per provider, its model the one already in use for that provider or else the first
+ * offered.
+ */
+export function handoffTargetsOf(store: Store, taskId: string, ref: TaskRef, now: Date): HandoffReadyAgent[] {
+  const routed = routeOfTask(store, taskId, ref, now);
+  return buildTargetsOf(store, ref.repo, routed !== null && routed.kind === "route" ? routed.route : null);
+}
+
+/** A project's configured builders (one entry per provider), under `route` when a task has one. */
+export function buildTargetsOf(store: Store, repo: string | null, route: Parameters<typeof agentChoicesFor>[2] = null): HandoffReadyAgent[] {
+  const choices = agentChoicesFor(store, repo, route).build.filter(one => one.selectable);
+  const byProvider = new Map<string, HandoffReadyAgent>();
+  for (const one of choices) {
+    const entry = byProvider.get(one.provider) ?? { id: one.provider, name: agentLabel(one.provider), model: one.model, models: [] };
+    if (!entry.models.includes(one.model)) entry.models.push(one.model);
+    if (one.current) entry.model = one.model;
+    byProvider.set(one.provider, entry);
+  }
+  return [...byProvider.values()];
+}
+
+/** The configured model `asked` names for `target`: exact, or the one configured model it's a short name of ("opus"
+ * for claude-opus-5-5). Null when it names none or more than one. */
+export function configuredModelNamed(target: HandoffReadyAgent, asked: string): string | null {
+  if (target.models.includes(asked)) return asked;
+  const lower = asked.toLowerCase();
+  const hits = target.models.filter(model => model.toLowerCase().includes(lower));
+  return hits.length === 1 ? hits[0]! : null;
+}
+
 /** Build a read-only preview of handing off a task to another agent. Never writes to DB or disk. */
 export function previewTaskHandoff(
   store: Store,
   taskId: string,
-  opts: { evidenceRoot?: string; now?: Date; readyAgents?: readonly string[] } = {},
+  opts: { evidenceRoot?: string; now?: Date } = {},
 ): TaskHandoffPreview | null {
   const task = store.getTask(taskId);
   const ref = store.lookupRef(taskId);
   if (task === null || ref === null) return null;
-  const ctx = readTaskContextForHandoff(store, taskId, ref, opts.evidenceRoot, opts.now ?? new Date());
+  const now = opts.now ?? new Date();
+  const ctx = readTaskContextForHandoff(store, taskId, ref, opts.evidenceRoot, now);
   const { insertions, deletions } = parseDiffCounts(ctx.diffStat, ctx.diffExcerpt);
-  const readyAgents = opts.readyAgents && opts.readyAgents.length > 0
-    ? [...new Set(opts.readyAgents)]
-    : ["claude", "codex", "gemini", "pi", "openrouter", "grok"];
   return {
     taskId,
     title: task.title,
     repo: ref.repo,
     currentAgent: ctx.currentAgent,
+    fromAgent: ctx.currentAgent,
     currentModel: ctx.currentModel,
     coordinator: taskCoordinatorOf(store, taskId),
     branch: ctx.branch,
@@ -724,65 +717,61 @@ export function previewTaskHandoff(
     checkSummary: ctx.checkSummary,
     standingDirectionsCount: ctx.standingDirections.length,
     relayChain: ctx.relayChain.length > 0 ? ctx.relayChain : [ctx.currentAgent],
-    readyAgents,
+    readyAgents: handoffTargetsOf(store, taskId, ref, now),
   };
 }
 
+type HandoffRefusal = Extract<ExecuteTaskHandoffResult, { ok: false }>;
+const refuse = (status: number, reason: HandoffRefusal["reason"], error: string): HandoffRefusal => ({ ok: false, status, reason, error });
+
 /**
- * Hand a task's live worktree/branch from its current agent to `toAgent` (with optional `toModel` and `note`),
- * preserving all worktree edits, attaching a bounded Handoff Packet as a steering note for the next attempt,
- * updating the task's active builder override/pin, and extending the task's relay chain.
+ * Hand a task from its current builder to `toAgent`, keeping its branch and worktree, and make it real:
+ * - the target must be one of the task's configured builders (handoffTargetsOf); with no model named, the handoff
+ *   uses that builder's model;
+ * - at the laptop (the local owner, `change-task-agents`), it goes through the same writer as Change Models
+ *   (localOwnerChangeAgents): nothing running switches now and keeps the person's own approval when only the agent
+ *   changed; a running task is stopped and starts again on the new agent (`restart`);
+ * - a signed-in person switches a task that isn't running through the route editor (configured choices only); a
+ *   running one is refused with what to do.
+ * The packet is filed as a steering note for the new agent: at once when the switch is done, or held until a restart
+ * lands (handoff-relay.ts), so the run being stopped never reads it.
  */
 export function executeTaskHandoff(store: Store, input: ExecuteTaskHandoffInput): ExecuteTaskHandoffResult {
   const now = input.now ?? new Date();
-  const toAgentRaw = input.toAgent.trim().toLowerCase();
-  if (!isHandoffTargetAgent(toAgentRaw)) {
-    return {
-      ok: false,
-      status: 400,
-      reason: "invalid-agent",
-      error: `Unsupported target agent "${input.toAgent}". Choose one of: ${HANDOFF_TARGET_AGENTS.join(", ")}.`,
-    };
-  }
-  const toModel = input.toModel === undefined || input.toModel === null || input.toModel.trim() === ""
-    ? null
-    : input.toModel.trim();
-  if (toModel !== null && !validModelId(toModel)) {
-    return {
-      ok: false,
-      status: 400,
-      reason: "invalid-model",
-      error: "Invalid target model id.",
-    };
-  }
+  const toAgent = input.toAgent.trim().toLowerCase();
+  if (toAgent === "pi") return refuse(400, "invalid-agent", "Pi works in Direct Chat. Tasks can't be built by Pi yet — pick another agent.");
+  if (!isProviderId(toAgent)) return refuse(400, "invalid-agent", `"${input.toAgent}" isn't an agent Toolroll can hand a task to.`);
+  const askedModel = input.toModel === undefined || input.toModel === null || input.toModel.trim() === "" ? null : input.toModel.trim();
+  if (askedModel !== null && !validModelId(askedModel)) return refuse(400, "invalid-model", "That model name isn't valid.");
   const rawNote = (input.note ?? "").trim();
-  if (rawNote !== "" && scanForSecrets(rawNote).length > 0) {
-    return {
-      ok: false,
-      status: 400,
-      reason: "invalid-note",
-      error: "Handoff note cannot contain credentials or secrets.",
-    };
-  }
+  if (rawNote !== "" && scanForSecrets(rawNote).length > 0) return refuse(400, "invalid-note", "Take the password or key out of the note, then hand off again.");
 
   const task = store.getTask(input.taskId);
   const ref = store.lookupRef(input.taskId);
-  if (task === null || ref === null) {
-    return { ok: false, status: 404, reason: "unknown-task", error: `Task "${input.taskId}" not found.` };
+  if (task === null || ref === null) return refuse(404, "unknown-task", `Task "${input.taskId}" not found.`);
+  if (task.state === "done" || task.state === "cancelled") return refuse(409, "task-finished", `This task is ${task.state === "done" ? "finished" : "cancelled"}, so there's nothing to hand off.`);
+
+  // A flow's firing pins its task's builder, and nothing overrides a pin (phase-routing.ts selectBuildLeg).
+  if (ref.agentProvider !== null) {
+    return refuse(409, "pinned", `A flow started this task on ${agentLabel(ref.agentProvider)}${ref.agentModel ? ` (${ref.agentModel})` : ""}, so it stays on it. Change the flow's agent to use another one.`);
   }
-  if (task.state === "done" || task.state === "cancelled") {
-    return {
-      ok: false,
-      status: 409,
-      reason: "task-finished",
-      error: `Task "${input.taskId}" is ${task.state} and cannot be handed off.`,
-    };
+  const targets = handoffTargetsOf(store, input.taskId, ref, now);
+  const target = targets.find(one => one.id === toAgent);
+  if (target === undefined) {
+    const others = targets.map(one => one.name).join(", ");
+    return refuse(409, "not-configured", `${agentLabel(toAgent)} isn't set up to build in this project${others === "" ? "" : ` (you can hand off to ${others})`}. Add it in Settings → Models.`);
   }
+  const namedModel = askedModel === null ? target.model : configuredModelNamed(target, askedModel);
+  if (namedModel === null) {
+    return refuse(400, "invalid-model", `${target.name} builds with ${target.models.join(" or ")} here, not ${askedModel}.`);
+  }
+  const toModel = namedModel;
+  const label = `${target.name} (${toModel})`;
 
   const ctx = readTaskContextForHandoff(store, input.taskId, ref, input.evidenceRoot, now);
   const packet = buildHandoffPacket({
     fromAgent: ctx.currentAgent,
-    toAgent: toAgentRaw,
+    toAgent,
     toModel,
     branch: ctx.branch,
     headSha: ctx.headSha,
@@ -796,68 +785,69 @@ export function executeTaskHandoff(store: Store, input: ExecuteTaskHandoffInput)
     note: rawNote,
     relayChain: ctx.relayChain,
   });
-  const renderedPrompt = renderHandoffPrompt(packet);
-  const packetSummary = summarizeHandoffPacket(packet);
-  const coordinator = taskCoordinatorOf(store, input.taskId);
+  const noteBody = truncateUtf8(renderHandoffPrompt(packet), 3_900, "\n…(handoff truncated)");
+  const running = store.hasLiveClaim(ref.id, now);
 
-  // Update active builder provider/model + route override + attach steering note atomically.
-  let steerNoteId: number | null = null;
-  store.transact(() => {
-    const currentRef = store.refForId(ref.id);
-    const existingOverrides: RouteOverride[] = currentRef?.routeOverrides ?? [];
-    const nextOverrides: RouteOverride[] = isProviderId(toAgentRaw)
-      ? [
-          ...existingOverrides.filter(o => o.phase !== "build"),
-          { phase: "build", provider: toAgentRaw, model: toModel ?? "default", by: input.by, at: now.toISOString() },
-        ]
-      : existingOverrides.filter(o => o.phase !== "build");
-    store.handle.prepare("UPDATE task_ref SET agent_provider = ?, agent_model = ?, route_overrides_json = ? WHERE id = ?")
-      .run(toAgentRaw, toModel, canonicalOverridesJson(nextOverrides), ref.id);
-
-    // File the compact rendered handoff packet as a steering note so the next run picks it up.
-    const steerBody = truncateUtf8(renderedPrompt, 3_900, "\n…(handoff truncated)");
-    const filed = store.fileSteerNote(input.taskId, verifiedAuthor(input.by), steerBody, now);
-    if (filed.ok) steerNoteId = filed.id;
-
-    store.recordAction({
-      at: now.toISOString(),
-      actor: input.by,
-      repo: ref.repo,
-      taskId: input.taskId,
-      runId: null,
-      source: "work",
-      action: "task handoff",
-      outcome: "ok",
-      detail: `${ctx.currentAgent} -> ${toAgentRaw}${toModel ? ` (${toModel})` : ""}${rawNote ? ` · ${rawNote.slice(0, 120)}` : ""}`,
-    });
-  });
-
-  recordTaskRelayHop(
-    store,
-    input.taskId,
-    {
-      fromAgent: ctx.currentAgent,
-      toAgent: toAgentRaw,
-      toModel,
-      note: rawNote,
+  let state: "switched" | "restarting" | "approve-again";
+  let words: string;
+  const local = localActNow(store, "change-task-agents");
+  const scope = store.getScope(input.taskId);
+  if (local !== null && scope !== null) {
+    const done = localOwnerChangeAgents(store, input.taskId, { phase: "build", provider: toAgent, model: toModel, sawDigest: scope.digest }, running ? "restart" : "now", now);
+    if (!done.ok) return refuse(done.status, "refused", done.message);
+    state = done.outcome === "pending" ? "restarting" : done.outcome === "approve-again" || done.outcome === "drifted" ? "approve-again" : "switched";
+    words = state === "restarting" ? `Stopping ${agentLabel(ctx.currentAgent)}; ${label} picks up the same worktree.`
+      : state === "approve-again" ? `${label} is the builder now. Approve the task again to start it.`
+      : `${label} is the builder now${done.outcome === "resealed" ? " — still approved" : ""}.`;
+  } else {
+    if (running) return refuse(409, "running", `This task is running. Stop it first, then hand it to ${target.name} — or hand it off from this computer to switch it live.`);
+    const edited = store.editTaskRoute(ref.id, {
       by: input.by,
-      at: now.toISOString(),
-    },
-    packet.relayChain,
-    coordinator,
-  );
+      authenticate: () => {
+        const account = store.accountOf(input.by);
+        return local !== null || (account !== null && account.revokedAt === null && account.role === "approver") ? { ok: true } : { ok: false, reason: "only an approver can hand off a task" };
+      },
+      override: { phase: "build", provider: toAgent, model: toModel },
+      configured: true,
+    }, now);
+    if (!edited.ok) return refuse(edited.reason === "unauthenticated" ? 403 : edited.reason === "live-claim" ? 409 : 400, edited.reason === "live-claim" ? "running" : "refused", edited.detail);
+    state = edited.staled ? "approve-again" : "switched";
+    words = state === "approve-again" ? `${label} is the builder now. Approve the task again to start it.` : `${label} is the builder now.`;
+  }
+
+  let steerNoteId: number | null = null;
+  if (state === "restarting") {
+    holdHandoffNote(store, input.taskId, { body: noteBody, by: input.by, at: now.toISOString(), toAgent, toModel });
+  } else {
+    const filed = store.fileSteerNote(input.taskId, verifiedAuthor(input.by), noteBody, now);
+    if (filed.ok) steerNoteId = filed.id;
+  }
+  store.recordAction({
+    at: now.toISOString(),
+    actor: input.by,
+    repo: ref.repo,
+    taskId: input.taskId,
+    runId: null,
+    source: "work",
+    action: "task handoff",
+    outcome: state,
+    detail: `${ctx.currentAgent} -> ${toAgent} (${toModel})${rawNote ? ` · ${rawNote.slice(0, 120)}` : ""}`,
+  });
+  recordTaskRelayHop(store, input.taskId, { fromAgent: ctx.currentAgent, toAgent, toModel, note: rawNote, by: input.by, at: now.toISOString() }, packet.relayChain, taskCoordinatorOf(store, input.taskId));
 
   return {
     ok: true,
     taskId: input.taskId,
     fromAgent: ctx.currentAgent,
-    toAgent: toAgentRaw,
+    toAgent,
     toModel,
     branch: packet.branch,
     headSha: packet.headSha,
     relayChain: packet.relayChain,
     steerNoteId,
     packet,
-    packetSummary,
+    packetSummary: summarizeHandoffPacket(packet),
+    state,
+    words,
   };
 }

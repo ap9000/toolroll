@@ -17,6 +17,7 @@ import { agentChoicesFor, routeOfTask } from "./agentconfig.js";
 import { legOf, routeFromJson } from "./phase-routing.js";
 import { providerName } from "./provider-auth.js";
 import { requestTaskStop } from "./task-control.js";
+import { deliverWaitingHandoffNote } from "./handoff-relay.js";
 import type { ProviderId } from "./provider.js";
 import { activeRemote } from "./remote-run.js";
 import { currentActor } from "./actor.js";
@@ -530,7 +531,12 @@ export function applyPendingAgentChanges(store: Store, now: Date): number {
       done = { ok: false, status: 500, message: `This change couldn't be applied: ${error instanceof Error ? error.message : String(error)}` };
     }
     if (done === "wait") continue;
-    if (done.ok) { applied++; continue; }
+    if (done.ok) {
+      applied++;
+      // A handoff's packet waited for this restart (handoff-relay.ts): the new builder reads it on its first run.
+      deliverWaitingHandoffNote(store, taskId, { provider: pending.pick.provider, model: pending.pick.model }, now);
+      continue;
+    }
     // Outside the owner's chain (a lapsed owner can't write there): the words stay on exactly this pick.
     const words = done.message.slice(0, 500);
     store.transact(() => store.handle.prepare("UPDATE pending_agent_change SET problem = ? WHERE task_ref = ? AND at = ? AND problem IS NULL").run(words, taskRef, pending.at));
