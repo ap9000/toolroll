@@ -30,7 +30,7 @@ import { parseReport } from "./scout-report.js";
 import { revisionSourceOf } from "./result-review.js";
 import { DIFF_CONTEXT_MAX, ENGINE_API_VERSION, type AgentsRead, type ResultDiff, type ResultDiffContext, type ResultDiffFile, type StepCard, type StepCards, type TaskResult } from "./contracts/engine-api.js";
 import { agentSetupOf, detectionLines, NO_AGENT_YET, npmRegistryOf, type AgentDetection } from "./agent-detect.js";
-import { isTransientDiffBloat, readVerifiedArtifact, redactSecretLines, reportShotsOf, scanPatchForSecrets } from "./evidence.js";
+import { cleanSourcePathsFromNumstat, isTransientDiffBloat, readVerifiedArtifact, redactSecretLines, reportShotsOf, scanPatchForSecrets } from "./evidence.js";
 import { fastCompletionProblem } from "./fast-start.js";
 import { cleanLiveText, HIDDEN_LINE } from "./live-records.js";
 import { keyShaped } from "./agent-thread/session.js";
@@ -369,12 +369,32 @@ function liveFallbackDiffOf(store: Store, run: Run, view: NonNullable<ReturnType
   let repo: string | null = null;
   try { repo = store.refById(run.taskRef)?.repo ?? null; } catch { repo = null; }
   if (repo === null) return null;
+  let cleanPaths: string[] = [];
   const stat = view.stat;
-  if (stat === null || "problem" in stat) return null;
-  const cleanPaths = stat.files
-    .filter(one => one.additions !== null && !isTransientDiffBloat(one.path))
-    .map(one => one.path)
-    .slice(0, 200);
+  if (stat !== null && !("problem" in stat) && !stat.filesTruncated) {
+    cleanPaths = stat.files
+      .filter(one => one.additions !== null && !isTransientDiffBloat(one.path))
+      .map(one => one.path)
+      .sort((a, b) => (a.startsWith("evidence/") ? 1 : 0) - (b.startsWith("evidence/") ? 1 : 0) || a.localeCompare(b))
+      .slice(0, 200);
+  } else {
+    try {
+      const ns = viewedGitSync(
+        repo,
+        ["--no-replace-objects", "diff", "--numstat", "-z", base, head],
+        { timeoutMs: 10_000, maxBuffer: 4 * 1024 * 1024, binding: { repo } },
+      );
+      if (ns.status === 0 && typeof ns.stdout === "string") {
+        cleanPaths = cleanSourcePathsFromNumstat(ns.stdout, 200);
+      }
+    } catch { /* fall back to whatever view.stat had */ }
+    if (cleanPaths.length === 0 && stat !== null && !("problem" in stat)) {
+      cleanPaths = stat.files
+        .filter(one => one.additions !== null && !isTransientDiffBloat(one.path))
+        .map(one => one.path)
+        .slice(0, 200);
+    }
+  }
   if (cleanPaths.length === 0) return null;
   try {
     const ran = viewedGitSync(

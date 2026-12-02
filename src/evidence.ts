@@ -1055,6 +1055,39 @@ export function isTransientDiffBloat(path: string): boolean {
   return TRANSIENT_DIFF_BLOAT.test(path);
 }
 
+/**
+ * Extracts all non-binary, non-temp/cache paths from raw `git diff --numstat -z` output
+ * without the 400-file summary cap, sorting real project source files before `evidence/`.
+ */
+export function cleanSourcePathsFromNumstat(raw: string, limit = 200): string[] {
+  const parts = raw.split("\0");
+  const out: string[] = [];
+  for (let i = 0; i < parts.length; i++) {
+    const entry = parts[i];
+    if (!entry) continue;
+    const tab1 = entry.indexOf("\t");
+    if (tab1 < 0) continue;
+    const tab2 = entry.indexOf("\t", tab1 + 1);
+    if (tab2 < 0) continue;
+    const adds = entry.slice(0, tab1);
+    const dels = entry.slice(tab1 + 1, tab2);
+    let path = entry.slice(tab2 + 1);
+    // Rename/copy entry in -z mode: empty path after second tab, followed by old\0new\0.
+    if (path === "" && i + 2 < parts.length) {
+      path = parts[i + 2] ?? "";
+      i += 2;
+    }
+    if (!path || adds === "-" || dels === "-" || isTransientDiffBloat(path)) continue;
+    out.push(path);
+  }
+  out.sort((a, b) => {
+    const aEv = a.startsWith("evidence/") ? 1 : 0;
+    const bEv = b.startsWith("evidence/") ? 1 : 0;
+    return aEv - bEv || a.localeCompare(b);
+  });
+  return out.slice(0, limit);
+}
+
 export async function captureTerminalDiff(
   store: Store,
   git: (file: string, args: readonly string[], options?: { cwd?: string }) => Promise<ExecResult>,
@@ -1076,11 +1109,8 @@ export async function captureTerminalDiff(
   let fallbackTruncated = false;
 
   // If full diff failed (e.g. exit 125 stdout cap from committed temp/cache bloat), retry with non-binary source files.
-  if (patch.code !== 0 && parsedStat !== null) {
-    const cleanPaths = parsedStat.files
-      .filter(one => one.additions !== null && !isTransientDiffBloat(one.path))
-      .map(one => one.path)
-      .slice(0, 200);
+  if (patch.code !== 0 && stat.code === 0) {
+    const cleanPaths = cleanSourcePathsFromNumstat(stat.stdout, 200);
     if (cleanPaths.length > 0) {
       const filteredArgs = ["--no-optional-locks", "--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv", "--no-color", base, head, "--", ...cleanPaths];
       const retried = await git("git", filteredArgs, { cwd: worktree });
